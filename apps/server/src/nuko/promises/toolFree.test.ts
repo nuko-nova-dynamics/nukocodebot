@@ -139,7 +139,6 @@ it("strips server-only fields from a client's message", () => {
     restartBackgroundWorkOnly: true,
     backgroundContinuationOfRunId: "run-human-1",
     backgroundContinuationLaunchItemId: "item-human-1",
-    nukoBotChatOwned: true,
   } as unknown as Parameters<typeof nukoWithoutServerOnlyFields>[0];
   const kept = nukoWithoutServerOnlyFields(forged) as Record<string, unknown>;
   assert.notProperty(kept, "scheduledTaskId");
@@ -147,7 +146,6 @@ it("strips server-only fields from a client's message", () => {
   assert.notProperty(kept, "restartBackgroundWorkOnly");
   assert.notProperty(kept, "backgroundContinuationOfRunId");
   assert.notProperty(kept, "backgroundContinuationLaunchItemId");
-  assert.notProperty(kept, "nukoBotChatOwned");
   assert.strictEqual(kept.text, "Switch to Codex and continue.");
 });
 

@@ -111,6 +111,7 @@ import {
   makeBotWakeBatch,
   type WakeBatch,
 } from "../nuko/botWakeBatch.ts"; // nuko:
+import { makeLinkedAsks } from "../nuko/botChat/linkedAsks.ts";
 import { type WorkerRun, workerRunTold } from "../nuko/workerRunTold.ts";
 
 type WatchTarget = BotWatchTarget & {
@@ -448,6 +449,7 @@ const make = Effect.gen(function* () {
   const heldEnds = makeWorkerHeldEnds(sql);
   yield* ensureBotWakeBatch(sql).pipe(Effect.orDie); // nuko:
   const wakeBatch = makeBotWakeBatch(sql); // nuko:
+  const linkedAsks = makeLinkedAsks(sql);
   const wakeWindowMs = yield* BotWakeBatchWindowMs; // nuko:
   const delegatedEndChecks = new Map<ThreadId, number>();
   const recovering = new Set<ThreadId>();
@@ -901,6 +903,7 @@ const make = Effect.gen(function* () {
   ) {
     const shell = yield* threads.getThreadShell(botThreadId);
     if (shell !== null && shell.deletedAt === null) {
+      const askingRuns = yield* linkedAsks.ofWakes(botThreadId, batch.keys);
       yield* threads.sendToThread({
         projectId: shell.projectId,
         commandId: CommandId.make(`bot-wake:${batch.id}`),
@@ -908,6 +911,7 @@ const make = Effect.gen(function* () {
         messageId: MessageId.make(`bot-wake:${batch.id}`),
         text: batch.text,
         notification: batch.notification,
+        ...(askingRuns.length === 0 ? {} : { nukoAskingRuns: askingRuns }),
         attachments: [],
         mode: "queue",
         createdBy: "agent",

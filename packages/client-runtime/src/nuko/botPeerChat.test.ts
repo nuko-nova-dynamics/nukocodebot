@@ -411,7 +411,7 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.humanFinalReplyIds.has("a-owner-2")).toBe(true);
   });
 
-  it("shows the final reply of a live restart-continued human chat run derived from run ancestry without pre-seeded nukoChatRunIds", () => {
+  it("shows the final reply of a live restart-continued human chat run the server marked as shown, without pre-seeded nukoChatRunIds", () => {
     const rOriginal = RunId.make("run-1");
     const rResumed = RunId.make("run-resumed-human");
     const liveChatRunIds = botChatRunIds({
@@ -431,7 +431,10 @@ describe("nukoExtractPeerChat", () => {
           creationSource: "server",
         },
       ],
-      runs: [{ id: rOriginal }, { id: rResumed, restartContinuationOfRunId: rOriginal }],
+      runs: [
+        { id: rOriginal, nukoVisibility: "owner" },
+        { id: rResumed, nukoVisibility: "owner" },
+      ],
     });
     expect(liveChatRunIds.has(rResumed)).toBe(true);
 
@@ -463,95 +466,29 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.entryPeerMessage.has("a-resumed-final")).toBe(false);
   });
 
-  it("excludes background continuations and settled-turn cancelled-work restart notices from botChatRunIds while keeping interrupted restarts", () => {
-    const rHuman = RunId.make("run-human-1");
-    const rHumanSubagentWake = RunId.make("run-human-subagent-wake");
-    const rLegacyChatOwnedWake = RunId.make("run-aged-out-parent-wake");
-    const rInterruptedRestart = RunId.make("run-interrupted-restart");
-    const rSettledRestartFlagged = RunId.make("run-settled-restart-flagged");
-    const rSettledRestartLegacy = RunId.make("run-settled-restart-legacy");
-    const rRoutine = RunId.make("run-routine-1");
-    const rRoutineSubagentWake = RunId.make("run-routine-subagent-wake");
-    const chatRunIds = botChatRunIds({
-      messages: [
-        {
-          id: "u-human",
-          role: "user",
-          runId: rHuman,
-          createdBy: "user",
-          creationSource: "web",
-        },
-        {
-          id: "u-human-subagent",
-          role: "user",
-          runId: rHumanSubagentWake,
-          createdBy: "agent",
-          creationSource: "provider",
-        },
-        {
-          id: `message:restart-continuation:${rHuman}`,
-          role: "user",
-          runId: rInterruptedRestart,
-          createdBy: "agent",
-          creationSource: "server",
-          text: "Continue where you left off. Your last turn was cut short.",
-          notification: { summary: "T3 Code restarted and resumed this turn" },
-        },
-        {
-          id: `message:restart-continuation:${rInterruptedRestart}`,
-          role: "user",
-          runId: rSettledRestartLegacy,
-          createdBy: "agent",
-          creationSource: "server",
-          text: "Note: the T3 server restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:\n- subagent: Continue where you left off. (id a1)",
-          notification: { summary: "T3 Code restarted and stopped background work" },
-        },
-        {
-          id: "routine-wake:sentry",
-          role: "user",
-          runId: rRoutine,
-          createdBy: "agent",
-          creationSource: "server",
-        },
-        {
-          id: "u-routine-subagent",
-          role: "user",
-          runId: rRoutineSubagentWake,
-          createdBy: "agent",
-          creationSource: "provider",
-        },
-      ],
+  it("takes the chat's runs from the server's mark, and older ones from its list or a chat message", () => {
+    const message = (runId: string, createdBy: string) => ({ role: "user", runId, createdBy });
+    const projection = {
+      messages: [message("old-asked", "user"), message("private", "agent")],
       runs: [
-        { id: rHuman },
-        { id: rHumanSubagentWake, backgroundContinuationOfRunId: rHuman },
-        { id: rLegacyChatOwnedWake, nukoBotChatOwned: true },
-        {
-          id: rInterruptedRestart,
-          userMessageId: `message:restart-continuation:${rHuman}`,
-          restartContinuationOfRunId: rHuman,
-        },
-        {
-          id: rSettledRestartFlagged,
-          restartContinuationOfRunId: rHuman,
-          restartBackgroundWorkOnly: true,
-        },
-        {
-          id: rSettledRestartLegacy,
-          userMessageId: `message:restart-continuation:${rInterruptedRestart}`,
-          restartContinuationOfRunId: rInterruptedRestart,
-        },
-        { id: rRoutine },
-        { id: rRoutineSubagentWake, backgroundContinuationOfRunId: rRoutine },
+        { id: "shown", nukoVisibility: "owner" as const },
+        { id: "answer-only", nukoVisibility: "owner_final_only" as const },
+        { id: "joined", nukoVisibility: "owner" as const, nukoOwnerJoinedItemId: "item" },
+        { id: "private", nukoVisibility: "private" as const },
+        { id: "old-asked" },
+        { id: "old-listed" },
+        { id: "old-private" },
       ],
-    });
-    expect(chatRunIds.has(rHuman)).toBe(true);
-    expect(chatRunIds.has(rInterruptedRestart)).toBe(true);
-    expect(chatRunIds.has(rHumanSubagentWake)).toBe(false);
-    expect(chatRunIds.has(rLegacyChatOwnedWake)).toBe(false);
-    expect(chatRunIds.has(rSettledRestartFlagged)).toBe(false);
-    expect(chatRunIds.has(rSettledRestartLegacy)).toBe(false);
-    expect(chatRunIds.has(rRoutine)).toBe(false);
-    expect(chatRunIds.has(rRoutineSubagentWake)).toBe(false);
+      nukoChatRunIds: ["old-listed"],
+    };
+    expect([...botChatRunIds(projection)].toSorted()).toEqual([
+      "answer-only",
+      "joined",
+      "old-asked",
+      "old-listed",
+      "shown",
+    ]);
+    expect([...botFinalAnswerOnlyRunIds(projection)]).toEqual(["answer-only", "joined"]);
   });
 
   describe("a wake that reports the owner's work together with a private turn's", () => {
@@ -567,19 +504,13 @@ describe("nukoExtractPeerChat", () => {
           runId: rWake,
           createdBy: "agent",
           creationSource: "server",
-          notification: { summary: "Commands finished", outcome: "completed" },
         },
         { id: "retry-start", role: "user", runId: rRetry, createdBy: "agent" },
       ],
       runs: [
-        { id: rOwner, userMessageId: "owner-ask" },
-        {
-          id: rWake,
-          userMessageId: "wake",
-          backgroundContinuationOfRunId: rOwner,
-          nukoMixedOriginWake: true as const,
-        },
-        { id: rRetry, userMessageId: "retry-start", usageLimitContinuationOfRunId: rWake },
+        { id: rOwner, nukoVisibility: "owner" as const },
+        { id: rWake, nukoVisibility: "owner_final_only" as const },
+        { id: rRetry, nukoVisibility: "owner_final_only" as const },
       ],
     };
     const chatRuns = botChatRunIds(projection);
@@ -665,51 +596,6 @@ describe("nukoExtractPeerChat", () => {
       ).toEqual(new Set());
     });
 
-    it("#178 the owner joining the wake lifts the restriction from its retry", () => {
-      const joined = {
-        ...projection,
-        messages: [
-          ...projection.messages,
-          { id: "owner-join", role: "user", runId: rWake, createdBy: "user" },
-        ],
-      };
-      expect(botFinalAnswerOnlyRunIds(joined).has(rRetry)).toBe(false);
-      expect(botFinalAnswerOnlyRunIds(joined).has(rWake)).toBe(true);
-    });
-
-    it("#178 keeps the restriction lifted when the owner's join is above the loaded window", () => {
-      const rLater = RunId.make("run-mixed-wake-retry-2");
-      const windowed = {
-        messages: projection.messages.filter((message) => message.runId !== rWake),
-        runs: [
-          ...projection.runs,
-          { id: rLater, userMessageId: "retry-2-start", usageLimitContinuationOfRunId: rRetry },
-        ],
-        nukoChatRunIds: [rWake, rRetry],
-        nukoFinalAnswerOnlyRunIds: [rWake],
-        nukoFinalAnswerLiftedRunIds: [rRetry],
-      };
-      expect([...botFinalAnswerOnlyRunIds(windowed)]).toEqual([rWake]);
-    });
-
-    it("#178 an answer to a live question card in the wake lifts the restriction from its retry", () => {
-      const answered = (responseMode?: "message") => ({
-        ...projection,
-        visibleTurnItems: [
-          {
-            item: {
-              type: "user_input_request" as const,
-              runId: rWake,
-              questionAnswer: { requestId: "req-1" },
-              ...(responseMode === undefined ? {} : { responseMode }),
-            },
-          },
-        ],
-      });
-      expect(botFinalAnswerOnlyRunIds(answered()).has(rRetry)).toBe(false);
-      expect(botFinalAnswerOnlyRunIds(answered("message")).has(rRetry)).toBe(true);
-    });
-
     it("#184 keeps the final answer when the owner joins after it and nothing replaces it", () => {
       const join = (id: string, minute: number): NukoPeerScanEntry => ({
         kind: "user",
@@ -753,7 +639,7 @@ describe("nukoExtractPeerChat", () => {
           creationSource: "mcp",
           senderThreadId: studioId,
         };
-        expect(shown([...before, peer, join("owner-join", 5)])).toEqual(new Set());
+        expect(shown([...before, peer, join("owner-join", 5)])).toEqual(new Set(["answer"]));
         expect(
           shown([
             ...before,
@@ -761,7 +647,7 @@ describe("nukoExtractPeerChat", () => {
             { ...peer, createdAt: at(5) },
             join("owner-join-2", 6),
           ]),
-        ).toEqual(new Set());
+        ).toEqual(new Set(["answer"]));
       }
     });
 
@@ -1037,7 +923,6 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.entryPeerMessage.has("a-owner-final")).toBe(false);
     expect(extracted.humanFinalReplyIds.has("a-owner-final")).toBe(true);
 
-    // Once Alex has received send_to_user in the run, a later linked worker steer still moves its reply out of main chat.
     const rSentThenWorker = RunId.make("run-sent-then-worker");
     const afterSent = nukoExtractPeerChat(
       [
@@ -1076,10 +961,9 @@ describe("nukoExtractPeerChat", () => {
       ],
       { activeRunId: null, homeEnvironmentId: homeEnv },
     );
-    expect(afterSent.entryPeerMessage.has("a-worker-2")).toBe(true);
-    expect(afterSent.humanFinalReplyIds.has("a-worker-2")).toBe(false);
+    expect(afterSent.entryPeerMessage.has("a-worker-2")).toBe(false);
+    expect(afterSent.humanFinalReplyIds.has("a-worker-2")).toBe(true);
 
-    // A peer Bot steering before Alex is answered still takes reply ownership (matching OpenWorkService).
     const rPeerTakeover = RunId.make("run-peer-takeover");
     const peerTakeover = nukoExtractPeerChat(
       [
@@ -1107,16 +991,16 @@ describe("nukoExtractPeerChat", () => {
           kind: "assistant",
           id: "a-peer-takeover",
           runId: rPeerTakeover,
-          text: "Private peer answer.",
+          text: "The login fix is out.",
           createdAt: at(3),
         },
       ],
       { activeRunId: null, homeEnvironmentId: homeEnv },
     );
-    expect(peerTakeover.entryPeerMessage.has("a-peer-takeover")).toBe(true);
-    expect(peerTakeover.humanFinalReplyIds.has("a-peer-takeover")).toBe(false);
+    expect(peerTakeover.entryPeerMessage.has("p-takeover")).toBe(true);
+    expect(peerTakeover.entryPeerMessage.has("a-peer-takeover")).toBe(false);
+    expect(peerTakeover.humanFinalReplyIds.has("a-peer-takeover")).toBe(true);
 
-    // After a peer Bot takes over, a subsequent linked worker steer switches peer ownership to the worker.
     const rPeerThenWorker = RunId.make("run-peer-then-worker");
     const peerThenWorker = nukoExtractPeerChat(
       [
@@ -1159,15 +1043,14 @@ describe("nukoExtractPeerChat", () => {
           kind: "assistant",
           id: "a-ptw",
           runId: rPeerThenWorker,
-          text: "Worker reply.",
+          text: "All checked.",
           createdAt: at(4),
         },
       ],
       { activeRunId: null, homeEnvironmentId: homeEnv },
     );
-    expect(peerThenWorker.entryPeerMessage.get("a-ptw")?.peer.key).toBe(`${remoteEnv}:${workerId}`);
+    expect(peerThenWorker.humanFinalReplyIds.has("a-ptw")).toBe(true);
 
-    // Once a provider-labelled final_answer ran for Alex, trailing work before a linked worker steer still hands off.
     const rFinalThenWork = RunId.make("run-final-then-work");
     const afterFinal = nukoExtractPeerChat(
       [
@@ -1208,7 +1091,7 @@ describe("nukoExtractPeerChat", () => {
           kind: "assistant",
           id: "a-peer-3",
           runId: rFinalThenWork,
-          text: "Worker wrap-up.",
+          text: "Reader 13 is in too.",
           createdAt: at(4),
           phase: "final_answer",
         },
@@ -1216,8 +1099,7 @@ describe("nukoExtractPeerChat", () => {
       { activeRunId: null, homeEnvironmentId: homeEnv },
     );
     expect(afterFinal.humanAnsweredReplyIds.has("a-final")).toBe(true);
-    expect(afterFinal.entryPeerMessage.has("a-peer-3")).toBe(true);
-    expect(afterFinal.humanFinalReplyIds.has("a-peer-3")).toBe(false);
+    expect(afterFinal.humanFinalReplyIds.has("a-peer-3")).toBe(true);
 
     // Without a peer steer, a pre-hook final_answer followed by work stays suppressed when a later reply finishes the run.
     const rStopHook = RunId.make("run-stop-hook");

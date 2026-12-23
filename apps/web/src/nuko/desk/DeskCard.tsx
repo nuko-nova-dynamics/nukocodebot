@@ -6,6 +6,7 @@ import { nukoOptionLabel } from "@t3tools/client-runtime/nuko/home-brief";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationOperateScope,
+  botChatRunIds,
   type NukoBotQuestionAnswer,
   type ProviderApprovalDecision,
   type ScopedThreadRef,
@@ -190,7 +191,11 @@ function useLatestBotMessage(item: Item, wanted: boolean): string | null {
   const projection = Option.getOrNull(thread.data);
   return projection === null
     ? null
-    : deskPreviewMessage(projection.turnItems, item.bot.botConfig?.messagePreview);
+    : deskPreviewMessage(
+        projection.turnItems,
+        item.bot.botConfig?.messagePreview,
+        botChatRunIds(projection),
+      );
 }
 
 /** What the card shows: the Bot's own words, its draft, the change it proposes, the request. */

@@ -3,6 +3,8 @@ import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import type { makeLinkedAsks } from "./linkedAsks.ts";
+
 /** An answer owed to a linked thread could not be saved, so the outbox tries the turn again. */
 export class NukoLinkedReplyNotSavedError extends Schema.TaggedError<NukoLinkedReplyNotSavedError>()(
   "NukoLinkedReplyNotSavedError",
@@ -38,6 +40,7 @@ export const NukoLinkedBotReplyHolder = Context.Reference<{
     threadId: ThreadId,
   ) => Effect.Effect<boolean>;
   environmentId?: EnvironmentId;
+  asks?: ReturnType<typeof makeLinkedAsks>;
 }>("t3/nuko/NukoLinkedBotReply", { defaultValue: () => ({}) });
 
 /** The request namespace of an automatic answer, which carries no standing authority. */

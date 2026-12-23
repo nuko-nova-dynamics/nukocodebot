@@ -210,26 +210,6 @@ export function isBotPeerMessage(message: {
 }
 
 /**
- * Whether a peer-shaped user-role message came from a linked non-Bot worker thread (`linkedSender`
- * without `nukoBot` and outside a named Bot group) rather than from a peer Bot.
- */
-export function isBotLinkedWorkerMessage(message: {
-  readonly id?: string | undefined;
-  readonly scheduledTaskId?: string | undefined;
-  readonly senderThreadId?: string | undefined;
-  readonly linkedSender?: { readonly nukoBot?: unknown } | undefined;
-  readonly nukoBotGroup?: unknown;
-}): boolean {
-  return (
-    isBotPeerMessage(message) &&
-    message.nukoBotGroup === undefined &&
-    message.senderThreadId === undefined &&
-    message.linkedSender !== undefined &&
-    message.linkedSender.nukoBot === undefined
-  );
-}
-
-/**
  * Classifies a Nuko/server housekeeping user-role message in a Bot's thread (pre-compaction
  * memory flush, idle/on-return `/compact`, usage-limit auto-resume, system backup continuation,
  * or other non-peer server/system prompts) using message metadata rather than text matching.
@@ -401,192 +381,55 @@ export function isBotRestartBackgroundWorkNoticeMessage(message: {
   );
 }
 
-export function nukoStartsFinalAnswerOnly(
-  chain: ReadonlyArray<{
-    readonly nukoMixedOriginWake?: true | undefined;
-    readonly ownerJoined: boolean;
-    readonly lifted?: boolean | undefined;
-  }>,
-): boolean {
-  for (const [index, run] of chain.entries()) {
-    if (run.lifted === true || (index > 0 && run.ownerJoined)) return false;
-    if (run.nukoMixedOriginWake === true) return true;
-  }
-  return false;
-}
-
-type FinalAnswerOnlyProjection = BotChatRunProjection & {
-  readonly nukoFinalAnswerOnlyRunIds?: ReadonlyArray<string> | undefined;
-  readonly nukoFinalAnswerLiftedRunIds?: ReadonlyArray<string> | undefined;
-  readonly visibleTurnItems?:
-    | ReadonlyArray<{
-        readonly item: {
-          readonly type: string;
-          readonly runId: string | null;
-          readonly questionAnswer?: unknown;
-          readonly responseMode?: "message" | undefined;
-        };
-      }>
-    | undefined;
-};
-
-function finalAnswerOnlyRuns(projection: FinalAnswerOnlyProjection) {
-  const restricted = new Set<string>(projection.nukoFinalAnswerOnlyRunIds);
-  const lifted = new Set<string>(projection.nukoFinalAnswerLiftedRunIds);
-  const runs = projection.runs ?? [];
-  if (!runs.some((run) => run.nukoMixedOriginWake === true)) return { restricted, lifted };
-  const { runIds, parentByRunId } = botChatLineage(projection);
-  const mixedRunIds = new Set(
-    runs.flatMap((run) => (run.nukoMixedOriginWake === true ? [run.id] : [])),
-  );
-  const joinedRunIds = new Set([
-    ...projection.messages.flatMap((message) =>
-      message.role === "user" && message.runId !== null && isBotChatReplyInput(message)
-        ? [message.runId]
-        : [],
-    ),
-    ...(projection.visibleTurnItems ?? []).flatMap(({ item }) =>
-      item.type === "user_input_request" &&
-      item.questionAnswer !== undefined &&
-      item.responseMode !== "message" &&
-      item.runId !== null
-        ? [item.runId]
-        : [],
-    ),
-  ]);
-  for (const runId of runIds) {
-    const chain: Array<{ nukoMixedOriginWake?: true; ownerJoined: boolean; lifted: boolean }> = [];
-    for (
-      let id: string | undefined = runId;
-      id !== undefined && chain.length <= runs.length;
-      id = parentByRunId.get(id)
-    ) {
-      chain.push({
-        ...(mixedRunIds.has(id) ? { nukoMixedOriginWake: true as const } : {}),
-        ownerJoined: joinedRunIds.has(id),
-        lifted: lifted.has(id),
-      });
-    }
-    if (nukoStartsFinalAnswerOnly(chain)) restricted.add(runId);
-    else if (chain.some((run) => run.nukoMixedOriginWake === true)) lifted.add(runId);
-  }
-  return { restricted, lifted };
-}
-
-export function botFinalAnswerOnlyRunIds(projection: FinalAnswerOnlyProjection): Set<string> {
-  return finalAnswerOnlyRuns(projection).restricted;
-}
-
-export function botFinalAnswerLiftedRunIds(projection: FinalAnswerOnlyProjection): Set<string> {
-  return finalAnswerOnlyRuns(projection).lifted;
-}
-
-/**
- * The run whose work ended and so started this one: background work that finished, failed or
- * stopped (not a progress update such as a Monitor's new output), or a delegated task.
- */
-export function botEndedWorkParentRunId<Id extends string>(
-  run: { readonly backgroundContinuationOfRunId?: Id | undefined },
-  starter:
-    | {
-        readonly notification?: { readonly outcome?: string | undefined } | undefined;
-        readonly delegatedCompletion?: { readonly parentRunId: Id } | undefined;
-      }
-    | undefined,
-): Id | undefined {
-  const outcome = starter?.notification?.outcome;
-  return (
-    (outcome !== undefined && outcome !== "updated"
-      ? run.backgroundContinuationOfRunId
-      : undefined) ?? starter?.delegatedCompletion?.parentRunId
-  );
-}
-
 type BotChatRunProjection = {
   readonly messages: ReadonlyArray<
     Parameters<typeof isBotChatMessage>[0] & {
       readonly role: string;
       readonly runId: string | null;
-      readonly text?: string | undefined;
-      readonly notification?:
-        | { readonly summary?: string | undefined; readonly outcome?: string | undefined }
-        | undefined;
-      readonly delegatedCompletion?: { readonly parentRunId: string } | undefined;
     }
   >;
   readonly runs?:
     | ReadonlyArray<{
         readonly id: string;
-        readonly userMessageId?: string | undefined;
-        readonly restartContinuationOfRunId?: string | undefined;
-        readonly restartBackgroundWorkOnly?: true | undefined;
-        readonly usageLimitContinuationOfRunId?: string | undefined;
-        readonly manualContinuationOfRunId?: string | undefined;
-        readonly backgroundContinuationOfRunId?: string | undefined;
-        readonly nukoBotChatOwned?: true | undefined;
-        readonly nukoMixedOriginWake?: true | undefined;
+        readonly nukoVisibility?: "private" | "owner_final_only" | "owner" | undefined;
+        readonly nukoOwnerJoinedItemId?: string | undefined;
       }>
     | undefined;
   readonly nukoChatRunIds?: ReadonlyArray<string> | undefined;
+  readonly nukoFinalAnswerOnlyRunIds?: ReadonlyArray<string> | undefined;
 };
 
-function botChatLineage(projection: BotChatRunProjection): {
-  readonly runIds: Set<string>;
-  readonly parentByRunId: ReadonlyMap<string, string>;
-} {
-  const runIds = new Set<string>(projection.nukoChatRunIds);
-  const userMessageById = new Map<string, BotChatRunProjection["messages"][number]>();
-  for (const message of projection.messages) {
-    if (message.role === "user") {
-      if (message.id !== undefined) userMessageById.set(message.id, message);
-      if (message.runId !== null && isBotChatReplyInput(message)) runIds.add(message.runId);
-    }
-  }
-  const parentByRunId = new Map<string, string>();
-  for (const run of projection.runs ?? []) {
-    const restartParentId = (() => {
-      if (run.restartContinuationOfRunId === undefined) return undefined;
-      if (run.restartBackgroundWorkOnly === true) return undefined;
-      const starter =
-        (run.userMessageId !== undefined ? userMessageById.get(run.userMessageId) : undefined) ??
-        userMessageById.get(`message:restart-continuation:${run.restartContinuationOfRunId}`);
-      if (starter !== undefined && isBotRestartBackgroundWorkNoticeMessage(starter)) {
-        return undefined;
-      }
-      return run.restartContinuationOfRunId;
-    })();
-    const backgroundParentId =
-      run.userMessageId === undefined
-        ? undefined
-        : botEndedWorkParentRunId(run, userMessageById.get(run.userMessageId));
-    const parentId =
-      restartParentId ??
-      run.usageLimitContinuationOfRunId ??
-      run.manualContinuationOfRunId ??
-      backgroundParentId;
-    if (parentId !== undefined) parentByRunId.set(run.id, parentId);
-  }
-  let added = true;
-  while (added) {
-    added = false;
-    for (const [runId, parentId] of parentByRunId) {
-      if (!runIds.has(runId) && runIds.has(parentId)) {
-        runIds.add(runId);
-        added = true;
-      }
-    }
-  }
-  return { runIds, parentByRunId };
+/**
+ * Runs whose final reply a Bot's main chat shows. The server decides that as it saves a run
+ * (`runVisibility.ts`); `nukoChatRunIds` carries runs left out of `runs` and ones from before that.
+ */
+export function botChatRunIds(projection: BotChatRunProjection): Set<string> {
+  return new Set([
+    ...(projection.nukoChatRunIds ?? []),
+    ...(projection.runs ?? []).flatMap((run) =>
+      run.nukoVisibility === undefined || run.nukoVisibility === "private" ? [] : [run.id],
+    ),
+    ...projection.messages.flatMap((message) =>
+      message.role === "user" && message.runId !== null && isBotChatReplyInput(message)
+        ? [message.runId]
+        : [],
+    ),
+  ]);
 }
 
 /**
- * Runs whose final reply a Bot's main chat shows: human-started/joined runs, their interrupted-turn
- * continuations, and wakes reporting that background or delegated work they launched ended. Progress
- * wakes, wakes of private runs and cancelled-work restart notices stay private; windowed snapshots
- * carry `nukoChatRunIds`.
+ * Runs that show only their final answer until the owner writes in them: ones that also report
+ * private work, and ones that began without him.
  */
-export function botChatRunIds(projection: BotChatRunProjection): Set<string> {
-  return botChatLineage(projection).runIds;
+export function botFinalAnswerOnlyRunIds(projection: BotChatRunProjection): Set<string> {
+  return new Set([
+    ...(projection.nukoFinalAnswerOnlyRunIds ?? []),
+    ...(projection.runs ?? []).flatMap((run) =>
+      run.nukoVisibility === "owner_final_only" || run.nukoOwnerJoinedItemId !== undefined
+        ? [run.id]
+        : [],
+    ),
+  ]);
 }
 
 export const BOT_FILE_MAX_CHARS = 64_000;

@@ -2008,6 +2008,8 @@ it.effect.each([
       );
       assert.isTrue(held?.queueHeld);
       assert.isTrue(held?.nukoWorkspaceHeld);
+      // The server that held it has read its last event by the time the next one recovers.
+      yield* TestClock.adjust("1 second");
       backgroundWork.pending = false;
       yield* orchestrator.recoverDelegatedTasks;
       const after = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(

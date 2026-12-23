@@ -2,22 +2,14 @@ import { NUKO_OWNER_RELAY_PREFIX, type RunId, type ThreadId } from "@t3tools/con
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-import {
-  type ContinuationRecordsReader,
-  nukoResolveRunContinuationContext,
-  nukoRunEndReplyOwner,
-} from "./notifications/messagedKind.ts";
-
 const MAX_CONTINUATION_HOPS = 20;
 const encodeRunIds = (runIds: ReadonlyArray<RunId>): string => JSON.stringify(runIds);
 
 /**
- * Runs whose final reply belongs in a Bot's main chat: human-started/joined runs, their interrupted-
- * turn continuations, and wakes reporting that background or delegated work they launched ended.
- * Progress wakes, wakes of private runs and cancelled-work restart notices stay private. Mirrors
- * `botChatRunIds`.
+ * `readNukoChatRunIds` for runs saved before a run carried `nukoVisibility`: it follows the links of
+ * restarts, resumes, ended background work and delegated tasks back to a message of the owner's.
  */
-export const readNukoChatRunIds = Effect.fnUntraced(function* (
+const readChatRunIdsFromBefore = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
   wantedRunIds: ReadonlyArray<RunId>,
@@ -158,12 +150,57 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
   return rows.map((row) => row.run_id);
 });
 
+export const readNukoChatRunIds = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  wantedRunIds: ReadonlyArray<RunId>,
+) {
+  if (wantedRunIds.length === 0) return [] as ReadonlyArray<RunId>;
+  const rows = yield* sql<{ readonly runId: RunId; readonly visibility: string | null }>`
+    SELECT run_id AS "runId", json_extract(payload_json, '$.nukoVisibility') AS visibility
+    FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${threadId} AND run_id IN (SELECT value FROM json_each(${encodeRunIds(wantedRunIds)}))
+  `;
+  const decided = new Map(
+    rows.flatMap(({ runId, visibility }) => (visibility === null ? [] : [[runId, visibility]])),
+  );
+  const before = new Set(
+    yield* readChatRunIdsFromBefore(
+      sql,
+      threadId,
+      wantedRunIds.filter((runId) => !decided.has(runId)),
+    ),
+  );
+  return wantedRunIds.filter((runId) =>
+    decided.has(runId) ? decided.get(runId) !== "private" : before.has(runId),
+  );
+});
+
+export const readNukoFinalAnswerOnlyRunIds = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  chatRunIds: ReadonlyArray<RunId>,
+) {
+  if (chatRunIds.length === 0) return [] as ReadonlyArray<RunId>;
+  const rows = yield* sql<{ readonly runId: RunId }>`
+    SELECT run_id AS "runId" FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${threadId} AND run_id IN (SELECT value FROM json_each(${encodeRunIds(chatRunIds)}))
+      AND (
+        json_extract(payload_json, '$.nukoVisibility') = 'owner_final_only'
+        OR json_extract(payload_json, '$.nukoOwnerJoinedItemId') IS NOT NULL
+        OR (
+          json_extract(payload_json, '$.nukoVisibility') IS NULL
+          AND json_extract(payload_json, '$.nukoMixedOriginWake') = 1
+        )
+      )
+  `;
+  return rows.map(({ runId }) => runId);
+});
+
 export const nukoChatOwnedSources = Effect.fnUntraced(function* <
   S extends { readonly runId: RunId },
-  E,
 >(
   sql: SqlClient.SqlClient,
-  records: ContinuationRecordsReader<E>,
   thread: {
     readonly id: ThreadId;
     readonly botConfig?: { readonly enabled: boolean } | null | undefined;
@@ -174,50 +211,15 @@ export const nukoChatOwnedSources = Effect.fnUntraced(function* <
   if (runIds.length < 2 || thread.botConfig?.enabled !== true) {
     return { sources, mixedOriginWake: false };
   }
-  const chatRunIds = new Set(
-    yield* readNukoChatRunIds(sql, thread.id, runIds).pipe(
-      Effect.orElseSucceed((): ReadonlyArray<RunId> => []),
-    ),
+  const shown = yield* readNukoChatRunIds(sql, thread.id, runIds).pipe(
+    Effect.orElseSucceed((): ReadonlyArray<RunId> => []),
   );
-  for (const runId of runIds) {
-    if (!chatRunIds.has(runId)) continue;
-    const owner = yield* nukoRunEndReplyOwner(records, thread.id, runId).pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
-    if (owner === "human") {
-      return {
-        sources: sources.filter((source) => source.runId === runId),
-        mixedOriginWake: true,
-      };
-    }
-  }
-  return { sources, mixedOriginWake: false };
-});
-
-export const readNukoFinalAnswerOnlyRunIds = Effect.fnUntraced(function* <E>(
-  sql: SqlClient.SqlClient,
-  records: ContinuationRecordsReader<E>,
-  threadId: ThreadId,
-  chatRunIds: ReadonlyArray<RunId>,
-) {
-  const finalAnswerOnly: Array<RunId> = [];
-  const lifted: Array<RunId> = [];
-  if (chatRunIds.length === 0) return { finalAnswerOnly, lifted };
-  const mixed = yield* sql<{ readonly ok: number }>`
-    SELECT 1 AS ok
-    FROM orchestration_v2_projection_runs
-    WHERE thread_id = ${threadId}
-      AND json_extract(payload_json, '$.nukoMixedOriginWake') = 1
-    LIMIT 1
-  `;
-  if (mixed.length === 0) return { finalAnswerOnly, lifted };
-  for (const runId of chatRunIds) {
-    const context = yield* nukoResolveRunContinuationContext(records, threadId, runId).pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
-    if (context === undefined) continue;
-    if (context.finalAnswerOnly) finalAnswerOnly.push(runId);
-    else if (context.chain.some((run) => run.nukoMixedOriginWake === true)) lifted.push(runId);
-  }
-  return { finalAnswerOnly, lifted };
+  const running = yield* sql<{ readonly runId: RunId }>`
+    SELECT run_id AS "runId" FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${thread.id} AND status = 'running' AND ${sql.in("run_id", runIds)}
+  `.pipe(Effect.orElseSucceed(() => []));
+  const named = shown[0] ?? running[0]?.runId;
+  return named === undefined
+    ? { sources, mixedOriginWake: false }
+    : { sources: sources.filter((source) => source.runId === named), mixedOriginWake: true };
 });

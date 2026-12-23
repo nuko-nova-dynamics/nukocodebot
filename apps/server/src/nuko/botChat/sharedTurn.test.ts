@@ -1,6 +1,7 @@
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  isBotChatReplyInput,
   MessageId,
   RunId,
   ThreadId,
@@ -8,7 +9,6 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
-import { nukoRunReplyOwnerFromTurnItems } from "../notifications/messagedKind.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { type NukoLinkedBotReply, NukoLinkedBotReplyHolder } from "./linkedReply.ts";
 import {
@@ -447,18 +447,7 @@ describe("a Bot's closing text", () => {
       assert.notInclude(note.text, "Both done.");
       const noteRun = RunId.make("run-note");
       const started = { ...note, id: note.messageId, runId: noteRun, role: "user" };
-      assert.strictEqual(
-        nukoRunReplyOwnerFromTurnItems([
-          {
-            type: "user_message",
-            status: "completed",
-            messageId: note.messageId,
-            createdBy: note.createdBy,
-            creationSource: note.creationSource,
-          } as never,
-        ]),
-        "other",
-      );
+      assert.isFalse(isBotChatReplyInput({ ...note, id: note.messageId }));
       const joined = world({
         messages: [
           started,

@@ -163,6 +163,7 @@ export const Thread = {
       readonly interactionMode?: ProviderInteractionMode;
       readonly branch?: string;
       readonly worktreePath?: string;
+      readonly bot?: true; // nuko:
     } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -180,6 +181,11 @@ export const Thread = {
         interactionMode: options.interactionMode ?? "default",
         branch: options.branch ?? null,
         worktreePath: options.worktreePath ?? null,
+        ...(options.bot === undefined
+          ? {}
+          : {
+              botConfig: { enabled: true, muteChildren: false },
+            }), // nuko:
         createdBy: "user",
         creationSource: "web",
       }),

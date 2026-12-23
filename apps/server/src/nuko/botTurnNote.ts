@@ -3,6 +3,7 @@ import {
   isBotRestartBackgroundWorkNoticeMessage,
   MessageId,
   NUKO_OWNER_QUOTE_MAX_CHARS,
+  type NukoAskingRun,
   NukoBotTurn,
   type NukoBotCandidate,
   type NukoBotGroupMeta,
@@ -56,7 +57,10 @@ type BotCaller =
     })
   | undefined;
 
-type BotTurnSource = { readonly nukoBotTurn?: NukoBotTurn };
+type BotTurnSource = {
+  readonly nukoBotTurn?: NukoBotTurn;
+  readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
+};
 
 const botName = (caller: NonNullable<BotCaller>) => caller.title.slice(0, 200);
 
@@ -253,16 +257,19 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
   readonly nukoSenderDevice?: string | undefined;
   readonly nukoAnswerBy?: "reply" | "tool" | undefined;
+  readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly nukoSenderDevice?: string;
   readonly nukoAnswerBy?: "reply" | "tool";
+  readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
   ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
   ...(source.nukoSenderDevice === undefined ? {} : { nukoSenderDevice: source.nukoSenderDevice }),
   ...(source.nukoAnswerBy === undefined ? {} : { nukoAnswerBy: source.nukoAnswerBy }),
+  ...(source.nukoAskingRuns === undefined ? {} : { nukoAskingRuns: source.nukoAskingRuns }),
 });
 
 export const nukoLinkedWorkerOrigin = (
@@ -325,6 +332,35 @@ export const nukoIsLinkedWorker = Effect.fn("Nuko.isLinkedWorker")(function* (
   );
 });
 
+const askingRunsOf = Effect.fn("Nuko.askingRunsOf")(
+  function* (
+    threads: BotTurnThreads,
+    caller: BotCaller,
+    linkedSender: OrchestrationV2LinkedSender | undefined,
+    target: WorkerTarget | undefined,
+  ) {
+    if (target === undefined || !nukoIsBot(target, true)) return [];
+    if (linkedSender !== undefined) {
+      const { asks } = yield* NukoLinkedBotReplyHolder;
+      if (linkedSender.nukoBot === undefined || asks === undefined) return [];
+      return yield* asks.ofMessage(target.id, linkedSender.environmentId, linkedSender.threadId);
+    }
+    if (!nukoIsBot(caller, true) || caller.id === target.id) return [];
+    const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+    const runId =
+      (scope._tag === "Some" ? scope.value.nukoCallerRun?.id : undefined) ??
+      (yield* activeRun(threads, caller.id));
+    if (runId == null) return [];
+    const { runs } = yield* threads.getThreadRecords(caller.id, ["runs"], { runIds: [runId] });
+    const waiting = runs.find((run) => run.id === runId)?.nukoAskingRuns ?? [];
+    return [
+      { botThreadId: caller.id, originRunId: runId },
+      ...waiting.filter((asking) => asking.botThreadId === target.id),
+    ];
+  },
+  Effect.orElseSucceed((): ReadonlyArray<NukoAskingRun> => []),
+);
+
 const incomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
   threads: BotTurnThreads,
   caller: BotCaller,
@@ -382,8 +418,12 @@ const answersByReply = Effect.fn("Nuko.answersByReply")(function* (
 export const nukoIncomingBotTurn = Effect.fnUntraced(function* (
   ...args: Parameters<typeof incomingBotTurn>
 ) {
-  const [, caller, linkedSender, target] = args;
-  const turn = yield* incomingBotTurn(...args);
+  const [threads, caller, linkedSender, target] = args;
+  const askingRuns = yield* askingRunsOf(threads, caller, linkedSender, target);
+  const turn = {
+    ...(yield* incomingBotTurn(...args)),
+    ...(askingRuns.length === 0 ? {} : { nukoAskingRuns: askingRuns }),
+  };
   return (yield* answersByReply(caller, linkedSender, target))
     ? { ...turn, nukoAnswerBy: "reply" as const }
     : turn;
@@ -524,17 +564,24 @@ export function nukoReadPeerTurnHeader(
 }
 
 export function nukoWithoutBotTurn<T extends object>(input: T): T {
-  if (!("nukoBotTurn" in input) && !("nukoBotGroup" in input) && !("nukoAnswerBy" in input))
+  if (
+    !("nukoBotTurn" in input) &&
+    !("nukoBotGroup" in input) &&
+    !("nukoAnswerBy" in input) &&
+    !("nukoAskingRuns" in input)
+  )
     return input;
   const {
     nukoBotTurn: _turn,
     nukoBotGroup: _group,
     nukoAnswerBy: _answerBy,
+    nukoAskingRuns: _askingRuns,
     ...rest
   } = input as T & {
     nukoBotTurn?: unknown;
     nukoBotGroup?: unknown;
     nukoAnswerBy?: unknown;
+    nukoAskingRuns?: unknown;
   };
   return rest as T;
 }

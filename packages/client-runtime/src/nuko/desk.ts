@@ -14,9 +14,6 @@ import { type BotGroups, botWorkersBoard } from "../state/threadGrouping.ts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import {
   type EnvironmentId,
-  botReplyNotificationOwner,
-  isBotChatReplyInput,
-  isBotPeerMessage,
   type NukoBotChatState,
   type NukoBotQuestion,
   type NukoInstructionsProposal,
@@ -643,74 +640,37 @@ export function indexOpensDesk(
   return threads.some((thread) => thread.archivedAt === null && nukoIsBot(thread));
 }
 
-type ReplyOwner = "human" | "peer" | "other";
-
 /**
- * The full message a Bot's preview was cut from: the latest human-facing one (a reply in a run a
- * person started, or a `send_to_user` message; mirrors messagedKind.ts on the server) whose own
- * preview is exactly `preview`. Null when none is, rather than a guess.
+ * The full message a Bot's preview was cut from: the latest one its chat with the owner shows (a
+ * reply in one of `chatRunIds`, or a `send_to_user` message) whose own preview is exactly `preview`.
+ * Null when none is, rather than a guess.
  */
 export function deskPreviewMessage(
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
   preview: string | undefined,
+  chatRunIds: ReadonlySet<string>,
 ): string | null {
   if (preview === undefined) return null;
   const ordered = turnItems.every((item) => typeof item.ordinal === "number")
     ? [...turnItems].sort((left, right) => left.ordinal - right.ordinal)
     : turnItems;
-  // The server decides who a reply answers within each run.
-  let owner: ReplyOwner | undefined;
-  let run: string | null = null;
-  let found: string | null = null;
-  const consider = (text: string) => {
-    if (text.trim() !== "" && nukoBotMessagePreview(text) === preview) found = text;
-  };
-  for (const item of ordered) {
-    if (item.runId !== null && item.runId !== run) {
-      run = item.runId;
-      owner = undefined;
-    }
-    if (item.type === "user_message") {
-      if (item.status !== "completed") continue;
-      const message = {
-        id: item.messageId,
-        createdBy: item.createdBy ?? "user",
-        creationSource: item.creationSource,
-        scheduledTaskId: item.scheduledTaskId,
-        senderThreadId: item.senderThreadId,
-        linkedSender: item.linkedSender,
-        nukoBotGroup: item.nukoBotGroup,
-      };
-      const next: ReplyOwner = isBotChatReplyInput(message)
-        ? "human"
-        : isBotPeerMessage(message)
-          ? "peer"
-          : "other";
-      if (next !== "other" || owner === undefined) owner = next;
-    } else if (
-      item.type === "user_input_request" &&
-      item.questionAnswer !== undefined &&
-      item.responseMode !== "message"
-    ) {
-      owner = "human";
-    } else if (item.type === "notification") {
-      if (item.source?.kind === "nuko_bot_group") continue;
-      owner = botReplyNotificationOwner(item.id) ?? owner ?? "other";
-    } else if (item.type === "assistant_message") {
-      if (
-        owner === "human" &&
-        item.status === "completed" &&
-        item.streaming !== true &&
-        (item.phase === undefined || item.phase === "final_answer") &&
-        item.delivery !== "async" &&
-        item.textOmitted !== true
-      ) {
-        consider(item.text);
-      }
-    } else if (item.type === "dynamic_tool" && item.status === "completed") {
+  const texts = ordered.flatMap((item) => {
+    if (item.type === "dynamic_tool" && item.status === "completed") {
       const sent = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
-      if (sent !== undefined) consider(sent);
+      return sent === undefined ? [] : [sent];
     }
-  }
-  return found;
+    return item.type === "assistant_message" &&
+      item.runId !== null &&
+      chatRunIds.has(item.runId) &&
+      item.status === "completed" &&
+      item.streaming !== true &&
+      (item.phase === undefined || item.phase === "final_answer") &&
+      item.delivery !== "async" &&
+      item.textOmitted !== true
+      ? [item.text]
+      : [];
+  });
+  return (
+    texts.findLast((text) => text.trim() !== "" && nukoBotMessagePreview(text) === preview) ?? null
+  );
 }

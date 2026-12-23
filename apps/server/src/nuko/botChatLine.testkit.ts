@@ -120,6 +120,7 @@ export const world = (
       readonly ordinal: number;
       readonly userMessageId?: MessageId;
       readonly restartContinuationOfRunId?: RunId;
+      readonly nukoVisibility?: "private" | "owner_final_only" | "owner";
       readonly backgroundContinuationOfRunId?: RunId;
       readonly requestedAt?: DateTime.Utc;
       readonly startedAt?: DateTime.Utc | null;

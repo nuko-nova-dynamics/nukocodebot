@@ -590,6 +590,15 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         sequence,
         cacheKey,
         documentKey,
+        // nuko: the runs a Bot's chat shows, with the input that brought the owner into one.
+        chatRuns: isBot
+          ? yield* sql<{ readonly run_id: string; readonly joined_by: string | null }>`
+              SELECT run_id, json_extract(payload_json, '$.nukoOwnerJoinedItemId') AS joined_by
+              FROM orchestration_v2_projection_runs
+              WHERE thread_id = ${threadId}
+                AND json_extract(payload_json, '$.nukoVisibility') IN ('owner', 'owner_final_only')
+            `
+          : [],
       };
     },
     (effect) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
@@ -680,6 +689,13 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         const excludedPositions = new Set<number>();
         const includeSystem = input.includeBotSystemActivity === true;
         const ownerByRun = new Map<string, "human" | "peer" | "system">();
+        const chatRuns = new Map(
+          (data.chatRuns ?? []).map((run) => [run.run_id, run.joined_by] as const),
+        );
+        /** Whether the chat shows the run from this input on, whoever sent the input. */
+        const showsFrom = (runId: string, itemId: string) =>
+          ownerByRun.get(runId) === "human" ||
+          (chatRuns.has(runId) && [null, itemId].includes(chatRuns.get(runId)!));
         const isHiddenRun = (runId: string) => {
           const owner = ownerByRun.get(runId);
           return owner === "peer" || (!includeSystem && owner !== "human");
@@ -715,11 +731,19 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               if (isBotPeerMessage(msg)) {
                 excludedPositions.add(payload.position);
                 if (payload.runId !== null)
-                  ownerByRun.set(payload.runId, isBotChatReplyInput(msg) ? "human" : "peer");
+                  ownerByRun.set(
+                    payload.runId,
+                    isBotChatReplyInput(msg) || showsFrom(payload.runId, item.id)
+                      ? "human"
+                      : "peer",
+                  );
               } else if (isBotSystemMessage(msg) || msg.scheduledTaskId !== undefined) {
                 if (!includeSystem) excludedPositions.add(payload.position);
-                if (payload.runId !== null && ownerByRun.get(payload.runId) !== "human") {
-                  ownerByRun.set(payload.runId, "system");
+                if (payload.runId !== null) {
+                  ownerByRun.set(
+                    payload.runId,
+                    showsFrom(payload.runId, item.id) ? "human" : "system",
+                  );
                 }
               } else if (
                 isFirstUserMessage &&

@@ -6,15 +6,20 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Cause from "effect/Cause";
 import type * as Duration from "effect/Duration";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import type * as SqlClient from "effect/sql/SqlClient";
 
+import type * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
+import type * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts";
+import type * as ThreadManagementService from "../../src/orchestration-v2/ThreadManagementService.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
 import { summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
-import type { StepFailed } from "./Report.ts";
+import { StepFailed } from "./Report.ts";
 import {
   type CallReply,
   type CallView,
@@ -29,7 +34,20 @@ export type RunStatusSpec = OrchestrationV2Run["status"] | `${OrchestrationV2Run
 
 export type RejectionTag = Orchestrator.OrchestratorV2Error["_tag"];
 
+/** The story's own server, for a step that calls it the way a tool or a service does. */
+export type StoryServices =
+  | EventSink.EventSinkV2
+  | Orchestrator.OrchestratorV2
+  | ProjectionStore.ProjectionStoreV2
+  | SqlClient.SqlClient
+  | ThreadManagementService.ThreadManagementService;
+
 export type Step =
+  | {
+      readonly _tag: "Perform";
+      readonly label: string;
+      readonly effect: Effect.Effect<void, StepFailed, StoryServices>;
+    }
   | { readonly _tag: "When"; readonly commands: ReadonlyArray<CommandBuilder> }
   | { readonly _tag: "Rejected"; readonly errorTag: RejectionTag; readonly message?: RegExp }
   | { readonly _tag: "Call"; readonly op: ProviderOp; readonly args?: unknown }
@@ -66,6 +84,7 @@ export type Step =
       readonly threadId: ThreadId;
       readonly expected: boolean;
     }
+  | { readonly _tag: "TurnReached"; readonly threadId: ThreadId; readonly text: RegExp }
   | { readonly _tag: "ResumeQueuedRuns" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
@@ -83,6 +102,16 @@ export const anyProvider = makeProviderOps();
 export const when = (...commands: readonly [CommandBuilder, ...Array<CommandBuilder>]): Step => ({
   _tag: "When",
   commands,
+});
+
+/** Runs `effect` against the story's server, then everything it set off. */
+export const perform = <A, E>(label: string, effect: Effect.Effect<A, E, StoryServices>): Step => ({
+  _tag: "Perform",
+  label,
+  effect: effect.pipe(
+    Effect.asVoid,
+    Effect.catchCause((cause) => Effect.fail(new StepFailed({ message: Cause.pretty(cause) }))),
+  ),
 });
 
 /** Dispatch errors only differ by cause, so they need a message pattern. */
@@ -192,6 +221,13 @@ export const turnStarts = (
     emit(ProviderEvents.turnRunning(threadId)),
   ];
 };
+
+/** `turnStarts` for the turn that matches `text`; turns queued before it end without a word. */
+export const turnReached = (threadId: ThreadId, text: RegExp): Step => ({
+  _tag: "TurnReached",
+  threadId,
+  text,
+});
 
 /** The provider receives an interrupt for `threadId`'s turn, accepts it, and confirms it. */
 export const turnInterrupts = (

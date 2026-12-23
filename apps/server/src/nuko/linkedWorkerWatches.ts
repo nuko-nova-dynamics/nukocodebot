@@ -35,6 +35,7 @@ import {
   NukoLinkedReplyNotSavedError,
   nukoOwnsLinkedWorker,
 } from "./botChat/linkedReply.ts";
+import { makeLinkedAsks } from "./botChat/linkedAsks.ts";
 import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
 import { NukoAskSourceHolder } from "./botChat/askSource.ts";
 import { makeNukoAskSourcePort } from "./askSourcePort.ts";
@@ -703,6 +704,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const moveSql = yield* workerMoveStore.pipe(Effect.orDie);
       const linkedReply = yield* NukoLinkedBotReplyHolder;
       linkedReply.environmentId = yield* environment.getEnvironmentId;
+      linkedReply.asks = makeLinkedAsks(moveSql);
       const botRelay = makeBotRelaySyncer({
         homeEnvironmentId: linkedReply.environmentId,
         sql: moveSql,

@@ -263,6 +263,48 @@ export const ProviderEvents = {
     ),
 
   /** `retainRequests` names runtime requests that outlive the turn, such as a child's question. */
+  /** A finished tool call, such as a T3 Code tool's, as the provider reports it. */
+  toolCompleted: (
+    threadId: ThreadId,
+    call: { readonly toolName: string; readonly input: unknown; readonly output: unknown },
+  ) =>
+    builder(
+      threadId,
+      `tool ${call.toolName}`,
+      Effect.fn("Story.Provider.toolCompleted")(function* (turn, ctx) {
+        const { turnItems } = yield* projectionOf(ctx.orchestrator, turn.threadId);
+        const now = yield* DateTime.now;
+        const itemId = TurnItemId.make(`item:${ctx.nextMessageId("tool")}`);
+        return {
+          events: [
+            {
+              type: "turn_item.updated",
+              driver: turn.driver,
+              turnItem: {
+                id: itemId,
+                threadId: turn.threadId,
+                runId: turn.runId,
+                nodeId: turn.rootNodeId,
+                providerThreadId: turn.providerThreadId,
+                providerTurnId: turn.providerTurnId,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: Math.max(0, ...turnItems.map((item) => item.ordinal)) + 1,
+                status: "completed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "dynamic_tool",
+                ...call,
+              },
+            },
+          ],
+          ingested: (event) => event.type === "turn-item.updated" && event.payload.id === itemId,
+        };
+      }),
+    ),
+
   turnCompleted: (
     threadId: ThreadId,
     options: {

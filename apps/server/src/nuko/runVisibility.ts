@@ -1,0 +1,324 @@
+import {
+  EventId,
+  isBotChatReplyInput,
+  isBotRestartBackgroundWorkNoticeMessage,
+  type MessageId,
+  type NukoAskingRun,
+  nukoIsBot,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as Effect from "effect/Effect";
+import type { SqlClient } from "effect/sql/SqlClient";
+
+import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
+
+type Visibility = NonNullable<OrchestrationV2Run["nukoVisibility"]>;
+type RunEvent = Extract<OrchestrationV2DomainEvent, { type: "run.created" | "run.updated" }>;
+type ItemEvent = Extract<OrchestrationV2DomainEvent, { type: "turn-item.updated" }>;
+
+interface Held {
+  readonly visibility: Visibility;
+  readonly ownerWaits: boolean;
+  readonly askingRuns: ReadonlyArray<NukoAskingRun>;
+}
+
+const ORDER: ReadonlyArray<Visibility> = ["private", "owner_final_only", "owner"];
+const highest = (values: ReadonlyArray<Visibility>): Visibility =>
+  ORDER[Math.max(0, ...values.map((value) => ORDER.indexOf(value)))]!;
+
+const ENDED: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
+
+const nukoUniqueAskingRuns = (
+  askingRuns: ReadonlyArray<NukoAskingRun>,
+): ReadonlyArray<NukoAskingRun> => [
+  ...new Map(askingRuns.map((run) => [`${run.botThreadId} ${run.originRunId}`, run])).values(),
+];
+
+const isRunEvent = (event: OrchestrationV2DomainEvent): event is RunEvent =>
+  event.type === "run.created" || event.type === "run.updated";
+
+const isInputEvent = (event: OrchestrationV2DomainEvent): event is ItemEvent =>
+  event.type === "turn-item.updated" &&
+  event.payload.runId !== null &&
+  (event.payload.type === "user_input_request"
+    ? event.payload.questionAnswer !== undefined && event.payload.responseMode !== "message"
+    : (event.payload.type === "user_message" || event.payload.type === "notification") &&
+      event.payload.status === "completed");
+
+const withVisibility = (
+  run: OrchestrationV2Run,
+  { visibility, ownerWaits, askingRuns }: Held,
+): OrchestrationV2Run => {
+  const {
+    nukoAskingRuns: _askingRuns,
+    nukoOwnerJoinedItemId: _joined,
+    nukoOwnerWaits: _ownerWaits,
+    ...rest
+  } = run;
+  const waiting = nukoUniqueAskingRuns(askingRuns);
+  return {
+    ...rest,
+    nukoVisibility: visibility,
+    ...(ownerWaits && visibility === "private" ? { nukoOwnerWaits: true as const } : {}),
+    ...(waiting.length === 0 ? {} : { nukoAskingRuns: waiting }),
+  };
+};
+
+export const makeNukoRunVisibility = (
+  sql: SqlClient,
+  projections: Pick<
+    ProjectionStore.ProjectionStoreV2["Service"],
+    "getThreadRecords" | "findThread"
+  >,
+) => {
+  const bots = new Map<ThreadId, boolean>();
+
+  const stamp = Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
+    if (!events.some((event) => isRunEvent(event) || isInputEvent(event))) return events;
+
+    const runs = new Map<RunId, OrchestrationV2Run>();
+    const messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
+    for (const event of events) {
+      if (event.type === "message.updated") messages.set(event.payload.id, event.payload);
+      if (event.type === "thread.created") bots.set(event.threadId, nukoIsBot(event.payload, true));
+    }
+
+    const isBot = Effect.fnUntraced(function* (threadId: ThreadId) {
+      const known = bots.get(threadId);
+      if (known !== undefined) return known;
+      const bot = nukoIsBot(yield* projections.findThread(threadId), true);
+      if (bots.size >= 2_000) bots.clear();
+      bots.set(threadId, bot);
+      return bot;
+    });
+    const readRun = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
+      const known = runs.get(runId);
+      if (known !== undefined) return known;
+      const stored = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
+      return stored.runs.find((run) => run.id === runId);
+    });
+    const storedOn = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
+      const run = yield* readRun(threadId, runId);
+      if (run === undefined) return [];
+      const visibility: Visibility =
+        run.nukoVisibility === undefined
+          ? (yield* readNukoChatRunIds(sql, threadId, [runId])).length > 0
+            ? "owner"
+            : "private"
+          : run.nukoOwnerJoinedItemId === undefined
+            ? run.nukoVisibility
+            : "owner";
+      return [
+        {
+          visibility,
+          ownerWaits: run.nukoOwnerWaits === true,
+          askingRuns: run.nukoAskingRuns ?? [],
+        } satisfies Held,
+      ];
+    });
+    const handedOnBy = (threadId: ThreadId, runId: RunId) =>
+      storedOn(threadId, runId).pipe(
+        Effect.map((found) =>
+          found.map((source) =>
+            source.ownerWaits ? { ...source, visibility: "owner" as const } : source,
+          ),
+        ),
+      );
+
+    const broughtBy = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      message: OrchestrationV2ConversationMessage,
+      run?: OrchestrationV2Run,
+    ) {
+      const outcome = message.notification?.outcome;
+      const background =
+        outcome === undefined || outcome === "updated"
+          ? undefined
+          : run?.backgroundContinuationOfRunId;
+      const delegated = message.delegatedCompletion?.parentRunId;
+      const askingRuns = message.nukoAskingRuns ?? [];
+      const sources = [
+        ...(background === undefined ? [] : [background]),
+        ...(delegated === undefined ? [] : [delegated]),
+        ...askingRuns.flatMap((asking) =>
+          asking.botThreadId === threadId ? [asking.originRunId] : [],
+        ),
+      ];
+      const handedOn = (yield* Effect.forEach(sources, (source) =>
+        handedOnBy(threadId, source),
+      )).flat();
+      const visibility = isBotChatReplyInput(message)
+        ? ("owner" as const)
+        : highest(handedOn.map((source) => source.visibility));
+      const closingTextGoesToSender = message.nukoAnswerBy === "reply";
+      return {
+        visibility: closingTextGoesToSender ? "private" : visibility,
+        ownerWaits: closingTextGoesToSender && visibility !== "private",
+        askingRuns: [
+          ...handedOn.flatMap((source) => source.askingRuns),
+          ...askingRuns.filter((asking) => asking.botThreadId !== threadId),
+        ],
+      } satisfies Held;
+    });
+
+    const decide = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+      const { threadId, userMessageId } = run;
+      const starter =
+        messages.get(userMessageId) ??
+        (yield* projections.getThreadRecords(threadId, ["messages"], {
+          messageIds: [userMessageId],
+        })).messages.find((message) => message.id === userMessageId);
+      const onlyReportsStoppedWork =
+        run.restartBackgroundWorkOnly === true ||
+        (starter !== undefined && isBotRestartBackgroundWorkNoticeMessage(starter));
+      const resumed =
+        (onlyReportsStoppedWork ? undefined : run.restartContinuationOfRunId) ??
+        run.usageLimitContinuationOfRunId ??
+        run.manualContinuationOfRunId;
+      const sources = [
+        ...(resumed === undefined ? [] : yield* storedOn(threadId, resumed)),
+        ...(starter === undefined ? [] : [yield* broughtBy(threadId, starter, run)]),
+      ];
+      const visibility = highest(sources.map((source) => source.visibility));
+      return {
+        visibility:
+          visibility === "owner" && run.nukoMixedOriginWake === true
+            ? "owner_final_only"
+            : visibility,
+        ownerWaits: sources.some((source) => source.ownerWaits),
+        askingRuns: sources.flatMap((source) => source.askingRuns),
+      } satisfies Held;
+    });
+
+    const stamped = Effect.fnUntraced(function* (event: RunEvent) {
+      const run = event.payload;
+      const stored = yield* readRun(event.threadId, run.id);
+      if (stored === undefined) {
+        if (ENDED.has(run.status)) return run;
+        return withVisibility(run, yield* decide(run));
+      }
+      const starts =
+        stored.status === "queued" && run.status !== "queued" && !ENDED.has(run.status);
+      const now = starts ? [yield* decide(run)] : [];
+      const known = [stored.nukoVisibility, run.nukoVisibility].filter(
+        (visibility) => visibility !== undefined,
+      );
+      if (known.length === 0 && now.length === 0) return run;
+      return {
+        ...withVisibility(run, {
+          visibility: highest([...known, ...now.map((source) => source.visibility)]),
+          ownerWaits:
+            stored.nukoOwnerWaits === true ||
+            run.nukoOwnerWaits === true ||
+            now.some((source) => source.ownerWaits),
+          askingRuns: [
+            ...(stored.nukoAskingRuns ?? []),
+            ...(run.nukoAskingRuns ?? []),
+            ...now.flatMap((source) => source.askingRuns),
+          ],
+        }),
+        ...(stored.nukoOwnerJoinedItemId === undefined
+          ? {}
+          : { nukoOwnerJoinedItemId: stored.nukoOwnerJoinedItemId }),
+      };
+    });
+
+    const joinedBy = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      item: OrchestrationV2TurnItem,
+    ) {
+      if (item.runId === null) return undefined;
+      const run = yield* readRun(threadId, item.runId);
+      if (run === undefined) return undefined;
+      let brought: Held = { visibility: "owner", ownerWaits: false, askingRuns: [] };
+      if (item.type !== "user_input_request") {
+        const isItems = (message: OrchestrationV2ConversationMessage) =>
+          (item.type === "user_message" && message.id === item.messageId) ||
+          IdAllocator.derive.userTurnItem({ messageId: message.id }) === item.id;
+        const message =
+          [...messages.values()].find(isItems) ??
+          (yield* projections.getThreadRecords(threadId, ["messages"], {
+            messageRunIds: [run.id],
+            messageRoles: ["user"],
+          })).messages.find(isItems);
+        if (message === undefined || message.id === run.userMessageId) return undefined;
+        brought = yield* broughtBy(threadId, message);
+      }
+      const askingRuns = nukoUniqueAskingRuns([
+        ...(run.nukoAskingRuns ?? []),
+        ...brought.askingRuns,
+      ]);
+      const before = run.nukoVisibility ?? "private";
+      const joins =
+        brought.visibility !== "private" &&
+        before !== "owner" &&
+        run.nukoOwnerJoinedItemId === undefined;
+      const ownerWaits =
+        !joins && before === "private" && (run.nukoOwnerWaits === true || brought.ownerWaits);
+      if (
+        !joins &&
+        ownerWaits === (run.nukoOwnerWaits === true) &&
+        askingRuns.length === (run.nukoAskingRuns?.length ?? 0)
+      )
+        return undefined;
+      return {
+        ...withVisibility(run, {
+          visibility: joins && before === "private" ? brought.visibility : before,
+          ownerWaits,
+          askingRuns,
+        }),
+        ...(joins
+          ? { nukoOwnerJoinedItemId: item.id }
+          : run.nukoOwnerJoinedItemId === undefined
+            ? {}
+            : { nukoOwnerJoinedItemId: run.nukoOwnerJoinedItemId }),
+      };
+    });
+
+    const out: Array<OrchestrationV2DomainEvent> = [];
+    for (const event of events) {
+      if (isRunEvent(event) && (yield* isBot(event.threadId))) {
+        const payload = yield* stamped(event);
+        runs.set(payload.id, payload);
+        out.push({ ...event, payload });
+        continue;
+      }
+      out.push(event);
+      if (!isInputEvent(event) || !(yield* isBot(event.threadId))) continue;
+      const run = yield* joinedBy(event.threadId, event.payload);
+      if (run === undefined) continue;
+      runs.set(run.id, run);
+      out.push({
+        id: EventId.make(`${event.id}:nuko-visibility`),
+        type: "run.updated",
+        threadId: event.threadId,
+        runId: run.id,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: event.occurredAt,
+        payload: run,
+      });
+    }
+    return out;
+  });
+  return (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
+    stamp(events).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("Could not decide whether a Bot's turn shows to the owner.", {
+          cause,
+        }).pipe(Effect.as(events)),
+      ),
+    );
+};
