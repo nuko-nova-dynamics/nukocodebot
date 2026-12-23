@@ -700,9 +700,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 37,
     bot: "Acme",
-    disposition: "one_yes_covers",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 12, deletions: 2 }] }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 38,
@@ -791,9 +791,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 45,
     bot: "Acme",
-    disposition: "one_yes_covers",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 20, deletions: 4 }] }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 46,
@@ -905,16 +905,16 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 62,
     bot: "Acme",
-    disposition: "one_yes_covers",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 25, deletions: 4 }] }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 63,
     bot: "Acme",
-    disposition: "one_yes_covers",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 10, deletions: 2 }] }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 64,
@@ -1160,8 +1160,8 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       non_pr_merge_card: 16,
       already_fixed_prior: 10,
       removed_by_pr1_pr2: 13,
-      kept_gated_risky: 36,
-      one_yes_covers: 5,
+      kept_gated_risky: 40,
+      one_yes_covers: 1,
     });
   });
 

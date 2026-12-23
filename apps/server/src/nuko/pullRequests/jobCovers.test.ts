@@ -20,10 +20,10 @@ const merges = (
 const COVERED = [
   "src/auth/rememberMe.tsx",
   "src/auth/session.ts",
-  "convex/crm/linksAccess.ts",
+  "src/linkedAuth.ts",
   "packages/ops/src/signin/clerk-oauth.ts",
   "mobile/app.config.ts",
-  "eas.json",
+  "mobile/app.json",
 ];
 
 it("lets one yes to the job cover sign-in code and app settings", () => {
@@ -168,4 +168,40 @@ it("keeps every file with a money, refund, giving or donor name with the owner, 
     }
   assert.isTrue(merges("src/plain.ts"));
   assert.isTrue(merges("src/plain.ts", { kind: "bugfix" }));
+});
+
+it("covers sign-in code, not code that decides who may do what", () => {
+  for (const path of [
+    "convex/lib/access.ts",
+    "src/auth/permissions.ts",
+    "src/auth/rbac.ts",
+    "src/auth/acl.ts",
+    "src/auth/userRoles.ts",
+    "src/auth/pairing.ts",
+    "src/auth/ApproveDevice.tsx",
+    "src/auth/authorization.ts",
+    "src/auth/authz.ts",
+    "src/authors/access.ts",
+  ])
+    assert.isFalse(merges(path), path);
+});
+
+it("covers no sign-in file in Nuko's own repository", () => {
+  const inRepository = (repository: string, path: string) =>
+    nukoMergeGate({
+      ...lowRisk,
+      files: [{ path, additions: 1, deletions: 1 }],
+      changedFiles: 1,
+      taskGrant: { kind: "owner" },
+      url: `https://github.com/acme/${repository}/pull/7`,
+    }).autoMerge;
+  for (const path of ["src/auth/session.ts", "apps/desktop/src/DesktopLocalEnvironmentAuth.ts"]) {
+    assert.isTrue(inRepository("site", path), path);
+    assert.isFalse(inRepository("nukocodebot", path), path);
+  }
+});
+
+it("leaves store and build settings with the owner", () => {
+  for (const path of ["eas.json", "mobile/eas.json", "android/build.gradle", "build.gradle.kts"])
+    assert.isFalse(merges(path), path);
 });

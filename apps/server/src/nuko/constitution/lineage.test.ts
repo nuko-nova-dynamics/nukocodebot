@@ -1300,6 +1300,7 @@ describe("Nuko constitution authority and lineage", () => {
       ["Fix login, you don't need to ask me, merge when green.", false],
       ["Fix login, merge when green, ask me first about deploying.", false],
       ["Fix login. Check CI before merging.", false],
+      ["Check the tests with me before merging", true],
     ] as const)
       expect(
         deriveTaskGrantFromOwnerTurn({ ...base, byOwner: true, ownerMessage })?.mergeWithheld,

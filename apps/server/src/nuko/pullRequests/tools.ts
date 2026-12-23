@@ -560,6 +560,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   const grantStatus = grantStatusOf(taskGrant);
   const gate = nukoMergeGate({
     ...facts,
+    url: facts.url || input.pullRequestUrl,
     codexApproved: input.codexApproved,
     reviewedSha: input.reviewedSha,
     reviewedBase: input.reviewedBase,
