@@ -318,6 +318,10 @@ it.effect("tries an idea again when its verifier never answered, and not when it
       yield* remember(failed, "imp-older");
       yield* idea(day(13), NO_ANSWER, "imp-old");
       yield* remember(NO_ANSWER, "imp-old");
+      const late = "Experiment timed out after 24h without completion.";
+      yield* idea(day(14), late, "imp-late");
+      yield* sql`UPDATE nuko_rsi_improvements SET holdout_passed = NULL WHERE id = 'imp-late'`;
+      yield* remember(late, "imp-late");
       yield* rsi.reconcile();
       const tried = (yield* rsi.getBotSnapshot(BOT)).improvements.filter(
         ({ stage }) => stage !== "rejected",
@@ -376,7 +380,7 @@ it.effect("says that a server has no model to read with, without calling the sta
       assert.deepEqual([...(yield* stagesOn(11))], []);
       yield* reportSilentStages(sql, day(11));
       assert.lengthOf(yield* wakes, 0);
-      yield* correction(day(3));
+      yield* sql`UPDATE nuko_rsi_corrections_read SET has_read = 1`;
       assert.deepEqual([...(yield* stagesOn(11))], ["corrections"]);
     }),
   ),

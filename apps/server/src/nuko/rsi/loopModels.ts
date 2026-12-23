@@ -9,6 +9,12 @@ import type { ToolFreeModel } from "./toolFreeModel.ts";
 
 const decodeModel = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
 
+export const nextModel = (
+  models: ReadonlyArray<ModelSelection>,
+  lastAsked: string | null,
+): ModelSelection | null =>
+  models[(models.findLastIndex(({ model }) => model === lastAsked) + 1) % models.length] ?? null;
+
 export const loopModels = Effect.fn("RsiLoop.models")(function* (
   sql: SqlClient.SqlClient,
   model: Pick<ToolFreeModel, "providers" | "usable">,

@@ -259,3 +259,33 @@ it.effect("reads an answer's own text, not how it is stored, when it looks for p
     }),
   ),
 );
+
+it.effect("drops the record of a shared card once a Bot with a copy of it must forget it", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const other = ThreadId.make("bot:other");
+      const id = yield* card("Use the lighthouse photo for Mira?", { option: 0 }, START - DAY);
+      yield* sql`INSERT INTO nuko_bot_questions (question_id, bot_thread_id, created_at, question,
+          options_json, status, shared_json)
+        SELECT 'copy', ${other}, created_at, question, options_json, 'shared',
+          ${JSON.stringify({ questionId: id })} FROM nuko_bot_questions WHERE question_id = ${id}`;
+      const count = Effect.map(sql`SELECT 1 FROM nuko_card_outcomes`, (rows) => rows.length);
+      yield* recordCardOutcomes(sql, START);
+      assert.strictEqual(yield* count, 1);
+      yield* addMemoryControlRule(
+        {
+          botThreadId: other,
+          mode: "forget",
+          claim: "the lighthouse photo for Mira",
+          createdBy: "owner",
+          reason: "The owner asked to forget it",
+          createdAtMs: START + DAY,
+        },
+        sql,
+      );
+      yield* recordCardOutcomes(sql, START + DAY);
+      assert.strictEqual(yield* count, 0);
+    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+  ),
+);

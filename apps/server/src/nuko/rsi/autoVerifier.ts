@@ -21,6 +21,7 @@ const APPROVE_KIND = "approve";
 const REJECT_KIND = "reject";
 const FIELD_MAX_CHARS = 2_000;
 const PROMPT_MAX_CHARS = 16_000;
+const CHARS_PER_TOKEN = 4;
 const RESPONSE_TIMEOUT: DayReviewGenerationInput["responseTimeout"] = "2 minutes";
 
 export type RsiAutoVerifierGenerate = (input: {
@@ -47,20 +48,6 @@ const usdCostOf = (usage: TextGenerationUsage) =>
     : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) > 0
       ? undefined
       : null;
-
-const plus = (before: TextGenerationUsage, now: TextGenerationUsage): TextGenerationUsage => ({
-  inputTokens: (before.inputTokens ?? 0) + (now.inputTokens ?? 0),
-  outputTokens: (before.outputTokens ?? 0) + (now.outputTokens ?? 0),
-  ...(before.costUsd === undefined && now.costUsd === undefined
-    ? {}
-    : { costUsd: (before.costUsd ?? 0) + (now.costUsd ?? 0) }),
-});
-
-const paid = (usage: TextGenerationUsage) => ({
-  inputTokens: usage.inputTokens ?? 0,
-  outputTokens: usage.outputTokens ?? 0,
-  usdCost: usdCostOf(usage),
-});
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
@@ -135,7 +122,7 @@ export interface RsiAutoVerifierDeps {
   readonly currentPolicy: (
     item: RsiImprovement,
   ) => Effect.Effect<Readonly<Record<string, unknown>> | null, NukoRsiError>;
-  readonly modelsFor: (item: RsiImprovement) => Effect.Effect<ReadonlyArray<ModelSelection>>;
+  readonly modelFor: (item: RsiImprovement) => Effect.Effect<ModelSelection | null>;
   readonly generate: RsiAutoVerifierGenerate;
 }
 
@@ -147,8 +134,8 @@ export const makeRsiAutoVerifier =
   ): Effect.Effect<RsiVerifierRunResult, NukoRsiError> =>
     Effect.gen(function* () {
       const requestedAtMs = yield* Clock.currentTimeMillis;
-      const selections = yield* deps.modelsFor(item);
-      if (selections.length === 0) {
+      const selection = yield* deps.modelFor(item);
+      if (selection === null) {
         return yield* new NukoRsiError({
           message:
             "No non-Claude model can verify for this Bot here (the Bot must be live; checked its own model, the enabled dream routines' models, then Ember and DeepSeek Flash, skipping any that is unavailable).",
@@ -161,42 +148,56 @@ export const makeRsiAutoVerifier =
         });
       }
       let usage: TextGenerationUsage = {};
-      const problems: Array<string> = [];
-      for (const selection of selections) {
-        const before = usage;
-        const name = `${selection.instanceId}/${selection.model}`;
-        onUsage?.({ model: selection.model, ...paid(usage) });
-        const answer = yield* deps
-          .generate({
-            modelSelection: selection,
-            prompt,
-            responseTimeout: RESPONSE_TIMEOUT,
-            onUsage: (reported) => {
-              usage = plus(before, reported);
-              onUsage?.({ model: selection.model, ...paid(usage) });
-            },
-          })
-          .pipe(Effect.result);
-        if (answer._tag === "Failure") {
-          problems.push(`${name}: ${answer.failure.detail}`);
-          continue;
-        }
-        const parsed = parseRsiAutoVerifierAnswer(answer.success.findings);
-        if (parsed === null) {
-          problems.push(`${name} returned no single approve or reject verdict.`);
-          continue;
-        }
-        return {
-          verdict: parsed.verdict,
-          verifierThreadId: rsiAutoVerifierId(item.id, requestedAtMs),
-          verifierModel: selection.model,
-          notes: parsed.notes,
-          verifierRunRequestedAtIso: DateTime.formatIso(DateTime.makeUnsafe(requestedAtMs)),
-          inputTokens: usage.inputTokens ?? 0,
-          outputTokens: usage.outputTokens ?? 0,
-          cachedTokens: 0,
-          usdCost: usdCostOf(usage),
-        } satisfies RsiVerifierRunResult;
+      onUsage?.({ model: selection.model, usdCost: null });
+      const answer = yield* deps
+        .generate({
+          modelSelection: selection,
+          prompt,
+          responseTimeout: RESPONSE_TIMEOUT,
+          onUsage: (reported) => {
+            usage = reported;
+            onUsage?.({
+              model: selection.model,
+              inputTokens: reported.inputTokens,
+              outputTokens: reported.outputTokens,
+              usdCost: usdCostOf(reported),
+            });
+          },
+        })
+        .pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              if (usage.inputTokens === undefined && usage.costUsd === undefined)
+                onUsage?.({
+                  model: selection.model,
+                  inputTokens: Math.ceil(prompt.length / CHARS_PER_TOKEN),
+                  outputTokens: 0,
+                  usdCost: 0,
+                });
+            }),
+          ),
+          Effect.mapError(
+            (error) =>
+              new NukoRsiError({
+                message: `${selection.instanceId}/${selection.model}: ${error.detail}`,
+              }),
+          ),
+        );
+      const parsed = parseRsiAutoVerifierAnswer(answer.findings);
+      if (parsed === null) {
+        return yield* new NukoRsiError({
+          message: `${selection.instanceId}/${selection.model} returned no single approve or reject verdict.`,
+        });
       }
-      return yield* new NukoRsiError({ message: problems.join(" ") });
+      return {
+        verdict: parsed.verdict,
+        verifierThreadId: rsiAutoVerifierId(item.id, requestedAtMs),
+        verifierModel: selection.model,
+        notes: parsed.notes,
+        verifierRunRequestedAtIso: DateTime.formatIso(DateTime.makeUnsafe(requestedAtMs)),
+        inputTokens: usage.inputTokens ?? 0,
+        outputTokens: usage.outputTokens ?? 0,
+        cachedTokens: 0,
+        usdCost: usdCostOf(usage),
+      } satisfies RsiVerifierRunResult;
     });

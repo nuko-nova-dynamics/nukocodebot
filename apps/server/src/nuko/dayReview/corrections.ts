@@ -177,6 +177,8 @@ export const ensureCorrectionTables = Effect.fn("Corrections.ensureTables")(func
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN failures INTEGER NOT NULL DEFAULT 0`;
   if (yield* missing("nuko_rsi_corrections_read", "problem"))
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN problem TEXT`;
+  if (yield* missing("nuko_rsi_corrections_read", "has_read"))
+    yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN has_read INTEGER NOT NULL DEFAULT 0`;
   if (yield* missing("nuko_rsi_corrections_read", "failing_since"))
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN failing_since TEXT`;
   if (yield* missing("nuko_rsi_corrections_read", "looked_back_at"))
@@ -272,7 +274,7 @@ const readable = Effect.fn("Corrections.readable")(function* (
       ? "attachmentOnly"
       : owner.startsWith("/")
         ? "command"
-        : /^[_\W]*$/u.test(owner)
+        : /^[^\p{L}\p{N}]*$/u.test(owner)
           ? "linkOrQuoteOnly"
           : owner.length >= 4
             ? null
@@ -500,7 +502,7 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
         yield* sql`
           UPDATE nuko_rsi_corrections_read SET read_until = ${last.at},
             read_message_id = ${last.messageId}, failures = 0, problem = NULL,
-            failing_since = NULL
+            failing_since = NULL, has_read = MAX(has_read, ${messages.length > 0 ? 1 : 0})
           WHERE id = 1
         `;
         return saved;

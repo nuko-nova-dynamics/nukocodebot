@@ -742,3 +742,14 @@ it.effect.each([
     }),
   ),
 );
+
+it.effect("reads a message in any script", () =>
+  run(
+    Effect.gen(function* () {
+      yield* bot("bot:a");
+      yield* say("bot:a", "你又问了一遍", NOW - HOUR);
+      const { generate } = reading([{ said: "你又问了一遍", kind: "asked_again" }]);
+      assert.strictEqual((yield* read(generate)).found, 1);
+    }),
+  ),
+);

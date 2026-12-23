@@ -90,9 +90,14 @@ export const recordCardOutcomes = Effect.fn("CardOutcomes.record")(function* (
       about_merge INTEGER NOT NULL,
       asked_at TEXT NOT NULL,
       settled_at TEXT NOT NULL,
-      recorded_at TEXT NOT NULL
+      recorded_at TEXT NOT NULL,
+      checked_at_ms INTEGER NOT NULL DEFAULT 0
     )
   `;
+  const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(nuko_card_outcomes)`;
+  if (!columns.some(({ name }) => name === "checked_at_ms"))
+    yield* sql`ALTER TABLE nuko_card_outcomes
+      ADD COLUMN checked_at_ms INTEGER NOT NULL DEFAULT 0`;
   const { kept, held } = yield* settledCards(
     sql,
     sql`NOT EXISTS (SELECT 1 FROM nuko_card_outcomes o WHERE o.question_id = q.question_id
@@ -101,22 +106,27 @@ export const recordCardOutcomes = Effect.fn("CardOutcomes.record")(function* (
   const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
   const forgotten = yield* settledCards(
     sql,
-    sql`EXISTS (SELECT 1 FROM nuko_card_outcomes o JOIN nuko_memory_control_rules r
-      ON r.bot_thread_id = o.bot_thread_id AND r.active = 1
-      WHERE o.question_id = q.question_id
-        AND r.created_at_ms >= CAST(strftime('%s', o.recorded_at) AS INTEGER) * 1000)`,
+    sql`q.question_id IN (
+      SELECT o.question_id FROM nuko_bot_questions c
+      JOIN nuko_card_outcomes o
+        ON o.question_id = COALESCE(json_extract(c.shared_json, '$.questionId'), c.question_id)
+      JOIN nuko_memory_control_rules r ON r.bot_thread_id = c.bot_thread_id AND r.active = 1
+      WHERE r.created_at_ms >= o.checked_at_ms)`,
   ).pipe(Effect.orElseSucceed(() => ({ kept: [], held: [] })));
+  for (const { question_id } of forgotten.kept)
+    yield* sql`UPDATE nuko_card_outcomes SET checked_at_ms = ${nowMs}
+      WHERE question_id = ${question_id}`;
   for (const { question_id } of [...held, ...forgotten.held])
     yield* sql`DELETE FROM nuko_card_outcomes WHERE question_id = ${question_id}`;
   for (const card of kept)
     yield* sql`
       INSERT INTO nuko_card_outcomes (question_id, bot_thread_id, outcome, about_merge,
-        asked_at, settled_at, recorded_at)
+        asked_at, settled_at, recorded_at, checked_at_ms)
       VALUES (${card.question_id}, ${card.bot_thread_id}, ${outcomeOf(card)},
         ${card.draft_json === null && ASKS_ABOUT_A_MERGE.test(card.question) ? 1 : 0},
-        ${card.created_at}, ${card.answered_at ?? card.created_at}, ${now})
+        ${card.created_at}, ${card.answered_at ?? card.created_at}, ${now}, ${nowMs})
       ON CONFLICT (question_id) DO UPDATE SET outcome = excluded.outcome,
-        settled_at = excluded.settled_at
+        settled_at = excluded.settled_at, checked_at_ms = excluded.checked_at_ms
     `;
   return kept.length;
 });

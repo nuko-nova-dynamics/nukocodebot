@@ -98,7 +98,8 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
 
   const [noReader] = yield* sql<{ readonly n: number }>`
     SELECT COUNT(*) AS n FROM nuko_rsi_corrections_read
-    WHERE problem = ${NO_MODEL} AND NOT EXISTS (SELECT 1 FROM nuko_rsi_corrections)
+    WHERE problem = ${NO_MODEL} AND has_read = 0
+      AND NOT EXISTS (SELECT 1 FROM nuko_rsi_corrections)
   `.pipe(Effect.orElseSucceed(() => []));
   const neverHadReader = (noReader?.n ?? 0) > 0;
   const failing = yield* count(sql<{ readonly n: number }>`

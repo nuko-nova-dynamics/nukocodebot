@@ -74,7 +74,7 @@ import {
   incrementDreamReportAppliedCount,
 } from "./dreamIntegration.ts";
 import { evaluateBehaviorPolicyQuality, runRsiSuiteEvaluation } from "./evaluator.ts";
-import { loopModels } from "./loopModels.ts";
+import { loopModels, nextModel } from "./loopModels.ts";
 import { dueForVerdict, keepWaiting, requeueUnjudged } from "./waitingIdeas.ts";
 import { hillclimbEvidenceFromPayload, meanOfPerCaseScores } from "./hillclimb.ts";
 import {
@@ -903,9 +903,11 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
     );
   return makeRsiAutoVerifier({
     currentPolicy,
-    modelsFor: Effect.fn("RsiAutoVerifier.modelsFor")(function* (item: RsiImprovement) {
+    modelFor: Effect.fn("RsiAutoVerifier.modelFor")(function* (item: RsiImprovement) {
       const own = yield* botModel(item.botThreadId);
-      return own === null ? [] : yield* loopModels(sql, model, [own]);
+      if (own === null) return null;
+      const models = yield* loopModels(sql, model, [own]);
+      return nextModel(models, item.verifierModel);
     }),
     generate: model.generate,
   });
@@ -3840,7 +3842,10 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         }
         if (!handledByRunCheck) {
           const elapsedMs = Number.isFinite(updatedMs) ? nowMs - updatedMs : 0;
-          if (item.verifierNotes === null && elapsedMs >= pendingVerificationTimeoutMs) {
+          if (
+            (item.verifierNotes === null || boundVerifierThreadId !== null) &&
+            elapsedMs >= pendingVerificationTimeoutMs
+          ) {
             const reason = `Verifier timed out after ${Math.round(elapsedMs / 1_000)}s without verdict.`;
             const committed = yield* commitVerifierAbort({
               item,
@@ -3915,7 +3920,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               yield* saveImprovement(sql, next);
               yield* recordLedgerOutcome({
                 item: next,
-                verdict: "rejected",
+                verdict: "inconclusive",
                 evidenceSummary: next.decisionReason ?? "Experiment timed out after 24h.",
                 reopenCondition: "new_live_failure",
                 createdAt: nowIso,
@@ -4186,7 +4191,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
                       yield* saveImprovement(sql, failedItem);
                       yield* recordLedgerOutcome({
                         item: failedItem,
-                        verdict: "rejected",
+                        verdict: "inconclusive",
                         evidenceSummary:
                           failedItem.decisionReason ?? "Autonomous evaluation failed.",
                         reopenCondition: "new_live_failure",
