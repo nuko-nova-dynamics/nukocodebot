@@ -1,12 +1,24 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { type OrchestrationV2ThreadProjection, RunId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import { nukoDeliverBotReply } from "../../botChat/replyToSender.ts";
+import {
+  answer,
+  chief,
+  continuePrompt,
+  peer,
+  report,
+  runId,
+  world,
+} from "../../botChat/replyToSender.testkit.ts";
 import {
   answers,
   createsBots,
   messagesBot,
+  ownerJoins,
   ownerStarts,
   QUEUE,
   routineStarts,
@@ -128,5 +140,78 @@ describe("a Bot that waits for another Bot's answer", () => {
         ),
       ),
     ),
+  );
+
+  it.effect("#270 hears once that the answer is there when it only got an 'on it' before", () =>
+    story(
+      "on-it-then-shared",
+      routineStarts(asker, "Plan the opening week"),
+      messagesBot(asker, writer, "Which day works?", QUEUE),
+      Story.turnStarts(writer),
+      tellsTheAsker("On it, I am asking the hall."),
+      asksTheThird("Is Friday free?"),
+      answers(writer, "I asked the hall."),
+      later,
+      thirdAnswers("Is Friday free", "Friday is free"),
+      ownerJoins(writer, "And what does it cost?"),
+      asksTheThird("Is it heated?"),
+      answers(writer, "Take Friday. It costs 40."),
+      Story.turnStarts(writer, /Your answer was not sent/),
+      answers(writer, "Nothing to send yet."),
+      later,
+      thirdAnswers("Is it heated", "It is heated"),
+      ownerJoins(writer, "Good."),
+      answers(writer, "It is heated too."),
+      later,
+      Story.projection(asker, (projection) => {
+        const replies = got(projection, "nuko-bot-reply:");
+        assert.lengthOf(
+          replies.filter((text) => text.includes("was not only for you")),
+          1,
+        );
+        assert.isFalse(replies.some((text) => text.includes("It costs 40")));
+      }),
+    ),
+  );
+
+  it.effect(
+    "#270 does not get text about another Bot's question when that one heard already",
+    () => {
+      const { threads, sent } = world({
+        messages: [{ ...continuePrompt, runId }, answer("Friday, and the hall costs 40.")],
+        runs: [
+          {
+            id: runId,
+            status: "completed",
+            userMessageId: continuePrompt.id,
+            nukoVisibility: "private",
+            nukoAskingRuns: [
+              { botThreadId: chief, originRunId: RunId.make("run-nico") },
+              { botThreadId: peer, originRunId: RunId.make("run-peer") },
+            ],
+          },
+        ],
+      });
+      return nukoDeliverBotReply(threads, report, runId, ({ askerThreadId }) =>
+        Effect.succeed(
+          askerThreadId === peer
+            ? [
+                "SH Example Health finished the turn your message joined. It also answered other requests in it, so read it with t3_thread_read, threadId bot-health.",
+              ]
+            : [],
+        ),
+      ).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            assert.deepEqual(
+              sent.map((send) => send.threadId),
+              [chief],
+            );
+            assert.include(sent[0]!.text, "was not only for you");
+            assert.notInclude(sent[0]!.text, "the hall costs 40");
+          }),
+        ),
+      );
+    },
   );
 });

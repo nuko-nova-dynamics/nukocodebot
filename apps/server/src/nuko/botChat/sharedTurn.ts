@@ -12,7 +12,7 @@ import {
 import * as Effect from "effect/Effect";
 
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
-import { NUKO_UNSENT_ANSWER_NOTE_PREFIX } from "../notifications/messagedKind.ts";
+import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
 
 export const nukoIsHandoff = (
@@ -169,7 +169,7 @@ export const nukoUnsentAnswerNotice = (input: {
   readonly stillWorking: boolean;
   readonly shared: boolean;
 }) => {
-  const id = `${NUKO_UNSENT_ANSWER_NOTE_PREFIX}${input.stillWorking ? "-working" : ""}:${input.turnId}:${input.asker.key}`;
+  const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${input.stillWorking ? "-working" : ""}:${input.turnId}:${input.asker.key}`;
   const where =
     input.asker.environmentId === undefined ? "" : `, environmentId ${input.asker.environmentId}`;
   const summary = "Your answer was not sent to a thread that asked you";

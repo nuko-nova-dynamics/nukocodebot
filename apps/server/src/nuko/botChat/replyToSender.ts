@@ -306,6 +306,12 @@ const sentText = (input: unknown): string =>
     ? String((input as { readonly message: unknown }).message ?? "")
     : "";
 
+const ANSWERED_OTHERS = "It also answered other requests in it";
+const NOT_ONLY_FOR_YOU = "What it wrote there was not only for you";
+const isWithheldNotice = (text: string) =>
+  !/^[^\r\n]+'s answer to your message/mu.test(text) &&
+  (text.includes(ANSWERED_OTHERS) || text.includes(NOT_ONLY_FOR_YOU));
+
 const plain = (text: string) => text.replace(/\s+/g, " ").trim();
 
 const runProgressText = (
@@ -426,7 +432,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     threads: Threads,
     botThreadId: ThreadId,
     runId: RunId,
-    askerHeard: ProjectionStoreV2Shape["nukoAskerHeard"] = () => Effect.succeed(false),
+    automaticReplies: ProjectionStoreV2Shape["nukoAutomaticReplies"] = () => Effect.succeed([]),
   ) {
     // A failed read fails the effect, so the outbox retries; only a missing or deleted Bot ends it.
     const bot = yield* threads.getThreadShell(botThreadId);
@@ -514,20 +520,17 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         request.askingRuns.push(asking);
         waiting.set(threadId, request);
       }
-    if (shared || runShows || waiting.size > 1)
+    const sharedTurn = shared || runShows || waiting.size > 1;
+    if (sharedTurn)
       for (const { asker, askingRuns } of waiting.values()) {
-        const about = { botThreadId: bot.id, turnId: chain.at(-1)!.id, asker, shared };
-        const heard = yield* askerHeard({
+        const earlier = yield* automaticReplies({
           botThreadId: bot.id,
           askerThreadId: asker.threadId,
           askingRunIds: askingRuns.map(({ originRunId }) => originRunId),
-          exceptNoteIds: [true, false].map(
-            (stillWorking) => nukoUnsentAnswerNotice({ ...about, stillWorking }).messageId,
-          ),
+          exceptRunId: runId,
         });
-        if (heard) waiting.delete(asker.threadId);
+        if (earlier.some(isWithheldNotice)) waiting.delete(asker.threadId);
       }
-    const sharedTurn = shared || runShows || waiting.size > 1;
     const lastAnswer = nukoRunAnswerText(
       run.id,
       nukoWithoutOwnerPart(messages.filter((message) => message.runId === run.id)).messages,
@@ -601,7 +604,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           turnItems.filter((item) => item.runId === run.id),
         ) !== undefined
       )
-        return `${bot.title} finished ${turn}. It also answered other requests in it, so ${read}.`;
+        return `${bot.title} finished ${turn}. ${later ? NOT_ONLY_FOR_YOU : ANSWERED_OTHERS}, so ${read}.`;
       if (reply === undefined)
         return sentToAsker(asker).length > 0
           ? `${bot.title} finished ${turn} with no written reply beyond what it sent you, so ${read}.`

@@ -796,7 +796,7 @@ export const layerExecutor: Layer.Layer<
               threads,
               effect.threadId,
               effect.request.runId,
-              projectionStore.nukoAskerHeard,
+              projectionStore.nukoAutomaticReplies,
             ).pipe(
               Effect.mapError(
                 (cause) =>
