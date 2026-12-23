@@ -2016,7 +2016,7 @@ it.effect.each([
         (run) => run.id === queued.id,
       );
       assert.isUndefined(after?.nukoWorkspaceHeld);
-      if (bot && continueAfterRestart) {
+      if (continueAfterRestart) {
         assert.notEqual(after?.status, "queued");
         assert.isNotTrue(after?.queueHeld);
       } else {

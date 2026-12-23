@@ -3,6 +3,7 @@ import {
   nukoBotTurnFields,
   nukoRunVisibilityFields,
   type NukoBotTurn,
+  NUKO_MAYBE_SEEN_NOTE,
   nukoRenderBotTurnNote,
 } from "./nuko/botTurnNote.ts"; // nuko:
 import {
@@ -806,10 +807,16 @@ export function withMessageSenderNote(
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+    readonly nukoMaybeSeen?: true | undefined;
     readonly nukoAnswerBy?: "reply" | "tool" | undefined; // nuko:
   },
   text: string,
 ): string {
+  if (message.nukoMaybeSeen === true && !LEADING_COMMAND.test(text)) {
+    // nuko: the sender's line stays first, because agents trust only that place.
+    const { nukoMaybeSeen: _, ...plain } = message;
+    return `${withMessageSenderNote(plain, text)}\n\n${NUKO_MAYBE_SEEN_NOTE}`;
+  }
   const agent = message.createdBy === "agent";
   const note =
     agent && message.linkedSender !== undefined
@@ -1012,6 +1019,7 @@ export const OrchestrationV2Run = Schema.Struct({
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
+  nukoJoinsNextTurn: Schema.optional(Schema.Literal(true)), // nuko: a restart put its message back
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),

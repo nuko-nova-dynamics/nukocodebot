@@ -336,6 +336,7 @@ export interface EffectOutboxV2Shape {
   readonly awaitRestartContinuations: (
     threadId: ThreadId,
   ) => Effect.Effect<void, EffectOutboxError>;
+  readonly nukoRestartContinuationDue: (threadId: ThreadId) => Effect.Effect<boolean>; // nuko:
   readonly reconcileAfterProcessLoss: Effect.Effect<
     { readonly requeued: number; readonly cancelled: number },
     EffectOutboxError
@@ -774,6 +775,19 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : new EffectOutboxError({ operation: "await-restart-continuations", cause }),
         ),
       ),
+      nukoRestartContinuationDue: (threadId) =>
+        // nuko: pending and running both count: until it settles, nobody knows whether the turn resumes.
+        sql`
+          SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId}
+            AND status IN ('pending', 'running')
+            AND effect_type = 'provider-runtime.continue'
+          LIMIT 1
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length > 0),
+          Effect.orElseSucceed(() => false),
+        ),
       reconcileAfterProcessLoss: Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
         const cancelledRows = yield* sql<{ readonly effect_id: string }>`

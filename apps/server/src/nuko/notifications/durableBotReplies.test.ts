@@ -434,14 +434,13 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
       assert.isFalse(nukoShouldAutoResendUnstartedBotRun(botThread, false));
       assert.isFalse(nukoShouldAutoResendUnstartedBotRun(codingThread, true));
 
-      assert.isFalse(nukoShouldHoldQueuedBotRunOnRestart(botThread, true, false, false));
-      assert.isTrue(nukoShouldHoldQueuedBotRunOnRestart(botThread, true, true, false));
-      assert.isTrue(nukoShouldHoldQueuedBotRunOnRestart(botThread, true, false, true));
-      assert.isTrue(nukoShouldHoldQueuedBotRunOnRestart(codingThread, true, false, false));
+      assert.isFalse(nukoShouldHoldQueuedBotRunOnRestart(true, false, false));
+      assert.isTrue(nukoShouldHoldQueuedBotRunOnRestart(true, true, false));
+      assert.isTrue(nukoShouldHoldQueuedBotRunOnRestart(true, false, true));
+      assert.isTrue(nukoShouldHoldQueuedBotRunOnRestart(false, false, false));
 
-      assert.isFalse(nukoShouldHoldRequeuedSteerOnRestart(botThread, "cancelled", true));
-      assert.isTrue(nukoShouldHoldRequeuedSteerOnRestart(botThread, "cancelled", false));
-      assert.isTrue(nukoShouldHoldRequeuedSteerOnRestart(codingThread, "cancelled", true));
+      assert.isFalse(nukoShouldHoldRequeuedSteerOnRestart("cancelled", true));
+      assert.isTrue(nukoShouldHoldRequeuedSteerOnRestart("cancelled", false));
     });
 
     it.effect("rolls back the enclosing event transaction when outbox staging fails", () =>
