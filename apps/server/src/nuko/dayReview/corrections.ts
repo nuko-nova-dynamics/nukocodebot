@@ -18,10 +18,9 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import {
   isMessageSuppressedByControlRules,
-  detectIncognitoDirective,
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
-import { inferMemoryPrivacy } from "../memory/contextualIntegrity.ts";
+import { isPrivateText } from "../memory/privateText.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
@@ -107,6 +106,7 @@ export interface CorrectionsReaderDeps {
     { readonly findings: ReadonlyArray<DayReviewModelFinding> },
     TextGenerationError
   >;
+  readonly slow: Set<string>;
   readonly record: (correction: FoundCorrection) => Effect.Effect<void, NukoRsiError>;
 }
 
@@ -177,10 +177,7 @@ export const ensureCorrectionTables = Effect.fn("Corrections.ensureTables")(func
 type Rules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
 
 const isPrivate = (rules: Rules, messageId: string | undefined, text: string) =>
-  holdsSecret(text) ||
-  detectIncognitoDirective(text) ||
-  inferMemoryPrivacy(text).audience === "owner_only" ||
-  isMessageSuppressedByControlRules(rules, messageId, text);
+  isPrivateText(text) || isMessageSuppressedByControlRules(rules, messageId, text);
 
 const notRemoved = (sql: SqlClient.SqlClient) => sql`NOT EXISTS (
   SELECT 1 FROM orchestration_v2_projection_runs r
@@ -236,18 +233,28 @@ const readable = Effect.fn("Corrections.readable")(function* (
   rows: ReadonlyArray<MessageRow>,
 ) {
   const messages: Array<OwnerMessage> = [];
+  const leftOut = { notFromOwner: 0, private: 0, nothingToRead: 0 };
   const rulesOf = new Map<string, Rules>();
   for (const row of rows) {
     const message = Option.getOrNull(decodeMessage(row.payload_json));
-    if (message === null || !nukoIsOwnerMessage(message)) continue;
+    if (message === null || !nukoIsOwnerMessage(message)) {
+      leftOut.notFromOwner += 1;
+      continue;
+    }
     const rules =
       rulesOf.get(row.thread_id) ??
       (yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(row.thread_id)));
     rulesOf.set(row.thread_id, rules);
-    if (isPrivate(rules, message.id, message.text)) continue;
+    if (isPrivate(rules, message.id, message.text)) {
+      leftOut.private += 1;
+      continue;
+    }
     const owner = ownWords(message.text);
     const onlyAttached = owner.startsWith("[User attached one or more files");
-    if (owner.length < 4 || owner.startsWith("/") || onlyAttached) continue;
+    if (owner.length < 4 || owner.startsWith("/") || onlyAttached) {
+      leftOut.nothingToRead += 1;
+      continue;
+    }
     messages.push({
       label: `m${messages.length + 1}`,
       messageId: message.id,
@@ -259,7 +266,7 @@ const readable = Effect.fn("Corrections.readable")(function* (
       answered: nukoIsQuestionAnswerMessage(message.id) ? answeredCard(message.text) : null,
     });
   }
-  return messages;
+  return { messages, leftOut };
 });
 
 const toBots = (sql: SqlClient.SqlClient) => sql`
@@ -270,14 +277,14 @@ const toBots = (sql: SqlClient.SqlClient) => sql`
     AND m.role = 'user' AND json_extract(m.payload_json, '$.createdBy') = 'user'
     AND ${notRemoved(sql)}`;
 
-export const countReadableMessages = Effect.fn("Corrections.countReadable")(function* (
+export const sortMessages = Effect.fn("Corrections.sortMessages")(function* (
   sql: SqlClient.SqlClient,
   from: string,
   to: string,
 ) {
   const rows = yield* sql<MessageRow>`${toBots(sql)}
     AND m.created_at > ${from} AND m.created_at <= ${to}`;
-  return (yield* readable(sql, rows)).length;
+  return yield* readable(sql, rows);
 });
 
 const nextPage = Effect.fn("Corrections.nextPage")(function* (
@@ -292,7 +299,7 @@ const nextPage = Effect.fn("Corrections.nextPage")(function* (
     ORDER BY m.created_at, m.message_id LIMIT ${size}`;
   const last = rows.at(-1);
   return {
-    messages: yield* readable(sql, rows),
+    messages: (yield* readable(sql, rows)).messages,
     last: last === undefined ? null : { at: last.created_at, messageId: last.message_id },
   };
 });
@@ -386,7 +393,8 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
   const ask = Effect.fnUntraced(function* (planned: ReadonlyArray<OwnerMessage>) {
     const models = yield* deps.models;
     if (models.length === 0) return "no model can read them now" as const;
-    for (const model of models) {
+    const steady = models.filter(({ model }) => !deps.slow.has(model));
+    for (const model of [...steady, ...models.filter((one) => !steady.includes(one))]) {
       const batch = yield* Effect.filter(planned, ({ botThreadId, messageId, revision }) =>
         usableWords(sql, botThreadId, messageId, revision).pipe(
           Effect.map((words) => words !== null),
@@ -405,8 +413,13 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
         }),
         Math.min(CALL_MS, left),
       );
-      if (result === null && left < CALL_MS) return OUT_OF_TIME;
-      if (result !== null) return new Map(readingsIn(batch, result.findings));
+      if (result === null) {
+        deps.slow.add(model.model);
+        if (left < CALL_MS) return OUT_OF_TIME;
+        continue;
+      }
+      deps.slow.delete(model.model);
+      return new Map(readingsIn(batch, result.findings));
     }
     return "the model calls failed or took too long" as const;
   });

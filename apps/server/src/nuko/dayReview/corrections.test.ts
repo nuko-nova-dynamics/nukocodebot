@@ -121,6 +121,7 @@ const noRoute = new TextGenerationError({ operation: "generateDayReview", detail
 const read = (
   generate: CorrectionsReaderDeps["generate"],
   models: ReadonlyArray<ModelSelection> = [PRIMARY],
+  slow = new Set<string>(),
 ) =>
   Effect.gen(function* () {
     const rsi = yield* RsiService.RsiService;
@@ -128,6 +129,7 @@ const read = (
       sql: yield* SqlClient.SqlClient,
       models: Effect.succeed(models),
       generate,
+      slow,
       record: rsi.recordOwnerCorrection,
     });
   });
@@ -358,18 +360,21 @@ it.effect(
     ),
 );
 
-it.effect("ends a run on time however many models hang, and keeps its place", () =>
+it.effect("ends a run on time when models hang, and starts the next with one that does not", () =>
   run(
     Effect.gen(function* () {
       yield* seedMany(30, 1);
       const started = yield* Queue.unbounded<void>();
-      const models = Array.from({ length: 6 }, (_, index) => ({
-        ...PRIMARY,
-        model: `demo/hangs-${index}`,
-      }));
-      const hangs = yield* Effect.forkChild(
-        read(() => Queue.offer(started, undefined).pipe(Effect.andThen(Effect.never)), models),
-      );
+      const models = [
+        ...Array.from({ length: 4 }, (_, index) => ({ ...PRIMARY, model: `demo/hangs-${index}` })),
+        SECOND,
+      ];
+      const slow = new Set<string>();
+      const generate: CorrectionsReaderDeps["generate"] = ({ prompt, modelSelection }) =>
+        modelSelection.model === SECOND.model
+          ? Effect.succeed(answers(prompt, manyReproach))
+          : Queue.offer(started, undefined).pipe(Effect.andThen(Effect.never));
+      const hangs = yield* Effect.forkChild(read(generate, models, slow));
       for (const minutes of [3, 3, 3, 1]) {
         yield* Queue.take(started);
         yield* TestClock.adjust(`${minutes} minutes`);
@@ -380,7 +385,7 @@ it.effect("ends a run on time however many models hang, and keeps its place", ()
         problem: null,
         caughtUp: false,
       });
-      assert.strictEqual((yield* read(reading(manyReproach).generate)).read, 30);
+      assert.strictEqual((yield* read(generate, models, slow)).read, 30);
     }),
   ),
 );

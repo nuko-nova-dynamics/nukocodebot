@@ -5,7 +5,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import { makeBotWakeBatch } from "../botWakeBatch.ts";
-import { countReadableMessages } from "../dayReview/corrections.ts";
+import { sortMessages } from "../dayReview/corrections.ts";
 import { formatOwnerTime } from "../dayReview/time.ts";
 import { ownerWords } from "../owner.ts";
 import { verifierNeverAnswered } from "./experimentLedger.ts";
@@ -81,7 +81,10 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
     SELECT COUNT(*) AS n FROM nuko_day_reviews
     WHERE started_at > ${from} AND started_at <= ${to} AND status NOT IN ('failed', 'timed_out')`);
 
-  const messages = yield* countReadableMessages(sql, from, to).pipe(Effect.orElseSucceed(() => 0));
+  const messages = yield* sortMessages(sql, from, to).pipe(
+    Effect.map((sorted) => sorted.messages.length),
+    Effect.orElseSucceed(() => 0),
+  );
   const corrections = yield* count(sql<{ readonly n: number }>`
     SELECT COUNT(*) AS n FROM nuko_rsi_corrections
     WHERE recorded_at > ${from} AND recorded_at <= ${to}`);
