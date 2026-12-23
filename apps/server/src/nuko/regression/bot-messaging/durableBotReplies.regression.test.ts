@@ -444,7 +444,6 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             status: "completed",
             completedAt: at(120_000),
             backgroundContinuationOfRunId: runHuman,
-            nukoBotChatOwned: true,
           });
           const rInterruptedRestart = makeRun(runInterruptedRestart, 3, interruptedRestartMsg.id, {
             status: "completed",

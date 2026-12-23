@@ -319,7 +319,7 @@ export const layer = Layer.effectDiscard(
             ];
           }
         }
-        const owned = yield* nukoChatOwnedSources(sql, threads, projection.thread, sources); // nuko:
+        const owned = yield* nukoChatOwnedSources(sql, projection.thread, sources); // nuko:
         const { backgroundContinuationOfRunId, backgroundContinuationLaunchItemId } =
           resolveBackgroundContinuationAttribution(owned.sources);
         const messageId =

@@ -1,7 +1,6 @@
 import {
   CommandId,
   isBotChatMessage,
-  isBotChatReplyInput,
   nukoIsBot,
   type NukoBotChatLine,
   type OrchestrationV2DomainEvent,
@@ -18,11 +17,9 @@ import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import {
-  NUKO_TOOL_CALL_TYPES,
   nukoMessaged,
-  nukoResolveRunContinuationContext,
-  nukoRunHumanReplies,
-  nukoRunHumanRepliesFromTurnItems,
+  nukoLoadRunHumanReplies,
+  nukoRunChat,
   nukoRunPeerTextsFromTurnItems,
   nukoStoredPreview,
 } from "./notifications/messagedKind.ts";
@@ -150,109 +147,12 @@ export const makeNukoBotChatLine = (
   const runLine = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId, ended: boolean) {
     const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
       turnItemRunId: runId,
-      turnItemTypes: [
-        "user_message",
-        "assistant_message",
-        "dynamic_tool",
-        "user_input_request",
-        "notification",
-      ],
+      turnItemTypes: ["user_message", "dynamic_tool"],
     });
     const users = yield* Effect.forEach(turnItems, userLine);
-    const localChatRun = turnItems.some(
-      (item) =>
-        (item.type === "user_message" &&
-          item.status === "completed" &&
-          isBotChatReplyInput({
-            ...item,
-            id: item.messageId,
-            createdBy: item.createdBy ?? "user",
-          })) ||
-        (item.type === "user_input_request" &&
-          item.questionAnswer !== undefined &&
-          item.responseMode !== "message"),
-    );
-    const continuation = ended
-      ? yield* nukoResolveRunContinuationContext(projections, threadId, runId).pipe(
-          Effect.orElseSucceed(() => ({
-            chain: [],
-            effectiveStartedBy: undefined,
-            inheritedOwner: undefined,
-            inheritedHumanUnanswered: undefined,
-            finalAnswerOnly: false,
-          })),
-        )
-      : {
-          chain: [],
-          effectiveStartedBy: undefined,
-          inheritedOwner: undefined,
-          inheritedHumanUnanswered: undefined,
-          finalAnswerOnly: false,
-        };
-    const chatRun = localChatRun || continuation.inheritedOwner === "human";
     let reply: ShownLine | null = null;
-    if (ended && chatRun) {
-      const assistantTurnItems = turnItems.filter(
-        (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
-          item.type === "assistant_message",
-      );
-      let last:
-        | { readonly id?: string | undefined; readonly at: number; readonly text: string }
-        | undefined;
-      if (assistantTurnItems.length > 0) {
-        const omittedIds = assistantTurnItems
-          .filter((item) => item.textOmitted === true)
-          .map((item) => item.messageId);
-        const messageTextById =
-          omittedIds.length === 0
-            ? undefined
-            : new Map(
-                (yield* projections
-                  .getThreadRecords(threadId, ["messages"], { messageIds: omittedIds })
-                  .pipe(Effect.orElseSucceed(() => ({ messages: [] })))).messages.map((message) => [
-                  message.id,
-                  message.text,
-                ]),
-              );
-        const { finalAnswerOnly } = continuation;
-        const toolCalls = finalAnswerOnly
-          ? (yield* projections.getThreadRecords(threadId, ["turnItems"], {
-              turnItemRunId: runId,
-              turnItemTypes: NUKO_TOOL_CALL_TYPES.filter((type) => type !== "dynamic_tool"),
-            })).turnItems
-          : [];
-        last = nukoRunHumanRepliesFromTurnItems([...turnItems, ...toolCalls], {
-          initialOwner: continuation.inheritedOwner,
-          initialHumanUnanswered: continuation.inheritedHumanUnanswered,
-          messageTextById,
-          finalAnswerOnly,
-        }).at(-1);
-      } else {
-        const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
-          messageRunIds: [runId],
-          messageRoles: ["assistant"],
-        });
-        const runUsers = turnItems.flatMap((item) =>
-          item.type === "user_message" && item.status === "completed"
-            ? [
-                {
-                  id: item.messageId,
-                  createdBy: item.createdBy ?? "user",
-                  creationSource: item.creationSource,
-                  scheduledTaskId: item.scheduledTaskId,
-                  senderThreadId: item.senderThreadId,
-                  linkedSender: item.linkedSender,
-                  nukoBotGroup: item.nukoBotGroup,
-                  createdAt: item.startedAt ?? item.updatedAt,
-                },
-              ]
-            : [],
-        );
-        last = nukoRunHumanReplies(continuation.effectiveStartedBy, runUsers, messages, {
-          initialOwner: continuation.inheritedOwner,
-          initialHumanUnanswered: continuation.inheritedHumanUnanswered,
-        }).at(-1);
-      }
+    if (ended) {
+      const last = (yield* nukoLoadRunHumanReplies(projections, threadId, runId)).at(-1);
       if (last !== undefined)
         reply = {
           key: `reply:${last.id ?? last.at}`,
@@ -364,6 +264,7 @@ export const makeNukoBotChatLine = (
     let messagePreviewPolluted = false;
     let maxPollutedOrdinal = Number.NEGATIVE_INFINITY;
     for (const run of candidateRuns) {
+      if (run.nukoVisibility !== undefined) continue;
       const { turnItems } = yield* projections
         .getThreadRecords(threadId, ["turnItems"], {
           turnItemRunId: run.id,
@@ -409,60 +310,32 @@ export const makeNukoBotChatLine = (
       }
       const runCompletedAt =
         run.completedAt != null ? DateTime.toEpochMillis(run.completedAt) : Number.NaN;
-      const hasContinuation =
-        run.backgroundContinuationOfRunId !== undefined ||
-        run.nukoBotChatOwned === true ||
-        run.restartBackgroundWorkOnly === true ||
-        run.restartContinuationOfRunId !== undefined ||
-        run.usageLimitContinuationOfRunId !== undefined ||
-        run.manualContinuationOfRunId !== undefined;
-      const continuation = hasContinuation
-        ? yield* nukoResolveRunContinuationContext(projections, threadId, run.id).pipe(
-            Effect.orElseSucceed(() => ({
-              chain: [run],
-              effectiveStartedBy: undefined,
-              inheritedOwner: undefined,
-              inheritedHumanUnanswered: undefined,
-            })),
-          )
-        : undefined;
-      const privateWakeReplies =
-        hasContinuation && continuation?.inheritedOwner !== "human"
-          ? (() => {
-              const humanReplyIds = new Set(
-                nukoRunHumanRepliesFromTurnItems(turnItems, {
-                  initialOwner: continuation?.inheritedOwner,
-                  initialHumanUnanswered: continuation?.inheritedHumanUnanswered,
-                  messageTextById,
-                })
-                  .map((entry) => entry.id)
-                  .filter((id): id is string => id !== undefined),
-              );
-              return turnItems.flatMap((item) => {
-                if (item.type !== "assistant_message" || humanReplyIds.has(item.messageId)) {
-                  return [];
-                }
-                const text =
-                  item.textOmitted === true
-                    ? (messageTextById?.get(item.messageId) ?? item.text)
-                    : item.text;
-                if (text.trim() === "") return [];
-                return [
-                  {
-                    id: item.messageId,
-                    text,
-                    at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
-                    ...(item.startedAt === null
-                      ? {}
-                      : { startedAt: DateTime.toEpochMillis(item.startedAt) }),
-                  },
-                ];
-              });
-            })()
-          : [];
+      const { shows } = yield* nukoRunChat(projections, threadId, run.id).pipe(
+        Effect.orElseSucceed(() => ({ shows: false })),
+      );
+      const privateReplies = shows
+        ? []
+        : turnItems.flatMap((item) => {
+            if (item.type !== "assistant_message") return [];
+            const text =
+              item.textOmitted === true
+                ? (messageTextById?.get(item.messageId) ?? item.text)
+                : item.text;
+            if (text.trim() === "") return [];
+            return [
+              {
+                id: item.messageId,
+                text,
+                at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
+                ...(item.startedAt === null
+                  ? {}
+                  : { startedAt: DateTime.toEpochMillis(item.startedAt) }),
+              },
+            ];
+          });
       const pollutedLines = [
         ...nukoRunPeerTextsFromTurnItems(turnItems, { messageTextById }),
-        ...privateWakeReplies,
+        ...privateReplies,
       ];
       for (const peer of pollutedLines) {
         const peerPreview = nukoStoredPreview(peer.text);

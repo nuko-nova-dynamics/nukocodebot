@@ -45,10 +45,7 @@ import {
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import {
-  nukoLoadRunHumanReplies,
-  nukoResolveRunContinuationContext,
-} from "../notifications/messagedKind.ts";
+import { nukoLoadRunHumanReplies, nukoRunChat } from "../notifications/messagedKind.ts";
 import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
@@ -897,12 +894,13 @@ const make = Effect.gen(function* () {
     function* (botThreadId: ThreadId, runId: RunId) {
       const startedBy = yield* projections.getRunMessage(botThreadId, runId);
       if (startedBy !== undefined && nukoIsOwnerMessage(startedBy)) return true;
-      const { chain, effectiveStartedBy } = yield* nukoResolveRunContinuationContext(
+      const { chain, effectiveStartedBy, shows } = yield* nukoRunChat(
         projections,
         botThreadId,
         runId,
         startedBy,
       );
+      if (shows) return true;
       if (effectiveStartedBy !== undefined && nukoIsOwnerMessage(effectiveStartedBy)) return true;
       const chainRunIds = chain.length > 0 ? chain.map((candidate) => candidate.id) : [runId];
       const { messages } = yield* projections.getThreadRecords(botThreadId, ["messages"], {

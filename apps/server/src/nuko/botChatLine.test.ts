@@ -148,70 +148,66 @@ it.effect("gives a Bot without a line the newest one from its latest run at star
   }),
 );
 
-it.effect(
-  "does not overwrite Alex's sidebar line with a late peer-steered reply in the same run",
-  () =>
-    Effect.gen(function* () {
-      const { lines, reactor } = world({
-        turnItems: [
-          userItem("owner-1", 1_000, "How is staging?"),
-          userItem("peer-steer", 3_000, "Send me the deploy logs.", {
-            createdBy: "agent",
-            creationSource: "mcp",
-            senderThreadId: workerId,
-          }),
-        ],
-        replies: [
-          { at: 2_000, text: "Staging is green." },
-          { at: 4_000, text: "Sent deploy logs to peer." },
-        ],
-      });
-      yield* reactor.onRunSettled(settled);
-      assert.deepStrictEqual(lines, [{ at: iso(2_000), text: "Staging is green." }]);
-    }),
+it.effect("shows a late reply in Alex's run after another Bot wrote in it", () =>
+  Effect.gen(function* () {
+    const { lines, reactor } = world({
+      turnItems: [
+        userItem("owner-1", 1_000, "How is staging?"),
+        userItem("peer-steer", 3_000, "Send me the deploy logs.", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: workerId,
+        }),
+      ],
+      replies: [
+        { at: 2_000, text: "Staging is green." },
+        { at: 4_000, text: "The deploy logs are out." },
+      ],
+    });
+    yield* reactor.onRunSettled(settled);
+    assert.deepStrictEqual(lines, [{ at: iso(4_000), text: "The deploy logs are out." }]);
+  }),
+);
+
+it.effect("shows the last answer of Alex's run when Acme Web steers and finishes it", () =>
+  Effect.gen(function* () {
+    const acmeWebId = ThreadId.make("bot-acme-web");
+    const { reactor, config } = world({
+      turnItems: [
+        notificationItem("wake", 1_000, "Command finished", { ordinal: 1 }),
+        userItem("owner", 2_000, "did you get it?", { ordinal: 2 }),
+        sendItem("sent-1", 3_000, "Both items are moving."),
+        userItem("acme-web-1", 4_000, "For you, from my mail watch.", {
+          ordinal: 4,
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: acmeWebId,
+        }),
+        assistantItem("a-1", 5_000, "So far Q6-Q7...", { ordinal: 5 }),
+        userItem("acme-web-2", 6_000, "Acme Web's answer to your message:\n\nAll good.", {
+          ordinal: 6,
+          createdBy: "agent",
+          creationSource: "server",
+          senderThreadId: acmeWebId,
+        }),
+        assistantItem(
+          "a-2",
+          7_000,
+          "Nothing needs doing on my side either. Acme Web confirmed both items stay with me.",
+          { ordinal: 7 },
+        ),
+      ],
+    });
+    yield* reactor.onRunSettled(settled);
+    assert.deepStrictEqual(config().chatLine, {
+      at: iso(7_000),
+      text: "Nothing needs doing on my side either. Acme Web confirmed both items stay with me.",
+    });
+  }),
 );
 
 it.effect(
-  "keeps Acme's sidebar line on Alex's human lane when Acme Web steers and finishes the run",
-  () =>
-    Effect.gen(function* () {
-      const acmeWebId = ThreadId.make("bot-acme-web");
-      const { reactor, config } = world({
-        turnItems: [
-          notificationItem("wake", 1_000, "Command finished", { ordinal: 1 }),
-          userItem("owner", 2_000, "did you get it?", { ordinal: 2 }),
-          sendItem("sent-1", 3_000, "Both items are moving."),
-          userItem("acme-web-1", 4_000, "For you, from my mail watch.", {
-            ordinal: 4,
-            createdBy: "agent",
-            creationSource: "mcp",
-            senderThreadId: acmeWebId,
-          }),
-          assistantItem("a-1", 5_000, "So far Q6-Q7...", { ordinal: 5 }),
-          userItem("acme-web-2", 6_000, "Acme Web's answer to your message:\n\nAll good.", {
-            ordinal: 6,
-            createdBy: "agent",
-            creationSource: "server",
-            senderThreadId: acmeWebId,
-          }),
-          assistantItem(
-            "a-2",
-            7_000,
-            "Nothing needs doing on my side either. Acme Web confirmed both items stay with me.",
-            { ordinal: 7 },
-          ),
-        ],
-      });
-      yield* reactor.onRunSettled(settled);
-      assert.deepStrictEqual(config().chatLine, {
-        at: iso(3_000),
-        text: "Both items are moving.",
-      });
-    }),
-);
-
-it.effect(
-  "uses turn-item ordinal order over skewed timestamps and skips commentary, cancelled, and group replies",
+  "uses turn-item ordinal order over skewed timestamps and skips commentary and cancelled replies",
   () =>
     Effect.gen(function* () {
       const { reactor, config } = world({
@@ -231,14 +227,13 @@ it.effect(
             ordinal: 6,
             status: "cancelled",
           }),
-          // Skewed timestamp earlier than human-reply, but higher ordinal -> must still be peer-owned.
           userItem("group-steer", 2_400, "Group ping", {
             ordinal: 7,
             createdBy: "agent",
             creationSource: "mcp",
             nukoBotGroup: { groupId: "life-chat", groupName: "Life chat", hop: 0 },
           }),
-          assistantItem("group-reply", 2_450, "Group reply that must stay out of sidebar.", {
+          assistantItem("group-reply", 2_450, "Prod stayed healthy all day.", {
             ordinal: 8,
             phase: "final_answer",
           }),
@@ -246,8 +241,8 @@ it.effect(
       });
       yield* reactor.onRunSettled(settled);
       assert.deepStrictEqual(config().chatLine, {
-        at: iso(2_500),
-        text: "Prod is healthy.",
+        at: iso(2_450),
+        text: "Prod stayed healthy all day.",
       });
     }),
 );
@@ -348,7 +343,6 @@ it.effect(
         },
         turnItemsByRun: {
           [run978]: [
-            userItem("owner", 2_000, "did you get it?", { runId: run978, ordinal: 1 }),
             sendItem("sent-1", 3_000, "Both items are moving."),
             userItem("acme-web-2", 6_000, "Acme Web's answer", {
               runId: run978,
@@ -401,7 +395,10 @@ it.effect(
       // Legacy Codex peer preview stamped at startedAt (7s before completedAt) AND mobile
       // messagePreview both repair cleanly.
       const codexPeerWorld = world({
-        runs: [{ id: runId, ordinal: 2 }],
+        runs: [
+          { id: run978, ordinal: 1 },
+          { id: runId, ordinal: 2 },
+        ],
         initialChatLine: {
           at: iso(10_000),
           text: "Peer reply from a long turn.",
@@ -409,9 +406,11 @@ it.effect(
         initialMessagedAt: iso(17_000),
         initialMessagePreview: "Peer reply from a long turn.",
         turnItemsByRun: {
+          [run978]: [
+            userItem("owner", 1_000, "status?", { runId: run978, ordinal: 1 }),
+            assistantItem("human-1", 2_000, "All good on staging.", { runId: run978, ordinal: 2 }),
+          ],
           [runId]: [
-            userItem("owner", 1_000, "status?", { ordinal: 1 }),
-            assistantItem("human-1", 2_000, "All good on staging.", { ordinal: 2 }),
             userItem("peer-1", 9_000, "Ping from Acme Web", {
               ordinal: 3,
               createdBy: "agent",

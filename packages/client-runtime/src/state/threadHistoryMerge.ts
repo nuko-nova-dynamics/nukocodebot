@@ -663,30 +663,14 @@ export function mergeOlderNukoChatRunIdsIntoProjection(
 
 export function mergeOlderNukoFinalAnswerRunIdsIntoProjection(
   projection: OrchestrationV2ThreadProjection,
-  older: Pick<
-    OrchestrationV2ThreadProjection,
-    "nukoFinalAnswerOnlyRunIds" | "nukoFinalAnswerLiftedRunIds"
-  >,
+  older: Pick<OrchestrationV2ThreadProjection, "nukoFinalAnswerOnlyRunIds">,
 ): OrchestrationV2ThreadProjection {
-  const merge = (held: ReadonlyArray<RunId> = [], olderRunIds: ReadonlyArray<RunId> = []) => {
-    const heldIds = new Set(held);
-    const added = olderRunIds.filter((id) => !heldIds.has(id));
-    return added.length === 0 ? held : [...held, ...added];
-  };
-  const finalAnswerOnly = merge(
-    projection.nukoFinalAnswerOnlyRunIds,
-    older.nukoFinalAnswerOnlyRunIds,
-  );
-  const lifted = merge(projection.nukoFinalAnswerLiftedRunIds, older.nukoFinalAnswerLiftedRunIds);
-  return finalAnswerOnly.length === (projection.nukoFinalAnswerOnlyRunIds?.length ?? 0) &&
-    lifted.length === (projection.nukoFinalAnswerLiftedRunIds?.length ?? 0)
+  const held = new Set(projection.nukoFinalAnswerOnlyRunIds);
+  const added = (older.nukoFinalAnswerOnlyRunIds ?? []).filter((id) => !held.has(id));
+  return added.length === 0
     ? projection
-    : {
-        ...projection,
-        ...(finalAnswerOnly.length === 0 ? {} : { nukoFinalAnswerOnlyRunIds: finalAnswerOnly }),
-        ...(lifted.length === 0 ? {} : { nukoFinalAnswerLiftedRunIds: lifted }),
-      }; // nuko:
-}
+    : { ...projection, nukoFinalAnswerOnlyRunIds: [...held, ...added] };
+} // nuko:
 
 /** Merges older pages' folded Bot question ids so clients keep folding answers across history pages. */
 export function mergeOlderNukoFoldedQuestionIdsIntoProjection(

@@ -32,6 +32,8 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
 
 export const describeStep = (step: Step): string => {
   switch (step._tag) {
+    case "Perform": // nuko:
+      return step.label;
     case "When":
       return step.commands.map((command) => `${command.threadId}: ${command.label}`).join(" + ");
     case "Rejected":
@@ -56,6 +58,8 @@ export const describeStep = (step: Step): string => {
       return `${step.threadId} absent`;
     case "BrowserFocus":
       return `${step.threadId} focus=${String(step.expected)}`;
+    case "TurnReached": // nuko:
+      return `${step.threadId}: ${String(step.text)}`;
     case "ResumeQueuedRuns":
       return "resumeQueuedRuns";
     case "Advance":

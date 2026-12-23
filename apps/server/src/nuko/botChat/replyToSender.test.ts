@@ -7,15 +7,38 @@ import {
   answer,
   ask,
   chief,
+  continued,
+  continuePrompt,
   fromBot,
   peer,
   reply,
   report,
+  restartedMessages,
   runId,
   world,
 } from "./replyToSender.testkit.ts";
 
 describe("Bot reply delivery gaps", () => {
+  it.effect("keeps a wake that also reports private work from the asker, also once resumed", () => {
+    const { threads, sent } = world({
+      messages: restartedMessages,
+      runs: [
+        { id: runId, status: "interrupted", userMessageId: ask, nukoMixedOriginWake: true },
+        {
+          id: continued,
+          status: "completed",
+          userMessageId: continuePrompt.id,
+          manualContinuationOfRunId: runId,
+        },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads, continued);
+      assert.lengthOf(sent, 1);
+      assert.notInclude(sent[0]!.text, "The watch was refused.");
+    });
+  });
+
   it.effect("#66 includes commentary progress in the still-working note", () => {
     const progress = answer("I've started a subagent to check the watch.", "message-progress");
     const { threads, sent } = world({

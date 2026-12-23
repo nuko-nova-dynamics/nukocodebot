@@ -59,6 +59,7 @@ it.effect(
           { id: runId, ordinal: 2, userMessageId: MessageId.make("alex-1441") },
           {
             id: resumedRunId,
+            nukoVisibility: "owner",
             ordinal: 3,
             restartContinuationOfRunId: runId,
             userMessageId: MessageId.make("message:restart-continuation:run-2"),
@@ -104,8 +105,6 @@ it.effect(
         text: "It's Google Play reviewing the new Android build.",
       });
 
-      // When Alex was already answered via send_to_user before a restart, a linked worker steer in
-      // the resumed run must NOT overwrite Alex's sidebar line with a private worker wrap-up.
       const answeredCutRun = RunId.make("run-answered-cut");
       const answeredResumedRun = RunId.make("run-answered-resumed");
       const answeredWorld = world({
@@ -113,6 +112,7 @@ it.effect(
           { id: answeredCutRun, ordinal: 4, userMessageId: MessageId.make("alex-answered") },
           {
             id: answeredResumedRun,
+            nukoVisibility: "owner",
             ordinal: 5,
             restartContinuationOfRunId: answeredCutRun,
             userMessageId: MessageId.make("message:restart-continuation:run-answered-cut"),
@@ -154,7 +154,7 @@ it.effect(
                 title: "Example Church facts audit",
               },
             }),
-            assistantItem("private-worker-wrap", 5_000, "Logged reader 13 internally.", {
+            assistantItem("after-worker", 5_000, "Reader 13 is in too.", {
               runId: answeredResumedRun,
               ordinal: 3,
             }),
@@ -167,8 +167,8 @@ it.effect(
         runId: answeredResumedRun,
       });
       assert.deepStrictEqual(answeredWorld.config().chatLine, {
-        at: iso(2_000),
-        text: "Both items are moving.",
+        at: iso(5_000),
+        text: "Reader 13 is in too.",
       });
 
       // A human-origin background wake that restarts and is steered by a linked worker must not

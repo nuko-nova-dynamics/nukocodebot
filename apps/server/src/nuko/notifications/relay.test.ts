@@ -343,7 +343,7 @@ it("classifies message priority/list-only, shown text, and secret-safe stored pr
   );
 });
 
-it.effect("previews Alex's steered reply when Alex joins a peer-started run", () =>
+it.effect("previews the last reply when Alex joins a peer-started run", () =>
   Effect.gen(function* () {
     const runId = RunId.make("run:peer-steered");
     const peerStarter = {
@@ -415,12 +415,12 @@ it.effect("previews Alex's steered reply when Alex joins a peer-started run", ()
 
     const result = yield* nukoMessaged(store, botId, runId, peerStarter as never);
     assert.strictEqual(result.nukoBotChain.messagedPriority, "reply");
-    assert.strictEqual(result.nukoBotChain.messagePreview, "Staging is green too.");
+    assert.strictEqual(result.nukoBotChain.messagePreview, "Pinged Example Studio for you.");
   }),
 );
 
 it.effect(
-  "uses ordinal-ordered turn items in nukoMessaged so peer steers never leak into messagePreview",
+  "uses ordinal-ordered turn items in nukoMessaged so a skewed clock never picks an earlier reply",
   () =>
     Effect.gen(function* () {
       const runId = RunId.make("run:mixed-turn-items");
@@ -493,6 +493,9 @@ it.effect(
       } as never;
 
       const result = yield* nukoMessaged(store, botId, runId, undefined);
-      assert.strictEqual(result.nukoBotChain.messagePreview, "All green on staging.");
+      assert.strictEqual(
+        result.nukoBotChain.messagePreview,
+        "Nothing needs doing on my side either.",
+      );
     }),
 );

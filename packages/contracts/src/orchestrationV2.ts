@@ -1,6 +1,7 @@
 import {
   nukoBotLaunchOriginFields,
   nukoBotTurnFields,
+  nukoRunVisibilityFields,
   type NukoBotTurn,
   nukoRenderBotTurnNote,
 } from "./nuko/botTurnNote.ts"; // nuko:
@@ -1022,9 +1023,9 @@ export const OrchestrationV2Run = Schema.Struct({
   usageLimitContinuationOfRunId: Schema.optional(RunId),
   backgroundContinuationOfRunId: Schema.optional(RunId),
   backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
-  nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
   delegatedTaskId: Schema.optional(NodeId),
   nukoMixedOriginWake: Schema.optional(Schema.Literal(true)), // nuko:
+  ...nukoRunVisibilityFields, // nuko:
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
     Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
@@ -2798,7 +2799,6 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
   ),
   nukoFinalAnswerOnlyRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
   updatedAt: Schema.DateTimeUtc,
-  nukoFinalAnswerLiftedRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
 });
 export type OrchestrationV2ThreadProjection = typeof OrchestrationV2ThreadProjection.Type;
 
@@ -4066,7 +4066,6 @@ export const OrchestrationV2Command = Schema.Union([
     manualContinuationOfRunId: Schema.optional(RunId),
     backgroundContinuationOfRunId: Schema.optional(RunId),
     backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
-    nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
     steerFollowUpOfRunId: Schema.optional(RunId),
     nukoMixedOriginWake: Schema.optional(Schema.Literal(true)), // nuko:
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
@@ -5055,7 +5054,6 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     nukoFinalAnswerOnlyRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
     /** Present when a `view=work` page honored a deferred-turn (`dt`) cursor. */
     deferredTurn: Schema.optionalKey(Schema.Literal(true)),
-    nukoFinalAnswerLiftedRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
     /** The page ends before the request's cursor: rows between them are not in it. */
     detached: Schema.optionalKey(Schema.Literal(true)),
     /** True when the page lacks a human user turn and an earlier human user message (or human user turn, if the page already includes a human steer) exists before `nextCursor`. */

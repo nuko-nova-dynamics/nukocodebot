@@ -536,7 +536,7 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
       ]);
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const window = (yield* store.getThreadSnapshotWindow(bot, { rowLimit: 200 })).projection;
-      assert.deepEqual(window.nukoFinalAnswerLiftedRunIds, [retry]);
+      assert.notInclude(window.nukoFinalAnswerOnlyRunIds ?? [], retry);
       const withoutJoin = {
         ...window,
         messages: window.messages.filter((message) => message.id !== `msg:${wake}:owner`),

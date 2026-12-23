@@ -1229,7 +1229,6 @@ describe("V2 thread find", () => {
             payload: {
               ...humanWakeEvent.payload,
               backgroundContinuationOfRunId: humanRun,
-              nukoBotChatOwned: true,
             },
           },
           {
@@ -1261,7 +1260,6 @@ describe("V2 thread find", () => {
             payload: {
               ...cardWakeEvent.payload,
               backgroundContinuationOfRunId: cardRun,
-              nukoBotChatOwned: true,
             },
           },
           run(botThread, tailRun, 9),
@@ -1825,7 +1823,8 @@ describe("V2 history materialization", () => {
         threadId: botThreadId,
         query: "secret-needle",
       });
-      assert.strictEqual(found.totalMatches, 2);
+      // The human run keeps its last reply after the peer wrote in it.
+      assert.strictEqual(found.totalMatches, 3);
       assert.strictEqual(found.match?.entryId, "human-u");
       const second = yield* projection.searchThread({
         threadId: botThreadId,

@@ -121,7 +121,6 @@ export function prependThreadHistory(
     | "nukoChatRunIds"
     | "nukoFoldedQuestionIds"
     | "nukoFinalAnswerOnlyRunIds" // nuko:
-    | "nukoFinalAnswerLiftedRunIds" // nuko:
   >,
   nextCursor: string | null,
 ): ThreadStreamState {

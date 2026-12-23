@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, RunId, ThreadId } from "../baseSchemas.ts";
+import { EnvironmentId, RunId, ThreadId, TurnItemId } from "../baseSchemas.ts";
 import { NukoBotGroupMeta } from "./botGroupChat.ts";
 
 export const nukoBotLaunchOriginFields = {
@@ -58,6 +58,16 @@ export const nukoPlainBotTurn = (turn: NukoBotTurn): NukoBotTurn => {
   return plain;
 };
 
+export const NukoAskingRun = Schema.Struct({ botThreadId: ThreadId, originRunId: RunId });
+export type NukoAskingRun = typeof NukoAskingRun.Type;
+
+export const nukoRunVisibilityFields = {
+  nukoVisibility: Schema.optional(Schema.Literals(["private", "owner_final_only", "owner"])),
+  nukoOwnerJoinedItemId: Schema.optional(TurnItemId),
+  nukoOwnerWaits: Schema.optional(Schema.Literal(true)),
+  nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
+};
+
 export const nukoBotTurnFields = {
   nukoBotTurn: Schema.optional(NukoBotTurn),
   /** A prose note servers stored before `nukoBotTurn`. Read only to recognize a worker launched then. */
@@ -65,6 +75,7 @@ export const nukoBotTurnFields = {
   /** Server-authored group chat provenance on a woken Bot-to-Bot group message. */
   nukoBotGroup: Schema.optional(NukoBotGroupMeta),
   nukoAnswerBy: Schema.optional(Schema.Literals(["reply", "tool"])),
+  nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };

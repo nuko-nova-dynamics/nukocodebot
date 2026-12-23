@@ -492,6 +492,7 @@ describe("createBotFeedDeriver", () => {
         };
       };
       const shownWhen = (startedBy: "user" | "agent") => {
+        const nukoVisibility = startedBy === "user" ? ("owner" as const) : ("private" as const);
         const feed: ThreadFeedEntry[] = [
           start("ask", runId, startedBy),
           message("handed-off", "assistant", 1),
@@ -522,17 +523,11 @@ describe("createBotFeedDeriver", () => {
           chatRunIds: botChatRunIds({
             messages: [
               { id: "ask", role: "user", runId, createdBy: startedBy },
-              {
-                id: "task-ended",
-                role: "user",
-                runId: ended,
-                createdBy: "agent",
-                delegatedCompletion: { parentRunId: runId },
-              },
+              { id: "task-ended", role: "user", runId: ended, createdBy: "agent" },
             ],
             runs: [
-              { id: runId, userMessageId: "ask" },
-              { id: ended, userMessageId: "task-ended" },
+              { id: runId, nukoVisibility },
+              { id: ended, nukoVisibility },
             ],
           }),
         }).rows.map((row) => row.id);

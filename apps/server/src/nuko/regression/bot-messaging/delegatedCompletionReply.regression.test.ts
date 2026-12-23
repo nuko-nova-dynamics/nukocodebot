@@ -68,6 +68,11 @@ const continuesWithThreadSend = (
   Story.turnStarts(bot, new RegExp(result)),
 ];
 
+const startsTurn = (bot: ThreadId, prompt: string): ReadonlyArray<Steps> => [
+  Story.when(Thread.create(bot, { bot: true }), Thread.send(bot, prompt)),
+  Story.turnStarts(bot),
+];
+
 const replies = (bot: ThreadId, text: string): ReadonlyArray<Steps> => [
   Story.emit(Provider.assistantMessage(bot, text)),
   Story.emit(Provider.turnCompleted(bot)),
@@ -153,7 +158,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
         const records = yield* recordsOf(
           bot,
           "owner-delegates",
-          Story.runningTurn(bot, "Compare the two hotels"),
+          ...startsTurn(bot, "Compare the two hotels"),
           ...delegates(bot, Thread.ref("prices"), "Read the prices", "PRICES_READ"),
           Story.emit(Provider.assistantMessage(bot, "The Palm is cheaper.")),
           ...delegates(bot, Thread.ref("parking"), "Read the parking rules", "PARKING_READ"),
@@ -180,7 +185,10 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           const records = yield* recordsOf(
             bot,
             "child-continued",
-            Story.when(Thread.create(bot), Thread.send(bot, "Check the hotel prices", routine)),
+            Story.when(
+              Thread.create(bot, { bot: true }),
+              Thread.send(bot, "Check the hotel prices", routine),
+            ),
             Story.turnStarts(bot),
             ...delegates(bot, child, "Read the prices", "PRICES_READ"),
             ...replies(bot, "No price changed."),
@@ -209,7 +217,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
         const { runs, messages, turnItems } = yield* recordsOf(
           bot,
           "delivery",
-          Story.runningTurn(bot, "Compare the two hotels"),
+          ...startsTurn(bot, "Compare the two hotels"),
           ...delegates(bot, Thread.ref("prices"), "Read the prices", "PRICES_READ"),
           ...replies(bot, "The Palm is cheaper."),
         );

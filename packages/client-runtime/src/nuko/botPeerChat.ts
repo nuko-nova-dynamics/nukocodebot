@@ -2,7 +2,6 @@ import {
   type BotAvatarChoice,
   type EnvironmentId,
   isBotChatReplyInput,
-  isBotLinkedWorkerMessage,
   isBotPeerMessage,
   type NukoBotGroupMember,
   type NukoBotGroupMeta,
@@ -388,7 +387,6 @@ export function nukoExtractPeerChat(
 
   // First pass: collect run ownership metadata and whether each run has provider phase labels.
   const peerKeyByEntryId = new Map<string, string>();
-  const linkedWorkerEntryIds = new Set<string>();
   const groupIncomingByEntryId = new Map<
     string,
     { readonly body: string; readonly sender: NukoBotGroupMember }
@@ -406,7 +404,6 @@ export function nukoExtractPeerChat(
       };
       if (isBotPeerMessage(msg)) {
         peerMessageIds.add(entry.id);
-        if (isBotLinkedWorkerMessage(msg)) linkedWorkerEntryIds.add(entry.id);
         if (entry.runId !== null) peerRunIds.add(entry.runId);
         const linked = entry.linkedSender;
         const linkedBot = linked ? nukoLinkedBotIdentity(linked) : null;
@@ -503,7 +500,6 @@ export function nukoExtractPeerChat(
 
   // Second pass: walk entries chronologically and assign each reply to the active input owner.
   const ownerByRun = new Map<string, RunReplyOwner>();
-  const unansweredHumanRunIds = new Set<string>();
   const lastHumanFinalAnswerByRun = new Map<string, string>();
   const pendingAnswerByRun = new Map<
     string,
@@ -581,7 +577,6 @@ export function nukoExtractPeerChat(
         if (pending !== undefined) {
           if (pending.owner.kind === "human") {
             humanAnsweredReplyIds.add(pending.id);
-            unansweredHumanRunIds.delete(runId);
           } else {
             peerReplyPeerById.set(pending.id, pending.owner.peerKey);
           }
@@ -596,29 +591,26 @@ export function nukoExtractPeerChat(
           }
           humanJoinedRunIds.add(runId);
           ownerByRun.set(runId, { kind: "human" });
-          unansweredHumanRunIds.add(runId);
           lastHumanFinalAnswerByRun.delete(runId);
         } else if (peerKey !== undefined) {
-          // A linked worker reply arriving mid-run before the Bot has answered the human must
-          // stay out of main chat without hijacking the human's reply into the Bot-to-Bot lane.
-          if (!(unansweredHumanRunIds.has(runId) && linkedWorkerEntryIds.has(entry.id))) {
-            if (ownerByRun.get(runId)?.kind === "human") {
-              const answeredFinal = lastHumanFinalAnswerByRun.get(runId);
-              if (answeredFinal !== undefined) humanAnsweredReplyIds.add(answeredFinal);
-            }
-            lastHumanFinalAnswerByRun.delete(runId);
-            unansweredHumanRunIds.delete(runId);
-            finalAnswerByRun.delete(runId);
-            if (finalAnswerOnly(runId)) lastHumanCandidateByRun.delete(runId);
+          // Another Bot's message never takes a run of the human's chat over: its sender gets an
+          // answer only through a tool, and the closing text is the human's.
+          const showsFromItsStart =
+            options.knownHumanChatRunIds?.has(runId) === true && !finalAnswerOnly(runId);
+          const answeredFinal = lastHumanFinalAnswerByRun.get(runId);
+          if (answeredFinal !== undefined) humanAnsweredReplyIds.add(answeredFinal);
+          if (ownerByRun.get(runId)?.kind !== "human") {
             ownerByRun.set(
               runId,
-              groupIncomingByEntryId.has(entry.id) ? { kind: "group" } : { kind: "peer", peerKey },
+              showsFromItsStart
+                ? { kind: "human" }
+                : groupIncomingByEntryId.has(entry.id)
+                  ? { kind: "group" }
+                  : { kind: "peer", peerKey },
             );
           }
         } else if (entry.id === options.setupPromptId) {
           ownerByRun.set(runId, { kind: "setup" });
-          unansweredHumanRunIds.delete(runId);
-          lastHumanFinalAnswerByRun.delete(runId);
         } else if (!ownerByRun.has(runId)) {
           // A restart/usage-limit continuation of a human chat run carries a hidden server system
           // prompt, so keep the server-resolved human chat ownership instead of demoting to "other".
@@ -639,7 +631,6 @@ export function nukoExtractPeerChat(
       continue;
     } else if (entry.kind === "sent-to-user") {
       noteWork(entry.runId);
-      if (entry.runId !== null) unansweredHumanRunIds.delete(entry.runId);
     } else if (entry.kind === "work") {
       noteWork(entry.runId);
     } else if (entry.kind === "assistant") {
@@ -653,10 +644,7 @@ export function nukoExtractPeerChat(
       if (owner.kind === "human") {
         lastHumanCandidateByRun.set(runId, entry.id);
         if (eligible) {
-          if (entry.phase === "final_answer") {
-            lastHumanFinalAnswerByRun.set(runId, entry.id);
-            unansweredHumanRunIds.delete(runId);
-          }
+          if (entry.phase === "final_answer") lastHumanFinalAnswerByRun.set(runId, entry.id);
           pendingAnswerByRun.set(runId, { id: entry.id, owner });
         } else {
           pendingAnswerByRun.delete(runId);
@@ -694,7 +682,9 @@ export function nukoExtractPeerChat(
     if (runId === options.activeRunId) continue;
     const owner = getOwner(runId);
     if (
-      (owner.kind === "human" || owner.kind === "setup") &&
+      (owner.kind === "human" ||
+        owner.kind === "setup" ||
+        options.knownHumanChatRunIds?.has(runId) === true) &&
       finalAnswerOnly(runId) &&
       !humanJoinedRunIds.has(runId)
     ) {

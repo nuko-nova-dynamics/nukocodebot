@@ -1407,64 +1407,63 @@ it.effect("allows markReported in a wake turn that Alex's own message joined as 
   }).pipe(provideSql),
 );
 
-it.effect("does not close open work when a peer took reply ownership before the answer", () =>
-  Effect.gen(function* () {
-    const w = world();
-    yield* TestClock.setTime(START);
-    yield* w.start((service) =>
-      Effect.gen(function* () {
-        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
-        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
-        yield* service.onMilestone(settled(worker, workerRun));
-        const id = openWorkOf(w.shells.get(bot))[0]!.id;
-        const mixedRun = RunId.make("run-bot-peer-owned");
-        w.shells.get(bot)!.activeRunId = mixedRun;
-        w.steeredOwnerRuns.add(mixedRun);
-        // Alex steered in, then a peer Bot took reply ownership before the assistant answered.
-        w.starts.set(`${bot}:${mixedRun}`, {
-          text: "Wake",
-          createdBy: "agent",
-          creationSource: "server",
-        });
-        w.runUserMessages.set(`${bot}:${mixedRun}`, [
-          {
-            id: MessageId.make("msg-alex-steer"),
-            role: "user",
-            text: "How did the login fix go?",
-            createdBy: "user",
-            creationSource: "web",
-            at: START + 1,
-          },
-          {
-            id: MessageId.make("msg-peer-takeover"),
-            role: "user",
-            text: "Peer question",
+it.effect(
+  "closes open work with the answer of a run Alex joined, after a peer wrote in it too",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      yield* TestClock.setTime(START);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          yield* service.onMilestone(settled(worker, workerRun));
+          const id = openWorkOf(w.shells.get(bot))[0]!.id;
+          const mixedRun = RunId.make("run-bot-peer-owned");
+          w.shells.get(bot)!.activeRunId = mixedRun;
+          w.steeredOwnerRuns.add(mixedRun);
+          w.starts.set(`${bot}:${mixedRun}`, {
+            text: "Wake",
             createdBy: "agent",
-            creationSource: "mcp",
-            senderThreadId: other,
-            at: START + 2,
-          },
-        ]);
-        w.replies.set(`${bot}:${mixedRun}`, [{ text: "Private peer answer.", at: START + 3 }]);
-        w.runs.set(`${bot}:${mixedRun}`, {
-          ordinal: 2,
-          status: "completed",
-          completedAt: DateTime.makeUnsafe(START + 3),
-        });
-        const marked = yield* service.markReported({
-          botThreadId: bot,
-          id,
-          callerRun: { id: mixedRun, enteredAt: START + 10 },
-        });
-        // Peer-owned reply was not shown to Alex, so it stays pending rather than already reported.
-        assert.deepStrictEqual(marked, { status: "pending" });
-        // Completing the run with only a peer-owned reply must NOT mark the item reported.
-        w.shells.get(bot)!.activeRunId = null;
-        yield* service.onMilestone(settled(bot, mixedRun));
-        assert.lengthOf(openWorkOf(w.shells.get(bot)), 1);
-      }),
-    );
-  }).pipe(provideSql),
+            creationSource: "server",
+          });
+          w.runUserMessages.set(`${bot}:${mixedRun}`, [
+            {
+              id: MessageId.make("msg-alex-steer"),
+              role: "user",
+              text: "How did the login fix go?",
+              createdBy: "user",
+              creationSource: "web",
+              at: START + 1,
+            },
+            {
+              id: MessageId.make("msg-peer"),
+              role: "user",
+              text: "Peer question",
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: other,
+              at: START + 2,
+            },
+          ]);
+          w.replies.set(`${bot}:${mixedRun}`, [{ text: "The login fix is out.", at: START + 3 }]);
+          w.runs.set(`${bot}:${mixedRun}`, {
+            ordinal: 2,
+            status: "completed",
+            completedAt: DateTime.makeUnsafe(START + 3),
+          });
+          const marked = yield* service.markReported({
+            botThreadId: bot,
+            id,
+            callerRun: { id: mixedRun, enteredAt: START + 10 },
+          });
+          assert.deepStrictEqual(marked, { status: "pending" });
+          w.shells.get(bot)!.activeRunId = null;
+          yield* service.onMilestone(settled(bot, mixedRun));
+          assert.lengthOf(openWorkOf(w.shells.get(bot)), 0);
+        }),
+      );
+    }).pipe(provideSql),
 );
 
 it.effect("recognizes a Alex steer across a restart continuation when checking heardSince", () =>

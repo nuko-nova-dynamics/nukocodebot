@@ -573,6 +573,27 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           .filter((row) => visibleToolKeys.has(`${row.thread_id}:${row.turn_item_id}`))
           .map((row) => row.payload_json);
       }
+      // nuko:
+      const chatRuns = isBot
+        ? (yield* sql<{
+            readonly run_id: string;
+            readonly joined_by: string | null;
+            readonly shows_whole: number;
+          }>`
+            SELECT run_id, json_extract(payload_json, '$.nukoOwnerJoinedItemId') AS joined_by,
+              json_extract(payload_json, '$.nukoVisibility') = 'owner'
+                AND json_extract(payload_json, '$.nukoOwnerJoinedItemId') IS NULL AS shows_whole
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id = ${threadId}
+              AND json_extract(payload_json, '$.nukoVisibility') IN ('owner', 'owner_final_only')
+          `).map((run) => {
+            const joined = index.findIndex((row) => row.sourceItemId === run.joined_by);
+            return {
+              runId: run.run_id,
+              from: run.shows_whole === 1 ? 0 : joined < 0 ? index.length : joined,
+            };
+          })
+        : [];
       const compactedRunIds = new Set(
         index.flatMap((row) =>
           row.item.type === "compaction" && row.item.runId !== null ? [row.item.runId] : [],
@@ -590,6 +611,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         sequence,
         cacheKey,
         documentKey,
+        chatRuns, // nuko:
       };
     },
     (effect) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
@@ -680,9 +702,15 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         const excludedPositions = new Set<number>();
         const includeSystem = input.includeBotSystemActivity === true;
         const ownerByRun = new Map<string, "human" | "peer" | "system">();
-        const isHiddenRun = (runId: string) => {
+        // nuko: the runs a Bot's chat shows, each from the input that brought the owner into it.
+        const shownFrom = new Map((data.chatRuns ?? []).map((run) => [run.runId, run.from]));
+        const isHiddenRun = (runId: string, position: number) => {
+          const from = shownFrom.get(runId); // nuko:
+          if (from !== undefined && position >= from) return false; // nuko:
           const owner = ownerByRun.get(runId);
-          return owner === "peer" || (!includeSystem && owner !== "human");
+          return (
+            owner === "peer" || (!includeSystem && (from !== undefined || owner !== "human")) // nuko:
+          );
         };
         if (data.isBot && data.rendered === undefined) {
           let seenFirstUserMessage = false;
@@ -715,7 +743,13 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               if (isBotPeerMessage(msg)) {
                 excludedPositions.add(payload.position);
                 if (payload.runId !== null)
-                  ownerByRun.set(payload.runId, isBotChatReplyInput(msg) ? "human" : "peer");
+                  // nuko: another Bot's message never takes the owner's run over.
+                  ownerByRun.set(
+                    payload.runId,
+                    isBotChatReplyInput(msg) || ownerByRun.get(payload.runId) === "human"
+                      ? "human"
+                      : "peer",
+                  );
               } else if (isBotSystemMessage(msg) || msg.scheduledTaskId !== undefined) {
                 if (!includeSystem) excludedPositions.add(payload.position);
                 if (payload.runId !== null && ownerByRun.get(payload.runId) !== "human") {
@@ -733,7 +767,9 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
                 ownerByRun.set(payload.runId, "human");
               }
             } else if (payload.type === "assistant_message" && payload.runId !== null) {
-              if (isHiddenRun(payload.runId)) excludedPositions.add(payload.position);
+              if (isHiddenRun(payload.runId, payload.position))
+                // nuko:
+                excludedPositions.add(payload.position);
             }
           }
         }
@@ -748,7 +784,9 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         if (fileSystem && config && data.visuals?.length) {
           for (const visual of data.visuals) {
             // nuko: a hidden run's page is hidden with its reply.
-            if (data.isBot && visual.run_id !== null && isHiddenRun(visual.run_id)) continue;
+            if (data.isBot && visual.run_id !== null && isHiddenRun(visual.run_id, visual.position))
+              // nuko:
+              continue;
             const page = htmlRenderFromToolItem({
               toolName: visual.toolName,
               output: Option.getOrUndefined(decodeOutput(visual.output)),
