@@ -1,5 +1,10 @@
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId, TextGenerationError, ThreadId } from "@t3tools/contracts";
+import {
+  type ModelSelection,
+  ProviderInstanceId,
+  TextGenerationError,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -8,10 +13,12 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import ScheduledTasksMigration from "../../persistence/Migrations/OrchestrationV2/ScheduledTasks.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { ensureRoutineTables } from "../routines/routineStore.ts";
 import { makeRsiAutoVerifier } from "./autoVerifier.ts";
 import { readLoopDay } from "./loopHealth.ts";
-import { modelForAttempt } from "./loopModels.ts";
+import { loopModels, modelForAttempt } from "./loopModels.ts";
 import * as RsiService from "./RsiService.ts";
 import { ensureRsiTables, readRsiExperimentTelemetry24h } from "./store.ts";
 import { isClaude } from "./toolFreeModel.ts";
@@ -250,4 +257,32 @@ it.effect("puts back only ideas nobody judged, one of each title", () =>
       assert.deepEqual(yield* stages, expected);
     }),
   ),
+);
+
+it.effect("takes only the Bot's own dream models for a verdict, in a fixed order", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ScheduledTasksMigration;
+    yield* ensureRoutineTables(sql);
+    const dream = (task: string, bot: string, model: string) =>
+      sql`INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json, project_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode, created_by,
+          creation_source, created_at, updated_at, last_run_status, run_count)
+        VALUES (${task}, 'Dream', 'dream', 1, '{}', 'project', '{}', ${JSON.stringify(pick(model))},
+          'full-access', 'default', 'agent', 'mcp', ${iso(START)}, ${iso(START)}, 'never', 0)`.pipe(
+        Effect.andThen(sql`INSERT INTO nuko_routines (task_id, bot_thread_id, kind, own_model)
+          VALUES (${task}, ${bot}, 'dream', 1)`),
+      );
+    yield* dream("task:3", "bot:other", "theirs");
+    yield* dream("task:2", BOT, "second");
+    yield* dream("task:1", BOT, "first");
+    const model = {
+      providers: Effect.succeed([]),
+      usable: (all: ReadonlyArray<ModelSelection>) => Effect.succeed([...all]),
+    };
+    const names = (models: ReadonlyArray<ModelSelection>) => models.map((one) => one.model);
+    const own = yield* loopModels(sql, model, { botThreadId: BOT, own: pick("own") });
+    assert.deepEqual(names(own), ["own", "first", "second"]);
+    assert.deepEqual(names(yield* loopModels(sql, model)), ["theirs", "first", "second"]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

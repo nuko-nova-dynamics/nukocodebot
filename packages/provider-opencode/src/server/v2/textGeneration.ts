@@ -127,6 +127,7 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
             usage.input += tokens.input + tokens.cache.read + tokens.cache.write;
             usage.output += tokens.output;
             usage.reasoning += tokens.reasoning;
+            // nuko: OpenCode sends the cost with each step.
             if (event.data.cost === undefined) usage.priced = false;
             else usage.costUsd += event.data.cost;
           }

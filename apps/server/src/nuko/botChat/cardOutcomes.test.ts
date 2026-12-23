@@ -289,3 +289,32 @@ it.effect("drops the record of a shared card once a Bot with a copy of it must f
     }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
   ),
 );
+
+it.effect("keeps a draft card out when its subject, text or address is held", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const parts = [
+        { subject: "Keep this private: the offer" },
+        { body: "Off the record, the offer is final." },
+        { to: "lighthouse@acme.example" },
+      ];
+      for (const [index, part] of parts.entries()) {
+        const id = yield* card("Send this?", { option: 1 }, START - DAY + index, { draft: true });
+        yield* sql`UPDATE nuko_bot_questions SET draft_json = ${JSON.stringify({ ...draft, ...part })}
+          WHERE question_id = ${id}`;
+      }
+      const sent = yield* card("Send that?", { option: 0 }, START - DAY + 5, { draft: true });
+      yield* sql`UPDATE nuko_bot_questions SET answer_json = ${JSON.stringify({
+        option: 0,
+        draft: { ...draft, body: "Keep this confidential." },
+      })} WHERE question_id = ${sent}`;
+      yield* card("Send the plain one?", { option: 1 }, START - DAY + 6, { draft: true });
+      yield* addMemoryControlRule(
+        { botThreadId: BOT, mode: "forget", claim: "lighthouse@acme.example", createdBy: "owner" },
+        sql,
+      );
+      assert.strictEqual(yield* recordCardOutcomes(sql, START), 1);
+    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+  ),
+);

@@ -906,7 +906,7 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
     modelFor: Effect.fn("RsiAutoVerifier.modelFor")(function* (item: RsiImprovement) {
       const own = yield* botModel(item.botThreadId);
       if (own === null) return null;
-      const models = yield* loopModels(sql, model, [own]);
+      const models = yield* loopModels(sql, model, { botThreadId: item.botThreadId, own });
       return yield* modelForAttempt(sql, models, item.id);
     }),
     generate: model.generate,
@@ -1018,6 +1018,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   const approvalCardLock = yield* Semaphore.make(1);
   const rollbackCardLock = yield* Semaphore.make(1);
   const lastVerifiedPolicyVersion = new Map<string, string>();
+  let requeued = false;
   const notify = (botThreadId: ThreadId) =>
     PubSub.publish(changes, botThreadId).pipe(Effect.asVoid);
 
@@ -3690,7 +3691,11 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         .pipe(Effect.orElseSucceed(() => false));
     });
 
-    yield* requeueUnjudged(sql, nowIso).pipe(Effect.ignore);
+    if (!requeued)
+      requeued = yield* requeueUnjudged(sql, nowIso).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
 
     // 1. Expire stale in-flight experiments and hung verifiers, and sync approval/rollback cards.
     const active = yield* listActiveImprovementsAllBots(sql).pipe(Effect.orElseSucceed(() => []));
