@@ -116,6 +116,21 @@ const MERGE_WITHHELD_RE = ownerRegExp(
       "iu",
     ),
 );
+const UNLESS_REFUSED = String.raw`(?<!\b(?:don't|do\s{1,3}not|never|stop)\s{1,3})`;
+const ASKS_FIRST_RE = new RegExp(
+  [
+    String.raw`${UNLESS_REFUSED}\b(?:ask|tell|show|consult)\s{1,3}me\s{1,3}(?:first|before)\b`,
+    String.raw`${UNLESS_REFUSED}\b(?:check|confirm|talk|clear\s{1,3}it|verify)\s{1,3}with\s{1,3}me\s{1,3}(?:first|before)\b`,
+    String.raw`${UNLESS_REFUSED}\brun\s{1,3}(?:it|this|that)\s{1,3}by\s{1,3}me\s{1,3}(?:first|before)\b`,
+    String.raw`${UNLESS_REFUSED}\b(?:wait\s{1,3}for|needs?|get)\s{1,3}my\s{1,3}(?:ok(?:ay)?|yes|approval|go(?:[- ]ahead)?|review)\b`,
+    String.raw`${UNLESS_REFUSED}\bwait\s{1,3}for\s{1,3}me\b`,
+    String.raw`${UNLESS_REFUSED}\bask\s{1,3}me\b[^\n]{0,80}\bmerg`,
+    String.raw`\b(?:before|ready)\b[^.\n]{0,40},\s{0,3}(?:ask|check\s{1,3}with|tell)\s{1,3}me\b`,
+    String.raw`\bwith\s{1,3}me\s{1,3}before\b`,
+  ].join("|"),
+  "iu",
+);
+const holdsMerge = (text: string) => MERGE_WITHHELD_RE().test(text) || ASKS_FIRST_RE.test(text);
 const CARD_PROMISED_MANUAL_MERGE_RE =
   /\b(?:nothing\s+merges?\s+without\s+(?:you|your\s+(?:ok|yes|approval))|you(?:'d|\s+would)?\s+(?:still\s+)?approve\s+the\s+merge|open\s+the\s+pr\s*\(not\s+merged\)|merges?\s+without\s+your\s+(?:ok|yes|approval))\b/iu;
 const EXPLICIT_MERGE_OVERRIDE_RE =
@@ -231,8 +246,8 @@ const evaluateSingleOwnerMessage = (
       (pickedOptions.length > 0 && EXPLICIT_MERGE_OVERRIDE_RE.test(pickedJoined)));
   const cardWithheld =
     isCardAnswer && CARD_PROMISED_MANUAL_MERGE_RE.test(quotedQuestion) && !explicitLift;
-  const optionWithheld = pickedJoined !== "" && MERGE_WITHHELD_RE().test(pickedJoined);
-  const replyWithheld = MERGE_WITHHELD_RE().test(typedReply);
+  const optionWithheld = pickedJoined !== "" && holdsMerge(pickedJoined);
+  const replyWithheld = holdsMerge(typedReply);
   const mergeWithheld =
     declinedPicked || declinedTyped || cardWithheld || optionWithheld || replyWithheld;
 

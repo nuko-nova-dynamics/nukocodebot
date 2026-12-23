@@ -1,6 +1,7 @@
 const DISTINCT =
-  /giving|donor|donat|tithe|pledge|refund|payout|payment|autopay|billing|stripe|invoice|checkout|subscription/giu;
-const WHOLE_WORDS = /\b(?:gifts?|offerings?|bill(?:s|ed)?|purchases?|charge(?:s|d)?)\b/giu;
+  /giving|donor|donat|tithe|pledge|refund|payout|payment|payroll|paypal|autopay|billing|stripe|invoice|checkout|subscription|entitlement|revenuecat|storekit|braintree|adyen|venmo|zelle|merchant|money/giu;
+const WHOLE_WORDS =
+  /\b(?:gifts?|offerings?|bill(?:s|ed)?|purchases?|charge(?:s|d)?|pay|bank|wallets?|paddle|plaid)\b/giu;
 
 const words = (text: string) =>
   text

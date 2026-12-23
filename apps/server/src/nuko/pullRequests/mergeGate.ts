@@ -1,6 +1,7 @@
 import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
+import { moneyNamesIn } from "./moneyNames.ts";
 import { renderOwnerText } from "../owner.ts";
 
 /**
@@ -599,6 +600,9 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
   const sensitive = input.files.flatMap((file) => {
+    const money = [file.path, file.previousPath ?? ""].filter((path) => moneyNamesIn(path) > 0);
+    if (money.length > 0)
+      return money.map((path) => ({ path, area: nukoSensitiveArea(path) ?? "money or giving" }));
     if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
     if (hasAnchoredTestProof && input.taskGrant?.kind === "owner" && isTestOnlyAccessFile(file)) {
       return [];
@@ -623,7 +627,11 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       `It touches ${areas.join(", ")}: ${sensitive.map((file) => file.path).join(", ")}.${
         input.taskGrant?.kind === "bugfix"
           ? renderOwnerText(" A bug fix that touches these still waits for {{owner}}.")
-          : ""
+          : input.taskGrant?.kind === "owner"
+            ? renderOwnerText(
+                " {{Owner's}} yes to the job does not cover these files, so {{they}} {{verb:decides|decide}}. This is not an error: do not look for a way around it.",
+              )
+            : ""
       }`,
     );
   }
