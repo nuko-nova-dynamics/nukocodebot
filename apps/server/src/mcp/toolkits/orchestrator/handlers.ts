@@ -4,7 +4,6 @@ import {
 } from "@t3tools/contracts";
 import {
   nukoMarkHandoff,
-  nukoRememberLinkedAsk,
   nukoStampForwardedHandoffEnvironment,
 } from "../../../nuko/botChat/handoff.ts"; // nuko:
 import {
@@ -266,9 +265,7 @@ const handlers = {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
         const next = yield* remote.followUp(scope, environmentId, input, sent);
-        const stamped = nukoStampForwardedHandoffEnvironment(next, environmentId); // nuko:
-        if (stamped.nukoChat !== undefined) yield* nukoRememberLinkedAsk(environmentId, stamped); // nuko:
-        return stamped;
+        return nukoStampForwardedHandoffEnvironment(next, environmentId); // nuko:
       }),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>

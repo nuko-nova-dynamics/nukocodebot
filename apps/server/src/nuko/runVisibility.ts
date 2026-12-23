@@ -261,7 +261,8 @@ export const makeNukoRunVisibility = (
         ...(run.nukoAskingRuns ?? []),
         ...brought.askingRuns,
       ]);
-      const before = run.nukoVisibility ?? "private";
+      const before =
+        run.nukoVisibility ?? (yield* storedOn(threadId, run.id))[0]?.visibility ?? "private";
       const joins =
         brought.visibility !== "private" &&
         before !== "owner" &&

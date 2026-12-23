@@ -10,16 +10,16 @@ import {
   answers,
   backgroundWorkReports,
   createsBots,
-  linkedBotMessages,
   linkedTurnEnds,
   messagesBot,
-  messagesLinkedBot,
   assertNoOwnerAuthority,
   ownerJoins,
   assertOwnerSees,
   ownerStarts,
+  postsToGroup,
   QUEUE,
   routineStarts,
+  savedBeforeTheUpdate,
   SEND_NOW,
   shown,
   assertStaysPrivate,
@@ -84,7 +84,7 @@ describe("another Bot's message joins a turn the owner started", () => {
 });
 
 type Channel = (bot: ThreadId, n: number, late: Nested) => Nested;
-const local: Record<string, Channel> = {
+const channels: Record<string, Channel> = {
   "background work": (bot, n, late) => [
     late,
     answers(bot, `Started ${n}.`),
@@ -127,32 +127,10 @@ const local: Record<string, Channel> = {
     ];
   },
 };
-const linked: Record<string, Channel> = {
-  "the end of a linked Bot's turn": (bot, n, late) => [
-    messagesLinkedBot(bot, `LINKED_${n}`),
-    late,
-    answers(bot, `Started ${n}.`),
-    linkedTurnEnds(bot, `LINKED_${n}`),
-    Story.turnReached(bot, new RegExp(`LINKED_${n}`)),
-  ],
-  "a linked Bot's own message": (bot, n, late) => [
-    messagesLinkedBot(bot, `LINKED_${n}`),
-    late,
-    answers(bot, `Started ${n}.`),
-    linkedBotMessages(bot, `ANSWER_${n}`),
-    Story.turnReached(bot, new RegExp(`ANSWER_${n}`)),
-  ],
-};
-const channels = { ...local, ...linked };
 const sentBackToItsSender = "another Bot's own message";
-const localPairs = Object.keys(local).flatMap((one) =>
-  Object.keys(local).map((two) => [one, two] as const),
+const pairs = Object.keys(channels).flatMap((one) =>
+  Object.keys(channels).map((two) => [one, two] as const),
 );
-const linkedPairs = [
-  ...Object.keys(linked).map((one) => [one, one] as const),
-  ["another Bot's closing text", "the end of a linked Bot's turn"],
-  ["the end of a linked Bot's turn", "another Bot's closing text"],
-] as const;
 
 const owners = [
   { owner: "started turn 1", joins: 0, late: 0, sees: "yes yes yes" },
@@ -166,7 +144,7 @@ const owners = [
 
 // Regression for #256
 describe("a turn started by a result follows the turn that launched the work", () => {
-  it.effect.each([...localPairs, ...linkedPairs])("#256 %s, then %s", ([one, two]) => {
+  it.effect.each(pairs)("#256 %s, then %s", ([one, two]) => {
     const seen = new Map<string, string>();
     return story(
       "two-links",
@@ -280,6 +258,19 @@ describe("a Bot that asks a third Bot", () => {
       ),
   );
 
+  it.effect("#256 keeps what it wrote to the owner from the Bot that waits", () =>
+    story(
+      "three-bots-owner-joins",
+      untilTheHallAnswers,
+      ownerJoins(studio, "And what does it cost?"),
+      answers(studio, "It costs 40."),
+      Story.turnStarts(studio, /Your answer was not sent/),
+      Story.projection(guide, ({ messages }) =>
+        assert.isFalse(messages.some((message) => message.text.includes("It costs 40."))),
+      ),
+    ),
+  );
+
   it.effect("#256 does not send its closing text after its own message", () =>
     story(
       "three-bots-own-message",
@@ -362,6 +353,43 @@ it.effect(
 );
 
 // Regression for #256
+it.effect("#256 shows one wake about a turn the owner waits for and a private one", () =>
+  story(
+    "waiting-and-private",
+    createsBots(guide, studio),
+    ownerStarts(guide, "Plan the opening week"),
+    messagesBot(guide, studio, "Which day works?", QUEUE),
+    Story.turnStarts(studio),
+    answers(guide, "I asked the studio."),
+    messagesBot(studio, guide, "Friday works.", QUEUE),
+    Story.turnStarts(guide, /Friday works/),
+    answers(guide, "Checking the hall."),
+    routineStarts(guide, "Check the prices"),
+    answers(guide, "Checking the prices."),
+    backgroundWorkReports(guide, ["Checking the prices.", "Checking the hall."], "Both ended"),
+    Story.turnStarts(guide, /Both ended/),
+    answers(guide, "The opening is on Friday."),
+    assertOwnerSees(guide, "The opening is on Friday."),
+  ),
+);
+
+// Regression for #256
+it.effect("#256 keeps the owner's turn shown when a Bot joins it during the update", () =>
+  story(
+    "joined-during-update",
+    createsBots(guide, studio),
+    ownerStarts(guide, "Plan the opening week"),
+    savedBeforeTheUpdate(guide),
+    routineStarts(studio, "Check the calendar"),
+    messagesBot(studio, guide, "Is the hall free on Friday?", SEND_NOW),
+    Story.call(Provider.steerTurn, { threadId: guide }),
+    Story.succeed(Provider.steerTurn),
+    Story.emit(Provider.steerUpdated(guide, { status: "completed" })),
+    Story.projection(guide, ({ runs }) => assert.strictEqual(runs[0]?.nukoVisibility, "owner")),
+  ),
+);
+
+// Regression for #256
 it.effect("#256 gives no authority to a turn or a question because the owner sees it", () =>
   story(
     "no-authority",
@@ -397,6 +425,25 @@ describe("turns that stay private", () => {
       Story.turnStarts(guide),
       answers(guide, "Still building."),
       assertStaysPrivate(guide, "Still building."),
+    ),
+  );
+
+  it.effect("#256 what comes of a group message, also from the Bot that posted it", () =>
+    story(
+      "group",
+      createsBots(guide, studio),
+      ownerStarts(guide, "Tell the others"),
+      postsToGroup(guide, studio, "Friday it is."),
+      Story.turnStarts(studio, /Friday it is/),
+      answers(guide, "I told them."),
+      answers(studio, "Checking the hall."),
+      backgroundWorkReports(studio, "Checking the hall.", "HALL_CHECKED"),
+      Story.turnStarts(studio, /HALL_CHECKED/),
+      answers(studio, "The hall is free."),
+      assertStaysPrivate(studio, "The hall is free."),
+      Story.projection(guide, ({ messages }) =>
+        assert.isFalse(messages.some((message) => message.text.includes("The hall is free."))),
+      ),
     ),
   );
 

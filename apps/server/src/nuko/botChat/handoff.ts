@@ -1,11 +1,10 @@
 import { nukoIsBot } from "@t3tools/contracts";
-import type { EnvironmentId, NukoBotChatEvent, RunId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, NukoBotChatEvent, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoClip } from "./clip.ts";
-import { NukoLinkedBotReplyHolder } from "./linkedReply.ts";
 
 const firstLine = (text: string) => text.split("\n").find((line) => line.trim() !== "") ?? "";
 
@@ -39,31 +38,12 @@ export const nukoMarkHandoff = Effect.fn("Nuko.markHandoff")(function* <
   return { ...sent, nukoChat };
 });
 
-export const nukoRememberLinkedAsk = Effect.fn("Nuko.rememberLinkedAskOfCall")(
-  function* (
-    environmentId: EnvironmentId,
-    sent: { readonly threadId: ThreadId; readonly runId: RunId },
-  ) {
-    const { thread: caller, nukoCallerRun } = yield* McpInvocationContext.McpInvocationContext;
-    const { asks } = yield* NukoLinkedBotReplyHolder;
-    if (caller?.bot !== true || nukoCallerRun == null || asks === undefined) return;
-    yield* asks.remember({
-      botThreadId: caller.threadId,
-      environmentId,
-      threadId: sent.threadId,
-      runId: sent.runId,
-      originRunId: nukoCallerRun.id,
-    });
-  },
-  Effect.ignoreCause({ log: true }),
-);
-
 /**
  * Marks a Bot's t3_bot_message to a Bot on a linked machine as a hand-off, carrying the peer's
  * environmentId so the Bot-to-Bot channel groups outbound sends with incoming linked replies.
  */
 export const nukoMarkLinkedHandoff = Effect.fn("Nuko.markLinkedHandoff")(function* <
-  A extends { readonly threadId: ThreadId; readonly runId: RunId },
+  A extends { readonly threadId: ThreadId },
 >(
   input: {
     readonly message: string;
@@ -76,7 +56,6 @@ export const nukoMarkLinkedHandoff = Effect.fn("Nuko.markLinkedHandoff")(functio
   if (caller?.bot !== true || caller.subagent === true) {
     return sent;
   }
-  yield* nukoRememberLinkedAsk(input.environmentId, sent);
   const nukoChat: NukoBotChatEvent = {
     kind: "handoff",
     threadId: sent.threadId,

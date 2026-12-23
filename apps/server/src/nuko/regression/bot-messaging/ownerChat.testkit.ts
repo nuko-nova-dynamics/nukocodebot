@@ -42,9 +42,6 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import { nukoRunLive } from "../../botCallsInFlight.ts";
-import { nukoMarkLinkedHandoff } from "../../botChat/handoff.ts";
-import { makeLinkedAsks } from "../../botChat/linkedAsks.ts";
-import { NukoLinkedBotReplyHolder } from "../../botChat/linkedReply.ts";
 import { makeNukoBotChatLine } from "../../botChatLine.ts";
 import { nukoSendToBot } from "../../botMessage.ts";
 import { nukoCaptureWithThreads } from "../../botTurnNote.ts";
@@ -118,48 +115,6 @@ const sendToBot = Effect.fn("OwnerChat.sendToBot")(function* (
 
 const mac = EnvironmentId.make("env:linked-mac");
 const linkedBot = (bot: ThreadId) => ThreadId.make(`${bot}-on-the-mac`);
-const withLinkedAsks = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    return yield* effect.pipe(
-      Effect.provideService(NukoLinkedBotReplyHolder, {
-        environmentId: home,
-        asks: makeLinkedAsks(sql),
-      }),
-    );
-  });
-
-export const messagesLinkedBot = (bot: ThreadId, there: string): ReadonlyArray<Steps> => [
-  Story.emit(
-    Provider.toolCompleted(bot, {
-      toolName: "mcp__t3-code__t3_bot_message",
-      input: {},
-      output: {
-        threadId: linkedBot(bot),
-        runId: there,
-        environmentId: mac,
-        nukoChat: { kind: "handoff" },
-      },
-    }),
-  ),
-  Story.advance("1 second"),
-  Story.perform(
-    `${bot} messages a linked Bot`,
-    Effect.gen(function* () {
-      const threads = yield* ThreadManagementService.ThreadManagementService;
-      const shell = yield* threads.getThreadShell(bot);
-      if (shell?.activeRunId != null) yield* nukoRunLive(bot, shell.activeRunId);
-      yield* nukoCaptureWithThreads(threads)(
-        "t3_bot_message",
-        nukoMarkLinkedHandoff(
-          { message: "Which day works?", name: "Studio", environmentId: mac },
-          { threadId: linkedBot(bot), runId: RunId.make(there) },
-        ),
-      ).pipe(asBot(bot));
-    }).pipe(withLinkedAsks),
-  ),
-];
-
 const layerBots = BotService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -203,35 +158,27 @@ export const linkedTurnEnds = (bot: ThreadId, there: string, thread = linkedBot(
     ),
   );
 
-export const linkedBotMessages = (bot: ThreadId, message: string): Steps =>
+export const postsToGroup = (bot: ThreadId, to: ThreadId, message: string): Steps =>
   Story.perform(
-    `a linked Bot messages ${bot}: ${message}`,
-    Effect.flatMap(OrchestratorMcpService.OrchestratorMcpService, (service) => {
-      const senderThread = {
-        environmentId: mac,
-        threadId: linkedBot(bot),
-        title: "Studio",
-        nukoBot: {},
-        nukoBotTurn: { bot: "Studio" },
-      };
-      return service.sendToThread(
+    `${bot} posts to a group with ${to}: ${message}`,
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      yield* service.sendToThread(
+        scope,
+        { threadId: to, message, mode: QUEUE },
         {
-          environmentId: home,
-          requestNamespace: "link:mac",
-          capabilities: new Set(["orchestration" as const]),
-          issuedAt: 1,
-          thread: undefined,
-          client: {
-            linked: true,
-            sessionId: "link-session",
-            peerEnvironmentId: mac,
-            access: "full-access",
-            senderThread,
+          nukoBotGroup: {
+            groupId: "group:opening",
+            groupName: "Opening",
+            hop: 0,
+            recentSpeakers: [],
+            sender: { threadId: bot, name: bot },
+            members: [bot, to].map((threadId) => ({ threadId, name: threadId })),
           },
-        } as never,
-        { threadId: bot, message, mode: QUEUE },
+        },
       );
-    }).pipe(Effect.provide(layerMcpService), withLinkedAsks),
+    }).pipe(asBot(bot), Effect.provide(layerMcpService)),
   );
 
 export const messagesBot = (
@@ -277,7 +224,7 @@ export const ownerStarts = (bot: ThreadId, text: string): ReadonlyArray<Steps> =
 
 export const backgroundWorkReports = (
   bot: ThreadId,
-  launchedBy: string,
+  launchedBy: string | ReadonlyArray<string>,
   summary: string,
   outcome: OrchestrationV2Notification["outcome"] = "completed",
 ): Steps =>
@@ -287,7 +234,9 @@ export const backgroundWorkReports = (
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const { messages, thread } = yield* orchestrator.getThreadProjection(bot);
-        const launcher = messages.find((message) => message.text === launchedBy)!.runId!;
+        const launchers = [launchedBy]
+          .flat()
+          .map((text) => messages.find((message) => message.text === text)!.runId!);
         const started = yield* orchestrator.streamDomainEvents.pipe(
           Stream.filter((event) => event.type === "run.created" && event.threadId === bot),
           Stream.take(1),
@@ -301,7 +250,7 @@ export const backgroundWorkReports = (
           driver: ProviderDriverKind.make("codex"),
           detail: summary,
           notification: { source: { kind: "command" }, outcome, summary },
-          backgroundContinuationSources: [{ runId: launcher }],
+          backgroundContinuationSources: launchers.map((runId) => ({ runId })),
         });
         yield* Fiber.join(started);
       }),
@@ -323,6 +272,12 @@ const placesOf = Effect.fn("OwnerChat.placesOf")(function* (bot: ThreadId, reply
   const starter = projection.messages.find((message) => message.id === run.userMessageId);
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT OR IGNORE INTO projection_projects
+      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+    SELECT project_id, project_id, '/unused', '[]', created_at, created_at
+    FROM orchestration_v2_projection_threads
+  `;
   const messaged = yield* nukoMessaged(store, bot, run.id, starter);
   let preview: string | null = null;
   yield* makeNukoBotChatLine(
@@ -349,10 +304,19 @@ const placesOf = Effect.fn("OwnerChat.placesOf")(function* (bot: ThreadId, reply
     ),
     priority: messaged.nukoBotChain.messagedPriority === "reply",
     preview: preview === reply,
+    search: (yield* store.searchThread({ threadId: bot, query: reply })).totalMatches > 0,
   };
 });
 
-const PLACES = ["server", "apps", "window", "notification", "priority", "preview"] as const;
+const PLACES = [
+  "server",
+  "apps",
+  "window",
+  "notification",
+  "priority",
+  "preview",
+  "search",
+] as const;
 
 export const shown = (bot: ThreadId, reply: string) =>
   Effect.map(placesOf(bot, reply), (places) => {
@@ -370,6 +334,19 @@ export const assertStaysPrivate = (bot: ThreadId, reply: string): Steps =>
   Story.perform(
     `"${reply}" stays private`,
     Effect.map(shown(bot, reply), (places) => assert.strictEqual(places, "no", reply)),
+  );
+
+export const savedBeforeTheUpdate = (bot: ThreadId): Steps =>
+  Story.perform(
+    `${bot}'s turns are from before the update`,
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_remove(payload_json, '$.nukoVisibility')
+        WHERE thread_id = ${bot}
+      `,
+    ),
   );
 
 export const assertNoOwnerAuthority = Effect.fn("OwnerChat.assertNoOwnerAuthority")(function* (

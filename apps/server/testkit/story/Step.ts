@@ -6,20 +6,20 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as Cause from "effect/Cause";
+import * as Cause from "effect/Cause"; // nuko:
 import type * as Duration from "effect/Duration";
-import * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect"; // nuko:
 import * as Exit from "effect/Exit";
-import type * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient"; // nuko:
 
-import type * as EventSink from "../../src/orchestration-v2/EventSink.ts";
+import type * as EventSink from "../../src/orchestration-v2/EventSink.ts"; // nuko:
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
-import type * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts";
+import type * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts"; // nuko:
 import type * as ThreadManagementService from "../../src/orchestration-v2/ThreadManagementService.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
 import { summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
-import { StepFailed } from "./Report.ts";
+import { StepFailed } from "./Report.ts"; // nuko:
 import {
   type CallReply,
   type CallView,
@@ -35,7 +35,7 @@ export type RunStatusSpec = OrchestrationV2Run["status"] | `${OrchestrationV2Run
 export type RejectionTag = Orchestrator.OrchestratorV2Error["_tag"];
 
 /** The story's own server, for a step that calls it the way a tool or a service does. */
-export type StoryServices =
+export type StoryServices = // nuko:
   | EventSink.EventSinkV2
   | Orchestrator.OrchestratorV2
   | ProjectionStore.ProjectionStoreV2
@@ -44,6 +44,7 @@ export type StoryServices =
 
 export type Step =
   | {
+      // nuko:
       readonly _tag: "Perform";
       readonly label: string;
       readonly effect: Effect.Effect<void, StepFailed, StoryServices>;
@@ -84,7 +85,7 @@ export type Step =
       readonly threadId: ThreadId;
       readonly expected: boolean;
     }
-  | { readonly _tag: "TurnReached"; readonly threadId: ThreadId; readonly text: RegExp }
+  | { readonly _tag: "TurnReached"; readonly threadId: ThreadId; readonly text: RegExp } // nuko:
   | { readonly _tag: "ResumeQueuedRuns" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
@@ -106,6 +107,7 @@ export const when = (...commands: readonly [CommandBuilder, ...Array<CommandBuil
 
 /** Runs `effect` against the story's server, then everything it set off. */
 export const perform = <A, E>(label: string, effect: Effect.Effect<A, E, StoryServices>): Step => ({
+  // nuko:
   _tag: "Perform",
   label,
   effect: effect.pipe(
@@ -224,6 +226,7 @@ export const turnStarts = (
 
 /** `turnStarts` for the turn that matches `text`; turns queued before it end without a word. */
 export const turnReached = (threadId: ThreadId, text: RegExp): Step => ({
+  // nuko:
   _tag: "TurnReached",
   threadId,
   text,

@@ -11,7 +11,7 @@ export type { StoryProviderConfig } from "./StubAdapter.ts";
 export const Story = {
   make: Runner.make,
   when: Step.when,
-  perform: Step.perform,
+  perform: Step.perform, // nuko:
   rejected: Step.rejected,
   call: Step.call,
   tag: Step.tag,
@@ -29,7 +29,7 @@ export const Story = {
   reconcile: Step.reconcile,
   runningTurn: Step.runningTurn,
   turnStarts: Step.turnStarts,
-  turnReached: Step.turnReached,
+  turnReached: Step.turnReached, // nuko:
   turnInterrupts: Step.turnInterrupts,
 };
 

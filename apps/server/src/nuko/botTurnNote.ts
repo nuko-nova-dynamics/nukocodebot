@@ -77,6 +77,7 @@ export const nukoUnattestedBotTurn = (bot: string): NukoBotTurn => ({
  */
 export interface NukoOwnerQuoteChoice {
   readonly includeOwnerMessage?: boolean | undefined;
+  readonly inGroup?: boolean;
 }
 
 /** How long after the owner's own message a Bot may carry it to a worker from a later turn. */
@@ -333,18 +334,8 @@ export const nukoIsLinkedWorker = Effect.fn("Nuko.isLinkedWorker")(function* (
 });
 
 const askingRunsOf = Effect.fn("Nuko.askingRunsOf")(
-  function* (
-    threads: BotTurnThreads,
-    caller: BotCaller,
-    linkedSender: OrchestrationV2LinkedSender | undefined,
-    target: WorkerTarget | undefined,
-  ) {
+  function* (threads: BotTurnThreads, caller: BotCaller, target: WorkerTarget | undefined) {
     if (target === undefined || !nukoIsBot(target, true)) return [];
-    if (linkedSender !== undefined) {
-      const { asks } = yield* NukoLinkedBotReplyHolder;
-      if (linkedSender.nukoBot === undefined || asks === undefined) return [];
-      return yield* asks.ofMessage(target.id, linkedSender.environmentId, linkedSender.threadId);
-    }
     if (!nukoIsBot(caller, true) || caller.id === target.id) return [];
     const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
     const runId =
@@ -418,8 +409,8 @@ const answersByReply = Effect.fn("Nuko.answersByReply")(function* (
 export const nukoIncomingBotTurn = Effect.fnUntraced(function* (
   ...args: Parameters<typeof incomingBotTurn>
 ) {
-  const [threads, caller, linkedSender, target] = args;
-  const askingRuns = yield* askingRunsOf(threads, caller, linkedSender, target);
+  const [threads, caller, linkedSender, target, choice] = args;
+  const askingRuns = choice?.inGroup === true ? [] : yield* askingRunsOf(threads, caller, target);
   const turn = {
     ...(yield* incomingBotTurn(...args)),
     ...(askingRuns.length === 0 ? {} : { nukoAskingRuns: askingRuns }),

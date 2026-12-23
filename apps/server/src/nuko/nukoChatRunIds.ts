@@ -214,11 +214,13 @@ export const nukoChatOwnedSources = Effect.fnUntraced(function* <
   const shown = yield* readNukoChatRunIds(sql, thread.id, runIds).pipe(
     Effect.orElseSucceed((): ReadonlyArray<RunId> => []),
   );
-  const running = yield* sql<{ readonly runId: RunId }>`
+  const others = yield* sql<{ readonly runId: RunId }>`
     SELECT run_id AS "runId" FROM orchestration_v2_projection_runs
-    WHERE thread_id = ${thread.id} AND status = 'running' AND ${sql.in("run_id", runIds)}
+    WHERE thread_id = ${thread.id} AND ${sql.in("run_id", runIds)}
+      AND (status = 'running' OR json_extract(payload_json, '$.nukoOwnerWaits') = 1)
+    ORDER BY status = 'running'
   `.pipe(Effect.orElseSucceed(() => []));
-  const named = shown[0] ?? running[0]?.runId;
+  const named = shown[0] ?? others[0]?.runId;
   return named === undefined
     ? { sources, mixedOriginWake: false }
     : { sources: sources.filter((source) => source.runId === named), mixedOriginWake: true };

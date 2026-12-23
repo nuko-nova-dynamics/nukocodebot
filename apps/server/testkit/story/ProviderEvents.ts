@@ -265,6 +265,7 @@ export const ProviderEvents = {
   /** `retainRequests` names runtime requests that outlive the turn, such as a child's question. */
   /** A finished tool call, such as a T3 Code tool's, as the provider reports it. */
   toolCompleted: (
+    // nuko:
     threadId: ThreadId,
     call: { readonly toolName: string; readonly input: unknown; readonly output: unknown },
   ) =>
