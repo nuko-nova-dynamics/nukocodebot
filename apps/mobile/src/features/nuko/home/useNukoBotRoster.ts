@@ -15,7 +15,11 @@ import {
   nukoSetSectionCollapsed,
 } from "@t3tools/client-runtime/nuko/bot-roster";
 import { nukoBotTreeOf } from "@t3tools/client-runtime/nuko/bot-chain";
-import { nukoMoveTeam, type NukoTeamRoster } from "@t3tools/client-runtime/nuko/bot-teams";
+import {
+  nukoHomeOf,
+  nukoMoveTeam,
+  type NukoTeamRoster,
+} from "@t3tools/client-runtime/nuko/bot-teams";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
@@ -372,7 +376,8 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
       sections: canWrite
         ? (layout?.sections ?? []).map((section) => ({ id: section.id, name: section.name }))
         : [],
-      sectionOf: (row) => nukoSectionOf(layout, row.key),
+      sectionOf: (row) =>
+        teams === null ? nukoSectionOf(layout, row.key) : nukoHomeOf(teams, row.key),
       canEdit: canWrite,
       isHidden: (row) => layout?.hidden.includes(row.key) === true,
       hide,

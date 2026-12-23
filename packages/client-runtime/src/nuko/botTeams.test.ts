@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { nukoCreateSection, nukoDeleteSection, nukoEmptySidebarLayout } from "./botRoster.ts";
 import {
   nukoArrangeTeams,
+  nukoHomeOf,
   nukoLiftChiefReports,
   nukoMoveTeam,
   type NukoTeam,
@@ -190,6 +191,26 @@ describe("nukoMoveTeam", () => {
     const roster = arrange(move(placed, { key: "scout", to: group, beside: null }));
     expect(list(roster.sections[0]!.entries)).toEqual(["scout", "- fern"]);
     expect(list(roster.sections[1]!.entries)).toEqual(["egg (scout)", "- yolk"]);
+  });
+
+  it("keeps the order of a team when one of it is pinned or hidden while its manager moves", () => {
+    const to = { key: "scout", to: ungrouped, beside: { key: "piper", side: "before" } } as const;
+    const team = ["scout", "- fern", "- egg", "- - yolk"];
+    expect(list(arrange(move(saved(), to, ["egg"])).unassigned).slice(0, 4)).toEqual(team);
+    const hidden = move(saved({ hidden: ["fern"] }), to);
+    expect(list(arrange({ ...hidden, hidden: [] }).unassigned).slice(0, 4)).toEqual(team);
+  });
+
+  it("moves a new Bot out of the group it is in because its manager is", () => {
+    const layout = saved({
+      sections: [{ id: "home", name: "Home", bots: ["scout", "fern"] }],
+      unassigned: ["piper", "ledger", "abacus"],
+    });
+    expect(nukoHomeOf(arrange(layout), "egg")).toBe("home");
+    const moved = arrange(move(layout, { key: "egg", to: ungrouped, beside: null }));
+    expect(nukoHomeOf(moved, "egg")).toBeNull();
+    expect(list(moved.sections[0]!.entries)).toEqual(["scout", "- fern"]);
+    expect(list(moved.unassigned)).toContain("egg (scout)");
   });
 
   it("keeps the place of Bots this device does not see", () => {

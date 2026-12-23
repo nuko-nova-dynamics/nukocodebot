@@ -174,6 +174,17 @@ export function nukoTeams<T>(
 const keysOf = <T>(teams: ReadonlyArray<NukoTeam<T>>): ReadonlyArray<string> =>
   teams.flatMap((team) => [team.entry.key, ...keysOf(team.reports)]);
 
+const everyEntry = <T>(roster: NukoTeamRoster<T>): ReadonlyArray<NukoTeamEntry<T>> => [
+  ...roster.pinned,
+  ...roster.sections.flatMap((section) => section.entries),
+  ...roster.unassigned,
+  ...roster.hidden,
+];
+
+export function nukoHomeOf<T>(roster: NukoTeamRoster<T>, key: string): string | null {
+  return everyEntry(roster).find((entry) => entry.key === key)?.home ?? null;
+}
+
 export function nukoMoveTeam<T>(
   layout: NukoSidebarLayout,
   roster: NukoTeamRoster<T>,
@@ -184,22 +195,21 @@ export function nukoMoveTeam<T>(
   },
   now: string,
 ): NukoSidebarLayout {
-  const shown = [
-    ...roster.pinned,
-    ...roster.sections.flatMap((section) => section.entries),
-    ...roster.unassigned,
-  ];
-  const byKey = new Map([...shown, ...roster.hidden].map((entry) => [entry.key, entry] as const));
+  const entries = everyEntry(roster);
+  const byKey = new Map(entries.map((entry) => [entry.key, entry] as const));
+  const savedOrder = [...layout.sections.flatMap((section) => section.bots), ...layout.unassigned];
   const worksUnder = (entry: NukoTeamEntry<T>, lead: string): boolean => {
     if (entry.key === lead) return true;
     const manager = entry.manager === null ? undefined : byKey.get(entry.manager.key);
     return manager !== undefined && manager.home === entry.home && worksUnder(manager, lead);
   };
-  const teamOf = (lead: string) =>
-    new Set([
+  const teamOf = (lead: string) => {
+    const members = new Set([
       lead,
-      ...[...byKey.values()].filter((entry) => worksUnder(entry, lead)).map((entry) => entry.key),
+      ...entries.filter((entry) => worksUnder(entry, lead)).map((entry) => entry.key),
     ]);
+    return new Set([...savedOrder.filter((key) => members.has(key)), ...members]);
+  };
 
   const team = teamOf(move.key);
   const without = (keys: ReadonlyArray<string>) => keys.filter((key) => !team.has(key));
@@ -208,7 +218,7 @@ export function nukoMoveTeam<T>(
     const listed = new Set(keys);
     const rest = without([
       ...keys,
-      ...shown
+      ...entries
         .filter((entry) => entry.home === home && !listed.has(entry.key))
         .map((entry) => entry.key),
     ]);

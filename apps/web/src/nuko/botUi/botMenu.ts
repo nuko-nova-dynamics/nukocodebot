@@ -4,7 +4,7 @@ import {
   nukoMoveBot,
   nukoSetBotHidden,
 } from "@t3tools/client-runtime/nuko/bot-roster";
-import { nukoMoveTeam } from "@t3tools/client-runtime/nuko/bot-teams";
+import { nukoHomeOf, nukoMoveTeam } from "@t3tools/client-runtime/nuko/bot-teams";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   type ContextMenuItem,
@@ -60,6 +60,12 @@ interface BotShell {
 const keyOf = (thread: BotShell) =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 
+const sectionOf = (key: string): string | null =>
+  nukoConversationsNow()
+    ? nukoHomeOf(currentBotTeams(), key)
+    : (nukoCurrentSidebarLayout()?.sections.find((section) => section.bots.includes(key))?.id ??
+      null);
+
 /**
  * A Bot's right-click menu: what the roster needs first (pin, unread, its section, hide, its id),
  * then what the thread menu already offers a Bot. Other threads keep their menu.
@@ -94,7 +100,7 @@ function botMenuItems(
   const layout = nukoCurrentSidebarLayout();
   const groups = nukoConversationsNow();
   const hidden = layout?.hidden.includes(key) === true;
-  const inSection = layout?.sections.find((section) => section.bots.includes(key));
+  const inSection = sectionOf(key);
   // Mark unread and the id move up; the rest of the thread menu follows unchanged.
   const rest = items
     .filter((item) => item.id !== "mark-unread")
@@ -133,7 +139,7 @@ function botMenuItems(
                     ...(layout?.sections ?? []).map((section) => ({
                       id: `nuko-bot:section:${section.id}` as const,
                       label: section.name,
-                      checked: inSection?.id === section.id,
+                      checked: inSection === section.id,
                     })),
                     {
                       id: "nuko-bot:section-none" as const,
@@ -144,7 +150,7 @@ function botMenuItems(
                             })`No group`,
                           )
                         : m(msg({ context: "Bots in no section" })`Unassigned`),
-                      checked: inSection === undefined,
+                      checked: inSection === null,
                       separatorBefore: (layout?.sections.length ?? 0) > 0,
                     },
                     {
@@ -239,7 +245,6 @@ export function nukoBotMenuAction(thread: BotShell, id: NukoBotMenuId): void {
     return;
   }
   const key = keyOf(thread);
-  const layout = nukoCurrentSidebarLayout();
   if (id === "nuko-bot:hide" || id === "nuko-bot:show") {
     void nukoEditSidebarLayout((current, now) =>
       nukoSetBotHidden(current, key, id === "nuko-bot:hide", now),
@@ -248,8 +253,7 @@ export function nukoBotMenuAction(thread: BotShell, id: NukoBotMenuId): void {
   }
   if (id === "nuko-bot:move") return;
   if (id === "nuko-bot:section-none") {
-    const inSection = layout?.sections.some((section) => section.bots.includes(key)) === true;
-    if (inSection || thread.pinnedAt != null) moveToSection(thread, null);
+    if (sectionOf(key) !== null || thread.pinnedAt != null) moveToSection(thread, null);
     return;
   }
   if (id === "nuko-bot:section-new") {
