@@ -769,7 +769,7 @@ const errorText = (error: TextGenerationError) =>
     ? "[withheld: it held a secret]"
     : clip(maskSecretsIn(error.detail).text.replace(/\s+/gu, " ").trim(), 300);
 
-export const dayReviewCall = ({
+const dayReviewCall = ({
   selection,
   usage,
   failure,
