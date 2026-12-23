@@ -65,6 +65,12 @@ describe("nukoMergeGate", () => {
     "certs/site.crt",
     "certs/site.cer",
     "docs/example.key",
+    "src/refunds.ts",
+    "src/paypal.ts",
+    "site/giving/list.tsx",
+    "src/Donors/export.ts",
+    "convex/donorAccess.test.ts",
+    "docs/refunds.md",
   ])("keeps %s with the owner on every job, also when it is moved", (path) => {
     for (const taskGrant of [{ kind: "owner" }, { kind: "bugfix" }] as const)
       for (const file of [{ path }, { path: "src/plain.ts", previousPath: path }])
@@ -74,8 +80,21 @@ describe("nukoMergeGate", () => {
             files: [{ ...file, additions: 1, deletions: 1 }],
             changedFiles: 1,
             taskGrant,
-          }).sensitive,
-        ).toEqual([{ path, area: "keys" }]);
+          }).sensitive.map((held) => held.path),
+        ).toEqual([path]);
+  });
+
+  it("says that a hold inside an approved job is the owner's decision, not an error", () => {
+    const held = nukoMergeGate({
+      ...lowRisk,
+      files: [{ path: "vercel.json", additions: 1, deletions: 0 }],
+      changedFiles: 1,
+      taskGrant: { kind: "owner" },
+    });
+    expect(held.reasons).toEqual([
+      "It touches production config: vercel.json. Alex's yes to the job does not cover these files, so he decides. This is not an error: do not look for a way around it.",
+    ]);
+    expect(held.toFix).toBeUndefined();
   });
 
   it("names what the Bot can fix apart from what only Alex decides", () => {
