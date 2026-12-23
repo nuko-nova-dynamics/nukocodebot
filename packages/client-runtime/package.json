@@ -1008,6 +1008,10 @@
       "types": "./src/nuko/botRoster.ts",
       "default": "./src/nuko/botRoster.ts"
     },
+    "./nuko/bot-teams": {
+      "types": "./src/nuko/botTeams.ts",
+      "default": "./src/nuko/botTeams.ts"
+    },
     "./nuko/desk": {
       "types": "./src/nuko/desk.ts",
       "default": "./src/nuko/desk.ts"

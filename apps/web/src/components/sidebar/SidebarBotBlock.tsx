@@ -25,8 +25,10 @@ import { NukoTreeGuides, nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
 import { NukoStandbyOnlyRows } from "~/nuko/standby/NukoStandbyChat"; // nuko:
 import * as NukoBotRow from "~/nuko/botUi/NukoSidebarBotRow"; // nuko: roster rows with a message line and its time
 import { type NukoTreeGuide, nukoTreeGuides } from "~/nuko/botUi/sidebarBotTree.logic"; // nuko:
-import { NukoBotRoster } from "~/nuko/botUi/NukoBotRoster"; // nuko: pinned tiles, sections, drag and drop
+import { NukoBotRoster, type NukoTeamPlace } from "~/nuko/botUi/NukoBotRoster"; // nuko: pinned tiles, sections, drag and drop
 import { useBotList } from "~/nuko/botUi/useBotList"; // nuko:
+import { foldControlWidth, NewGroupButton, NukoTeamRow, teamFaces } from "~/nuko/botUi/NukoTeamRow"; // nuko:
+import { useFoldedTeams } from "~/nuko/botUi/foldedTeams"; // nuko:
 import type { NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; // nuko:
 // nuko: the Conversations layout's Chats: the chief first, flat rows, counts of what needs the owner.
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
@@ -45,6 +47,7 @@ type ThreadContextMenuHandler = (
 ) => void;
 
 const SPEAKING_AVATAR_PX = 44; // nuko:
+const SPEAKING_REPORT_PX = 34; // nuko:
 
 const ROW_CLASS =
   "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
@@ -64,6 +67,7 @@ function BotRow(props: {
   depth?: number; // nuko:
   guide?: NukoTreeGuide | undefined; // nuko: lines to its manager and reports
   tile?: boolean; // nuko: a pinned Bot shows as a tile
+  place?: NukoTeamPlace | undefined; // nuko: its team, and whether it hangs under its manager
   handling?: string | null; // nuko: the worker whose approval the Bot is dealing with itself
   needsYouCount?: number | undefined; // nuko: Conversations counts what needs the owner
   ask?: BotAsk | undefined; // nuko: a Bot that needs the owner says what it wants
@@ -86,7 +90,20 @@ function BotRow(props: {
   const stopped = contact && props.ask === undefined && status.state === "blocked"; // nuko:
   const speaks = props.ask !== undefined || stopped; // nuko:
   const nudge = useAskNudge(speaks); // nuko: one small rise when it begins to ask, then still
-  const avatarPx = speaks ? SPEAKING_AVATAR_PX : NukoBotRow.nukoBotAvatarSize(props.tile, contact); // nuko:
+  const nested = props.place?.nested === true; // nuko:
+  // nuko:
+  const avatarPx = speaks
+    ? nested
+      ? SPEAKING_REPORT_PX
+      : SPEAKING_AVATAR_PX
+    : NukoBotRow.nukoBotAvatarSize(props.tile, contact, nested);
+  // nuko: a speaking row keeps its pin and its team's fold beside what it says.
+  const controlsPx = speaks
+    ? Math.max(
+        foldControlWidth(props.place?.team),
+        props.place !== undefined && props.bot.pinnedAt !== null ? 24 : 0,
+      )
+    : 0;
   const spokenAvatar = (icon: ReactNode) => <span ref={nudge}>{icon}</span>; // nuko:
   const guides = <NukoTreeGuides guide={props.guide} avatarPx={avatarPx} />; // nuko:
   const avatar = nukoTreeIndent(
@@ -101,6 +118,13 @@ function BotRow(props: {
       act={hovered ? "greet" : fidgeting ? "idle" : null}
     />,
   );
+  // nuko:
+  const spoken = {
+    bot: props.bot,
+    avatar: spokenAvatar(avatar),
+    nested,
+    awayFrom: props.place?.team.awayFrom ?? null,
+  };
   // An input cannot sit inside the row's button, so renaming swaps the row for a plain one.
   if (props.rename.threadKey === scopedThreadKey(threadRef)) {
     return (
@@ -133,21 +157,22 @@ function BotRow(props: {
         );
       }}
       className={cn(
-        NukoBotRow.nukoBotRowClass(props.tile, contact), // nuko:
+        NukoBotRow.nukoBotRowClass(props.tile, contact, nested), // nuko:
         "relative", // nuko: for the tree lines
         speaks && "py-1",
         props.isActive
           ? "bg-sidebar-row-active text-sidebar-foreground"
           : "text-sidebar-foreground hover:bg-sidebar-row-hover",
       )}
+      {...(controlsPx === 0 ? {} : { style: { paddingInlineEnd: controlsPx + 4 } })} // nuko:
     >
       {guides}
       {
         // nuko: avatar and name with the time and the start of the last message, or a tile.
         props.ask !== undefined ? (
-          <NukoAskingBot bot={props.bot} avatar={spokenAvatar(avatar)} ask={props.ask} />
+          <NukoAskingBot {...spoken} ask={props.ask} />
         ) : stopped ? (
-          <NukoStoppedBot bot={props.bot} avatar={spokenAvatar(avatar)} />
+          <NukoStoppedBot {...spoken} />
         ) : (
           <Body
             bot={props.bot}
@@ -155,6 +180,7 @@ function BotRow(props: {
             avatar={avatar}
             status={status}
             handling={props.handling}
+            team={props.place?.team} // nuko:
             {...(props.needsYouCount === undefined ? {} : { needsYouCount: props.needsYouCount })}
           />
         )
@@ -163,24 +189,28 @@ function BotRow(props: {
   );
 }
 
-function NewBotRow() {
+function NewBotRow(props: { group: ReactNode /* nuko: a new group beside it */ }) {
   const { scratchEnvironmentId } = useScratchProject();
   const environmentId = scratchEnvironmentId(null);
   const canCreate = useAtomValue(botFilesEnvironment.create.permissionAtom(environmentId));
-  if (environmentId === null || !canCreate) return null;
+  // nuko:
+  if (environmentId === null || !canCreate)
+    return props.group === null ? null : <li>{props.group}</li>;
   return (
-    <li>
+    <li className={props.group === null ? undefined : "flex justify-between"} /* nuko: */>
       <button
         type="button"
         onClick={() => openNewBotDialog(environmentId)}
         className={cn(
           ROW_CLASS,
           "h-7 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-        )}
+          props.group !== null && "w-auto shrink-0 gap-1.5 pe-1",
+        )} // nuko:
       >
         <PlusIcon aria-hidden className="mx-0.5 size-4 shrink-0" />
         <T>New Bot</T>
       </button>
+      {props.group /* nuko: */}
     </li>
   );
 }
@@ -198,7 +228,8 @@ export function SidebarBotBlock(props: {
 }) {
   const bots = props.botGroups.bots;
   // nuko: the owner's arrangement, kept on every machine with a Bot; in Bots first the chief leads it.
-  const { canEdit, lead, arranged, order } = useBotList(bots);
+  const { canEdit, lead, teams, arranged, order } = useBotList(bots);
+  const { folded, toggleTeam } = useFoldedTeams(); // nuko:
   const conversations = useNukoConversations();
   const needsYou = useSharedNeedsYou(); // null in Classic: it counts nothing here
   // nuko: in Bots first, what each Bot wants from the owner, said in its own row and place.
@@ -217,7 +248,11 @@ export function SidebarBotBlock(props: {
   // nuko: only the list in reporting order steps Bots in.
   const guides = nukoTreeGuides(arranged.unassigned.map((entry) => entry.depth));
   const guideOf = new Map(arranged.unassigned.map((entry, index) => [entry.key, guides[index]]));
-  const renderBot = (entry: NukoRosterEntry<EnvironmentThreadShell>, tile: boolean) => {
+  const renderBot = (
+    entry: NukoRosterEntry<EnvironmentThreadShell>,
+    tile: boolean,
+    place?: NukoTeamPlace, // nuko:
+  ) => {
     const board = botWorkersBoard(props.botGroups, entry.key);
     const routeKey = props.routeThreadKey;
     // A worker thread opens inside its Bot, so the Bot's row stays current there.
@@ -234,6 +269,7 @@ export function SidebarBotBlock(props: {
         depth={conversations ? 0 : entry.depth}
         guide={tile || conversations ? undefined : guideOf.get(entry.key)}
         tile={tile}
+        place={place} // nuko:
         needsYouCount={
           conversations && !lost.has(entry.bot.environmentId)
             ? (needsYou?.countByBot.get(entry.key) ?? 0)
@@ -249,13 +285,25 @@ export function SidebarBotBlock(props: {
         onContextMenu={props.onContextMenu}
       />
     );
-    return conversations ? <div data-nuko-bot-key={entry.key}>{row}</div> : row; // nuko:
+    if (!conversations) return row; // nuko:
+    // nuko:
+    return (
+      <NukoTeamRow
+        botKey={entry.key}
+        bot={entry.bot}
+        team={place?.team}
+        nested={place?.nested === true}
+        onToggleTeam={toggleTeam}
+      >
+        {row}
+      </NukoTeamRow>
+    );
   };
   return (
     <NukoBotRoster
       roster={arranged}
       canEdit={canEdit}
-      oneList={conversations} // nuko:
+      teams={teams === null ? undefined : { roster: teams, folded }} // nuko:
       speaking={speaking} // nuko: these show even in a folded section
       {...(leading.length === 0
         ? {}
@@ -264,7 +312,7 @@ export function SidebarBotBlock(props: {
           })}
       render={{
         bot: renderBot,
-        dragged: (bot) => (
+        dragged: (bot, team) => (
           <div className="flex items-center gap-2 rounded-lg bg-popover px-2 py-1.5 text-sm text-popover-foreground shadow-lg">
             <BotAvatar
               threadId={bot.id}
@@ -274,6 +322,7 @@ export function SidebarBotBlock(props: {
               size={24}
             />
             <span className="max-w-40 truncate font-medium">{bot.title}</span>
+            {team.length === 0 ? null : teamFaces(team)}
           </div>
         ),
       }}
@@ -287,7 +336,7 @@ export function SidebarBotBlock(props: {
               onNavigate={props.onNavigate}
             />
           }
-          <NewBotRow />
+          <NewBotRow group={conversations && canEdit ? <NewGroupButton /> : null} />
           {
             // nuko: a Bot that asks beyond the visible part of the list looks over its edge.
             conversations ? (

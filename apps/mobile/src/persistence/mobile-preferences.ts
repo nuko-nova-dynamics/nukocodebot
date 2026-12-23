@@ -157,6 +157,7 @@ export interface Preferences {
   readonly glassPreset?: GlassPresetId;
   readonly nukoLayout?: NukoLayout;
   readonly nukoHomeMode?: "bots" | "threads";
+  readonly nukoFoldedTeams?: readonly string[]; // nuko:
   readonly appliedDefaultThemes?: Readonly<Record<string, string>>;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
   readonly baseFontSize?: number;
@@ -293,6 +294,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     glassPreset?: GlassPresetId;
     nukoLayout?: NukoLayout;
     nukoHomeMode?: "bots" | "threads";
+    nukoFoldedTeams?: readonly string[]; // nuko:
     appliedDefaultThemes?: Readonly<Record<string, string>>;
     androidNavigationStyle?: AndroidNavigationStyle;
     baseFontSize?: number;
@@ -420,6 +422,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (isNukoLayout(parsed.nukoLayout)) preferences.nukoLayout = parsed.nukoLayout;
   if (parsed.nukoHomeMode === "bots" || parsed.nukoHomeMode === "threads") {
     preferences.nukoHomeMode = parsed.nukoHomeMode;
+  }
+  // nuko:
+  if (Array.isArray(parsed.nukoFoldedTeams)) {
+    preferences.nukoFoldedTeams = parsed.nukoFoldedTeams.filter((key) => typeof key === "string");
   }
   if (isAppliedDefaultThemes(parsed.appliedDefaultThemes)) {
     preferences.appliedDefaultThemes = parsed.appliedDefaultThemes;
