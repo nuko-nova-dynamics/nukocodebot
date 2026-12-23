@@ -133,7 +133,7 @@ const AREA_FILES: ReadonlyArray<{ readonly area: Area; readonly pattern: RegExp 
   {
     area: "keys",
     pattern:
-      /\.(pem|p8|p12|pfx|key|crt|cer|der|ppk|jks|keystore|mobileprovision)$|(^|\/)id_(rsa|dsa|ecdsa|ed25519)(?![^/]*\.pub$)([._-][^/]*)?$/,
+      /\.(pem|p8|p12|pfx|key|crt|cer|der|ppk|jks|keystore|mobileprovision)$|(^|\/)id_(rsa|dsa|ecdsa|ed25519)(?![^/]*\.pub$)[^/]*$/,
   },
   { area: "production config", pattern: /\.(service|timer|socket)$|(^|\/)render\.ya?ml$/ },
   // An app's build, signing and update settings ship to every installed copy.

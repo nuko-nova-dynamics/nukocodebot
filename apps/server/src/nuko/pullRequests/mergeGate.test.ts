@@ -69,6 +69,9 @@ describe("nukoMergeGate", () => {
     "src/id_ed25519",
     "deploy-keys/id_rsa.bak",
     "ssh/id_ecdsa_sk",
+    "ssh/id_rsa copy",
+    "ssh/id_ed25519 (1)",
+    "ssh/id_dsa~",
     "docs/example.key",
     "src/refunds.ts",
     "src/paypal.ts",
@@ -89,8 +92,8 @@ describe("nukoMergeGate", () => {
         ).toEqual([path]);
   });
 
-  it("lets a public SSH key and a file that only starts like one through", () => {
-    for (const path of ["ssh/id_ed25519.pub", "ssh/id_rsa_work.pub", "src/id_rsaparser.ts"])
+  it("lets a public SSH key through", () => {
+    for (const path of ["ssh/id_ed25519.pub", "ssh/id_rsa_work.pub"])
       expect(
         nukoMergeGate({
           ...lowRisk,
