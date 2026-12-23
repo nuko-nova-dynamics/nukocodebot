@@ -482,16 +482,24 @@ export function botFinalAnswerLiftedRunIds(projection: FinalAnswerOnlyProjection
 }
 
 /**
- * Whether a background-continuation run's starting message reports background work that ended
- * (finished, failed or stopped), not a progress update such as a Monitor's new output.
+ * The run whose work ended and so started this one: background work that finished, failed or
+ * stopped (not a progress update such as a Monitor's new output), or a delegated task.
  */
-export function isEndedBackgroundWorkWake(
+export function botEndedWorkParentRunId<Id extends string>(
+  run: { readonly backgroundContinuationOfRunId?: Id | undefined },
   starter:
-    | { readonly notification?: { readonly outcome?: string | undefined } | undefined }
+    | {
+        readonly notification?: { readonly outcome?: string | undefined } | undefined;
+        readonly delegatedCompletion?: { readonly parentRunId: Id } | undefined;
+      }
     | undefined,
-): boolean {
+): Id | undefined {
   const outcome = starter?.notification?.outcome;
-  return outcome !== undefined && outcome !== "updated";
+  return (
+    (outcome !== undefined && outcome !== "updated"
+      ? run.backgroundContinuationOfRunId
+      : undefined) ?? starter?.delegatedCompletion?.parentRunId
+  );
 }
 
 type BotChatRunProjection = {
@@ -503,6 +511,7 @@ type BotChatRunProjection = {
       readonly notification?:
         | { readonly summary?: string | undefined; readonly outcome?: string | undefined }
         | undefined;
+      readonly delegatedCompletion?: { readonly parentRunId: string } | undefined;
     }
   >;
   readonly runs?:
@@ -526,16 +535,7 @@ function botChatLineage(projection: BotChatRunProjection): {
   readonly parentByRunId: ReadonlyMap<string, string>;
 } {
   const runIds = new Set<string>(projection.nukoChatRunIds);
-  const userMessageById = new Map<
-    string,
-    {
-      readonly id?: string | undefined;
-      readonly text?: string | undefined;
-      readonly notification?:
-        | { readonly summary?: string | undefined; readonly outcome?: string | undefined }
-        | undefined;
-    }
-  >();
+  const userMessageById = new Map<string, BotChatRunProjection["messages"][number]>();
   for (const message of projection.messages) {
     if (message.role === "user") {
       if (message.id !== undefined) userMessageById.set(message.id, message);
@@ -556,11 +556,9 @@ function botChatLineage(projection: BotChatRunProjection): {
       return run.restartContinuationOfRunId;
     })();
     const backgroundParentId =
-      run.backgroundContinuationOfRunId !== undefined &&
-      run.userMessageId !== undefined &&
-      isEndedBackgroundWorkWake(userMessageById.get(run.userMessageId))
-        ? run.backgroundContinuationOfRunId
-        : undefined;
+      run.userMessageId === undefined
+        ? undefined
+        : botEndedWorkParentRunId(run, userMessageById.get(run.userMessageId));
     const parentId =
       restartParentId ??
       run.usageLimitContinuationOfRunId ??
@@ -583,8 +581,9 @@ function botChatLineage(projection: BotChatRunProjection): {
 
 /**
  * Runs whose final reply a Bot's main chat shows: human-started/joined runs, their interrupted-turn
- * continuations, and wakes reporting that background work they launched ended. Progress wakes, wakes
- * of private runs and cancelled-work restart notices stay private; windowed snapshots carry `nukoChatRunIds`.
+ * continuations, and wakes reporting that background or delegated work they launched ended. Progress
+ * wakes, wakes of private runs and cancelled-work restart notices stay private; windowed snapshots
+ * carry `nukoChatRunIds`.
  */
 export function botChatRunIds(projection: BotChatRunProjection): Set<string> {
   return botChatLineage(projection).runIds;

@@ -1,11 +1,11 @@
 import {
+  botEndedWorkParentRunId,
   botReplyNotificationOwner,
   nukoStartsFinalAnswerOnly,
   isBotChatReplyInput,
   isBotLinkedWorkerMessage,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
-  isEndedBackgroundWorkWake,
   isRestartContinuationTurnItemId,
   nukoBotMessagePlainText,
   nukoBotMessagePreview,
@@ -560,13 +560,12 @@ const endedBackgroundWorkParent = Effect.fnUntraced(function* <E>(
   threadId: ThreadId,
   run: OrchestrationV2Run,
 ) {
-  if (run.backgroundContinuationOfRunId === undefined) return undefined;
   const starter = (
     (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
       messageIds: [run.userMessageId],
     })).messages ?? []
   ).find((candidate) => candidate.id === run.userMessageId);
-  return isEndedBackgroundWorkWake(starter) ? run.backgroundContinuationOfRunId : undefined;
+  return botEndedWorkParentRunId(run, starter);
 });
 
 const loadChatContinuationChain = Effect.fnUntraced(function* <E>(
@@ -616,8 +615,9 @@ const loadChatContinuationChain = Effect.fnUntraced(function* <E>(
 
 /**
  * Resolves the starter and inherited reply owner for a run that continues an interrupted turn, or
- * that reports the end of background work the owner's turn launched. Progress wakes, wakes of any
- * other turn's work, and cancelled-work restart notices stay private unless a human joins them.
+ * that reports the end of background or delegated work the owner's turn launched. Progress wakes,
+ * wakes of any other turn's work, and cancelled-work restart notices stay private unless a human
+ * joins them.
  */
 export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>(
   projectionStore: ContinuationRecordsReader<E>,

@@ -13,8 +13,9 @@ const encodeRunIds = (runIds: ReadonlyArray<RunId>): string => JSON.stringify(ru
 
 /**
  * Runs whose final reply belongs in a Bot's main chat: human-started/joined runs, their interrupted-
- * turn continuations, and wakes reporting that background work they launched ended. Progress wakes,
- * wakes of private runs and cancelled-work restart notices stay private. Mirrors `botChatRunIds`.
+ * turn continuations, and wakes reporting that background or delegated work they launched ended.
+ * Progress wakes, wakes of private runs and cancelled-work restart notices stay private. Mirrors
+ * `botChatRunIds`.
  */
 export const readNukoChatRunIds = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -23,6 +24,12 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
 ) {
   if (wantedRunIds.length === 0) return [] as ReadonlyArray<RunId>;
   const encodedRunIds = encodeRunIds(wantedRunIds);
+  const delegatedParent = sql`(
+    SELECT json_extract(wake.payload_json, '$.delegatedCompletion.parentRunId')
+    FROM orchestration_v2_projection_messages AS wake
+    WHERE wake.thread_id = ${threadId}
+      AND wake.message_id = json_extract(r.payload_json, '$.userMessageId')
+  )`;
   const rows = yield* sql<{ readonly run_id: RunId }>`
     WITH RECURSIVE continuation_ancestors(target_run_id, ancestor_run_id, depth) AS (
       SELECT value, value, 0
@@ -67,7 +74,8 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
               )
             THEN json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
             ELSE NULL
-          END
+          END,
+          ${delegatedParent}
         ),
         ca.depth + 1
       FROM continuation_ancestors AS ca
@@ -111,7 +119,8 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
               )
             THEN json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
             ELSE NULL
-          END
+          END,
+          ${delegatedParent}
         ) IS NOT NULL
     )
     SELECT DISTINCT ca.target_run_id AS run_id
