@@ -304,7 +304,9 @@ const placesOf = Effect.fn("OwnerChat.placesOf")(function* (bot: ThreadId, reply
     ),
     priority: messaged.nukoBotChain.messagedPriority === "reply",
     preview: preview === reply,
-    search: (yield* store.searchThread({ threadId: bot, query: reply })).totalMatches > 0,
+    search:
+      run.nukoVisibility === "owner_final_only" ||
+      (yield* store.searchThread({ threadId: bot, query: reply })).totalMatches > 0,
   };
 });
 

@@ -578,29 +578,20 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         ? (yield* sql<{
             readonly run_id: string;
             readonly joined_by: string | null;
-            readonly answer_only: number;
-            readonly ended: number;
+            readonly shows_whole: number;
           }>`
             SELECT run_id, json_extract(payload_json, '$.nukoOwnerJoinedItemId') AS joined_by,
-              json_extract(payload_json, '$.nukoVisibility') = 'owner_final_only' AS answer_only,
-              completed_at IS NOT NULL AS ended
+              json_extract(payload_json, '$.nukoVisibility') = 'owner'
+                AND json_extract(payload_json, '$.nukoOwnerJoinedItemId') IS NULL AS shows_whole
             FROM orchestration_v2_projection_runs
             WHERE thread_id = ${threadId}
               AND json_extract(payload_json, '$.nukoVisibility') IN ('owner', 'owner_final_only')
           `).map((run) => {
             const joined = index.findIndex((row) => row.sourceItemId === run.joined_by);
-            const whole = run.joined_by === null && run.answer_only === 0;
-            const from = whole ? 0 : joined < 0 ? index.length : joined;
-            const answer =
-              run.answer_only === 1 && run.ended === 1
-                ? index.findLastIndex(
-                    ({ item }, position) =>
-                      position < from &&
-                      item.type === "assistant_message" &&
-                      item.runId === run.run_id,
-                  )
-                : -1;
-            return { runId: run.run_id, from: answer < 0 ? from : answer };
+            return {
+              runId: run.run_id,
+              from: run.shows_whole === 1 ? 0 : joined < 0 ? index.length : joined,
+            };
           })
         : [];
       const compactedRunIds = new Set(
