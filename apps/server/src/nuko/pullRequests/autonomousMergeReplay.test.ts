@@ -1277,6 +1277,44 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
 });
 
 describe("preAction redundant_merge_ask guard", () => {
+  it("sends a plain merge card back when nobody checked that PR, or the check named things to fix", () => {
+    clearTurnObservationsForTest();
+    const runId = RunId.make("run-obs-fix");
+    const ask = (number: number, ownerMessage?: string) =>
+      evaluateBotAskPreAction({
+        question: `Merge PR #${number}?`,
+        options: [{ label: "Yes, merge it" }, { label: "Not yet" }],
+        botThreadId: BOT_ID,
+        observations: getTurnObservations(BOT_ID, runId),
+        ...(ownerMessage === undefined ? {} : { ownerMessage }),
+      });
+    const check = (number: number, result: object) =>
+      recordTurnObservation(
+        BOT_ID,
+        runId,
+        "t3_bot_merge_check",
+        {
+          pullRequest: { url: `https://github.com/acme/site/pull/${number}` },
+          autoMerge: false,
+          reasons: ["It is held."],
+          ...result,
+        },
+        1_000,
+      );
+    const unchecked = ask(12);
+    if (unchecked.ok) throw new Error("An unchecked merge card was posted.");
+    expect(unchecked.message).toContain("run t3_bot_merge_check on this PR first");
+    check(13, {});
+    expect(ask(12).ok).toBe(false);
+    expect(ask(13).ok).toBe(true);
+    check(12, { toFix: ["A screenshot is missing."] });
+    const unfixed = ask(12);
+    if (unfixed.ok) throw new Error("A card about an unfinished PR was posted.");
+    expect(unfixed.message).toContain("Fix those things");
+    expect(ask(12, "No auto-merge on this one.").ok).toBe(true);
+    clearTurnObservationsForTest();
+  });
+
   it("blocks pure redundant merge cards while honoring holds, option actions, and per-PR recheck scope", () => {
     clearTurnObservationsForTest();
     const runId = RunId.make("run-obs-1");

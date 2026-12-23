@@ -1197,7 +1197,7 @@ const checkRedundantMergeAsk = (
   ownerMessage: string | undefined,
   taskGrantWithheld: boolean | undefined,
 ): PreActionVerdict => {
-  if (observations === undefined || observations.length === 0) return { ok: true };
+  if (observations === undefined) return { ok: true };
   if (
     taskGrantWithheld === true ||
     (ownerMessage !== undefined &&
@@ -1221,7 +1221,7 @@ const checkRedundantMergeAsk = (
       readonly host: string | null;
       readonly repo: string | null;
       readonly number: number;
-      readonly outcome: "auto_merge" | "waits_for_owner" | "recheck_unsafe";
+      readonly outcome: "auto_merge" | "fix_first" | "waits_for_owner" | "recheck_unsafe";
     }
   >();
   for (const obs of observations) {
@@ -1253,11 +1253,26 @@ const checkRedundantMergeAsk = (
     });
   }
   const entries = [...latestByPr.values()];
-  const allApproved = refs.every((ref) => {
-    const matching = entries.filter((entry) => prEntryMatchesRef(entry, ref));
-    return matching.length > 0 && matching.every((entry) => entry.outcome === "auto_merge");
-  });
-  if (!allApproved) return { ok: true };
+  const matching = entries.filter((entry) => prEntryMatchesRef(entry, refs[0]!));
+  if (matching.length === 0) {
+    return {
+      ok: false,
+      code: "redundant_merge_ask",
+      message: renderOwnerText(
+        "Blocked: run t3_bot_merge_check on this PR first, in this turn. {{Owner's}} yes to the job may already cover the merge, or the check may name something you can fix. Ask {{owner}} only when it says to.",
+      ),
+    };
+  }
+  if (matching.every((entry) => entry.outcome === "fix_first")) {
+    return {
+      ok: false,
+      code: "redundant_merge_ask",
+      message: renderOwnerText(
+        "Blocked: t3_bot_merge_check returned toFix for this PR. Fix those things, or have the worker fix them, and check again before you ask {{owner}} about it.",
+      ),
+    };
+  }
+  if (!matching.every((entry) => entry.outcome === "auto_merge")) return { ok: true };
   return {
     ok: false,
     code: "redundant_merge_ask",
@@ -1833,7 +1848,7 @@ export const nukoGuardBotAsk = Effect.fn("NukoPreAction.guardBotAsk")(function* 
       ? undefined
       : yield* nukoDeriveBotTurnTaskGrant(input.botThreadId, { callerRun });
   const observations =
-    callerRun === null ? [] : getTurnObservations(input.botThreadId, callerRun.id);
+    callerRun === null ? undefined : getTurnObservations(input.botThreadId, callerRun.id);
   const verdict = evaluateBotAskPreAction({
     question: input.question,
     options: input.options,
