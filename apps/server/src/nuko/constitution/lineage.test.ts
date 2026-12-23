@@ -26,6 +26,7 @@ import {
 import {
   botAuthorityHeader,
   deriveTaskGrantFromOwnerTurn,
+  ownerMessageWithholdsMerge,
   type LineageBundlePayload,
   MAX_PEER_BUNDLE_HEADER_CHARS,
   mergeTaskGrants,
@@ -1299,29 +1300,16 @@ describe("Nuko constitution authority and lineage", () => {
       ["When ready to merge, check with me first.", true],
       ["Fix login, wait for my ok.", true],
       ["Check the tests with me before merging", true],
-      ["Don't forget to ask me first.", true],
-      ["Don't deploy until you ask me first.", true],
-      ["Don't forget to ask me before merging.", true],
+      ["Stop and ask me first", true],
+      ["Don't deploy and ask me first", true],
+      ["whether CI is green or not ask me before merging", true],
+      ["Fix login and ask me to confirm the merge.", true],
+      ["never ask me before merging", true],
       ["Don't ask me first, just merge", false],
       ["You don't need my approval", false],
       ["stop asking me before you merge", false],
-      ["never ask me before merging", false],
       ["Fix login and merge it", false],
       ["Tell me when it's done", false],
-    ] as const)
-      expect(
-        deriveTaskGrantFromOwnerTurn({ ...base, byOwner: true, ownerMessage })?.mergeWithheld,
-        ownerMessage,
-      ).toBe(withheld);
-    for (const [ownerMessage, withheld] of [
-      ["Fix login and ask me for approval on app.json before you merge.", true],
-      ["Fix login. When ready to merge; ask me first.", true],
-      ["Fix login and ask me to confirm the merge.", true],
-      ["Fix login, do not ask me again, just merge when green.", false],
-      ["Fix login, you don't need to ask me, merge when green.", false],
-      ["Fix login, merge when green, ask me first about deploying.", true],
-      ["Fix login. Check CI before merging.", false],
-      ["Check the tests with me before merging", true],
     ] as const)
       expect(
         deriveTaskGrantFromOwnerTurn({ ...base, byOwner: true, ownerMessage })?.mergeWithheld,
@@ -1666,4 +1654,11 @@ describe("Nuko constitution authority and lineage", () => {
       expect(nonVeto).toBeUndefined();
     }),
   );
+});
+
+it("reads a 1 MB message on one line before the test times out", () => {
+  for (const words of ["ask me ", "before ", "ready, ", "wait for my ", "a", " "]) {
+    const message = `x${words.repeat(Math.ceil(1_000_000 / words.length))}x`;
+    expect(ownerMessageWithholdsMerge(message), words).toBe(false);
+  }
 });

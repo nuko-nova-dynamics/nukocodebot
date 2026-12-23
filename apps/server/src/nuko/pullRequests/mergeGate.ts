@@ -1,7 +1,6 @@
 import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
-import { jobCovers, staysTheOwners } from "./jobCovers.ts";
 import { moneyNamesIn } from "./moneyNames.ts";
 import { renderOwnerText } from "../owner.ts";
 
@@ -93,7 +92,6 @@ export interface MergeGateInput {
   readonly verifiedFlake?: VerifiedFlakeEvidence | undefined;
   /** Server-attested merge grant from the originating the owner task lineage, when known. */
   readonly taskGrant?: MergeTaskGrant | undefined;
-  readonly url?: string | undefined;
   /** Verified screenshot/recording URLs extracted directly from the GitHub pull request body. */
   readonly bodyVisualProofs?: ReadonlyArray<string> | undefined;
   /** Pinned base-vs-head safety classification when convex/schema.ts is modified. */
@@ -237,10 +235,6 @@ const AREA_NAMES: ReadonlyArray<{
     words: new Set(),
   },
 ];
-
-const HELD_NAMES = AREA_NAMES.filter(
-  ({ area }) => area !== "auth" && area !== "production config",
-).flatMap(({ dirs, words }) => [...dirs, ...words]);
 
 const nameWords = (name: string) =>
   name
@@ -605,12 +599,6 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // Executable `.github/workflows/*.yml` files always stay gated behind manual approval because
   // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
-  const nukoItself = /\/nukocodebot\//iu.test(input.url ?? "");
-  const oneYesCovers =
-    input.taskGrant?.kind === "owner" &&
-    !input.files.some((file) =>
-      [file.path, file.previousPath ?? ""].some((path) => staysTheOwners(path, HELD_NAMES)),
-    );
   const sensitive = input.files.flatMap((file) => {
     const money = [file.path, file.previousPath ?? ""].filter((path) => moneyNamesIn(path) > 0);
     if (money.length > 0)
@@ -623,14 +611,12 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       file.previousPath === undefined &&
       CONVEX_SCHEMA_FILE.test(file.path) &&
       (input.convexSchemaSafety === "comment_only" ||
-        (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "owner") ||
-        (input.convexSchemaSafety === "widened" && oneYesCovers))
+        (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "owner"))
     ) {
       return [];
     }
     return [file.path, file.previousPath].flatMap((path) => {
       if (path === undefined || path === "") return [];
-      if (oneYesCovers && jobCovers(path, sensitiveAreasFor(path), nukoItself)) return [];
       const area = nukoSensitiveArea(path);
       return area === null ? [] : [{ path, area }];
     });

@@ -109,22 +109,28 @@ const SAFE_BRANCH_RE = /^(?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*$/iu;
 /** Only explicit merge/port/target directives authorize a non-default release/hotfix base branch. */
 const TARGET_BRANCH_DIRECTIVE_RE =
   /\b(?:merge(?:d|s|ing)?\s+(?:(?:this|it|the\s+pr|pr\s+#?\d+)\s+)?into|port(?:ing)?\s+(?:(?:this|it|the\s+fix|the\s+change|the\s+prayer\s+fix)\s+)?(?:into|to)|backport(?:ing)?\s+(?:(?:this|it)\s+)?(?:into|to)|ship(?:ping)?\s+(?:(?:this|it|the\s+\S+\s+hotfix)\s+)?into|target(?:ing)?\s+(?:branch\s+)?|open\s+(?:(?:a|the)\s+)?pr\s+(?:into|against|targeting))\s+[`"']?((?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*)[`"']?/giu;
-const NOT = String.raw`(?<!(?:\bnot|n't|\bnever|\bno|\bstop|\bwithout)\s+(?:(?!(?:forget|until|before|unless)\b)\w+\s+){0,3})`;
-const ASKS_FIRST = [
-  String.raw`${NOT}\b(?:(?:ask|tell|show|consult)\s+me|(?:check|confirm|talk|clear\s+it|verify)\s+with\s+me|run\s+(?:it|this|that)\s+by\s+me)\s+(?:first|before)\b`,
-  String.raw`${NOT}\b(?:wait\s+for|needs?|get)\s+my\s+(?:ok(?:ay)?|yes|approval|go(?:[- ]ahead)?|review)\b`,
-  String.raw`${NOT}\bwait\s+for\s+me\b`,
-  String.raw`\bbefore\b[^.\n]{0,40},\s*(?:ask|check\s+with|tell)\s+me\b`,
-  String.raw`\bready\b[^.\n]{0,40},\s*(?:ask|check\s+with|tell)\s+me\b`,
-  String.raw`\bwith\s+me\s+before\b`,
-].join("|");
 const MERGE_WITHHELD_RE = ownerRegExp(
   (name) =>
     new RegExp(
-      String.raw`\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|(?<!(?:\bnot|n't|\bnever)\s+)\b(?:ask|check(?!\s+(?:the\s+|that\s+)?(?:ci|tests?|checks|builds?|suite|status)\b(?![^.\n]*\bwith\s+me\b))|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|(?<!(?:\bnot|n't|\bnever|\bno)\s+(?:(?:need|have)\s+to\s+)?)\b(?:ask|(?:check|confirm|talk)\s+with|wait\s+for)\s+me\b(?:[^.\n]|\.(?=\S))*\bmerg|\bmerg(?:[^.\n]|\.(?=\S))*\bask\s+me\s+first\b(?!\s+(?:about|before)\s+(?!it\b|this\b|that\b|merg))|\b(?:after|until)\s+(?:i|${name})\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merged?\b|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b|\bmerge\s+only\b|${ASKS_FIRST}`,
+      String.raw`\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:after|until)\s+(?:i|${name})\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merged?\b|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b|\bmerge\s+only\b`,
       "iu",
     ),
 );
+const UNLESS_REFUSED = String.raw`(?<!\b(?:don't|do\s{1,3}not|never|stop)\s{1,3})`;
+const ASKS_FIRST_RE = new RegExp(
+  [
+    String.raw`${UNLESS_REFUSED}\b(?:ask|tell|show|consult)\s{1,3}me\s{1,3}(?:first|before)\b`,
+    String.raw`${UNLESS_REFUSED}\b(?:check|confirm|talk|clear\s{1,3}it|verify)\s{1,3}with\s{1,3}me\s{1,3}(?:first|before)\b`,
+    String.raw`${UNLESS_REFUSED}\brun\s{1,3}(?:it|this|that)\s{1,3}by\s{1,3}me\s{1,3}(?:first|before)\b`,
+    String.raw`${UNLESS_REFUSED}\b(?:wait\s{1,3}for|needs?|get)\s{1,3}my\s{1,3}(?:ok(?:ay)?|yes|approval|go(?:[- ]ahead)?|review)\b`,
+    String.raw`${UNLESS_REFUSED}\bwait\s{1,3}for\s{1,3}me\b`,
+    String.raw`${UNLESS_REFUSED}\bask\s{1,3}me\b[^\n]{0,80}\bmerg`,
+    String.raw`\b(?:before|ready)\b[^.\n]{0,40},\s{0,3}(?:ask|check\s{1,3}with|tell)\s{1,3}me\b`,
+    String.raw`\bwith\s{1,3}me\s{1,3}before\b`,
+  ].join("|"),
+  "iu",
+);
+const holdsMerge = (text: string) => MERGE_WITHHELD_RE().test(text) || ASKS_FIRST_RE.test(text);
 const CARD_PROMISED_MANUAL_MERGE_RE =
   /\b(?:nothing\s+merges?\s+without\s+(?:you|your\s+(?:ok|yes|approval))|you(?:'d|\s+would)?\s+(?:still\s+)?approve\s+the\s+merge|open\s+the\s+pr\s*\(not\s+merged\)|merges?\s+without\s+your\s+(?:ok|yes|approval))\b/iu;
 const EXPLICIT_MERGE_OVERRIDE_RE =
@@ -240,8 +246,8 @@ const evaluateSingleOwnerMessage = (
       (pickedOptions.length > 0 && EXPLICIT_MERGE_OVERRIDE_RE.test(pickedJoined)));
   const cardWithheld =
     isCardAnswer && CARD_PROMISED_MANUAL_MERGE_RE.test(quotedQuestion) && !explicitLift;
-  const optionWithheld = pickedJoined !== "" && MERGE_WITHHELD_RE().test(pickedJoined);
-  const replyWithheld = MERGE_WITHHELD_RE().test(typedReply);
+  const optionWithheld = pickedJoined !== "" && holdsMerge(pickedJoined);
+  const replyWithheld = holdsMerge(typedReply);
   const mergeWithheld =
     declinedPicked || declinedTyped || cardWithheld || optionWithheld || replyWithheld;
 

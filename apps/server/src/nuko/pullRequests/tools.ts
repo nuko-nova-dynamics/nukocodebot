@@ -101,7 +101,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no billing, DNS, CI, secrets, giving, refund or donor code. On a job {{owner}} asked for, sign-in code, app settings, and database changes that only add or accept more are covered too; on other work they wait. Deploy settings always wait. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No.`,
+  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, giving, refund or donor code, DNS, database schema or production config. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -560,7 +560,6 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   const grantStatus = grantStatusOf(taskGrant);
   const gate = nukoMergeGate({
     ...facts,
-    url: facts.url || input.pullRequestUrl,
     codexApproved: input.codexApproved,
     reviewedSha: input.reviewedSha,
     reviewedBase: input.reviewedBase,

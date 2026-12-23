@@ -4,10 +4,9 @@
  * destructive, side-effecting, or unrecognized.
  */
 
-import { holdsGuardedName } from "./jobCovers.ts";
 import { moneyNamesIn } from "./moneyNames.ts";
 
-export type ConvexSchemaSafety = "comment_only" | "additive" | "widened" | "unsafe";
+export type ConvexSchemaSafety = "comment_only" | "additive" | "unsafe";
 
 type Token =
   | {
@@ -470,34 +469,14 @@ const addsBeforeSpreads = (
   return [...head.keys()].every((key, index) => base.has(key) || index < firstSpread);
 };
 
-const readsOtherCode = (...sides: ReadonlyArray<ReadonlyArray<Token>>): boolean =>
-  sides.some((tokens) =>
-    tokens.some(
-      ({ kind, value }, index) =>
-        value === "..." ||
-        (kind === "ident" &&
-          !["v", "true", "false", "null"].includes(value) &&
-          tokens[index - 1]?.value !== "." &&
-          tokens[index + 1]?.value !== ":"),
-    ),
-  );
-
 const addsOnlyOptionalFields = (
   base: ReadonlyMap<string, ReadonlyArray<Token>>,
   head: ReadonlyMap<string, ReadonlyArray<Token>>,
-  mayWiden: boolean,
 ): boolean =>
   addsBeforeSpreads(base, head) &&
   [...base].every(([name, tokens]) => {
     const now = head.get(name);
-    if (now === undefined) return false;
-    const widens = mayWiden && !addsToValidator(tokens, now, false);
-    const said = [name, ...tokens, ...now]
-      .map((part) => (typeof part === "string" ? part : part.value))
-      .join(" ");
-    if (widens && (moneyNamesIn(said) > 0 || holdsGuardedName(said) || readsOtherCode(tokens, now)))
-      return false;
-    return addsToValidator(tokens, now, mayWiden);
+    return now !== undefined && addsToValidator(tokens, now);
   }) &&
   [...head].every(([name, tokens]) => base.has(name) || isOptionalPureValidator(tokens));
 
@@ -505,46 +484,25 @@ const wrappedValidator = (tokens: ReadonlyArray<Token>) => {
   const method = tokens[2]?.value ?? "";
   return tokens[0]?.value === "v" &&
     tokens[1]?.value === "." &&
-    (method === "object" || method === "union" || SINGLE_VALIDATOR_WRAPPERS.has(method)) &&
+    (method === "object" || SINGLE_VALIDATOR_WRAPPERS.has(method)) &&
     findMatchingClose(tokens, 3, "(", ")") === tokens.length - 1
     ? { method, args: splitTopLevelArgs(tokens, 3, tokens.length - 1) }
     : null;
 };
 
-const flat = (tokens: ReadonlyArray<Token>) => tokens.map(({ value }) => value).join(" ");
-
-const addsToValidator = (
-  base: ReadonlyArray<Token>,
-  head: ReadonlyArray<Token>,
-  mayWiden: boolean,
-): boolean => {
+const addsToValidator = (base: ReadonlyArray<Token>, head: ReadonlyArray<Token>): boolean => {
   if (normalizePreservingNewlines(base) === normalizePreservingNewlines(head)) return true;
   const before = wrappedValidator(base);
   const after = wrappedValidator(head);
-  if (mayWiden && after?.method === "optional" && before?.method !== "optional")
-    return after.args?.length === 1 && addsToValidator(base, after.args[0]!, mayWiden);
-  if (before?.method === "union" || after?.method === "union") {
-    const choices = new Set(before?.method === "union" ? before.args?.map(flat) : [flat(base)]);
-    const now = after?.method === "union" ? after.args : null;
-    return (
-      mayWiden &&
-      choices.size > 0 &&
-      now != null &&
-      now.every((choice) => choices.has(flat(choice)) || isPureValidator(choice)) &&
-      [...choices].every((choice) => now.some((tokens) => flat(tokens) === choice))
-    );
-  }
   const inner = before?.args?.[0];
   const now = after?.args?.[0];
   if (before?.method !== after?.method || inner === undefined || now === undefined) return false;
   if (before?.args?.length !== 1 || after?.args?.length !== 1) return false;
-  if (before.method !== "object") return addsToValidator(inner, now, mayWiden);
+  if (before.method !== "object") return addsToValidator(inner, now);
   if (inner[0]?.value !== "{" || now[0]?.value !== "{") return false;
   const fields = parseObjectProperties(inner, 0, inner.length - 1);
   const nowFields = parseObjectProperties(now, 0, now.length - 1);
-  return (
-    fields !== null && nowFields !== null && addsOnlyOptionalFields(fields, nowFields, mayWiden)
-  );
+  return fields !== null && nowFields !== null && addsOnlyOptionalFields(fields, nowFields);
 };
 
 const SCHEMA_NAMES = new Set(["v", "defineSchema", "defineTable"]);
@@ -636,8 +594,6 @@ export const classifyConvexSchemaDiff = (
 
   const names = (tokens: ReadonlyArray<Token>) =>
     moneyNamesIn(tokens.map(({ value }) => value).join(" "));
-  const secretNames = (tokens: ReadonlyArray<Token>) =>
-    tokens.filter(({ value }) => holdsGuardedName(value)).length;
   const escaped = (tokens: ReadonlyArray<Token>) =>
     tokens.filter(({ kind, value }) => kind === "string" && value.includes("\\")).length;
   if (names(headTokens) !== names(baseTokens)) return "unsafe";
@@ -654,7 +610,6 @@ export const classifyConvexSchemaDiff = (
     return "unsafe";
   }
 
-  let widened = false;
   for (const [tableName, baseTableTokens] of baseSchema.tables) {
     const headTableTokens = headSchema.tables.get(tableName);
     if (headTableTokens === undefined) return "unsafe";
@@ -677,14 +632,7 @@ export const classifyConvexSchemaDiff = (
     }
     if (kept < baseTable.chains.length || unclearIndexNames(headTable)) return "unsafe";
 
-    if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields, false)) {
-      if (
-        holdsGuardedName(tableName) ||
-        !addsOnlyOptionalFields(baseTable.fields, headTable.fields, true)
-      )
-        return "unsafe";
-      widened = true;
-    }
+    if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields)) return "unsafe";
   }
 
   for (const [tableName, headTableTokens] of headSchema.tables) {
@@ -698,6 +646,5 @@ export const classifyConvexSchemaDiff = (
     }
   }
 
-  if (!widened) return "additive";
-  return secretNames(headTokens) === secretNames(baseTokens) ? "widened" : "unsafe";
+  return "additive";
 };

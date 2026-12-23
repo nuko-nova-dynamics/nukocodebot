@@ -776,10 +776,7 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
       if (baseText === null || headText === null) return "unsafe";
       const verdict = classifyConvexSchemaDiff(baseText, headText);
       if (verdict === "unsafe") return "unsafe";
-      if (verdict === "comment_only") continue;
-      if (overall !== "comment_only" && (verdict === "widened" || overall === "widened"))
-        return "unsafe";
-      overall = verdict;
+      if (verdict === "additive") overall = "additive";
     }
     return overall;
   });

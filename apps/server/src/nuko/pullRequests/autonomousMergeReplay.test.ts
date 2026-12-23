@@ -192,70 +192,6 @@ export default defineSchema({
     }
   });
 
-  it("tells a field that only accepts more from one that is added or narrowed", () => {
-    for (const [from, to] of [
-      ['v.literal("done"))', 'v.literal("done"), v.literal("late"))'],
-      [
-        "place: v.object({ name: v.string() })",
-        "place: v.optional(v.object({ name: v.string() }))",
-      ],
-      ["{ at: v.number() }", "{ at: v.optional(v.number()) }"],
-      ["{ at: v.number() }", "{ at: v.union(v.number(), v.null()) }"],
-    ] as const)
-      expect(spreadDiff(from, to), to).toBe("widened");
-    for (const [from, to] of [
-      ['v.union(v.literal("open"), v.literal("done"))', 'v.literal("open")'],
-      ['v.literal("done"))', 'v.literal("closed"))'],
-      ["{ at: v.number() }", "{ at: v.optional(v.string()) }"],
-      ["{ at: v.number() }", "{ at: v.union(v.string(), v.null()) }"],
-      ["{ at: v.number() }", "{ at: v.union(v.number(), makeOne()) }"],
-      ["kind: visitKind,", "kind: v.optional(visitKind),"],
-      ["{ at: v.number() }", "{ at: v.union(v.number(), visitKind) }"],
-    ] as const)
-      expect(spreadDiff(from, to), to).toBe("unsafe");
-    const nested = SPREAD_SCHEMA.replace("{ name: v.string() }", "{ token: v.string() }");
-    const loosened = "place: v.optional(v.object({ token: v.string() })),";
-    expect(
-      classifyConvexSchemaDiff(
-        nested,
-        nested.replace("place: v.object({ token: v.string() }),", loosened),
-      ),
-    ).toBe("unsafe");
-    const tokens = SPREAD_SCHEMA.replace("visits: defineTable", "apiTokens: defineTable");
-    expect(
-      classifyConvexSchemaDiff(
-        tokens,
-        tokens.replace("{ at: v.number() }", "{ at: v.optional(v.number()) }"),
-      ),
-    ).toBe("unsafe");
-    const wider = SPREAD_SCHEMA.replace("{ at: v.number() }", "{ at: v.optional(v.number()) }");
-    expect(classifyConvexSchemaDiff(SPREAD_SCHEMA, wider)).toBe("widened");
-    for (const added of ["apiToken", "apikey", "clientSecret"])
-      expect(
-        classifyConvexSchemaDiff(
-          SPREAD_SCHEMA,
-          wider.replace("kind: visitKind,", `kind: visitKind, ${added}: v.optional(v.string()),`),
-        ),
-        added,
-      ).toBe("unsafe");
-    for (const name of [
-      "donorId",
-      "paymentStatus",
-      "token",
-      "apiKey",
-      "apikey",
-      "amountCents",
-      "priceUsd",
-      "creditCardNumber",
-      "passcode",
-      "pwdHash",
-    ]) {
-      const base = SPREAD_SCHEMA.replace("kind: visitKind,", `${name}: v.string(),`);
-      const head = base.replace(`${name}: v.string(),`, `${name}: v.optional(v.string()),`);
-      expect(classifyConvexSchemaDiff(base, head), name).toBe("unsafe");
-    }
-  });
-
   it("still holds a change that could replace, narrow or drop something in that schema", () => {
     for (const [from, to] of [
       ["  ...sharedTables,", "  ...sharedTables,\n  notes: defineTable({ text: v.string() }),"],
@@ -440,8 +376,7 @@ type CardDisposition =
   | "non_pr_merge_card"
   | "already_fixed_prior"
   | "removed_by_pr1_pr2"
-  | "kept_gated_risky"
-  | "one_yes_covers";
+  | "kept_gated_risky";
 
 interface CorpusCard {
   readonly id: number;
@@ -798,9 +733,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 46,
     bot: "Acme",
-    disposition: "one_yes_covers",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/crm/oauth.ts", additions: 18, deletions: 6 }] }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 47,
@@ -1096,11 +1031,10 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       already_fixed_prior: 0,
       removed_by_pr1_pr2: 0,
       kept_gated_risky: 0,
-      one_yes_covers: 0,
     };
     for (const card of DEC_5_TO_9_CORPUS) {
       counts[card.disposition] += 1;
-      if (card.disposition !== "non_pr_merge_card" && card.disposition !== "already_fixed_prior") {
+      if (card.disposition === "removed_by_pr1_pr2" || card.disposition === "kept_gated_risky") {
         expect(
           card.gateCase !== undefined || card.askAllowedCase !== undefined,
           `card ${card.id} must have a real production fixture`,
@@ -1160,8 +1094,7 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       non_pr_merge_card: 16,
       already_fixed_prior: 10,
       removed_by_pr1_pr2: 13,
-      kept_gated_risky: 40,
-      one_yes_covers: 1,
+      kept_gated_risky: 41,
     });
   });
 
@@ -1387,15 +1320,12 @@ describe("preAction redundant_merge_ask guard", () => {
       "Check with me before merging.",
       "Fix login and ask me to confirm the merge.",
       "Do not merge it yet, ask me first.",
-      "Fix login and ask me for approval on app.json before you merge.",
       "When ready to merge; ask me first.",
     ])
       expect(ask(99, said).ok, said).toBe(true);
     for (const said of [
       "Check CI before you merge.",
-      "Check CI before merging.",
       "Fix login, do not ask me again, just merge when green.",
-      "You don't need to ask me, merge when green.",
     ])
       expect(ask(99, said).ok, said).toBe(false);
     clearTurnObservationsForTest();
