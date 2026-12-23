@@ -488,7 +488,9 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const wokenBy = records.messages.find((message) => message.id === run.userMessageId);
     const ownItems = turnItems.filter((item) => item.runId === run.id);
     // The note that an answer was not sent leaves the sending to the Bot: its text there is no answer.
-    const onlyNoted = run.userMessageId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX);
+    const onlyNoted = chain.some(({ userMessageId }) =>
+      userMessageId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX),
+    );
     if (!stillWorking && !onlyNoted)
       for (const asking of run.nukoAskingRuns ?? []) {
         const threadId = asking.botThreadId;

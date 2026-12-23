@@ -71,10 +71,16 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             .start(name, input.input === undefined ? {} : input.input, { idempotencyKey })
             .pipe(Effect.mapError(refused));
           // A Bot hears how the runs it starts go, as it does its workers.
-          const caller = (yield* McpInvocationContext.McpInvocationContext).thread;
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const caller = scope.thread;
+          const originRunId = scope.nukoCallerRun?.id; // nuko:
           if (caller?.bot === true && caller.subagent !== true) {
             yield* (yield* BotService.BotService)
-              .addWatch(caller.threadId, { workflowRunId: runId, reason: "launched" })
+              .addWatch(caller.threadId, {
+                workflowRunId: runId,
+                reason: "launched",
+                ...(originRunId === undefined ? {} : { originRunId }), // nuko:
+              })
               .pipe(Effect.ignoreCause({ log: true }));
           }
           return yield* workflows.get(runId).pipe(Effect.mapError(refused));

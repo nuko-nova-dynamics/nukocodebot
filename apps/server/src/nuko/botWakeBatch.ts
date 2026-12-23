@@ -1,4 +1,9 @@
-import type { EnvironmentId, OrchestrationV2Notification, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2Notification,
+  ThreadId,
+  RunId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -38,7 +43,8 @@ export const ensureBotWakeBatch = (sql: SqlClient) =>
       worker_key TEXT,
       subject_key TEXT,
       is_terminal INTEGER NOT NULL DEFAULT 0,
-      supersedable INTEGER NOT NULL DEFAULT 0
+      supersedable INTEGER NOT NULL DEFAULT 0,
+      origin_run_id TEXT
     )
   `.pipe(
     // A table from an earlier build of this change lacks the later columns.
@@ -53,6 +59,7 @@ export const ensureBotWakeBatch = (sql: SqlClient) =>
           ["subject_key", "TEXT"],
           ["is_terminal", "INTEGER NOT NULL DEFAULT 0"],
           ["supersedable", "INTEGER NOT NULL DEFAULT 0"],
+          ["origin_run_id", "TEXT"],
         ] as const,
         ([name, type]) =>
           present.has(name)
@@ -97,6 +104,7 @@ export interface QueuedWake {
 }
 
 export interface WakeBatch {
+  readonly originRunId?: RunId;
   /** The message id the batch is sent under; a resend after a crash reuses it. */
   readonly id: string;
   readonly text: string;
@@ -149,6 +157,7 @@ interface Row {
   readonly subject_key?: string | null;
   readonly is_terminal?: number | null;
   readonly supersedable?: number | null;
+  readonly origin_run_id?: RunId | null;
 }
 
 const notificationOutcomeOf = (row: Row): string | undefined => {
@@ -354,6 +363,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     ended?: BatchMember,
     subject?: BatchMember,
     supersedable = false,
+    originRunId?: RunId,
   ) => {
     const resolvedWorkerKey = ended === undefined ? null : workerKey(ended);
     const resolvedSubjectKey = subject !== undefined ? workerKey(subject) : resolvedWorkerKey;
@@ -361,9 +371,10 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     const canSupersede = supersedable && isTerminal === 0 ? 1 : 0;
     return sql`
       INSERT OR IGNORE INTO nuko_bot_wakes
-        (wake_key, bot_thread_id, text, notification_json, queued_at, hold_group, worker_key, subject_key, is_terminal, supersedable)
+        (wake_key, bot_thread_id, text, notification_json, queued_at, hold_group, worker_key, subject_key, is_terminal, supersedable, origin_run_id, solo)
       VALUES (${wake.key}, ${botThreadId}, ${wake.text}, ${encodeNotification(wake.notification)},
-        ${at}, ${holdGroup ?? null}, ${resolvedWorkerKey}, ${resolvedSubjectKey}, ${isTerminal}, ${canSupersede})
+        ${at}, ${holdGroup ?? null}, ${resolvedWorkerKey}, ${resolvedSubjectKey}, ${isTerminal}, ${canSupersede},
+        ${originRunId ?? null}, ${originRunId === undefined ? 0 : 1})
     `;
   },
   /** Bots whose oldest waiting wake was queued at or before `cutoff`. */
@@ -384,13 +395,14 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
   ) {
     const rows = (yield* sql<Row>`
       SELECT rowid AS row_id, wake_key, text, notification_json, batch_id, solo, worker_key,
-             subject_key, is_terminal, supersedable
+             subject_key, is_terminal, supersedable, origin_run_id
       FROM nuko_bot_wakes
       WHERE bot_thread_id = ${botThreadId} AND sent_at IS NULL AND hold_group IS NULL
       ORDER BY queued_at ASC, rowid ASC
     `).filter((row) => !skip.has(row.wake_key));
     const first = rows[0];
     if (first === undefined) return undefined;
+    const origin = first.origin_run_id == null ? {} : { originRunId: first.origin_run_id };
     if (first.batch_id !== null) {
       const namedRows = rows.filter((row) => row.batch_id === first.batch_id);
       const shown = filterSupersededRows(namedRows);
@@ -398,6 +410,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
       const coalescedCount = Math.max(0, shown.length - 1);
       return {
         ...combineWakes(shown.map(queued), first.batch_id),
+        ...origin,
         id: first.batch_id,
         keys: namedRows.map((row) => row.wake_key),
         ...(supersededCount > 0 ? { supersededCount } : {}),
@@ -421,6 +434,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     const combined = combineWakes(shown.map(queued), `batch:${newId}`);
     const batch: WakeBatch = {
       ...combined,
+      ...origin,
       keys: allKeys,
       ...(supersededCount > 0 ? { supersededCount } : {}),
       ...(coalescedCount > 0 ? { coalescedCount } : {}),

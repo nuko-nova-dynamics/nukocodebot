@@ -550,6 +550,7 @@ export const BotThreadWatch = Schema.Struct({
 });
 export const BotWorkflowRunWatch = Schema.Struct({
   workflowRunId: TrimmedNonEmptyString,
+  originRunId: Schema.optionalKey(RunId),
   ...BotWatchFields,
 });
 

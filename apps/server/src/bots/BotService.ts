@@ -116,6 +116,7 @@ import { type WorkerRun, workerRunTold } from "../nuko/workerRunTold.ts";
 type WatchTarget = BotWatchTarget & {
   readonly environmentId?: EnvironmentId;
   readonly runId?: RunId;
+  readonly originRunId?: RunId;
 };
 const watchKey = (target: WatchTarget) =>
   JSON.stringify([target.environmentId ?? null, botWatchKey(target)]);
@@ -817,7 +818,12 @@ const make = Effect.gen(function* () {
               ...(firstRunId === undefined ? {} : { firstRunId }),
               ...(watch.environmentId === undefined ? {} : { environmentId: watch.environmentId }),
             }
-          : { workflowRunId: watch.workflowRunId, reason: watch.reason, addedAt };
+          : {
+              workflowRunId: watch.workflowRunId,
+              reason: watch.reason,
+              addedAt,
+              ...(watch.originRunId === undefined ? {} : { originRunId: watch.originRunId }),
+            };
       return [...current.filter((candidate) => watchKey(candidate) !== key), next];
     });
   }, locked);
@@ -908,6 +914,9 @@ const make = Effect.gen(function* () {
         messageId: MessageId.make(`bot-wake:${batch.id}`),
         text: batch.text,
         notification: batch.notification,
+        ...(batch.originRunId === undefined
+          ? {}
+          : { nukoAskingRuns: [{ botThreadId, originRunId: batch.originRunId }] }),
         attachments: [],
         mode: "queue",
         createdBy: "agent",
@@ -1054,6 +1063,7 @@ const make = Effect.gen(function* () {
             input.worker?.phase === "end" ? input.worker : undefined,
             input.worker ?? input.subject,
             input.supersedable === true,
+            input.ends.find((watch) => watch.originRunId !== undefined)?.originRunId,
           );
           if (input.urgent === true && input.releaseBatchWatches !== false) {
             yield* wakeBatch.releaseBot(input.botThreadId);
