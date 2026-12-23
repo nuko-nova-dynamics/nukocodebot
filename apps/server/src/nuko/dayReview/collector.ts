@@ -65,6 +65,10 @@ const reviewText = (raw: string, max: number): { text: string; masked: boolean }
 };
 
 type ControlRules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
+const notRemoved = (sql: SqlClient.SqlClient) => sql`NOT EXISTS (
+  SELECT 1 FROM orchestration_v2_projection_runs r
+  WHERE r.run_id = m.run_id AND r.status = 'rolled_back'
+)`;
 const WITHHELD = "[withheld: private]";
 
 const threadTexts = (
@@ -73,13 +77,13 @@ const threadTexts = (
     readonly brief: string;
     readonly fromOwner: ReadonlyArray<string>;
     readonly report: string;
+    readonly everyMessage: ReadonlyArray<string> | null;
   },
   rules: ControlRules,
 ) => {
-  const isPrivate = [raw.title, raw.brief, ...raw.fromOwner, raw.report].some(
-    (text) => isKeptPrivate(text) || isMessageSuppressedByControlRules(rules, undefined, text),
-  );
-  if (isPrivate)
+  const isPrivate = (text: string) =>
+    isKeptPrivate(text) || isMessageSuppressedByControlRules(rules, undefined, text);
+  if (raw.everyMessage === null || [raw.title, raw.report, ...raw.everyMessage].some(isPrivate))
     return {
       title: WITHHELD,
       brief: WITHHELD,
@@ -317,7 +321,8 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
           MIN(COALESCE(json_extract(payload_json, '$.startedAt'), requested_at))
             OVER (PARTITION BY thread_id) AS first_requested_at,
           ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ordinal DESC) AS rn
-        FROM orchestration_v2_projection_runs WHERE ${sql.in("thread_id", chunk)}
+        FROM orchestration_v2_projection_runs
+        WHERE ${sql.in("thread_id", chunk)} AND status <> 'rolled_back'
       ) WHERE rn = 1
     `,
   );
@@ -333,12 +338,26 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
         SELECT thread_id, payload_json,
           ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at ASC, message_id ASC) AS rn_asc,
           ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at DESC, message_id DESC) AS rn_desc
-        FROM orchestration_v2_projection_messages
-        WHERE ${sql.in("thread_id", chunk)} AND role = 'user'
+        FROM orchestration_v2_projection_messages m
+        WHERE ${sql.in("thread_id", chunk)} AND role = 'user' AND ${notRemoved(sql)}
       ) WHERE rn_asc = 1 OR rn_desc <= ${OWNER_MAX_MESSAGES * 2}
       ORDER BY thread_id, rn_asc
     `,
   );
+  const everyUserText = yield* readIn<
+    { readonly thread_id: string; readonly text: string | null },
+    string
+  >(
+    reviewedIds,
+    (chunk) => sql`
+      SELECT thread_id, json_extract(payload_json, '$.text') AS text
+      FROM orchestration_v2_projection_messages m
+      WHERE ${sql.in("thread_id", chunk)} AND role = 'user' AND ${notRemoved(sql)}
+    `,
+  );
+  const saidIn = new Map<string, Array<string>>();
+  for (const { thread_id, text } of everyUserText)
+    saidIn.set(thread_id, [...(saidIn.get(thread_id) ?? []), text ?? ""]);
   const userMessages = new Map<
     string,
     Array<{ message: OrchestrationV2ConversationMessage; first: boolean }>
@@ -418,7 +437,13 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
             ? "user"
             : "unknown";
     const texts = threadTexts(
-      { title: row.title, brief: briefMessage?.text ?? "", fromOwner, report: answer ?? "" },
+      {
+        title: row.title,
+        brief: briefMessage?.text ?? "",
+        fromOwner,
+        report: answer ?? "",
+        everyMessage: saidIn.get(row.thread_id) ?? [],
+      },
       (launcher === null ? undefined : rulesOf.get(launcher)) ?? [],
     );
     return {
@@ -636,6 +661,20 @@ export interface LinkedReader {
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, LinkedReadError>;
 }
 
+const linkedThreadTexts = (
+  start: OrchestratorMcpThreadReadResult | null,
+  end: OrchestratorMcpThreadReadResult | null,
+): ReadonlyArray<string> | null => {
+  if (end === null) return null;
+  const startItems = start?.items ?? [];
+  const first = new Set(startItems.map(({ itemId }) => itemId));
+  const whole = end.earlierPosition === null || end.items.some(({ itemId }) => first.has(itemId));
+  const items = [...startItems, ...end.items];
+  return whole && !items.some(({ textTruncated }) => textTruncated)
+    ? items.map(({ text }) => text ?? "")
+    : null;
+};
+
 const failureText = (cause: LinkedReadError): string =>
   reviewText(cause.message || "no answer", 160).text;
 
@@ -785,6 +824,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
             brief: firstUser?.text ?? "",
             fromOwner,
             report: lastAnswer?.text ?? "",
+            everyMessage: linkedThreadTexts(Option.getOrNull(start), Option.getOrNull(end)),
           },
           [],
         );

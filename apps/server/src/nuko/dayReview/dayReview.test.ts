@@ -101,11 +101,12 @@ const insertRun = (
     readonly threadId: string;
     readonly status: string;
     readonly at: string;
+    readonly ordinal?: number;
   },
 ) => sql`
   INSERT INTO orchestration_v2_projection_runs
     (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
-  VALUES (${input.id}, ${input.threadId}, 1, 'opencode', ${input.status}, ${input.at},
+  VALUES (${input.id}, ${input.threadId}, ${input.ordinal ?? 1}, 'opencode', ${input.status}, ${input.at},
     ${input.status === "running" ? null : input.at}, '{}')
 `;
 
@@ -273,7 +274,16 @@ it.effect("sends no model any text of a thread with private words, wherever they
       updatedAt: IN_WINDOW,
       payload: { botConfig: { enabled: true }, lineage: { parentThreadId: null } },
     });
-    const spots = ["title", "brief", "owner", "report", "off-record", "forgotten"] as const;
+    const spots = [
+      "title",
+      "brief",
+      "owner",
+      "report",
+      "off-record",
+      "forgotten",
+      "middle",
+      "removed",
+    ] as const;
     for (const spot of spots) {
       const id = `thread:${spot}`;
       const words = {
@@ -291,18 +301,45 @@ it.effect("sends no model any text of a thread with private words, wherever they
         },
       });
       yield* insertRun(sql, { id: `run:${id}`, threadId: id, status: "completed", at: IN_WINDOW });
-      const say = (name: string, role: "user" | "assistant", text: string, minute: number) =>
+      const say = (
+        name: string,
+        role: "user" | "assistant",
+        text: string,
+        minute: number,
+        runId = `run:${id}`,
+      ) =>
         insertMessage(sql, {
           id: `m:${id}:${name}`,
           threadId: id,
-          runId: `run:${id}`,
+          runId,
           role,
           text,
-          at: `2026-12-09T20:0${minute}:00.000Z`,
+          at: `2026-12-09T20:${String(minute).padStart(2, "0")}:00.000Z`,
         });
+      if (spot === "middle") {
+        yield* say("quiet", "user", "off the record from here on", 2);
+        for (let index = 0; index < 45; index += 1)
+          yield* say(`more-${index}`, "user", plain, 3 + index);
+      }
+      if (spot === "removed") {
+        yield* insertRun(sql, {
+          id: "run:gone",
+          threadId: id,
+          status: "rolled_back",
+          ordinal: 2,
+          at: "2026-12-09T20:30:00.000Z",
+        });
+        yield* say("gone", "user", `${plain} ${MARK}`, 30, "run:gone");
+        yield* say("gone-answer", "assistant", `Done, ${MARK}.`, 31, "run:gone");
+      }
       yield* say("brief", "user", spot === "brief" ? kept : plain, 1);
       yield* say("owner", "user", spot === "owner" ? kept : (words ?? plain), 2);
-      yield* say("report", "assistant", spot === "report" ? kept : `Done, ${MARK} too.`, 3);
+      yield* say(
+        "report",
+        "assistant",
+        spot === "report" ? kept : spot === "removed" ? "Done." : `Done, ${MARK} too.`,
+        50,
+      );
     }
     yield* addMemoryControlRule(
       { botThreadId: ThreadId.make("thread:bot"), mode: "forget", claim: "lighthouse party" },
@@ -1245,6 +1282,7 @@ describe("day review stage", () => {
                   ],
                   nextPosition: null,
                   hasMore: false,
+                  earlierPosition: null,
                 }),
         },
       });

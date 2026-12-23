@@ -233,7 +233,15 @@ const readable = Effect.fn("Corrections.readable")(function* (
   rows: ReadonlyArray<MessageRow>,
 ) {
   const messages: Array<OwnerMessage> = [];
-  const leftOut = { notFromOwner: 0, private: 0, nothingToRead: 0 };
+  const leftOut = {
+    notFromOwner: 0,
+    private: 0,
+    optionLetter: 0,
+    command: 0,
+    attachmentOnly: 0,
+    linkOrQuoteOnly: 0,
+    underFourCharacters: 0,
+  };
   const rulesOf = new Map<string, Rules>();
   for (const row of rows) {
     const message = Option.getOrNull(decodeMessage(row.payload_json));
@@ -250,9 +258,19 @@ const readable = Effect.fn("Corrections.readable")(function* (
       continue;
     }
     const owner = ownWords(message.text);
-    const onlyAttached = owner.startsWith("[User attached one or more files");
-    if (owner.length < 4 || owner.startsWith("/") || onlyAttached) {
-      leftOut.nothingToRead += 1;
+    const nothingToRead = owner.startsWith("[User attached one or more files")
+      ? "attachmentOnly"
+      : owner.startsWith("/")
+        ? "command"
+        : owner === ""
+          ? "linkOrQuoteOnly"
+          : owner.length >= 4
+            ? null
+            : nukoIsQuestionAnswerMessage(message.id)
+              ? "optionLetter"
+              : "underFourCharacters";
+    if (nothingToRead !== null) {
+      leftOut[nothingToRead] += 1;
       continue;
     }
     messages.push({
@@ -343,6 +361,8 @@ const agreed = (
     return [[message, one.confidence >= two.confidence ? one : two]];
   });
 
+const modelKey = ({ instanceId, model }: ModelSelection) => `${instanceId}/${model}`;
+
 const bounded = Effect.fn("Corrections.bounded")(function* <A, E>(
   call: Effect.Effect<A, E>,
   milliseconds: number,
@@ -393,7 +413,7 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
   const ask = Effect.fnUntraced(function* (planned: ReadonlyArray<OwnerMessage>) {
     const models = yield* deps.models;
     if (models.length === 0) return "no model can read them now" as const;
-    const steady = models.filter(({ model }) => !deps.slow.has(model));
+    const steady = models.filter((model) => !deps.slow.has(modelKey(model)));
     for (const model of [...steady, ...models.filter((one) => !steady.includes(one))]) {
       const batch = yield* Effect.filter(planned, ({ botThreadId, messageId, revision }) =>
         usableWords(sql, botThreadId, messageId, revision).pipe(
@@ -414,11 +434,11 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
         Math.min(CALL_MS, left),
       );
       if (result === null) {
-        deps.slow.add(model.model);
         if (left < CALL_MS) return OUT_OF_TIME;
+        deps.slow.add(modelKey(model));
         continue;
       }
-      deps.slow.delete(model.model);
+      deps.slow.delete(modelKey(model));
       return new Map(readingsIn(batch, result.findings));
     }
     return "the model calls failed or took too long" as const;

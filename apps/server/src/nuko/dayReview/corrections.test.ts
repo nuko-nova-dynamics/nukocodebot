@@ -20,6 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
+import { isKeptPrivate } from "../memory/privateText.ts";
 import { setNukoOwner } from "../owner.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { TEST_OWNER } from "../testOwner.ts";
@@ -385,7 +386,10 @@ it.effect("ends a run on time when models hang, and starts the next with one tha
         problem: null,
         caughtUp: false,
       });
-      assert.strictEqual((yield* read(generate, models, slow)).read, 30);
+      const next = yield* Effect.forkChild(read(generate, models, slow));
+      yield* Queue.take(started);
+      yield* TestClock.adjust("3 minutes");
+      assert.strictEqual((yield* Fiber.join(next)).read, 30);
     }),
   ),
 );
@@ -575,4 +579,19 @@ it.effect("keeps the section within its limit, corrections before other findings
       }
     }),
   ),
+);
+
+it.each([
+  ["if I didn't order the extra towels, don't tell me about them", false],
+  ["never mention it to me again unless it breaks", false],
+  ["stop sharing that with me every morning", false],
+  ["don't tell Rosa about the surprise lunch", true],
+  ["don't mention the move to anyone, not even about me", true],
+  ["don't tell me about Rosa, and don't share the lunch plan with the team", true],
+  ["keep this private and don't tell me how it went", true],
+])(
+  "keeps private what is about others, not a complaint about telling the owner: %s",
+  (text, kept) => {
+    assert.strictEqual(isKeptPrivate(text), kept);
+  },
 );

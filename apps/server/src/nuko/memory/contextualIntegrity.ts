@@ -144,6 +144,10 @@ export function inferMemoryPrivacy(
   return { sensitivity, audience };
 }
 
+export const privacyPhrase = (text: string): string | null =>
+  (RESTRICTED_CONTENT_RE.exec(text) ?? PRIVATE_OWNER_CONTENT_RE.exec(text))?.[0].toLowerCase() ??
+  null;
+
 /** Detects whether a turn query is drafting/sending external or public communications. */
 export function detectOutboundCommunicationContext(queryText: string): {
   readonly isOutbound: boolean;
