@@ -395,13 +395,20 @@ const ALLOWED_INDEX_CHAINS = new Set(["index", "searchIndex", "vectorIndex"]);
 interface ParsedIndexChain {
   readonly normalized: string;
   readonly pureArgs: boolean;
-  readonly name: string;
+  readonly name: string | null;
 }
 
 interface ParsedDefineTable {
   readonly fields: ReadonlyMap<string, ReadonlyArray<Token>> | null;
   readonly chains: ReadonlyArray<ParsedIndexChain>;
 }
+
+const plainName = (tokens: ReadonlyArray<Token> | undefined): string | null => {
+  const [token, ...more] = tokens ?? [];
+  return token?.kind === "string" && more.length === 0 && !token.value.includes("\\")
+    ? token.value.slice(1, -1)
+    : null;
+};
 
 const parseDefineTable = (tokens: ReadonlyArray<Token>): ParsedDefineTable | null => {
   if (tokens.length < 3) return null;
@@ -440,18 +447,15 @@ const parseDefineTable = (tokens: ReadonlyArray<Token>): ParsedDefineTable | nul
     chains.push({
       normalized: normalizePreservingNewlines(tokens.slice(cursor, closeArg + 1)),
       pureArgs,
-      name:
-        args?.[0]
-          ?.map(({ value }) => value)
-          .join("")
-          .slice(1, -1) ?? "",
+      name: plainName(args?.[0]),
     });
     cursor = closeArg + 1;
   }
   return { fields, chains };
 };
 
-const repeatsIndexName = ({ chains }: ParsedDefineTable): boolean =>
+const unclearIndexNames = ({ chains }: ParsedDefineTable): boolean =>
+  chains.some(({ name }) => name === null) ||
   new Set(chains.map(({ name }) => name)).size < chains.length;
 
 const addsBeforeSpreads = (
@@ -626,7 +630,7 @@ export const classifyConvexSchemaDiff = (
       if (chain.normalized === baseTable.chains[kept]?.normalized) kept += 1;
       else if (!chain.pureArgs) return "unsafe";
     }
-    if (kept < baseTable.chains.length || repeatsIndexName(headTable)) return "unsafe";
+    if (kept < baseTable.chains.length || unclearIndexNames(headTable)) return "unsafe";
 
     if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields)) return "unsafe";
   }
@@ -635,7 +639,7 @@ export const classifyConvexSchemaDiff = (
     if (baseSchema.tables.has(tableName)) continue;
     const newTable = parseDefineTable(headTableTokens);
     if (newTable === null || newTable.fields === null) return "unsafe";
-    if (!newTable.chains.every((chain) => chain.pureArgs) || repeatsIndexName(newTable))
+    if (!newTable.chains.every((chain) => chain.pureArgs) || unclearIndexNames(newTable))
       return "unsafe";
     for (const fieldTokens of newTable.fields.values()) {
       if (!isPureValidator(fieldTokens)) return "unsafe";

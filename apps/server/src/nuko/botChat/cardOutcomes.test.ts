@@ -169,8 +169,19 @@ it.effect("follows a card whose answer could not be delivered and was then dismi
         yield* sql`SELECT outcome, recorded_at < settled_at AS kept FROM nuko_card_outcomes`,
         [{ outcome: "discarded", kept: 1 }],
       );
+      const quiet = yield* card("Merge the quiet fix?", { option: 0 }, START + 1);
+      yield* recordCardOutcomes(sql, START + 2);
+      yield* chat.delivery.move((yield* chat.delivery.find(quiet))!, ["pending"], "failed");
+      yield* addMemoryControlRule(
+        { botThreadId: BOT, mode: "incognito", createdAtMs: START + 3, expiresAtMs: START + DAY },
+        sql,
+      );
+      yield* TestClock.setTime(START + 4);
+      yield* chat.dismissQuestion({ threadId: BOT, questionId: quiet });
+      yield* recordCardOutcomes(sql, START + 5);
+      assert.lengthOf(yield* sql`SELECT 1 FROM nuko_card_outcomes WHERE question_id = ${quiet}`, 0);
     }),
-  ),
+  ).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
 );
 
 const mergesOver = Effect.fn("mergesOver")(function* (from: number, days: number, each: number) {

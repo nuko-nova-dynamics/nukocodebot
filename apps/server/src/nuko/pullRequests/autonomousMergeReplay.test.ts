@@ -180,6 +180,18 @@ export default defineSchema({
     expect(classifyConvexSchemaDiff(donations, noted)).toBe("unsafe");
   });
 
+  it("holds a new index on a table whose index names cannot be read", () => {
+    for (const name of ["INDEX", '"by_\\u006bind"', "...NAMES"]) {
+      const base = SPREAD_SCHEMA.replace('.index("by_kind"', `.index(${name}`);
+      const head = base.replace(
+        '    .index("by_status"',
+        '    .index("by_kind", ["place"])\n    .index("by_status"',
+      );
+      expect(head).not.toBe(base);
+      expect(classifyConvexSchemaDiff(base, head), name).toBe("unsafe");
+    }
+  });
+
   it("still holds a change that could replace, narrow or drop something in that schema", () => {
     for (const [from, to] of [
       ["  ...sharedTables,", "  ...sharedTables,\n  notes: defineTable({ text: v.string() }),"],

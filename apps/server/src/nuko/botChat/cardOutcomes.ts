@@ -64,7 +64,9 @@ const settledCards = Effect.fn("CardOutcomes.settled")(function* (
       AND NOT (status = 'closed' AND shared_json IS NOT NULL) AND ${which}
     ORDER BY created_at, question_id
   `;
-  return yield* withoutHeldCards(sql, cards);
+  const kept = yield* withoutHeldCards(sql, cards);
+  const ids = new Set(kept.map(({ question_id }) => question_id));
+  return { kept, held: cards.filter(({ question_id }) => !ids.has(question_id)) };
 });
 
 export const countSettledCards = Effect.fn("CardOutcomes.countSettled")(function* (
@@ -72,7 +74,8 @@ export const countSettledCards = Effect.fn("CardOutcomes.countSettled")(function
   from: string,
   to: string,
 ) {
-  return (yield* settledCards(sql, sql`answered_at > ${from} AND answered_at <= ${to}`)).length;
+  return (yield* settledCards(sql, sql`answered_at > ${from} AND answered_at <= ${to}`)).kept
+    .length;
 });
 
 export const recordCardOutcomes = Effect.fn("CardOutcomes.record")(function* (
@@ -90,13 +93,15 @@ export const recordCardOutcomes = Effect.fn("CardOutcomes.record")(function* (
       recorded_at TEXT NOT NULL
     )
   `;
-  const cards = yield* settledCards(
+  const { kept, held } = yield* settledCards(
     sql,
     sql`NOT EXISTS (SELECT 1 FROM nuko_card_outcomes o WHERE o.question_id = q.question_id
       AND o.settled_at = COALESCE(q.answered_at, q.created_at))`,
   );
   const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-  for (const card of cards)
+  for (const { question_id } of held)
+    yield* sql`DELETE FROM nuko_card_outcomes WHERE question_id = ${question_id}`;
+  for (const card of kept)
     yield* sql`
       INSERT INTO nuko_card_outcomes (question_id, bot_thread_id, outcome, about_merge,
         asked_at, settled_at, recorded_at)
@@ -106,7 +111,7 @@ export const recordCardOutcomes = Effect.fn("CardOutcomes.record")(function* (
       ON CONFLICT (question_id) DO UPDATE SET outcome = excluded.outcome,
         settled_at = excluded.settled_at
     `;
-  return cards.length;
+  return kept.length;
 });
 
 const settledMerges = (sql: SqlClient.SqlClient, fromMs: number, toMs: number) => sql`
