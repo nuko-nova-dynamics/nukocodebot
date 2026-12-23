@@ -22,7 +22,7 @@ import {
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
-import { isKeptPrivate } from "../memory/privateText.ts";
+import { isKeptFromReaders } from "../memory/privateText.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import type {
   DayReviewLeftover,
@@ -82,7 +82,7 @@ const threadTexts = (
   rules: ControlRules,
 ) => {
   const isPrivate = (text: string) =>
-    isKeptPrivate(text) || isMessageSuppressedByControlRules(rules, undefined, text);
+    isKeptFromReaders(text) || isMessageSuppressedByControlRules(rules, undefined, text);
   if (raw.everyMessage === null || [raw.title, raw.report, ...raw.everyMessage].some(isPrivate))
     return {
       title: WITHHELD,

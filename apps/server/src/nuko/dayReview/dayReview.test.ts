@@ -38,7 +38,7 @@ import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../../textGeneration/TextGenerators.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { setNukoOwner } from "../owner.ts";
-import { collectLocalThreads } from "./collector.ts";
+import { collectLocalThreads, type LinkedReader } from "./collector.ts";
 import {
   capDayReviewStage,
   computeDayReview,
@@ -1098,6 +1098,81 @@ describe("day review model pass", () => {
   );
 });
 
+const peerThread: OrchestratorMcpThreadListItem = {
+  threadId: ThreadId.make("thread:remote"),
+  projectId: ProjectId.make("project:remote"),
+  title: "Remote work",
+  createdBy: "user",
+  creationSource: "web",
+  status: "idle",
+  latestRunId: null,
+  providerInstanceId: ember.instanceId,
+  model: ember.model,
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  linkedPullRequest: null,
+  settled: false,
+  settledAt: null,
+  snoozed: false,
+  snoozedUntil: null,
+  parentThreadId: null,
+  relationshipToParent: null,
+  itemCount: 1,
+  createdAt: IN_WINDOW,
+  updatedAt: IN_WINDOW,
+};
+
+const peerItem = (id: string, text: string, textTruncated = false) => ({
+  position: 0,
+  visibility: "local" as const,
+  sourceThreadId: peerThread.threadId,
+  itemId: TurnItemId.make(id),
+  runId: null,
+  messageId: null,
+  createdBy: "agent" as const,
+  creationSource: "server" as const,
+  type: "assistant_message" as const,
+  status: "completed" as const,
+  title: null,
+  text,
+  textTruncated,
+  updatedAt: IN_WINDOW,
+});
+
+const peerPage = (
+  items: ReadonlyArray<ReturnType<typeof peerItem>>,
+  earlierPosition: number | null = null,
+) => ({
+  thread: {
+    ...peerThread,
+    activeRunId: null,
+    titleRegeneration: null,
+    branch: null,
+    worktreePath: null,
+    runCount: 0,
+    pendingRequestCount: 0,
+    archived: false,
+  },
+  recentRuns: [],
+  items,
+  nextPosition: null,
+  hasMore: false,
+  earlierPosition,
+});
+
+const linkedTo = (readThread: LinkedReader["readThread"], label = "Peer"): LinkedReader => ({
+  links: Effect.succeed([{ environmentId: "peer", label, status: "reachable" }]),
+  listThreads: () =>
+    Effect.succeed({
+      currentThreadId: null,
+      projectId: null,
+      threads: [peerThread],
+      nextCursor: null,
+      total: 1,
+    }),
+  readThread,
+});
+
 const layerServerTextGeneration = (instance: ProviderInstance) =>
   TextGeneration.layer.pipe(
     Layer.provide(
@@ -1296,29 +1371,6 @@ describe("day review stage", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* seedDay(sql);
-      const peerThread: OrchestratorMcpThreadListItem = {
-        threadId: ThreadId.make("thread:remote"),
-        projectId: ProjectId.make("project:remote"),
-        title: "Remote work",
-        createdBy: "user",
-        creationSource: "web",
-        status: "idle",
-        latestRunId: null,
-        providerInstanceId: ember.instanceId,
-        model: ember.model,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        linkedPullRequest: null,
-        settled: false,
-        settledAt: null,
-        snoozed: false,
-        snoozedUntil: null,
-        parentThreadId: null,
-        relationshipToParent: null,
-        itemCount: 1,
-        createdAt: IN_WINDOW,
-        updatedAt: IN_WINDOW,
-      };
       const report = "The peer report arrived before the deadline.";
       const peerLabel = `Peer ${"x".repeat(74)}`;
       const prompts: string[] = [];
@@ -1328,54 +1380,13 @@ describe("day review stage", () => {
             prompts.push(prompt);
             return { findings: [] };
           }),
-        linked: {
-          links: Effect.succeed([{ environmentId: "peer", label: peerLabel, status: "reachable" }]),
-          listThreads: () =>
-            Effect.succeed({
-              currentThreadId: null,
-              projectId: null,
-              threads: [peerThread],
-              nextCursor: null,
-              total: 1,
-            }),
-          readThread: (_environmentId, _threadId, from) =>
+        linked: linkedTo(
+          (_environmentId, _threadId, from) =>
             from === "start"
               ? Effect.never
-              : Effect.succeed({
-                  thread: {
-                    ...peerThread,
-                    activeRunId: null,
-                    titleRegeneration: null,
-                    branch: null,
-                    worktreePath: null,
-                    runCount: 0,
-                    pendingRequestCount: 0,
-                    archived: false,
-                  },
-                  recentRuns: [],
-                  items: [
-                    {
-                      position: 0,
-                      visibility: "local",
-                      sourceThreadId: peerThread.threadId,
-                      itemId: TurnItemId.make("item:peer-report"),
-                      runId: null,
-                      messageId: null,
-                      createdBy: "agent",
-                      creationSource: "server",
-                      type: "assistant_message",
-                      status: "completed",
-                      title: null,
-                      text: report,
-                      textTruncated: false,
-                      updatedAt: IN_WINDOW,
-                    },
-                  ],
-                  nextPosition: null,
-                  hasMore: false,
-                  earlierPosition: null,
-                }),
-        },
+              : Effect.succeed(peerPage([peerItem("item:peer-report", report)])),
+          peerLabel,
+        ),
       });
       const fiber = yield* computeDayReview(input, null).pipe(Effect.forkChild);
       yield* TestClock.adjust("2 minutes");
@@ -1386,6 +1397,38 @@ describe("day review stage", () => {
         dayReviewSection(record),
         "1 of the thread reads hit the linked collection cap",
       );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect.each([
+    { gap: "messages between its two pages", start: ["item:1", false], end: ["item:90", 40] },
+    { gap: "the end of a long message", start: ["item:1", true], end: ["item:1", null] },
+  ] as const)("sends no model a linked thread that was read without $gap", ({ start, end }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedDay(sql);
+      const prompts: Array<string> = [];
+      const record = yield* computeDayReview(
+        baseInput(sql, {
+          generate: ({ prompt }) =>
+            Effect.sync(() => {
+              prompts.push(prompt);
+              return { findings: [] };
+            }),
+          linked: linkedTo((_environmentId, _threadId, from) =>
+            Effect.succeed(
+              from === "start"
+                ? peerPage([peerItem(start[0], "The zebrafish brief.", start[1])])
+                : peerPage([peerItem(end[0], "The zebrafish report.")], end[1]),
+            ),
+          ),
+        }),
+        null,
+      );
+      assert.strictEqual(record.machines.find(({ machine }) => machine === "Peer")?.threads, 1);
+      assert.isNotEmpty(prompts);
+      for (const text of ["zebrafish", peerThread.title])
+        assert.notInclude(prompts.join("\n"), text);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 

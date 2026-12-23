@@ -20,7 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
-import { isKeptPrivate } from "../memory/privateText.ts";
+import { isKeptFromReaders, isKeptPrivate } from "../memory/privateText.ts";
 import { setNukoOwner } from "../owner.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { TEST_OWNER } from "../testOwner.ts";
@@ -122,7 +122,7 @@ const noRoute = new TextGenerationError({ operation: "generateDayReview", detail
 const read = (
   generate: CorrectionsReaderDeps["generate"],
   models: ReadonlyArray<ModelSelection> = [PRIMARY],
-  slow = new Set<string>(),
+  failedAt = new Map<string, number>(),
 ) =>
   Effect.gen(function* () {
     const rsi = yield* RsiService.RsiService;
@@ -130,7 +130,7 @@ const read = (
       sql: yield* SqlClient.SqlClient,
       models: Effect.succeed(models),
       generate,
-      slow,
+      failedAt,
       record: rsi.recordOwnerCorrection,
     });
   });
@@ -370,12 +370,12 @@ it.effect("ends a run on time when models hang, and starts the next with one tha
         ...Array.from({ length: 4 }, (_, index) => ({ ...PRIMARY, model: `demo/hangs-${index}` })),
         SECOND,
       ];
-      const slow = new Set<string>();
+      const failedAt = new Map<string, number>();
       const generate: CorrectionsReaderDeps["generate"] = ({ prompt, modelSelection }) =>
         modelSelection.model === SECOND.model
           ? Effect.succeed(answers(prompt, manyReproach))
           : Queue.offer(started, undefined).pipe(Effect.andThen(Effect.never));
-      const hangs = yield* Effect.forkChild(read(generate, models, slow));
+      const hangs = yield* Effect.forkChild(read(generate, models, failedAt));
       for (const minutes of [3, 3, 3, 1]) {
         yield* Queue.take(started);
         yield* TestClock.adjust(`${minutes} minutes`);
@@ -386,7 +386,41 @@ it.effect("ends a run on time when models hang, and starts the next with one tha
         problem: null,
         caughtUp: false,
       });
-      const next = yield* Effect.forkChild(read(generate, models, slow));
+      const next = yield* Effect.forkChild(read(generate, models, failedAt));
+      yield* Queue.take(started);
+      yield* TestClock.adjust("3 minutes");
+      assert.strictEqual((yield* Fiber.join(next)).read, 30);
+    }),
+  ),
+);
+
+it("keeps the shared guard strict about the same complaint", () => {
+  assert.isTrue(isKeptPrivate("if I didn't order the extra towels, don't tell me about them"));
+});
+
+it.effect("reaches the one model that recovers after every model failed at once", () =>
+  run(
+    Effect.gen(function* () {
+      yield* seedMany(30, 1);
+      const started = yield* Queue.unbounded<void>();
+      const models = [
+        ...Array.from({ length: 4 }, (_, index) => ({ ...PRIMARY, model: `demo/hangs-${index}` })),
+        SECOND,
+      ];
+      const failedAt = new Map<string, number>();
+      yield* read(() => Effect.fail(noRoute), models, failedAt);
+      assert.strictEqual(failedAt.size, 5);
+      const generate: CorrectionsReaderDeps["generate"] = ({ prompt, modelSelection }) =>
+        modelSelection.model === SECOND.model
+          ? Effect.succeed(answers(prompt, manyReproach))
+          : Queue.offer(started, undefined).pipe(Effect.andThen(Effect.never));
+      const hangs = yield* Effect.forkChild(read(generate, models, failedAt));
+      for (const minutes of [3, 3, 3, 1]) {
+        yield* Queue.take(started);
+        yield* TestClock.adjust(`${minutes} minutes`);
+      }
+      assert.strictEqual((yield* Fiber.join(hangs)).read, 0);
+      const next = yield* Effect.forkChild(read(generate, models, failedAt));
       yield* Queue.take(started);
       yield* TestClock.adjust("3 minutes");
       assert.strictEqual((yield* Fiber.join(next)).read, 30);
@@ -589,9 +623,23 @@ it.each([
   ["don't mention the move to anyone, not even about me", true],
   ["don't tell me about Rosa, and don't share the lunch plan with the team", true],
   ["keep this private and don't tell me how it went", true],
+  ["don't mention me to Rosa about the surprise lunch", true],
+  ["don't tell me or anyone else about the offer", true],
+  ["don't share it with me and Rosa", true],
+  ["never share this with anyone", true],
+  ["do not mention the move to the team", true],
+  ["dont tell Rosa about the lunch", true],
+  ["this stays between us", true],
+  ["please don't let the team know yet", true],
+  ["keep it to yourself for now", true],
+  ["the lunch is a secret", true],
+  ["do not tell me the same thing twice", false],
+  ["stop telling clients the old price", false],
+  ["you never told me it finished", false],
+  ["don't tell me, Rosa or the team about the offer", true],
 ])(
   "keeps private what is about others, not a complaint about telling the owner: %s",
   (text, kept) => {
-    assert.strictEqual(isKeptPrivate(text), kept);
+    assert.strictEqual(isKeptFromReaders(text), kept);
   },
 );

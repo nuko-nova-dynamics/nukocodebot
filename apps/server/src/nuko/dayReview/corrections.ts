@@ -20,7 +20,7 @@ import {
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
-import { isPrivateText } from "../memory/privateText.ts";
+import { isKeptFromReaders } from "../memory/privateText.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
@@ -106,7 +106,7 @@ export interface CorrectionsReaderDeps {
     { readonly findings: ReadonlyArray<DayReviewModelFinding> },
     TextGenerationError
   >;
-  readonly slow: Set<string>;
+  readonly failedAt: Map<string, number>;
   readonly record: (correction: FoundCorrection) => Effect.Effect<void, NukoRsiError>;
 }
 
@@ -177,7 +177,9 @@ export const ensureCorrectionTables = Effect.fn("Corrections.ensureTables")(func
 type Rules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
 
 const isPrivate = (rules: Rules, messageId: string | undefined, text: string) =>
-  isPrivateText(text) || isMessageSuppressedByControlRules(rules, messageId, text);
+  holdsSecret(text) ||
+  isKeptFromReaders(text) ||
+  isMessageSuppressedByControlRules(rules, messageId, text);
 
 const notRemoved = (sql: SqlClient.SqlClient) => sql`NOT EXISTS (
   SELECT 1 FROM orchestration_v2_projection_runs r
@@ -413,8 +415,8 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
   const ask = Effect.fnUntraced(function* (planned: ReadonlyArray<OwnerMessage>) {
     const models = yield* deps.models;
     if (models.length === 0) return "no model can read them now" as const;
-    const steady = models.filter((model) => !deps.slow.has(modelKey(model)));
-    for (const model of [...steady, ...models.filter((one) => !steady.includes(one))]) {
+    const lastFailure = (model: ModelSelection) => deps.failedAt.get(modelKey(model)) ?? 0;
+    for (const model of models.toSorted((one, other) => lastFailure(one) - lastFailure(other))) {
       const batch = yield* Effect.filter(planned, ({ botThreadId, messageId, revision }) =>
         usableWords(sql, botThreadId, messageId, revision).pipe(
           Effect.map((words) => words !== null),
@@ -435,10 +437,10 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
       );
       if (result === null) {
         if (left < CALL_MS) return OUT_OF_TIME;
-        deps.slow.add(modelKey(model));
+        deps.failedAt.set(modelKey(model), yield* Clock.currentTimeMillis);
         continue;
       }
-      deps.slow.delete(modelKey(model));
+      deps.failedAt.delete(modelKey(model));
       return new Map(readingsIn(batch, result.findings));
     }
     return "the model calls failed or took too long" as const;

@@ -59,7 +59,7 @@ export const loopDaemon = Layer.effectDiscard(
           ? Effect.succeed([])
           : readerModels(sql, model).pipe(Effect.orElseSucceed(() => [])),
       generate: (input) => model!.generate({ ...input, responseTimeout: "3 minutes" }),
-      slow: new Set(),
+      failedAt: new Map(),
       record: rsi.recordOwnerCorrection,
     });
     const cards = Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
