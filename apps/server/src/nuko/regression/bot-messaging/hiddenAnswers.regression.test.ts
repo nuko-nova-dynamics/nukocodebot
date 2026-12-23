@@ -19,6 +19,7 @@ import {
   ownerStarts,
   QUEUE,
   routineStarts,
+  SEND_NOW,
   workflowEnds,
 } from "./ownerChat.testkit.ts";
 
@@ -35,6 +36,13 @@ const sendsNote = Story.emit(
     output: { nukoChat: { kind: "message", text: "Almost done." } },
   }),
 );
+const writesInto = (bot: typeof guide, to: typeof guide, message: string) => [
+  messagesBot(bot, to, message, SEND_NOW),
+  Story.call(Provider.steerTurn, { threadId: to }),
+  Story.succeed(Provider.steerTurn),
+  Story.emit(Provider.steerUpdated(to, { status: "completed" })),
+  later,
+];
 const ownersTurns = [
   routineStarts(guide, "Plan the opening week"),
   ownerJoins(guide, "Which day?"),
@@ -246,5 +254,35 @@ describe("the script that finds answers the owner never saw", () => {
       hides("It costs 40."),
       assertFinds(["It costs 40.", "stored as private"]),
     ),
+  );
+
+  it.effect.each(["asked first", "asked last"])(
+    "#264 finds the owner's question behind two Bots that write into each other's turns, %s",
+    (order) => {
+      const routineEnds = [answers(guide, "No price changed."), later];
+      const ownersEnds = [answers(studio, "It costs 40."), later];
+      return story(
+        "each-other",
+        ownerStarts(studio, "Plan the opening week"),
+        messagesBot(studio, guide, "Which day works?", QUEUE),
+        Story.turnStarts(guide),
+        writesInto(guide, studio, "Is the hall free?"),
+        answers(studio, "The hall is free."),
+        later,
+        Story.turnStarts(studio, /was not sent to a thread that asked you/),
+        answers(guide, "Friday works."),
+        Story.turnStarts(guide, /finished the turn your message/),
+        answers(guide, "Noted."),
+        later,
+        routineStarts(guide, "Check the prices"),
+        writesInto(studio, guide, "The hall is free."),
+        writesInto(guide, studio, "What does it cost?"),
+        order === "asked first" ? [ownersEnds, routineEnds] : [routineEnds, ownersEnds],
+        deliversReplies,
+        hides("No price changed."),
+        hides("It costs 40."),
+        assertFinds(["It costs 40.", "stored as private"]),
+      );
+    },
   );
 });

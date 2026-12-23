@@ -190,57 +190,47 @@ export function hiddenAnswers(
       }
       return false;
     };
-    const askers = new Map<string, ReadonlyArray<string>>();
-    const origins = new Map<string, ReadonlyArray<string>>();
-    const askedIn: Asked = (asker, answering) => {
-      const keyOf = (by: string, turn: string) => `${by} ${turn}`;
-      const open = [{ asker, answering }];
-      const opened = new Set([keyOf(asker, answering)]);
-      while (open.length > 0) {
-        const current = open.at(-1)!;
-        const key = keyOf(current.asker, current.answering);
-        if (askers.has(key)) {
-          open.pop();
-          continue;
-        }
-        let complete = true;
-        const asking = new Set<string>();
-        const missing: Array<(typeof open)[number]> = [];
-        const asked: Asked = (by, turn) => {
-          const known = askers.get(keyOf(by, turn));
-          if (known === undefined) complete = false;
-          if (known === undefined && !opened.has(keyOf(by, turn)))
-            missing.push({ asker: by, answering: turn });
-          return known ?? [];
-        };
-        const answeredLater = (run: string) =>
-          linksOf(run).unsent.flatMap((notice) =>
-            notice.endsWith(`:${current.asker}`)
-              ? [notice.slice(0, -current.asker.length - 1)]
-              : [],
-          );
-        walk(
-          [current.answering],
-          (run) => {
-            complete = true;
-            const known = origins.get(run) ?? cameFrom(run, asked);
-            if (complete) origins.set(run, known);
-            return [...known, ...answeredLater(run)];
-          },
-          (run) => {
-            for (const question of linksOf(run).questions)
-              if (question.from === current.asker) asking.add(question.run);
-            return missing.length > 0;
-          },
-        );
-        const next = missing[0];
-        if (next === undefined) askers.set(key, [...asking]);
-        else {
-          open.push(next);
-          opened.add(keyOf(next.asker, next.answering));
-        }
+    const repeatUntilNoneFindsMore = (lookups: ReadonlyMap<string, () => boolean>) => {
+      for (let more = true; more;) {
+        const count = lookups.size;
+        const grown = [...lookups.values()].toReversed().filter((run) => run());
+        more = grown.length > 0 || lookups.size > count;
       }
-      return askers.get(keyOf(asker, answering)) ?? [];
+    };
+    const askers = new Map<string, ReadonlySet<string>>();
+    const askedIn: Asked = (asker, answering) => {
+      const lookups = new Map<string, () => boolean>();
+      const found = new Map<string, Set<string>>();
+      const lookUp: Asked = (by, turn) => {
+        const key = `${by} ${turn}`;
+        const known = askers.get(key) ?? found.get(key);
+        if (known !== undefined) return [...known];
+        const asking = new Set<string>();
+        found.set(key, asking);
+        lookups.set(key, () => {
+          const before = asking.size;
+          walk(
+            [turn],
+            (run) => {
+              const from = cameFrom(run, lookUp);
+              const notices = linksOf(run).unsent.filter((notice) => notice.endsWith(`:${by}`));
+              return [...from, ...notices.map((notice) => notice.slice(0, -by.length - 1))];
+            },
+            (run) => {
+              for (const question of linksOf(run).questions)
+                if (question.from === by) asking.add(question.run);
+              return false;
+            },
+          );
+          return asking.size > before;
+        });
+        return [];
+      };
+      lookUp(asker, answering);
+      for (const run of lookups.values()) run();
+      repeatUntilNoneFindsMore(lookups);
+      for (const [key, asking] of found) askers.set(key, asking);
+      return lookUp(asker, answering);
     };
     const isForOwner = (run: string) => {
       const seen = new Set<string>();
