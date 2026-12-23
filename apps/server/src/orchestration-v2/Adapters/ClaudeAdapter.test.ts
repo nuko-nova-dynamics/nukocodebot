@@ -84,6 +84,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import { nukoHadSafetyStop } from "../../nuko/safetyStop.ts"; // nuko:
 import {
   answered,
   attached,
@@ -6257,6 +6258,18 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("leaves the stop on record when Claude's own retry dies before it answers", () =>
+    Effect.gen(function* () {
+      const { h, send } = yield* makeSafetyHarness();
+      yield* send("Write the note.");
+      yield* h.claude.emitAll([F.init(), echoed(h), retryNotice, retryNote]);
+      yield* h.claude.endProcess(0);
+      assert.equal((yield* h.awaitTerminal(1)).status, "failed");
+      const items = h.harness.eventsOf("turn_item.updated").map((e) => e.turnItem);
+      assert.isTrue(nukoHadSafetyStop(items));
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("says in one line when Claude carried on by itself", () =>
     Effect.gen(function* () {
       const { h, nextPrompt } = yield* makeSafetyHarness();
@@ -6272,7 +6285,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       assert.equal((yield* h.finishTurn("Here is the rest.")).status, "completed");
       assert.equal(h.claude.processCount(), 1);
       assert.deepEqual(safetyLines(h), [
-        "Opus 5.6's safety filter stopped part of this turn. The model did not change. The thread carried on without that part.",
+        "Opus 5.6's safety filter stopped part of this turn. The model did not change.",
       ]);
     }).pipe(Effect.provide(layerAdapterTest)),
   );

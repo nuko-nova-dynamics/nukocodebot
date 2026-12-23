@@ -6490,7 +6490,6 @@ interface ActiveClaudeTurnContext {
   // nuko: what the model's safety filter did to this turn
   readonly nukoSafety: {
     selection: ModelSelection;
-    retried?: boolean;
     stopped?: boolean;
     continued?: boolean;
     end?: NukoSafetyEnd;
@@ -14011,7 +14010,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const reopening = yield* Deferred.make<void>();
           safety.reopening = reopening;
           safety.stopped = true;
-          safety.retried = false;
           context.promptEcho = "pending";
           yield* clearUnansweredRequestWatch(context);
           const endsWork = yield* liveProcessRunsBackgroundWork(live);
@@ -14179,8 +14177,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (replayed || context !== (yield* Ref.get(activeTurn))) return false;
           if (context.promptEcho === "confirmed") delete context.nukoSafety.end;
           if (nukoClaudeRetriedStop(message)) {
-            context.nukoSafety.retried = true;
             context.nukoSafety.stopped = true;
+            yield* nukoSafetyNotice(
+              context,
+              nukoSafetyLines.stoppedPart(context.nukoSafety.selection.model),
+            );
           }
           if (nukoIsSafetyStopChatter(message)) return true;
           const { model } = context.nukoSafety.selection;
@@ -14210,17 +14211,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           ) {
             yield* nukoRecover(live, context, message);
             return true;
-          }
-          if (
-            context.nukoSafety.retried &&
-            (message.type === "result" ||
-              (message.type === "stream_event" &&
-                message.parent_tool_use_id === null &&
-                message.event.type === "message_delta" &&
-                message.event.delta.stop_reason !== "refusal"))
-          ) {
-            context.nukoSafety.retried = false;
-            yield* nukoSafetyNotice(context, nukoSafetyLines.carriedOn(model));
           }
           return false;
         });

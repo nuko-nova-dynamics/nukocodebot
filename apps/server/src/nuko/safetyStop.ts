@@ -250,8 +250,7 @@ const stoppedBy = (model: string, what: string) =>
   `${nukoModelName(model)}'s safety filter stopped ${what}. The model did not change.`;
 
 export const nukoSafetyLines = {
-  carriedOn: (model: string) =>
-    `${stoppedBy(model, "part of this turn")} The thread carried on without that part.`,
+  stoppedPart: (model: string) => stoppedBy(model, "part of this turn"),
   removedStep: (model: string, tools: ReadonlyArray<string>) =>
     `${stoppedBy(model, "this turn")} ${
       tools.length === 0
@@ -278,9 +277,12 @@ export function nukoContinueText(
   endedBackgroundWork: boolean,
   earlier: RemovedSteps | undefined,
 ): string {
+  const ended = endedBackgroundWork
+    ? "Background commands and subagents you had running were stopped: start again what you still need."
+    : "";
   if (cut.after === "message" && !background) {
     const note = earlier === undefined ? "" : `\n\n${removedNote(earlier)}`;
-    return `Nuko: the model's safety filter stopped the last message, so it was removed from this conversation. The model did not change. Do not try to get, restate or work around what it held. If earlier work here is unfinished and does not depend on it, carry on with that. In your answer, say in one line that the message was stopped and left out.${note}`;
+    return `Nuko: the model's safety filter stopped the last message, so it was removed from this conversation. The model did not change. Do not try to get, restate or work around what it held. If earlier work here is unfinished and does not depend on it, carry on with that.${ended === "" ? "" : ` ${ended}`} In your answer, say in one line that the message was stopped and left out.${note}`;
   }
   const step =
     cut.after === "tool"
@@ -293,11 +295,7 @@ export function nukoContinueText(
     ...(cut.droppedMessage
       ? ["A message that arrived during that step was removed with it: ask for it again."]
       : []),
-    ...(endedBackgroundWork
-      ? [
-          "Background commands and subagents you had running were stopped: start again what you still need.",
-        ]
-      : []),
+    ...(ended === "" ? [] : [ended]),
     "In your answer, say in one line what you left out.",
   ].join(" ");
 }

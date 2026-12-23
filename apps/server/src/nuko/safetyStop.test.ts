@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 
-import { nukoSafetyCut, type NukoSafetyCut } from "./safetyStop.ts";
+import { nukoContinueText, nukoSafetyCut, type NukoSafetyCut } from "./safetyStop.ts";
 import {
   answered,
   attached,
@@ -102,4 +102,10 @@ const cases: ReadonlyArray<{ name: string; entries: ReadonlyArray<Entry>; cut: N
 
 it.each(cases)("$name", ({ entries, cut }) => {
   assert.deepEqual(nukoSafetyCut(entries), cut);
+});
+
+it.each(["message", "tool"] as const)("says background work ended, after a stopped %s", (after) => {
+  const cut = { after, at: "tip", tools: ["Bash"], droppedMessage: false };
+  assert.include(nukoContinueText(cut, false, true, undefined), "start again what you still need");
+  assert.notInclude(nukoContinueText(cut, false, false, undefined), "Background commands");
 });
