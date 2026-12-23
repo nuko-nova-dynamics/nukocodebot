@@ -556,6 +556,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
                     />
                   )}
                   {pinned ? <PinnedMark tint={appearance.mutedIconTintClassName} /> : null}
+                  {hasDetailLine ? null : <NukoFoldSpace team={props.team} />}
                 </View>
                 {!hasDetailLine ? (
                   // A Bot that has not written yet shows its name alone, centered on the avatar.
@@ -943,7 +944,19 @@ export function NukoRosterSectionHeader(props: {
             sidebar ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
           }
           type="monochrome"
-          style={{ transform: [{ rotate: props.collapsed ? "0deg" : "180deg" }] }}
+          style={{
+            transform: [
+              {
+                rotate: groups
+                  ? props.collapsed
+                    ? "-90deg"
+                    : "0deg"
+                  : props.collapsed
+                    ? "0deg"
+                    : "180deg",
+              },
+            ],
+          }}
         />
       )}
     </>

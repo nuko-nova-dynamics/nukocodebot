@@ -342,6 +342,13 @@ export function NukoBotRoster(props: {
   };
   const isNested = (key: string) =>
     (teamEntries.find((entry) => entry.key === key)?.depth ?? 0) > 0;
+  const managerPlaceIn = (key: string, container: string): string | undefined => {
+    const manager = teamEntries.find((entry) => entry.key === key)?.manager;
+    const place = teamEntries.find((entry) => entry.key === manager?.key);
+    if (place === undefined || container === PINNED) return undefined;
+    const home = place.home === null ? UNASSIGNED : sectionContainer(place.home);
+    return home === container ? containerOf.get(place.key) : undefined;
+  };
   const membersOf = (key: string): ReadonlyArray<Bot> => {
     const start = teamEntries.findIndex((entry) => entry.key === key);
     if (start === -1) return [];
@@ -430,6 +437,11 @@ export function NukoBotRoster(props: {
       const siblings = siblingsOf(key);
       const beside = bots.filter((hit) => siblings.includes(String(hit.id)));
       if (beside.length > 0) return beside;
+      const list = hits.find((hit) => String(hit.id).startsWith(CONTAINER_PREFIX));
+      const container = String(list?.id ?? "").slice(CONTAINER_PREFIX.length);
+      if (list !== undefined && container !== from && managerPlaceIn(key, container)) {
+        return isNested(key) ? [] : [list];
+      }
       const elsewhere = bots.filter(
         (hit) => containerOf.get(String(hit.id)) !== from && !isNested(String(hit.id)),
       );
@@ -452,8 +464,11 @@ export function NukoBotRoster(props: {
     return container === undefined ? null : { container, before: overId };
   };
 
-  const onDragOver = (event: DragOverEvent) =>
-    setDrop(event.over === null ? null : target(String(event.over.id)));
+  const onDragOver = (event: DragOverEvent) => {
+    const to = event.over === null ? null : target(String(event.over.id));
+    const beside = to === null ? undefined : managerPlaceIn(String(event.active.id), to.container);
+    setDrop(beside === undefined ? to : { container: beside, before: null });
+  };
 
   const commitTeam = (key: string, from: string, to: NonNullable<Drop>) => {
     const entry = teamEntries.find((candidate) => candidate.key === key);

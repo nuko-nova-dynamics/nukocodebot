@@ -72,14 +72,19 @@ export function nukoPhoneTeams<T>(input: {
   readonly isPinned: (bot: T) => boolean;
   readonly sortPinned: (bots: ReadonlyArray<T>) => ReadonlyArray<T>;
 }): { readonly lead: T | null; readonly teams: NukoTeamRoster<T> } {
-  const { tree, layout, keyOf, isChief } = input;
+  const { tree, layout, keyOf, isChief, isPinned, sortPinned } = input;
   const lead =
-    tree.find(({ bot }) => isChief(bot) && layout?.hidden.includes(keyOf(bot)) !== true)?.bot ??
-    null;
+    tree.find(
+      ({ bot }) => isChief(bot) && !isPinned(bot) && layout?.hidden.includes(keyOf(bot)) !== true,
+    )?.bot ?? null;
   return {
     lead,
     teams: nukoArrangeTeams({
       ...input,
+      sortPinned: (bots) => [
+        ...bots.filter(isChief),
+        ...sortPinned(bots.filter((bot) => !isChief(bot))),
+      ],
       tree: nukoLiftChiefReports(tree, isChief).filter(({ bot }) => bot !== lead),
     }),
   };

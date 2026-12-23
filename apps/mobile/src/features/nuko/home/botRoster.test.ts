@@ -95,6 +95,20 @@ describe("nukoPhoneTeams", () => {
     ]);
   });
 
+  it("orders two chiefs as the Mac does: the unpinned one leads, a pinned one heads the pins", () => {
+    const chiefs = ["captain", "piper"];
+    const { lead, teams } = nukoPhoneTeams({
+      tree: ["captain", "fern", "piper"].map((bot) => ({ bot, depth: 0 })),
+      layout: null,
+      keyOf: (bot) => bot,
+      isChief: (bot) => chiefs.includes(bot),
+      isPinned: (bot) => bot !== "piper",
+      sortPinned: (bots) => bots.toReversed(),
+    });
+    expect(lead).toBe("piper");
+    expect(teams.pinned.map(({ key }) => key)).toEqual(["captain", "fern"]);
+  });
+
   it("runs a manager's line past the team of a Bot above its last report", () => {
     const { teams } = arrange(layoutAt(T0));
     expect(lines(teams.unassigned)).toEqual([

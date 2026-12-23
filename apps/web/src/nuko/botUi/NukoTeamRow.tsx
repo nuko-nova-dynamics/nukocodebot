@@ -71,7 +71,6 @@ function PinControl(props: { readonly bot: Bot; readonly nested: boolean }) {
         <button
           type="button"
           aria-label={label}
-          aria-pressed={pinned}
           disabled={!canPin}
           data-nuko-pin={pinned ? "pinned" : ""}
           onClick={() => void (pinned ? unpinThread(ref) : pinThread(ref))}
@@ -114,7 +113,7 @@ function FoldControl(props: {
           className={cn(CONTROL, "end-1 gap-1 px-1", props.nested ? "bottom-0.5" : "bottom-1")}
         />
       }
-      label={folded ? tucked.map((bot) => bot.title).join(", ") : label}
+      label={tucked.map((bot) => bot.title).join(", ") || label}
       side="right"
     >
       {folded ? teamFaces(tucked) : null}

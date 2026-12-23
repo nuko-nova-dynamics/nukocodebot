@@ -18,7 +18,8 @@ import type { NukoRosterMenu } from "./useNukoBotRoster";
 type Pane = "screen" | "sidebar";
 type Team = NukoTeam<HomeBotRow>;
 
-const EDGE = { screen: 20, sidebar: 12 } as const;
+const REM = 14;
+const EDGE = { screen: 1.25 * REM, sidebar: 0.75 * REM } as const;
 const MANAGER_AVATAR = 48;
 const REPORT_AVATAR = 36;
 const ELBOW = 12;

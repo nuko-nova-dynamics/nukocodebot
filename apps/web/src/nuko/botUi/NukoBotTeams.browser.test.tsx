@@ -63,7 +63,12 @@ const rowsAtRest = () =>
     expect(moving).toEqual([]);
   });
 
-async function drag(name: string, target: () => Element) {
+const dropBars = () =>
+  [...document.querySelectorAll("li")].filter(
+    (row) => getComputedStyle(row, "::before").content !== "none",
+  );
+
+async function drag(name: string, target: () => Element, over?: () => void) {
   await rowsAtRest();
   const row = rowOf(name).querySelector("button")!;
   const from = middle(row);
@@ -73,6 +78,7 @@ async function drag(name: string, target: () => Element) {
   });
   const to = middle(target());
   await act(() => void document.dispatchEvent(pointer("pointermove", to)));
+  over?.();
   await act(() => void document.dispatchEvent(pointer("pointerup", to)));
 }
 
@@ -177,6 +183,39 @@ describe("Bots first: teams, groups and pins", () => {
     await drag("Scout", () => rowOf("Juno"));
     await vi.waitFor(() => expect(inGroup()).toEqual([]));
     await vi.waitFor(() => expect(drawn()).toEqual(BY_HAND));
+  });
+
+  it("shows no drop bar where a Bot would go back under its manager", async () => {
+    using _style = useStylesheet();
+    using scene = installBotScene({
+      pinned: ["Scout"],
+      sections: [{ name: "Events", bots: ["Juno", "Fern"] }],
+    });
+    await page.viewport(1280, 860);
+    await using _screen = await openSceneApp();
+    await vi.waitFor(() => expect(drawn().slice(1, 3)).toEqual(["Scout", "- Egg"]));
+
+    await drag(
+      "Atlas",
+      () => rowOf("Juno"),
+      () => expect(dropBars()).toHaveLength(1),
+    );
+    await vi.waitFor(() => expect(scene.savedLayout().sections[0]!.bots).toHaveLength(3));
+
+    const saved = scene.savedLayout();
+    await drag(
+      "Egg",
+      () => rowOf("Piper"),
+      () => expect(dropBars()).toEqual([]),
+    );
+    expect(scene.savedLayout()).toEqual(saved);
+
+    await drag(
+      "Fern",
+      () => rowOf("Piper"),
+      () => expect(dropBars()).toEqual([]),
+    );
+    await vi.waitFor(() => expect(drawn().slice(1, 4)).toEqual(["Scout", "- Egg", "- Fern"]));
   });
 
   it("shows a waiting Bot of a folded group and says whose it is", async () => {
