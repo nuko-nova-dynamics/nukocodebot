@@ -132,7 +132,7 @@ const ownWords = (text: string) =>
     .replace(/\s+/gu, " ")
     .trim();
 
-const NOT_THEIR_WORDS = /["“][^"“”]*["”]|\[[^\]]*\]\([^)]*\)|\bhttps?:\/\/\S+/gu;
+const NOT_THEIR_WORDS = /["“][^"“”]*["”]|‘[^‘’]*’|«[^«»]*»|\[[^\]]*\]\([^)]*\)|\bhttps?:\/\/\S+/gu;
 
 const withoutQuotes = (words: string) =>
   words.replace(NOT_THEIR_WORDS, (part) => "_".repeat(part.length));

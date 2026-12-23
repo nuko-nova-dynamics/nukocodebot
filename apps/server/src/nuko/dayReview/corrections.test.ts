@@ -652,6 +652,8 @@ it.effect("never takes a quoted title or a citation link for the owner's own wor
       yield* say("bot:a", `what does "${title}" mean`, NOW - 3 * HOUR);
       yield* say("bot:a", `see [You forgot it](${link}) and ${link}`, NOW - 2 * HOUR);
       yield* say("bot:a", `“${title}”`, NOW - 2 * HOUR + 1);
+      yield* say("bot:a", `what does ‘${title}’ mean`, NOW - 2 * HOUR + 2);
+      yield* say("bot:a", `«${title}», is that yours`, NOW - 2 * HOUR + 3);
       yield* say("bot:a", `"${title}" and ${ANSWERED}`, NOW - HOUR, { id: "m-own" });
       const prompts: Array<string> = [];
       const generate: CorrectionsReaderDeps["generate"] = ({ prompt }) =>
@@ -673,7 +675,7 @@ it.effect("never takes a quoted title or a citation link for the owner's own wor
       assert.strictEqual((yield* read(generate)).found, 1);
       assert.notInclude(prompts.join("\n"), title);
       assert.notInclude(prompts.join("\n"), link);
-      assert.lengthOf(linesOf(prompts[0]!), 3);
+      assert.lengthOf(linesOf(prompts[0]!), 5);
       assert.strictEqual(yield* correctionWords(sql, "m-own"), ANSWERED);
     }),
   ),

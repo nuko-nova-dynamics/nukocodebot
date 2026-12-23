@@ -61,6 +61,9 @@ describe("nukoMergeGate", () => {
     "android/release.KEYSTORE",
     "android/upload.jks",
     "certs/site.pfx",
+    "certs/AuthKey.p8",
+    "certs/site.crt",
+    "certs/site.cer",
     "docs/example.key",
   ])("keeps %s with the owner on every job, also when it is moved", (path) => {
     for (const taskGrant of [{ kind: "owner" }, { kind: "bugfix" }] as const)

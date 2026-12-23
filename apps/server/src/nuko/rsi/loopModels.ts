@@ -6,14 +6,22 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { resolveAlreadyHandledModels } from "../alreadyHandled/modelFallback.ts";
 import type { ToolFreeModel } from "./toolFreeModel.ts";
+import { verifierTelemetryPrefix } from "./verifier.ts";
 
 const decodeModel = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
 
-export const nextModel = (
+export const modelForAttempt = Effect.fn("RsiLoop.modelForAttempt")(function* (
+  sql: SqlClient.SqlClient,
   models: ReadonlyArray<ModelSelection>,
-  lastAsked: string | null,
-): ModelSelection | null =>
-  models[(models.findLastIndex(({ model }) => model === lastAsked) + 1) % models.length] ?? null;
+  improvementId: string,
+) {
+  const prefix = verifierTelemetryPrefix(improvementId);
+  const [row] = yield* sql<{ readonly attempts: number }>`
+    SELECT COUNT(*) AS attempts FROM nuko_rsi_telemetry
+    WHERE substr(id, 1, ${prefix.length}) = ${prefix}
+  `.pipe(Effect.orElseSucceed(() => []));
+  return models[(row?.attempts ?? 0) % models.length] ?? null;
+});
 
 export const loopModels = Effect.fn("RsiLoop.models")(function* (
   sql: SqlClient.SqlClient,

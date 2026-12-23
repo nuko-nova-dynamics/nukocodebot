@@ -74,7 +74,7 @@ import {
   incrementDreamReportAppliedCount,
 } from "./dreamIntegration.ts";
 import { evaluateBehaviorPolicyQuality, runRsiSuiteEvaluation } from "./evaluator.ts";
-import { loopModels, nextModel } from "./loopModels.ts";
+import { loopModels, modelForAttempt } from "./loopModels.ts";
 import { dueForVerdict, keepWaiting, requeueUnjudged } from "./waitingIdeas.ts";
 import { hillclimbEvidenceFromPayload, meanOfPerCaseScores } from "./hillclimb.ts";
 import {
@@ -907,7 +907,7 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
       const own = yield* botModel(item.botThreadId);
       if (own === null) return null;
       const models = yield* loopModels(sql, model, [own]);
-      return nextModel(models, item.verifierModel);
+      return yield* modelForAttempt(sql, models, item.id);
     }),
     generate: model.generate,
   });

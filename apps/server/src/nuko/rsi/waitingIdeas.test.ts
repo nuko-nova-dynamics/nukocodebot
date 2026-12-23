@@ -11,10 +11,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { makeRsiAutoVerifier } from "./autoVerifier.ts";
 import { readLoopDay } from "./loopHealth.ts";
-import { nextModel } from "./loopModels.ts";
+import { modelForAttempt } from "./loopModels.ts";
 import * as RsiService from "./RsiService.ts";
 import { ensureRsiTables, readRsiExperimentTelemetry24h } from "./store.ts";
 import { isClaude } from "./toolFreeModel.ts";
+import { recordVerifierTelemetryOutcome } from "./verifier.ts";
 
 const BOT = ThreadId.make("bot:worker");
 const START = Date.UTC(2026, 11, 21, 12);
@@ -68,10 +69,15 @@ const withVerifier = <A, E>(
     ),
   );
 
-const judge = (models: ReadonlyArray<string>, replies: Readonly<Record<string, string>>) =>
-  makeRsiAutoVerifier({
+const judge = (models: ReadonlyArray<string>, replies: Readonly<Record<string, string>>) => {
+  let tries = 0;
+  return makeRsiAutoVerifier({
     currentPolicy: () => Effect.succeed(null),
-    modelFor: ({ verifierModel }) => Effect.succeed(nextModel(models.map(pick), verifierModel)),
+    modelFor: () =>
+      Effect.sync(() => {
+        const model = models[tries++ % models.length];
+        return model === undefined ? null : pick(model);
+      }),
     generate: ({ modelSelection, onUsage }) => {
       const reply = replies[modelSelection.model];
       if (reply !== undefined) onUsage({ inputTokens: 90, outputTokens: 4, costUsd: 0 });
@@ -82,6 +88,7 @@ const judge = (models: ReadonlyArray<string>, replies: Readonly<Record<string, s
         : Effect.succeed(answer(reply));
     },
   });
+};
 
 const NO_VERDICT: ReadonlyArray<{
   readonly name: string;
@@ -164,13 +171,33 @@ it.effect("asks the next model at the next try, and a real no still rejects", ()
   ),
 );
 
-it("goes through every model in turn, and never asks Claude through another provider", () => {
-  const same = [pick("ember"), { ...pick("ember"), instanceId: ProviderInstanceId.make("two") }];
-  const models = [...same, pick("flash")];
-  assert.strictEqual(nextModel(models, null)?.model, "ember");
-  assert.strictEqual(nextModel(models, "ember")?.model, "flash");
-  assert.strictEqual(nextModel(models, "flash")?.model, "ember");
-  assert.isNull(nextModel([], null));
+it.effect("gives every model its turn, also when two providers offer the same one", () =>
+  withVerifier(
+    judge([], {}),
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const models = ["a/ember", "b/other", "c/ember", "d/flash"].map((name) => ({
+        instanceId: ProviderInstanceId.make(name.split("/")[0]!),
+        model: name.split("/")[1]!,
+      }));
+      const asked: Array<string> = [];
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const model = yield* modelForAttempt(sql, models, "imp");
+        asked.push(model!.instanceId);
+        yield* recordVerifierTelemetryOutcome(sql, {
+          botThreadId: BOT,
+          improvementId: "imp",
+          outcome: "failed",
+          durationMs: 1,
+        });
+      }
+      assert.deepEqual(asked, ["a", "b", "c", "d", "a"]);
+      assert.isNull(yield* modelForAttempt(sql, [], "imp"));
+    }),
+  ),
+);
+
+it("never takes Claude for an independent model, whichever provider offers it", () => {
   assert.isTrue(isClaude("claudeAgent", "anything"));
   assert.isTrue(isClaude("opencode", "anthropic/claude-sonnet"));
   assert.isFalse(isClaude("opencode", "ember"));
