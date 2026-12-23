@@ -24,7 +24,7 @@ export interface DayReviewRoutineRun {
 }
 
 /** One thread that finished or changed in the window, already masked and truncated. */
-export type HiddenBy = "own_words" | "forgotten" | "repeated" | "private_launch" | "unread";
+export type HiddenBy = "own_words" | "forgotten" | "repeated" | "private_time" | "unread";
 
 export interface DayReviewThread {
   readonly machine: string;
