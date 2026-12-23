@@ -4,6 +4,8 @@
  * destructive, side-effecting, or unrecognized.
  */
 
+import { moneyNamesIn } from "./moneyNames.ts";
+
 export type ConvexSchemaSafety = "comment_only" | "additive" | "unsafe";
 
 type Token =
@@ -577,6 +579,10 @@ export const classifyConvexSchemaDiff = (
     return "comment_only";
   }
 
+  const names = (tokens: ReadonlyArray<Token>) =>
+    moneyNamesIn(tokens.map(({ value }) => value).join(" "));
+  if (names(headTokens) !== names(baseTokens)) return "unsafe";
+
   const baseSchema = parseDefineSchema(baseTokens);
   const headSchema = parseDefineSchema(headTokens);
   if (baseSchema === null || headSchema === null) return "unsafe";
@@ -596,6 +602,7 @@ export const classifyConvexSchemaDiff = (
     ) {
       continue;
     }
+    if (moneyNamesIn(tableName) > 0) return "unsafe";
 
     const baseTable = parseDefineTable(baseTableTokens);
     const headTable = parseDefineTable(headTableTokens);
