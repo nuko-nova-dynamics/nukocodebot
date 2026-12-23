@@ -409,16 +409,24 @@ async function waitForReplayDelay(afterMs: number, signal: AbortSignal): Promise
   }
 }
 
+// nuko: every session carries these switches, so recordings leave them out.
+function nukoRecordedSettings(settings: ClaudeAdapter.ClaudeAgentSdkQueryOptions["settings"]) {
+  if (typeof settings !== "object") return settings;
+  const { switchModelsOnFlag: _switch, fallbackModel: _chain, ...recorded } = settings;
+  return Object.keys(recorded).length === 0 ? undefined : recorded;
+}
+
 function stableClaudeQueryOptions(
   options: ClaudeAdapter.ClaudeAgentSdkQueryOptions,
 ): ClaudeAdapter.ClaudeAgentSdkQueryOptions {
+  const settings = nukoRecordedSettings(options.settings); // nuko:
   const stable = {
     model: options.model,
     tools: options.tools,
     permissionMode: options.permissionMode,
     ...(options.allowedTools === undefined ? {} : { allowedTools: options.allowedTools }),
     ...(options.disallowedTools === undefined ? {} : { disallowedTools: options.disallowedTools }),
-    ...(options.settings === undefined ? {} : { settings: options.settings }),
+    ...(settings === undefined ? {} : { settings }), // nuko:
     ...(options.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
       : {}),

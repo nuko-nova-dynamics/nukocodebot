@@ -84,6 +84,18 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import { nukoHadSafetyStop } from "../../nuko/safetyStop.ts"; // nuko:
+import {
+  answered,
+  attached,
+  boundary,
+  called,
+  refusal,
+  returned,
+  said,
+  transcript,
+  type Entry,
+} from "../../nuko/safetyStop.testkit.ts"; // nuko:
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
@@ -1243,7 +1255,12 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
 
     const logged = ClaudeAdapter.loggedClaudeQueryOptions(options);
     assert.equal(logged.hasMcpServers, true);
-    assert.deepEqual(logged.settingKeys, ["env", "showThinkingSummaries"]);
+    assert.deepEqual(logged.settingKeys, [
+      "env",
+      "showThinkingSummaries",
+      "switchModelsOnFlag",
+      "fallbackModel",
+    ]); // nuko:
     assert.notInclude(encodeJsonString(logged), "secret-claude-token");
     assert.notInclude(encodeJsonString(logged), "secret-settings-key");
   });
@@ -2789,6 +2806,8 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           { recursive: true },
         );
         assert.deepStrictEqual((yield* opened()).env, {
+          CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1", // nuko:
+          CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1", // nuko:
           PATH: "/usr/bin",
           CLAUDE_CODE_ENABLE_CFC: "1",
         });
@@ -5761,107 +5780,705 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  // regression: #24115 the thread and live query follow a session refusal fallback
-  it.effect("follows a session refusal fallback to the model the CLI switched to", () =>
+  // nuko: a Nuko thread keeps the model its owner chose, whatever Claude Code reports.
+  const chosen: ModelSelection = {
+    instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+    model: "claude-opus-5-6",
+  };
+  const retryNotice = F.raw({
+    type: "system",
+    subtype: "informational",
+    level: "notice",
+    content: "Opus 5.6's safeguards stopped the response above · continuing once with that noted",
+  });
+  const retryNote = F.raw({
+    type: "user",
+    message: {
+      role: "user",
+      content: [{ type: "text", text: "Your response above was stopped by a safety classifier." }],
+    },
+    parent_tool_use_id: null,
+    isSynthetic: true,
+    refusal_retry: true,
+  });
+  const switchedToOlder = F.raw({
+    type: "system",
+    subtype: "model_refusal_fallback",
+    trigger: "refusal",
+    direction: "retry",
+    scope: "session",
+    original_model: "claude-opus-5-6",
+    fallback_model: "claude-opus-4-8",
+    request_id: "req_1",
+    api_refusal_category: "cyber",
+    content: "Opus 5.6's safeguards flagged this message. Switched to Opus 4.8.",
+  });
+  const refusedTurn = [
+    retryNotice,
+    retryNote,
+    F.raw({
+      type: "system",
+      subtype: "model_refusal_no_fallback",
+      original_model: "claude-opus-5-6",
+      request_id: "req_1",
+      api_refusal_category: "cyber",
+      content: "",
+    }),
+    F.raw({
+      type: "assistant",
+      message: {
+        model: "<synthetic>",
+        id: "synthetic-refusal",
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "API Error: Opus 5.6's safeguards flagged this message" }],
+        stop_reason: "refusal",
+        stop_sequence: "",
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+      parent_tool_use_id: null,
+      error: "invalid_request",
+    }),
+    F.raw({
+      ...F.result({
+        isError: true,
+        result: "API Error: Opus 5.6's safeguards flagged this message",
+        terminalReason: "api_error",
+      }),
+      stop_reason: "refusal",
+    }),
+  ];
+  const echoed = (h: ClaudeHarness) => {
+    const uuid = h.claude.promptUuid(h.claude.offers().length - 1);
+    return F.raw({
+      ...F.status("requesting"),
+      user_message_uuid: uuid,
+      user_message_uuids: [uuid],
+    });
+  };
+  const safetyLines = (h: ClaudeHarness) => [
+    ...new Map(
+      h.harness
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) =>
+          turnItem.type === "system_notice" ? [[turnItem.id, turnItem.message] as const] : [],
+        ),
+    ).values(),
+  ];
+  const step = [
+    F.streamDelta({ type: "message_start", message: { id: "call", usage: {} } }),
+    F.assistantToolUse(
+      { id: "use-call", name: "mcp__mail__send", input: { body: "private words" } },
+      { uuid: "call", messageId: "call", model: chosen.model },
+    ),
+    F.toolResult({ toolUseId: "use-call", content: "sent" }, { uuid: "result" }),
+  ];
+  const stepTaken = [
+    said("prompt"),
+    attached("tip"),
+    called("call", "mcp__mail__send", "call", { body: "private words" }),
+    returned("result", "call"),
+  ];
+  const messageSent = [said("one"), answered("a", {}), attached("tip"), said("two")];
+  const makeSafetyHarness = (query: FakeClaudeQueryOptions = {}, exited?: Effect.Effect<void>) =>
     Effect.gen(function* () {
-      const h = yield* makeClaudeHarness();
-      const opus: ModelSelection = {
-        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
-        model: "claude-opus-5-5",
-      };
-      const fallback = (scope: "session" | "local") =>
-        ({
-          type: "system",
-          subtype: "model_refusal_fallback",
-          trigger: "refusal",
-          direction: "retry",
-          scope,
-          original_model: "claude-opus-5-5",
-          fallback_model: "claude-opus-4-8",
-          request_id: null,
-          content: "Switched to Claude Opus 4.8",
-          uuid: `00000000-0000-4000-8000-00000000000${scope === "local" ? 1 : 2}`,
-          session_id: NATIVE_SESSION,
-        }) satisfies SDKMessage;
-      yield* h.startTurn("Hello.", { modelSelection: opus });
-      yield* h.claude.emitAndWait(fallback("local"));
-      yield* h.finishTurn();
+      const fileSystem = yield* FileSystem.FileSystem;
+      const environment = yield* savedClaudeHome();
+      const prompts = yield* Queue.unbounded<string>();
+      const sessionIds = [NATIVE_SESSION, "22222222-2222-4222-8222-222222222222"];
+      const h = yield* makeClaudeHarness({
+        environment,
+        modelSelection: chosen,
+        nukoQueryRunner: (runner) => ({
+          ...runner,
+          open: (input) =>
+            runner
+              .open(input)
+              .pipe(
+                Effect.map((session) => (exited === undefined ? session : { ...session, exited })),
+              ),
+        }),
+        query: {
+          allocateSessionId: Effect.sync(() => sessionIds.shift()!),
+          onOffer: (message) => Queue.offer(prompts, encodeJsonString(message)),
+          ...query,
+        },
+      });
+      const record = (entries: ReadonlyArray<Entry>) =>
+        fileSystem.writeFileString(
+          `${environment.CLAUDE_CONFIG_DIR}/projects/-workspace/${NATIVE_SESSION}.jsonl`,
+          entries.map((entry) => `${encodeJsonString(entry)}\n`).join(""),
+        );
+      const stop = (
+        entries: ReadonlyArray<Entry>,
+        frames: ReadonlyArray<SDKMessage> = [],
+        ending: ReadonlyArray<SDKMessage> = refusedTurn,
+      ) =>
+        record(transcript(...entries, ...refusal())).pipe(
+          Effect.andThen(h.claude.emitAll([F.init(), echoed(h), ...frames, ...ending])),
+        );
+      const send = (text: string, opts: ClaudeTurnOptions = {}) =>
+        h
+          .startTurn(text, { providerThread: h.lastProviderThread(), ...opts })
+          .pipe(Effect.andThen(Queue.take(prompts)));
+      const reply = (text = "Done.") =>
+        h.claude
+          .emitAll([echoed(h), F.assistantText(text, { model: chosen.model })])
+          .pipe(Effect.andThen(h.finishTurn(text)));
+      return { h, record, stop, send, reply, nextPrompt: Queue.take(prompts) };
+    });
+
+  it.effect("keeps the chosen model through a stopped step and finishes the rest on it", () =>
+    Effect.gen(function* () {
+      const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness();
+      yield* send("Send the note.");
+      yield* stop(stepTaken, step, [retryNotice, switchedToOlder]);
+      const continued = yield* nextPrompt;
+      const reopened = h.claude.latestOptions();
+      assert.equal(h.claude.processCount(), 2);
+      assert.equal(reopened?.model, "claude-opus-5-6");
+      assert.equal(reopened?.resume, NATIVE_SESSION);
+      assert.equal(reopened?.resumeSessionAt, "tip");
+      assert.include(continued, "mcp__mail__send");
+      assert.notInclude(continued, "private words");
+      assert.equal((yield* reply()).status, "completed");
+      assert.lengthOf(h.harness.terminals(), 1);
       assert.lengthOf(h.harness.eventsOf("thread_model_selection.updated"), 0);
+      assert.lengthOf(safetyLines(h), 1);
+      assert.include(safetyLines(h)[0], "The model did not change");
 
-      yield* h.startTurn("Again.", { modelSelection: opus });
-      yield* h.claude.emitAndWait(fallback("session"));
-      yield* h.finishTurn();
-      assert.deepEqual(
-        h.harness.eventsOf("thread_model_selection.updated").map((e) => e.modelChange),
-        [{ from: "claude-opus-5-5", to: "claude-opus-4-8" }],
+      yield* send("What is next?");
+      assert.equal((yield* reply()).status, "completed");
+      assert.equal(h.claude.processCount(), 2);
+      assert.deepEqual(h.claude.modelWrites(), []);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    { exit: "a second stop", head: "continue" },
+    { exit: "a failed reopen", head: "tip" },
+    { exit: "Stop while reopening", head: "tip" },
+    { exit: "Stop after a refused reply to the continue", head: undefined },
+  ] as const)(
+    "says which steps already ran until a turn completes, after $exit",
+    ({ exit, head }) =>
+      Effect.gen(function* () {
+        const opening = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let opens = 0;
+        const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness({
+          onOpen: () => {
+            opens += 1;
+            if (opens !== 2) return Effect.void;
+            if (exit === "a failed reopen")
+              return Effect.fail(
+                new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+                  method: "open",
+                  cause: new Error("out of memory"),
+                }),
+              );
+            return exit === "Stop while reopening"
+              ? Deferred.succeed(opening, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void;
+          },
+        });
+        yield* send("Send the note.");
+        const pressStop = Effect.suspend(() =>
+          h.runtime.interruptTurn({
+            providerThread: h.providerThread,
+            providerTurnId: h.lastProviderTurn().id,
+          }),
+        );
+        yield* stop(stepTaken, step);
+        if (exit === "a second stop") {
+          yield* nextPrompt;
+          yield* stop([
+            said("prompt"),
+            attached("tip"),
+            said("continue"),
+            called("read", "Read", "read", { file_path: "/a.md" }),
+            returned("read-result", "read"),
+          ]);
+        } else if (exit === "Stop while reopening") {
+          yield* Deferred.await(opening);
+          const stopped = yield* pressStop.pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(stopped);
+          assert.lengthOf(h.claude.offers(), 1);
+        } else if (exit !== "a failed reopen") {
+          yield* nextPrompt;
+          yield* h.claude.emitAll([
+            echoed(h),
+            F.streamDelta({ type: "message_start", message: { id: "partial", usage: {} } }),
+            F.assistantText("Partial", { messageId: "partial", model: chosen.model }),
+            F.streamDelta({ type: "message_delta", delta: { stop_reason: "refusal" }, usage: {} }),
+          ]);
+          yield* pressStop;
+        }
+        yield* h.awaitTerminal(1);
+        assert.equal(h.lastProviderThread().nativeConversationHeadRef?.nativeId, head);
+
+        const next = yield* send("What now?");
+        assert.include(next, "already run: mcp__mail__send");
+        if (exit === "a second stop") assert.include(next, "Read /a.md");
+        assert.notInclude(next, "private words");
+        assert.equal(h.claude.latestOptions()?.model, "claude-opus-5-6");
+        yield* reply();
+        assert.notInclude(yield* send("And now?"), "already run");
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("recovers at the final notice, once, whatever the old process still sends", () =>
+    Effect.gen(function* () {
+      const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness({
+        onClose: (controller, index) => controller.emitAll([...step, ...refusedTurn], index),
+      });
+      yield* send("Send the note.");
+      yield* stop(
+        [...messageSent, called("w", "Write", "w", {}, "refusal"), returned("ran", "w")],
+        [],
+        refusedTurn.slice(0, 3),
       );
+      assert.include(yield* nextPrompt, "already run: Write");
+      assert.equal(h.claude.interrupts(), 1);
+      assert.equal(h.claude.processCount(), 2);
+      assert.equal((yield* reply()).status, "completed");
+      assert.lengthOf(h.harness.terminals(), 1);
+      assert.lengthOf(h.claude.offers(), 2);
+      assert.include(yield* send("What is next?"), "already run: Write");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 
-      yield* h.startTurn("Continue.", { modelSelection: { ...opus, model: "claude-opus-4-8" } });
+  it.effect("recovers a wake stopped while the thread was idle, before its turn attached", () =>
+    Effect.gen(function* () {
+      const { h, record, send, reply, nextPrompt } = yield* makeSafetyHarness();
+      yield* send("Run it in the background.");
+      yield* h.claude.emitAll([F.init(), echoed(h), wakeTaskStarted, turnOneResult]);
+      yield* h.awaitTerminal(1);
+      yield* record(
+        transcript(
+          said("one"),
+          answered("a", {}),
+          said("report"),
+          called("w", "Write", "w", {}, "refusal"),
+          returned("ran", "w"),
+          ...refusal(),
+        ),
+      );
+      yield* h.claude.emitAll([wakeNotification, F.init(), ...refusedTurn.slice(0, 3)]);
+      yield* h.awaitContinuation(1);
+      yield* h.startWakeTurn(undefined, { providerThread: h.lastProviderThread() });
+      const continued = yield* nextPrompt;
+      assert.include(continued, "a background update");
+      assert.include(continued, "already run: Write");
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, "a");
+      assert.lengthOf(h.harness.terminals(), 1);
+      assert.equal((yield* reply()).status, "completed");
+      assert.lengthOf(h.harness.terminals(), 2);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("reads the session only after Claude Code has exited", () =>
+    Effect.gen(function* () {
+      const waiting = yield* Deferred.make<void>();
+      const exit = yield* Deferred.make<void>();
+      const { h, record, stop, send, nextPrompt } = yield* makeSafetyHarness(
+        {},
+        Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Deferred.await(exit))),
+      );
+      yield* send("Send the note.");
+      yield* stop([said("prompt")], step);
+      yield* Deferred.await(waiting);
+      yield* record(transcript(...stepTaken, ...refusal()));
+      yield* Deferred.succeed(exit, undefined);
+      yield* nextPrompt;
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, "tip");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    { name: "goes back to where the turn started", earlier: true },
+    { name: "sets the conversation aside on a first turn", earlier: false },
+  ])("$name when the session cannot be read", ({ earlier }) =>
+    Effect.gen(function* () {
+      const { h, record, send } = yield* makeSafetyHarness();
+      if (earlier) {
+        yield* send("One.");
+        yield* h.claude.emitAll([F.init(), echoed(h), F.assistantText("Done.", { uuid: "done" })]);
+        yield* h.finishTurn();
+      }
+      yield* send("Send the note.");
+      yield* record([said("one", { parentUuid: "missing" })]);
+      yield* h.claude.emitAll([F.init(), echoed(h), ...step, ...refusedTurn]);
+      const ended = yield* h.awaitTerminal(earlier ? 2 : 1);
+      assert.include(ended.failure?.message, "The model did not change");
+      yield* send("What now?");
+      const next = h.claude.latestOptions();
+      assert.equal(next?.resumeSessionAt, earlier ? "done" : undefined);
+      assert.equal(next?.resume, earlier ? NATIVE_SESSION : undefined);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("never reopens once Claude Code took more than ten seconds to close and exit", () =>
+    Effect.gen(function* () {
+      const closing = yield* Deferred.make<void>();
+      const { h, stop, send } = yield* makeSafetyHarness(
+        { closeEndsStream: false, onClose: () => Deferred.succeed(closing, undefined) },
+        Effect.void,
+      );
+      yield* send("Send the note.");
+      yield* stop(stepTaken, step);
+      yield* Deferred.await(closing);
+      yield* yieldTicks(50);
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* h.awaitTerminal(1)).status, "failed");
       assert.equal(h.claude.processCount(), 1);
-      assert.deepEqual(h.claude.selectionWrites(), [
-        { model: "claude-opus-4-8" },
-        { effortLevel: "high", fastMode: false, ultracode: null },
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("goes on without a stopped message, and never sends it again", () =>
+    Effect.gen(function* () {
+      const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness();
+      yield* send("The flagged words.");
+      yield* stop(messageSent);
+      assert.notInclude(yield* nextPrompt, "The flagged words.");
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, "a");
+      assert.equal((yield* reply("Your message was stopped.")).status, "completed");
+      assert.lengthOf(safetyLines(h), 1);
+      assert.notInclude(
+        encodeJsonString(h.harness.eventsOf("message.updated").map((e) => e.message.text)),
+        "API Error",
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    "the older text is stopped too",
+    "a second message completes",
+    "it fails",
+  ] as const)(
+    "starts the next message clean, with the note of what already ran, when %s",
+    (ending) =>
+      Effect.gen(function* () {
+        const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness();
+        const olderText = ending === "the older text is stopped too";
+        yield* send("Stopped words.", {
+          providerThread: {
+            ...h.providerThread,
+            nativeMetadata: {
+              ...(olderText ? {} : { nukoSafetyStop: "message" as const }),
+              nukoRemovedSteps: { tools: ["mcp__mail__send"], droppedMessage: false },
+            },
+          },
+        });
+        yield* stop(messageSent);
+        yield* nextPrompt;
+        if (olderText) yield* stop([said("one"), answered("a", {}), said("continue")]);
+        else if (ending === "it fails")
+          yield* h.claude.emitAll([
+            echoed(h),
+            F.result({ isError: true, apiErrorStatus: 529, terminalReason: "api_error" }),
+          ]);
+        else yield* reply();
+        yield* h.awaitTerminal(1);
+
+        const sent = yield* send("What is two plus two?");
+        const clean = h.claude.latestOptions();
+        assert.isUndefined(clean?.resume);
+        assert.notEqual(clean?.sessionId, NATIVE_SESSION);
+        assert.equal(clean?.model, "claude-opus-5-6");
+        assert.include(sent, "What is two plus two?");
+        assert.include(sent, "already run: mcp__mail__send");
+        assert.notInclude(sent, "Stopped words.");
+        yield* h.claude.emitAll([F.init({ session_id: clean?.sessionId })]);
+        assert.equal((yield* reply("Four.")).status, "completed");
+        assert.equal(h.lastProviderThread().nativeThreadRef?.nativeId, clean?.sessionId);
+        assert.isUndefined(h.lastProviderThread().nativeMetadata?.nukoSafetyStop);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("after a compaction, resumes at the entry before all of a step's parallel calls", () =>
+    Effect.gen(function* () {
+      const { h, stop, send, nextPrompt } = yield* makeSafetyHarness();
+      yield* send("Look around.");
+      yield* stop(
+        [
+          said("old"),
+          boundary,
+          said("summary", { isCompactSummary: true }),
+          attached("tip"),
+          called("p0", "Bash", "call"),
+          called("p1", "Read", "call"),
+          returned("r0", "p0", { parentUuid: "p0" }),
+          returned("r1", "p1", { parentUuid: "p1" }),
+        ],
+        [
+          F.compactBoundary({ trigger: "auto", pre_tokens: 100 }),
+          F.assistantToolUse(
+            { id: "use-p0", name: "Bash", input: {} },
+            { uuid: "p0", messageId: "call" },
+          ),
+        ],
+      );
+      yield* nextPrompt;
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, "tip");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("reopens on a model picked by a steer, and leaves the unread steer for later", () =>
+    Effect.gen(function* () {
+      const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness();
+      yield* send("Send the note.");
+      const turn = yield* h.buildTurnInput("Send the note.", { providerTurnOrdinal: 1 });
+      const messageId = MessageId.make("unread-steer");
+      yield* h.steerTurn(turn, "Use Sonnet.", {
+        messageId,
+        modelSelection: { ...chosen, model: "claude-sonnet-5-6" },
+      });
+      yield* nextPrompt;
+      yield* h.claude.emitAll(step);
+      yield* stop([
+        ...stepTaken,
+        attached("joined", { type: "queued_command", commandMode: "prompt" }),
+      ]);
+      yield* nextPrompt;
+      assert.equal(h.claude.latestOptions()?.model, "claude-sonnet-5-6");
+      assert.include(safetyLines(h)[0], "send it again");
+      assert.equal((yield* reply()).status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("ends the subagents of a process a stop replaces", () =>
+    Effect.gen(function* () {
+      const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness();
+      yield* send("Look around.");
+      yield* stop(stepTaken, [
+        F.assistantToolUse({ id: "agent", name: "Agent", input: { description: "Look" } }),
+        F.taskStarted({
+          taskId: "stopped-agent",
+          toolUseId: "agent",
+          description: "Look",
+          taskType: "local_agent",
+          isBackgrounded: true,
+        }),
+        F.toolResult(
+          { toolUseId: "agent", content: "Started in the background." },
+          { toolUseResult: { status: "async_launched", agentId: "stopped-agent" } },
+        ),
+      ]);
+      yield* nextPrompt;
+      const last = h.harness
+        .eventsOf("subagent.updated")
+        .findLast((e) => e.subagent.nativeTaskRef?.nativeId === "stopped-agent");
+      assert.equal(last?.subagent.status, "cancelled");
+      yield* reply();
+      assert.lengthOf(h.publishedRoster(), 0);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("rolls back and forks to turns in a conversation that was set aside", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const environment = yield* savedClaudeHome();
+      const replacement = "22222222-2222-4222-8222-222222222222";
+      const cursor = "aaaaaaaa-0000-4000-8000-000000000001";
+      const projectDir = path.join(environment.CLAUDE_CONFIG_DIR, "projects", "-workspace");
+      const note = path.join(projectDir, "memory", "fruit.md");
+      yield* fileSystem.makeDirectory(path.dirname(note), { recursive: true });
+      yield* fileSystem.writeFileString(note, "third");
+      const wrote = (uuid: string, parentUuid: string | null, before: string, after: string) => ({
+        type: "user",
+        uuid,
+        parentUuid,
+        isSidechain: false,
+        toolUseResult: { type: "update", filePath: note, content: after, originalFile: before },
+      });
+      const target = {
+        type: "assistant",
+        uuid: cursor,
+        parentUuid: null,
+        sessionId: NATIVE_SESSION,
+        cwd: "/workspace",
+        isSidechain: false,
+        timestamp: "2026-12-23T00:00:00.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+      };
+      for (const [session, entries] of [
+        [NATIVE_SESSION, [target, wrote("after-target", cursor, "first", "second")]],
+        [replacement, [wrote("clean-session", null, "second", "third")]],
+      ] as const) {
+        yield* fileSystem.writeFileString(
+          path.join(projectDir, `${session}.jsonl`),
+          entries.map((entry) => `${encodeJsonString(entry)}\n`).join(""),
+        );
+      }
+      const h = yield* makeClaudeHarness({
+        environment,
+        modelSelection: chosen,
+        query: {
+          onForkSession: () => Effect.succeed({ sessionId: "forked", headMessageId: "head" }),
+        },
+      });
+      const now = yield* DateTime.now;
+      const providerThread: OrchestrationV2ProviderThread = {
+        ...h.providerThread,
+        nativeThreadRef: {
+          driver: ClaudeAdapter.CLAUDE_PROVIDER,
+          nativeId: replacement,
+          strength: "strong",
+        },
+        nativeConversationHeadRef: {
+          driver: ClaudeAdapter.CLAUDE_PROVIDER,
+          nativeId: "clean-session",
+          strength: "weak",
+        },
+        nativeMetadata: { nukoEarlierSessions: [NATIVE_SESSION], nukoSafetyStop: "history" },
+      };
+      const providerTurn = {
+        id: ProviderTurnId.make("provider-turn-set-aside"),
+        providerThreadId: providerThread.id,
+        nodeId: NodeId.make("node-set-aside"),
+        runAttemptId: RunAttemptId.make("attempt-set-aside"),
+        nativeTurnRef: {
+          driver: ClaudeAdapter.CLAUDE_PROVIDER,
+          nativeId: cursor,
+          strength: "weak",
+        },
+        ordinal: 1,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+      } as const;
+      yield* h.runtime.forkThread({
+        sourceProviderThread: providerThread,
+        targetThreadId: ThreadId.make("thread-fork-set-aside"),
+        providerTurnId: providerTurn.id,
+        sourceProviderTurns: [providerTurn],
+      });
+      assert.equal(h.claude.forkCalls().at(-1)?.sessionId, NATIVE_SESSION);
+
+      const rolledBack = yield* h.runtime.rollbackThread({
+        providerThread,
+        target: {
+          type: "provider_turn",
+          checkpointId: CheckpointId.make("checkpoint-set-aside"),
+          appRunOrdinal: 1,
+          providerTurn,
+        },
+        providerThreadTurns: [providerTurn],
+      });
+      assert.equal(yield* fileSystem.readFileString(note), "first");
+      yield* h.startTurn("Go on.", { providerThread: rolledBack.providerThread });
+      assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, cursor);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("leaves the stop on record when Claude's own retry dies before it answers", () =>
+    Effect.gen(function* () {
+      const { h, send } = yield* makeSafetyHarness();
+      yield* send("Write the note.");
+      yield* h.claude.emitAll([F.init(), echoed(h), retryNotice, retryNote]);
+      yield* h.claude.endProcess(0);
+      assert.equal((yield* h.awaitTerminal(1)).status, "failed");
+      const items = h.harness.eventsOf("turn_item.updated").map((e) => e.turnItem);
+      assert.isTrue(nukoHadSafetyStop(items));
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("says in one line when Claude carried on by itself", () =>
+    Effect.gen(function* () {
+      const { h, nextPrompt } = yield* makeSafetyHarness();
+      yield* h.startTurn("Write the note.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h),
+        retryNotice,
+        retryNote,
+        F.assistantText("Here is the rest.", { model: chosen.model }),
+      ]);
+      assert.equal((yield* h.finishTurn("Here is the rest.")).status, "completed");
+      assert.equal(h.claude.processCount(), 1);
+      assert.deepEqual(safetyLines(h), [
+        "Opus 5.6's safety filter stopped part of this turn. The model did not change.",
       ]);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("follows the model Claude Code uses when the organization restricts the pick", () =>
+  it.effect.each([
+    {
+      name: "an overload",
+      frame: F.raw({
+        type: "system",
+        subtype: "model_fallback",
+        trigger: "overloaded",
+        original_model: "claude-opus-5-6",
+        fallback_model: "claude-sonnet-5",
+        content: "Switched to Sonnet 5 due to high demand for Opus 5.6",
+      }),
+    },
+    {
+      name: "a restricted model",
+      frame: F.raw({
+        type: "system",
+        subtype: "informational",
+        level: "warning",
+        content: "Model is restricted by your organization's settings.",
+        model_restriction: {
+          requested_model: "claude-opus-5-6",
+          effective_model: "claude-opus-5-5",
+          at: "start",
+        },
+      }),
+    },
+  ])("stops the turn instead of answering on another model after $name", ({ frame }) =>
     Effect.gen(function* () {
-      const opus: ModelSelection = {
-        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
-        model: "claude-opus-5-5",
-      };
-      // A restriction notice moves the thread, but only for the session's own model.
-      const fable: ModelSelection = { ...opus, model: "claude-fable-5-2" };
-      const restriction = (requested: string, effective: string) =>
-        F.raw({
-          type: "system",
-          subtype: "informational",
-          level: "warning",
-          content: `Model "${requested}" is restricted by your organization's settings. Using ${effective} instead.`,
-          model_restriction: {
-            requested_model: requested,
-            effective_model: effective,
-            at: "start",
+      const { h, nextPrompt } = yield* makeSafetyHarness();
+      yield* h.startTurn("Hello.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h),
+        frame,
+        F.assistantText("From another model.", { model: "claude-sonnet-5" }),
+      ]);
+      const ended = yield* h.awaitTerminal(1);
+      assert.equal(ended.status, "failed");
+      assert.include(ended.failure?.message, "does not switch models by itself");
+      assert.lengthOf(h.harness.eventsOf("thread_model_selection.updated"), 0);
+      assert.notInclude(
+        encodeJsonString(h.harness.eventsOf("message.updated").map((e) => e.message.text)),
+        "From another model.",
+      );
+      yield* h.startTurn("Again.", { providerThread: h.lastProviderThread() });
+      yield* nextPrompt;
+      assert.equal(h.claude.latestOptions()?.model, "claude-opus-5-6");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "turns every automatic model change off for the session, whatever the launch says",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness({
+          modelSelection: chosen,
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            launchArgs:
+              "--fallback-model claude-sonnet-5 --settings '{\"switchModelsOnFlag\":true}'",
           },
         });
-      const restricted = yield* makeClaudeHarness();
-      yield* restricted.startTurn("Hello.", { modelSelection: fable });
-      yield* restricted.claude.emitAll([
-        F.informational("A warning that names no model."),
-        restriction("claude-sonnet-4-6", "claude-opus-4-8"),
-        restriction(fable.model, opus.model),
-      ]);
-      yield* restricted.finishTurn();
-      assert.deepEqual(
-        restricted.harness.eventsOf("thread_model_selection.updated").map((e) => e.modelChange),
-        [{ from: fable.model, to: opus.model }],
-      );
-
-      // Claude Code rejects a live switch to a restricted model; a new process resumes on the pick.
-      const switching = yield* makeClaudeHarness({
-        query: {
-          onSetModel: (model) =>
-            model === fable.model
-              ? Effect.fail(
-                  new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
-                    method: "setModel",
-                    cause: new Error(
-                      `Model "${model}" is restricted by your organization's settings.`,
-                    ),
-                  }),
-                )
-              : Effect.void,
-        },
-      });
-      yield* switching.startTurn("Hello.", { modelSelection: opus });
-      yield* switching.finishTurn();
-      yield* switching.startTurn("Again.", { modelSelection: fable });
-      assert.equal((yield* switching.finishTurn()).status, "completed");
-      assert.equal(switching.claude.processCount(), 2);
-      assert.equal(switching.claude.latestOptions()?.model, fable.model);
-      assert.equal(switching.claude.latestOptions()?.resume, NATIVE_SESSION);
-    }).pipe(Effect.provide(layerAdapterTest)),
+        yield* h.startTurn("Hello.");
+        const options = h.claude.latestOptions();
+        assert.deepInclude(options?.settings, { switchModelsOnFlag: false, fallbackModel: [] });
+        assert.include(options?.env, {
+          CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
+          CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1",
+        });
+        assert.notProperty(options?.extraArgs ?? {}, "fallback-model");
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect.each([
