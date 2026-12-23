@@ -238,7 +238,18 @@ export default defineSchema({
         ),
         added,
       ).toBe("unsafe");
-    for (const name of ["donorId", "paymentStatus", "token", "apiKey", "apikey"]) {
+    for (const name of [
+      "donorId",
+      "paymentStatus",
+      "token",
+      "apiKey",
+      "apikey",
+      "amountCents",
+      "priceUsd",
+      "creditCardNumber",
+      "passcode",
+      "pwdHash",
+    ]) {
       const base = SPREAD_SCHEMA.replace("kind: visitKind,", `${name}: v.string(),`);
       const head = base.replace(`${name}: v.string(),`, `${name}: v.optional(v.string()),`);
       expect(classifyConvexSchemaDiff(base, head), name).toBe("unsafe");
@@ -1376,9 +1387,16 @@ describe("preAction redundant_merge_ask guard", () => {
       "Check with me before merging.",
       "Fix login and ask me to confirm the merge.",
       "Do not merge it yet, ask me first.",
+      "Fix login and ask me for approval on app.json before you merge.",
+      "When ready to merge; ask me first.",
     ])
       expect(ask(99, said).ok, said).toBe(true);
-    for (const said of ["Check CI before you merge.", "Check CI before merging."])
+    for (const said of [
+      "Check CI before you merge.",
+      "Check CI before merging.",
+      "Fix login, do not ask me again, just merge when green.",
+      "You don't need to ask me, merge when green.",
+    ])
       expect(ask(99, said).ok, said).toBe(false);
     clearTurnObservationsForTest();
   });

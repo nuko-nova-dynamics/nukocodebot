@@ -1,7 +1,9 @@
 import { moneyNamesIn } from "./moneyNames.ts";
 
-export const holdsSecretName = (text: string): boolean =>
-  /key|secret|credential|passw|passphrase|token|jwt|crypt|certificate|vault|hmac/iu.test(text);
+export const holdsGuardedName = (text: string): boolean =>
+  /key|secret|credential|passw|passphrase|passcode|pwd|amount|price|credit.?card|token|jwt|crypt|certificate|vault|hmac/iu.test(
+    text,
+  );
 const PROTECTED_PLACE =
   /\.sql$|(?:^|\/)\.|(?:^|\/)(?:infra|deploy|deployments?|terraform|k8s|kubernetes|helm|systemd|launchd)\/|(?:^|\/)apps\/server\//iu;
 const PROGRAM_CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|swift|kt|java|py|rb|go|rs|php)$/iu;
@@ -18,6 +20,6 @@ export const jobCovers = (path: string, areas: ReadonlyArray<string>): boolean =
 
 export const staysTheOwners = (path: string, heldNames: ReadonlyArray<string>): boolean =>
   moneyNamesIn(path) > 0 ||
-  holdsSecretName(path) ||
+  holdsGuardedName(path) ||
   PROTECTED_PLACE.test(path) ||
   heldNames.some((name) => path.toLowerCase().includes(name));

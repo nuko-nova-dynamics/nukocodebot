@@ -1292,6 +1292,20 @@ describe("Nuko constitution authority and lineage", () => {
       })?.mergeWithheld,
     ).toBe(true);
 
+    for (const [ownerMessage, withheld] of [
+      ["Fix login and ask me for approval on app.json before you merge.", true],
+      ["Fix login. When ready to merge; ask me first.", true],
+      ["Fix login and ask me to confirm the merge.", true],
+      ["Fix login, do not ask me again, just merge when green.", false],
+      ["Fix login, you don't need to ask me, merge when green.", false],
+      ["Fix login, merge when green, ask me first about deploying.", false],
+      ["Fix login. Check CI before merging.", false],
+    ] as const)
+      expect(
+        deriveTaskGrantFromOwnerTurn({ ...base, byOwner: true, ownerMessage })?.mergeWithheld,
+        ownerMessage,
+      ).toBe(withheld);
+
     // Card answer with bare letter "B" selecting "No, hold it" MUST mark mergeWithheld = true.
     expect(
       deriveTaskGrantFromOwnerTurn({

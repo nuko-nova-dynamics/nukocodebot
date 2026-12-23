@@ -4,7 +4,7 @@
  * destructive, side-effecting, or unrecognized.
  */
 
-import { holdsSecretName } from "./jobCovers.ts";
+import { holdsGuardedName } from "./jobCovers.ts";
 import { moneyNamesIn } from "./moneyNames.ts";
 
 export type ConvexSchemaSafety = "comment_only" | "additive" | "widened" | "unsafe";
@@ -495,7 +495,7 @@ const addsOnlyOptionalFields = (
     const said = [name, ...tokens, ...now]
       .map((part) => (typeof part === "string" ? part : part.value))
       .join(" ");
-    if (widens && (moneyNamesIn(said) > 0 || holdsSecretName(said) || readsOtherCode(tokens, now)))
+    if (widens && (moneyNamesIn(said) > 0 || holdsGuardedName(said) || readsOtherCode(tokens, now)))
       return false;
     return addsToValidator(tokens, now, mayWiden);
   }) &&
@@ -637,7 +637,7 @@ export const classifyConvexSchemaDiff = (
   const names = (tokens: ReadonlyArray<Token>) =>
     moneyNamesIn(tokens.map(({ value }) => value).join(" "));
   const secretNames = (tokens: ReadonlyArray<Token>) =>
-    tokens.filter(({ value }) => holdsSecretName(value)).length;
+    tokens.filter(({ value }) => holdsGuardedName(value)).length;
   const escaped = (tokens: ReadonlyArray<Token>) =>
     tokens.filter(({ kind, value }) => kind === "string" && value.includes("\\")).length;
   if (names(headTokens) !== names(baseTokens)) return "unsafe";
@@ -679,7 +679,7 @@ export const classifyConvexSchemaDiff = (
 
     if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields, false)) {
       if (
-        holdsSecretName(tableName) ||
+        holdsGuardedName(tableName) ||
         !addsOnlyOptionalFields(baseTable.fields, headTable.fields, true)
       )
         return "unsafe";
