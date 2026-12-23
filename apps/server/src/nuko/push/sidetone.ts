@@ -57,9 +57,15 @@ export const pageSidetone = Effect.fn("NukoSidetone.page")(function* (input: {
               deduplicated: false,
             })),
           )
-        : Effect.succeed({ status: "failed" as const, reason: `HTTP ${response.status}` }),
+        : Effect.succeed({
+            status: "failed" as const,
+            reason: `Sidetone answered HTTP ${response.status}`,
+          }),
     ),
     Effect.timeout(TIMEOUT),
-    Effect.orElseSucceed(() => ({ status: "failed" as const, reason: "unreachable" })),
+    Effect.orElseSucceed(() => ({
+      status: "failed" as const,
+      reason: "Sidetone could not be reached",
+    })),
   );
 });
