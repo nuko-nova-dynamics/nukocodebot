@@ -30,6 +30,7 @@ import {
   planDayReviewChunks,
   runDayReviewModelPass,
 } from "./model.ts";
+import { countHidden, makePrivateThreads } from "./privateThreads.ts";
 import {
   ensureDayReviewTable,
   findDayReview,
@@ -219,6 +220,7 @@ const buildRecord = (
       machine: machine.machine,
       reachable: machine.reachable,
       threads: machine.threads.length,
+      hidden: countHidden(machine.threads),
       findings: findings.filter((finding) => finding.machine === machine.machine).length,
     })),
     notChecked: [
@@ -452,6 +454,7 @@ const collect = Effect.fn("DayReview.collect")(function* (
     return runningBoxes.has(boxId) ? null : "paused box";
   };
   const detailSlots = yield* Semaphore.make(LINKED_DETAIL_CONCURRENCY);
+  const privateThreads = yield* makePrivateThreads(input.sql, window.windowStart);
   const remote = yield* Effect.forEach(
     links.filter((link) => link.status !== "expired" && link.environmentId !== input.environmentId),
     (link) => {
@@ -479,7 +482,15 @@ const collect = Effect.fn("DayReview.collect")(function* (
             leftovers: [],
             leftoverChecks: [],
           })
-        : collectLinkedMachine(linked, link, window, deadlineMs, detailSlots).pipe(
+        : collectLinkedMachine(
+            linked,
+            link,
+            window,
+            deadlineMs,
+            detailSlots,
+            privateThreads,
+            input.environmentId,
+          ).pipe(
             Effect.catchCause((cause) =>
               Effect.succeed<DayReviewMachine>({
                 machine: link.label,
