@@ -25,6 +25,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { setNukoOwner } from "../owner.ts";
 import { collectLocalThreads } from "./collector.ts";
 import {
@@ -259,6 +260,73 @@ const baseInput = (
   standingRules: "Effort: every new worker starts at high. never max.",
   ...overrides,
 });
+
+it.effect("sends no model any text of a thread with private words, wherever they stand", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const MARK = "zebrafish";
+    const kept = `keep this private: the ${MARK} plan`;
+    const plain = "Tidy the settings page";
+    yield* insertThread(sql, {
+      id: "thread:bot",
+      title: "Nico",
+      updatedAt: IN_WINDOW,
+      payload: { botConfig: { enabled: true }, lineage: { parentThreadId: null } },
+    });
+    const spots = ["title", "brief", "owner", "report", "off-record", "forgotten"] as const;
+    for (const spot of spots) {
+      const id = `thread:${spot}`;
+      const words = {
+        "off-record": `off the record: ${MARK}`,
+        forgotten: "bring back the lighthouse party page",
+      }[spot as string];
+      yield* insertThread(sql, {
+        id,
+        title: spot === "title" ? kept : `${plain} ${spot}`,
+        updatedAt: IN_WINDOW,
+        payload: {
+          createdBy: "agent",
+          creationSource: "mcp",
+          groupedUnderThreadId: "thread:bot",
+        },
+      });
+      yield* insertRun(sql, { id: `run:${id}`, threadId: id, status: "completed", at: IN_WINDOW });
+      const say = (name: string, role: "user" | "assistant", text: string, minute: number) =>
+        insertMessage(sql, {
+          id: `m:${id}:${name}`,
+          threadId: id,
+          runId: `run:${id}`,
+          role,
+          text,
+          at: `2026-12-09T20:0${minute}:00.000Z`,
+        });
+      yield* say("brief", "user", spot === "brief" ? kept : plain, 1);
+      yield* say("owner", "user", spot === "owner" ? kept : (words ?? plain), 2);
+      yield* say("report", "assistant", spot === "report" ? kept : `Done, ${MARK} too.`, 3);
+    }
+    yield* addMemoryControlRule(
+      { botThreadId: ThreadId.make("thread:bot"), mode: "forget", claim: "lighthouse party" },
+      sql,
+    );
+    const prompts: Array<string> = [];
+    yield* runDayReviewStage(
+      baseInput(sql, {
+        botStandingRules: "Always run the tests before a report.",
+        generate: ({ prompt }) =>
+          Effect.sync(() => {
+            prompts.push(prompt);
+            return { findings: [] };
+          }),
+      }),
+    );
+    assert.isAbove(prompts.length, 1);
+    assert.include(prompts.join("\n"), "[withheld: private]");
+    for (const word of [MARK, "lighthouse"]) assert.notInclude(prompts.join("\n"), word);
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+    Effect.provide(SqlitePersistence.layerMemory),
+  ),
+);
 
 const thread = (overrides: Partial<DayReviewThread>): DayReviewThread => ({
   machine: "laptop",

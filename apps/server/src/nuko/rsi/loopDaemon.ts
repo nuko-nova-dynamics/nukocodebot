@@ -58,6 +58,7 @@ export const loopDaemon = Layer.effectDiscard(
           ? Effect.succeed([])
           : readerModels(sql, model).pipe(Effect.orElseSucceed(() => [])),
       generate: (input) => model!.generate({ ...input, responseTimeout: "3 minutes" }),
+      slow: new Set(),
       record: rsi.recordOwnerCorrection,
     });
     const check = Effect.gen(function* () {

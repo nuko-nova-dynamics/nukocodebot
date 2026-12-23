@@ -2,6 +2,7 @@ import {
   OrchestrationV2ConversationMessageJson,
   OrchestrationV2TurnItemJson,
   RunId,
+  ThreadId,
   type OrchestrationV2ConversationMessage,
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadReadResult,
@@ -17,6 +18,11 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import {
+  isMessageSuppressedByControlRules,
+  loadActiveControlRulesReadOnly,
+} from "../memory/controlRules.ts";
+import { isKeptPrivate } from "../memory/privateText.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import type {
   DayReviewLeftover,
@@ -55,6 +61,43 @@ const reviewText = (raw: string, max: number): { text: string; masked: boolean }
   return {
     text: text.length <= max ? text : `${text.slice(0, max - 1)}…`,
     masked: masked.text !== raw,
+  };
+};
+
+type ControlRules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
+const WITHHELD = "[withheld: private]";
+
+const threadTexts = (
+  raw: {
+    readonly title: string;
+    readonly brief: string;
+    readonly fromOwner: ReadonlyArray<string>;
+    readonly report: string;
+  },
+  rules: ControlRules,
+) => {
+  const isPrivate = [raw.title, raw.brief, ...raw.fromOwner, raw.report].some(
+    (text) => isKeptPrivate(text) || isMessageSuppressedByControlRules(rules, undefined, text),
+  );
+  if (isPrivate)
+    return {
+      title: WITHHELD,
+      brief: WITHHELD,
+      finalReport: WITHHELD,
+      ownerMessages: [],
+      secretsMasked: true,
+    };
+  const brief = reviewText(raw.brief, BRIEF_MAX_CHARS);
+  const report = reviewText(raw.report, REPORT_MAX_CHARS);
+  const fromOwner = raw.fromOwner
+    .slice(-OWNER_MAX_MESSAGES)
+    .map((text) => reviewText(text, OWNER_MAX_CHARS));
+  return {
+    title: reviewText(raw.title, 200).text,
+    brief: brief.text,
+    finalReport: report.text,
+    ownerMessages: fromOwner.map(({ text }) => text).filter((text) => text !== ""),
+    secretsMasked: [brief, report, ...fromOwner].some(({ masked }) => masked),
   };
 };
 
@@ -334,6 +377,13 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
   );
   const items = itemRows.flatMap((row) => Option.toArray(decodeTurnItem(row.payload_json)));
 
+  const rulesOf = new Map<string, ControlRules>();
+  for (const row of reviewed) {
+    const bot = launcherOf(row.thread_id, payloads.get(row.thread_id) ?? {});
+    if (bot !== null && !rulesOf.has(bot))
+      rulesOf.set(bot, yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(bot)));
+  }
+
   return reviewed.map((row): DayReviewThread => {
     const payload = payloads.get(row.thread_id) ?? {};
     const run = latestRun.get(row.thread_id);
@@ -344,11 +394,10 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
     const instanceId = asString(modelSelection.instanceId) ?? row.provider_instance_id;
     const messages = userMessages.get(row.thread_id) ?? [];
     const briefMessage = messages.find((entry) => entry.first)?.message;
-    const brief = reviewText(briefMessage?.text ?? "", BRIEF_MAX_CHARS);
+    const launcher = launcherOf(row.thread_id, payload);
     const fromOwner = messages
       .filter((entry) => !entry.first && nukoIsOwnerMessage(entry.message))
-      .slice(-OWNER_MAX_MESSAGES)
-      .map((entry) => reviewText(entry.message.text, OWNER_MAX_CHARS));
+      .map((entry) => entry.message.text);
     const answer =
       run === undefined
         ? null
@@ -357,8 +406,6 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
             assistants,
             items.filter((item) => item.runId === run.run_id),
           );
-    const report = reviewText(answer ?? "", REPORT_MAX_CHARS);
-    const launcher = launcherOf(row.thread_id, payload);
     const createdBy = asString(payload.createdBy);
     const creationSource = asString(payload.creationSource);
     const launchedBy: DayReviewThread["launchedBy"] = routineThreads.has(row.thread_id)
@@ -370,12 +417,15 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
           : createdBy === "user"
             ? "user"
             : "unknown";
-    const title = reviewText(row.title, 200).text;
+    const texts = threadTexts(
+      { title: row.title, brief: briefMessage?.text ?? "", fromOwner, report: answer ?? "" },
+      (launcher === null ? undefined : rulesOf.get(launcher)) ?? [],
+    );
     return {
       machine: input.machine,
       environmentId: input.environmentId,
       threadId: row.thread_id,
-      title,
+      ...texts,
       isBot: false,
       launchedBy,
       launcherBotThreadId: launcher !== null && botNames.has(launcher) ? launcher : null,
@@ -390,13 +440,9 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
       settled: asString(payload.settledOverride) === "settled",
       archived: row.archived_at !== null,
       pullRequests: pullRequestsOf(payload),
-      brief: brief.text,
-      finalReport: report.text,
-      ownerMessages: fromOwner.map((entry) => entry.text).filter((text) => text !== ""),
       isCodexReview:
         (instanceId ?? "").toLowerCase().includes("codex") &&
         ((briefMessage?.text ?? "").startsWith(REVIEW_PREFIX) || /review/iu.test(row.title)),
-      secretsMasked: brief.masked || report.masked || fromOwner.some((entry) => entry.masked),
     };
   });
 });
@@ -717,10 +763,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
               entry.senderThreadId === undefined &&
               entry.itemId !== firstUser?.itemId,
           )
-          .slice(-OWNER_MAX_MESSAGES)
-          .map((entry) => reviewText(entry.text ?? "", OWNER_MAX_CHARS));
-        const brief = reviewText(firstUser?.text ?? "", BRIEF_MAX_CHARS);
-        const report = reviewText(lastAnswer?.text ?? "", REPORT_MAX_CHARS);
+          .map((entry) => entry.text ?? "");
         const runs = Option.getOrUndefined(end)?.recentRuns ?? [];
         const latest = runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
         const earliest = runs.toSorted((left, right) => left.ordinal - right.ordinal)[0];
@@ -736,12 +779,20 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
         const launchedByBot =
           item.delegatedFrom !== undefined ||
           (item.createdBy === "agent" && item.creationSource === "mcp");
-        const title = reviewText(item.title, 200).text;
+        const texts = threadTexts(
+          {
+            title: item.title,
+            brief: firstUser?.text ?? "",
+            fromOwner,
+            report: lastAnswer?.text ?? "",
+          },
+          [],
+        );
         return {
           machine: link.label,
           environmentId: link.environmentId,
           threadId: item.threadId,
-          title,
+          ...texts,
           isBot: false,
           launchedBy: launchedByBot ? "bot" : item.createdBy === "user" ? "user" : "unknown",
           launcherBotThreadId: null,
@@ -768,13 +819,9 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
               watched: false,
             })),
           ],
-          brief: brief.text,
-          finalReport: report.text,
-          ownerMessages: fromOwner.map((entry) => entry.text).filter((text) => text !== ""),
           isCodexReview:
             item.providerInstanceId.toLowerCase().includes("codex") &&
             ((firstUser?.text ?? "").startsWith(REVIEW_PREFIX) || /review/iu.test(item.title)),
-          secretsMasked: brief.masked || report.masked || fromOwner.some((entry) => entry.masked),
         } satisfies DayReviewThread;
       }),
     { concurrency: 4 },

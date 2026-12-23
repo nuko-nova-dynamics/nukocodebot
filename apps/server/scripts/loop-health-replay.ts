@@ -7,7 +7,8 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { readLoopDay } from "../src/nuko/rsi/loopHealth.ts";
+import { sortMessages } from "../src/nuko/dayReview/corrections.ts";
+import { readLoopDay, silentStages } from "../src/nuko/rsi/loopHealth.ts";
 
 const DAY_MS = 24 * 3_600_000;
 const { values } = NodeUtil.parseArgs({
@@ -25,15 +26,21 @@ const replay = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const lines: Array<string> = [];
   const last = Date.parse(`${values.to}T23:59:59Z`);
-  let before = yield* readLoopDay(sql, Date.parse(`${values.from}T23:59:59Z`) - DAY_MS);
   for (let at = Date.parse(`${values.from}T23:59:59Z`); at <= last; at += DAY_MS) {
-    const today = yield* readLoopDay(sql, at);
+    const wakes = new Set((yield* silentStages(sql, at)).map(({ stage }) => stage));
     lines.push(new Date(at).toISOString().slice(0, 10));
-    for (const { stage, input, output, silent } of today) {
-      const wakes = silent && before.some((day) => day.stage === stage && day.silent);
-      lines.push(`  ${wakes ? "WAKES" : silent ? "silent" : "ok"}\t${stage}\t${input}, ${output}`);
-    }
-    before = today;
+    for (const { stage, input, output, silent } of yield* readLoopDay(sql, at))
+      lines.push(
+        `  ${wakes.has(stage) ? "WAKES" : silent ? "silent" : "ok"}\t${stage}\t${input}, ${output}`,
+      );
+    const { messages, leftOut } = yield* sortMessages(
+      sql,
+      new Date(at - DAY_MS).toISOString(),
+      new Date(at).toISOString(),
+    );
+    lines.push(
+      `  messages\t${messages.length} readable; left out: ${leftOut.private} private or forgotten, ${leftOut.notFromOwner} from a thread or schedule, ${leftOut.nothingToRead} with nothing to read`,
+    );
   }
   return lines;
 });
