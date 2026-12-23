@@ -21,7 +21,7 @@ const restarts = [
   Story.reconcile("startup", { abortInFlightCalls: true }),
   Story.advance("5 seconds"),
 ];
-const resumeIs = (status: "due" | "over") =>
+const resumeIs = (status: "due" | "tried") =>
   Story.perform(
     `the resume of the cut turn is ${status}`,
     Effect.flatMap(SqlClient.SqlClient, (sql) =>
@@ -30,12 +30,13 @@ const resumeIs = (status: "due" | "over") =>
             INSERT INTO orchestration_v2_effect_outbox
               (effect_id, command_id, thread_id, effect_type, payload_json, status, attempt_count,
                 available_at, created_at, updated_at)
-            SELECT 'effect:restart-continuation:later', command_id, thread_id,
-              'provider-runtime.continue', payload_json, 'pending', 0, '2999-01-01T00:00:00.000Z',
-              created_at, updated_at
-            FROM orchestration_v2_effect_outbox WHERE thread_id = ${worker} LIMIT 1`
+            SELECT 'effect:restart-continuation:later', 'restart', thread_id,
+              'provider-runtime.continue',
+              json_object('type', 'provider-runtime.continue', 'sourceRunId', run_id), 'pending', 0,
+              '2999-01-01T00:00:00.000Z', requested_at, requested_at
+            FROM orchestration_v2_projection_runs WHERE thread_id = ${worker} AND ordinal = 1`
         : sql`
-            UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'
+            UPDATE orchestration_v2_effect_outbox SET available_at = '1970-01-01T00:00:00.000Z'
             WHERE effect_id = 'effect:restart-continuation:later'`,
     ),
   );
@@ -60,27 +61,29 @@ describe("messages caught by a restart", () => {
     ),
   );
 
-  it.effect("#266 'send now' on a waiting message does not start past the cut turn either", () =>
-    Story.make({ name: "restart-send-now", continueThreadsAfterServerUpdate: false })(
-      Story.runningTurn(worker, "Build the page"),
-      Story.when(Thread.queue(worker, "FIRST")),
-      Story.when(Thread.queue(worker, "SECOND")),
-      ...restarts,
-      Story.projection(worker, ({ runs }) =>
-        assert.deepEqual(states(runs), ["cancelled", "queued:held", "queued:held"]),
+  it.effect(
+    "#266 'send now' waits for the resume too, and goes on when the turn is not resumed",
+    () =>
+      Story.make({ name: "restart-send-now", continueThreadsAfterServerUpdate: false })(
+        Story.runningTurn(worker, "Build the page"),
+        Story.when(Thread.queue(worker, "FIRST")),
+        Story.when(Thread.queue(worker, "SECOND")),
+        ...restarts,
+        Story.projection(worker, ({ runs }) =>
+          assert.deepEqual(states(runs), ["cancelled", "queued:held", "queued:held"]),
+        ),
+        resumeIs("due"),
+        Story.when(Thread.startQueued(worker, 1)),
+        Story.projection(worker, ({ runs }) =>
+          assert.deepEqual(states(runs), ["cancelled", "queued", "queued"]),
+        ),
+        resumeIs("tried"),
+        Story.advance("1 minute"),
+        ...Story.turnStarts(worker, /SECOND/),
+        Story.emit(Provider.turnCompleted(worker)),
+        ...Story.turnStarts(worker, /FIRST/),
+        Story.emit(Provider.turnCompleted(worker)),
       ),
-      resumeIs("due"),
-      Story.when(Thread.startQueued(worker, 1)),
-      Story.projection(worker, ({ runs }) =>
-        assert.deepEqual(states(runs), ["cancelled", "queued", "queued"]),
-      ),
-      resumeIs("over"),
-      Story.when(Thread.resumeQueue(worker)),
-      ...Story.turnStarts(worker, /SECOND/),
-      Story.emit(Provider.turnCompleted(worker)),
-      ...Story.turnStarts(worker, /FIRST/),
-      Story.emit(Provider.turnCompleted(worker)),
-    ),
   );
 
   it.effect("#266 what a restart holds says so once, in its thread and to a Bot that sent it", () =>
@@ -114,6 +117,27 @@ describe("messages caught by a restart", () => {
         ...Story.turnStarts(worker, new RegExp(text, "u")),
         Story.emit(Provider.turnCompleted(worker)),
       ]),
+    ),
+  );
+
+  it.effect("#266 a held message is reported while the thread's own prompt is sent again", () =>
+    Story.make({ name: "restart-resend", continueThreadsAfterServerUpdate: true })(
+      Story.when(Thread.create(lead, { title: "Guide", bot: true })),
+      Story.when(Thread.create(worker)),
+      Story.when(Thread.send(worker, "Build the page", from(lead))),
+      Story.call(Provider.startTurn, { threadId: worker, text: /Build the page/ }),
+      Story.when(Thread.queue(worker, "And the footer", from(lead))),
+      ...restarts,
+      ...Story.turnStarts(worker, /Build the page/),
+      Story.projection(worker, ({ runs, turnItems }) => {
+        assert.deepEqual(states(runs), ["running", "queued:held"]);
+        assert.deepEqual(waitingNotices(turnItems), ["A message is waiting"]);
+      }),
+      ...Story.turnStarts(lead, /is waiting.*And the footer/su),
+      Story.emit(Provider.turnCompleted(lead)),
+      Story.emit(Provider.turnCompleted(worker)),
+      ...Story.turnStarts(worker, /And the footer/),
+      Story.emit(Provider.turnCompleted(worker)),
     ),
   );
 });

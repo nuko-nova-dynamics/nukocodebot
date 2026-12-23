@@ -21696,13 +21696,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const message = messages.get(held.userMessageId);
         const senderId = message?.senderThreadId;
         if (message === undefined || senderId === undefined || senderId === threadId) continue;
-        const sender = yield* projectionStore.getThreadShell(senderId);
-        if (!nukoHearsItWaits(sender, yield* effectOutbox.nukoRestartContinuationDue(senderId)))
-          continue;
-        yield* dispatchWithReceipt({
-          ...nukoTellSenderItWaits(held, message, thread.title),
-          threadId: senderId,
-        });
+        // Checked under the sender's lock: it can finish or settle while this waits for it.
+        yield* threadDispatch
+          .withLock(
+            senderId,
+            Effect.gen(function* () {
+              const sender = yield* projectionStore.getThreadShell(senderId);
+              const resumes = yield* effectOutbox.nukoRestartContinuationDue(senderId);
+              if (!nukoHearsItWaits(sender, resumes)) return;
+              yield* dispatchWithReceiptEffect({
+                ...nukoTellSenderItWaits(held, message, thread.title),
+                threadId: senderId,
+              });
+            }),
+          )
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not tell a sender that its message waits", {
+                threadId,
+                senderId,
+                cause,
+              }),
+            ),
+          );
       }
     },
     (effect, threadId) =>
@@ -22247,7 +22263,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
     yield* projectionStore
-      .getRecoveryThreadIds("queued-runs")
+      .getRecoveryThreadIds("nuko-restart-holds")
       .pipe(
         Effect.flatMap(Effect.forEach(nukoSayWhatWaits, { discard: true })),
         Effect.ignoreCause({ log: true }),
