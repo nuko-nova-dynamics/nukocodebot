@@ -339,31 +339,33 @@ it.effect("tries an idea again when its verifier never answered, and not when it
   ),
 );
 
-it.effect.each(LESSONS.filter(({ weakness }) => weakness.startsWith("owner_correction:")))(
-  "corrections of one kind become an idea that passes evaluation: $title",
-  (lesson) =>
-    run(
-      Effect.gen(function* () {
-        const rsi = yield* RsiService.RsiService;
-        yield* TestClock.setTime(day(21));
-        for (let index = 0; index < 8; index += 1)
-          yield* rsi.recordOwnerCorrection({
-            botThreadId: BOT,
-            messageId: `said-${index}`,
-            cause: lesson.weakness.slice("owner_correction:".length) as never,
-            quote: "I already told you",
-            saidAt: iso(day(20) + index),
-          });
-        yield* rsi.reconcile();
-        yield* TestClock.adjust("5 minutes");
-        yield* rsi.reconcile();
-        const [tried] = (yield* rsi.getBotSnapshot(BOT)).improvements;
-        assert.strictEqual(tried?.targetArtifact, lesson.targetArtifact);
-        assert.strictEqual(tried?.decisionReason, null);
-        assert.isTrue(tried?.holdoutPassed);
-        assert.isTrue(tried?.requiresOwnerApproval);
-      }),
-    ),
+it.effect.each(
+  LESSONS.filter(
+    ({ weakness, retired }) => weakness.startsWith("owner_correction:") && retired !== true,
+  ),
+)("corrections of one kind become an idea that passes evaluation: $title", (lesson) =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      yield* TestClock.setTime(day(21));
+      for (let index = 0; index < 8; index += 1)
+        yield* rsi.recordOwnerCorrection({
+          botThreadId: BOT,
+          messageId: `said-${index}`,
+          cause: lesson.weakness.slice("owner_correction:".length) as never,
+          quote: "I already told you",
+          saidAt: iso(day(20) + index),
+        });
+      yield* rsi.reconcile();
+      yield* TestClock.adjust("5 minutes");
+      yield* rsi.reconcile();
+      const [tried] = (yield* rsi.getBotSnapshot(BOT)).improvements;
+      assert.strictEqual(tried?.targetArtifact, lesson.targetArtifact);
+      assert.strictEqual(tried?.decisionReason, null);
+      assert.isTrue(tried?.holdoutPassed);
+      assert.isTrue(tried?.requiresOwnerApproval);
+    }),
+  ),
 );
 
 it.effect("says that a server has no model to read with, without calling the stage broken", () =>

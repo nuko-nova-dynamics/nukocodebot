@@ -2319,13 +2319,22 @@ describe("RsiService persistent lifecycle", () => {
   );
 
   it.effect(
-    "creates one deduped approval card for protected candidates and applies, rejects, or rolls back on owner answer",
+    "asks about protected candidates only when the chief does, and applies, keeps, or rolls back on owner answer",
     () =>
       Effect.gen(function* () {
         const rsi = yield* RsiService.RsiService;
         const chat = yield* NukoBotChat.NukoBotChat;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, payload_json, provider_instance_id
+        ) VALUES (${BOT_A}, 'project:demo', 'Avery', 'opencode', 'full-access', 'default',
+          '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+          '{"botConfig":{"enabled":true,"chief":true}}', 'opencode')`;
+        const ask = (title: string) =>
+          rsi.askAboutRules(BOT_A, [title]).pipe(Effect.map(({ questionId }) => questionId));
 
-        // 1. Verified protected behavior candidate automatically creates ONE approval card for Riley.
+        // 1. A verified protected candidate waits without a card until the chief asks once.
         const propA = yield* rsi.proposeImprovement({
           botThreadId: BOT_A,
           domain: "behavior",
@@ -2364,24 +2373,23 @@ describe("RsiService persistent lifecycle", () => {
           notes: "Verified independently.",
         });
 
-        // Calling ensureApprovalCard repeatedly and running reconcile must never create duplicate cards.
-        const firstCardId = yield* rsi.ensureApprovalCard(BOT_A, propA.id);
-        assert.isNotNull(firstCardId);
-        const dupCardId = yield* rsi.ensureApprovalCard(BOT_A, propA.id);
-        assert.strictEqual(dupCardId, firstCardId);
+        yield* rsi.reconcile();
+        assert.lengthOf(yield* chat.openQuestions(BOT_A), 0);
+        const firstCardId = yield* ask(propA.title);
+        assert.include((yield* Effect.flip(ask(propA.title))).message, "These wait: none");
         yield* rsi.reconcile();
         const openAfterReconcile = yield* chat.openQuestions(BOT_A);
         assert.lengthOf(openAfterReconcile, 1);
         assert.strictEqual(openAfterReconcile[0]!.questionId, firstCardId);
 
         // 2. Owner approves (option 0) -> applies the candidate; repeated application is idempotent.
-        const cardARecord = yield* chat.delivery.find(firstCardId!);
+        const cardARecord = yield* chat.delivery.find(firstCardId);
         assert.isNotNull(cardARecord);
         const applied = yield* rsi.applyApprovalCardAnswer({
           kind: "approval",
           botThreadId: BOT_A,
           improvementId: propA.id,
-          questionId: firstCardId!,
+          questionId: firstCardId,
           revision: 2,
           answer: { option: 0 },
         });
@@ -2399,7 +2407,7 @@ describe("RsiService persistent lifecycle", () => {
           kind: "approval",
           botThreadId: BOT_A,
           improvementId: propA.id,
-          questionId: firstCardId!,
+          questionId: firstCardId,
           revision: 2,
           answer: { option: 0 },
         });
@@ -2534,12 +2542,11 @@ describe("RsiService persistent lifecycle", () => {
           verifierThreadId: VERIFIER_THREAD,
           verdict: "approved",
         });
-        const cardBRev2Id = yield* rsi.ensureApprovalCard(BOT_A, propB.id);
-        assert.isNotNull(cardBRev2Id);
+        const cardBRev2Id = yield* ask(propB.title);
         // Simulate Riley answering the rev 2 card right before a re-evaluation occurs.
         yield* chat.recordAnswer({
           threadId: BOT_A,
-          questionId: cardBRev2Id!,
+          questionId: cardBRev2Id,
           answer: { option: 0 },
           source: "web",
         });
@@ -2555,8 +2562,7 @@ describe("RsiService persistent lifecycle", () => {
           verifierThreadId: VERIFIER_THREAD,
           verdict: "approved",
         });
-        const cardBRev3Id = yield* rsi.ensureApprovalCard(BOT_A, propB.id);
-        assert.isNotNull(cardBRev3Id);
+        const cardBRev3Id = yield* ask(propB.title);
         assert.notStrictEqual(cardBRev3Id, cardBRev2Id);
 
         // Stale rev 2 card must NOT apply to rev 3 (neither directly nor via reconcile).
@@ -2564,7 +2570,7 @@ describe("RsiService persistent lifecycle", () => {
           kind: "approval",
           botThreadId: BOT_A,
           improvementId: propB.id,
-          questionId: cardBRev2Id!,
+          questionId: cardBRev2Id,
           revision: 2,
           answer: { option: 0 },
         });
@@ -2575,18 +2581,23 @@ describe("RsiService persistent lifecycle", () => {
           "verified",
         );
 
-        // Ambiguous answer delivered -> ensureApprovalCard reissues a fresh open card so Riley can decide after clarification.
+        // An unclear answer frees the rule, so the chief can ask again after clarifying.
         yield* chat.recordAnswer({
           threadId: BOT_A,
-          questionId: cardBRev3Id!,
+          questionId: cardBRev3Id,
           answer: { text: "Why does this touch guardrails?" },
           source: "web",
         });
-        const cardBRev3Stored = yield* chat.delivery.find(cardBRev3Id!);
-        assert.isNotNull(cardBRev3Stored);
-        yield* chat.delivery.move(cardBRev3Stored!, ["pending"], "delivered");
-        const cardBRev4Id = yield* rsi.ensureApprovalCard(BOT_A, propB.id);
-        assert.isNotNull(cardBRev4Id);
+        const unclear = yield* rsi.applyApprovalCardAnswer({
+          kind: "approval",
+          botThreadId: BOT_A,
+          improvementId: propB.id,
+          questionId: cardBRev3Id,
+          revision: 3,
+          answer: { text: "Why does this touch guardrails?" },
+        });
+        assert.strictEqual(unclear.status, "ambiguous");
+        const cardBRev4Id = yield* ask(propB.title);
         assert.notStrictEqual(cardBRev4Id, cardBRev3Id);
 
         // Approving a protected budget card actually applies the budget change and supports rollback.
@@ -2595,7 +2606,7 @@ describe("RsiService persistent lifecycle", () => {
           kind: "approval",
           botThreadId: BOT_A,
           improvementId: propB.id,
-          questionId: cardBRev4Id!,
+          questionId: cardBRev4Id,
           revision: 4,
           answer: { option: 0 },
         });
@@ -2604,7 +2615,7 @@ describe("RsiService persistent lifecycle", () => {
         yield* rsi.rollbackImprovement(BOT_A, propB.id, "Restore prior budget", true);
         assert.strictEqual((yield* rsi.getBotSnapshot(BOT_A)).budget.dailyUsdBudget, beforeBudget);
 
-        // 5. Dismissing an open approval card settles the candidate as rejected during reconcile.
+        // 5. Dismissing the card leaves the candidate waiting.
         const propC = yield* rsi.proposeImprovement({
           botThreadId: BOT_A,
           domain: "meta_rsi",
@@ -2627,13 +2638,12 @@ describe("RsiService persistent lifecycle", () => {
           verifierThreadId: VERIFIER_THREAD,
           verdict: "approved",
         });
-        const cardCId = yield* rsi.ensureApprovalCard(BOT_A, propC.id);
-        assert.isNotNull(cardCId);
-        yield* chat.dismissQuestion({ threadId: BOT_A, questionId: cardCId! });
+        const cardCId = yield* ask(propC.title);
+        yield* chat.dismissQuestion({ threadId: BOT_A, questionId: cardCId });
         yield* rsi.reconcile();
         assert.strictEqual(
           (yield* rsi.getBotSnapshot(BOT_A)).improvements.find((i) => i.id === propC.id)?.stage,
-          "rejected",
+          "verified",
         );
       }).pipe(
         Effect.provide(

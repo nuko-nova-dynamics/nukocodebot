@@ -6,7 +6,7 @@ import { makeBotWakeBatch } from "./botWakeBatch.ts";
 
 export const DAY_MS = 86_400_000;
 
-const chief = (sql: SqlClient.SqlClient) =>
+export const chiefBot = (sql: SqlClient.SqlClient) =>
   sql<{ readonly thread_id: string }>`
     SELECT thread_id FROM orchestration_v2_projection_threads
     WHERE deleted_at IS NULL AND archived_at IS NULL
@@ -31,10 +31,11 @@ export const tellChief = Effect.fn("Nuko.tellChief")(function* (
     readonly details: string;
     readonly nowMs: number;
     readonly everyMs: number;
+    readonly outcome?: "failed" | "updated";
   },
 ) {
   yield* ensureTold(sql);
-  const to = yield* chief(sql);
+  const to = yield* chiefBot(sql);
   if (to === null) return false;
   const due = yield* sql<{ readonly subject: string }>`
     INSERT INTO nuko_rsi_loop_checks (subject, told_at) VALUES (${input.subject}, ${input.nowMs})
@@ -48,7 +49,11 @@ export const tellChief = Effect.fn("Nuko.tellChief")(function* (
     {
       key: `rsi-loop:${input.subject}:${input.nowMs}`,
       text: `${input.summary}\n${input.details}`,
-      notification: { source: { kind: "system" }, outcome: "failed", summary: input.summary },
+      notification: {
+        source: { kind: "system" },
+        outcome: input.outcome ?? "failed",
+        summary: input.summary,
+      },
     },
     input.nowMs,
   );

@@ -35,6 +35,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
@@ -53,11 +54,23 @@ import { NukoBotChat } from "../botChat/BotChatService.ts";
 import { correctionWords, type FoundCorrection } from "../dayReview/corrections.ts";
 import { formatOwnerTime } from "../dayReview/time.ts";
 import { NukoRestartPause } from "../restartPause.ts";
+import { botInstructions } from "../standingRules.ts";
+import { chiefBot } from "../tellChief.ts";
+import {
+  botOf,
+  judgeAgain,
+  linkedIdeas,
+  rulesQuestion,
+  unlinkIdeas,
+  waitingRules,
+} from "./approvedRules.ts";
 import { makeRsiAutoVerifier, type RsiAutoVerifierDeps } from "./autoVerifier.ts";
 import {
-  buildRsiApprovalCard,
   buildRsiRollbackCard,
   interpretRsiApprovalAnswer,
+  parseRsiCardSourceKey,
+  RSI_APPROVAL_CARD_OPTIONS,
+  rsiApprovalSourceKey,
   type RsiCardKind,
 } from "./approvalCards.ts";
 import {
@@ -127,8 +140,8 @@ import {
   ruleContradictsOwnerCorrection,
   sanitizeLiveEvalText,
 } from "./liveReplay.ts";
-import { CORRECTION_CAUSES, correctionFingerprint, lessonFor } from "./lessons.ts";
-import { untriedLessons } from "./loopHealth.ts";
+import { CORRECTION_CAUSES, correctionFingerprint, LESSONS, lessonFor } from "./lessons.ts";
+import { correctedAfterNo, untriedLessons } from "./loopHealth.ts";
 import {
   type MemoryCandidate,
   proposeAdaptiveMemoryPolicy,
@@ -148,7 +161,6 @@ import {
   activatePolicyVersion,
   attachImprovementVerifierThread,
   bumpImprovementApprovalRevision,
-  bumpImprovementApprovalRevisionForCard,
   bumpImprovementRollbackRevision,
   encodeRsiJson,
   ensureRsiTables,
@@ -599,10 +611,10 @@ export interface RsiServiceShape {
     readonly approvalRevision: number;
     readonly updatedAt: string;
   } | null>;
-  readonly ensureApprovalCard: (
-    botThreadId: ThreadId,
-    improvementId: string,
-  ) => Effect.Effect<string | null, NukoRsiError>;
+  readonly askAboutRules: (
+    chiefThreadId: ThreadId,
+    titles: ReadonlyArray<string>,
+  ) => Effect.Effect<{ readonly questionId: string; readonly rules: number }, NukoRsiError>;
   readonly requestRollbackApproval: (
     botThreadId: ThreadId,
     improvementId: string,
@@ -872,10 +884,21 @@ export class RsiService extends Context.Service<RsiService, RsiServiceShape>()(
 
 const isNukoRsiError = Schema.is(NukoRsiError);
 
+const messagesOf = (error: unknown, depth = 0): ReadonlyArray<string> => {
+  if (typeof error !== "object" || error === null || depth > 4)
+    return depth === 0 ? [String(error)] : [];
+  const { message, reason, cause } = error as Record<"message" | "reason" | "cause", unknown>;
+  return [
+    ...(typeof message === "string" && message !== "" ? [message] : []),
+    ...messagesOf(reason, depth + 1),
+    ...messagesOf(cause, depth + 1),
+  ];
+};
+
 const sqlErr = (error: unknown): NukoRsiError =>
   isNukoRsiError(error)
     ? error
-    : new NukoRsiError({ message: error instanceof Error ? error.message : String(error) });
+    : new NukoRsiError({ message: [...new Set(messagesOf(error))].join(": ") });
 
 const normalizeFingerprint = (domain: RsiDomain, title: string): string =>
   `${domain}:${title
@@ -888,6 +911,7 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
   sql: SqlClient.SqlClient,
   projectionsOpt: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>,
   currentPolicy: RsiAutoVerifierDeps["currentPolicy"],
+  instructions: RsiAutoVerifierDeps["instructions"],
 ) {
   const model = yield* makeToolFreeModel();
   if (model === undefined || Option.isNone(projectionsOpt)) return undefined;
@@ -903,6 +927,7 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
     );
   return makeRsiAutoVerifier({
     currentPolicy,
+    instructions,
     modelFor: Effect.fn("RsiAutoVerifier.modelFor")(function* (item: RsiImprovement) {
       const own = yield* botModel(item.botThreadId);
       if (own === null) return null;
@@ -959,12 +984,27 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     return null;
   });
 
+  const pathOpt = yield* Effect.serviceOption(Path.Path);
+  const instructionsOf = Effect.fn("NukoRsi.instructionsOf")(function* (item: RsiImprovement) {
+    if (Option.isNone(serverConfigOpt) || Option.isNone(pathOpt)) return "";
+    const { policy } = yield* getActiveBehaviorPolicy(sql, item.botThreadId);
+    return yield* botInstructions(
+      serverConfigOpt.value.baseDir,
+      item.botThreadId,
+      getActiveStrategies(policy).map(({ rule }) => rule),
+    ).pipe(Effect.provideService(Path.Path, pathOpt.value));
+  }, Effect.mapError(sqlErr));
+
   const productionRunVerifier =
     options.runVerifier === undefined
-      ? yield* productionVerifier(sql, projectionsOpt, (item) =>
-          getActivePolicyRecord(item.botThreadId, item.targetArtifact).pipe(
-            Effect.mapError(sqlErr),
-          ),
+      ? yield* productionVerifier(
+          sql,
+          projectionsOpt,
+          (item) =>
+            getActivePolicyRecord(item.botThreadId, item.targetArtifact).pipe(
+              Effect.mapError(sqlErr),
+            ),
+          instructionsOf,
         )
       : undefined;
   const verifierFor = (item: RsiImprovement) =>
@@ -1076,99 +1116,51 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     yield* closeCardById(botThreadId, questionId, reason);
   });
 
-  const ensureApprovalCardForItem = Effect.fn("NukoRsi.ensureApprovalCardForItem")(function* (
-    item: RsiImprovement,
-  ): Effect.fn.Return<string | null> {
-    if (!needsOwnerApprovalCard(item)) return null;
-    const meta = yield* getImprovementApprovalMeta(sql, item.botThreadId, item.id).pipe(
-      Effect.orElseSucceed(() => null),
-    );
-    if (meta === null) return null;
-    if (Option.isNone(botChatOpt)) return null;
-
-    let approvalRevision = meta.approvalRevision;
-    if (meta.approvalQuestionId !== null) {
-      const existing = yield* botChatOpt.value.delivery
-        .find(meta.approvalQuestionId)
-        .pipe(Effect.orElseSucceed(() => null));
-      const reissueAfterAmbiguous =
-        existing !== null &&
-        !existing.closed &&
-        existing.answer !== null &&
-        existing.delivery === "delivered" &&
-        interpretRsiApprovalAnswer(existing.answer, "approval") === "ambiguous";
-      if (!reissueAfterAmbiguous) {
-        return meta.approvalQuestionId;
+  const askAboutRules: RsiServiceShape["askAboutRules"] = Effect.fn("NukoRsi.askAboutRules")(
+    function* (chiefThreadId: ThreadId, titles: ReadonlyArray<string>) {
+      if (Option.isNone(botChatOpt) || (yield* chiefBot(sql)) !== chiefThreadId) {
+        return yield* new NukoRsiError({
+          message: `Only the chief-of-staff Bot asks ${ownerWords().name} about rules.`,
+        });
       }
-      const nextRevision = yield* bumpImprovementApprovalRevisionForCard(sql, {
-        botThreadId: item.botThreadId,
-        improvementId: item.id,
-        expectedRevision: meta.approvalRevision,
-        expectedQuestionId: meta.approvalQuestionId,
-      }).pipe(Effect.orElseSucceed(() => null));
-      if (nextRevision !== null) {
-        approvalRevision = nextRevision;
-      } else {
-        const refreshed = yield* getImprovementApprovalMeta(sql, item.botThreadId, item.id).pipe(
-          Effect.orElseSucceed(() => null),
-        );
-        if (refreshed === null) return null;
-        if (refreshed.approvalQuestionId !== null) return refreshed.approvalQuestionId;
-        approvalRevision = refreshed.approvalRevision;
+      const waiting = yield* waitingRules(sql);
+      const chosen = waiting.filter(({ title }) => titles.includes(title));
+      if (
+        chosen.length === 0 ||
+        titles.some((title) => !chosen.some((one) => one.title === title))
+      ) {
+        return yield* new NukoRsiError({
+          message: `Name rules by their exact titles. These wait: ${waiting.map(({ title }) => `"${title}"`).join(", ") || "none"}.`,
+        });
       }
-    }
-
-    const card = buildRsiApprovalCard(item, approvalRevision);
-    const asked = yield* botChatOpt.value
-      .ask({
-        botThreadId: item.botThreadId,
-        question: card.question,
-        options: card.options,
+      const question = rulesQuestion(chosen);
+      if (question === null) {
+        return yield* new NukoRsiError({
+          message:
+            "These rules do not fit on one card. Name fewer, and ask about the rest after this answer.",
+        });
+      }
+      const { questionId } = yield* botChatOpt.value.ask({
+        botThreadId: chiefThreadId,
+        question,
+        options: RSI_APPROVAL_CARD_OPTIONS,
         runId: null,
-        subject: card.subject,
-      })
-      .pipe(Effect.result);
-    if (asked._tag === "Failure") {
-      yield* Effect.logWarning("Could not create RSI owner approval card.", {
-        improvementId: item.id,
-        botThreadId: item.botThreadId,
-        error: asked.failure.message,
+        subject: rsiApprovalSourceKey(yield* makeId("rules")),
       });
-      return null;
-    }
-    const questionId = asked.success.questionId;
-    const linked = yield* setImprovementApprovalQuestionId(
-      sql,
-      item.botThreadId,
-      item.id,
-      questionId,
-      approvalRevision,
-    ).pipe(Effect.orElseSucceed(() => false));
-    if (!linked) {
-      const saved = yield* getImprovementApprovalMeta(sql, item.botThreadId, item.id).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (saved?.approvalQuestionId !== questionId) {
-        yield* closeCardById(item.botThreadId, questionId, "Superseded by newer approval card.");
+      for (const idea of chosen.flatMap(({ ideas }) => ideas)) {
+        yield* setImprovementApprovalQuestionId(
+          sql,
+          botOf(idea),
+          idea.id,
+          questionId,
+          idea.approval_revision,
+        );
       }
-      return saved?.approvalQuestionId ?? null;
-    }
-    return questionId;
-  }, approvalCardLock.withPermits(1));
-
-  const ensureApprovalCard: RsiServiceShape["ensureApprovalCard"] = Effect.fn(
-    "NukoRsi.ensureApprovalCard",
-  )(function* (botThreadId: ThreadId, improvementId: string) {
-    const item = yield* getImprovement(sql, botThreadId, improvementId).pipe(
-      Effect.mapError(sqlErr),
-    );
-    if (item === null) {
-      return yield* new NukoRsiError({
-        message: `Improvement "${improvementId}" not found.`,
-      });
-    }
-    return yield* ensureApprovalCardForItem(item);
-  });
+      return { questionId, rules: chosen.length };
+    },
+    Effect.mapError(sqlErr),
+    approvalCardLock.withPermits(1),
+  );
 
   const requestRollbackApproval: RsiServiceShape["requestRollbackApproval"] = Effect.fn(
     "NukoRsi.requestRollbackApproval",
@@ -1825,6 +1817,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       return;
     }
     const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const again = yield* correctedAfterNo(sql, botThreadId);
     for (const { id, lesson } of yield* untriedLessons(sql, botThreadId, nowIso)) {
       const queued = yield* proposeImprovement({
         botThreadId,
@@ -1835,6 +1828,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         targetArtifact: lesson.targetArtifact,
         changeSummary: lesson.rule,
         changePayload: { text: lesson.rule },
+        ownerReopen: again.has(lesson.targetArtifact),
       }).pipe(
         Effect.catchTags({
           NukoRsiError: (error) =>
@@ -2580,9 +2574,6 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         }),
       )
       .pipe(Effect.mapError(sqlErr));
-    if (needsOwnerApprovalCard(updated)) {
-      yield* ensureApprovalCardForItem(updated);
-    }
     yield* notify(input.botThreadId);
     return updated;
   });
@@ -3012,18 +3003,19 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
                 message: "Policy improvement payload contains no concrete behavior policy changes.",
               });
             }
+            const quality = evaluateBehaviorPolicyQuality(nextPolicy);
             const evaluatedSig = item.candidateMetrics?.["behavior_active_sig"];
             if (
               typeof evaluatedSig === "number" &&
               !explicitOverride &&
-              computeBehaviorActiveSignature(nextPolicy) !== evaluatedSig
+              computeBehaviorActiveSignature(nextPolicy) !== evaluatedSig &&
+              !(ownerApprovedFlag && behaviorHypothesisText !== null && quality.valid)
             ) {
               return yield* new NukoRsiError({
                 message:
                   "Active behavior strategies changed since holdout evaluation; re-evaluate before adopting.",
               });
             }
-            const quality = evaluateBehaviorPolicyQuality(nextPolicy);
             if (!quality.valid && input.ownerApproved !== true) {
               return yield* new NukoRsiError({
                 message: `Behavior policy rejected by quality guard: ${quality.violations.join(", ")}.`,
@@ -3458,10 +3450,64 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     return updated;
   });
 
+  const applyRulesAnswer = Effect.fn("NukoRsi.applyRulesAnswer")(function* (
+    input: RsiApplyApprovalCardAnswerInput,
+  ) {
+    const { questionId } = input;
+    const ideas = yield* linkedIdeas(sql, questionId).pipe(Effect.orElseSucceed(() => []));
+    if (ideas.length === 0) {
+      return {
+        status: "already_settled" as const,
+        note: "this card was already settled or replaced; no rule changed.",
+      };
+    }
+    const decision = interpretRsiApprovalAnswer(input.answer, "approval");
+    if (decision !== "approve" && decision !== "reject") {
+      yield* unlinkIdeas(sql, questionId).pipe(Effect.ignore({ log: true }));
+      return { status: "ambiguous" as const };
+    }
+    const done: Array<string> = [];
+    const failed: Array<string> = [];
+    for (const idea of ideas) {
+      const name = `"${idea.title}" for ${idea.bot ?? "a Bot"}`;
+      const result = yield* decideImprovement({
+        botThreadId: botOf(idea),
+        improvementId: idea.id,
+        decision,
+        reason: `${decision === "approve" ? "Approved" : "Rejected"} by ${ownerWords().Name}.`,
+        expectedCard: { kind: "approval", questionId, revision: idea.approval_revision },
+      }).pipe(Effect.result);
+      if (result._tag === "Success") {
+        done.push(name);
+        continue;
+      }
+      failed.push(`${name}: ${result.failure.message}`);
+      yield* Effect.logWarning("Could not carry out the owner's answer about a rule.", {
+        improvementId: idea.id,
+        decision,
+        error: result.failure.message,
+      });
+    }
+    const verb = decision === "approve" ? "applied" : "dropped";
+    return {
+      status:
+        done.length === 0
+          ? ("failed" as const)
+          : decision === "approve"
+            ? ("applied" as const)
+            : ("rejected" as const),
+      note: [
+        ...(done.length === 0 ? [] : [`${verb} ${done.join(", ")}. Do not apply or ask again.`]),
+        ...(failed.length === 0 ? [] : [`could not do this for ${failed.join("; ")}.`]),
+      ].join(" "),
+    };
+  });
+
   const applyApprovalCardAnswer: RsiServiceShape["applyApprovalCardAnswer"] = Effect.fn(
     "NukoRsi.applyApprovalCardAnswer",
   )(function* (input: RsiApplyApprovalCardAnswerInput) {
     const kind: RsiCardKind = input.kind ?? "approval";
+    if (kind === "approval") return yield* applyRulesAnswer(input);
     const item = yield* getImprovement(sql, input.botThreadId, input.improvementId).pipe(
       Effect.orElseSucceed(() => null),
     );
@@ -3476,9 +3522,8 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       input.botThreadId,
       input.improvementId,
     ).pipe(Effect.orElseSucceed(() => null));
-    const linkedQuestionId =
-      kind === "rollback" ? (meta?.rollbackQuestionId ?? null) : (meta?.approvalQuestionId ?? null);
-    const expectedRevision = kind === "rollback" ? meta?.rollbackRevision : meta?.approvalRevision;
+    const linkedQuestionId = meta?.rollbackQuestionId ?? null;
+    const expectedRevision = meta?.rollbackRevision;
     if (
       meta === null ||
       linkedQuestionId === null ||
@@ -3503,59 +3548,25 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       };
     }
 
-    if (decision === "approve") {
-      if (item.stage === "adopted") {
-        return {
-          status: "already_settled" as const,
-          note: `RSI improvement "${item.id}" ("${item.title}") was already applied.`,
-        };
-      }
-      if (item.stage === "rejected" || item.stage === "rolled_back") {
-        return {
-          status: "already_settled" as const,
-          note: `RSI improvement "${item.id}" ("${item.title}") is already ${item.stage}; no change was made.`,
-        };
-      }
-    } else if (decision === "reject") {
-      if (item.stage === "rejected" || item.stage === "rolled_back") {
-        return {
-          status: "already_settled" as const,
-          note: `RSI improvement "${item.id}" ("${item.title}") was already ${item.stage}.`,
-        };
-      }
-      if (item.stage === "adopted") {
-        return {
-          status: "already_settled" as const,
-          note: `RSI improvement "${item.id}" ("${item.title}") was already adopted; use a rollback request to revert it.`,
-        };
-      }
-    } else if (decision === "rollback") {
-      if (item.stage === "rolled_back") {
-        return {
-          status: "already_settled" as const,
-          note: `RSI improvement "${item.id}" ("${item.title}") was already rolled back.`,
-        };
-      }
-      if (item.stage === "rejected") {
-        return {
-          status: "already_settled" as const,
-          note: `RSI improvement "${item.id}" ("${item.title}") was already rejected and never applied.`,
-        };
-      }
+    if (decision !== "rollback") return { status: "ambiguous" as const };
+    if (item.stage === "rolled_back") {
+      return {
+        status: "already_settled" as const,
+        note: `RSI improvement "${item.id}" ("${item.title}") was already rolled back.`,
+      };
+    }
+    if (item.stage === "rejected") {
+      return {
+        status: "already_settled" as const,
+        note: `RSI improvement "${item.id}" ("${item.title}") was already rejected and never applied.`,
+      };
     }
 
-    const ownerName = ownerWords().Name;
-    const reason =
-      decision === "approve"
-        ? `Approved by ${ownerName} via approval card.`
-        : decision === "rollback"
-          ? `Rolled back by ${ownerName} via rollback card.`
-          : `Rejected by ${ownerName} via approval card.`;
     const res = yield* decideImprovement({
       botThreadId: input.botThreadId,
       improvementId: item.id,
       decision,
-      reason,
+      reason: `Rolled back by ${ownerWords().Name} via rollback card.`,
       expectedCard: {
         kind,
         questionId: input.questionId,
@@ -3576,50 +3587,19 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       };
     }
 
-    if (decision === "approve") {
-      const snapKind =
-        res.success.rollbackSnapshotJson === null
-          ? null
-          : parsePayload<{ kind?: string }>(res.success.rollbackSnapshotJson).kind;
-      const autoApplied = snapKind === "policy" || snapKind === "budget";
-      return {
-        status: "applied" as const,
-        note: autoApplied
-          ? `applied RSI improvement "${item.id}" ("${item.title}") with a rollback checkpoint. Do not apply it again.`
-          : `recorded owner approval for RSI improvement "${item.id}" ("${item.title}"). Apply the approved target change if it is not applied automatically.`,
-      };
-    }
-    if (decision === "rollback") {
-      return {
-        status: "rolled_back" as const,
-        note: `rolled back RSI improvement "${item.id}" ("${item.title}"). Do not roll it back again.`,
-      };
-    }
     return {
-      status: "rejected" as const,
-      note: `rejected RSI improvement "${item.id}" ("${item.title}"). Do not apply it.`,
+      status: "rolled_back" as const,
+      note: `rolled back RSI improvement "${item.id}" ("${item.title}"). Do not roll it back again.`,
     };
   });
 
   const dismissApprovalCard: RsiServiceShape["dismissApprovalCard"] = Effect.fn(
     "NukoRsi.dismissApprovalCard",
   )(function* (input: RsiDismissApprovalCardInput) {
-    if (input.kind === "rollback") {
-      // Dismissing a rollback card declines the rollback and leaves the adopted improvement active.
-      return { settled: false };
-    }
-    const res = yield* decideImprovement({
-      botThreadId: input.botThreadId,
-      improvementId: input.improvementId,
-      decision: "reject",
-      reason: `Approval card dismissed by ${ownerWords().Name}.`,
-      expectedCard: {
-        kind: "approval",
-        questionId: input.questionId,
-        revision: input.revision,
-      },
-    }).pipe(Effect.result);
-    return { settled: res._tag === "Success" };
+    // Dismissing a rollback card leaves the change active; dismissing a rules card leaves them waiting.
+    if (input.kind === "approval")
+      yield* unlinkIdeas(sql, input.questionId).pipe(Effect.ignore({ log: true }));
+    return { settled: false };
   });
 
   const rollbackPolicy = Effect.fn("NukoRsi.rollbackPolicy")(function* (
@@ -3700,6 +3680,15 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     // 1. Expire stale in-flight experiments and hung verifiers, and sync approval/rollback cards.
     const active = yield* listActiveImprovementsAllBots(sql).pipe(Effect.orElseSucceed(() => []));
     for (const item of active) {
+      if (LESSONS.some((one) => one.retired && one.targetArtifact === item.targetArtifact)) {
+        yield* decideImprovement({
+          botThreadId: item.botThreadId,
+          improvementId: item.id,
+          decision: "reject",
+          reason: "This rule would make a Bot ask more questions.",
+        }).pipe(Effect.ignore({ log: true }));
+        continue;
+      }
       if (item.stage === "evaluated" && item.verifierVerdict === "pending") {
         const meta = yield* getImprovementApprovalMeta(sql, item.botThreadId, item.id).pipe(
           Effect.orElseSucceed(() => null),
@@ -3870,34 +3859,26 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         continue;
       }
       if (needsOwnerApprovalCard(item)) {
-        const meta = yield* getImprovementApprovalMeta(sql, item.botThreadId, item.id).pipe(
+        const questionId = (yield* getImprovementApprovalMeta(sql, item.botThreadId, item.id).pipe(
           Effect.orElseSucceed(() => null),
-        );
-        if (meta === null) continue;
-        if (meta.approvalQuestionId === null) {
-          yield* ensureApprovalCardForItem(item).pipe(Effect.ignore);
-        } else if (Option.isSome(botChatOpt)) {
-          const card = yield* botChatOpt.value.delivery
-            .find(meta.approvalQuestionId)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (card !== null && card.status === "answered" && card.answer !== null) {
-            yield* applyApprovalCardAnswer({
-              kind: "approval",
-              botThreadId: item.botThreadId,
-              improvementId: item.id,
-              questionId: meta.approvalQuestionId,
-              revision: meta.approvalRevision,
-              answer: card.answer,
-            }).pipe(Effect.ignore);
-          } else if (card !== null && card.closed) {
-            yield* dismissApprovalCard({
-              kind: "approval",
-              botThreadId: item.botThreadId,
-              improvementId: item.id,
-              questionId: meta.approvalQuestionId,
-              revision: meta.approvalRevision,
-            }).pipe(Effect.ignore);
-          }
+        ))?.approvalQuestionId;
+        if (questionId == null || Option.isNone(botChatOpt)) continue;
+        const found = yield* botChatOpt.value.delivery.find(questionId).pipe(Effect.option);
+        if (Option.isNone(found)) continue;
+        const card = found.value;
+        if (card?.status === "answered" && card.answer !== null && card.answeredBy === null) {
+          yield* applyRulesAnswer({
+            botThreadId: item.botThreadId,
+            improvementId: item.id,
+            questionId,
+            revision: 1,
+            answer: card.answer,
+          });
+        } else if (parseRsiCardSourceKey(card?.sourceKey)?.improvementId === item.id) {
+          yield* closeCardById(item.botThreadId, questionId, "Asked once for all Bots instead.");
+          yield* judgeAgain(sql, item.id, nowMs).pipe(Effect.ignore({ log: true }));
+        } else if (card === null || card.closed) {
+          yield* unlinkIdeas(sql, questionId).pipe(Effect.ignore({ log: true }));
         }
         continue;
       }
@@ -4710,7 +4691,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     recordVerifierFailure,
     attachVerifierThread,
     getVerifierBinding,
-    ensureApprovalCard,
+    askAboutRules,
     requestRollbackApproval,
     applyApprovalCardAnswer,
     dismissApprovalCard,

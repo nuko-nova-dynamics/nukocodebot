@@ -17,6 +17,7 @@ export interface Lesson {
   readonly targetArtifact: string;
   readonly title: string;
   readonly rule: string;
+  readonly retired?: true;
 }
 
 const forCause = (cause: CorrectionCause, title: string, rule: string): Lesson => ({
@@ -48,11 +49,14 @@ export const LESSONS: ReadonlyArray<Lesson> = [
     "Prove a returned problem is fixed",
     "When a fixed problem returns, reproduce it and find its root cause, then check the fix on the running system before reporting it fixed.",
   ),
-  forCause(
-    "acted_unasked",
-    "Stay inside what was asked",
-    "Do only the work the owner asked for, and ask the owner before adding an extra change, message or decision to it.",
-  ),
+  {
+    ...forCause(
+      "acted_unasked",
+      "Stay inside what was asked",
+      "Do only the work the owner asked for, and ask the owner before adding an extra change, message or decision to it.",
+    ),
+    retired: true,
+  },
   forCause(
     "pushed_back",
     "Finish what your tools can do",

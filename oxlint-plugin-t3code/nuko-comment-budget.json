@@ -642,7 +642,7 @@
   "apps/server/src/nuko/rsi/promiseStoppingCases.ts": 11,
   "apps/server/src/nuko/rsi/recipes.ts": 15,
   "apps/server/src/nuko/rsi/rpc.ts": 1,
-  "apps/server/src/nuko/rsi/RsiService.test.ts": 104,
+  "apps/server/src/nuko/rsi/RsiService.test.ts": 103,
   "apps/server/src/nuko/rsi/RsiService.ts": 22,
   "apps/server/src/nuko/rsi/store.ts": 21,
   "apps/server/src/nuko/rsi/telemetry.test.ts": 47,

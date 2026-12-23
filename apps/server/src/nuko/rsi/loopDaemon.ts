@@ -7,6 +7,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { recordCardOutcomes } from "../botChat/cardOutcomes.ts";
 import { readOwnerCorrections } from "../dayReview/corrections.ts";
+import { reportApprovedRules } from "./approvedRules.ts";
 import { clearWeaknessBacklog, reportMergeQuestions, reportSilentStages } from "./loopHealth.ts";
 import { loopModels } from "./loopModels.ts";
 import { RsiService } from "./RsiService.ts";
@@ -35,6 +36,7 @@ export const loopDaemon = Layer.effectDiscard(
       const nowMs = yield* Clock.currentTimeMillis;
       yield* reportSilentStages(sql, nowMs);
       yield* reportMergeQuestions(sql, nowMs);
+      yield* reportApprovedRules(sql, nowMs);
       yield* clearWeaknessBacklog(sql, nowMs);
     });
     const logged = <A, E>(step: string, effect: Effect.Effect<A, E>) =>

@@ -23,9 +23,9 @@ import * as ServerConfig from "../../config.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { InstaboxClient } from "../boxes/instabox.ts";
 import { NUKO_BOT_RULES } from "../botRules.ts";
-import { activeConstitutionStore } from "../constitution/store.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import { readBotCopyFiles } from "../standby/botFiles.ts";
+import { sharedStandingRules } from "../standingRules.ts";
 import type { LinkedReader } from "./collector.ts";
 import { capDayReviewStage, dayReviewUnavailableSection, runDayReviewStage } from "./dayReview.ts";
 import { makeLeftoverProbe } from "./leftovers.ts";
@@ -88,16 +88,6 @@ const readBotPreferences = (baseDir: string, botThreadId: ThreadId) =>
     Effect.map(({ preferences }) => preferences.trim()),
     Effect.orElseSucceed(() => ""),
   );
-
-const sharedStandingRules = () => {
-  const shared = activeConstitutionStore()
-    .listActiveSharedRules()
-    .map((rule) => `- ${rule.text}`)
-    .join("\n");
-  return [shared, "Nuko Bot rules every Bot follows:", NUKO_BOT_RULES]
-    .filter((part) => part !== "")
-    .join("\n\n");
-};
 
 /** The day review's model call through the server's tool-free text generation. */
 export const textGenerationDayReview =

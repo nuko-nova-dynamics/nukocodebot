@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -1523,6 +1524,13 @@ it.effect(
     Effect.gen(function* () {
       const chat = yield* NukoBotChat.NukoBotChat;
       const rsi = yield* RsiService.RsiService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+        created_at, updated_at, payload_json, provider_instance_id
+      ) VALUES (${botId}, 'project:demo', 'Avery', 'opencode', 'full-access', 'default',
+        '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+        '{"botConfig":{"enabled":true,"chief":true}}', 'opencode')`;
       const sentTexts: Array<string> = [];
       const delivery = yield* makeNukoQuestionDelivery({
         chat,
@@ -1580,9 +1588,8 @@ it.effect(
             verifierModel: "gpt-6.2-sol",
             verdict: "approved",
           });
-          const cardId = yield* rsi.ensureApprovalCard(botId, prop.id);
-          assert.isNotNull(cardId);
-          return { improvementId: prop.id, cardId: cardId! };
+          const { questionId } = yield* rsi.askAboutRules(botId, [prop.title]);
+          return { improvementId: prop.id, cardId: questionId };
         });
 
       // Card A: Alex approves -> placed at composer immediately, applied on answer, note sent to Bot.
@@ -1626,7 +1633,7 @@ it.effect(
       );
       assert.isTrue(
         sentTexts.some((text) =>
-          text.includes(`Nuko: applied RSI improvement "${cardA.improvementId}"`),
+          text.includes('Nuko: applied "Ask before changing protected RSI controls" for Avery.'),
         ),
       );
 
@@ -1682,12 +1689,10 @@ it.effect(
         "rejected",
       );
       assert.isTrue(
-        sentTexts.some((text) =>
-          text.includes(`Nuko: rejected RSI improvement "${cardB.improvementId}"`),
-        ),
+        sentTexts.some((text) => text.includes('Nuko: dropped "Raise daily USD limit" for Avery.')),
       );
 
-      // Card C: Alex dismisses -> pending candidate transitions to rejected instead of waiting forever.
+      // Card C: Alex dismisses -> the candidate keeps waiting.
       const cardC = yield* makeVerifiedProtected({
         domain: "meta_rsi",
         title: "Raise daily token budget",
@@ -1700,7 +1705,7 @@ it.effect(
       const snapAfterDismiss = yield* rsi.getBotSnapshot(botId);
       assert.strictEqual(
         snapAfterDismiss.improvements.find((i) => i.id === cardC.improvementId)?.stage,
-        "rejected",
+        "verified",
       );
     }).pipe(
       Effect.provide(
