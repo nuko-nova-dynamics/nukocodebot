@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";
@@ -363,6 +364,32 @@ it.effect("reads the worker's own attempt, which another routine run cannot repl
     expect(JSON.parse(yield* fs.readFileString(path.join(directory, "last.json"))).status).toBe(
       "skipped",
     );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("an agent that fails while the timer still tries leaves its night open, once", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const recorded = Effect.fnUntraced(function* (hour: number, lastTry: boolean) {
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-last-try-" });
+      const directory = path.join(home, "catch-up");
+      yield* fs.makeDirectory(directory);
+      yield* fs.writeFileString(
+        path.join(directory, "tries.json"),
+        JSON.stringify({ cycle: "2026-12-02T01", tries: 2, last: lastTry }),
+      );
+      yield* TestClock.setTime(Date.parse(localTime(hour)));
+      yield* recordCatchUpRoutineFailure(
+        ThreadId.make("catch-up-worker"),
+        localTime(2),
+        "Verify failed.",
+      ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+      return JSON.parse(yield* fs.readFileString(path.join(directory, "last.json")));
+    });
+    expect((yield* recorded(3, false)).gaveUp).toBeUndefined();
+    expect((yield* recorded(3, true)).gaveUp).toBe(true);
+    expect((yield* recorded(8, false)).gaveUp).toBe(true);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

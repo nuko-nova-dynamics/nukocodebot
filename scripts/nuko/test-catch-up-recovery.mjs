@@ -23,10 +23,10 @@ function write(file, content, mode = 0o644) {
   NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
   NodeFS.writeFileSync(file, content, { mode });
 }
-function threeAm() {
-  const behind = new Date().getUTCHours() - 3;
+function zoneWhereItIs(hour) {
+  const behind = new Date().getUTCHours() - hour;
   const offset = behind > 12 ? behind - 24 : behind;
-  return `Etc/GMT${offset < 0 ? "" : "+"}${offset}`;
+  return `Etc/GMT${offset < 0 ? "" : "+"}${offset < -14 ? offset + 24 : offset}`;
 }
 const fakeFnm = (online, calls) => `#!/bin/bash
 echo "$*" >> '${calls}'
@@ -38,7 +38,7 @@ printf '#!/bin/bash\\nif [[ "$1" == -p ]]; then echo %s; else exec %q "$@"; fi\\
 chmod +x "$bin/node"
 [[ -L "$2/aliases/default" ]] || ln -s "$2/node-versions/v$4/installation" "$2/aliases/default"
 `;
-async function night(t) {
+async function night(t, hour = 3) {
   const root = tempDir(t, "nuko-night-");
   const at = (...parts) => NodePath.join(root, ...parts);
   const folder = at("catch-up");
@@ -91,9 +91,13 @@ async function night(t) {
   const fnmCalls = at("fnm.log");
   write(fnmCalls, "");
   write(at("builder-home/.local/share/fnm/fnm"), fakeFnm(online, fnmCalls), 0o755);
+  const vpFails = at("builder-vp-fails");
   write(
     at("builder-bin/vp"),
-    '#!/bin/bash\nif [[ "$1" == i ]]; then echo regenerated > pnpm-lock.yaml; fi\n',
+    `#!/bin/bash
+if [[ -f '${vpFails}' && "$*" == "$(cat '${vpFails}')"* ]]; then echo "broke in $PWD" >&2; exit 1; fi
+if [[ "$1" == i ]]; then echo regenerated > pnpm-lock.yaml; fi
+`,
     0o755,
   );
   write(at("bin/vp"), "#!/bin/bash\nexit 99\n", 0o755);
@@ -123,6 +127,12 @@ export async function verifyOnMac({ step }) {
   write(
     at("hooks.mjs"),
     `import { registerHooks } from "node:module";
+const RealDate = Date;
+const now = () => RealDate.now() + Number(process.env.CLOCK_SHIFT_MS ?? 0);
+globalThis.Date = class extends RealDate {
+  constructor(...args) { if (args.length > 0) super(...args); else super(now()); }
+  static now() { return now(); }
+};
 const only = "sandbox === undefined ? await verifyOnMac(remoteOptions) : undefined";
 registerHooks({
   resolve: (name, context, next) => name === "./mac-verify.ts" && context.parentURL?.endsWith("/catch-up.ts")
@@ -150,7 +160,8 @@ registerHooks({
   const env = {
     ...process.env,
     HOME: at("home"),
-    TZ: threeAm(),
+    TZ: zoneWhereItIs(hour),
+    CLOCK_SHIFT_MS: String((5 - new Date().getMinutes()) * 60_000),
     PATH: `${at("bin")}:${process.env.PATH}`,
     VITE_PLUS_BIN_DIR: at("bin"),
     NUKO_NODE: process.execPath,
@@ -221,6 +232,8 @@ registerHooks({
     firstAgentStops,
     online,
     checksFail,
+    vpFails,
+    refuseAgents: () => server.close(),
     started: () => started,
     fnmCalls: () => NodeFS.readFileSync(fnmCalls, "utf8").trim().split("\n").filter(Boolean),
     published: () => git(at("origin.git"), "rev-parse", "refs/heads/main") !== mainTip,
@@ -395,6 +408,46 @@ NodeTest.test(
     NodeAssert.equal(checks(), before);
     NodeAssert.equal(box.started(), 3);
     NodeAssert.equal(box.published(), false);
+  },
+);
+
+NodeTest.test(
+  "two regeneration failures on one build host are told apart, and the same one is not",
+  posix,
+  async (t) => {
+    const box = await night(t);
+    await box.firstAgentStops();
+    write(box.online, "");
+    write(box.vpFails, "i --no-frozen-lockfile");
+    await box.timer();
+    NodeAssert.equal(box.started(), 2);
+    await box.agent("agent-2", "verify");
+    const { step, reason } = json(NodePath.join(box.folder, "attempt.json"));
+    NodeAssert.match(
+      reason,
+      /builder could not regenerate it \(1\): .*vp i --no-frozen-lockfile failed\./,
+    );
+    box.agentEnds("agent-2", step, reason);
+    await box.timer();
+    NodeAssert.equal(box.started(), 2);
+
+    write(box.vpFails, "run nuko:rebrand");
+    await box.timer();
+    NodeAssert.equal(box.started(), 3);
+  },
+);
+
+NodeTest.test(
+  "the 7:00 AM run ends the night with a notice when its agent cannot start",
+  posix,
+  async (t) => {
+    const box = await night(t, 7);
+    box.refuseAgents();
+    await box.timer();
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /Stopped after 1 try tonight\. .*agent could not start: /);
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
   },
 );
 

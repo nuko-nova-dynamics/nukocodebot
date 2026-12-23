@@ -40,6 +40,7 @@ import {
   migrationFile,
   json,
   refspec,
+  recordFailure,
   removeWorktree,
   run,
   type Result,
@@ -192,12 +193,17 @@ const hourOfLastTimerStart = 7;
 const lockWaitMs = Number(process.env.NUKO_CATCH_UP_LOCK_WAIT_MS ?? 10 * 60_000);
 const stepOfAgentWithoutFailedCommand = "Run the catch-up routine";
 
+const stoppedReason = (tries: number, needs: string) =>
+  `Stopped after ${tries} ${tries === 1 ? "try" : "tries"} tonight. What it needs: ${needs}`;
+
 const causeOf = (step: string | null, reason: string | null) =>
-  `${step}: ${reason}`.replace(/\b[0-9a-f]{7,40}\b|\d+/g, "#");
+  `${step}: ${reason}`.replace(/\b[0-9a-f]{7,40}\b|(?<=\/(?:regenerate|tmp)-)\w+|\d+/g, "#");
 
 let terminal = false;
 let handoff = false;
 let clearLease = false;
+let lastTry = false;
+let ended: Result | undefined;
 /** Set while a verification runs, so the fallback hands only its failures to the agent. */
 let verifying = false;
 /** Set when `publish` refuses hand-resolved paths without a passing review. */
@@ -468,9 +474,7 @@ await job(
     const giveUp = (error: Error, needs: string) => {
       terminal = true;
       result.gaveUp = true;
-      return new Error(`Stopped after ${tries} tries tonight. What it needs: ${needs}`, {
-        cause: error.cause,
-      });
+      return new Error(stoppedReason(tries, needs), { cause: error.cause });
     };
     if (state && state.repo !== repo)
       throw new Error("The prepared worktree belongs to another repository.");
@@ -567,9 +571,14 @@ await job(
       step("Check for running threads");
       idle();
       if (action === "fallback" && !dryRun) {
+        if (values.scheduled && tries >= maxTriesPerCycle)
+          throw giveUp(new Error(), last?.cycle === cycle ? last.reason! : "See its last logs.");
         trying = true;
         tries += 1;
-        atomicJson(triesFile, { cycle, tries });
+        lastTry =
+          tries >= maxTriesPerCycle ||
+          (values.scheduled === true && new Date(result.at).getHours() >= hourOfLastTimerStart);
+        atomicJson(triesFile, { cycle, tries, last: lastTry });
         if (resumed)
           note(
             `Try ${tries} of ${maxTriesPerCycle}, after "${resumed.step}" failed: ${resumed.reason}`,
@@ -1002,13 +1011,8 @@ await job(
     }
 
     if (done && !resumed) {
-      const failed = last.status === "failed";
-      if (failed && action === "fallback" && !last.gaveUp) {
-        result.step = last.step;
-        throw giveUp(new Error(), last.reason ?? "See its log.");
-      }
       throw new Skip(
-        failed
+        last.status === "failed"
           ? `This cycle's catch-up already finished (failed at "${last.step}"): ${last.reason}`
           : `This cycle's catch-up already finished (${last.status}).`,
       );
@@ -1075,9 +1079,6 @@ await job(
       NodeFS.rmSync(state.scratch, { recursive: true, force: true });
       NodeFS.unlinkSync(stateFile);
     } catch (error) {
-      const lastTry =
-        tries >= maxTriesPerCycle ||
-        (values.scheduled === true && new Date(result.at).getHours() >= hourOfLastTimerStart);
       if (!trying || !lastTry || !(error instanceof Error)) throw error;
       const known = error.constructor === Error || error instanceof Skip;
       throw giveUp(error, known ? error.message : "See the last recorded step.");
@@ -1097,6 +1098,7 @@ await job(
     },
     record: (result) => terminal && !dryRun && result.status !== "skipped",
     observe: (result) => {
+      ended = result;
       if (action === "accept") {
         // An on-demand accept exits non-zero when skipped (e.g., lock held) so callers do not
         // mistake a skipped run for an accepted commit, and never touches routine cycle state.
@@ -1142,6 +1144,18 @@ if (handoff) {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     settle({ error: reason });
+    if (lastTry && ended) {
+      const { tries } = json<{ tries: number }>(triesFile);
+      const failure: Result = {
+        ...ended,
+        status: "failed",
+        step: "Hand the merge to an agent",
+        reason: stoppedReason(tries, `the catch-up routine's agent could not start: ${reason}`),
+        gaveUp: true,
+      };
+      atomicJson(lastFile, failure);
+      recordFailure(root, "catch-up", failure);
+    }
     console.error(`Could not start the catch-up agent: ${reason}`);
     process.exitCode = 1;
   }

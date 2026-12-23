@@ -58,6 +58,11 @@ const Failure = Schema.Struct({
 const decodeResult = Schema.decodeUnknownEffect(Schema.fromJsonString(Result));
 const decodeFailure = Schema.decodeUnknownEffect(Schema.fromJsonString(Failure));
 
+const decodeTries = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ cycle: Schema.String, last: Schema.Boolean })),
+);
+const HOUR_OF_LAST_TIMER_START = 7;
+
 const readStatus = Effect.fn("NukoMaintenance.readStatus")(function* <A>(
   decode: (text: string) => Effect.Effect<A, Schema.SchemaError>,
   file: string,
@@ -107,7 +112,9 @@ const maintenanceFailureIsNew = Effect.fn("NukoMaintenance.failureIsNew")(functi
   const queue = path.join(baseDir, "maintenance-failures");
   // The markers deliverMaintenanceFailures leaves once the chief was told; the second is older.
   const sent =
-    (yield* fs.exists(path.join(queue, `sent-${noticeKey(result)}-${kind}`))) ||
+    (yield* fs.exists(
+      path.join(queue, `sent-${noticeKey(result)}-${kind}${result.gaveUp ? "-stopped" : ""}`),
+    )) ||
     (result.cycle === undefined && (yield* fs.exists(path.join(queue, `sent-${result.night}`))));
   if (sent) return false;
   if (previousHeartbeatAt === null) return true;
@@ -196,7 +203,8 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const random = yield* SecureRandom.SecureRandom;
-    const at = DateTime.formatIso(yield* DateTime.now);
+    const now = yield* DateTime.now;
+    const at = DateTime.formatIso(now);
     const started = DateTime.makeZonedUnsafe(startedAt, { timeZone: DateTime.zoneMakeLocal() });
     const night = DateTime.formatIsoDate(started);
     const cycle = catchUpCycle(started);
@@ -227,6 +235,12 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
     yield* fs.makeDirectory(queue, { recursive: true, mode: 0o700 });
     const detail = attempt?.threadId === threadId && cycleOf(attempt) === cycle ? attempt : null;
     const skipped = restarted && detail?.status === "skipped";
+    const tries = yield* readStatus(decodeTries, path.join(directory, "tries.json"));
+    const localNow = DateTime.setZone(now, DateTime.zoneMakeLocal());
+    const nightOver =
+      DateTime.formatIsoDate(localNow) !== night ||
+      DateTime.toParts(localNow).hour >= HOUR_OF_LAST_TIMER_START;
+    const gaveUp = !skipped && (nightOver || (tries?.cycle === cycle && tries.last));
     const logPath = detail?.logPath ?? path.join(directory, `routine-${id}.log`);
     if (!detail) yield* fs.writeFileString(logPath, reason, { mode: 0o600 });
     const result = {
@@ -246,6 +260,7 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
       logPath,
       commit: detail?.commit ?? null,
       upstream: detail?.upstream ?? { main: null },
+      ...(gaveUp ? { gaveUp } : {}),
     };
     const write = (folder: string, file: string, value: unknown) =>
       fs
