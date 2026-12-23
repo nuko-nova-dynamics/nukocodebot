@@ -236,6 +236,15 @@ const parseObjectProperties = (
   let i = openBrace + 1;
   while (i < closeBrace) {
     const keyTok = tokens[i]!;
+    if (keyTok.kind === "punct" && keyTok.value === "...") {
+      const name = tokens[i + 1];
+      const after = tokens[i + 2];
+      const ends = i + 2 === closeBrace || (after?.kind === "punct" && after.value === ",");
+      if (name?.kind !== "ident" || !ends || props.has(`...${name.value}`)) return null;
+      props.set(`...${name.value}`, [name]);
+      i += i + 2 === closeBrace ? 2 : 3;
+      continue;
+    }
     let key: string;
     if (keyTok.kind === "ident") {
       key = keyTok.value;
@@ -333,6 +342,7 @@ const SINGLE_VALIDATOR_WRAPPERS = new Set(["optional", "nullable", "array"]);
 
 /** Accepts strictly side-effect-free Convex `v.*(...)` validator ASTs. */
 const isPureValidator = (tokens: ReadonlyArray<Token>): boolean => {
+  if (tokens.length === 1) return tokens[0]!.kind === "ident";
   if (tokens.length < 5) return false;
   if (
     tokens[0]?.kind !== "ident" ||
@@ -433,8 +443,98 @@ const parseDefineTable = (tokens: ReadonlyArray<Token>): ParsedDefineTable | nul
   return { fields, chains };
 };
 
+const addsBeforeSpreads = (
+  base: ReadonlyMap<string, unknown>,
+  head: ReadonlyMap<string, unknown>,
+): boolean => {
+  const kept = [...head.keys()].filter((key) => base.has(key));
+  if (![...base.keys()].some((key) => key.startsWith("..."))) return true;
+  if (kept.join("\n") !== [...base.keys()].join("\n")) return false;
+  const firstSpread = [...head.keys()].findIndex((key) => key.startsWith("..."));
+  return [...head.keys()].every((key, index) => base.has(key) || index < firstSpread);
+};
+
+const addsOnlyOptionalFields = (
+  base: ReadonlyMap<string, ReadonlyArray<Token>>,
+  head: ReadonlyMap<string, ReadonlyArray<Token>>,
+): boolean =>
+  addsBeforeSpreads(base, head) &&
+  [...base].every(([name, tokens]) => {
+    const now = head.get(name);
+    return now !== undefined && addsToValidator(tokens, now);
+  }) &&
+  [...head].every(([name, tokens]) => base.has(name) || isOptionalPureValidator(tokens));
+
+const wrappedValidator = (tokens: ReadonlyArray<Token>) => {
+  const method = tokens[2]?.value ?? "";
+  return tokens[0]?.value === "v" &&
+    tokens[1]?.value === "." &&
+    (method === "object" || SINGLE_VALIDATOR_WRAPPERS.has(method)) &&
+    findMatchingClose(tokens, 3, "(", ")") === tokens.length - 1
+    ? { method, args: splitTopLevelArgs(tokens, 3, tokens.length - 1) }
+    : null;
+};
+
+const addsToValidator = (base: ReadonlyArray<Token>, head: ReadonlyArray<Token>): boolean => {
+  if (normalizePreservingNewlines(base) === normalizePreservingNewlines(head)) return true;
+  const before = wrappedValidator(base);
+  const after = wrappedValidator(head);
+  const inner = before?.args?.[0];
+  const now = after?.args?.[0];
+  if (before?.method !== after?.method || inner === undefined || now === undefined) return false;
+  if (before?.args?.length !== 1 || after?.args?.length !== 1) return false;
+  if (before.method !== "object") return addsToValidator(inner, now);
+  if (inner[0]?.value !== "{" || now[0]?.value !== "{") return false;
+  const fields = parseObjectProperties(inner, 0, inner.length - 1);
+  const nowFields = parseObjectProperties(now, 0, now.length - 1);
+  return fields !== null && nowFields !== null && addsOnlyOptionalFields(fields, nowFields);
+};
+
+const SCHEMA_NAMES = new Set(["v", "defineSchema", "defineTable"]);
+
+const splitImports = (tokens: ReadonlyArray<Token>) => {
+  const names = new Set<string>();
+  const rest: Array<Token> = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const open = tokens[i + 1];
+    const close =
+      tokens[i]?.value === "import" && open?.kind === "punct" && open.value === "{"
+        ? findMatchingClose(tokens, i + 1, "{", "}")
+        : -1;
+    const from = tokens[close + 2];
+    if (close === -1 || tokens[close + 1]?.value !== "from" || from?.kind !== "string") {
+      rest.push(tokens[i]!);
+      i += 1;
+      continue;
+    }
+    const listed = splitTopLevelArgs(tokens, i + 1, close);
+    if (listed === null) return null;
+    for (const name of listed)
+      names.add(`${name.map(({ value }) => value).join(" ")} from ${from.value.slice(1, -1)}`);
+    i = close + 3;
+    if (tokens[i]?.value === ";") i += 1;
+  }
+  return { names, rest: normalizePreservingNewlines(rest).trim() };
+};
+
+const onlyAddsImports = (base: ReadonlyArray<Token>, head: ReadonlyArray<Token>): boolean => {
+  const before = splitImports(base);
+  const after = splitImports(head);
+  return (
+    before !== null &&
+    after !== null &&
+    before.rest === after.rest &&
+    [...before.names].every((name) => after.names.has(name)) &&
+    [...after.names].every(
+      (name) =>
+        before.names.has(name) || !SCHEMA_NAMES.has(name.split(" from ")[0]!.split(" ").at(-1)!),
+    )
+  );
+};
+
 interface ParsedSchema {
-  readonly prefix: string;
+  readonly prefix: ReadonlyArray<Token>;
   readonly suffix: string;
   readonly tables: ReadonlyMap<string, ReadonlyArray<Token>>;
 }
@@ -460,7 +560,7 @@ const parseDefineSchema = (tokens: ReadonlyArray<Token>): ParsedSchema | null =>
   const tables = parseObjectProperties(tokens, openBrace, closeBrace);
   if (tables === null) return null;
   return {
-    prefix: normalizePreservingNewlines(tokens.slice(0, openBrace)),
+    prefix: tokens.slice(0, openBrace),
     suffix: normalizePreservingNewlines(tokens.slice(closeBrace + 1)),
     tables,
   };
@@ -480,7 +580,11 @@ export const classifyConvexSchemaDiff = (
   const baseSchema = parseDefineSchema(baseTokens);
   const headSchema = parseDefineSchema(headTokens);
   if (baseSchema === null || headSchema === null) return "unsafe";
-  if (baseSchema.prefix !== headSchema.prefix || baseSchema.suffix !== headSchema.suffix) {
+  if (
+    !onlyAddsImports(baseSchema.prefix, headSchema.prefix) ||
+    baseSchema.suffix !== headSchema.suffix ||
+    !addsBeforeSpreads(baseSchema.tables, headSchema.tables)
+  ) {
     return "unsafe";
   }
 
@@ -498,31 +602,14 @@ export const classifyConvexSchemaDiff = (
     if (baseTable === null || headTable === null) return "unsafe";
     if (baseTable.fields === null || headTable.fields === null) return "unsafe";
 
-    // Existing index chains must remain intact in exact order and multiplicity; only pure appended
-    // index chains are allowed.
-    if (headTable.chains.length < baseTable.chains.length) return "unsafe";
-    for (let idx = 0; idx < baseTable.chains.length; idx += 1) {
-      if (headTable.chains[idx]!.normalized !== baseTable.chains[idx]!.normalized) return "unsafe";
+    let kept = 0;
+    for (const chain of headTable.chains) {
+      if (chain.normalized === baseTable.chains[kept]?.normalized) kept += 1;
+      else if (!chain.pureArgs) return "unsafe";
     }
-    for (let idx = baseTable.chains.length; idx < headTable.chains.length; idx += 1) {
-      if (!headTable.chains[idx]!.pureArgs) return "unsafe";
-    }
+    if (kept < baseTable.chains.length) return "unsafe";
 
-    for (const [fieldName, baseFieldTokens] of baseTable.fields) {
-      const headFieldTokens = headTable.fields.get(fieldName);
-      if (headFieldTokens === undefined) return "unsafe";
-      if (
-        normalizePreservingNewlines(baseFieldTokens) !==
-        normalizePreservingNewlines(headFieldTokens)
-      ) {
-        return "unsafe";
-      }
-    }
-    for (const [fieldName, headFieldTokens] of headTable.fields) {
-      if (!baseTable.fields.has(fieldName) && !isOptionalPureValidator(headFieldTokens)) {
-        return "unsafe";
-      }
-    }
+    if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields)) return "unsafe";
   }
 
   for (const [tableName, headTableTokens] of headSchema.tables) {

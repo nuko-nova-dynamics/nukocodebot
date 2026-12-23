@@ -538,7 +538,7 @@
   "apps/server/src/nuko/pullRequestCommentWakes.test.ts": 18,
   "apps/server/src/nuko/pullRequestCommentWakes.ts": 9,
   "apps/server/src/nuko/pullRequests/autonomousMergeReplay.test.ts": 18,
-  "apps/server/src/nuko/pullRequests/convexSchemaSafety.ts": 9,
+  "apps/server/src/nuko/pullRequests/convexSchemaSafety.ts": 8,
   "apps/server/src/nuko/pullRequests/github.test.ts": 12,
   "apps/server/src/nuko/pullRequests/github.ts": 46,
   "apps/server/src/nuko/pullRequests/mergeGate.test.ts": 2,

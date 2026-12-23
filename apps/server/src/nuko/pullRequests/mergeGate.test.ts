@@ -54,6 +54,28 @@ describe("nukoMergeGate", () => {
     expect(result.sensitive).toEqual([{ path, area }]);
   });
 
+  it("names what the Bot can fix apart from what only Alex decides", () => {
+    const held = nukoMergeGate({
+      ...lowRisk,
+      openBlockers: 1,
+      checks: [
+        { name: "PR checks", outcome: "SUCCESS" },
+        { name: "Lint", outcome: "FAILURE" },
+      ],
+      files: [...lowRisk.files, { path: "src/auth/login.ts", additions: 1, deletions: 1 }],
+      changedFiles: 3,
+      proof: { ...lowRisk.proof, screenshots: [] },
+    });
+    expect(held.toFix).toEqual([
+      "1 blocker finding(s) are still open.",
+      "Checks not passed: Lint (failure).",
+      "It changes what people see, but the proof has no screenshot or recording.",
+    ]);
+    expect(held.reasons.filter((reason) => !held.toFix?.includes(reason))).toEqual([
+      "It touches auth: src/auth/login.ts.",
+    ]);
+  });
+
   it("waits for Alex on an open blocker, a missing approval, red checks or a conflict", () => {
     expect(nukoMergeGate({ ...lowRisk, openBlockers: 1 }).reasons).toEqual([
       "1 blocker finding(s) are still open.",
