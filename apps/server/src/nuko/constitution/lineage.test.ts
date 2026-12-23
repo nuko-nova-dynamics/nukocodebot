@@ -26,6 +26,7 @@ import {
 import {
   botAuthorityHeader,
   deriveTaskGrantFromOwnerTurn,
+  ownerMessageWithholdsMerge,
   type LineageBundlePayload,
   MAX_PEER_BUNDLE_HEADER_CHARS,
   mergeTaskGrants,
@@ -1292,6 +1293,29 @@ describe("Nuko constitution authority and lineage", () => {
       })?.mergeWithheld,
     ).toBe(true);
 
+    for (const [ownerMessage, withheld] of [
+      ["Fix login. Ask me first.", true],
+      ["Update app.json, ask me first.", true],
+      ["Before merging, ask me.", true],
+      ["When ready to merge, check with me first.", true],
+      ["Fix login, wait for my ok.", true],
+      ["Check the tests with me before merging", true],
+      ["Stop and ask me first", true],
+      ["Don't deploy and ask me first", true],
+      ["whether CI is green or not ask me before merging", true],
+      ["Fix login and ask me to confirm the merge.", true],
+      ["never ask me before merging", true],
+      ["Don't ask me first, just merge", false],
+      ["You don't need my approval", false],
+      ["stop asking me before you merge", false],
+      ["Fix login and merge it", false],
+      ["Tell me when it's done", false],
+    ] as const)
+      expect(
+        deriveTaskGrantFromOwnerTurn({ ...base, byOwner: true, ownerMessage })?.mergeWithheld,
+        ownerMessage,
+      ).toBe(withheld);
+
     // Card answer with bare letter "B" selecting "No, hold it" MUST mark mergeWithheld = true.
     expect(
       deriveTaskGrantFromOwnerTurn({
@@ -1630,4 +1654,11 @@ describe("Nuko constitution authority and lineage", () => {
       expect(nonVeto).toBeUndefined();
     }),
   );
+});
+
+it("reads a 1 MB message on one line before the test times out", () => {
+  for (const words of ["ask me ", "before ", "ready, ", "wait for my ", "a", " "]) {
+    const message = `x${words.repeat(Math.ceil(1_000_000 / words.length))}x`;
+    expect(ownerMessageWithholdsMerge(message), words).toBe(false);
+  }
 });
