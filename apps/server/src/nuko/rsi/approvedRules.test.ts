@@ -355,28 +355,44 @@ it.effect("a protected change needs its own card, and only the named chief hears
       const sql = yield* SqlClient.SqlClient;
       yield* idea("shop", "asked_again");
       yield* oldCard("site", "stale_facts", "open");
+      yield* oldCard("desk", "stale_facts", "open");
       yield* sql`UPDATE nuko_rsi_improvements SET title = 'Raise the daily limit',
         change_summary = 'Raise the daily limit to $20.', change_payload_json = '{"dailyUsdBudget":20}',
         target_artifact = 'budget:dailyUsdBudget', domain = 'meta_rsi',
         risk_tier = 'protected_control', baseline_metrics_json = NULL,
-        candidate_metrics_json = NULL WHERE id = 'imp-site-stale_facts'`;
+        candidate_metrics_json = NULL WHERE title <> ${lessonFor("asked_again").title}`;
       yield* rsi.reconcile();
-      assert.deepEqual(yield* stages, { verified: 2 });
+      assert.deepEqual(yield* stages, { verified: 3 });
       const titles = (yield* rsi.approvedRules()).map(({ title }) => title);
-      assert.sameMembers(titles, [lessonFor("asked_again").title, "Raise the daily limit"]);
+      assert.sameMembers(titles, [
+        lessonFor("asked_again").title,
+        "Raise the daily limit (Desk)",
+        "Raise the daily limit (Site)",
+      ]);
       const mixed = yield* rsi.askAboutRules(CHIEF, titles).pipe(Effect.flip);
-      assert.include(mixed.message, 'on a card of its own: "Raise the daily limit"');
-      yield* rsi.askAboutRules(CHIEF, ["Raise the daily limit"]);
+      assert.include(
+        mixed.message,
+        'on a card of its own: "Raise the daily limit (Desk)", "Raise the daily limit (Site)"',
+      );
+      yield* sql`CREATE TRIGGER busy AFTER INSERT ON nuko_bot_questions BEGIN
+        UPDATE nuko_rsi_improvements SET approval_revision = approval_revision + 1; END`;
+      const ask = rsi.askAboutRules(CHIEF, ["Raise the daily limit (Site)"]);
+      assert.include((yield* Effect.flip(ask)).message, "changed while the card was made");
+      assert.lengthOf(yield* openCards, 0);
+      yield* sql`DROP TRIGGER busy`;
+      const { questionId } = yield* ask;
       const [card] = yield* openCards;
       assert.include(
         card!.question,
-        "Should Nuko make this change?\n• Raise the daily limit to $20.",
+        "Should Nuko make this change?\n• Raise the daily limit to $20. (Site)",
       );
+      assert.strictEqual((yield* answer(questionId, 0)).status, "applied");
+      assert.deepEqual(yield* stages, { adopted: 1, verified: 2 });
 
       yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}
         WHERE thread_id = ${CHIEF}`;
       const rules = yield* waitingRules(sql);
-      assert.lengthOf(rules, 1);
+      assert.lengthOf(rules, 2);
       assert.isFalse(yield* reportApprovedRules(sql, rules, START));
       yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}`;
       assert.lengthOf(yield* waitingRules(sql), 0);

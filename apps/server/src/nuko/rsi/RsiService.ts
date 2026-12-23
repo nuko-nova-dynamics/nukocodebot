@@ -1169,13 +1169,19 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         subject: rsiApprovalSourceKey(yield* makeId("rules")),
       });
       for (const idea of chosen.flatMap(({ ideas }) => ideas)) {
-        yield* setImprovementApprovalQuestionId(
+        const linked = yield* setImprovementApprovalQuestionId(
           sql,
           botOf(idea),
           idea.id,
           questionId,
           idea.approval_revision,
         );
+        if (linked) continue;
+        yield* unlinkIdeas(sql, questionId);
+        yield* closeCardById(chiefThreadId, questionId, "One of these rules just changed.");
+        return yield* new NukoRsiError({
+          message: `"${idea.title}" changed while the card was made, so the card is closed. Ask again.`,
+        });
       }
       return { questionId, rules: chosen.length };
     },

@@ -79,16 +79,17 @@ export const waitingRules = Effect.fn("RsiLoop.waitingRules")(function* (
     ORDER BY i.created_at, i.id`;
   const groups = Map.groupBy(
     rows.filter(({ id }) => !without.has(id)),
-    (row) => `${oneLine(row.title)}\n${ruleOf(row)}\n${isRule(row)}`,
+    (row) => (isRule(row) ? `${oneLine(row.title)}\n${ruleOf(row)}` : row.id),
   );
   return [...groups.values()].map((same): ApprovedRule => {
     const [first] = same as [WaitingRow, ...Array<WaitingRow>];
+    const bots = [...new Set(same.map(({ bot }) => oneLine(bot ?? "") || "a Bot"))];
     return {
-      title: oneLine(first.title),
+      title: isRule(first) ? oneLine(first.title) : `${oneLine(first.title)} (${bots[0]})`,
       rule: ruleOf(first),
       why: whyOf(first),
       alone: !isRule(first),
-      bots: [...new Set(same.map(({ bot }) => oneLine(bot ?? "") || "a Bot"))],
+      bots,
       ideas: same,
       newest: Math.max(...same.map(({ updated_at }) => Date.parse(updated_at))),
     };
@@ -103,7 +104,8 @@ export const rulesQuestion = (rules: ReadonlyArray<ApprovedRule>): string | null
   const head = rules.some(({ alone }) => alone)
     ? "Should Nuko make this change?"
     : `Should your Bots follow ${one ? "this rule" : `these ${rules.length} rules`} from now on?${corrected}`;
-  const short = ({ title, bots }: ApprovedRule) => `• ${title} (${bots.join(", ")})`;
+  const short = ({ title, bots, alone }: ApprovedRule) =>
+    `• ${title}${alone ? "" : ` (${bots.join(", ")})`}`;
   const full = ({ rule, bots, why }: ApprovedRule) =>
     `• ${rule} (${bots.join(", ")})${why === null ? "" : ` Why: ${why}.`}`;
   return (
