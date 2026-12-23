@@ -30,6 +30,7 @@ import {
   planDayReviewChunks,
   runDayReviewModelPass,
 } from "./model.ts";
+import { countHidden, makePrivateThreads } from "./privateThreads.ts";
 import {
   ensureDayReviewTable,
   findDayReview,
@@ -219,6 +220,7 @@ const buildRecord = (
       machine: machine.machine,
       reachable: machine.reachable,
       threads: machine.threads.length,
+      hidden: countHidden(machine.threads),
       findings: findings.filter((finding) => finding.machine === machine.machine).length,
     })),
     notChecked: [
@@ -259,12 +261,16 @@ const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
   if (rules.trim() === "") return { findings, calls, notChecked } satisfies OwnReview;
   const machine = machineLabel(input.machine);
   const run = Effect.gen(function* () {
-    const threads = (yield* collectLocalThreads(input.sql, {
-      machine,
-      environmentId: input.environmentId,
-      windowStart: window.windowStart,
-      windowEnd: window.windowEnd,
-    })).filter((thread) => thread.launcherBotThreadId === input.botThreadId);
+    const threads = (yield* collectLocalThreads(
+      input.sql,
+      {
+        machine,
+        environmentId: input.environmentId,
+        windowStart: window.windowStart,
+        windowEnd: window.windowEnd,
+      },
+      yield* makePrivateThreads(input.sql, window.windowStart),
+    )).filter((thread) => thread.launcherBotThreadId === input.botThreadId);
     findings.push(...botStandingRuleFindings(threads, rules));
     if (threads.length === 0) return;
     if (input.generate === null || input.primary === null) {
@@ -404,13 +410,18 @@ const collect = Effect.fn("DayReview.collect")(function* (
 ) {
   const window = { windowStart, windowEnd: input.startedAt };
   const runningBoxes = input.runningBoxes === undefined ? null : yield* input.runningBoxes;
-  const local = yield* collectLocalMachine(input.sql, {
-    machine: machineLabel(input.machine),
-    environmentId: input.environmentId,
-    ...window,
-    probeLeftovers: input.probeLeftovers,
-    runningBoxes,
-  });
+  const privateThreads = yield* makePrivateThreads(input.sql, windowStart);
+  const local = yield* collectLocalMachine(
+    input.sql,
+    {
+      machine: machineLabel(input.machine),
+      environmentId: input.environmentId,
+      ...window,
+      probeLeftovers: input.probeLeftovers,
+      runningBoxes,
+    },
+    privateThreads,
+  );
   if (input.linked === null) return [local];
   const linked = input.linked;
   const deadlineMs = (yield* Clock.currentTimeMillis) + LINKED_COLLECTION_CAP_MS;
@@ -479,7 +490,7 @@ const collect = Effect.fn("DayReview.collect")(function* (
             leftovers: [],
             leftoverChecks: [],
           })
-        : collectLinkedMachine(linked, link, window, deadlineMs, detailSlots).pipe(
+        : collectLinkedMachine(linked, link, window, deadlineMs, detailSlots, privateThreads).pipe(
             Effect.catchCause((cause) =>
               Effect.succeed<DayReviewMachine>({
                 machine: link.label,

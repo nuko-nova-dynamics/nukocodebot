@@ -2,7 +2,6 @@ import {
   OrchestrationV2ConversationMessageJson,
   OrchestrationV2TurnItemJson,
   RunId,
-  ThreadId,
   type OrchestrationV2ConversationMessage,
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadReadResult,
@@ -18,12 +17,8 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import {
-  isMessageSuppressedByControlRules,
-  loadActiveControlRulesReadOnly,
-} from "../memory/controlRules.ts";
-import { isKeptPrivate } from "../memory/privateText.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
+import { type PrivateThreads, readMessage, type SaidMessage } from "./privateThreads.ts";
 import type {
   DayReviewLeftover,
   DayReviewLeftoverCheck,
@@ -31,6 +26,7 @@ import type {
   DayReviewPullRequest,
   DayReviewRoutineRun,
   DayReviewThread,
+  HiddenBy,
 } from "./types.ts";
 
 /** Threads one machine contributes at most; the newest stay. */
@@ -64,7 +60,6 @@ const reviewText = (raw: string, max: number): { text: string; masked: boolean }
   };
 };
 
-type ControlRules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
 const notRemoved = (sql: SqlClient.SqlClient) => sql`NOT EXISTS (
   SELECT 1 FROM orchestration_v2_projection_runs r
   WHERE r.run_id = m.run_id AND r.status = 'rolled_back'
@@ -77,14 +72,12 @@ const threadTexts = (
     readonly brief: string;
     readonly fromOwner: ReadonlyArray<string>;
     readonly report: string;
-    readonly everyMessage: ReadonlyArray<string> | null;
   },
-  rules: ControlRules,
+  hiddenBy: HiddenBy | null,
 ) => {
-  const isPrivate = (text: string) =>
-    isKeptPrivate(text) || isMessageSuppressedByControlRules(rules, undefined, text);
-  if (raw.everyMessage === null || [raw.title, raw.report, ...raw.everyMessage].some(isPrivate))
+  if (hiddenBy !== null)
     return {
+      hiddenBy,
       title: WITHHELD,
       brief: WITHHELD,
       finalReport: WITHHELD,
@@ -97,6 +90,7 @@ const threadTexts = (
     .slice(-OWNER_MAX_MESSAGES)
     .map((text) => reviewText(text, OWNER_MAX_CHARS));
   return {
+    hiddenBy,
     title: reviewText(raw.title, 200).text,
     brief: brief.text,
     finalReport: report.text,
@@ -201,6 +195,7 @@ interface ThreadRow {
   readonly thread_id: string;
   readonly title: string;
   readonly payload_json: string;
+  readonly created_at: string;
   readonly archived_at: string | null;
   readonly provider_instance_id: string | null;
 }
@@ -212,6 +207,7 @@ interface ThreadRow {
 export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(function* (
   sql: SqlClient.SqlClient,
   input: LocalCollectInput,
+  privateThreads: PrivateThreads,
 ) {
   const { windowStart: since, windowEnd: until } = input;
   const limit = input.maxThreads ?? DAY_REVIEW_MAX_THREADS_PER_MACHINE;
@@ -234,7 +230,7 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
   const threadRows = yield* readIn<ThreadRow, string>(
     ids,
     (chunk) => sql<ThreadRow>`
-      SELECT thread_id, title, payload_json, archived_at, provider_instance_id
+      SELECT thread_id, title, payload_json, created_at, archived_at, provider_instance_id
       FROM orchestration_v2_projection_threads WHERE ${sql.in("thread_id", chunk)}
     `,
   );
@@ -344,20 +340,17 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
       ORDER BY thread_id, rn_asc
     `,
   );
-  const everyUserText = yield* readIn<
-    { readonly thread_id: string; readonly text: string | null },
-    string
-  >(
-    reviewedIds,
-    (chunk) => sql`
-      SELECT thread_id, json_extract(payload_json, '$.text') AS text
-      FROM orchestration_v2_projection_messages m
+  const saidIn = new Map<string, Array<SaidMessage | null>>();
+  for (const chunk of chunked(reviewedIds)) {
+    const rows = yield* sql<{ readonly thread_id: string; readonly payload_json: string }>`
+      SELECT thread_id, payload_json FROM orchestration_v2_projection_messages m
       WHERE ${sql.in("thread_id", chunk)} AND role = 'user' AND ${notRemoved(sql)}
-    `,
-  );
-  const saidIn = new Map<string, Array<string>>();
-  for (const { thread_id, text } of everyUserText)
-    saidIn.set(thread_id, [...(saidIn.get(thread_id) ?? []), text ?? ""]);
+    `.pipe(Effect.option);
+    if (Option.isNone(rows)) continue;
+    for (const id of chunk) saidIn.set(id, []);
+    for (const { thread_id, payload_json } of rows.value)
+      saidIn.get(thread_id)?.push(readMessage(payload_json));
+  }
   const userMessages = new Map<
     string,
     Array<{ message: OrchestrationV2ConversationMessage; first: boolean }>
@@ -395,13 +388,6 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
     `,
   );
   const items = itemRows.flatMap((row) => Option.toArray(decodeTurnItem(row.payload_json)));
-
-  const rulesOf = new Map<string, ControlRules>();
-  for (const row of reviewed) {
-    const bot = launcherOf(row.thread_id, payloads.get(row.thread_id) ?? {});
-    if (bot !== null && !rulesOf.has(bot))
-      rulesOf.set(bot, yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(bot)));
-  }
 
   return reviewed.map((row): DayReviewThread => {
     const payload = payloads.get(row.thread_id) ?? {};
@@ -442,9 +428,12 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
         brief: briefMessage?.text ?? "",
         fromOwner,
         report: answer ?? "",
-        everyMessage: saidIn.get(row.thread_id) ?? [],
       },
-      (launcher === null ? undefined : rulesOf.get(launcher)) ?? [],
+      privateThreads.hiddenBy({
+        createdAt: Date.parse(row.created_at),
+        said: saidIn.get(row.thread_id) ?? null,
+        texts: [row.title, answer ?? ""],
+      }),
     );
     return {
       machine: input.machine,
@@ -605,8 +594,9 @@ export const collectLocalMachine = Effect.fn("DayReview.collectLocalMachine")(fu
     readonly probeLeftovers?: LeftoverProbe | undefined;
     readonly runningBoxes?: ReadonlySet<string> | null | undefined;
   },
+  privateThreads: PrivateThreads,
 ) {
-  const threads = yield* collectLocalThreads(sql, input);
+  const threads = yield* collectLocalThreads(sql, input, privateThreads);
   const routineRuns = yield* collectRoutineRuns(sql, input);
   const boxes = yield* collectLeftoverBoxes(sql, threads, input.runningBoxes ?? null);
   const endedIds = threads
@@ -661,18 +651,38 @@ export interface LinkedReader {
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, LinkedReadError>;
 }
 
-const linkedThreadTexts = (
-  start: OrchestratorMcpThreadReadResult | null,
-  end: OrchestratorMcpThreadReadResult | null,
-): ReadonlyArray<string> | null => {
-  if (end === null) return null;
+type LinkedItem = OrchestratorMcpThreadReadResult["items"][number];
+
+// A linked read carries no attestation fields: a person's own web or mobile message
+// that no thread sent stands in for the owner's.
+const isOwnersOwn = (entry: LinkedItem) =>
+  entry.createdBy === "user" &&
+  (entry.creationSource === "web" || entry.creationSource === "mobile") &&
+  entry.senderThreadId === undefined;
+
+const readLinked = (
+  start: OrchestratorMcpThreadReadResult | undefined,
+  end: OrchestratorMcpThreadReadResult | undefined,
+) => {
   const startItems = start?.items ?? [];
   const first = new Set(startItems.map(({ itemId }) => itemId));
-  const whole = end.earlierPosition === null || end.items.some(({ itemId }) => first.has(itemId));
-  const items = [...startItems, ...end.items];
-  return whole && !items.some(({ textTruncated }) => textTruncated)
-    ? items.map(({ text }) => text ?? "")
-    : null;
+  const items = [...startItems, ...(end?.items ?? [])];
+  return {
+    whole:
+      end !== undefined &&
+      (end.earlierPosition === null || end.items.some(({ itemId }) => first.has(itemId))) &&
+      !items.some(({ textTruncated }) => textTruncated),
+    said: items
+      .filter(({ type }) => type === "user_message")
+      .map((entry): SaidMessage => ({
+        id: entry.messageId ?? entry.itemId,
+        text: entry.text ?? "",
+        at: Date.parse(entry.updatedAt),
+        byOwner: isOwnersOwn(entry),
+        fromAgent: entry.createdBy === "agent" || entry.senderThreadId !== undefined,
+      })),
+    texts: items.filter(({ type }) => type !== "user_message").map(({ text }) => text ?? ""),
+  };
 };
 
 const failureText = (cause: LinkedReadError): string =>
@@ -697,6 +707,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
   window: { readonly windowStart: string; readonly windowEnd: string },
   deadlineMs: number,
   detailSlots: Semaphore.Semaphore,
+  privateHere: PrivateThreads,
 ) {
   const sinceMs = Date.parse(window.windowStart);
   const untilMs = Date.parse(window.windowEnd);
@@ -775,7 +786,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
         return Option.flatten(result);
       }),
     );
-  const threads = yield* Effect.forEach(
+  const details = yield* Effect.forEach(
     inWindow.slice(0, DAY_REVIEW_MAX_THREADS_PER_MACHINE),
     (item, index) =>
       Effect.gen(function* () {
@@ -787,85 +798,85 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
                 }),
               )
             : [Option.none(), Option.none()];
-        const firstUser = Option.getOrUndefined(start)?.items.find(
-          (entry) => entry.type === "user_message" || entry.createdBy === "user",
-        );
-        const endItems = Option.getOrUndefined(end)?.items ?? [];
-        const lastAnswer = endItems.findLast((entry) => entry.type === "assistant_message");
-        // A linked read carries no attestation fields: a person's own web or mobile message
-        // that no thread sent stands in for the owner's.
-        const fromOwner = endItems
-          .filter(
-            (entry) =>
-              entry.createdBy === "user" &&
-              (entry.creationSource === "web" || entry.creationSource === "mobile") &&
-              entry.senderThreadId === undefined &&
-              entry.itemId !== firstUser?.itemId,
-          )
-          .map((entry) => entry.text ?? "");
-        const runs = Option.getOrUndefined(end)?.recentRuns ?? [];
-        const latest = runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
-        const earliest = runs.toSorted((left, right) => left.ordinal - right.ordinal)[0];
-        const openPrs = (item.pullRequests ?? []).map((pr): DayReviewPullRequest => ({
-          url: reviewField(pr.url, 300) ?? "(withheld)",
-          number: pr.number,
-          state: pr.state === null ? "unknown" : pr.state,
-          watched: pr.watching,
-        }));
-        // The list shows open pull requests only; the rest are counted with an unknown state.
-        const otherCount = Math.max(0, (item.pullRequestCount ?? openPrs.length) - openPrs.length);
-        unknownPrs += otherCount;
-        const launchedByBot =
-          item.delegatedFrom !== undefined ||
-          (item.createdBy === "agent" && item.creationSource === "mcp");
-        const texts = threadTexts(
-          {
-            title: item.title,
-            brief: firstUser?.text ?? "",
-            fromOwner,
-            report: lastAnswer?.text ?? "",
-            everyMessage: linkedThreadTexts(Option.getOrNull(start), Option.getOrNull(end)),
-          },
-          [],
-        );
-        return {
-          machine: link.label,
-          environmentId: link.environmentId,
-          threadId: item.threadId,
-          ...texts,
-          isBot: false,
-          launchedBy: launchedByBot ? "bot" : item.createdBy === "user" ? "user" : "unknown",
-          launcherBotThreadId: null,
-          launcherBotName: null,
-          instanceId: item.providerInstanceId,
-          provider: reviewField(item.providerInstanceId, 80),
-          model: reviewField(item.model, 120),
-          effort: null,
-          startedAt: earliest?.startedAt ?? earliest?.requestedAt ?? item.createdAt,
-          endedAt: latest?.completedAt ?? null,
-          // A thread still waiting on background work has not finished, whatever its last run says.
-          runStatus:
-            item.status === "waiting"
-              ? "waiting"
-              : (latest?.status ?? (item.status === "idle" ? "completed" : item.status)),
-          settled: item.settled,
-          archived: false,
-          pullRequests: [
-            ...openPrs,
-            ...Array.from({ length: otherCount }, (): DayReviewPullRequest => ({
-              url: "(not open)",
-              number: null,
-              state: "unknown",
-              watched: false,
-            })),
-          ],
-          isCodexReview:
-            item.providerInstanceId.toLowerCase().includes("codex") &&
-            ((firstUser?.text ?? "").startsWith(REVIEW_PREFIX) || /review/iu.test(item.title)),
-        } satisfies DayReviewThread;
+        const [first, last] = [Option.getOrUndefined(start), Option.getOrUndefined(end)];
+        return { item, start: first, end: last, read: readLinked(first, last) };
       }),
     { concurrency: 4 },
   );
+  const privateThreads = privateHere.onLinkedMachine(details.flatMap(({ read }) => read.said));
+  const threads = details.map(({ item, start, end, read }) => {
+    const firstUser = start?.items.find(
+      (entry) => entry.type === "user_message" || entry.createdBy === "user",
+    );
+    const endItems = end?.items ?? [];
+    const lastAnswer = endItems.findLast((entry) => entry.type === "assistant_message");
+    const fromOwner = endItems
+      .filter((entry) => isOwnersOwn(entry) && entry.itemId !== firstUser?.itemId)
+      .map((entry) => entry.text ?? "");
+    const runs = end?.recentRuns ?? [];
+    const latest = runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+    const earliest = runs.toSorted((left, right) => left.ordinal - right.ordinal)[0];
+    const openPrs = (item.pullRequests ?? []).map((pr): DayReviewPullRequest => ({
+      url: reviewField(pr.url, 300) ?? "(withheld)",
+      number: pr.number,
+      state: pr.state === null ? "unknown" : pr.state,
+      watched: pr.watching,
+    }));
+    // The list shows open pull requests only; the rest are counted with an unknown state.
+    const otherCount = Math.max(0, (item.pullRequestCount ?? openPrs.length) - openPrs.length);
+    unknownPrs += otherCount;
+    const launchedByBot =
+      item.delegatedFrom !== undefined ||
+      (item.createdBy === "agent" && item.creationSource === "mcp");
+    const texts = threadTexts(
+      {
+        title: item.title,
+        brief: firstUser?.text ?? "",
+        fromOwner,
+        report: lastAnswer?.text ?? "",
+      },
+      privateThreads.hiddenBy({
+        createdAt: Date.parse(item.createdAt),
+        said: read.whole ? read.said : null,
+        texts: [item.title, ...read.texts],
+      }),
+    );
+    return {
+      machine: link.label,
+      environmentId: link.environmentId,
+      threadId: item.threadId,
+      ...texts,
+      isBot: false,
+      launchedBy: launchedByBot ? "bot" : item.createdBy === "user" ? "user" : "unknown",
+      launcherBotThreadId: null,
+      launcherBotName: null,
+      instanceId: item.providerInstanceId,
+      provider: reviewField(item.providerInstanceId, 80),
+      model: reviewField(item.model, 120),
+      effort: null,
+      startedAt: earliest?.startedAt ?? earliest?.requestedAt ?? item.createdAt,
+      endedAt: latest?.completedAt ?? null,
+      // A thread still waiting on background work has not finished, whatever its last run says.
+      runStatus:
+        item.status === "waiting"
+          ? "waiting"
+          : (latest?.status ?? (item.status === "idle" ? "completed" : item.status)),
+      settled: item.settled,
+      archived: false,
+      pullRequests: [
+        ...openPrs,
+        ...Array.from({ length: otherCount }, (): DayReviewPullRequest => ({
+          url: "(not open)",
+          number: null,
+          state: "unknown",
+          watched: false,
+        })),
+      ],
+      isCodexReview:
+        item.providerInstanceId.toLowerCase().includes("codex") &&
+        ((firstUser?.text ?? "").startsWith(REVIEW_PREFIX) || /review/iu.test(item.title)),
+    } satisfies DayReviewThread;
+  });
   if (cappedReads > 0)
     gap("thread details", `${cappedReads} of the thread reads hit the linked collection cap`, true);
   if (failedReads > 0) gap("thread details", `${failedReads} thread reads failed`);

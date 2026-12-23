@@ -1,0 +1,198 @@
+import { OrchestrationV2ConversationMessageJson, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+import { nukoCardOfMessage } from "../botChat/answerMessage.ts";
+import { isClaimForgotten, readActiveControlRules } from "../memory/controlRules.ts";
+import { isKeptPrivate } from "../memory/privateText.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import type { HiddenBy } from "./types.ts";
+
+const LOOKBACK_MS = 14 * 86_400_000;
+const LINKED_LATE_MS = 3_600_000;
+const REPEATED_WORDS = 6;
+const SHORTEST_REPEAT = 4;
+const UNFINISHED = new Set(["queued", "preparing", "starting", "running", "waiting"]);
+
+const decodeMessage = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
+);
+
+export interface SaidMessage {
+  readonly id: string;
+  readonly text: string;
+  readonly at: number;
+  readonly byOwner: boolean;
+  readonly fromAgent: boolean;
+}
+
+export const readMessage = (payload: string): SaidMessage | null => {
+  const message = Option.getOrNull(decodeMessage(payload));
+  if (message === null) return null;
+  const { id, text, createdAt, createdBy, scheduledTaskId } = message;
+  return {
+    id,
+    text,
+    at: DateTime.toEpochMillis(createdAt),
+    byOwner: nukoIsOwnerMessage(message),
+    fromAgent:
+      scheduledTaskId === undefined &&
+      (createdBy === "agent" ||
+        message.senderThreadId !== undefined ||
+        message.linkedSender !== undefined),
+  };
+};
+
+const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+const runsOfWords = (words: ReadonlyArray<string>, length: number) =>
+  Array.from({ length: Math.max(0, words.length - length + 1) }, (_, index) =>
+    words.slice(index, index + length).join(" "),
+  );
+
+type Repeats = ReadonlyMap<number, ReadonlySet<string>>;
+
+const repeatsOf = (secrets: ReadonlyArray<string>): Repeats => {
+  const repeats = new Map<number, Set<string>>();
+  for (const words of secrets.map(wordsOf)) {
+    if (words.length < SHORTEST_REPEAT) continue;
+    const length = Math.min(REPEATED_WORDS, words.length);
+    const known = repeats.get(length) ?? new Set<string>();
+    for (const run of runsOfWords(words, length)) known.add(run);
+    repeats.set(length, known);
+  }
+  return repeats;
+};
+
+const isRepeated = (all: ReadonlyArray<Repeats>, text: string) => {
+  const words = wordsOf(text);
+  return all.some((repeats) =>
+    [...repeats].some(([length, known]) =>
+      runsOfWords(words, length).some((run) => known.has(run)),
+    ),
+  );
+};
+
+const readPrivate = Effect.fn("DayReview.readPrivate")(function* (
+  sql: SqlClient.SqlClient,
+  windowStart: string,
+) {
+  const since = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(windowStart) - LOOKBACK_MS));
+  const bots = yield* sql<{ readonly thread_id: string }>`
+    SELECT thread_id FROM orchestration_v2_projection_threads
+    WHERE json_extract(payload_json, '$.botConfig') IS NOT NULL
+  `;
+  const rules = (yield* Effect.forEach(bots, ({ thread_id }) =>
+    readActiveControlRules(sql, ThreadId.make(thread_id)),
+  )).flat();
+  const withheld = new Set(
+    rules.flatMap(({ excludedMessageIds }) =>
+      excludedMessageIds.map((id) => nukoCardOfMessage(id) ?? id),
+    ),
+  );
+  const isWithheld = ({ id }: SaidMessage) => withheld.has(nukoCardOfMessage(id) ?? id);
+  const isPrivate = (said: SaidMessage) =>
+    said.byOwner && (isKeptPrivate(said.text) || isWithheld(said));
+
+  const messages = yield* sql<{ readonly run_id: string | null; readonly payload_json: string }>`
+    SELECT run_id, payload_json FROM orchestration_v2_projection_messages
+    WHERE role = 'user' AND created_at > ${since}
+      AND json_extract(payload_json, '$.createdBy') = 'user'
+  `;
+  const runs = yield* sql<{
+    readonly run_id: string;
+    readonly status: string;
+    readonly completed_at: string | null;
+    readonly continues: string | null;
+  }>`
+    SELECT run_id, status, completed_at, COALESCE(
+      json_extract(payload_json, '$.restartContinuationOfRunId'),
+      json_extract(payload_json, '$.usageLimitContinuationOfRunId'),
+      json_extract(payload_json, '$.manualContinuationOfRunId')) AS continues
+    FROM orchestration_v2_projection_runs
+    WHERE completed_at IS NULL OR completed_at > ${since}
+  `;
+  const ends = new Map(
+    runs.map(({ run_id, status, completed_at }) => [
+      run_id,
+      UNFINISHED.has(status) ? Infinity : Date.parse(completed_at ?? "") || 0,
+    ]),
+  );
+  const continuedBy = Map.groupBy(runs, ({ continues }) => continues);
+  const endOf = (runId: string | null, seen = new Set<string | null>()): number =>
+    runId === null || seen.has(runId)
+      ? 0
+      : Math.max(
+          ends.get(runId) ?? 0,
+          ...(continuedBy.get(runId) ?? []).map(({ run_id }) => endOf(run_id, seen.add(runId))),
+        );
+  const secrets: Array<string> = [];
+  const turns: Array<{ readonly from: number; readonly to: number }> = [];
+  for (const { run_id, payload_json } of messages) {
+    const said = readMessage(payload_json);
+    if (said === null || !isPrivate(said)) continue;
+    secrets.push(said.text);
+    turns.push({ from: said.at, to: Math.max(said.at, endOf(run_id)) });
+  }
+  return {
+    rules,
+    isWithheld,
+    isPrivate,
+    inPrivateTurn: (at: number, lateMs = 0) =>
+      turns.some(({ from, to }) => from <= at && at <= to + lateMs),
+    repeats: [repeatsOf(secrets)],
+  };
+});
+
+interface ReviewedThread {
+  readonly createdAt: number;
+  readonly said: ReadonlyArray<SaidMessage | null> | null;
+  readonly texts: ReadonlyArray<string>;
+}
+
+export interface PrivateThreads {
+  readonly hiddenBy: (thread: ReviewedThread) => HiddenBy | null;
+  readonly onLinkedMachine: (said: ReadonlyArray<SaidMessage>) => PrivateThreads;
+}
+
+const judge = (known: Effect.Success<ReturnType<typeof readPrivate>>): PrivateThreads => ({
+  hiddenBy: ({ createdAt, said, texts }) => {
+    const read = said?.filter((one) => one !== null) ?? [];
+    if (said === null || read.length < said.length) return "unread";
+    if (read.some(({ byOwner, text }) => byOwner && isKeptPrivate(text))) return "own_words";
+    const received = read.filter(({ fromAgent }) => fromAgent).map(({ at }) => at);
+    if ([createdAt, ...received].some((at) => known.inPrivateTurn(at))) return "private_time";
+    const all = [...texts, ...read.map(({ text }) => text)];
+    if (read.some(known.isWithheld) || all.some((text) => isClaimForgotten(known.rules, text)))
+      return "forgotten";
+    return all.some((text) => isRepeated(known.repeats, text)) ? "repeated" : null;
+  },
+  onLinkedMachine: (said) =>
+    judge({
+      ...known,
+      inPrivateTurn: (at) => known.inPrivateTurn(at, LINKED_LATE_MS),
+      repeats: [...known.repeats, repeatsOf(said.filter(known.isPrivate).map(({ text }) => text))],
+    }),
+});
+
+const unreadable: PrivateThreads = { hiddenBy: () => "unread", onLinkedMachine: () => unreadable };
+
+export const makePrivateThreads = (sql: SqlClient.SqlClient, windowStart: string) =>
+  readPrivate(sql, windowStart).pipe(
+    Effect.map(judge),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("The nightly review could not read what is private.", { cause }).pipe(
+        Effect.as(unreadable),
+      ),
+    ),
+  );
+
+export const countHidden = (threads: ReadonlyArray<{ readonly hiddenBy?: HiddenBy | null }>) => {
+  const hidden: Partial<Record<HiddenBy, number>> = {};
+  for (const { hiddenBy } of threads)
+    if (hiddenBy != null) hidden[hiddenBy] = (hidden[hiddenBy] ?? 0) + 1;
+  return hidden;
+};

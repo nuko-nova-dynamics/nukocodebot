@@ -62,6 +62,7 @@ import {
   runDayReviewModelPass,
   triageDayReviewMachines,
 } from "./model.ts";
+import { makePrivateThreads } from "./privateThreads.ts";
 import { makeDayReviewRunner, withoutClaudeUnderManagedHooks } from "./routine.ts";
 import { ensureDayReviewTable, findDayReview, saveDayReview } from "./store.ts";
 import { ownerDayKey } from "./time.ts";
@@ -273,7 +274,7 @@ const baseInput = (
   ...overrides,
 });
 
-it.effect("sends no model any text of a thread with private words, wherever they stand", () =>
+it.effect("sends no model any text of a thread in which the owner said something private", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const MARK = "zebrafish";
@@ -285,16 +286,7 @@ it.effect("sends no model any text of a thread with private words, wherever they
       updatedAt: IN_WINDOW,
       payload: { botConfig: { enabled: true }, lineage: { parentThreadId: null } },
     });
-    const spots = [
-      "title",
-      "brief",
-      "owner",
-      "report",
-      "off-record",
-      "forgotten",
-      "middle",
-      "removed",
-    ] as const;
+    const spots = ["owner", "off-record", "forgotten", "middle", "removed"] as const;
     for (const spot of spots) {
       const id = `thread:${spot}`;
       const words = {
@@ -303,7 +295,7 @@ it.effect("sends no model any text of a thread with private words, wherever they
       }[spot as string];
       yield* insertThread(sql, {
         id,
-        title: spot === "title" ? kept : `${plain} ${spot}`,
+        title: `${plain} ${spot}`,
         updatedAt: IN_WINDOW,
         payload: {
           createdBy: "agent",
@@ -343,14 +335,9 @@ it.effect("sends no model any text of a thread with private words, wherever they
         yield* say("gone", "user", `${plain} ${MARK}`, 30, "run:gone");
         yield* say("gone-answer", "assistant", `Done, ${MARK}.`, 31, "run:gone");
       }
-      yield* say("brief", "user", spot === "brief" ? kept : plain, 1);
+      yield* say("brief", "user", plain, 1);
       yield* say("owner", "user", spot === "owner" ? kept : (words ?? plain), 2);
-      yield* say(
-        "report",
-        "assistant",
-        spot === "report" ? kept : spot === "removed" ? "Done." : `Done, ${MARK} too.`,
-        50,
-      );
+      yield* say("report", "assistant", spot === "removed" ? "Done." : `Done, ${MARK} too.`, 50);
     }
     yield* addMemoryControlRule(
       { botThreadId: ThreadId.make("thread:bot"), mode: "forget", claim: "lighthouse party" },
@@ -428,12 +415,11 @@ describe("day review collector", () => {
         SET payload_json = ${JSON.stringify({ modelSelection: { instanceId: "claude", model: "claude-opus-5-5" } })}
         WHERE run_id = 'run:worker'
       `;
-      const threads = yield* collectLocalThreads(sql, {
-        machine: "laptop",
-        environmentId: null,
-        windowStart: SINCE,
-        windowEnd: UNTIL,
-      });
+      const threads = yield* collectLocalThreads(
+        sql,
+        { machine: "laptop", environmentId: null, windowStart: SINCE, windowEnd: UNTIL },
+        yield* makePrivateThreads(sql, SINCE),
+      );
       assert.deepStrictEqual(
         threads.map((entry) => entry.threadId),
         ["thread:worker"],
