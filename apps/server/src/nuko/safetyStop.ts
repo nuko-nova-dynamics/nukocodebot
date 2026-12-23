@@ -2,16 +2,15 @@ import type {
   Options as ClaudeQueryOptions,
   SDKMessage,
   SDKResultMessage,
-  SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { OrchestrationV2ProviderThread } from "@t3tools/contracts";
+import type { ProviderAdapterTurnMessage } from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderDriverKind } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 export const NUKO_SAFETY_STOP_CODE = "safety_stop";
 export const NUKO_SAFETY_NOTICE_PREFIX = "nuko-safety-stop:";
-const ANY_MESSAGE = "*";
 
 export function nukoStayOnChosenModel<
   T extends Pick<ClaudeQueryOptions, "settings" | "env" | "extraArgs">,
@@ -219,41 +218,28 @@ export function makeNukoStepTracker(): NukoStepTracker {
   };
 }
 
-export type NukoSafetyPlan =
-  | { readonly do: "continue"; readonly at: string }
-  | { readonly do: "fresh" }
-  | { readonly do: "end"; readonly at: string | undefined; readonly mark: string | undefined };
-
-export function nukoSafetyPlan(input: {
-  readonly cut: NukoSafetyCut;
-  readonly continued: boolean;
-  readonly ownMessage: string | undefined;
-  readonly stoppedMessage: string | undefined;
-}): NukoSafetyPlan {
-  const { cut, continued, ownMessage, stoppedMessage } = input;
-  const onMessage = cut.after === "message" && ownMessage !== undefined;
-  if (!continued) {
-    if (!onMessage && cut.at !== undefined) return { do: "continue", at: cut.at };
-    if (onMessage && stoppedMessage !== undefined && stoppedMessage !== ownMessage)
-      return { do: "fresh" };
-  }
-  if (cut.after === "tool")
-    return { do: "end", at: cut.at, mark: cut.at === undefined ? ANY_MESSAGE : undefined };
-  return { do: "end", at: undefined, mark: ownMessage ?? ANY_MESSAGE };
-}
-
 export interface NukoSafetyEnd {
   readonly at: string | undefined;
-  readonly mark: string | undefined;
+  readonly leaves: "message" | "history" | undefined;
+}
+
+export type NukoSafetyPlan =
+  | { readonly do: "continue"; readonly at: string | undefined }
+  | ({ readonly do: "end" } & NukoSafetyEnd);
+
+export function nukoSafetyPlan(cut: NukoSafetyCut, continued: boolean): NukoSafetyPlan {
+  const at = cut.after === "tool" || !continued ? cut.at : undefined;
+  return !continued && (at !== undefined || cut.after === "message")
+    ? { do: "continue", at }
+    : { do: "end", at, leaves: at === undefined ? "history" : undefined };
 }
 
 export function nukoSafetyThreadFields(
   thread: OrchestrationV2ProviderThread,
   end: NukoSafetyEnd | undefined,
-  completed: boolean,
+  answered: boolean,
 ): Partial<Pick<OrchestrationV2ProviderThread, "nativeConversationHeadRef" | "nativeMetadata">> {
-  const { nukoStoppedMessage: before, ...metadata } = thread.nativeMetadata ?? {};
-  const mark = end?.mark;
+  const { nukoSafetyStop: before, ...metadata } = thread.nativeMetadata ?? {};
   return {
     ...(end?.at === undefined
       ? {}
@@ -264,15 +250,15 @@ export function nukoSafetyThreadFields(
             strength: "weak" as const,
           },
         }),
-    ...(mark !== undefined
-      ? { nativeMetadata: { ...metadata, nukoStoppedMessage: mark } }
-      : before !== undefined && completed
+    ...(end?.leaves !== undefined
+      ? { nativeMetadata: { ...metadata, nukoSafetyStop: end.leaves } }
+      : before !== undefined && answered
         ? { nativeMetadata: metadata }
         : {}),
   };
 }
 
-export function nukoModelName(model: string): string {
+function nukoModelName(model: string): string {
   const match = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2})(?!\d))?/u.exec(model);
   if (match === null) return model;
   const [, family, major, minor] = match;
@@ -291,17 +277,28 @@ export const nukoSafetyLines = {
         ? "The update it stopped on"
         : `The step it stopped on (${tools.join(", ")})`
     } was removed, and the thread is carrying on with the rest.`,
-  setAside: (model: string) =>
-    `${stoppedBy(model, "this thread twice")} The earlier conversation was set aside, and this message is answered on its own.`,
-  endedMessage: (model: string) =>
-    `${stoppedBy(model, "this message")} The message was left out of the conversation, so you can go on with your next one.`,
-  endedAgain: (model: string) =>
+  removedMessage: (model: string) =>
+    `${stoppedBy(model, "this message")} The message was left out of the conversation.`,
+  removedMessageAgain: (model: string) =>
+    `${stoppedBy(model, "this message too")} The earlier conversation was set aside, so your next message starts without it.`,
+  ended: (model: string) =>
     `${stoppedBy(model, "this turn again")} It ended here without the stopped part, so you can go on with your next message.`,
+  endedSetAside: (model: string) =>
+    `${stoppedBy(model, "this turn again")} The earlier conversation was set aside, so your next message starts without it.`,
+  endedUnopened: (model: string) =>
+    `${stoppedBy(model, "this turn")} The thread could not carry on from there, so send your next message.`,
   cannotRun: (model: string) =>
     `${nukoModelName(model)} could not answer, and this thread does not switch models by itself. Send the message again later, or pick another model.`,
 };
 
-export function nukoContinueText(cut: NukoSafetyCut, endedBackgroundWork: boolean): string {
+export function nukoContinueText(
+  cut: NukoSafetyCut,
+  background: boolean,
+  endedBackgroundWork: boolean,
+): string {
+  if (cut.after === "message" && !background) {
+    return "Nuko: the model's safety filter stopped the last message, so it was removed from this conversation. The model did not change. Do not try to get, restate or work around what it held. If earlier work here is unfinished and does not depend on it, carry on with that. In your answer, say in one line that the message was stopped and left out.";
+  }
   const step =
     cut.after === "tool"
       ? `your last step (${cut.tools.join(", ")}), so that step and its result were removed from this conversation`
@@ -323,22 +320,15 @@ export function nukoContinueText(cut: NukoSafetyCut, endedBackgroundWork: boolea
 }
 
 const SET_ASIDE_NOTE =
-  "Nuko: the model's safety filter kept stopping this thread, so the earlier conversation was set aside and you cannot see it. Answer the message above on its own, and ask if you need something from before.";
+  "\n\nNuko: the model's safety filter kept stopping this thread, so the earlier conversation was set aside and you cannot see it. Answer the message above on its own, and ask if you need something from before.";
 
 export const nukoWithSetAsideNote = (
-  message: SDKUserMessage,
-  uuid: SDKUserMessage["uuid"],
-): SDKUserMessage => {
-  const { content } = message.message;
-  return {
-    ...message,
-    ...(uuid === undefined ? {} : { uuid }),
-    message: {
-      ...message.message,
-      content: [
-        ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
-        { type: "text" as const, text: SET_ASIDE_NOTE },
-      ],
-    },
-  };
-};
+  message: ProviderAdapterTurnMessage,
+): ProviderAdapterTurnMessage =>
+  message.text.startsWith("/")
+    ? message
+    : {
+        ...message,
+        text: `${message.text.trimEnd()}${SET_ASIDE_NOTE}`,
+        nukoAddedLength: (message.nukoAddedLength ?? 0) + SET_ASIDE_NOTE.length,
+      };
