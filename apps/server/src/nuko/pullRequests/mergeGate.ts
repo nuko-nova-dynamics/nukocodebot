@@ -2,6 +2,7 @@ import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
 import { jobCovers, staysTheOwners } from "./jobCovers.ts";
+import { moneyNamesIn } from "./moneyNames.ts";
 import { renderOwnerText } from "../owner.ts";
 
 /**
@@ -609,6 +610,9 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       [file.path, file.previousPath ?? ""].some((path) => staysTheOwners(path, HELD_NAMES)),
     );
   const sensitive = input.files.flatMap((file) => {
+    const money = [file.path, file.previousPath ?? ""].filter((path) => moneyNamesIn(path) > 0);
+    if (money.length > 0)
+      return money.map((path) => ({ path, area: nukoSensitiveArea(path) ?? "money or giving" }));
     if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
     if (hasAnchoredTestProof && input.taskGrant?.kind === "owner" && isTestOnlyAccessFile(file)) {
       return [];

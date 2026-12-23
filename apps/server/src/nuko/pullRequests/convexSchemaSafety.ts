@@ -636,6 +636,8 @@ export const classifyConvexSchemaDiff = (
 
   const names = (tokens: ReadonlyArray<Token>) =>
     moneyNamesIn(tokens.map(({ value }) => value).join(" "));
+  const secretNames = (tokens: ReadonlyArray<Token>) =>
+    tokens.filter(({ value }) => holdsSecretName(value)).length;
   const escaped = (tokens: ReadonlyArray<Token>) =>
     tokens.filter(({ kind, value }) => kind === "string" && value.includes("\\")).length;
   if (names(headTokens) !== names(baseTokens)) return "unsafe";
@@ -696,5 +698,6 @@ export const classifyConvexSchemaDiff = (
     }
   }
 
-  return widened ? "widened" : "additive";
+  if (!widened) return "additive";
+  return secretNames(headTokens) === secretNames(baseTokens) ? "widened" : "unsafe";
 };

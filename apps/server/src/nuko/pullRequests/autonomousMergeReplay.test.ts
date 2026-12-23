@@ -228,7 +228,17 @@ export default defineSchema({
         tokens.replace("{ at: v.number() }", "{ at: v.optional(v.number()) }"),
       ),
     ).toBe("unsafe");
-    for (const name of ["donorId", "paymentStatus", "token", "apiKey"]) {
+    const wider = SPREAD_SCHEMA.replace("{ at: v.number() }", "{ at: v.optional(v.number()) }");
+    expect(classifyConvexSchemaDiff(SPREAD_SCHEMA, wider)).toBe("widened");
+    for (const added of ["apiToken", "apikey", "clientSecret"])
+      expect(
+        classifyConvexSchemaDiff(
+          SPREAD_SCHEMA,
+          wider.replace("kind: visitKind,", `kind: visitKind, ${added}: v.optional(v.string()),`),
+        ),
+        added,
+      ).toBe("unsafe");
+    for (const name of ["donorId", "paymentStatus", "token", "apiKey", "apikey"]) {
       const base = SPREAD_SCHEMA.replace("kind: visitKind,", `${name}: v.string(),`);
       const head = base.replace(`${name}: v.string(),`, `${name}: v.optional(v.string()),`);
       expect(classifyConvexSchemaDiff(base, head), name).toBe("unsafe");

@@ -18,7 +18,7 @@ const merges = (
   }).autoMerge;
 
 const COVERED = [
-  "src/auth/keyboardShortcuts.ts",
+  "src/auth/rememberMe.tsx",
   "src/auth/session.ts",
   "convex/crm/linksAccess.ts",
   "packages/ops/src/signin/clerk-oauth.ts",
@@ -72,6 +72,12 @@ it("keeps asking about money, giving, secrets, CI, DNS, migrations and the safet
     "src/auth/signingKey.ts",
     "src/auth/keys.ts",
     "src/auth/KEYS.ts",
+    "src/auth/apikey.ts",
+    "src/auth/ApiKEy.ts",
+    "src/auth/PRIVATEKEY.pem",
+    "src/auth/signing.keystore",
+    "src/auth/server.pem",
+    "src/auth/settings.json",
     "src/auth/route53/config.ts",
     "src/auth/cNaMe.ts",
     ".env",
@@ -138,4 +144,25 @@ it("says that a hold inside an approved job is the owner's decision, not an erro
     "It touches production config: vercel.json. Alex's yes to the job does not cover these files, so he decides. This is not an error: do not look for a way around it.",
   ]);
   assert.isUndefined(toFix);
+});
+
+it("keeps every file with a money, refund, giving or donor name with the owner, on every job", () => {
+  for (const path of [
+    "src/refunds.ts",
+    "src/paypal.ts",
+    "site/giving/list.tsx",
+    "src/Donors/export.ts",
+    "convex/donorAccess.test.ts",
+    "site/giving/list.test.ts",
+    "docs/refunds.md",
+  ])
+    for (const taskGrant of [
+      { kind: "owner" },
+      { kind: "bugfix" },
+    ] satisfies ReadonlyArray<MergeTaskGrant>) {
+      assert.isFalse(merges(path, taskGrant), `${taskGrant.kind} ${path}`);
+      assert.isFalse(merges("src/plain.ts", taskGrant, path), `${taskGrant.kind} moved ${path}`);
+    }
+  assert.isTrue(merges("src/plain.ts"));
+  assert.isTrue(merges("src/plain.ts", { kind: "bugfix" }));
 });
