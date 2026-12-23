@@ -866,7 +866,7 @@ const claimTokens = (text: string): ReadonlyArray<string> => {
     .replace(/\u0000(\d+)\u0000/gu, (_slot, index: string) => code[Number(index)] ?? "");
   return exactClaimKey(prose)
     .split(" ")
-    .map((token) => token.replace(/^[("'[]+|[.,;:!?)"'\]]+$/gu, ""))
+    .map((token) => token.replace(/^[("'“”‘’[]+|[.,;:!?)"'“”‘’\]]+$/gu, ""))
     .filter((token) => token !== "");
 };
 

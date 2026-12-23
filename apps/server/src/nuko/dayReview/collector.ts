@@ -803,7 +803,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       }),
     { concurrency: 4 },
   );
-  const privateThreads = privateHere.withWords(details.flatMap(({ read }) => read.said));
+  const privateThreads = privateHere.onLinkedMachine(details.flatMap(({ read }) => read.said));
   const threads = details.map(({ item, start, end, read }) => {
     const firstUser = start?.items.find(
       (entry) => entry.type === "user_message" || entry.createdBy === "user",

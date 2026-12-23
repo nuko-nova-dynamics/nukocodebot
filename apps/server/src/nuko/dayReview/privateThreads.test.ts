@@ -133,6 +133,12 @@ it.effect("forgotten: any Bot's forgotten claim, or a card whose answer is withh
       yield* bot("bot:a");
       yield* bot("bot:b");
       yield* worker("states", 9, PLAIN, "Note: the menu page uses the old header font.");
+      yield* worker(
+        "quotes",
+        9,
+        PLAIN,
+        "I checked the site for Mira, saw that “the menu page uses the old header font”, and left the footer, the colors and the photos alone.",
+      );
       yield* worker("shares", 9, PLAIN, "The menu has a new font. The old page header is gone.");
       yield* thread("resent", 9, { createdBy: "user" });
       yield* turn("resent", 14, "Blue", { message: { id: nukoQuestionAnswerMessageId("q1", 2) } });
@@ -152,7 +158,12 @@ it.effect("forgotten: any Bot's forgotten claim, or a card whose answer is withh
         },
         sql,
       );
-      assert.deepEqual(yield* hidden, { states: "forgotten", shares: null, resent: "forgotten" });
+      assert.deepEqual(yield* hidden, {
+        states: "forgotten",
+        quotes: "forgotten",
+        shares: null,
+        resent: "forgotten",
+      });
     }),
   ),
 );
@@ -195,6 +206,36 @@ it.effect("private_time: created or sent an agent's message while a private turn
       });
     }),
   ),
+);
+
+it.effect(
+  "private_time lasts an hour longer for a linked machine, which restamps queued messages",
+  () =>
+    run(
+      Effect.gen(function* () {
+        yield* bot("bot:a");
+        yield* turn("bot:a", 10, INCOGNITO);
+        const here = yield* makePrivateThreads(yield* SqlClient.SqlClient, SINCE);
+        const received = (threads: typeof here, hour: number, minute: number) =>
+          threads.hiddenBy({
+            createdAt: Date.parse(at(9)),
+            said: [
+              {
+                id: "a",
+                text: PLAIN,
+                at: Date.parse(at(hour, minute)),
+                byOwner: false,
+                fromAgent: true,
+              },
+            ],
+            texts: [],
+          });
+        const linked = here.onLinkedMachine([]);
+        assert.strictEqual(received(linked, 11, 45), "private_time");
+        assert.isNull(received(linked, 11, 55));
+        assert.isNull(received(here, 11, 45));
+      }),
+    ),
 );
 
 it.effect("private_time lasts while the private run is still queued", () =>
@@ -277,7 +318,7 @@ it.effect("takes six words in a row for a repeat, or a whole message of four or 
       const none = yield* makePrivateThreads(yield* SqlClient.SqlClient, SINCE);
       const repeated = (secret: string, text: string) => {
         const said = { id: "a", text: secret, at: 0, byOwner: true, fromAgent: false };
-        const known = none.withWords([said]);
+        const known = none.onLinkedMachine([said]);
         return known.hiddenBy({ createdAt: 0, said: [], texts: [text] }) === "repeated";
       };
       const long = "Don't tell anyone that the lighthouse opens for Mira in May";
