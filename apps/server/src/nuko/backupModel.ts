@@ -35,7 +35,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
 import { nukoAnswersHeldByStop } from "./botChat/stopHeld.ts";
 import { nukoCopyBotTurn } from "./botTurnNote.ts";
-import { NUKO_SAFETY_STOP_CODE } from "./safetyStop.ts";
+import { nukoHadSafetyStop } from "./safetyStop.ts";
 
 const latestCheck = (providers: ReadonlyArray<ServerProvider>) =>
   providers.reduce(
@@ -223,12 +223,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     if (run.userMessageId.startsWith(BACKUP_MESSAGE_PREFIX)) return;
     if (modelSelectionsEqual(run.modelSelection, backup)) return;
     const failure = latestRootProviderFailure(run, turnItems);
-    if (
-      failure === null ||
-      failure.class === "usage_limit" ||
-      failure.code === NUKO_SAFETY_STOP_CODE
-    )
-      return;
+    if (failure === null || failure.class === "usage_limit" || nukoHadSafetyStop(turnItems)) return;
     // A backup turned off for the Bot's project is off.
     if (Option.isSome(settings)) {
       const current = yield* settings.value.getSettings;

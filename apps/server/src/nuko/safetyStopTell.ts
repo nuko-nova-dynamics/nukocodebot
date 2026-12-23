@@ -14,17 +14,8 @@ import type * as ThreadManagementService from "../orchestration-v2/ThreadManagem
 import { nukoBotRoster } from "./botRoster.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { routineRunOwner } from "./routines/routineStore.ts";
-import { NUKO_SAFETY_NOTICE_PREFIX, NUKO_SAFETY_STOP_CODE } from "./safetyStop.ts";
+import { nukoSafetyLine } from "./safetyStop.ts";
 import { deliverNukoBotWake } from "./wakeDelivery.ts";
-
-const safetyLine = (item: OrchestrationV2TurnItem): string | undefined => {
-  if (item.type === "error")
-    return item.failure.code === NUKO_SAFETY_STOP_CODE ? item.failure.message : undefined;
-  return item.type === "system_notice" &&
-    item.nativeItemRef?.nativeId?.startsWith(NUKO_SAFETY_NOTICE_PREFIX) === true
-    ? item.message
-    : undefined;
-};
 
 export const makeNukoSafetyStopTeller = (deps: {
   readonly projections: ProjectionStore.ProjectionStoreV2["Service"];
@@ -70,7 +61,7 @@ export const makeNukoSafetyStopTeller = (deps: {
   return {
     onDomainEvent: (event: OrchestrationV2DomainEvent): Effect.Effect<void> => {
       if (event.type !== "turn-item.updated") return Effect.void;
-      const line = safetyLine(event.payload);
+      const line = nukoSafetyLine(event.payload);
       return line === undefined
         ? Effect.void
         : tell(event.payload, line).pipe(Effect.ignoreCause({ log: true }));

@@ -6498,7 +6498,7 @@ interface ActiveClaudeTurnContext {
     leaves?: NukoSafetyEnd["leaves"];
     readonly noted: boolean;
     removed?: Parameters<typeof nukoAddRemoved>[1];
-    told?: boolean;
+    toldBy?: string | undefined;
     withdrawn?: boolean;
     reopening?: Deferred.Deferred<void>;
   };
@@ -13965,7 +13965,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           yield* resetBackgroundTaskStateForNativeThreadProcess(live.nativeThreadId, { status });
         });
         const nukoSafetyThreadLeft = (context: ActiveClaudeTurnContext, completed: boolean) => {
-          const { end, leaves, noted, removed, told, withdrawn } = context.nukoSafety;
+          const { end, leaves, noted, removed, toldBy, withdrawn } = context.nukoSafety;
           const left = completed
             ? { at: undefined, leaves }
             : { at: end?.at, leaves: end?.leaves ?? leaves };
@@ -13975,8 +13975,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             noted,
             answered:
               ownTurn &&
-              (completed || (context.nativeMessageCursor !== null && withdrawn !== true)),
-            ...(told === true && left.leaves !== "history" ? {} : { removed }),
+              (completed ||
+                (context.nativeMessageCursor !== null &&
+                  !(withdrawn === true && toldBy === undefined))),
+            ...(toldBy !== undefined && left.leaves !== "history" ? {} : { removed }),
           });
         };
         const nukoEndTurn = Effect.fnUntraced(function* (input: {
@@ -14094,6 +14096,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ) {
           const { model } = context.nukoSafety.selection;
           const seen = live.nukoSteps.cut();
+          if (seen.refused.has(context.nukoSafety.toldBy ?? ""))
+            context.nukoSafety.toldBy = undefined;
           const background = isClaudeProviderContinuationTurn(context.input);
           const cut =
             seen.at !== undefined || (seen.after === "message" && !background)
@@ -14109,7 +14113,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 };
           if (cut.after === "tool") {
             context.nukoSafety.removed = nukoAddRemoved(context.nukoSafety.removed, cut);
-            context.nukoSafety.told = false;
+            context.nukoSafety.toldBy = undefined;
           }
           const plan = nukoSafetyPlan(cut, context.nukoSafety.continued);
           yield* clearUnansweredRequestWatch(context);
@@ -14168,6 +14172,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (ownMessage) {
             context.nukoSafety.leaves = again ? "history" : "message";
             context.nukoSafety.withdrawn = true;
+            context.nukoSafety.toldBy = undefined;
           }
           yield* nukoSafetyNotice(
             context,
@@ -14249,8 +14254,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             message.message.model !== "<synthetic>"
           ) {
             delete context.nukoSafety.end;
-            context.nukoSafety.told = true;
-            context.nukoSafety.withdrawn = false;
+            const { toldBy } = context.nukoSafety;
+            if (toldBy === undefined || live.nukoSteps.cut().refused.has(toldBy))
+              context.nukoSafety.toldBy = message.message.id;
           }
           const { model } = context.nukoSafety.selection;
           const swapped = nukoModelSwitch(message);

@@ -13,7 +13,6 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { nukoDreamIsolation } from "../memory/dream.ts";
-import { NUKO_SAFETY_STOP_CODE } from "../safetyStop.ts";
 
 const DREAM_FALLBACK_PREFIX = "nuko-dream-fallback:";
 
@@ -37,7 +36,7 @@ export const nukoDreamFallbackSelection = (input: {
   /** The message the occurrence's prompt started; a retry's own failure is never retried. */
   readonly occurrenceMessageId: string;
   readonly fallbackModel: ModelSelection | null | undefined;
-  readonly failureCode?: string | null | undefined;
+  readonly safetyStopped?: boolean | undefined;
   readonly consecutiveFailures?: number | undefined;
   /** Claude's managed hooks would see the dream's input; read only for a Claude fallback. */
   readonly claudeManagedHooks: () => boolean;
@@ -47,7 +46,7 @@ export const nukoDreamFallbackSelection = (input: {
   const { failedRun, fallbackModel } = input;
   if (!isDreamFallbackStatus(failedRun.status)) return null;
   if (failedRun.userMessageId !== input.occurrenceMessageId) return null;
-  if (fallbackModel == null || input.failureCode === NUKO_SAFETY_STOP_CODE) return null;
+  if (fallbackModel == null || input.safetyStopped === true) return null;
   const selection = resolveAdaptiveInferencePolicy({
     taskKind: "dream",
     modelSelection: fallbackModel,

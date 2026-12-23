@@ -6088,6 +6088,30 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("keeps the note of removed steps when the message carrying it is stopped too", () =>
+    Effect.gen(function* () {
+      const { h, nextPrompt } = yield* makeSafetyHarness;
+      const providerThread: OrchestrationV2ProviderThread = {
+        ...h.providerThread,
+        nativeMetadata: { nukoRemovedSteps: { tools: ["mcp__mail__send"], droppedMessage: false } },
+      };
+      const partlyRefused = (id: string) => [
+        F.streamDelta({ type: "message_start", message: { id, usage: {} } }),
+        F.assistantText("Partial", { messageId: id, model: chosen.model }),
+        F.streamDelta({ type: "message_delta", delta: { stop_reason: "refusal" }, usage: {} }),
+        ...refusedTurn,
+      ];
+      yield* h.startTurn("Stopped words.", { providerThread });
+      assert.include(yield* nextPrompt, "already run: mcp__mail__send");
+      yield* h.claude.emitAll([F.init(), echoed(h), ...partlyRefused("refused-1")]);
+      assert.include(yield* nextPrompt, "already run: mcp__mail__send");
+      yield* h.claude.emitAll([echoed(h), ...partlyRefused("refused-2")]);
+      yield* h.awaitTerminal(1);
+      yield* h.startTurn("What now?", { providerThread: h.lastProviderThread() });
+      assert.include(yield* nextPrompt, "already run: mcp__mail__send");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("ends the subagents of a process a stop replaces", () =>
     Effect.gen(function* () {
       const { h, nextPrompt } = yield* makeSafetyHarness;

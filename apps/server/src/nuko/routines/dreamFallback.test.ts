@@ -15,7 +15,6 @@ import {
   nukoDreamFallbackMessageId,
   nukoDreamFallbackSelection,
 } from "./dreamFallback.ts";
-import { NUKO_SAFETY_STOP_CODE } from "../safetyStop.ts";
 
 const opencode = ProviderInstanceId.make("opencode");
 const claude = ProviderInstanceId.make("claude");
@@ -90,7 +89,7 @@ describe("nightly dream fallback", () => {
   });
 
   it("never sends a prompt the safety filter stopped to the fallback model", () => {
-    assert.isNull(decide({ failureCode: NUKO_SAFETY_STOP_CODE }));
+    assert.isNull(decide({ safetyStopped: true }));
   });
 
   it("skips completed and interrupted runs and the retry itself", () => {

@@ -3,7 +3,7 @@ import type {
   SDKMessage,
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { OrchestrationV2ProviderThread } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderThread, OrchestrationV2TurnItem } from "@t3tools/contracts";
 import type { ProviderAdapterTurnMessage } from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderDriverKind } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -13,6 +13,18 @@ import { field, text } from "../orchestration-v2/unknownField.ts";
 
 export const NUKO_SAFETY_STOP_CODE = "safety_stop";
 export const NUKO_SAFETY_NOTICE_PREFIX = "nuko-safety-stop:";
+
+export const nukoSafetyLine = (item: OrchestrationV2TurnItem): string | undefined => {
+  if (item.type === "error")
+    return item.failure.code === NUKO_SAFETY_STOP_CODE ? item.failure.message : undefined;
+  return item.type === "system_notice" &&
+    item.nativeItemRef?.nativeId?.startsWith(NUKO_SAFETY_NOTICE_PREFIX) === true
+    ? item.message
+    : undefined;
+};
+
+export const nukoHadSafetyStop = (items: ReadonlyArray<OrchestrationV2TurnItem>): boolean =>
+  items.some((item) => nukoSafetyLine(item) !== undefined);
 
 export function nukoStayOnChosenModel<
   T extends Pick<ClaudeQueryOptions, "settings" | "env" | "extraArgs">,

@@ -1,3 +1,4 @@
+import { nukoHadSafetyStop } from "../safetyStop.ts";
 import * as ReadOutcome from "../readOutcome.ts";
 import { nukoChief, nukoIsBot } from "@t3tools/contracts";
 import {
@@ -1112,11 +1113,11 @@ const make = Effect.gen(function* () {
             ?.config
         : undefined;
       const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
-        turnItemTypes: ["error"],
+        turnItemTypes: ["error", "system_notice"],
         turnItemRunIds: [run.id],
       });
       const selection = nukoDreamFallbackSelection({
-        failureCode: latestRootProviderFailure(run, turnItems)?.code,
+        safetyStopped: nukoHadSafetyStop(turnItems),
         providers: providerList,
         failedRun: run,
         occurrenceMessageId: occurrence.messageId ?? "",

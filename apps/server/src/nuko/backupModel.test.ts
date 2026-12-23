@@ -43,7 +43,7 @@ import {
 } from "./backupModel.ts";
 import { nukoQuestionAnswerMessageId } from "./botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
-import { NUKO_SAFETY_STOP_CODE } from "./safetyStop.ts";
+import { NUKO_SAFETY_NOTICE_PREFIX, NUKO_SAFETY_STOP_CODE } from "./safetyStop.ts";
 
 const claude = ProviderInstanceId.make("claudeAgent");
 const codex = ProviderInstanceId.make("codex");
@@ -286,21 +286,61 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("never sends a turn the safety filter stopped to the backup model", () =>
-  Effect.gen(function* () {
-    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
-      "thread:backup-safety",
-      backup,
-    );
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
-      Effect.provide(registry({ signedIn: false })),
-    );
-    yield* send;
-    const stopped = yield* end("failed", "provider_error", undefined, NUKO_SAFETY_STOP_CODE);
-    yield* joined(backupModel.onRunSettled(settled(threadId, stopped.id, "failed")));
-    assert.lengthOf((yield* state).runs, 1);
-    assert.deepEqual((yield* state).modelSelection, main);
-  }).pipe(Effect.provide(layerTest)),
+it.effect.each(["stopped by the filter", "stopped, then failed in an outage"] as const)(
+  "never sends a turn to the backup model that was %s",
+  (kind) =>
+    Effect.gen(function* () {
+      const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+        `thread:backup-safety-${kind.length}`,
+        backup,
+      );
+      const events = yield* EventSink.EventSinkV2;
+      const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+        Effect.provide(registry({ signedIn: false })),
+      );
+      const run = yield* send;
+      const now = yield* DateTime.now;
+      if (kind !== "stopped by the filter")
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`notice:${run.id}`),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`notice:${run.id}`),
+                type: "system_notice",
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: {
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                  nativeId: `${NUKO_SAFETY_NOTICE_PREFIX}${run.id}`,
+                  strength: "weak",
+                },
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: "Stopped",
+                message: "Stopped",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+      const failed =
+        kind === "stopped by the filter"
+          ? yield* end("failed", "provider_error", undefined, NUKO_SAFETY_STOP_CODE)
+          : yield* end("failed", "transport_error");
+      yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+      assert.lengthOf((yield* state).runs, 1);
+      assert.deepEqual((yield* state).modelSelection, main);
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("leaves a Bot without a backup, a failed backup turn, or a stopped turn for Alex", () =>
