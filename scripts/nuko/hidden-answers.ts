@@ -28,8 +28,11 @@ interface Links {
   readonly continued: string | null;
   readonly results: ReadonlyArray<string>;
   readonly answeredBy: ReadonlyArray<{ readonly run: string; readonly textGoesBack: boolean }>;
-  readonly questions: ReadonlyArray<{ readonly from: string; readonly at: string }>;
+  readonly questions: ReadonlyArray<{ readonly from: string; readonly run: string }>;
+  readonly unsent: ReadonlyArray<string>;
 }
+
+type Asked = (asker: string, answering: string) => ReadonlyArray<string>;
 
 const RUNS = "orchestration_v2_projection_runs";
 const MESSAGES = "orchestration_v2_projection_messages";
@@ -150,14 +153,32 @@ export function hiddenAnswers(
             : [];
         }),
         questions: inputs.flatMap(({ sender, source, at }) =>
-          sender !== null && source === "mcp" ? [{ from: sender, at }] : [],
+          sender !== null && source === "mcp"
+            ? turnAt(sender, at).map((run) => ({ from: sender, run }))
+            : [],
+        ),
+        unsent: inputs.flatMap(
+          ({ message }) =>
+            /^nuko-list-only:shared-turn(?:-working)?:(.+)$/u.exec(message ?? "")?.[1] ?? [],
         ),
       };
       read.set(run, links);
       return links;
     };
 
-    const walk = (start: ReadonlyArray<string>, visit: (run: string) => boolean) => {
+    const resultsIn = (run: string, answers: Links["answeredBy"], asked: Asked) => [
+      ...linksOf(run).results,
+      ...answers.flatMap((answer) => asked(linksOf(run).thread, answer.run)),
+    ];
+    const cameFrom = (run: string, asked: Asked): ReadonlyArray<string> => {
+      const { continued, answeredBy } = linksOf(run);
+      return [...(continued === null ? [] : [continued]), ...resultsIn(run, answeredBy, asked)];
+    };
+    const walk = (
+      start: ReadonlyArray<string>,
+      before: (run: string) => ReadonlyArray<string>,
+      visit: (run: string) => boolean,
+    ) => {
       const seen = new Set<string>();
       const left = [...start];
       while (left.length > 0) {
@@ -165,32 +186,61 @@ export function hiddenAnswers(
         if (seen.has(run)) continue;
         seen.add(run);
         if (visit(run)) return true;
-        left.push(...cameFrom(run));
+        left.push(...before(run));
       }
       return false;
     };
     const askers = new Map<string, ReadonlyArray<string>>();
-    const askedIn = (asker: string, answering: string): ReadonlyArray<string> => {
-      const key = `${asker} ${answering}`;
-      const known = askers.get(key);
-      if (known !== undefined) return known;
-      askers.set(key, []);
-      const asking = new Set<string>();
-      walk([answering], (run) => {
-        for (const { from, at } of linksOf(run).questions)
-          if (from === asker) for (const turn of turnAt(asker, at)) asking.add(turn);
-        return false;
-      });
-      askers.set(key, [...asking]);
-      return [...asking];
-    };
-    const resultsIn = (run: string, answers: Links["answeredBy"]) => [
-      ...linksOf(run).results,
-      ...answers.flatMap((answer) => askedIn(linksOf(run).thread, answer.run)),
-    ];
-    const cameFrom = (run: string): ReadonlyArray<string> => {
-      const { continued, answeredBy } = linksOf(run);
-      return [...(continued === null ? [] : [continued]), ...resultsIn(run, answeredBy)];
+    const origins = new Map<string, ReadonlyArray<string>>();
+    const askedIn: Asked = (asker, answering) => {
+      const keyOf = (by: string, turn: string) => `${by} ${turn}`;
+      const open = [{ asker, answering }];
+      const opened = new Set([keyOf(asker, answering)]);
+      while (open.length > 0) {
+        const current = open.at(-1)!;
+        const key = keyOf(current.asker, current.answering);
+        if (askers.has(key)) {
+          open.pop();
+          continue;
+        }
+        let complete = true;
+        const asking = new Set<string>();
+        const missing: Array<(typeof open)[number]> = [];
+        const asked: Asked = (by, turn) => {
+          const known = askers.get(keyOf(by, turn));
+          if (known === undefined) complete = false;
+          if (known === undefined && !opened.has(keyOf(by, turn)))
+            missing.push({ asker: by, answering: turn });
+          return known ?? [];
+        };
+        const answeredLater = (run: string) =>
+          linksOf(run).unsent.flatMap((notice) =>
+            notice.endsWith(`:${current.asker}`)
+              ? [notice.slice(0, -current.asker.length - 1)]
+              : [],
+          );
+        walk(
+          [current.answering],
+          (run) => {
+            complete = true;
+            const known = origins.get(run) ?? cameFrom(run, asked);
+            if (complete) origins.set(run, known);
+            return [...known, ...answeredLater(run)];
+          },
+          (run) => {
+            for (const question of linksOf(run).questions)
+              if (question.from === current.asker) asking.add(question.run);
+            return missing.length > 0;
+          },
+        );
+        const next = missing[0];
+        if (next === undefined) askers.set(key, [...asking]);
+        else {
+          open.push(next);
+          opened.add(keyOf(next.asker, next.answering));
+        }
+      }
+      return askers.get(keyOf(asker, answering)) ?? [];
     };
     const isForOwner = (run: string) => {
       const seen = new Set<string>();
@@ -200,8 +250,17 @@ export function hiddenAnswers(
         const results = resultsIn(
           turn,
           answeredBy.filter((answer) => !answer.textGoesBack),
+          askedIn,
         );
-        if (byOwner || walk(results, (from) => linksOf(from).byOwner)) return true;
+        if (
+          byOwner ||
+          walk(
+            results,
+            (from) => cameFrom(from, askedIn),
+            (from) => linksOf(from).byOwner,
+          )
+        )
+          return true;
         turn = continued;
       }
       return false;

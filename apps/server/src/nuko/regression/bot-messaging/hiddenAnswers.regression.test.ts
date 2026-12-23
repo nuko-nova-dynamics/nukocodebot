@@ -216,4 +216,35 @@ describe("the script that finds answers the owner never saw", () => {
       assertFinds(["The opening is on Friday.", "stored as private"]),
     ),
   );
+
+  it.effect("#264 follows an answer a Bot sent after a notice that it had not gone out", () =>
+    story(
+      "after-notice",
+      routineStarts(guide, "Plan the opening week"),
+      ownerJoins(guide, "Which day?"),
+      messagesBot(guide, studio, "Which day works?", QUEUE),
+      Story.turnStarts(studio),
+      answers(guide, "I asked the studio."),
+      later,
+      ownerJoins(studio, "And the colour?"),
+      answers(studio, "Blue, on Friday."),
+      later,
+      Story.turnStarts(studio, /was not sent to a thread that asked you/),
+      Story.turnStarts(guide, /finished the turn your message started/),
+      answers(guide, "The studio will write."),
+      messagesBot(studio, guide, "Friday works.", QUEUE),
+      later,
+      answers(studio, "Sent it."),
+      Story.turnStarts(guide, /Friday works/),
+      answers(guide, "Checking the price."),
+      later,
+      backgroundWorkReports(guide, "Checking the price.", "PRICE_READ"),
+      Story.turnStarts(guide, /PRICE_READ/),
+      answers(guide, "It costs 40."),
+      later,
+      deliversReplies,
+      hides("It costs 40."),
+      assertFinds(["It costs 40.", "stored as private"]),
+    ),
+  );
 });
