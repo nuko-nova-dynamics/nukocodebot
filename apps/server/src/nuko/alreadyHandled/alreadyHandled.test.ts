@@ -192,6 +192,9 @@ describe("AlreadyHandled scorer, fallback classifier, service, and tool", () => 
         expect(overridden.primary?.instanceId).toBe("custom");
         expect(overridden.primary?.model).toBe("my-fast-model");
 
+        expect(scrubModelPromptText("Keep this private: the lighthouse plan", 200)).toBe(
+          "[withheld: private]",
+        );
         const scrubbed = scrubModelPromptText(
           "Guest: Jordan Taylor and PATIENT: ALEX KIM booking: WEB:84271 in Room: 412 with lowercase VIN 1hgcm82633a004352 and prescription plan at pharmacy",
           400,
