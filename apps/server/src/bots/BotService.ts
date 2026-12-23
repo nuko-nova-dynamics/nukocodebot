@@ -1397,9 +1397,11 @@ const make = Effect.gen(function* () {
               .pipe(Effect.orElseSucceed(() => null));
       if (event.type === "thread.run_settled" && nukoIsBot(thread)) {
         yield* flushWorkerReplies(thread.id);
-        yield* noteMessaged(thread.id, event.runId, event.occurredAt).pipe(
-          Effect.ignoreCause({ log: true }),
-        );
+        const outboxReportsReply = recovered && event.outcome === "completed";
+        if (!outboxReportsReply)
+          yield* noteMessaged(thread.id, event.runId, event.occurredAt).pipe(
+            Effect.ignoreCause({ log: true }),
+          );
       }
       const leaderId = thread?.groupedUnderThreadId;
       const settledThread = event.type === "thread.run_settled" ? event.threadId : null;
