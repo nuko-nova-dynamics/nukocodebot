@@ -70,6 +70,8 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
       Effect.provide(
         Layer.mergeAll(
           Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+            eventLogId: "test-event-log",
+            holdsCursor: () => true,
             latestApplicationSequence: Effect.succeed(0),
             streamApplicationEvents: () => Stream.fromIterable(events),
           }),

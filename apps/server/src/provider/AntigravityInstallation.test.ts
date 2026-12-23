@@ -101,6 +101,7 @@ interface HarnessOptions {
     request: HttpClientRequest.HttpClientRequest,
   ) => HttpClientResponse.HttpClientResponse;
   readonly platform?: NodeJS.Platform;
+  readonly arch?: NodeJS.Architecture; // nuko: for the 16 KiB page test.
   readonly path?: string;
   readonly previous?: boolean;
   readonly fileSystem?: FileSystem.FileSystem;
@@ -124,10 +125,11 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
   const baseDir =
     options.baseDir ?? (yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-test-" }));
   const platform = options.platform ?? hostPlatform;
+  const arch = options.arch ?? "x64"; // nuko:
   const archive = options.archive ?? completeArchive;
   const asset =
     options.asset === undefined ? yield* releaseAsset(archive, platform) : options.asset;
-  const managedDirectory = path.join(baseDir, "tools", "antigravity-acp", `${platform}-x64`);
+  const managedDirectory = path.join(baseDir, "tools", "antigravity-acp", `${platform}-${arch}`);
   if (options.baseDir === undefined && HostProcess.Platform.defaultValue() !== "win32") {
     const versionsDir = path.join(managedDirectory, "versions");
     yield* Effect.addFinalizer(() =>
@@ -186,7 +188,7 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
       : (effect) => effect,
     Effect.provideService(FileSystem.FileSystem, trackedFs),
     Effect.provideService(HostProcess.Platform, platform),
-    Effect.provideService(HostProcess.Architecture, "x64"),
+    Effect.provideService(HostProcess.Architecture, arch),
     Effect.provideService(HostProcess.Environment, { PATH: options.path ?? "" }),
     Effect.provideService(ModelManifest.ModelManifest, {
       current: options.manifest ?? Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),

@@ -4386,6 +4386,7 @@ export default function ChatView(props: ChatViewProps) {
               originTitle={originLink?.title ?? null}
               originDescription={originLink?.description ?? null}
               onOpenOrigin={openOriginStable}
+              onOpenThread={onOpenRelatedThreadStable} // nuko:
               rightPanelOpen={inlineRightPanelOwnsTitleBar}
               // A pop-out is pinned to its thread, so its project is a label there.
               {...(poppedOut ? {} : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}

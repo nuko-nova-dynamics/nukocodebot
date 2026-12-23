@@ -74,6 +74,8 @@ interface ChatHeaderProps {
   /** How it came from there, for the link's tooltip and accessible name. */
   originDescription: string | null;
   onOpenOrigin: () => void;
+  /** nuko: opens the Bot a worker belongs to. */
+  onOpenThread?: ((threadId: ThreadId) => void) | undefined;
   rightPanelOpen: boolean;
   /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
   onNewThreadInProject?: (() => void) | undefined;
@@ -103,6 +105,7 @@ export const ChatHeader = memo(function ChatHeader({
   originTitle,
   originDescription,
   onOpenOrigin,
+  onOpenThread, // nuko:
   rightPanelOpen,
   onNewThreadInProject,
   onOpenProjectSettings,
@@ -346,7 +349,7 @@ export const ChatHeader = memo(function ChatHeader({
                   <button
                     type="button"
                     aria-label={gt`Open ${{ bot: workerOfBot.title }}`}
-                    onClick={() => onOpenThread(workerOfBot.id)}
+                    onClick={() => onOpenThread?.(workerOfBot.id)}
                     onContextMenu={(event) => {
                       event.preventDefault();
                       event.stopPropagation();

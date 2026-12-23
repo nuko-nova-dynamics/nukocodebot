@@ -15,10 +15,10 @@ import {
   workerStatus,
   type BotWorkersBoard,
 } from "@t3tools/client-runtime/state/thread-grouping";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { environmentThreadShells } from "../../state/threads";
-import { resolveThreadListRowStatus } from "../threads/threadList";
 
 /** A Bot's workers by what each needs, from the quiet shells so streaming doesn't re-render. */
 export function useBotBoard(botRef: ScopedThreadRef): BotWorkersBoard<EnvironmentThreadShell> {

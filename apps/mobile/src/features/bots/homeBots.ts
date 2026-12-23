@@ -13,8 +13,8 @@ import {
   groupBots,
   workerStatus,
 } from "@t3tools/client-runtime/state/thread-grouping";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 
-import { resolveThreadListRowStatus } from "../threads/threadList";
 import { type NukoHomeBotInfo, nukoHomeBots } from "../nuko/nukoHomeRows"; // nuko:
 
 export interface HomeBotRow {

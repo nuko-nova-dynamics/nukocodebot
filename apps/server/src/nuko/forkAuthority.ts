@@ -1,6 +1,8 @@
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { HandoffHistoryItem } from "../orchestration-v2/ProjectionStore.ts";
 
-const nukoTypedByPerson = (item: OrchestrationV2TurnItem): boolean =>
+// Only tool rows are ever left unread, so an unread row is never a message.
+const nukoTypedByPerson = (item: HandoffHistoryItem): boolean =>
+  "unread" in item ||
   item.type !== "user_message" ||
   item.idleCompaction !== undefined ||
   (item.createdBy === "user" &&
@@ -13,5 +15,5 @@ const nukoTypedByPerson = (item: OrchestrationV2TurnItem): boolean =>
 
 export const nukoForcePortableFork = (input: {
   readonly execution: "native_fork" | "portable_context" | null;
-  readonly history: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly history: ReadonlyArray<HandoffHistoryItem>;
 }): boolean => input.execution === "native_fork" && !input.history.every(nukoTypedByPerson);

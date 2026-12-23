@@ -324,7 +324,7 @@ function historicalMessages(
 export function renderThreadSummaryHandoff(input: {
   readonly sourceThreadId: ThreadId;
   readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal" | "status">>;
-  readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly items: ReadonlyArray<HandoffHistoryItem>;
   readonly budget: number;
   readonly recipientThreadId?: ThreadId | undefined; // nuko:
 }): string {
@@ -335,6 +335,7 @@ export function renderThreadSummaryHandoff(input: {
       coveredRunOrdinals: visibleDeltaRunOrdinals(input, input.items),
       items: input.items,
     }),
+    omittedItems: input.items.filter((item) => "unread" in item).length,
     budget: input.budget,
   });
   return `Context handoff (full_thread_summary):\n${renderHistory(selected.messages, selected.context)}`;

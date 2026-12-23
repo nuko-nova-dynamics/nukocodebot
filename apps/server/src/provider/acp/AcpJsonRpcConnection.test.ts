@@ -373,7 +373,7 @@ describe("AcpSessionRuntime", () => {
       const error = yield* runtime.start().pipe(Effect.flip);
       assert.instanceOf(error, EffectAcpErrors.AcpProcessExitedError);
       expect(error.code).toBe(1);
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("drains large stderr output and keeps auth-sized logging chunks", () =>
