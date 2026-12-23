@@ -2742,65 +2742,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
-  // nuko: a draft change that starts by itself leaves the owner's other held messages alone.
-  it.effect("starting a held draft change keeps the other held messages held", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("runtime-held-draft-change");
-      const changeId = MessageId.make("nuko-draft-reply:runtime-held");
-      const laterId = MessageId.make(`${threadId}:later`);
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`${threadId}:create`),
-        createdBy: "user",
-        creationSource: "web",
-        threadId,
-        projectId: ProjectId.make("runtime-held-draft-change-project"),
-        title: "Held draft change",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      for (const messageId of [MessageId.make(`${threadId}:first`), changeId, laterId]) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:send:${messageId}`),
-          messageId,
-          threadId,
-          createdBy: "user",
-          creationSource: "web",
-          text: "Shorter, please",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-        });
-      }
-      yield* orchestrator.dispatch({
-        type: "thread.stop",
-        commandId: CommandId.make(`${threadId}:stop`),
-        threadId,
-      });
-      const runFor = (messageId: MessageId) =>
-        orchestrator
-          .getThreadProjection(threadId)
-          .pipe(Effect.map(({ runs }) => runs.find((run) => run.userMessageId === messageId)));
-      const change = yield* runFor(changeId);
-      assert.isTrue(change?.queueHeld);
-      assert.isTrue((yield* runFor(laterId))?.queueHeld);
-      yield* orchestrator.dispatch({
-        type: "queued-run.start",
-        commandId: CommandId.make(`${threadId}:start-change`),
-        threadId,
-        runId: change!.id,
-      });
-      assert.isNotTrue((yield* runFor(changeId))?.queueHeld);
-      const later = yield* runFor(laterId);
-      assert.equal(later?.status, "queued");
-      assert.isTrue(later?.queueHeld);
-    }).pipe(Effect.provide(Layer.fresh(layerTest))),
-  );
-
   it.effect("dismisses message-capable questions directly and while settling", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

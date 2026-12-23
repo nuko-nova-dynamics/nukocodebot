@@ -93,8 +93,6 @@ import {
   closeQuestionRow,
   endChangeRow,
   findChangingQuestion,
-  listChangingQuestions,
-  pauseChangeRow,
   type QuestionChange,
   decideProposalRow,
   ensureBotChatTables,
@@ -323,15 +321,13 @@ export class NukoBotChat extends Context.Service<
       readonly messageId: string;
       readonly draft: NukoBotDraft;
     }) => Effect.Effect<NukoBotDraft, NukoBotChatError>;
-    readonly endChange: (
+    readonly keepDraft: (
       questionId: string,
       changeId: string,
-      seen: Parameters<typeof endChangeRow>[3],
     ) => Effect.Effect<void, NukoBotChatError>;
-    readonly pauseChange: (
+    readonly dropUnsavedChange: (
+      questionId: string,
       changeId: string,
-      runId: string | null,
-      requestRunId: string | null,
     ) => Effect.Effect<void, NukoBotChatError>;
     readonly changedDraft: (
       botThreadId: ThreadId,
@@ -387,7 +383,6 @@ export class NukoBotChat extends Context.Service<
           readonly answers: ReadonlyArray<NukoStoredQuestion>;
           readonly unplaced: ReadonlyArray<NukoStoredQuestion>;
           readonly chiefReview: ReadonlyArray<NukoStoredQuestion>;
-          readonly changing: ReadonlyArray<NukoStoredQuestion>;
         },
         NukoBotChatError
       >;
@@ -860,7 +855,7 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
       : {}),
     ...(row.multi_select === 1 ? { multiSelect: true } : {}),
     ...(draft === null ? {} : { draft }),
-    ...(change === null || change.pausedRunId !== undefined || row.status !== "open"
+    ...(change === null || row.status !== "open"
       ? {}
       : { change: { id: change.messageId, at: change.at } }),
     ...(replaces === null ? {} : { replaces }),
@@ -1706,7 +1701,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     ).pipe(Effect.mapError(() => failure("Your answer could not be saved. Try again.")));
     const after = (yield* readQuestion(input.questionId)) ?? row;
     if (!won && after.status === "open" && input.answeredBy === undefined) {
-      return yield* failure("The Bot is changing this draft. Keep it as it was to send it now.");
+      return yield* failure(
+        "You asked the Bot to change this draft. Keep it as it was to send it now.",
+      );
     }
     if (won) yield* notify(input.threadId);
     const stored = parseAnswer(after.answer_json);
@@ -1735,23 +1732,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       return shown;
     },
   );
-  const endChange: NukoBotChat["Service"]["endChange"] = Effect.fn("NukoBotChat.endChange")(
-    function* (questionId, changeId, seen) {
-      const ended = yield* endChangeRow(sql, questionId, changeId, seen).pipe(
+  const endChange = (onlyUnsaved: boolean) =>
+    Effect.fn("NukoBotChat.endChange")(function* (questionId: string, changeId: string) {
+      const ended = yield* endChangeRow(sql, questionId, changeId, onlyUnsaved).pipe(
         Effect.mapError(unreadable),
       );
       const row = ended ? yield* readQuestion(questionId) : null;
       if (row !== null) yield* notify(ThreadId.make(row.bot_thread_id));
-    },
-  );
-  const pauseChange: NukoBotChat["Service"]["pauseChange"] = Effect.fn("NukoBotChat.pauseChange")(
-    function* (changeId, runId, requestRunId) {
-      const row = yield* pauseChangeRow(sql, changeId, runId, requestRunId).pipe(
-        Effect.mapError(unreadable),
-      );
-      if (row !== null) yield* notify(ThreadId.make(row.bot_thread_id));
-    },
-  );
+    });
   const changing = Effect.fnUntraced(function* (botThreadId: ThreadId, changeId: string) {
     const row = yield* findChangingQuestion(sql, changeId).pipe(Effect.mapError(unreadable));
     const change = parseJson<QuestionChange>(row?.change_json ?? null);
@@ -1902,10 +1890,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       listUndeliveredQuestions(sql),
       listUnanchoredQuestions(sql),
       listChiefReviewQuestions(sql),
-      listChangingQuestions(sql),
     ]).pipe(
-      Effect.map(([answers, unplaced, chiefReview, changing]) => ({
-        changing: changing.map(storedOf),
+      Effect.map(([answers, unplaced, chiefReview]) => ({
         answers: answers.map(storedOf),
         unplaced: unplaced.map(storedOf),
         chiefReview: chiefReview.map(storedOf),
@@ -2115,8 +2101,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }),
     recordAnswer,
     beginChange,
-    endChange,
-    pauseChange,
+    keepDraft: endChange(false),
+    dropUnsavedChange: endChange(true),
     changedDraft,
     dismissQuestion,
     closeQuestion,

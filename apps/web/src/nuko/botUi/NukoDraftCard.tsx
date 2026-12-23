@@ -840,10 +840,20 @@ export function NukoDraftCard(props: {
       {open && changing ? (
         <div className="flex items-center justify-end gap-2 pt-0.5" aria-live="polite">
           <span className="me-auto text-sm text-muted-foreground">
-            <T context="a Bot's draft card: the Bot rewrites the draft as the owner asked; Send is off meanwhile">
-              The Bot is changing it
-            </T>
+            {error ?? (
+              <T context="a Bot's draft card: the owner asked the Bot to change the draft; Send is off until the new version arrives or the owner keeps the draft">
+                You asked for a change. Send comes back with the new version.
+              </T>
+            )}
           </span>
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={!canOperate || busy}
+            onClick={() => reply(NUKO_DRAFT_DISCARD_ANSWER)}
+          >
+            <T context="button on a Bot's email or message draft card: do not send it">Discard</T>
+          </Button>
           <Button
             size="xs"
             variant="ghost-muted"

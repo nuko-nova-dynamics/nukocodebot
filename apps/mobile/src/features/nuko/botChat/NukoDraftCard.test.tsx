@@ -173,6 +173,7 @@ vi.mock("./botChatState", () => ({
     retryAnswer: { kind: "retry" },
     replyToQuestion: { kind: "reply" },
     dismissQuestion: { kind: "dismiss" },
+    keepDraft: { kind: "keep" },
     questionState: () => Symbol("question-state"),
   },
 }));
@@ -356,6 +357,20 @@ describe("NukoDraftCard (mobile)", () => {
     const text = version("draft-new-text", { body: "Hi Dana" });
     expect(text.container.innerHTML).toMatch(/Hide changes/);
     text.unmount();
+  });
+
+  it("offers only Keep and Discard while a change is asked for", async () => {
+    const asked = card({ change: { id: "change-1", at: "2026-12-09T02:02:00.000Z" } });
+    const ui = mount(asked);
+    expect(ui.container.textContent).toContain("You asked for a change.");
+    for (const label of ["Send", "Edit", "Reply"]) expect(ui.button(label)).toBeUndefined();
+    await ui.press("Keep it as it was");
+    await ui.press("Discard");
+    expect(mocks.answers).toMatchObject([
+      { questionId: "draft-1", changeId: "change-1" },
+      { questionId: "draft-1", answer: NUKO_DRAFT_DISCARD_ANSWER },
+    ]);
+    ui.unmount();
   });
 
   it("answers Discard with the discard option", async () => {

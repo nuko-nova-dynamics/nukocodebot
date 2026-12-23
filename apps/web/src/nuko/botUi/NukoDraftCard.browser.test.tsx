@@ -342,14 +342,26 @@ describe("Bot draft card", () => {
         },
       ]),
     );
-    await expect.element(page.getByText("The Bot is changing it")).toBeVisible();
+    await expect.element(page.getByText(/^You asked for a change\./)).toBeVisible();
     await expect.element(send).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Discard" })).toBeEnabled();
     await expect.element(page.getByRole("textbox", { name: "Email body" })).toBeDisabled();
     await userEvent.click(page.getByRole("button", { name: "Keep it as it was" }));
     await expect.element(send).toBeEnabled();
     await expect
       .element(page.getByRole("textbox", { name: "Email body" }))
       .toHaveValue("Hi Dana, yes.");
+  });
+
+  it("discards an email while a change is asked for", async () => {
+    await using ctx = await openDraftChat("bot-draft-asked", {
+      ...draftCard("draft-asked"),
+      change: { id: "change-1", at: "2026-12-09T15:02:00.000Z" },
+    });
+    await userEvent.click(page.getByRole("button", { name: "Discard" }));
+    await vi.waitFor(() =>
+      expect(ctx.answers).toMatchObject([{ questionId: "draft-asked", answer: { option: 1 } }]),
+    );
   });
 
   it("says what holds a change back, and keeps Alex's words", async () => {

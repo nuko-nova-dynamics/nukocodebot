@@ -418,9 +418,6 @@ export function nukoQuestionAnswerQuestionId(messageId: string): string | null {
 
 const NUKO_DRAFT_CHANGE_MESSAGE_PREFIX = "nuko-draft-reply:";
 
-export const nukoIsCardMessage = (messageId: string) =>
-  nukoIsQuestionAnswerMessage(messageId) || messageId.startsWith(NUKO_DRAFT_CHANGE_MESSAGE_PREFIX);
-
 export function nukoDraftChangeWords(message: {
   readonly id: string;
   readonly text: string;

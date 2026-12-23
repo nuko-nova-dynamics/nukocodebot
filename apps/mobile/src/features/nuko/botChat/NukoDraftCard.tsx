@@ -1154,10 +1154,12 @@ export function NukoDraftCard(props: {
         ) : null}
         {open && changing ? (
           <View className="items-center gap-1" accessibilityLiveRegion="polite">
-            <Text className="text-base text-foreground-muted">
-              <T context="a Bot's draft card: the Bot rewrites the draft as the owner asked; Send is off meanwhile">
-                The Bot is changing it
-              </T>
+            <Text className="px-1 text-center text-base text-foreground-muted">
+              {error ?? (
+                <T context="a Bot's draft card: the owner asked the Bot to change the draft; Send is off until the new version arrives or the owner keeps the draft">
+                  You asked for a change. Send comes back with the new version.
+                </T>
+              )}
             </Text>
             <Button
               tone="text"
@@ -1168,6 +1170,16 @@ export function NukoDraftCard(props: {
                   "button on a Bot's draft card: stop waiting for the Bot's new version, so the draft can be sent as it is",
               })`Keep it as it was`}
               onPress={() => void keepAsItWas()}
+            />
+            <Button
+              tone="text"
+              fullWidth
+              disabled={!canOperate || busy}
+              accessibilityHint={guard.hint}
+              label={gt({
+                context: "button on a Bot's email or message draft card: do not send it",
+              })`Discard`}
+              onPress={() => guard.press(() => reply(NUKO_DRAFT_DISCARD_ANSWER))}
             />
           </View>
         ) : open ? (
