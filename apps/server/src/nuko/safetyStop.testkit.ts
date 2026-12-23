@@ -1,4 +1,8 @@
-export type Entry = { readonly uuid: string; readonly parentUuid?: string | null };
+export type Entry = {
+  readonly uuid: string;
+  readonly parentUuid?: string | null;
+  readonly compactMetadata?: object;
+};
 
 export const transcript = (...entries: ReadonlyArray<Entry>) =>
   entries.map((entry, index) => ({ parentUuid: entries[index - 1]?.uuid ?? null, ...entry }));

@@ -6049,6 +6049,35 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("recovers a wake stopped while the thread was idle, before its turn attached", () =>
+    Effect.gen(function* () {
+      const { h, record, send, reply, nextPrompt } = yield* makeSafetyHarness();
+      yield* send("Run it in the background.");
+      yield* h.claude.emitAll([F.init(), echoed(h), wakeTaskStarted, turnOneResult]);
+      yield* h.awaitTerminal(1);
+      yield* record(
+        transcript(
+          said("one"),
+          answered("a", {}),
+          said("report"),
+          called("w", "Write", "w", {}, "refusal"),
+          returned("ran", "w"),
+          ...refusal(),
+        ),
+      );
+      yield* h.claude.emitAll([wakeNotification, F.init(), ...refusedTurn.slice(0, 3)]);
+      yield* h.awaitContinuation(1);
+      yield* h.startWakeTurn(undefined, { providerThread: h.lastProviderThread() });
+      const continued = yield* nextPrompt;
+      assert.include(continued, "a background update");
+      assert.include(continued, "already run: Write");
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, "a");
+      assert.lengthOf(h.harness.terminals(), 1);
+      assert.equal((yield* reply()).status, "completed");
+      assert.lengthOf(h.harness.terminals(), 2);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("reads the session only after Claude Code has exited", () =>
     Effect.gen(function* () {
       const waiting = yield* Deferred.make<void>();

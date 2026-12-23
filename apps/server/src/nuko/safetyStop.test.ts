@@ -14,6 +14,7 @@ import {
 } from "./safetyStop.testkit.ts";
 
 const thinking = answered("thinking", { type: "thinking" }, "refused", null);
+const pieceType = (entry: object) => ("type" in entry ? entry.type : undefined);
 const pieces: Record<string, (id: string) => ReadonlyArray<Entry>> = {
   prompt: (id) => [said(id)],
   meta: (id) => [said(id, { isMeta: true })],
@@ -43,15 +44,30 @@ const pieces: Record<string, (id: string) => ReadonlyArray<Entry>> = {
 it("cuts every order of entries after an answer to a whole, unflagged conversation", () => {
   const names = Object.keys(pieces);
   const wrong: Array<string> = [];
-  const check = (order: ReadonlyArray<string>, ending: ReadonlyArray<Entry>) => {
+  const check = (order: ReadonlyArray<string>, ending: ReadonlyArray<Entry>, preserved = false) => {
     const groups = order.map((name, index) => pieces[name]!(`${name}${index}`));
-    const entries = transcript(said("one"), answered("a", {}), ...groups.flat(), ...ending);
+    const uuids = groups
+      .flat()
+      .flatMap((entry) => (pieceType(entry) === "progress" ? [] : [entry.uuid]));
+    const compactMetadata = { preservedMessages: { anchorUuid: "summary", uuids } };
+    const summary = said("summary", { isCompactSummary: true });
+    const entries = transcript(
+      said("one"),
+      answered("a", {}),
+      ...groups.flat(),
+      ...(preserved ? [{ ...boundary, compactMetadata }, summary] : []),
+      ...ending,
+    );
     const lastCall = order.findLastIndex((name) => name === "call" || name === "parallel");
     const removed = new Set(
       [...groups.slice(Math.max(lastCall, 0)).flat(), ...ending].map(({ uuid }) => uuid),
     );
     const cut = nukoSafetyCut(entries);
     const byUuid = new Map(entries.map((entry) => [entry.uuid, entry]));
+    if (preserved)
+      uuids.forEach((uuid, index) =>
+        byUuid.set(uuid, { uuid, parentUuid: uuids[index - 1] ?? "summary" }),
+      );
     const reached = new Set<string>();
     for (let at = cut?.at; at != null; at = byUuid.get(at)?.parentUuid ?? undefined)
       reached.add(at);
@@ -63,19 +79,20 @@ it("cuts every order of entries after an answer to a whole, unflagged conversati
     const named =
       lastCall < 0 ? [] : groups[lastCall]!.filter(({ uuid }) => !uuid.endsWith("result"));
     if (
-      !reached.has("a") ||
+      !reached.has(preserved ? "summary" : "a") ||
       [...removed].some((uuid) => reached.has(uuid)) ||
       entries.some(
         ({ uuid }) => byUuid.has(`${uuid}-result`) && reached.has(uuid) && !kept(`${uuid}-result`),
       ) ||
       cut?.tools.join() !== [...named.map(({ uuid }) => uuid), ...refusedRan].join()
     )
-      wrong.push(order.join(" > "));
+      wrong.push(`${order.join(" > ")}${preserved ? " (preserved)" : ""}`);
   };
   const grow = (order: ReadonlyArray<string>) => {
     check(order, refusal());
     if (order.length === 5) return;
     check(order, [thinking, ...refusal()]);
+    check(order, refusal(), true);
     for (const name of names) grow([...order, name]);
   };
   grow([]);
@@ -126,21 +143,26 @@ it("names a refused call only when it really ran", () => {
 });
 
 it.each([
-  { name: "a plain compaction", compactMetadata: {}, at: "summary" },
-  {
-    name: "one that preserved messages",
-    compactMetadata: { preservedMessages: { uuids: ["old", "old-answer"] } },
-    at: "old-answer",
-  },
-])("resumes after $name with all it kept", ({ compactMetadata, at }) => {
-  const compacted = [
-    said("old"),
-    answered("old-answer", {}),
+  { name: "a flagged one", flagged: said("kept"), at: "answer" },
+  { name: "none flagged", flagged: answered("kept", {}), at: "kept" },
+])("treats messages a compaction preserved as part of the chain: $name", ({ flagged, at }) => {
+  const uuids = ["prompt", "answer", "kept"];
+  const compactMetadata = { preservedMessages: { anchorUuid: "summary", uuids } };
+  const entries = transcript(
+    said("prompt"),
+    answered("answer", {}),
+    flagged,
     { ...boundary, compactMetadata },
     said("summary", { isCompactSummary: true }),
-  ];
-  for (const flagged of [[said("two")], step])
-    assert.equal(nukoSafetyCut(transcript(...compacted, ...flagged, ...refusal()))?.at, at);
+    ...refusal(),
+  );
+  assert.equal(nukoSafetyCut(entries)?.at, at);
+});
+
+it("goes back to the summary of a compaction that preserved nothing", () => {
+  const summary = said("summary", { isCompactSummary: true });
+  const entries = transcript(said("old"), boundary, summary, said("two"), ...refusal());
+  assert.equal(nukoSafetyCut(entries)?.at, "summary");
 });
 
 it("has no cut for a file it cannot follow", () => {
@@ -152,4 +174,16 @@ it.each(["message", "tool"] as const)("says background work ended, after a stopp
   const cut = { after, at: "tip", tools: ["Bash"], droppedMessage: false };
   assert.include(nukoContinueText(cut, false, true, undefined), "start again what you still need");
   assert.notInclude(nukoContinueText(cut, false, false, undefined), "Background commands");
+});
+
+it("tells a background wake which refused calls really ran", () => {
+  const cut = {
+    after: "message",
+    at: "tip",
+    tools: ["Write /a.md"],
+    droppedMessage: false,
+  } as const;
+  const text = nukoContinueText(cut, true, false, cut);
+  assert.include(text, "a background update");
+  assert.include(text, "already run: Write /a.md");
 });

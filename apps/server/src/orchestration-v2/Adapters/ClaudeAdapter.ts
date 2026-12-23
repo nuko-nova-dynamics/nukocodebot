@@ -13141,7 +13141,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             message.type === "assistant" ||
             message.type === "user" ||
             message.type === "result" ||
-            message.type === "rate_limit_event";
+            message.type === "rate_limit_event" ||
+            nukoStoppedPrompt(message) !== undefined; // nuko: starts the recovery on replay
           if (!isWakeEvidence) {
             return;
           }
@@ -18794,6 +18795,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     else next.set(nativeThreadId, { ...buffered, messages });
                     return next;
                   });
+                }
+                // nuko: the replay ended this process, so what it started settles the turn.
+                if (querySession.stopping) {
+                  if (leavesLaterWake) yield* offerBufferedWake(nativeThreadId);
+                  return;
                 }
                 if (lastResult !== undefined && !emptyTurnBeforeNextTurn) {
                   yield* handleSdkMessage({ query: querySession.query, message: lastResult });

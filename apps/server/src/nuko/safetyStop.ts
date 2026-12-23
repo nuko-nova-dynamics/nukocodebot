@@ -146,8 +146,17 @@ export function nukoSafetyCut(
   if (entries === undefined || whole === undefined) return undefined;
   const boundary = whole.findLastIndex((entry) => field(entry, "subtype") === "compact_boundary");
   const preserved = field(field(whole[boundary], "compactMetadata"), "preservedMessages");
-  const preservedUuids = field(preserved, "uuids");
-  const chain = whole.slice(boundary + 1);
+  const uuids = field(preserved, "uuids");
+  const byUuid = new Map(entries.map((entry) => [field(entry, "uuid"), entry]));
+  const compacted = whole.slice(boundary + 1);
+  const anchor = compacted.findIndex(
+    (entry) => field(entry, "uuid") === field(preserved, "anchorUuid"),
+  );
+  const chain = compacted.toSpliced(
+    anchor + 1,
+    0,
+    ...(Array.isArray(uuids) ? uuids : []).flatMap((uuid) => byUuid.get(uuid) ?? []),
+  );
   const refused = new Set(
     entries.flatMap((entry) => [
       field(entry, "refusedMessageId"),
@@ -187,13 +196,9 @@ export function nukoSafetyCut(
     ...calls,
     ...callsOf(new Set(refusedHere)).filter((block) => ran.has(field(block, "id"))),
   ].map(toolLabel);
-  const point =
-    field(chain[last], "isCompactSummary") === true && Array.isArray(preservedUuids)
-      ? preservedUuids.at(-1)
-      : undefined;
   return {
     after: called ? "tool" : "message",
-    at: text(point ?? field(chain[last], "uuid")),
+    at: text(field(chain[last], "uuid")),
     tools,
     droppedMessage:
       called &&
@@ -300,15 +305,15 @@ export function nukoContinueText(
   const ended = endedBackgroundWork
     ? "Background commands and subagents you had running were stopped: start again what you still need."
     : "";
+  const note = earlier === undefined ? "" : `\n\n${removedNote(earlier)}`;
   if (cut.after === "message" && !background) {
-    const note = earlier === undefined ? "" : `\n\n${removedNote(earlier)}`;
     return `Nuko: the model's safety filter stopped the last message, so it was removed from this conversation. The model did not change. Do not try to get, restate or work around what it held. If earlier work here is unfinished and does not depend on it, carry on with that.${ended === "" ? "" : ` ${ended}`} In your answer, say in one line that the message was stopped and left out.${note}`;
   }
   const step =
     cut.after === "tool"
       ? `your last step (${cut.tools.join(", ")}). It had already run, and it and its result were removed from this conversation`
       : "a background update, so that update was removed from this conversation";
-  return [
+  const text = [
     `Nuko: the model's safety filter stopped ${step}. The model did not change.`,
     "Do not repeat it, and do not try to get, restate or work around what it held.",
     "Do everything in the task that does not depend on it.",
@@ -318,6 +323,7 @@ export function nukoContinueText(
     ...(ended === "" ? [] : [ended]),
     "In your answer, say in one line what you left out.",
   ].join(" ");
+  return `${text}${note}`;
 }
 
 const SET_ASIDE_NOTE =
