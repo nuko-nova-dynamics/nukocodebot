@@ -405,13 +405,14 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       ),
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
-      explicitQueue: true,
       ...(question.answeredBy === null
         ? {
+            deliveryIntent: "auto" as const,
             createdBy: "user" as const,
             creationSource: question.answerSource,
           }
         : {
+            explicitQueue: true as const,
             createdBy: "agent" as const,
             creationSource: "server" as const,
             senderThreadId: question.answeredBy.botThreadId,

@@ -156,15 +156,41 @@ it.live("answer sent, nothing written after: the card is answered, and the Bot g
   ),
 );
 
+it.live("answer to a working Bot: the running turn reads it, and nothing waits behind it", () =>
+  oneServer((server, provider) =>
+    Effect.gen(function* () {
+      yield* server.startTurn("Look into the backlog.");
+      const questionId = yield* server.ask(question);
+      yield* server.queueMessage("And the tests.");
+      yield* server.until(
+        (event) =>
+          event.type === "turn-item.updated" &&
+          event.payload.type === "user_message" &&
+          event.payload.inputIntent === "steer" &&
+          event.payload.status === "completed",
+        server.answer(questionId, { option: 0 }).pipe(Effect.asVoid),
+      );
+      yield* server.look;
+      assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
+      assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
+      assert.deepStrictEqual(
+        (yield* server.projection).runs.map((run) => run.status),
+        ["running", "queued"],
+      );
+    }),
+  ),
+);
+
 // Codex round 4, finding 2: recovery held the answer's turn, it never started, and the card hid it.
-it.live("answer queued behind a busy Bot: after the restart it starts by itself", () =>
+it.live("answer a busy Bot has not read yet: after the restart it starts by itself", () =>
   acrossRestart(
-    (server) =>
+    (server, provider) =>
       Effect.gen(function* () {
+        provider.readsSteers = false;
         yield* server.startTurn("Look into the backlog.");
         const questionId = yield* server.ask(question);
         assert.isTrue(yield* server.answer(questionId, { text: "Yes, on Friday." }));
-        // Recorded and waiting behind the running turn.
+        // Recorded and sent into the running turn, which has not read it.
         assert.strictEqual((yield* server.card(questionId)).delivery, "sent");
         return questionId;
       }),
@@ -185,10 +211,11 @@ it.live("answer queued behind a busy Bot: after the restart it starts by itself"
   ),
 );
 
-it.live("answer queued behind a turn the restart continues: it runs after the continuation", () =>
+it.live("answer unread in a turn the restart continues: it runs after the continuation", () =>
   acrossRestart(
-    (server) =>
+    (server, provider) =>
       Effect.gen(function* () {
+        provider.readsSteers = false;
         yield* server.startTurn("Look into the backlog.");
         const questionId = yield* server.ask(question);
         yield* server.answer(questionId, { option: 0 });
@@ -256,25 +283,22 @@ it.live("answer handed over, never taken: after the restart it is sent again, on
 );
 
 it.live(
-  "answer cancelled before it ran: the card says so across a restart, and Send again delivers it",
+  "answer Stop dropped unread: the card says so across a restart, and Send again delivers it",
   () =>
     acrossRestart(
-      (server) =>
+      (server, provider) =>
         Effect.gen(function* () {
+          provider.readsSteers = false;
           yield* server.startTurn("Look into the backlog.");
           const questionId = yield* server.ask(question);
           yield* server.answer(questionId, { option: 1 });
-          const queued = (yield* server.projection).runs.find((run) => run.status === "queued");
-          if (queued === undefined) return yield* Effect.die("the answer is not queued");
-          // An agent may cancel a queued message; it cannot change its words.
-          yield* server
-            .dispatch({
-              type: "queued-run.cancel",
-              commandId: CommandId.make("command:question-cards:cancel-answer"),
-              threadId: cardBotId,
-              runId: queued.id,
-            })
-            .pipe(Effect.orDie);
+          yield* server.until(
+            (event) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "user_message" &&
+              event.payload.status === "cancelled",
+            server.stopTurn,
+          );
           yield* server.look;
           assert.strictEqual((yield* server.card(questionId)).delivery, "failed");
           assert.strictEqual(yield* server.needsYou, 1);

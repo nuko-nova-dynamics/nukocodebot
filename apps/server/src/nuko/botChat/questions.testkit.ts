@@ -64,6 +64,7 @@ export interface CardProvider {
   refuses: boolean;
   /** False: a saved session cannot be resumed, so the next turn opens a fresh one with a summary. */
   resumes: boolean;
+  readsSteers: boolean;
   /** Each prompt the provider took, in order. */
   readonly received: Array<string>;
 }
@@ -73,6 +74,7 @@ export const makeCardProvider = (): CardProvider => ({
   accepts: true,
   refuses: false,
   resumes: true,
+  readsSteers: true,
   received: [],
 });
 
@@ -208,7 +210,20 @@ function makeAdapter(provider: CardProvider) {
               finish = turnEvent(active, "completed");
               yield* turnEvent(active, "running");
             }),
-          steerTurn: () => Effect.void,
+          reportsSteerAcceptance: true,
+          steerTurn: (input) =>
+            Effect.gen(function* () {
+              if (!provider.readsSteers) return;
+              provider.received.push(input.message.text);
+              yield* Queue.offer(events, {
+                type: "steer.updated",
+                driver,
+                threadId: input.threadId,
+                runId: input.runId,
+                messageId: input.message.messageId,
+                status: "completed",
+              });
+            }),
           interruptTurn: () => Effect.void,
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () => Effect.die("unused readThreadSnapshot"),

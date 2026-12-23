@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoRunsAsCommand, type NukoSkillMessage } from "../nuko/messageSkills.ts"; // nuko:
 
 export const CanRememberProjectApproval = Context.Reference<boolean>(
@@ -117,8 +118,7 @@ export function resolveMessageDispatch(
   message: Pick<
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     "dispatchMode" | "deliveryIntent"
-  > &
-    NukoSkillMessage, // nuko: who sent it
+  > & { readonly messageId?: string } & NukoSkillMessage, // nuko: who sent it
 ): MessageDispatchMode {
   const mode = resolveMessageDispatchIntent(
     projection,
@@ -135,6 +135,7 @@ export function resolveMessageDispatch(
     if (
       message.nukoBotTurn !== undefined ||
       (message.createdBy === "user" &&
+        !nukoIsQuestionAnswerMessage(message.messageId ?? "") && // nuko: the owner answers this Bot
         projection.messages.some(
           (input) => input.id === active?.userMessageId && input.nukoBotTurn !== undefined,
         ))
