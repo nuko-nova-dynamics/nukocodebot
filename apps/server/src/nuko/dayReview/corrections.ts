@@ -20,7 +20,7 @@ import {
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
-import { isKeptFromReaders } from "../memory/privateText.ts";
+import { isPrivateText } from "../memory/privateText.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
@@ -177,9 +177,7 @@ export const ensureCorrectionTables = Effect.fn("Corrections.ensureTables")(func
 type Rules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
 
 const isPrivate = (rules: Rules, messageId: string | undefined, text: string) =>
-  holdsSecret(text) ||
-  isKeptFromReaders(text) ||
-  isMessageSuppressedByControlRules(rules, messageId, text);
+  isPrivateText(text) || isMessageSuppressedByControlRules(rules, messageId, text);
 
 const notRemoved = (sql: SqlClient.SqlClient) => sql`NOT EXISTS (
   SELECT 1 FROM orchestration_v2_projection_runs r

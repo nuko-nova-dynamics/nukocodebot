@@ -20,7 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
-import { isKeptFromReaders, isKeptPrivate } from "../memory/privateText.ts";
+import { isKeptPrivate } from "../memory/privateText.ts";
 import { setNukoOwner } from "../owner.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { TEST_OWNER } from "../testOwner.ts";
@@ -394,10 +394,6 @@ it.effect("ends a run on time when models hang, and starts the next with one tha
   ),
 );
 
-it("keeps the shared guard strict about the same complaint", () => {
-  assert.isTrue(isKeptPrivate("if I didn't order the extra towels, don't tell me about them"));
-});
-
 it.effect("reaches the one model that recovers after every model failed at once", () =>
   run(
     Effect.gen(function* () {
@@ -616,34 +612,29 @@ it.effect("keeps the section within its limit, corrections before other findings
 );
 
 it.each([
-  ["if I didn't order the extra towels, don't tell me about them", false],
-  ["never mention it to me again unless it breaks", false],
-  ["stop sharing that with me every morning", false],
-  ["don't tell Rosa about the surprise lunch", true],
-  ["don't mention the move to anyone, not even about me", true],
-  ["don't tell me about Rosa, and don't share the lunch plan with the team", true],
-  ["keep this private and don't tell me how it went", true],
-  ["don't mention me to Rosa about the surprise lunch", true],
-  ["don't tell me or anyone else about the offer", true],
-  ["don't tell me (or anyone else) about the offer", true],
-  ["don't tell me \u2014 or Rosa \u2014 about the offer", true],
-  ["don't tell me; Rosa must not hear of it either", true],
-  ["don't tell me about the offer, and nobody else either", true],
-  ["don't share it with me and Rosa", true],
-  ["never share this with anyone", true],
-  ["do not mention the move to the team", true],
-  ["dont tell Rosa about the lunch", true],
-  ["this stays between us", true],
-  ["please don't let the team know yet", true],
-  ["keep it to yourself for now", true],
-  ["the lunch is a secret", true],
-  ["do not tell me the same thing twice", false],
-  ["stop telling clients the old price", false],
-  ["you never told me it finished", false],
-  ["don't tell me, Rosa or the team about the offer", true],
-])(
-  "keeps private what is about others, not a complaint about telling the owner: %s",
-  (text, kept) => {
-    assert.strictEqual(isKeptFromReaders(text), kept);
+  "don't tell Rosa about the surprise lunch",
+  "don't tell me... or Rosa about the offer",
+  "don't tell me (or anyone else) about the offer",
+  "don't mention me to Rosa about the surprise lunch",
+  "please don't ever tell the team",
+  "never share this with anyone",
+  "do not mention the move to the team",
+  "dont tell Rosa about the lunch",
+  "remember not to share the offer",
+  "stop telling clients the old price",
+  "if I didn't order the extra towels, don't tell me about them",
+  "never mention it to me again unless it breaks",
+  "this stays between us",
+  "please don't let the team know yet",
+  "keep it to yourself for now",
+  "the lunch is a secret",
+])("leaves out every message that asks not to tell, whoever it is about: %s", (text) => {
+  assert.isTrue(isKeptPrivate(text));
+});
+
+it.each(["you never told me it finished", "why did you not tell me it broke", ANSWERED, AGAIN])(
+  "still reads a complaint that asks for no silence: %s",
+  (text) => {
+    assert.isFalse(isKeptPrivate(text));
   },
 );
