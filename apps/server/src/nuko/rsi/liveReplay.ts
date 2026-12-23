@@ -43,6 +43,7 @@ export interface LiveMemoryReplayPayload {
 export interface LiveOwnerCorrectionReplayPayload {
   readonly kind: "owner_correction";
   readonly correctionText: string;
+  readonly ownerWords?: string | undefined;
   readonly topicTokens: ReadonlyArray<string>;
 }
 
@@ -529,8 +530,8 @@ export const evaluateLiveBehaviorReplayCase = (
     (strategy) => !(typeof strategy.retiredAt === "string" && strategy.retiredAt.trim() !== ""),
   );
   if (payload.kind === "owner_correction") {
-    const violating = activeStrategies.filter((strategy) =>
-      ruleContradictsOwnerCorrection(payload.correctionText, strategy.rule),
+    const violating = activeStrategies.filter(({ rule }) =>
+      ruleContradictsOwnerCorrection(payload.ownerWords ?? payload.correctionText, rule),
     );
     if (violating.length > 0) {
       return {

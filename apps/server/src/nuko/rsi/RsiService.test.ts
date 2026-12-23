@@ -30,6 +30,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
+import { ensureCorrectionTables } from "../dayReview/corrections.ts";
 import * as RsiService from "./RsiService.ts";
 import { hashChangePayload, listExperimentLedgerEntries } from "./experimentLedger.ts";
 import {
@@ -39,7 +40,7 @@ import {
   type VerifiedPairedCaseOutcome,
   type VerifiedScorecardReceipt,
 } from "./guardrails.ts";
-import { assignLiveEvalSplit, normalizeLiveEvalFingerprint } from "./liveReplay.ts";
+import { assignLiveEvalSplit } from "./liveReplay.ts";
 import {
   encodeRsiJson,
   ensureRsiTables,
@@ -1351,20 +1352,13 @@ describe("RsiService persistent lifecycle", () => {
 
         // Pick a real owner-correction phrase whose deterministic split lands in holdout so it
         // exercises the exact live holdout gate (same deterministic hash used by upsertLiveEvalCase).
-        const baseCorrection =
-          "Never run heavy builds on the local MacBook; always use instabox boxes";
-        let holdoutCorrection = baseCorrection;
-        for (let suffix = 0; suffix < 20; suffix += 1) {
-          const candidateText =
-            suffix === 0 ? baseCorrection : `${baseCorrection} (rule ${suffix})`;
-          const fp = normalizeLiveEvalFingerprint("owner_correction", candidateText);
-          if (assignLiveEvalSplit(BOT_A, "behavior", fp) === "holdout") {
-            holdoutCorrection = candidateText;
-            break;
-          }
-        }
+        const holdoutMessage = Array.from({ length: 40 }, (_, index) => `msg-alex-${index}`).find(
+          (id) =>
+            assignLiveEvalSplit(BOT_A, "behavior", `owner_correction:not_as_asked:${id}`) ===
+            "holdout",
+        )!;
 
-        // Harvest via the authenticated server-internal recordOwnerCorrection path used by turnMemory.ts.
+        // Harvest via the authenticated server-internal recordOwnerCorrection path the corrections reader uses.
         // Also verify generic observeWeakness(source="correction") cannot spoof live owner holdouts.
         yield* rsi.observeWeakness({
           botThreadId: BOT_A,
@@ -1380,10 +1374,36 @@ describe("RsiService persistent lifecycle", () => {
         });
         assert.isFalse(afterSpoof.some((c) => c.source === "owner_correction"));
 
+        const said = "Never run heavy builds on the local MacBook; always use instabox boxes";
+        const saidAt = "2026-12-10T10:00:00.000Z";
+        yield* ensureCorrectionTables(sql);
+        yield* sql`INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES (${holdoutMessage}, ${BOT_A}, NULL, NULL, 'user', 0, ${saidAt}, ${saidAt},
+            ${encodeRsiJson({
+              id: holdoutMessage,
+              threadId: BOT_A,
+              runId: null,
+              nodeId: null,
+              role: "user",
+              text: said,
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: saidAt,
+              updatedAt: saidAt,
+            })})`;
+        yield* sql`INSERT INTO nuko_rsi_corrections (message_id, bot_thread_id, cause, quote_start,
+            quote_length, revision, said_at, night, recorded_at)
+          VALUES (${holdoutMessage}, ${BOT_A}, 'not_as_asked', 0, ${said.length}, ${saidAt},
+            ${saidAt}, '', ${saidAt})`;
         yield* rsi.recordOwnerCorrection({
           botThreadId: BOT_A,
-          messageId: "msg-alex-1",
-          evidence: holdoutCorrection,
+          messageId: holdoutMessage,
+          cause: "not_as_asked",
+          quote: said,
+          saidAt,
         });
 
         const liveCases = yield* rsi.listLiveEvalCases({ botThreadId: BOT_A });
@@ -1563,13 +1583,17 @@ describe("RsiService persistent lifecycle", () => {
         yield* rsi.recordOwnerCorrection({
           botThreadId: BOT_A,
           messageId: "owner-corr-1",
-          evidence: "Never run heavy builds on the local MacBook; always use instabox.",
+          cause: "not_as_asked",
+          quote: "Never run heavy builds on the local MacBook; always use instabox.",
+          saidAt: "2026-12-10T10:00:00.000Z",
         });
         // Retrying the exact same owner message must not double-count harmfulCount.
         yield* rsi.recordOwnerCorrection({
           botThreadId: BOT_A,
           messageId: "owner-corr-1",
-          evidence: "Never run heavy builds on the local MacBook; always use instabox.",
+          cause: "not_as_asked",
+          quote: "Never run heavy builds on the local MacBook; always use instabox.",
+          saidAt: "2026-12-10T10:00:00.000Z",
         });
         const afterRetry = yield* rsi.getBotSnapshot(BOT_A);
         const corrections = yield* rsi.listLiveEvalCases({ botThreadId: BOT_A });
@@ -1592,13 +1616,17 @@ describe("RsiService persistent lifecycle", () => {
         yield* rsi.recordOwnerCorrection({
           botThreadId: BOT_A,
           messageId: "owner-corr-2",
-          evidence: "Stop running heavy builds on the local MacBook; use instabox.",
+          cause: "not_as_asked",
+          quote: "Stop running heavy builds on the local MacBook; use instabox.",
+          saidAt: "2026-12-10T10:00:00.000Z",
         });
         yield* TestClock.adjust(Duration.minutes(1));
         yield* rsi.recordOwnerCorrection({
           botThreadId: BOT_A,
           messageId: "owner-corr-3",
-          evidence: "Do not run heavy builds on the local MacBook; use instabox boxes.",
+          cause: "not_as_asked",
+          quote: "Do not run heavy builds on the local MacBook; use instabox boxes.",
+          saidAt: "2026-12-10T10:00:00.000Z",
         });
 
         const snapAfterRetire = yield* rsi.getBotSnapshot(BOT_A);
@@ -2235,7 +2263,7 @@ describe("RsiService persistent lifecycle", () => {
 
         assert.strictEqual(verifyResult.outcome.status, "timed_out");
         assert.strictEqual(verifyResult.improvement.stage, "rejected");
-        assert.strictEqual(verifyResult.improvement.verifierVerdict, "rejected");
+        assert.strictEqual(verifyResult.improvement.verifierVerdict, "pending");
         assert.include(verifyResult.improvement.decisionReason ?? "", "timed out");
 
         const activeTelemetry = yield* sql<{
@@ -2278,7 +2306,7 @@ describe("RsiService persistent lifecycle", () => {
         const snapAfter = yield* rsi.getBotSnapshot(BOT_A);
         const timedOutItem = snapAfter.improvements.find((i) => i.id === pendingProp.id);
         assert.strictEqual(timedOutItem?.stage, "rejected");
-        assert.strictEqual(timedOutItem?.verifierVerdict, "rejected");
+        assert.strictEqual(timedOutItem?.verifierVerdict, "pending");
         assert.include(timedOutItem?.verifierNotes ?? "", "timed out");
 
         const allVerifierTelemetry = yield* sql<{ readonly outcome: string }>`
@@ -2755,7 +2783,7 @@ describe("RsiService persistent lifecycle", () => {
           const snap = yield* rsi.getBotSnapshot(BOT_A);
           const item = snap.improvements.find((i) => i.id === prop.id);
           assert.strictEqual(item?.stage, "rejected");
-          assert.strictEqual(item?.verifierVerdict, "rejected");
+          assert.strictEqual(item?.verifierVerdict, "pending");
           assert.strictEqual(item?.verifierThreadId, VERIFIER_THREAD);
 
           const tel = yield* sql<{ readonly outcome: string; readonly trigger_kind: string }>`

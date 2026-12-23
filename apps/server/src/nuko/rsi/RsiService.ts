@@ -7,7 +7,6 @@ import {
   type NukoBotQuestionAnswer,
   NukoRsiError,
   nukoIsBot,
-  nukoProviderTrouble,
   type ProjectId,
   type RsiAvoidedWorkKind,
   RsiBehaviorPolicy,
@@ -30,13 +29,11 @@ import {
   type RsiPolicyKind,
   type RsiRecipeSummary,
   type RsiWeaknessSource,
-  TextGenerationError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -51,14 +48,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../../config.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
-import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
-import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
-import { TextGenerators } from "../../textGeneration/TextGenerators.ts";
 import { NukoBotChat } from "../botChat/BotChatService.ts";
-import { canGenerateDayReview } from "../dayReview/generation.ts";
+import { correctionWords, type FoundCorrection } from "../dayReview/corrections.ts";
+import { formatOwnerTime } from "../dayReview/time.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import { makeRsiAutoVerifier, type RsiAutoVerifierDeps } from "./autoVerifier.ts";
 import {
@@ -121,10 +115,10 @@ import {
 import type { RsiBenchmarkDomain } from "./holdoutCases.ts";
 import {
   evaluatePostAdoptionTelemetryDegradation,
+  normalizeLiveEvalFingerprint,
   LIVE_RECALL_LINE_CHARS,
   LIVE_RECALL_QUERY_CHARS,
   type LiveMemoryReplayCandidate,
-  normalizeLiveEvalFingerprint,
   type RsiAdoptionTelemetrySnapshot,
   type RsiLiveEvalCase,
   type RsiLiveEvalPayload,
@@ -132,6 +126,8 @@ import {
   ruleContradictsOwnerCorrection,
   sanitizeLiveEvalText,
 } from "./liveReplay.ts";
+import { CORRECTION_CAUSES, correctionFingerprint, lessonFor } from "./lessons.ts";
+import { untriedLessons } from "./loopHealth.ts";
 import {
   type MemoryCandidate,
   proposeAdaptiveMemoryPolicy,
@@ -176,6 +172,7 @@ import {
   readRecipeTotals,
   listWeaknesses,
   readLiveEvalPoolWatermark,
+  readRsiExperimentTelemetry24h,
   readTelemetrySummary,
   readTelemetryWindowMetrics,
   recordAvoidedWorkRow,
@@ -197,6 +194,7 @@ import {
   recordTurnTelemetryAndDetectWeaknesses,
   resolveOwningBotThreadId,
 } from "./telemetry.ts";
+import { makeToolFreeModel } from "./toolFreeModel.ts";
 import { readFleetUsageReview } from "./usageReview.ts";
 import {
   DEFAULT_PENDING_VERIFICATION_TIMEOUT_MS,
@@ -542,12 +540,9 @@ export interface RsiServiceShape {
     readonly fingerprint?: string;
     readonly severity?: number;
   }) => Effect.Effect<import("@t3tools/contracts").RsiWeakness, NukoRsiError>;
-  /** Server-internal path for authenticated owner corrections only (never exposed to bot tools). */
-  readonly recordOwnerCorrection: (input: {
-    readonly botThreadId: ThreadId;
-    readonly messageId: string;
-    readonly evidence: string;
-  }) => Effect.Effect<void>;
+  readonly recordOwnerCorrection: (
+    correction: FoundCorrection,
+  ) => Effect.Effect<void, NukoRsiError>;
   readonly reflect: (botThreadId: ThreadId) => Effect.Effect<
     {
       readonly weaknessesFound: number;
@@ -895,23 +890,8 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
   projectionsOpt: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>,
   currentPolicy: RsiAutoVerifierDeps["currentPolicy"],
 ) {
-  const generation = yield* Effect.serviceOption(TextGeneration);
-  const providers = yield* Effect.serviceOption(ProviderRegistry);
-  const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
-  const instances = yield* Effect.serviceOption(ProviderInstanceRegistry);
-  const textGenerators = yield* Effect.serviceOption(TextGenerators);
-  if (
-    Option.isNone(generation) ||
-    generation.value.generateDayReview === undefined ||
-    Option.isNone(providers) ||
-    Option.isNone(instances) ||
-    Option.isNone(textGenerators) ||
-    Option.isNone(projectionsOpt) ||
-    Option.isNone(fs)
-  ) {
-    return undefined;
-  }
-  const generate = generation.value.generateDayReview;
+  const model = yield* makeToolFreeModel();
+  if (model === undefined || Option.isNone(projectionsOpt)) return undefined;
   const projections = projectionsOpt.value;
   const botModel = (botThreadId: string) =>
     projections.findThread(ThreadId.make(botThreadId)).pipe(
@@ -948,32 +928,10 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
     modelFor: Effect.fn("RsiAutoVerifier.modelFor")(function* (item: RsiImprovement) {
       const own = yield* botModel(item.botThreadId);
       if (own === null) return null;
-      const list = yield* providers.value.getProviders;
-      for (const selection of [own, ...(yield* dreamModels(item.botThreadId))]) {
-        const provider = list.find((entry) => entry.instanceId === selection.instanceId);
-        if (
-          provider !== undefined &&
-          provider.driver !== "claudeAgent" &&
-          nukoProviderTrouble(provider, selection.model) === null &&
-          (yield* canGenerateDayReview(instances.value, textGenerators.value, selection.instanceId))
-        ) {
-          return selection;
-        }
-      }
-      return null;
+      const [first] = yield* model.usable([own, ...(yield* dreamModels(item.botThreadId))]);
+      return first ?? null;
     }),
-    generate: (input) =>
-      fs.value.makeTempDirectoryScoped({ prefix: "nuko-rsi-verifier-" }).pipe(
-        Effect.mapError(
-          (error) =>
-            new TextGenerationError({
-              operation: "generateDayReview",
-              detail: `Could not make the verifier's empty folder: ${error.message}`,
-            }),
-        ),
-        Effect.flatMap((cwd) => generate({ cwd, ...input })),
-        Effect.scoped,
-      ),
+    generate: model.generate,
   });
 });
 
@@ -1658,60 +1616,62 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     return weakness;
   });
 
-  const recordOwnerCorrection = Effect.fn("NukoRsi.recordOwnerCorrection")(function* (input: {
-    readonly botThreadId: ThreadId;
-    readonly messageId: string;
-    readonly evidence: string;
-  }) {
-    const cleanEvidence = sanitizeLiveEvalText(input.evidence, 600);
-    if (cleanEvidence === null) return;
+  const recordOwnerCorrection = Effect.fn("NukoRsi.recordOwnerCorrection")(function* (
+    correction: FoundCorrection,
+  ) {
+    const { botThreadId, messageId, cause, saidAt } = correction;
     const nowIso = DateTime.formatIso(yield* DateTime.now);
-
-    // Retrying a delivery must not teach the Bot that the owner corrected it twice.
     const recorded = yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          if (!(yield* recordCorrectionOnce(sql, input.botThreadId, input.messageId, nowIso)))
-            return false;
+          if (!(yield* recordCorrectionOnce(sql, botThreadId, messageId, saidAt))) return false;
+          const fingerprint = correctionFingerprint(cause);
+          const [resolved] = yield* sql<{ readonly updated_at: string }>`
+            SELECT updated_at FROM nuko_rsi_weaknesses
+            WHERE bot_thread_id = ${botThreadId} AND fingerprint = ${fingerprint}
+              AND status = 'resolved'
+          `;
+          const historical = resolved !== undefined && saidAt <= resolved.updated_at;
           yield* upsertWeakness(sql, {
-            id: yield* makeId("wk"),
-            botThreadId: input.botThreadId,
+            id: `wk-oc-${messageId}`,
+            botThreadId,
             domain: "behavior",
             source: "correction",
-            title: "Owner correction captured in live chat",
-            evidence: cleanEvidence,
-            fingerprint: normalizeFingerprint("behavior", "Owner correction captured in live chat"),
+            title: `Owner correction: ${CORRECTION_CAUSES[cause]}`,
+            evidence: `${formatOwnerTime(saidAt)}: message ${messageId}`,
+            fingerprint,
             severity: 4,
-            nowIso,
+            nowIso: historical ? saidAt : nowIso,
+            historical,
           });
           yield* applyBehaviorStrategyFeedbackTx({
-            botThreadId: input.botThreadId,
+            botThreadId,
             outcome: "harmful",
-            contextText: cleanEvidence,
+            contextText: correction.quote,
             matchMode: "contradiction",
-            reason: "Contradicted authenticated owner correction",
+            reason: "Contradicted an owner correction",
             nowIso,
           });
-          const topicTokens = [...new Set(tokenizeForMatching(cleanEvidence))].slice(0, 12);
+          const correctionText = lessonFor(cause).rule;
           yield* upsertLiveEvalCase(sql, {
             id: yield* makeId("lec"),
-            botThreadId: input.botThreadId,
+            botThreadId,
             domain: "behavior",
             source: "owner_correction",
-            fingerprint: normalizeLiveEvalFingerprint("owner_correction", cleanEvidence),
-            summary: `Owner correction: ${cleanEvidence.slice(0, 240)}`,
+            fingerprint: `${fingerprint}:${messageId}`,
+            summary: `Owner correction: ${CORRECTION_CAUSES[cause]}`,
             payload: {
               kind: "owner_correction",
-              correctionText: cleanEvidence,
-              topicTokens,
+              correctionText,
+              topicTokens: [...new Set(tokenizeForMatching(correctionText))].slice(0, 12),
             },
             nowIso,
           });
           return true;
         }),
       )
-      .pipe(Effect.orElseSucceed(() => false));
-    if (recorded) yield* notify(input.botThreadId);
+      .pipe(Effect.mapError(sqlErr));
+    if (recorded) yield* notify(botThreadId);
   });
 
   const dismissWeakness = Effect.fn("NukoRsi.dismissWeakness")(function* (
@@ -1877,60 +1837,35 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     return result.item;
   });
 
-  const queueDayReviewCandidate = Effect.fn("NukoRsi.queueDayReviewCandidate")(function* (
-    botThreadId: ThreadId,
-  ) {
-    yield* sql.withTransaction(
-      Effect.gen(function* () {
-        const targetArtifact = "hypothesis:behavior:day-review:unsettled_thread";
-        const nowIso = DateTime.formatIso(yield* DateTime.now);
-        const [weakness] = yield* sql<{ readonly id: string }>`
-          SELECT id FROM nuko_rsi_weaknesses
-          WHERE bot_thread_id = ${botThreadId}
-            AND domain = 'behavior' AND source = 'telemetry'
-            AND status = 'open' AND frequency > 1
-            AND fingerprint GLOB 'day_review:unsettled_thread:*'
-            AND (cooldown_until IS NULL OR cooldown_until <= ${nowIso})
-            AND NOT EXISTS (
-              SELECT 1 FROM nuko_rsi_improvements
-              WHERE bot_thread_id = ${botThreadId} AND target_artifact = ${targetArtifact}
-                AND stage NOT IN ('rejected', 'rolled_back')
-            )
-          ORDER BY priority_score DESC, updated_at DESC, id ASC
-          LIMIT 1
-        `;
-        if (weakness === undefined) return;
-
-        const budget = yield* getRsiBudget(sql, botThreadId);
-        if (
-          !budget.autonomousEnabled ||
-          (yield* findNextQueuedEvaluatableImprovement(sql, botThreadId)) !== null
-        ) {
-          return;
-        }
-
-        // Keep the payload stable across machines so the experiment ledger can recognize it.
-        const rule =
-          "After reading the result of a finished worker or routine run you are responsible for, check its settlement status and settle the thread if it is still open.";
-        yield* proposeImprovement({
-          botThreadId,
-          weaknessId: weakness.id,
-          domain: "behavior",
-          title: "Check thread settlement before handing back results",
-          hypothesis: `${rule}\nTest plan: Replay completed-run handoffs and count how many eligible threads are left unsettled.`,
-          targetArtifact,
-          changeSummary: rule,
-          changePayload: { text: rule },
-        }).pipe(
-          Effect.catchTags({
-            NukoRsiError: (error) =>
-              error.message.startsWith("Blocked by experiment ledger:")
-                ? Effect.void
-                : Effect.fail(error),
-          }),
-        );
-      }),
-    );
+  const queueLesson = Effect.fn("NukoRsi.queueLesson")(function* (botThreadId: ThreadId) {
+    const budget = yield* getRsiBudget(sql, botThreadId);
+    if (
+      !budget.autonomousEnabled ||
+      (yield* findNextQueuedEvaluatableImprovement(sql, botThreadId)) !== null
+    ) {
+      return;
+    }
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    for (const { id, lesson } of yield* untriedLessons(sql, botThreadId, nowIso)) {
+      const queued = yield* proposeImprovement({
+        botThreadId,
+        weaknessId: id,
+        domain: "behavior",
+        title: lesson.title,
+        hypothesis: lesson.rule,
+        targetArtifact: lesson.targetArtifact,
+        changeSummary: lesson.rule,
+        changePayload: { text: lesson.rule },
+      }).pipe(
+        Effect.catchTags({
+          NukoRsiError: (error) =>
+            error.message.startsWith("Blocked by experiment ledger:")
+              ? Effect.succeed(null)
+              : Effect.fail(error),
+        }),
+      );
+      if (queued !== null) return;
+    }
   });
 
   const reflect = Effect.fn("NukoRsi.reflect")(function* (botThreadId: ThreadId) {
@@ -2122,6 +2057,22 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     return updated;
   });
 
+  const listCasesWithOwnerWords = (input: Parameters<typeof listLiveEvalCases>[1]) =>
+    listLiveEvalCases(sql, input).pipe(
+      Effect.flatMap(
+        Effect.forEach((entry) => {
+          const { payload } = entry;
+          if (payload.kind !== "owner_correction") return Effect.succeed(entry);
+          const messageId = entry.fingerprint.split(":").slice(2).join(":");
+          return correctionWords(sql, messageId).pipe(
+            Effect.map((words) =>
+              words === null ? entry : { ...entry, payload: { ...payload, ownerWords: words } },
+            ),
+          );
+        }),
+      ),
+    );
+
   const loadLiveEvalCasesForSuite = Effect.fn("NukoRsi.loadLiveEvalCasesForSuite")(function* (
     botThreadId: ThreadId,
     suite: RsiEvalSuite,
@@ -2136,12 +2087,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           ? ["knowledge", "behavior"]
           : [suite];
     const perDomain = yield* Effect.forEach(domains, (domain) =>
-      listLiveEvalCases(sql, {
-        botThreadId,
-        domain,
-        split,
-        limit: 25,
-      }),
+      listCasesWithOwnerWords({ botThreadId, domain, split, limit: 25 }),
     );
     return perDomain.flat();
   });
@@ -2729,7 +2675,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             stage: "rejected",
             verifierThreadId: input.verifierThreadId ?? item.verifierThreadId,
             verifierModel: input.verifierModel ?? item.verifierModel,
-            verifierVerdict: "rejected",
+            verifierVerdict: "pending",
             verifierNotes: reason,
             decisionReason: reason,
             updatedAt: nowIso,
@@ -2738,7 +2684,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           yield* saveImprovement(sql, failedItem);
           yield* recordLedgerOutcome({
             item: failedItem,
-            verdict: "rejected",
+            verdict: "inconclusive",
             evidenceSummary: reason,
             reopenCondition: "new_live_failure",
             createdAt: nowIso,
@@ -3143,24 +3089,19 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             if (!explicitOverride) {
               // Enforce every authenticated owner correction (both train and holdout, including
               // corrections received after evaluation) against active (non-retired) strategies.
-              const allBehaviorLive = yield* listLiveEvalCases(sql, {
+              const allBehaviorLive = yield* listCasesWithOwnerWords({
                 botThreadId: input.botThreadId,
                 domain: "behavior",
                 limit: 100,
               });
               const activeStrategies = getActiveStrategies(nextPolicy);
               const contradicted = allBehaviorLive.find(
-                (entry) =>
-                  entry.payload.kind === "owner_correction" &&
-                  activeStrategies.some((strategy) =>
+                ({ payload }) =>
+                  payload.kind === "owner_correction" &&
+                  activeStrategies.some(({ rule }) =>
                     ruleContradictsOwnerCorrection(
-                      (
-                        entry.payload as Extract<
-                          RsiLiveEvalCase["payload"],
-                          { readonly kind: "owner_correction" }
-                        >
-                      ).correctionText,
-                      strategy.rule,
+                      payload.ownerWords ?? payload.correctionText,
+                      rule,
                     ),
                   ),
               );
@@ -3793,7 +3734,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               stage: "rejected",
               verifierThreadId: input.verifierThreadId ?? current.verifierThreadId,
               verifierModel: input.verifierModel ?? current.verifierModel,
-              verifierVerdict: "rejected",
+              verifierVerdict: "pending",
               verifierNotes: input.reason,
               decisionReason: input.reason,
               updatedAt: nowIso,
@@ -3802,7 +3743,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             yield* saveImprovement(sql, next);
             yield* recordLedgerOutcome({
               item: next,
-              verdict: "rejected",
+              verdict: "inconclusive",
               evidenceSummary: input.reason,
               reopenCondition: "new_live_failure",
               createdAt: nowIso,
@@ -4293,9 +4234,9 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           Effect.orElseSucceed(() => null),
         );
         if (queued === null) {
-          yield* queueDayReviewCandidate(botId).pipe(
+          yield* queueLesson(botId).pipe(
             Effect.catch((error) =>
-              Effect.logWarning("RSI could not queue a candidate from Day Review.", { error }),
+              Effect.logWarning("RSI could not queue a rule to try.", { error }),
             ),
           );
         } else {
@@ -4529,10 +4470,10 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       listWeaknesses(sql, botThreadId, 10),
       listImprovements(sql, botThreadId, 10),
       getRsiBudget(sql, botThreadId),
-      readTelemetrySummary(sql, botThreadId, 24),
+      readRsiExperimentTelemetry24h(sql, botThreadId),
     ]).pipe(Effect.orElseSucceed(() => null));
     if (loaded === null) return null;
-    const [weaknesses, improvements, budget, telemetry] = loaded;
+    const [weaknesses, improvements, budget, experiments] = loaded;
     const open = weaknesses.filter((w) => w.status === "open");
     const awaiting = improvements.filter((i) => i.requiresOwnerApproval && i.stage === "verified");
     const awaitingReview = improvements.filter(
@@ -4556,7 +4497,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       `active experiments=${active.length}`,
       `ready for independent review=${awaitingReview.length}`,
       `awaiting ${ownerWords().name}=${awaiting.length}`,
-      `24h spend=$${telemetry.todayUsdCost.toFixed(2)}/$${budget.dailyUsdBudget.toFixed(2)}`,
+      `24h experiment spend=$${experiments.todayUsdCost.toFixed(2)}/$${budget.dailyUsdBudget.toFixed(2)}`,
     ];
     const reviewNote =
       awaitingReview[0] === undefined

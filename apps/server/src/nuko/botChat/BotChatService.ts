@@ -63,6 +63,7 @@ import {
   type NukoSubjectCard,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
+import { withholdIncognitoAnswer } from "./heldCards.ts";
 import { nukoStartingVoice, nukoVoicePath } from "../voice/store.ts";
 import { ownerWords } from "../owner.ts";
 import {
@@ -1622,6 +1623,13 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const drafted = draftAnswer(parseDraft(row.draft_json), answer);
     if (typeof drafted === "string") return yield* failure(drafted);
     answer = drafted;
+    if (input.answeredBy === undefined)
+      yield* withholdIncognitoAnswer(
+        sql,
+        input.threadId,
+        row.question_id,
+        "text" in answer ? (answer.text ?? "") : "",
+      ).pipe(Effect.mapError(() => failure("Your answer could not be saved. Try again.")));
     const won = yield* recordAnswerRow(
       sql,
       row.question_id,
@@ -1648,6 +1656,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if (row === null || row.bot_thread_id !== input.threadId) {
       return yield* failure("That question is not this Bot's.");
     }
+    yield* withholdIncognitoAnswer(sql, input.threadId, row.question_id, "").pipe(
+      Effect.mapError(() => failure("The question could not be dismissed. Try again.")),
+    );
     const closed = yield* closeQuestionRow(sql, {
       questionId: row.question_id,
       by: "owner",

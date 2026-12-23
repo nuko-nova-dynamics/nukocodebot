@@ -935,7 +935,7 @@ export const heartbeatSnapshotFingerprint = (
     rsiSummary:
       snapshot.rsiSummary === undefined || snapshot.rsiSummary === null
         ? null
-        : snapshot.rsiSummary.replace(/,?\s*24h spend=\$[0-9.]+\/\$[0-9.]+/u, ""),
+        : snapshot.rsiSummary.replace(/,?\s*24h experiment spend=\$[0-9.]+\/\$[0-9.]+/u, ""),
     pullRequests:
       snapshot.pullRequests === undefined || snapshot.pullRequests === null
         ? null

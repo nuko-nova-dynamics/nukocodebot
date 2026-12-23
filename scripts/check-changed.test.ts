@@ -109,9 +109,9 @@ describe("check:changed", () => {
   });
 
   // nuko: its test task is in its vite.config.ts, so it has no `test` script to find.
-  it("runs mobile-nitro's own tests for a change to that app alone", () => {
+  it("runs mobile-nitro's own tests, and the evals that read it, for a change to that app alone", () => {
     const { outputs } = decide(["apps/mobile-nitro/src/App.tsx"], readWorkspace(), false);
-    assert.strictEqual(outputs.test_packages, "@t3tools/mobile-nitro");
+    assert.strictEqual(outputs.test_packages, "@t3tools/mobile-nitro @t3tools/evals");
     assert.isTrue(outputs.test);
   });
 });

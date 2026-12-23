@@ -44,6 +44,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsBackgroundWorkRefusal } from "../backgroundWorkRefusal.ts";
 import { nukoChiefQuestionWakeMessageId, nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import { earlierAnswersText } from "./earlierAnswers.ts";
 import {
   NukoAskSourceHolder,
   type NukoAskSourcePort,
@@ -223,6 +224,7 @@ function nukoDraftReplyText(question: string, questionId: string, text: string):
 function nukoChiefQuestionWakeText(
   botName: string,
   card: Pick<NukoStoredQuestion, "questionId" | "question" | "options" | "multiSelect">,
+  earlier: string,
 ): string {
   const owner = ownerWords();
   const optionLines = card.options
@@ -240,6 +242,7 @@ function nukoChiefQuestionWakeText(
     `Options${mode}:`,
     quote(optionLines),
     "",
+    ...(earlier === "" ? [] : [earlier, ""]),
     `If ${owner.possessive} standing rules cover this decision, answer it now with t3_bot_question_answer (questionId ${card.questionId}). If it is outside ${owner.their} standing rules and needs ${owner.them}, pass it to ${owner.them} with t3_bot_question_answer (questionId ${card.questionId}, escalate: true). Do not call send_to_user unless ${owner.name} needs to hear from you separately.`,
   ].join("\n");
 }
@@ -293,6 +296,7 @@ interface Deps {
   readonly stopRequestedSince: ReturnType<typeof nukoStopRequestedSince>;
   readonly sources?: () => NukoAskSourcePort | undefined;
   readonly titleOf?: (botThreadId: ThreadId) => Effect.Effect<string>;
+  readonly earlierAnswers?: (question: NukoStoredQuestion) => Effect.Effect<string>;
   readonly mail?: () => NukoDraftMailPort | undefined;
   readonly rsiApproval?: (input: {
     readonly kind: RsiCardKind;
@@ -834,13 +838,14 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const existing = (yield* projections.getMessagesById(chiefId, [wakeId])).get(wakeId);
     if (existing === undefined) {
       const botName = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");
+      const earlier = yield* deps.earlierAnswers?.(question) ?? Effect.succeed("");
       const sent = yield* Effect.exit(
         dispatch({
           type: "message.dispatch",
           commandId: CommandId.make(wakeId),
           threadId: chiefId,
           messageId: wakeId,
-          text: nukoChiefQuestionWakeText(botName, question),
+          text: nukoChiefQuestionWakeText(botName, question, earlier),
           notification: {
             source: { kind: "system" },
             outcome: "updated",
@@ -1274,6 +1279,7 @@ export const layer = Layer.effect(
     const sources = yield* NukoAskSourceHolder;
     const mail = yield* Effect.serviceOption(NukoDraftMail);
     const rsi = yield* Effect.serviceOption(RsiService);
+    const sql = yield* SqlClient.SqlClient;
     return yield* makeNukoQuestionDelivery({
       sources: () => sources.port,
       mail: () => Option.getOrUndefined(Option.map(mail, (service) => service.port)),
@@ -1288,11 +1294,15 @@ export const layer = Layer.effect(
       projections: yield* ProjectionStore.ProjectionStoreV2,
       dispatch: threads.dispatch,
       continuationPending: nukoContinuationPending(yield* EffectOutbox.EffectOutboxV2),
-      stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
+      stopRequestedSince: nukoStopRequestedSince(sql),
       titleOf: (botThreadId) =>
         threads.getThreadShell(botThreadId).pipe(
           Effect.map((shell) => shell?.title ?? "a Bot"),
           Effect.orElseSucceed(() => "a Bot"),
+        ),
+      earlierAnswers: ({ botThreadId, question }) =>
+        Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
+          earlierAnswersText(sql, { botThreadId, question, nowMs }),
         ),
     });
   }),

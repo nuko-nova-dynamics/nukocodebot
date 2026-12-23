@@ -101,7 +101,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for {{owner's}} Yes / No.`,
+  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -123,6 +123,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
       ]),
     ),
     reasons: Schema.Array(Schema.String),
+    toFix: Schema.optional(Schema.Array(Schema.String)),
     proof: Proof,
     next: Schema.String,
   }),
@@ -223,6 +224,11 @@ const callerIsBot = Effect.gen(function* () {
 const waitsForOwner = () =>
   renderOwnerText(
     "It waits for {{owner}}. Ask {{them}} one Yes / No question with t3_bot_ask: what the pull request does, these reasons, and the proof. Do not merge or let a worker merge it until {{they}} {{verb:says|say}} yes.",
+  );
+
+const fixFirst = () =>
+  renderOwnerText(
+    "Do not ask {{owner}} yet. Fix everything in toFix, or have the worker fix it, then run this check again: only what is left after that can need {{their}} Yes / No. If something in toFix cannot be fixed, tell {{owner}} what blocks it.",
   );
 
 const ghFailure = (error: { readonly message: string }) =>
@@ -571,6 +577,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     grantStatus,
     reasons:
       bugFixGrant.reason === undefined ? gate.reasons : [...gate.reasons, bugFixGrant.reason],
+    ...(gate.toFix === undefined ? {} : { toFix: gate.toFix }),
     proof: input.proof,
     next: gate.autoMerge
       ? renderOwnerText(
@@ -586,7 +593,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
               : ""
           } Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.`,
         )
-      : waitsForOwner(),
+      : gate.toFix !== undefined
+        ? fixFirst()
+        : waitsForOwner(),
   };
 });
 

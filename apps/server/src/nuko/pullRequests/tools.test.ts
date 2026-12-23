@@ -92,6 +92,9 @@ it.effect("reads checks past the first page at the head commit, as gh pr view di
     assert.isTrue(green.calls.some((args) => args.includes(`oid=${HEAD}`)));
     const red = yield* nukoBotMergeCheckAction(input).pipe(paged("FAILURE").provide);
     assert.include(red.reasons.join(" "), "Test 101 (failure)");
+    assert.include(red.toFix?.join(" "), "Test 101 (failure)");
+    assert.include(red.next, "Do not ask Alex yet");
+    assert.notInclude(red.next, "t3_bot_ask");
   }),
 );
 

@@ -4,10 +4,12 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   TextGenerationError,
   ThreadId,
@@ -15,18 +17,28 @@ import {
   type ModelSelection,
   type OrchestratorMcpThreadListItem,
 } from "@t3tools/contracts";
-import { DayReviewOutput } from "@t3tools/provider-core/server/textGenerationOperations";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { makeLazyProviderTextGeneration } from "@t3tools/provider-core/server/lazyAdapter";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as HttpClient from "effect/http/HttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as SourceControlProviderRegistry from "../../sourceControl/SourceControlProviderRegistry.ts";
+import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../../textGeneration/TextGenerators.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { setNukoOwner } from "../owner.ts";
-import { collectLocalThreads } from "./collector.ts";
+import { collectLocalThreads, type LinkedReader } from "./collector.ts";
 import {
   capDayReviewStage,
   computeDayReview,
@@ -50,7 +62,7 @@ import {
   runDayReviewModelPass,
   triageDayReviewMachines,
 } from "./model.ts";
-import { withoutClaudeUnderManagedHooks } from "./routine.ts";
+import { makeDayReviewRunner, withoutClaudeUnderManagedHooks } from "./routine.ts";
 import { ensureDayReviewTable, findDayReview, saveDayReview } from "./store.ts";
 import { ownerDayKey } from "./time.ts";
 import type {
@@ -61,7 +73,7 @@ import type {
   DayReviewThread,
 } from "./types.ts";
 
-const decodeDayReviewOutput = Schema.decodeUnknownResult(DayReviewOutput);
+const decodeDayReviewOutput = Schema.decodeUnknownResult(TextGenerationOperations.DayReviewOutput);
 const SINCE = "2026-12-09T08:00:00.000Z";
 const UNTIL = "2026-12-10T08:00:00.000Z";
 const IN_WINDOW = "2026-12-09T20:00:00.000Z";
@@ -100,11 +112,12 @@ const insertRun = (
     readonly threadId: string;
     readonly status: string;
     readonly at: string;
+    readonly ordinal?: number;
   },
 ) => sql`
   INSERT INTO orchestration_v2_projection_runs
     (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
-  VALUES (${input.id}, ${input.threadId}, 1, 'opencode', ${input.status}, ${input.at},
+  VALUES (${input.id}, ${input.threadId}, ${input.ordinal ?? 1}, 'opencode', ${input.status}, ${input.at},
     ${input.status === "running" ? null : input.at}, '{}')
 `;
 
@@ -259,6 +272,109 @@ const baseInput = (
   standingRules: "Effort: every new worker starts at high. never max.",
   ...overrides,
 });
+
+it.effect("sends no model any text of a thread with private words, wherever they stand", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const MARK = "zebrafish";
+    const kept = `keep this private: the ${MARK} plan`;
+    const plain = "Tidy the settings page";
+    yield* insertThread(sql, {
+      id: "thread:bot",
+      title: "Nico",
+      updatedAt: IN_WINDOW,
+      payload: { botConfig: { enabled: true }, lineage: { parentThreadId: null } },
+    });
+    const spots = [
+      "title",
+      "brief",
+      "owner",
+      "report",
+      "off-record",
+      "forgotten",
+      "middle",
+      "removed",
+    ] as const;
+    for (const spot of spots) {
+      const id = `thread:${spot}`;
+      const words = {
+        "off-record": `off the record: ${MARK}`,
+        forgotten: "bring back the lighthouse party page",
+      }[spot as string];
+      yield* insertThread(sql, {
+        id,
+        title: spot === "title" ? kept : `${plain} ${spot}`,
+        updatedAt: IN_WINDOW,
+        payload: {
+          createdBy: "agent",
+          creationSource: "mcp",
+          groupedUnderThreadId: "thread:bot",
+        },
+      });
+      yield* insertRun(sql, { id: `run:${id}`, threadId: id, status: "completed", at: IN_WINDOW });
+      const say = (
+        name: string,
+        role: "user" | "assistant",
+        text: string,
+        minute: number,
+        runId = `run:${id}`,
+      ) =>
+        insertMessage(sql, {
+          id: `m:${id}:${name}`,
+          threadId: id,
+          runId,
+          role,
+          text,
+          at: `2026-12-09T20:${String(minute).padStart(2, "0")}:00.000Z`,
+        });
+      if (spot === "middle") {
+        yield* say("quiet", "user", "off the record from here on", 2);
+        for (let index = 0; index < 45; index += 1)
+          yield* say(`more-${index}`, "user", plain, 3 + index);
+      }
+      if (spot === "removed") {
+        yield* insertRun(sql, {
+          id: "run:gone",
+          threadId: id,
+          status: "rolled_back",
+          ordinal: 2,
+          at: "2026-12-09T20:30:00.000Z",
+        });
+        yield* say("gone", "user", `${plain} ${MARK}`, 30, "run:gone");
+        yield* say("gone-answer", "assistant", `Done, ${MARK}.`, 31, "run:gone");
+      }
+      yield* say("brief", "user", spot === "brief" ? kept : plain, 1);
+      yield* say("owner", "user", spot === "owner" ? kept : (words ?? plain), 2);
+      yield* say(
+        "report",
+        "assistant",
+        spot === "report" ? kept : spot === "removed" ? "Done." : `Done, ${MARK} too.`,
+        50,
+      );
+    }
+    yield* addMemoryControlRule(
+      { botThreadId: ThreadId.make("thread:bot"), mode: "forget", claim: "lighthouse party" },
+      sql,
+    );
+    const prompts: Array<string> = [];
+    yield* runDayReviewStage(
+      baseInput(sql, {
+        botStandingRules: "Always run the tests before a report.",
+        generate: ({ prompt }) =>
+          Effect.sync(() => {
+            prompts.push(prompt);
+            return { findings: [] };
+          }),
+      }),
+    );
+    assert.isAbove(prompts.length, 1);
+    assert.include(prompts.join("\n"), "[withheld: private]");
+    for (const word of [MARK, "lighthouse"]) assert.notInclude(prompts.join("\n"), word);
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+    Effect.provide(SqlitePersistence.layerMemory),
+  ),
+);
 
 const thread = (overrides: Partial<DayReviewThread>): DayReviewThread => ({
   machine: "laptop",
@@ -982,7 +1098,162 @@ describe("day review model pass", () => {
   );
 });
 
+const peerThread: OrchestratorMcpThreadListItem = {
+  threadId: ThreadId.make("thread:remote"),
+  projectId: ProjectId.make("project:remote"),
+  title: "Remote work",
+  createdBy: "user",
+  creationSource: "web",
+  status: "idle",
+  latestRunId: null,
+  providerInstanceId: ember.instanceId,
+  model: ember.model,
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  linkedPullRequest: null,
+  settled: false,
+  settledAt: null,
+  snoozed: false,
+  snoozedUntil: null,
+  parentThreadId: null,
+  relationshipToParent: null,
+  itemCount: 1,
+  createdAt: IN_WINDOW,
+  updatedAt: IN_WINDOW,
+};
+
+const peerItem = (id: string, text: string, textTruncated = false) => ({
+  position: 0,
+  visibility: "local" as const,
+  sourceThreadId: peerThread.threadId,
+  itemId: TurnItemId.make(id),
+  runId: null,
+  messageId: null,
+  createdBy: "agent" as const,
+  creationSource: "server" as const,
+  type: "assistant_message" as const,
+  status: "completed" as const,
+  title: null,
+  text,
+  textTruncated,
+  updatedAt: IN_WINDOW,
+});
+
+const peerPage = (
+  items: ReadonlyArray<ReturnType<typeof peerItem>>,
+  earlierPosition: number | null = null,
+) => ({
+  thread: {
+    ...peerThread,
+    activeRunId: null,
+    titleRegeneration: null,
+    branch: null,
+    worktreePath: null,
+    runCount: 0,
+    pendingRequestCount: 0,
+    archived: false,
+  },
+  recentRuns: [],
+  items,
+  nextPosition: null,
+  hasMore: false,
+  earlierPosition,
+});
+
+const linkedTo = (readThread: LinkedReader["readThread"], label = "Peer"): LinkedReader => ({
+  links: Effect.succeed([{ environmentId: "peer", label, status: "reachable" }]),
+  listThreads: () =>
+    Effect.succeed({
+      currentThreadId: null,
+      projectId: null,
+      threads: [peerThread],
+      nextCursor: null,
+      total: 1,
+    }),
+  readThread,
+});
+
+const layerServerTextGeneration = (instance: ProviderInstance) =>
+  TextGeneration.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.effect(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          Effect.map(ProviderInstanceRegistry.ProviderInstanceRegistry, (empty) =>
+            ProviderInstanceRegistry.ProviderInstanceRegistry.of({
+              ...empty,
+              listInstances: Effect.succeed([instance]),
+              getInstance: (id) =>
+                Effect.succeed(id === instance.instanceId ? instance : undefined),
+            }),
+          ),
+        ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+        TextGenerators.layer,
+        Layer.succeed(
+          SourceControlProviderRegistry.SourceControlProviderRegistry,
+          {} as SourceControlProviderRegistry.SourceControlProviderRegistry["Service"],
+        ),
+        ProviderInstallationGate.layer,
+      ),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("unexpected http request")),
+      ),
+    ),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(NodeCryptoLayer.layer),
+  );
+
 describe("day review stage", () => {
+  it.effect("runs a real nightly step through the server's text generation to a saved review", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedDay(sql);
+      const requests: Array<string> = [];
+      const runner: TextGenerationOperations.Runner = (request) => {
+        requests.push(request.operation);
+        request.onUsage?.({ inputTokens: 1_200, outputTokens: 80 });
+        return TextGenerationOperations.decodeJsonReply(request, "Test", '{"findings":[]}');
+      };
+      const textGeneration = yield* makeLazyProviderTextGeneration({
+        driver: ProviderDriverKind.make("opencode"),
+        nukoIsolation: "isolatedJson",
+        load: Effect.sync(() =>
+          TextGenerationOperations.fromRunner("Test", runner, { isolatedJson: true }),
+        ),
+      });
+      const instance = {
+        instanceId: ember.instanceId,
+        enabled: true,
+        textGeneration,
+      } as ProviderInstance;
+      const runReview = yield* makeDayReviewRunner.pipe(
+        Effect.provide(layerServerTextGeneration(instance)),
+      );
+      const section = yield* runReview({
+        sql,
+        botThreadId: ThreadId.make("thread:bot"),
+        botProviderInstanceId: ember.instanceId,
+        taskId: "task:dream",
+        occurrenceId: "occ:1",
+        startedAt: UNTIL,
+        primary: ember,
+        fallback: null,
+        isClaude: () => Effect.succeed(false),
+        managedHooks: Effect.succeed(false),
+      });
+      assert.notInclude(section, "unavailable");
+      const saved = yield* findDayReview(sql, "occ:1");
+      assert.deepStrictEqual(
+        saved?.calls.map(({ error, inputTokens }) => [error, inputTokens]),
+        requests.map(() => [null, 1_200]),
+      );
+      assert.include(requests, "generateDayReview");
+    }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer))),
+  );
+
   it.live(
     "stops at its time cap, returns the unavailable note, and the next review reports it",
     () =>
@@ -1100,29 +1371,6 @@ describe("day review stage", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* seedDay(sql);
-      const peerThread: OrchestratorMcpThreadListItem = {
-        threadId: ThreadId.make("thread:remote"),
-        projectId: ProjectId.make("project:remote"),
-        title: "Remote work",
-        createdBy: "user",
-        creationSource: "web",
-        status: "idle",
-        latestRunId: null,
-        providerInstanceId: ember.instanceId,
-        model: ember.model,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        linkedPullRequest: null,
-        settled: false,
-        settledAt: null,
-        snoozed: false,
-        snoozedUntil: null,
-        parentThreadId: null,
-        relationshipToParent: null,
-        itemCount: 1,
-        createdAt: IN_WINDOW,
-        updatedAt: IN_WINDOW,
-      };
       const report = "The peer report arrived before the deadline.";
       const peerLabel = `Peer ${"x".repeat(74)}`;
       const prompts: string[] = [];
@@ -1132,53 +1380,13 @@ describe("day review stage", () => {
             prompts.push(prompt);
             return { findings: [] };
           }),
-        linked: {
-          links: Effect.succeed([{ environmentId: "peer", label: peerLabel, status: "reachable" }]),
-          listThreads: () =>
-            Effect.succeed({
-              currentThreadId: null,
-              projectId: null,
-              threads: [peerThread],
-              nextCursor: null,
-              total: 1,
-            }),
-          readThread: (_environmentId, _threadId, from) =>
+        linked: linkedTo(
+          (_environmentId, _threadId, from) =>
             from === "start"
               ? Effect.never
-              : Effect.succeed({
-                  thread: {
-                    ...peerThread,
-                    activeRunId: null,
-                    titleRegeneration: null,
-                    branch: null,
-                    worktreePath: null,
-                    runCount: 0,
-                    pendingRequestCount: 0,
-                    archived: false,
-                  },
-                  recentRuns: [],
-                  items: [
-                    {
-                      position: 0,
-                      visibility: "local",
-                      sourceThreadId: peerThread.threadId,
-                      itemId: TurnItemId.make("item:peer-report"),
-                      runId: null,
-                      messageId: null,
-                      createdBy: "agent",
-                      creationSource: "server",
-                      type: "assistant_message",
-                      status: "completed",
-                      title: null,
-                      text: report,
-                      textTruncated: false,
-                      updatedAt: IN_WINDOW,
-                    },
-                  ],
-                  nextPosition: null,
-                  hasMore: false,
-                }),
-        },
+              : Effect.succeed(peerPage([peerItem("item:peer-report", report)])),
+          peerLabel,
+        ),
       });
       const fiber = yield* computeDayReview(input, null).pipe(Effect.forkChild);
       yield* TestClock.adjust("2 minutes");
@@ -1189,6 +1397,38 @@ describe("day review stage", () => {
         dayReviewSection(record),
         "1 of the thread reads hit the linked collection cap",
       );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect.each([
+    { gap: "messages between its two pages", start: ["item:1", false], end: ["item:90", 40] },
+    { gap: "the end of a long message", start: ["item:1", true], end: ["item:1", null] },
+  ] as const)("sends no model a linked thread that was read without $gap", ({ start, end }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedDay(sql);
+      const prompts: Array<string> = [];
+      const record = yield* computeDayReview(
+        baseInput(sql, {
+          generate: ({ prompt }) =>
+            Effect.sync(() => {
+              prompts.push(prompt);
+              return { findings: [] };
+            }),
+          linked: linkedTo((_environmentId, _threadId, from) =>
+            Effect.succeed(
+              from === "start"
+                ? peerPage([peerItem(start[0], "The zebrafish brief.", start[1])])
+                : peerPage([peerItem(end[0], "The zebrafish report.")], end[1]),
+            ),
+          ),
+        }),
+        null,
+      );
+      assert.strictEqual(record.machines.find(({ machine }) => machine === "Peer")?.threads, 1);
+      assert.isNotEmpty(prompts);
+      for (const text of ["zebrafish", peerThread.title])
+        assert.notInclude(prompts.join("\n"), text);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 

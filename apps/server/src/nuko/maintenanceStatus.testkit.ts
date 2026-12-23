@@ -41,6 +41,7 @@ export const writeFailure = Effect.fn("test.writeMaintenanceFailure")(function* 
     readonly kind?: "update" | "catch-up";
     readonly status?: "ok";
     readonly reason?: string;
+    readonly gaveUp?: boolean;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;

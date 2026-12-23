@@ -2,6 +2,7 @@ import {
   OrchestrationV2ConversationMessageJson,
   OrchestrationV2TurnItemJson,
   RunId,
+  ThreadId,
   type OrchestrationV2ConversationMessage,
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadReadResult,
@@ -17,6 +18,11 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import {
+  isMessageSuppressedByControlRules,
+  loadActiveControlRulesReadOnly,
+} from "../memory/controlRules.ts";
+import { isKeptPrivate } from "../memory/privateText.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import type {
   DayReviewLeftover,
@@ -55,6 +61,47 @@ const reviewText = (raw: string, max: number): { text: string; masked: boolean }
   return {
     text: text.length <= max ? text : `${text.slice(0, max - 1)}…`,
     masked: masked.text !== raw,
+  };
+};
+
+type ControlRules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
+const notRemoved = (sql: SqlClient.SqlClient) => sql`NOT EXISTS (
+  SELECT 1 FROM orchestration_v2_projection_runs r
+  WHERE r.run_id = m.run_id AND r.status = 'rolled_back'
+)`;
+const WITHHELD = "[withheld: private]";
+
+const threadTexts = (
+  raw: {
+    readonly title: string;
+    readonly brief: string;
+    readonly fromOwner: ReadonlyArray<string>;
+    readonly report: string;
+    readonly everyMessage: ReadonlyArray<string> | null;
+  },
+  rules: ControlRules,
+) => {
+  const isPrivate = (text: string) =>
+    isKeptPrivate(text) || isMessageSuppressedByControlRules(rules, undefined, text);
+  if (raw.everyMessage === null || [raw.title, raw.report, ...raw.everyMessage].some(isPrivate))
+    return {
+      title: WITHHELD,
+      brief: WITHHELD,
+      finalReport: WITHHELD,
+      ownerMessages: [],
+      secretsMasked: true,
+    };
+  const brief = reviewText(raw.brief, BRIEF_MAX_CHARS);
+  const report = reviewText(raw.report, REPORT_MAX_CHARS);
+  const fromOwner = raw.fromOwner
+    .slice(-OWNER_MAX_MESSAGES)
+    .map((text) => reviewText(text, OWNER_MAX_CHARS));
+  return {
+    title: reviewText(raw.title, 200).text,
+    brief: brief.text,
+    finalReport: report.text,
+    ownerMessages: fromOwner.map(({ text }) => text).filter((text) => text !== ""),
+    secretsMasked: [brief, report, ...fromOwner].some(({ masked }) => masked),
   };
 };
 
@@ -274,7 +321,8 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
           MIN(COALESCE(json_extract(payload_json, '$.startedAt'), requested_at))
             OVER (PARTITION BY thread_id) AS first_requested_at,
           ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ordinal DESC) AS rn
-        FROM orchestration_v2_projection_runs WHERE ${sql.in("thread_id", chunk)}
+        FROM orchestration_v2_projection_runs
+        WHERE ${sql.in("thread_id", chunk)} AND status <> 'rolled_back'
       ) WHERE rn = 1
     `,
   );
@@ -290,12 +338,26 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
         SELECT thread_id, payload_json,
           ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at ASC, message_id ASC) AS rn_asc,
           ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at DESC, message_id DESC) AS rn_desc
-        FROM orchestration_v2_projection_messages
-        WHERE ${sql.in("thread_id", chunk)} AND role = 'user'
+        FROM orchestration_v2_projection_messages m
+        WHERE ${sql.in("thread_id", chunk)} AND role = 'user' AND ${notRemoved(sql)}
       ) WHERE rn_asc = 1 OR rn_desc <= ${OWNER_MAX_MESSAGES * 2}
       ORDER BY thread_id, rn_asc
     `,
   );
+  const everyUserText = yield* readIn<
+    { readonly thread_id: string; readonly text: string | null },
+    string
+  >(
+    reviewedIds,
+    (chunk) => sql`
+      SELECT thread_id, json_extract(payload_json, '$.text') AS text
+      FROM orchestration_v2_projection_messages m
+      WHERE ${sql.in("thread_id", chunk)} AND role = 'user' AND ${notRemoved(sql)}
+    `,
+  );
+  const saidIn = new Map<string, Array<string>>();
+  for (const { thread_id, text } of everyUserText)
+    saidIn.set(thread_id, [...(saidIn.get(thread_id) ?? []), text ?? ""]);
   const userMessages = new Map<
     string,
     Array<{ message: OrchestrationV2ConversationMessage; first: boolean }>
@@ -334,6 +396,13 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
   );
   const items = itemRows.flatMap((row) => Option.toArray(decodeTurnItem(row.payload_json)));
 
+  const rulesOf = new Map<string, ControlRules>();
+  for (const row of reviewed) {
+    const bot = launcherOf(row.thread_id, payloads.get(row.thread_id) ?? {});
+    if (bot !== null && !rulesOf.has(bot))
+      rulesOf.set(bot, yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(bot)));
+  }
+
   return reviewed.map((row): DayReviewThread => {
     const payload = payloads.get(row.thread_id) ?? {};
     const run = latestRun.get(row.thread_id);
@@ -344,11 +413,10 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
     const instanceId = asString(modelSelection.instanceId) ?? row.provider_instance_id;
     const messages = userMessages.get(row.thread_id) ?? [];
     const briefMessage = messages.find((entry) => entry.first)?.message;
-    const brief = reviewText(briefMessage?.text ?? "", BRIEF_MAX_CHARS);
+    const launcher = launcherOf(row.thread_id, payload);
     const fromOwner = messages
       .filter((entry) => !entry.first && nukoIsOwnerMessage(entry.message))
-      .slice(-OWNER_MAX_MESSAGES)
-      .map((entry) => reviewText(entry.message.text, OWNER_MAX_CHARS));
+      .map((entry) => entry.message.text);
     const answer =
       run === undefined
         ? null
@@ -357,8 +425,6 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
             assistants,
             items.filter((item) => item.runId === run.run_id),
           );
-    const report = reviewText(answer ?? "", REPORT_MAX_CHARS);
-    const launcher = launcherOf(row.thread_id, payload);
     const createdBy = asString(payload.createdBy);
     const creationSource = asString(payload.creationSource);
     const launchedBy: DayReviewThread["launchedBy"] = routineThreads.has(row.thread_id)
@@ -370,12 +436,21 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
           : createdBy === "user"
             ? "user"
             : "unknown";
-    const title = reviewText(row.title, 200).text;
+    const texts = threadTexts(
+      {
+        title: row.title,
+        brief: briefMessage?.text ?? "",
+        fromOwner,
+        report: answer ?? "",
+        everyMessage: saidIn.get(row.thread_id) ?? [],
+      },
+      (launcher === null ? undefined : rulesOf.get(launcher)) ?? [],
+    );
     return {
       machine: input.machine,
       environmentId: input.environmentId,
       threadId: row.thread_id,
-      title,
+      ...texts,
       isBot: false,
       launchedBy,
       launcherBotThreadId: launcher !== null && botNames.has(launcher) ? launcher : null,
@@ -390,13 +465,9 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
       settled: asString(payload.settledOverride) === "settled",
       archived: row.archived_at !== null,
       pullRequests: pullRequestsOf(payload),
-      brief: brief.text,
-      finalReport: report.text,
-      ownerMessages: fromOwner.map((entry) => entry.text).filter((text) => text !== ""),
       isCodexReview:
         (instanceId ?? "").toLowerCase().includes("codex") &&
         ((briefMessage?.text ?? "").startsWith(REVIEW_PREFIX) || /review/iu.test(row.title)),
-      secretsMasked: brief.masked || report.masked || fromOwner.some((entry) => entry.masked),
     };
   });
 });
@@ -590,6 +661,20 @@ export interface LinkedReader {
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, LinkedReadError>;
 }
 
+const linkedThreadTexts = (
+  start: OrchestratorMcpThreadReadResult | null,
+  end: OrchestratorMcpThreadReadResult | null,
+): ReadonlyArray<string> | null => {
+  if (end === null) return null;
+  const startItems = start?.items ?? [];
+  const first = new Set(startItems.map(({ itemId }) => itemId));
+  const whole = end.earlierPosition === null || end.items.some(({ itemId }) => first.has(itemId));
+  const items = [...startItems, ...end.items];
+  return whole && !items.some(({ textTruncated }) => textTruncated)
+    ? items.map(({ text }) => text ?? "")
+    : null;
+};
+
 const failureText = (cause: LinkedReadError): string =>
   reviewText(cause.message || "no answer", 160).text;
 
@@ -717,10 +802,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
               entry.senderThreadId === undefined &&
               entry.itemId !== firstUser?.itemId,
           )
-          .slice(-OWNER_MAX_MESSAGES)
-          .map((entry) => reviewText(entry.text ?? "", OWNER_MAX_CHARS));
-        const brief = reviewText(firstUser?.text ?? "", BRIEF_MAX_CHARS);
-        const report = reviewText(lastAnswer?.text ?? "", REPORT_MAX_CHARS);
+          .map((entry) => entry.text ?? "");
         const runs = Option.getOrUndefined(end)?.recentRuns ?? [];
         const latest = runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
         const earliest = runs.toSorted((left, right) => left.ordinal - right.ordinal)[0];
@@ -736,12 +818,21 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
         const launchedByBot =
           item.delegatedFrom !== undefined ||
           (item.createdBy === "agent" && item.creationSource === "mcp");
-        const title = reviewText(item.title, 200).text;
+        const texts = threadTexts(
+          {
+            title: item.title,
+            brief: firstUser?.text ?? "",
+            fromOwner,
+            report: lastAnswer?.text ?? "",
+            everyMessage: linkedThreadTexts(Option.getOrNull(start), Option.getOrNull(end)),
+          },
+          [],
+        );
         return {
           machine: link.label,
           environmentId: link.environmentId,
           threadId: item.threadId,
-          title,
+          ...texts,
           isBot: false,
           launchedBy: launchedByBot ? "bot" : item.createdBy === "user" ? "user" : "unknown",
           launcherBotThreadId: null,
@@ -768,13 +859,9 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
               watched: false,
             })),
           ],
-          brief: brief.text,
-          finalReport: report.text,
-          ownerMessages: fromOwner.map((entry) => entry.text).filter((text) => text !== ""),
           isCodexReview:
             item.providerInstanceId.toLowerCase().includes("codex") &&
             ((firstUser?.text ?? "").startsWith(REVIEW_PREFIX) || /review/iu.test(item.title)),
-          secretsMasked: brief.masked || report.masked || fromOwner.some((entry) => entry.masked),
         } satisfies DayReviewThread;
       }),
     { concurrency: 4 },

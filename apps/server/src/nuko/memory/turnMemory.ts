@@ -21,13 +21,7 @@ import { hasClaudeSkillMention } from "../../provider/Drivers/ClaudeSkillDispatc
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { nukoContextGenerationKey, nukoReadContextGeneration } from "../sessionContextKey.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "../constitution/store.ts";
-import {
-  detectLiveOwnerCorrection,
-  isCorrectionFeedback,
-  nukoRecordLiveOwnerCorrection,
-} from "../constitution/rsiCompiler.ts";
 import { RsiService } from "../rsi/RsiService.ts";
-import { recordCorrectionOnce } from "../rsi/store.ts";
 import { deferredToOwnerNote } from "../deferredToOwner.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
@@ -2249,13 +2243,12 @@ const resolveCorrectionMemory = Effect.fn("NukoMemory.resolveCorrectionMemory")(
   return BotMemory.make(configuredSettings, () => Effect.succeed(botConfig), { engines });
 });
 
-const prepareOwnerCorrections = Effect.fn("NukoMemory.prepareOwnerCorrections")(function* (
+const prepareOwnerCorrections = (
   threadId: ThreadId,
   message: TurnMessage,
   botConfig: OrchestrationV2AppThread["botConfig"],
-  sql?: SqlClient.SqlClient,
   history?: History,
-) {
+) => {
   const none = { hasOwnerCorrection: false, commit: Effect.void };
   const suppressed = () =>
     isIncognitoActiveForTurn(threadId, message.text) ||
@@ -2263,45 +2256,20 @@ const prepareOwnerCorrections = Effect.fn("NukoMemory.prepareOwnerCorrections")(
   if (
     isSlashCommandMessage(message) ||
     holdsSecret(message.text) ||
-    detectExternalUntrustedSources(message.text).length > 0
+    detectExternalUntrustedSources(message.text).length > 0 ||
+    parseMemoryCorrection(message.text) === null ||
+    suppressed()
   )
     return none;
-  const standing = detectLiveOwnerCorrection(message.text);
-  const memory = parseMemoryCorrection(message.text);
-  const feedback =
-    standing !== null || isCorrectionFeedback(message.text, memory?.rejected !== undefined);
-  if ((memory === null && !feedback) || suppressed()) return none;
-
-  const rsi = Option.getOrUndefined(yield* Effect.serviceOption(RsiService));
-  const db = sql ?? Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
-  const commit = Effect.gen(function* () {
-    if (suppressed()) return;
-    if (standing !== null) {
-      yield* nukoRecordLiveOwnerCorrection(
-        threadId,
-        message.text,
-        message.id,
-        undefined,
-        botConfig,
-        { sql, history },
-      );
-    }
-    if (memory !== null) {
-      yield* runOwnerMemoryCorrection({ botThreadId: threadId, message, botConfig, history });
-    }
-    if (standing !== null && rsi !== undefined) {
-      yield* rsi.recordOwnerCorrection({
-        botThreadId: threadId,
-        messageId: message.id,
-        evidence: standing.ownText.slice(0, 600),
-      });
-    } else if (feedback && db !== undefined) {
-      const nowIso = DateTime.formatIso(yield* DateTime.now);
-      yield* recordCorrectionOnce(db, threadId, message.id, nowIso).pipe(Effect.ignore);
-    }
-  });
-  return { hasOwnerCorrection: true, commit };
-});
+  return {
+    hasOwnerCorrection: true,
+    commit: Effect.suspend(() =>
+      suppressed()
+        ? Effect.void
+        : runOwnerMemoryCorrection({ botThreadId: threadId, message, botConfig, history }),
+    ),
+  };
+};
 
 const runOwnerMemoryCorrection = Effect.fn("NukoMemory.runOwnerMemoryCorrection")(
   function* (input: {
@@ -2380,11 +2348,10 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
       onSteerCancelled: Effect.void,
     };
   }
-  const { hasOwnerCorrection, commit } = yield* prepareOwnerCorrections(
+  const { hasOwnerCorrection, commit } = prepareOwnerCorrections(
     threadId,
     message,
     thread.botConfig as OrchestrationV2AppThread["botConfig"],
-    sql,
   );
   const deferred =
     deviceContext === null || sql === undefined
@@ -2538,13 +2505,7 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       onTurnAcceptedFor: acceptFor,
     };
   }
-  const { commit } = yield* prepareOwnerCorrections(
-    thread.id,
-    message,
-    thread.botConfig,
-    sql,
-    turnHistory,
-  );
+  const { commit } = prepareOwnerCorrections(thread.id, message, thread.botConfig, turnHistory);
   const acceptFor = (acceptedNativeThreadId?: string | null, recovered?: boolean) =>
     commitNote(acceptedNativeThreadId, recovered).pipe(
       Effect.andThen(commitRecall(acceptedNativeThreadId, recovered)),
