@@ -1158,7 +1158,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       if (question === null) {
         return yield* new NukoRsiError({
           message:
-            "These rules do not fit on one card. Name fewer, and ask about the rest after this answer.",
+            "This does not fit on one card. Name fewer rules, and ask about the rest after this answer. A single change that is too long has to be proposed in smaller parts.",
         });
       }
       const { questionId } = yield* botChatOpt.value.ask({

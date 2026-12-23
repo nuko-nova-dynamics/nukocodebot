@@ -1588,7 +1588,9 @@ it.effect(
             verifierModel: "gpt-6.2-sol",
             verdict: "approved",
           });
-          const { questionId } = yield* rsi.askAboutRules(botId, [prop.title]);
+          const { questionId } = yield* rsi.askAboutRules(botId, [
+            `${prop.title} (Avery, ${prop.targetArtifact})`,
+          ]);
           return { improvementId: prop.id, cardId: questionId };
         });
 

@@ -2331,8 +2331,10 @@ describe("RsiService persistent lifecycle", () => {
         ) VALUES (${BOT_A}, 'project:demo', 'Avery', 'opencode', 'full-access', 'default',
           '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
           '{"botConfig":{"enabled":true,"chief":true}}', 'opencode')`;
-        const ask = (title: string) =>
-          rsi.askAboutRules(BOT_A, [title]).pipe(Effect.map(({ questionId }) => questionId));
+        const ask = (of: { readonly title: string; readonly targetArtifact: string }) =>
+          rsi
+            .askAboutRules(BOT_A, [`${of.title} (Avery, ${of.targetArtifact})`])
+            .pipe(Effect.map(({ questionId }) => questionId));
 
         // 1. A verified protected candidate waits without a card until the chief asks once.
         const propA = yield* rsi.proposeImprovement({
@@ -2375,11 +2377,8 @@ describe("RsiService persistent lifecycle", () => {
 
         yield* rsi.reconcile();
         assert.lengthOf(yield* chat.openQuestions(BOT_A), 0);
-        const firstCardId = yield* ask(propA.title);
-        assert.include(
-          (yield* Effect.flip(ask(propA.title))).message,
-          "has not answered the last card",
-        );
+        const firstCardId = yield* ask(propA);
+        assert.include((yield* Effect.flip(ask(propA))).message, "has not answered the last card");
         yield* rsi.reconcile();
         const openAfterReconcile = yield* chat.openQuestions(BOT_A);
         assert.lengthOf(openAfterReconcile, 1);
@@ -2545,7 +2544,7 @@ describe("RsiService persistent lifecycle", () => {
           verifierThreadId: VERIFIER_THREAD,
           verdict: "approved",
         });
-        const cardBRev2Id = yield* ask(propB.title);
+        const cardBRev2Id = yield* ask(propB);
         // Simulate Riley answering the rev 2 card right before a re-evaluation occurs.
         yield* chat.recordAnswer({
           threadId: BOT_A,
@@ -2565,7 +2564,7 @@ describe("RsiService persistent lifecycle", () => {
           verifierThreadId: VERIFIER_THREAD,
           verdict: "approved",
         });
-        const cardBRev3Id = yield* ask(propB.title);
+        const cardBRev3Id = yield* ask(propB);
         assert.notStrictEqual(cardBRev3Id, cardBRev2Id);
 
         // Stale rev 2 card must NOT apply to rev 3 (neither directly nor via reconcile).
@@ -2600,7 +2599,7 @@ describe("RsiService persistent lifecycle", () => {
           answer: { text: "Why does this touch guardrails?" },
         });
         assert.strictEqual(unclear.status, "ambiguous");
-        const cardBRev4Id = yield* ask(propB.title);
+        const cardBRev4Id = yield* ask(propB);
         assert.notStrictEqual(cardBRev4Id, cardBRev3Id);
 
         // Approving a protected budget card actually applies the budget change and supports rollback.
@@ -2641,7 +2640,7 @@ describe("RsiService persistent lifecycle", () => {
           verifierThreadId: VERIFIER_THREAD,
           verdict: "approved",
         });
-        const cardCId = yield* ask(propC.title);
+        const cardCId = yield* ask(propC);
         yield* chat.dismissQuestion({ threadId: BOT_A, questionId: cardCId });
         yield* rsi.reconcile();
         assert.strictEqual(

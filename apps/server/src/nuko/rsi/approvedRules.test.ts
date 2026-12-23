@@ -357,7 +357,7 @@ it.effect("a protected change needs its own card, and only the named chief hears
       yield* oldCard("site", "stale_facts", "open");
       yield* oldCard("desk", "stale_facts", "open");
       yield* sql`UPDATE nuko_rsi_improvements SET title = 'Raise the daily limit',
-        change_summary = 'Raise the daily limit to $20.', change_payload_json = '{"dailyUsdBudget":20}',
+        change_summary = 'Raise the daily limit to $20.', change_payload_json = '{"text":"To $20.","dailyUsdBudget":100}',
         target_artifact = 'budget:dailyUsdBudget', domain = 'meta_rsi',
         risk_tier = 'protected_control', baseline_metrics_json = NULL,
         candidate_metrics_json = NULL WHERE title <> ${lessonFor("asked_again").title}`;
@@ -366,17 +366,17 @@ it.effect("a protected change needs its own card, and only the named chief hears
       const titles = (yield* rsi.approvedRules()).map(({ title }) => title);
       assert.sameMembers(titles, [
         lessonFor("asked_again").title,
-        "Raise the daily limit (Desk)",
-        "Raise the daily limit (Site)",
+        "Raise the daily limit (Desk, budget:dailyUsdBudget)",
+        "Raise the daily limit (Site, budget:dailyUsdBudget)",
       ]);
       const mixed = yield* rsi.askAboutRules(CHIEF, titles).pipe(Effect.flip);
       assert.include(
         mixed.message,
-        'on a card of its own: "Raise the daily limit (Desk)", "Raise the daily limit (Site)"',
+        'on a card of its own: "Raise the daily limit (Desk, budget:dailyUsdBudget)", "Raise the daily limit (Site, budget:dailyUsdBudget)"',
       );
       yield* sql`CREATE TRIGGER busy AFTER INSERT ON nuko_bot_questions BEGIN
         UPDATE nuko_rsi_improvements SET approval_revision = approval_revision + 1; END`;
-      const ask = rsi.askAboutRules(CHIEF, ["Raise the daily limit (Site)"]);
+      const ask = rsi.askAboutRules(CHIEF, ["Raise the daily limit (Site, budget:dailyUsdBudget)"]);
       assert.include((yield* Effect.flip(ask)).message, "changed while the card was made");
       assert.lengthOf(yield* openCards, 0);
       yield* sql`DROP TRIGGER busy`;
@@ -384,7 +384,7 @@ it.effect("a protected change needs its own card, and only the named chief hears
       const [card] = yield* openCards;
       assert.include(
         card!.question,
-        "Should Nuko make this change?\n• Raise the daily limit to $20. (Site)",
+        '(Site, budget:dailyUsdBudget): exactly this: {"text":"To $20.","dailyUsdBudget":100}',
       );
       assert.strictEqual((yield* answer(questionId, 0)).status, "applied");
       assert.deepEqual(yield* stages, { adopted: 1, verified: 2 });

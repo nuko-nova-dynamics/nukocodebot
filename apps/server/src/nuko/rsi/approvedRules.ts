@@ -47,13 +47,16 @@ const fromIdeas = (sql: SqlClient.SqlClient) => sql`
   FROM nuko_rsi_improvements i
   LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = i.bot_thread_id`;
 
+const isRule = (row: WaitingRow) =>
+  row.target_artifact.startsWith("hypothesis:behavior:") && row.risk_tier === "guarded";
+
 const ruleOf = (row: WaitingRow) =>
-  oneLine(
-    Option.match(decodeRule(row.change_payload_json), {
-      onNone: () => row.change_summary,
-      onSome: ({ text }) => text,
-    }),
-  );
+  isRule(row)
+    ? Option.match(decodeRule(row.change_payload_json), {
+        onNone: () => oneLine(row.change_summary),
+        onSome: ({ text }) => oneLine(text),
+      })
+    : `exactly this: ${oneLine(row.change_payload_json)}`;
 
 const whyOf = ({ target_artifact }: WaitingRow) => {
   const cause = target_artifact.split(CORRECTED)[1];
@@ -61,9 +64,6 @@ const whyOf = ({ target_artifact }: WaitingRow) => {
   const found = Object.entries(CORRECTION_CAUSES).find(([name]) => name === cause);
   return found === undefined ? null : `a Bot ${found[1]}`;
 };
-
-const isRule = (row: WaitingRow) =>
-  row.target_artifact.startsWith("hypothesis:behavior:") && row.risk_tier === "guarded";
 
 export const waitingRules = Effect.fn("RsiLoop.waitingRules")(function* (
   sql: SqlClient.SqlClient,
@@ -85,7 +85,9 @@ export const waitingRules = Effect.fn("RsiLoop.waitingRules")(function* (
     const [first] = same as [WaitingRow, ...Array<WaitingRow>];
     const bots = [...new Set(same.map(({ bot }) => oneLine(bot ?? "") || "a Bot"))];
     return {
-      title: isRule(first) ? oneLine(first.title) : `${oneLine(first.title)} (${bots[0]})`,
+      title: isRule(first)
+        ? oneLine(first.title)
+        : `${oneLine(first.title)} (${bots[0]}, ${first.target_artifact})`,
       rule: ruleOf(first),
       why: whyOf(first),
       alone: !isRule(first),
@@ -97,15 +99,17 @@ export const waitingRules = Effect.fn("RsiLoop.waitingRules")(function* (
 });
 
 export const rulesQuestion = (rules: ReadonlyArray<ApprovedRule>): string | null => {
+  const change = rules.find(({ alone }) => alone);
+  if (change !== undefined) {
+    const text = `Should Nuko make this change?\n• ${change.title}: ${change.rule}`;
+    return text.length <= NUKO_BOT_QUESTION_MAX_CHARS ? text : null;
+  }
   const one = rules.length === 1;
   const corrected = rules.every(({ why }) => why !== null)
     ? ` ${one ? "It comes" : "They come"} from things you corrected.`
     : "";
-  const head = rules.some(({ alone }) => alone)
-    ? "Should Nuko make this change?"
-    : `Should your Bots follow ${one ? "this rule" : `these ${rules.length} rules`} from now on?${corrected}`;
-  const short = ({ title, bots, alone }: ApprovedRule) =>
-    `• ${title}${alone ? "" : ` (${bots.join(", ")})`}`;
+  const head = `Should your Bots follow ${one ? "this rule" : `these ${rules.length} rules`} from now on?${corrected}`;
+  const short = ({ title, bots }: ApprovedRule) => `• ${title} (${bots.join(", ")})`;
   const full = ({ rule, bots, why }: ApprovedRule) =>
     `• ${rule} (${bots.join(", ")})${why === null ? "" : ` Why: ${why}.`}`;
   return (
