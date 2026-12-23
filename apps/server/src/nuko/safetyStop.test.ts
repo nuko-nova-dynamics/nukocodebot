@@ -1,34 +1,105 @@
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { assert, it } from "@effect/vitest";
 
-import { makeNukoStepTracker } from "./safetyStop.ts";
+import { nukoSafetyCut, type NukoSafetyCut } from "./safetyStop.ts";
+import {
+  answered,
+  attached,
+  boundary,
+  called,
+  refusal,
+  returned,
+  said,
+  transcript,
+  type Entry,
+} from "./safetyStop.testkit.ts";
 
-const frame = (value: object) => ({ parent_tool_use_id: null, ...value }) as unknown as SDKMessage;
-const assistant = (uuid: string, id: string, content: object, stop_reason: string | null = null) =>
-  frame({
-    type: "assistant",
-    uuid,
-    message: { id, model: "claude-opus-5-6", content: [content], stop_reason },
-  });
-const stream = (event: object) => frame({ type: "stream_event", event });
-const tool = { type: "tool_use", id: "t", name: "Bash", input: {} };
+const queued = (uuid: string, commandMode: string) =>
+  attached(uuid, { type: "queued_command", commandMode });
+const partial = answered("partial", { type: "text", text: "Partial" }, "partial", "refusal");
+const summary = said("summary", { isCompactSummary: true });
 
-it.each([
-  ["with its stop reason", (id: string) => assistant("late", id, tool, "refusal")],
-  ["after it was rolled back", (id: string) => assistant("late", id, tool)],
-])("ignores a refused reply that arrives late, %s", (_name, late) => {
-  const steps = makeNukoStepTracker();
-  steps.saw(frame({ type: "system", subtype: "status", user_message_uuid: "prompt" }));
-  steps.saw(assistant("call", "accepted", tool));
-  steps.saw(
-    frame({
-      type: "user",
-      uuid: "output",
-      message: { content: [{ type: "tool_result", tool_use_id: "t" }] },
-    }),
-  );
-  steps.saw(stream({ type: "message_start", message: { id: "refused" } }));
-  steps.saw(stream({ type: "message_delta", delta: { stop_reason: "refusal" } }));
-  steps.saw(late("refused"));
-  assert.include(steps.cut(), { after: "tool", at: "prompt", first: "call" });
+const cases: ReadonlyArray<{ name: string; entries: ReadonlyArray<Entry>; cut: NukoSafetyCut }> = [
+  {
+    name: "a prompt is cut out whole",
+    entries: transcript(said("one"), answered("a", {}), attached("tip"), said("two"), ...refusal()),
+    cut: { after: "message", at: "tip", tools: [], droppedMessage: false },
+  },
+  {
+    name: "a reply refused partway is not an answer",
+    entries: transcript(said("one"), answered("a", {}), said("two"), partial, ...refusal()),
+    cut: { after: "message", at: "a", tools: [], droppedMessage: false },
+  },
+  {
+    name: "parallel calls go together, though their results sit on side branches",
+    entries: transcript(
+      said("one"),
+      attached("tip"),
+      called("p0", "Bash", "call"),
+      called("p1", "Write", "call", { file_path: "/a.md" }),
+      called("p2", "Read", "call"),
+      returned("r2", "p2"),
+      returned("r0", "p0", { parentUuid: "p0" }),
+      returned("r1", "p1", { parentUuid: "p1" }),
+      ...refusal(),
+    ),
+    cut: {
+      after: "tool",
+      at: "tip",
+      tools: ["Bash", "Write /a.md", "Read"],
+      droppedMessage: false,
+    },
+  },
+  {
+    name: "a message that joined the step is reported, a background report is not",
+    entries: transcript(
+      said("one"),
+      called("c", "Bash"),
+      returned("r", "c"),
+      queued("steer", "prompt"),
+      queued("report", "task-notification"),
+      ...refusal(),
+    ),
+    cut: { after: "tool", at: "one", tools: ["Bash"], droppedMessage: true },
+  },
+  {
+    name: "after a compaction the cut keeps what hangs off the entry before the call",
+    entries: transcript(
+      said("old"),
+      boundary,
+      summary,
+      attached("tip"),
+      called("c", "Bash"),
+      returned("r", "c"),
+      ...refusal(),
+    ),
+    cut: { after: "tool", at: "tip", tools: ["Bash"], droppedMessage: false },
+  },
+  {
+    name: "nothing is safe when the summary itself is stopped",
+    entries: transcript(said("old"), boundary, summary, attached("tip"), ...refusal()),
+    cut: { after: "message", at: undefined, tools: [], droppedMessage: false },
+  },
+  {
+    name: "an abandoned branch and a subagent's entries do not count",
+    entries: transcript(
+      said("one"),
+      answered("a", {}),
+      called("gone", "Bash"),
+      returned("gone-result", "gone"),
+      ...refusal("gone-refusal"),
+      said("two", { parentUuid: "a" }),
+      ...refusal(),
+      answered("side", {}),
+    ).map((entry) => (entry.uuid === "side" ? { ...entry, isSidechain: true } : entry)),
+    cut: { after: "message", at: "a", tools: [], droppedMessage: false },
+  },
+  {
+    name: "a file without the stop has no cut",
+    entries: transcript(said("one"), called("c", "Bash"), returned("r", "c")),
+    cut: { after: "message", at: undefined, tools: [], droppedMessage: false },
+  },
+];
+
+it.each(cases)("$name", ({ entries, cut }) => {
+  assert.deepEqual(nukoSafetyCut(entries), cut);
 });
