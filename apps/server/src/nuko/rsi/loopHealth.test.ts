@@ -20,7 +20,7 @@ import {
 import { LESSONS } from "./lessons.ts";
 import { clearWeaknessBacklog, reportSilentStages, silentStages } from "./loopHealth.ts";
 import * as RsiService from "./RsiService.ts";
-import { listWeaknesses, upsertWeakness } from "./store.ts";
+import { encodeRsiJson, listWeaknesses, upsertWeakness } from "./store.ts";
 import { recordTurnTelemetryAndDetectWeaknesses } from "./telemetry.ts";
 
 const BOT = ThreadId.make("bot:worker");
@@ -47,14 +47,31 @@ const run = <A, E>(test: Effect.Effect<A, E, SqlClient.SqlClient | RsiService.Rs
     return yield* test;
   }).pipe(Effect.provide(RsiService.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
 
-const messages = Effect.fn("messages")(function* (at: number, count: number) {
+const messages = Effect.fn("messages")(function* (
+  at: number,
+  count: number,
+  text = "send the report to Mira",
+) {
   const sql = yield* SqlClient.SqlClient;
   for (let index = 0; index < count; index += 1) {
     const sent = iso(at + index);
     yield* sql`INSERT INTO orchestration_v2_projection_messages
       (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
       VALUES (${`m-${at}-${index}`}, ${BOT}, NULL, NULL, 'user', 0, ${sent}, ${sent},
-        '{"createdBy":"user"}')`;
+        ${encodeRsiJson({
+          id: `m-${at}-${index}`,
+          threadId: BOT,
+          runId: null,
+          nodeId: null,
+          role: "user",
+          text,
+          attachments: [],
+          streaming: false,
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: sent,
+          updatedAt: sent,
+        })})`;
   }
 });
 
@@ -121,11 +138,14 @@ it.effect("fires for each stage on the days it was silent from Dec 9 to 21, and 
       for (const date of [9, 10, 11, 13, 16]) yield* idea(day(date, 6), NO_ANSWER);
       for (let date = 8; date <= 21; date += 1)
         yield* review(day(date, 7), date >= 17 ? "failed" : "completed");
+      assert.sameMembers([...(yield* stagesOn(9))], ["corrections"]);
       assert.sameMembers([...(yield* stagesOn(10))], ["corrections", "verdicts"]);
-      assert.sameMembers([...(yield* stagesOn(14))], ["corrections"]);
-      assert.sameMembers([...(yield* stagesOn(17))], ["corrections"]);
-      assert.sameMembers([...(yield* stagesOn(18))], ["nightly review", "corrections", "ideas"]);
-      assert.sameMembers([...(yield* stagesOn(21))], ["nightly review", "corrections", "ideas"]);
+      assert.sameMembers([...(yield* stagesOn(17))], ["corrections", "verdicts"]);
+      for (const date of [18, 21])
+        assert.sameMembers(
+          [...(yield* stagesOn(date))],
+          ["nightly review", "corrections", "ideas", "verdicts"],
+        );
     }),
   ),
 );
@@ -142,8 +162,10 @@ it.effect("stays quiet while every stage gives something out, and on a day witho
       }
       yield* idea(day(19, 5), "The rule restates one the Bot has.", "judged");
       assert.deepEqual([...(yield* stagesOn(20))], []);
-      yield* messages(day(21, 1), 5);
-      yield* messages(day(22, 1), 5);
+      for (const date of [21, 22]) {
+        yield* messages(day(date, 1), 5);
+        yield* messages(day(date, 2), 40, "off the record: the marina deal is dead");
+      }
       assert.deepEqual([...(yield* stagesOn(22))], []);
     }),
   ),
@@ -188,7 +210,7 @@ it.effect(
         const [told, ...more] = yield* wakes;
         assert.deepEqual(more, []);
         assert.strictEqual(told?.bot_thread_id, CHIEF);
-        assert.include(told?.text, "Unsettled thread: 7 times on 1 Bot");
+        assert.include(told?.text, "Unsettled thread (7 times since");
         yield* clearWeaknessBacklog(sql, day(19));
         const [closed] = yield* listWeaknesses(sql, BOT, 5);
         assert.strictEqual(closed?.status, "resolved");
@@ -236,6 +258,23 @@ it.effect("counts tool errors by the turns that had them, also in what was count
   ),
 );
 
+it.effect("counts an idea that waits over a day as unanswered, until a verdict comes", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* idea(day(2, 6), 'Verifier failed while reviewing "imp": no route');
+      yield* idea(day(9, 6), "", "imp-waits");
+      yield* sql`UPDATE nuko_rsi_improvements SET stage = 'evaluated', verifier_verdict = 'pending',
+        decision_reason = NULL WHERE id = 'imp-waits'`;
+      assert.deepEqual([...(yield* stagesOn(9))], []);
+      assert.deepEqual([...(yield* stagesOn(11))], ["verdicts"]);
+      yield* sql`UPDATE nuko_rsi_improvements SET verifier_verdict = 'approved',
+        updated_at = ${iso(day(11, 6))} WHERE id = 'imp-waits'`;
+      assert.deepEqual([...(yield* stagesOn(11))], []);
+    }),
+  ),
+);
+
 it.effect("tries an idea again when its verifier never answered, and not when it was judged", () =>
   run(
     Effect.gen(function* () {
@@ -268,9 +307,15 @@ it.effect("tries an idea again when its verifier never answered, and not when it
           },
           createdAt: iso(day(13)),
         });
+      const failed = 'Verifier failed while reviewing "imp-older": no route';
+      yield* idea(day(12), failed, "imp-older");
+      yield* remember(failed, "imp-older");
+      yield* idea(day(13), NO_ANSWER, "imp-old");
       yield* remember(NO_ANSWER, "imp-old");
       yield* rsi.reconcile();
-      const tried = (yield* rsi.getBotSnapshot(BOT)).improvements;
+      const tried = (yield* rsi.getBotSnapshot(BOT)).improvements.filter(
+        ({ stage }) => stage !== "rejected",
+      );
       assert.deepEqual(
         tried.map(({ targetArtifact }) => targetArtifact),
         [UNSETTLED.targetArtifact],

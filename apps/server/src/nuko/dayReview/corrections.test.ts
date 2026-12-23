@@ -13,6 +13,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -357,6 +358,33 @@ it.effect(
     ),
 );
 
+it.effect("ends a run on time however many models hang, and keeps its place", () =>
+  run(
+    Effect.gen(function* () {
+      yield* seedMany(30, 1);
+      const started = yield* Queue.unbounded<void>();
+      const models = Array.from({ length: 6 }, (_, index) => ({
+        ...PRIMARY,
+        model: `demo/hangs-${index}`,
+      }));
+      const hangs = yield* Effect.forkChild(
+        read(() => Queue.offer(started, undefined).pipe(Effect.andThen(Effect.never)), models),
+      );
+      for (const minutes of [3, 3, 3, 1]) {
+        yield* Queue.take(started);
+        yield* TestClock.adjust(`${minutes} minutes`);
+      }
+      assert.deepEqual(yield* Fiber.join(hangs), {
+        read: 0,
+        found: 0,
+        problem: null,
+        caughtUp: false,
+      });
+      assert.strictEqual((yield* read(reading(manyReproach).generate)).read, 30);
+    }),
+  ),
+);
+
 it.effect("asks the second model when the first fails, without a message forgotten meanwhile", () =>
   run(
     Effect.gen(function* () {
@@ -411,6 +439,7 @@ it.effect("never reads what was off the record, forgotten or removed, nor what t
       const sql = yield* SqlClient.SqlClient;
       yield* bot("bot:a");
       yield* say("bot:a", "off the record: you keep asking about the marina deal", NOW - 5 * HOUR);
+      yield* say("bot:a", "Keep this private, my medical appointment moved", NOW - 4 * HOUR + 1);
       yield* say("bot:a", "Nothing about the harbor gets saved.", NOW - 4 * HOUR, { by: "bot" });
       yield* say("bot:a", ANSWERED, NOW - 3 * HOUR);
       yield* say("bot:a", "you brought up the lighthouse party again", NOW - 2 * HOUR);
@@ -427,7 +456,7 @@ it.effect("never reads what was off the record, forgotten or removed, nor what t
       yield* read(generate);
       const sent = prompts.join("\n");
       assert.include(sent, ANSWERED);
-      for (const hidden of ["marina", "harbor", "lighthouse", "glacier"])
+      for (const hidden of ["marina", "harbor", "lighthouse", "glacier", "medical"])
         assert.notInclude(sent, hidden);
     }),
   ),

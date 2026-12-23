@@ -75,7 +75,5 @@ export const LESSONS: ReadonlyArray<Lesson> = [
   ),
 ];
 
-export const isLessonRule = (rule: string) => LESSONS.some((lesson) => lesson.rule === rule.trim());
-
 export const lessonFor = (cause: CorrectionCause): Lesson =>
   LESSONS.find((lesson) => lesson.weakness === correctionFingerprint(cause))!;

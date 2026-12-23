@@ -126,7 +126,7 @@ import {
   ruleContradictsOwnerCorrection,
   sanitizeLiveEvalText,
 } from "./liveReplay.ts";
-import { CORRECTION_CAUSES, correctionFingerprint, isLessonRule, lessonFor } from "./lessons.ts";
+import { CORRECTION_CAUSES, correctionFingerprint, lessonFor } from "./lessons.ts";
 import { untriedLessons } from "./loopHealth.ts";
 import {
   type MemoryCandidate,
@@ -2066,12 +2066,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           const messageId = entry.fingerprint.split(":").slice(2).join(":");
           return correctionWords(sql, messageId).pipe(
             Effect.map((words) =>
-              words === null
-                ? entry
-                : {
-                    ...entry,
-                    payload: { ...payload, correctionText: `${words}. ${payload.correctionText}` },
-                  },
+              words === null ? entry : { ...entry, payload: { ...payload, ownerWords: words } },
             ),
           );
         }),
@@ -2680,7 +2675,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             stage: "rejected",
             verifierThreadId: input.verifierThreadId ?? item.verifierThreadId,
             verifierModel: input.verifierModel ?? item.verifierModel,
-            verifierVerdict: "rejected",
+            verifierVerdict: "pending",
             verifierNotes: reason,
             decisionReason: reason,
             updatedAt: nowIso,
@@ -3099,21 +3094,14 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
                 domain: "behavior",
                 limit: 100,
               });
-              const activeStrategies = getActiveStrategies(nextPolicy).filter(
-                ({ rule }) => !isLessonRule(rule),
-              );
+              const activeStrategies = getActiveStrategies(nextPolicy);
               const contradicted = allBehaviorLive.find(
-                (entry) =>
-                  entry.payload.kind === "owner_correction" &&
-                  activeStrategies.some((strategy) =>
+                ({ payload }) =>
+                  payload.kind === "owner_correction" &&
+                  activeStrategies.some(({ rule }) =>
                     ruleContradictsOwnerCorrection(
-                      (
-                        entry.payload as Extract<
-                          RsiLiveEvalCase["payload"],
-                          { readonly kind: "owner_correction" }
-                        >
-                      ).correctionText,
-                      strategy.rule,
+                      payload.ownerWords ?? payload.correctionText,
+                      rule,
                     ),
                   ),
               );
@@ -3746,7 +3734,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               stage: "rejected",
               verifierThreadId: input.verifierThreadId ?? current.verifierThreadId,
               verifierModel: input.verifierModel ?? current.verifierModel,
-              verifierVerdict: "rejected",
+              verifierVerdict: "pending",
               verifierNotes: input.reason,
               decisionReason: input.reason,
               updatedAt: nowIso,
