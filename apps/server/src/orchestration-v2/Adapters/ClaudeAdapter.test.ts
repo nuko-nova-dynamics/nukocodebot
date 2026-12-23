@@ -1243,7 +1243,12 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
 
     const logged = ClaudeAdapter.loggedClaudeQueryOptions(options);
     assert.equal(logged.hasMcpServers, true);
-    assert.deepEqual(logged.settingKeys, ["env", "showThinkingSummaries"]);
+    assert.deepEqual(logged.settingKeys, [
+      "env",
+      "fallbackModel",
+      "showThinkingSummaries",
+      "switchModelsOnFlag",
+    ]); // nuko:
     assert.notInclude(encodeJsonString(logged), "secret-claude-token");
     assert.notInclude(encodeJsonString(logged), "secret-settings-key");
   });
@@ -2789,6 +2794,8 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           { recursive: true },
         );
         assert.deepStrictEqual((yield* opened()).env, {
+          CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1", // nuko:
+          CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1", // nuko:
           PATH: "/usr/bin",
           CLAUDE_CODE_ENABLE_CFC: "1",
         });
@@ -5761,107 +5768,355 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  // regression: #24115 the thread and live query follow a session refusal fallback
-  it.effect("follows a session refusal fallback to the model the CLI switched to", () =>
-    Effect.gen(function* () {
-      const h = yield* makeClaudeHarness();
-      const opus: ModelSelection = {
-        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
-        model: "claude-opus-5-5",
-      };
-      const fallback = (scope: "session" | "local") =>
-        ({
-          type: "system",
-          subtype: "model_refusal_fallback",
-          trigger: "refusal",
-          direction: "retry",
-          scope,
-          original_model: "claude-opus-5-5",
-          fallback_model: "claude-opus-4-8",
-          request_id: null,
-          content: "Switched to Claude Opus 4.8",
-          uuid: `00000000-0000-4000-8000-00000000000${scope === "local" ? 1 : 2}`,
-          session_id: NATIVE_SESSION,
-        }) satisfies SDKMessage;
-      yield* h.startTurn("Hello.", { modelSelection: opus });
-      yield* h.claude.emitAndWait(fallback("local"));
-      yield* h.finishTurn();
-      assert.lengthOf(h.harness.eventsOf("thread_model_selection.updated"), 0);
+  // nuko: a Nuko thread keeps the model its owner chose, whatever Claude Code reports.
+  const chosen: ModelSelection = {
+    instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+    model: "claude-opus-5-6",
+  };
+  const retryNotice = F.raw({
+    type: "system",
+    subtype: "informational",
+    level: "notice",
+    content: "Opus 5.6's safeguards stopped the response above · continuing once with that noted",
+  });
+  const retryNote = F.raw({
+    type: "user",
+    message: {
+      role: "user",
+      content: [{ type: "text", text: "Your response above was stopped by a safety classifier." }],
+    },
+    parent_tool_use_id: null,
+    isSynthetic: true,
+    refusal_retry: true,
+  });
+  const switchedToOlder = F.raw({
+    type: "system",
+    subtype: "model_refusal_fallback",
+    trigger: "refusal",
+    direction: "retry",
+    scope: "session",
+    original_model: "claude-opus-5-6",
+    fallback_model: "claude-opus-4-8",
+    request_id: "req_1",
+    api_refusal_category: "cyber",
+    content: "Opus 5.6's safeguards flagged this message. Switched to Opus 4.8.",
+  });
+  const refusedTurn = [
+    retryNotice,
+    retryNote,
+    F.raw({
+      type: "system",
+      subtype: "model_refusal_no_fallback",
+      original_model: "claude-opus-5-6",
+      request_id: "req_1",
+      api_refusal_category: "cyber",
+      content: "",
+    }),
+    F.raw({
+      type: "assistant",
+      message: {
+        model: "<synthetic>",
+        id: "synthetic-refusal",
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "API Error: Opus 5.6's safeguards flagged this message" }],
+        stop_reason: "refusal",
+        stop_sequence: "",
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+      parent_tool_use_id: null,
+      error: "invalid_request",
+    }),
+    F.raw({
+      ...F.result({
+        isError: true,
+        result: "API Error: Opus 5.6's safeguards flagged this message",
+        terminalReason: "api_error",
+      }),
+      stop_reason: "refusal",
+    }),
+  ];
+  const echoed = (h: ClaudeHarness, text: string) =>
+    F.raw({
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+      isReplay: true,
+      uuid: h.claude.promptUuid(h.claude.offers().length - 1),
+    });
+  const readStep = (id: string, file: string) => [
+    F.assistantToolUse(
+      { id, name: "Read", input: { file_path: file } },
+      { uuid: `00000000-0000-4000-9000-0000000000${id}`, model: "claude-opus-5-6" },
+    ),
+    F.toolResult(
+      { toolUseId: id, content: "text" },
+      { uuid: `00000000-0000-4000-9001-0000000000${id}` },
+    ),
+  ];
+  const safetyLines = (h: ClaudeHarness) => [
+    ...new Map(
+      h.harness
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) =>
+          turnItem.type === "system_notice" ? [[turnItem.id, turnItem.message] as const] : [],
+        ),
+    ).values(),
+  ];
+  const makeSafetyHarness = Effect.gen(function* () {
+    const prompts = yield* Queue.unbounded<string>();
+    const sessionIds = [NATIVE_SESSION, "22222222-2222-4222-8222-222222222222"];
+    const h = yield* makeClaudeHarness({
+      modelSelection: chosen,
+      query: {
+        allocateSessionId: Effect.sync(() => sessionIds.shift()!),
+        onOffer: (message) => Queue.offer(prompts, encodeJsonString(message)),
+      },
+    });
+    return { h, nextPrompt: Queue.take(prompts) };
+  });
 
-      yield* h.startTurn("Again.", { modelSelection: opus });
-      yield* h.claude.emitAndWait(fallback("session"));
-      yield* h.finishTurn();
-      assert.deepEqual(
-        h.harness.eventsOf("thread_model_selection.updated").map((e) => e.modelChange),
-        [{ from: "claude-opus-5-5", to: "claude-opus-4-8" }],
+  it.effect("keeps the chosen model through a flagged step and finishes the rest on it", () =>
+    Effect.gen(function* () {
+      const { h, nextPrompt } = yield* makeSafetyHarness;
+      yield* h.startTurn("Read both notes.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([
+        F.init({ model: chosen.model }),
+        echoed(h, "Read both notes."),
+        ...readStep("11", "/a.md"),
+        ...readStep("22", "/b.md"),
+        retryNotice,
+        switchedToOlder,
+      ]);
+      const continued = yield* nextPrompt;
+
+      const reopenedWith = h.claude.latestOptions();
+      assert.equal(h.claude.processCount(), 2);
+      assert.equal(reopenedWith?.model, "claude-opus-5-6");
+      assert.equal(reopenedWith?.resume, NATIVE_SESSION);
+      assert.equal(reopenedWith?.resumeSessionAt, "00000000-0000-4000-9001-000000000011");
+      assert.include(continued, "Read /b.md");
+      assert.notInclude(continued, "Read both notes.");
+
+      yield* h.claude.emitAll([
+        echoed(h, "continue"),
+        F.assistantText("Read a.md. I left out b.md.", { model: chosen.model }),
+      ]);
+      assert.equal((yield* h.finishTurn()).status, "completed");
+      assert.lengthOf(h.harness.terminals(), 1);
+      assert.lengthOf(h.harness.eventsOf("thread_model_selection.updated"), 0);
+      const lines = safetyLines(h);
+      assert.lengthOf(lines, 1);
+      assert.include(lines[0], "The model did not change");
+
+      yield* h.startTurn("What is next?", { providerThread: h.lastProviderThread() });
+      yield* nextPrompt;
+      assert.equal(h.claude.processCount(), 2);
+      assert.deepEqual(h.claude.modelWrites(), []);
+      assert.equal((yield* h.finishTurn("Next.")).status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("continues at most once, then ends plainly and resumes before the flagged step", () =>
+    Effect.gen(function* () {
+      const { h, nextPrompt } = yield* makeSafetyHarness;
+      yield* h.startTurn("Read the notes.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h, "Read the notes."),
+        ...readStep("11", "/a.md"),
+        ...refusedTurn,
+      ]);
+      yield* nextPrompt;
+      const continuePrompt = h.claude.promptUuid(1);
+      yield* h.claude.emitAll([echoed(h, "continue"), ...readStep("22", "/b.md"), ...refusedTurn]);
+      const ended = yield* h.awaitTerminal(1);
+      assert.equal(ended.status, "failed");
+      assert.include(ended.failure?.message, "The model did not change");
+      assert.lengthOf(h.claude.offers(), 2);
+
+      yield* h.startTurn("Something else.", { providerThread: h.lastProviderThread() });
+      yield* nextPrompt;
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, continuePrompt);
+      assert.equal(h.claude.latestOptions()?.model, "claude-opus-5-6");
+      assert.equal((yield* h.finishTurn("Sure.")).status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("ends a flagged message plainly, and answers the next one without the old text", () =>
+    Effect.gen(function* () {
+      const { h, nextPrompt } = yield* makeSafetyHarness;
+      yield* h.startTurn("First.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([F.init(), echoed(h, "First."), ...refusedTurn]);
+      const first = yield* h.awaitTerminal(1);
+      assert.equal(first.status, "failed");
+      assert.include(first.failure?.message, "The model did not change");
+      assert.lengthOf(h.claude.offers(), 1);
+      assert.lengthOf(safetyLines(h), 0);
+      assert.notInclude(
+        encodeJsonString(h.harness.eventsOf("message.updated").map((e) => e.message.text)),
+        "API Error",
       );
 
-      yield* h.startTurn("Continue.", { modelSelection: { ...opus, model: "claude-opus-4-8" } });
+      yield* h.startTurn("First.", { providerThread: h.lastProviderThread() });
+      yield* nextPrompt;
+      yield* h.claude.emitAll([echoed(h, "First."), ...refusedTurn]);
+      yield* h.awaitTerminal(2);
+      assert.lengthOf(h.claude.offers(), 2);
+
+      yield* h.startTurn("What is two plus two?", { providerThread: h.lastProviderThread() });
+      yield* nextPrompt;
+      yield* h.claude.emitAll([echoed(h, "What is two plus two?"), ...refusedTurn]);
+      const continued = yield* nextPrompt;
+      const clean = h.claude.latestOptions();
+      assert.isUndefined(clean?.resume);
+      assert.notEqual(clean?.sessionId, NATIVE_SESSION);
+      assert.equal(clean?.model, "claude-opus-5-6");
+      assert.include(continued, "What is two plus two?");
+      yield* h.claude.emitAll([
+        F.init({ session_id: clean?.sessionId }),
+        echoed(h, "What is two plus two?"),
+        F.assistantText("Four."),
+      ]);
+      assert.equal((yield* h.finishTurn("Four.")).status, "completed");
+      assert.equal(h.lastProviderThread().nativeThreadRef?.nativeId, clean?.sessionId);
+      assert.isUndefined(h.lastProviderThread().nativeMetadata?.nukoStoppedMessage);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("Stop pressed while the thread reopens after a stop ends the turn unsent", () =>
+    Effect.gen(function* () {
+      const opening = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const h = yield* makeClaudeHarness({
+        modelSelection: chosen,
+        query: {
+          onOpen: (_input, _controller, processIndex) =>
+            processIndex === 0
+              ? Effect.void
+              : Deferred.succeed(opening, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        },
+      });
+      const turn = yield* h.startTurn("Read the notes.");
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h, "Read the notes."),
+        ...readStep("11", "/a.md"),
+        ...refusedTurn,
+      ]);
+      yield* Deferred.await(opening);
+      const stop = yield* h.runtime
+        .interruptTurn({
+          providerThread: turn.providerThread,
+          providerTurnId: h.lastProviderTurn().id,
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(stop);
+      assert.equal((yield* h.awaitTerminal(1)).status, "interrupted");
+      assert.lengthOf(h.claude.offers(), 1);
+      assert.equal(
+        h.lastProviderThread().nativeConversationHeadRef?.nativeId,
+        h.claude.promptUuid(0),
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("says in one line when Claude carried on by itself", () =>
+    Effect.gen(function* () {
+      const { h, nextPrompt } = yield* makeSafetyHarness;
+      yield* h.startTurn("Write the note.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h, "Write the note."),
+        retryNotice,
+        retryNote,
+        F.assistantText("Here is the rest.", { model: chosen.model }),
+      ]);
+      assert.equal((yield* h.finishTurn("Here is the rest.")).status, "completed");
       assert.equal(h.claude.processCount(), 1);
-      assert.deepEqual(h.claude.selectionWrites(), [
-        { model: "claude-opus-4-8" },
-        { effortLevel: "high", fastMode: false, ultracode: null },
+      assert.deepEqual(safetyLines(h), [
+        "Opus 5.6's safety filter stopped part of this turn. The model did not change. The thread carried on without that part.",
       ]);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("follows the model Claude Code uses when the organization restricts the pick", () =>
+  it.effect.each([
+    {
+      name: "an overload",
+      frame: F.raw({
+        type: "system",
+        subtype: "model_fallback",
+        trigger: "overloaded",
+        original_model: "claude-opus-5-6",
+        fallback_model: "claude-sonnet-5",
+        content: "Switched to Sonnet 5 due to high demand for Opus 5.6",
+      }),
+    },
+    {
+      name: "a restricted model",
+      frame: F.raw({
+        type: "system",
+        subtype: "informational",
+        level: "warning",
+        content: "Model is restricted by your organization's settings.",
+        model_restriction: {
+          requested_model: "claude-opus-5-6",
+          effective_model: "claude-opus-5-5",
+          at: "start",
+        },
+      }),
+    },
+  ])("stops the turn instead of answering on another model after $name", ({ frame }) =>
     Effect.gen(function* () {
-      const opus: ModelSelection = {
-        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
-        model: "claude-opus-5-5",
-      };
-      // A restriction notice moves the thread, but only for the session's own model.
-      const fable: ModelSelection = { ...opus, model: "claude-fable-5-2" };
-      const restriction = (requested: string, effective: string) =>
-        F.raw({
-          type: "system",
-          subtype: "informational",
-          level: "warning",
-          content: `Model "${requested}" is restricted by your organization's settings. Using ${effective} instead.`,
-          model_restriction: {
-            requested_model: requested,
-            effective_model: effective,
-            at: "start",
+      const { h, nextPrompt } = yield* makeSafetyHarness;
+      yield* h.startTurn("Hello.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h, "Hello."),
+        frame,
+        F.assistantText("From another model.", { model: "claude-sonnet-5" }),
+      ]);
+      const ended = yield* h.awaitTerminal(1);
+      assert.equal(ended.status, "failed");
+      assert.include(ended.failure?.message, "does not switch models by itself");
+      assert.lengthOf(h.harness.eventsOf("thread_model_selection.updated"), 0);
+      assert.notInclude(
+        encodeJsonString(h.harness.eventsOf("message.updated").map((e) => e.message.text)),
+        "From another model.",
+      );
+      yield* h.startTurn("Again.", { providerThread: h.lastProviderThread() });
+      yield* nextPrompt;
+      assert.equal(h.claude.latestOptions()?.model, "claude-opus-5-6");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "turns every automatic model change off for the session, whatever the launch says",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness({
+          modelSelection: chosen,
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            launchArgs:
+              "--fallback-model claude-sonnet-5 --settings '{\"switchModelsOnFlag\":true}'",
           },
         });
-      const restricted = yield* makeClaudeHarness();
-      yield* restricted.startTurn("Hello.", { modelSelection: fable });
-      yield* restricted.claude.emitAll([
-        F.informational("A warning that names no model."),
-        restriction("claude-sonnet-4-6", "claude-opus-4-8"),
-        restriction(fable.model, opus.model),
-      ]);
-      yield* restricted.finishTurn();
-      assert.deepEqual(
-        restricted.harness.eventsOf("thread_model_selection.updated").map((e) => e.modelChange),
-        [{ from: fable.model, to: opus.model }],
-      );
-
-      // Claude Code rejects a live switch to a restricted model; a new process resumes on the pick.
-      const switching = yield* makeClaudeHarness({
-        query: {
-          onSetModel: (model) =>
-            model === fable.model
-              ? Effect.fail(
-                  new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
-                    method: "setModel",
-                    cause: new Error(
-                      `Model "${model}" is restricted by your organization's settings.`,
-                    ),
-                  }),
-                )
-              : Effect.void,
-        },
-      });
-      yield* switching.startTurn("Hello.", { modelSelection: opus });
-      yield* switching.finishTurn();
-      yield* switching.startTurn("Again.", { modelSelection: fable });
-      assert.equal((yield* switching.finishTurn()).status, "completed");
-      assert.equal(switching.claude.processCount(), 2);
-      assert.equal(switching.claude.latestOptions()?.model, fable.model);
-      assert.equal(switching.claude.latestOptions()?.resume, NATIVE_SESSION);
-    }).pipe(Effect.provide(layerAdapterTest)),
+        yield* h.startTurn("Hello.");
+        const options = h.claude.latestOptions();
+        assert.deepInclude(options?.settings, { switchModelsOnFlag: false, fallbackModel: [] });
+        assert.include(options?.env, {
+          CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
+          CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1",
+        });
+        assert.notProperty(options?.extraArgs ?? {}, "fallback-model");
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect.each([

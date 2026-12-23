@@ -43,6 +43,7 @@ import {
 } from "./backupModel.ts";
 import { nukoQuestionAnswerMessageId } from "./botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { NUKO_SAFETY_STOP_CODE } from "./safetyStop.ts";
 
 const claude = ProviderInstanceId.make("claudeAgent");
 const codex = ProviderInstanceId.make("codex");
@@ -154,6 +155,7 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
       status: "failed" | "completed",
       failureClass: "provider_error" | "transport_error" = "provider_error",
       runId?: string,
+      code: string | null = null,
     ) =>
       Effect.gen(function* () {
         const runs = (yield* orchestrator.getThreadProjection(threadId)).runs;
@@ -194,7 +196,7 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
                       failure: {
                         class: failureClass,
                         message: "Invalid API key. Please run /login.",
-                        code: null,
+                        code,
                         retryable: null,
                       },
                     },
@@ -282,6 +284,23 @@ it.effect(
       assert.isUndefined(recovered.onBackup);
       assert.deepEqual((yield* send).modelSelection, main);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("never sends a turn the safety filter stopped to the backup model", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-safety",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry({ signedIn: false })),
+    );
+    yield* send;
+    const stopped = yield* end("failed", "provider_error", undefined, NUKO_SAFETY_STOP_CODE);
+    yield* joined(backupModel.onRunSettled(settled(threadId, stopped.id, "failed")));
+    assert.lengthOf((yield* state).runs, 1);
+    assert.deepEqual((yield* state).modelSelection, main);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("leaves a Bot without a backup, a failed backup turn, or a stopped turn for Alex", () =>

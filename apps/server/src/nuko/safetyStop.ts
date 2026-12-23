@@ -1,0 +1,334 @@
+import type {
+  Options as ClaudeQueryOptions,
+  SDKMessage,
+  SDKResultMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+export const NUKO_SAFETY_STOP_CODE = "safety_stop";
+export const NUKO_SAFETY_NOTICE_PREFIX = "nuko-safety-stop:";
+const ANY_MESSAGE = "*";
+
+export function nukoStayOnChosenModel<
+  T extends Pick<ClaudeQueryOptions, "settings" | "env" | "extraArgs">,
+>(options: T): T {
+  const { "fallback-model": _chain, ...extraArgs } = options.extraArgs ?? {};
+  return {
+    ...options,
+    ...(options.extraArgs === undefined ? {} : { extraArgs }),
+    ...(typeof options.settings === "string"
+      ? {}
+      : { settings: { ...options.settings, switchModelsOnFlag: false, fallbackModel: [] } }),
+    ...(options.env === undefined
+      ? {}
+      : {
+          env: {
+            ...options.env,
+            CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
+            CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1",
+          },
+        }),
+  };
+}
+
+const decodeSwitch = Schema.decodeUnknownOption(
+  Schema.Struct({
+    type: Schema.Literal("system"),
+    subtype: Schema.Literals(["model_refusal_fallback", "model_fallback"]),
+    scope: Schema.optional(Schema.String),
+    original_model: Schema.String,
+    fallback_model: Schema.String,
+  }),
+);
+const decodeRestriction = Schema.decodeUnknownOption(
+  Schema.Struct({
+    type: Schema.Literal("system"),
+    subtype: Schema.Literal("informational"),
+    model_restriction: Schema.Struct({
+      requested_model: Schema.String,
+      effective_model: Schema.String,
+    }),
+  }),
+);
+
+export interface NukoModelSwitch {
+  readonly from: string;
+  readonly to: string;
+  readonly flagged: boolean;
+}
+
+export function nukoModelSwitch(message: SDKMessage): NukoModelSwitch | undefined {
+  const moved = Option.getOrUndefined(decodeSwitch(message));
+  if (moved !== undefined) {
+    return moved.scope === "local"
+      ? undefined
+      : {
+          from: moved.original_model,
+          to: moved.fallback_model,
+          flagged: moved.subtype === "model_refusal_fallback",
+        };
+  }
+  const restricted = Option.getOrUndefined(decodeRestriction(message))?.model_restriction;
+  return restricted === undefined
+    ? undefined
+    : { from: restricted.requested_model, to: restricted.effective_model, flagged: false };
+}
+
+export const nukoIsSafetyStopResult = (message: SDKResultMessage): boolean =>
+  message.is_error && message.stop_reason === "refusal";
+
+export function nukoIsSafetyStopChatter(message: SDKMessage): boolean {
+  if (message.type === "assistant") {
+    return (
+      message.parent_tool_use_id === null &&
+      message.message.model === "<synthetic>" &&
+      message.message.stop_reason === "refusal"
+    );
+  }
+  return (
+    message.type === "system" &&
+    (message.subtype === "model_refusal_no_fallback" ||
+      (message.subtype === "informational" &&
+        (Reflect.get(message, "tag") === "blocked_prompt_withdrawn" ||
+          /safeguards stopped the response above/u.test(message.content))))
+  );
+}
+
+export const nukoClaudeRetriedStop = (message: SDKMessage): boolean =>
+  message.type === "user" && Reflect.get(message, "refusal_retry") === true;
+
+interface Step {
+  readonly messageId: string;
+  readonly before: string | undefined;
+  readonly turn: number;
+  readonly tools: Array<string>;
+  last: string;
+  joined: boolean;
+}
+
+export interface NukoSafetyCut {
+  readonly after: "tool" | "message";
+  readonly at: string | undefined;
+  readonly tools: ReadonlyArray<string>;
+  readonly droppedMessage: boolean;
+}
+
+export interface NukoStepTracker {
+  readonly saw: (message: SDKMessage) => void;
+  readonly cut: () => NukoSafetyCut;
+}
+
+const toolLabel = (name: string, input: unknown): string => {
+  const path = typeof input === "object" && input !== null && Reflect.get(input, "file_path");
+  return typeof path === "string" && path.length <= 200 ? `${name} ${path}` : name;
+};
+
+export function makeNukoStepTracker(): NukoStepTracker {
+  let turn = 0;
+  let tail: string | undefined;
+  let step: Step | undefined;
+  let previous: { readonly step: Step | undefined; readonly tail: string | undefined } | undefined;
+  let streaming: string | undefined;
+  let ended = false;
+  return {
+    saw: (message) => {
+      if (message.type === "result") {
+        ended = true;
+        return;
+      }
+      if (
+        message.type === "conversation_reset" ||
+        (message.type === "system" && message.subtype === "compact_boundary")
+      ) {
+        tail = undefined;
+        step = undefined;
+        previous = undefined;
+        return;
+      }
+      if (message.type === "stream_event") {
+        if (message.parent_tool_use_id !== null) return;
+        if (ended) {
+          ended = false;
+          turn += 1;
+        }
+        if (message.event.type === "message_start") streaming = message.event.message.id;
+        if (
+          message.event.type === "message_delta" &&
+          message.event.delta.stop_reason === "refusal" &&
+          step?.messageId === streaming &&
+          previous !== undefined
+        ) {
+          ({ step, tail } = previous);
+          previous = undefined;
+        }
+        return;
+      }
+      if (message.type !== "assistant" && message.type !== "user") return;
+      if (message.parent_tool_use_id !== null || message.uuid === undefined) return;
+      if (ended) {
+        ended = false;
+        turn += 1;
+      }
+      if (message.type === "user") {
+        if (message.isSynthetic === true) return;
+        const content = message.message.content;
+        if (
+          step?.turn === turn &&
+          (typeof content === "string" || !content.some((block) => block.type === "tool_result"))
+        )
+          step.joined = true;
+        tail = message.uuid;
+        return;
+      }
+      if (message.message.model === "<synthetic>") return;
+      if (step?.messageId !== message.message.id) {
+        previous = { step, tail };
+        step = {
+          messageId: message.message.id,
+          before: tail,
+          turn,
+          tools: [],
+          last: message.uuid,
+          joined: false,
+        };
+      }
+      step.last = message.uuid;
+      tail = message.uuid;
+      for (const block of message.message.content) {
+        if (block.type === "tool_use") step.tools.push(toolLabel(block.name, block.input));
+      }
+    },
+    cut: () =>
+      step !== undefined && step.turn === turn && step.tools.length > 0
+        ? { after: "tool", at: step.before, tools: step.tools, droppedMessage: step.joined }
+        : { after: "message", at: step?.last, tools: [], droppedMessage: false },
+  };
+}
+
+export type NukoSafetyPlan =
+  | { readonly do: "continue"; readonly at: string }
+  | { readonly do: "fresh" }
+  | { readonly do: "end"; readonly at: string | undefined; readonly mark: string | undefined };
+
+export function nukoSafetyPlan(input: {
+  readonly cut: NukoSafetyCut;
+  readonly continued: boolean;
+  readonly ownMessage: string | undefined;
+  readonly stoppedMessage: string | undefined;
+}): NukoSafetyPlan {
+  const { cut, continued, ownMessage, stoppedMessage } = input;
+  const onMessage = cut.after === "message" && ownMessage !== undefined;
+  if (!continued) {
+    if (!onMessage && cut.at !== undefined) return { do: "continue", at: cut.at };
+    if (onMessage && stoppedMessage !== undefined && stoppedMessage !== ownMessage)
+      return { do: "fresh" };
+  }
+  if (cut.after === "tool")
+    return { do: "end", at: cut.at, mark: cut.at === undefined ? ANY_MESSAGE : undefined };
+  return { do: "end", at: undefined, mark: ownMessage ?? ANY_MESSAGE };
+}
+
+export interface NukoSafetyEnd {
+  readonly at: string | undefined;
+  readonly mark: string | undefined;
+}
+
+export function nukoSafetyThreadFields(
+  thread: OrchestrationV2ProviderThread,
+  end: NukoSafetyEnd | undefined,
+  completed: boolean,
+): Partial<Pick<OrchestrationV2ProviderThread, "nativeConversationHeadRef" | "nativeMetadata">> {
+  const { nukoStoppedMessage: before, ...metadata } = thread.nativeMetadata ?? {};
+  const mark = end?.mark;
+  return {
+    ...(end?.at === undefined
+      ? {}
+      : {
+          nativeConversationHeadRef: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            nativeId: end.at,
+            strength: "weak" as const,
+          },
+        }),
+    ...(mark !== undefined
+      ? { nativeMetadata: { ...metadata, nukoStoppedMessage: mark } }
+      : before !== undefined && completed
+        ? { nativeMetadata: metadata }
+        : {}),
+  };
+}
+
+export function nukoModelName(model: string): string {
+  const match = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2})(?!\d))?/u.exec(model);
+  if (match === null) return model;
+  const [, family, major, minor] = match;
+  return `${family![0]!.toUpperCase()}${family!.slice(1)} ${major}${minor === undefined ? "" : `.${minor}`}`;
+}
+
+const stoppedBy = (model: string, what: string) =>
+  `${nukoModelName(model)}'s safety filter stopped ${what}. The model did not change.`;
+
+export const nukoSafetyLines = {
+  carriedOn: (model: string) =>
+    `${stoppedBy(model, "part of this turn")} The thread carried on without that part.`,
+  removedStep: (model: string, tools: ReadonlyArray<string>) =>
+    `${stoppedBy(model, "this turn")} ${
+      tools.length === 0
+        ? "The update it stopped on"
+        : `The step it stopped on (${tools.join(", ")})`
+    } was removed, and the thread is carrying on with the rest.`,
+  setAside: (model: string) =>
+    `${stoppedBy(model, "this thread twice")} The earlier conversation was set aside, and this message is answered on its own.`,
+  endedMessage: (model: string) =>
+    `${stoppedBy(model, "this message")} The message was left out of the conversation, so you can go on with your next one.`,
+  endedAgain: (model: string) =>
+    `${stoppedBy(model, "this turn again")} It ended here without the stopped part, so you can go on with your next message.`,
+  cannotRun: (model: string) =>
+    `${nukoModelName(model)} could not answer, and this thread does not switch models by itself. Send the message again later, or pick another model.`,
+};
+
+export function nukoContinueText(cut: NukoSafetyCut, endedBackgroundWork: boolean): string {
+  const step =
+    cut.after === "tool"
+      ? `your last step (${cut.tools.join(", ")}), so that step and its result were removed from this conversation`
+      : "a background update, so that update was removed from this conversation";
+  return [
+    `Nuko: the model's safety filter stopped ${step}. The model did not change.`,
+    "Do not repeat it, and do not try to get, restate or work around what it held.",
+    "Do everything in the task that does not depend on it.",
+    ...(cut.droppedMessage
+      ? ["A message that arrived during that step was removed with it: ask for it again."]
+      : []),
+    ...(endedBackgroundWork
+      ? [
+          "Background commands and subagents you had running were stopped: start again what you still need.",
+        ]
+      : []),
+    "In your answer, say in one line what you left out.",
+  ].join(" ");
+}
+
+const SET_ASIDE_NOTE =
+  "Nuko: the model's safety filter kept stopping this thread, so the earlier conversation was set aside and you cannot see it. Answer the message above on its own, and ask if you need something from before.";
+
+export const nukoWithSetAsideNote = (
+  message: SDKUserMessage,
+  uuid: SDKUserMessage["uuid"],
+): SDKUserMessage => {
+  const { content } = message.message;
+  return {
+    ...message,
+    ...(uuid === undefined ? {} : { uuid }),
+    message: {
+      ...message.message,
+      content: [
+        ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
+        { type: "text" as const, text: SET_ASIDE_NOTE },
+      ],
+    },
+  };
+};
