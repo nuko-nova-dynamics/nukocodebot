@@ -20,12 +20,17 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
+import { nukoDraftReplyMessageId, nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
+import { recordCardOutcomes } from "../botChat/cardOutcomes.ts";
+import { ensureBotChatTables } from "../botChat/store.ts";
 import { isKeptPrivate } from "../memory/privateText.ts";
 import { setNukoOwner } from "../owner.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import {
   type CorrectionsReaderDeps,
+  correctionWords,
+  ensureCorrectionTables,
   readOwnerCorrections,
   withOwnCorrections,
 } from "./corrections.ts";
@@ -386,10 +391,18 @@ it.effect("ends a run on time when models hang, and starts the next with one tha
         problem: null,
         caughtUp: false,
       });
+      const sql = yield* SqlClient.SqlClient;
+      const failing = Effect.map(
+        sql<{ readonly since: string | null }>`
+          SELECT failing_since AS since FROM nuko_rsi_corrections_read`,
+        ([row]) => row!.since,
+      );
+      assert.strictEqual(yield* failing, DateTime.formatIso(DateTime.makeUnsafe(NOW)));
       const next = yield* Effect.forkChild(read(generate, models, failedAt));
       yield* Queue.take(started);
       yield* TestClock.adjust("3 minutes");
       assert.strictEqual((yield* Fiber.join(next)).read, 30);
+      assert.isNull(yield* failing);
     }),
   ),
 );
@@ -637,4 +650,187 @@ it.each(["you never told me it finished", "why did you not tell me it broke", AN
   (text) => {
     assert.isFalse(isKeptPrivate(text));
   },
+);
+
+it.effect("never takes a quoted title or a citation link for the owner's own words", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* bot("bot:a");
+      const title = "You asked me twice again";
+      const link = "https://example.test/you-forgot";
+      yield* say("bot:a", `what does "${title}" mean`, NOW - 3 * HOUR);
+      yield* say("bot:a", `see [You forgot it](${link}) and ${link}`, NOW - 2 * HOUR);
+      yield* say("bot:a", `“${title}”`, NOW - 2 * HOUR + 1);
+      yield* say("bot:a", `what does ‘${title}’ mean`, NOW - 2 * HOUR + 2);
+      yield* say("bot:a", `«${title}», is that yours`, NOW - 2 * HOUR + 3);
+      yield* say("bot:a", `read ‘We’re here. ${title}’ again`, NOW - 2 * HOUR + 4);
+      yield* say("bot:a", `"${title}" and ${ANSWERED}`, NOW - HOUR, { id: "m-own" });
+      const prompts: Array<string> = [];
+      const generate: CorrectionsReaderDeps["generate"] = ({ prompt }) =>
+        Effect.sync(() => {
+          prompts.push(prompt);
+          return {
+            findings: linesOf(prompt).flatMap(({ id }) =>
+              [title, link, ANSWERED].map((evidence) => ({
+                kind: "asked_again",
+                severity: 90,
+                machine: "",
+                threadId: id,
+                evidence,
+                suggestedAction: "",
+              })),
+            ),
+          };
+        });
+      assert.strictEqual((yield* read(generate)).found, 1);
+      assert.notInclude(prompts.join("\n"), title);
+      assert.notInclude(prompts.join("\n"), link);
+      assert.lengthOf(linesOf(prompts[0]!), 6);
+      assert.strictEqual(yield* correctionWords(sql, "m-own"), ANSWERED);
+    }),
+  ),
+);
+
+const PLAIN = { question: "Blue header?", options: ["Yes", "Not yet"] };
+it.effect.each([
+  { name: "that nobody holds", card: PLAIN, turn: "plan the page", attempt: 0, found: 1 },
+  {
+    name: "asked in an incognito turn",
+    card: PLAIN,
+    turn: "go incognito: plan the surprise",
+    attempt: 0,
+  },
+  {
+    name: "with a private option",
+    card: { question: "Which one?", options: ["Yes", "Keep this private: the Mira offer"] },
+    turn: "plan the page",
+    attempt: 0,
+  },
+  { name: "sent again after it was held", card: PLAIN, turn: "plan the page", attempt: 1, hold: 0 },
+  {
+    name: "shared with a Bot that holds it",
+    card: PLAIN,
+    turn: "plan the page",
+    attempt: 0,
+    copy: true,
+  },
+  {
+    name: "corrected while it was still a draft from an incognito turn",
+    card: PLAIN,
+    turn: "go incognito: plan the surprise",
+    attempt: 0,
+    draft: true,
+  },
+])("reads the answer to a card only when no part of it is held: one $name", (row) =>
+  run(
+    Effect.gen(function* () {
+      const { card, turn, attempt, hold, copy, draft, found = 0 } = row;
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotChatTables(sql);
+      yield* bot("bot:a");
+      yield* bot("bot:b");
+      const ask = (id: string, botId: string, runId: string, shared: string | null) =>
+        sql`INSERT INTO nuko_bot_questions (question_id, bot_thread_id, created_at, question,
+            options_json, status, answer_json, asked_run_id, delivery_attempt, shared_json)
+          VALUES (${id}, ${botId}, ${DateTime.formatIso(DateTime.makeUnsafe(NOW - 2 * HOUR))},
+            ${card.question}, ${JSON.stringify(card.options.map((label) => ({ label })))},
+            ${shared === null ? "answered" : "shared"}, ${JSON.stringify({ text: ANSWERED })},
+            ${runId}, ${attempt}, ${shared})`;
+      yield* say("bot:a", turn, NOW - 3 * HOUR, { id: "asked" });
+      yield* ask("q1", "bot:a", "run:asked", null);
+      if (copy === true) {
+        yield* say("bot:b", "go incognito: plan the surprise", NOW - 3 * HOUR, { id: "copied" });
+        yield* ask("q2", "bot:b", "run:copied", JSON.stringify({ questionId: "q1" }));
+      }
+      if (hold !== undefined)
+        yield* addMemoryControlRule(
+          {
+            botThreadId: ThreadId.make("bot:a"),
+            mode: "withhold",
+            excludedMessageIds: [nukoQuestionAnswerMessageId("q1", hold)],
+            createdBy: "owner",
+            reason: "Card answered while incognito",
+            createdAtMs: NOW - HOUR,
+          },
+          sql,
+        );
+      yield* say("bot:a", ANSWERED, NOW - HOUR, {
+        id:
+          draft === true
+            ? nukoDraftReplyMessageId("q1", NOW - HOUR)
+            : nukoQuestionAnswerMessageId("q1", attempt),
+      });
+      const { generate, prompts } = reading([{ said: ANSWERED, kind: "asked_again" }]);
+      assert.strictEqual((yield* read(generate)).found, found);
+      assert.strictEqual(prompts.join("\n").includes(ANSWERED), found === 1);
+    }),
+  ),
+);
+
+it.effect("reads a message in any script", () =>
+  run(
+    Effect.gen(function* () {
+      yield* bot("bot:a");
+      yield* say("bot:a", "你又问了一遍", NOW - HOUR);
+      const { generate } = reading([{ said: "你又问了一遍", kind: "asked_again" }]);
+      assert.strictEqual((yield* read(generate)).found, 1);
+    }),
+  ),
+);
+
+it.effect(
+  "reads no later reply to a draft whose first reply was private, and forgets with it",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureBotChatTables(sql);
+        yield* bot("bot:a");
+        const at = DateTime.formatIso(DateTime.makeUnsafe(NOW - 3 * HOUR));
+        for (const id of ["q1", "q2"])
+          yield* sql`INSERT INTO nuko_bot_questions (question_id, bot_thread_id, created_at, question,
+            options_json, status, answer_json, answered_at)
+          VALUES (${id}, 'bot:a', ${at}, 'Send this?', '[{"label":"Send"}]', 'answered',
+            '{"option":0}', ${at})`;
+        const reply = (id: string, text: string, sent: number) =>
+          say("bot:a", text, sent, { id: nukoDraftReplyMessageId(id, sent) });
+        yield* reply("q1", "Keep this private: the offer changed", NOW - 2 * HOUR);
+        yield* reply("q1", `${ANSWERED} twice`, NOW - HOUR);
+        yield* reply("q2", "Mention the lighthouse party", NOW - 2 * HOUR + 1);
+        const { generate, prompts } = reading([{ said: ANSWERED, kind: "asked_again" }]);
+        assert.strictEqual((yield* read(generate)).found, 0);
+        assert.notInclude(prompts.join("\n"), ANSWERED);
+        assert.strictEqual(yield* recordCardOutcomes(sql, NOW), 1);
+        yield* addMemoryControlRule(
+          {
+            botThreadId: ThreadId.make("bot:a"),
+            mode: "forget",
+            claim: "lighthouse party",
+            createdAtMs: NOW + 1,
+          },
+          sql,
+        );
+        yield* recordCardOutcomes(sql, NOW + 2);
+        assert.lengthOf(yield* sql`SELECT 1 FROM nuko_card_outcomes`, 0);
+      }),
+    ),
+);
+
+it.effect("remembers after an upgrade that a reader had already read", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const upgraded = Effect.fnUntraced(function* (readMessageId: string) {
+      yield* sql`DROP TABLE IF EXISTS nuko_rsi_corrections_read`;
+      yield* sql`CREATE TABLE nuko_rsi_corrections_read (id INTEGER PRIMARY KEY,
+        read_until TEXT NOT NULL, read_message_id TEXT NOT NULL DEFAULT '')`;
+      yield* sql`INSERT INTO nuko_rsi_corrections_read VALUES (1, '2026-12-16', ${readMessageId})`;
+      yield* ensureCorrectionTables(sql);
+      const [row] = yield* sql<{ readonly has_read: number }>`
+        SELECT has_read FROM nuko_rsi_corrections_read`;
+      return row!.has_read;
+    });
+    assert.strictEqual(yield* upgraded("m-7"), 1);
+    assert.strictEqual(yield* upgraded(""), 0);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

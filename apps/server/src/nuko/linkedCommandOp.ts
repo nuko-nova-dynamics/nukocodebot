@@ -144,6 +144,48 @@ export const runOp = (
     child.stdin?.end(options.stdin);
   });
 
+const VaultList = (text: string): ReadonlyArray<{ id?: unknown; name?: unknown }> | null => {
+  try {
+    const vaults: unknown = JSON.parse(text);
+    return Array.isArray(vaults) ? vaults : null;
+  } catch {
+    return null;
+  }
+};
+
+export async function whyUnreadable(
+  input: { readonly name: string; readonly vault: string },
+  environment: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+  run: OnePasswordRun = runOp,
+): Promise<string> {
+  if (!hasOnePasswordAccess(environment)) return "this server has no 1Password token";
+  const listed = await run(["--cache=false", "vault", "list", "--format", "json"], {
+    env: opEnvironment(environment),
+    signal,
+    stdin: "",
+    maxBuffer: 1024 * 1024,
+  });
+  if (!listed.ok) {
+    const failure = runFailure(listed);
+    if (failure === "cliMissing") return "the 1Password command (op) is not installed here";
+    if (failure === "timedOut") return "1Password did not answer in time";
+    return "1Password did not accept this server's token or could not be reached";
+  }
+  const vaults = VaultList(listed.stdout);
+  if (vaults === null) return "1Password's answer could not be read";
+  return vaults.some(({ id, name }) => id === input.vault || name === input.vault)
+    ? `the vault ${input.vault} holds no usable secret named ${input.name}`
+    : `this server's 1Password account can't see the vault ${input.vault}`;
+}
+
+const opEnvironment = (environment: NodeJS.ProcessEnv) => ({
+  PATH: environment.PATH,
+  HOME: environment.HOME,
+  OP_SERVICE_ACCOUNT_TOKEN: environment.OP_SERVICE_ACCOUNT_TOKEN,
+  OP_BIOMETRIC_UNLOCK_ENABLED: "false",
+});
+
 const runFailure = (result: { code: string | number | null; killed: boolean }) =>
   result.code === "ENOENT" ? "cliMissing" : result.killed ? "timedOut" : undefined;
 
@@ -185,12 +227,7 @@ async function createUnlessTitled(
   signal: AbortSignal,
   run: OnePasswordRun,
 ) {
-  const env = {
-    PATH: environment.PATH,
-    HOME: environment.HOME,
-    OP_SERVICE_ACCOUNT_TOKEN: environment.OP_SERVICE_ACCOUNT_TOKEN,
-    OP_BIOMETRIC_UNLOCK_ENABLED: "false",
-  };
+  const env = opEnvironment(environment);
   // Item lists carry titles and ids, never field values.
   const listed = await run(
     ["--cache=false", "item", "list", "--vault", input.vault, "--format", "json"],

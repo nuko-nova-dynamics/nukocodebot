@@ -2229,7 +2229,7 @@ describe("RsiService persistent lifecycle", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* ensureRsiTables(sql);
 
-        // 1. Active verifier step that hangs must time out, record timed_out telemetry, and reject the candidate.
+        // 1. Active verifier step that hangs must time out, record timed_out telemetry, and keep the candidate waiting.
         const activeProp = yield* rsi.proposeImprovement({
           botThreadId: BOT_A,
           domain: "memory",
@@ -2262,9 +2262,9 @@ describe("RsiService persistent lifecycle", () => {
         const verifyResult = yield* Fiber.join(verifyFiber);
 
         assert.strictEqual(verifyResult.outcome.status, "timed_out");
-        assert.strictEqual(verifyResult.improvement.stage, "rejected");
+        assert.strictEqual(verifyResult.improvement.stage, "evaluated");
         assert.strictEqual(verifyResult.improvement.verifierVerdict, "pending");
-        assert.include(verifyResult.improvement.decisionReason ?? "", "timed out");
+        assert.include(verifyResult.improvement.verifierNotes ?? "", "timed out");
 
         const activeTelemetry = yield* sql<{
           readonly trigger_kind: string;
@@ -2305,7 +2305,7 @@ describe("RsiService persistent lifecycle", () => {
 
         const snapAfter = yield* rsi.getBotSnapshot(BOT_A);
         const timedOutItem = snapAfter.improvements.find((i) => i.id === pendingProp.id);
-        assert.strictEqual(timedOutItem?.stage, "rejected");
+        assert.strictEqual(timedOutItem?.stage, "evaluated");
         assert.strictEqual(timedOutItem?.verifierVerdict, "pending");
         assert.include(timedOutItem?.verifierNotes ?? "", "timed out");
 
@@ -2782,9 +2782,9 @@ describe("RsiService persistent lifecycle", () => {
 
           const snap = yield* rsi.getBotSnapshot(BOT_A);
           const item = snap.improvements.find((i) => i.id === prop.id);
-          assert.strictEqual(item?.stage, "rejected");
+          assert.strictEqual(item?.stage, "evaluated");
           assert.strictEqual(item?.verifierVerdict, "pending");
-          assert.strictEqual(item?.verifierThreadId, VERIFIER_THREAD);
+          assert.strictEqual(item?.verifierThreadId, null);
 
           const tel = yield* sql<{ readonly outcome: string; readonly trigger_kind: string }>`
             SELECT outcome, trigger_kind FROM nuko_rsi_telemetry

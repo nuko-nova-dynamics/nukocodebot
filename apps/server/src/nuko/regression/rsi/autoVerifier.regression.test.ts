@@ -302,7 +302,10 @@ it.effect("#683 production reconcile never sends a candidate to a Claude model",
 
     const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
     assert.lengthOf(calls, 0);
-    assert.strictEqual(item?.stage, "rejected");
+    assert.strictEqual(item?.stage, "evaluated");
+    assert.strictEqual(item?.verifierVerdict, "pending");
+    assert.notStrictEqual(item?.stage, "adopted");
+    assert.isNull(item?.rollbackSnapshotJson);
     assert.include(item?.decisionReason ?? "", "No non-Claude model");
   }).pipe(Effect.provide(productionLayer("approve", calls, CLAUDE_MODEL)));
 });
@@ -319,7 +322,10 @@ it.effect("#683 production reconcile ignores a dream model the Bot no longer fol
 
     const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
     assert.lengthOf(calls, 0);
-    assert.strictEqual(item?.stage, "rejected");
+    assert.strictEqual(item?.stage, "evaluated");
+    assert.strictEqual(item?.verifierVerdict, "pending");
+    assert.notStrictEqual(item?.stage, "adopted");
+    assert.isNull(item?.rollbackSnapshotJson);
     assert.include(item?.decisionReason ?? "", "No non-Claude model");
   }).pipe(Effect.provide(productionLayer("approve", calls, CLAUDE_MODEL)));
 });

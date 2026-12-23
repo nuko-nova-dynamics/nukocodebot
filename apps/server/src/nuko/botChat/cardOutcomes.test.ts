@@ -219,3 +219,102 @@ it.effect.each([
     }),
   ),
 );
+
+it.effect("drops the record of a card the owner later asks to forget", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* card("Use the lighthouse photo for Mira?", { option: 0 }, START - DAY);
+      const other = yield* card("Blue header?", { option: 0 }, START - DAY + 1);
+      yield* recordCardOutcomes(sql, START);
+      yield* addMemoryControlRule(
+        {
+          botThreadId: BOT,
+          mode: "forget",
+          claim: "the lighthouse photo for Mira",
+          createdBy: "owner",
+          reason: "The owner asked to forget it",
+          createdAtMs: START + DAY,
+        },
+        sql,
+      );
+      yield* recordCardOutcomes(sql, START + DAY);
+      const left = yield* sql<{ readonly question_id: string }>`
+        SELECT question_id FROM nuko_card_outcomes`;
+      assert.deepEqual(
+        left.map(({ question_id }) => question_id),
+        [other],
+      );
+    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+  ),
+);
+
+it.effect("reads an answer's own text, not how it is stored, when it looks for private words", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* card("Which day?", { text: "Friday\nkeep this private" }, START - DAY);
+      yield* card("Which color?", { text: "blue" }, START - DAY + 1);
+      assert.strictEqual(yield* recordCardOutcomes(sql, START), 1);
+    }),
+  ),
+);
+
+it.effect("drops the record of a shared card once a Bot with a copy of it must forget it", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const other = ThreadId.make("bot:other");
+      const id = yield* card("Use the lighthouse photo for Mira?", { option: 0 }, START - DAY);
+      yield* sql`INSERT INTO nuko_bot_questions (question_id, bot_thread_id, created_at, question,
+          options_json, status, shared_json)
+        SELECT 'copy', ${other}, created_at, question, options_json, 'shared',
+          ${JSON.stringify({ questionId: id })} FROM nuko_bot_questions WHERE question_id = ${id}`;
+      const count = Effect.map(sql`SELECT 1 FROM nuko_card_outcomes`, (rows) => rows.length);
+      yield* recordCardOutcomes(sql, START);
+      assert.strictEqual(yield* count, 1);
+      yield* addMemoryControlRule(
+        {
+          botThreadId: other,
+          mode: "forget",
+          claim: "the lighthouse photo for Mira",
+          createdBy: "owner",
+          reason: "The owner asked to forget it",
+          createdAtMs: START + DAY,
+        },
+        sql,
+      );
+      yield* recordCardOutcomes(sql, START + DAY);
+      assert.strictEqual(yield* count, 0);
+    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+  ),
+);
+
+it.effect("keeps a draft card out when its subject, text or address is held", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const parts = [
+        { subject: "Keep this private: the offer" },
+        { body: "Off the record, the offer is final." },
+        { to: "lighthouse@acme.example" },
+      ];
+      for (const [index, part] of parts.entries()) {
+        const id = yield* card("Send this?", { option: 1 }, START - DAY + index, { draft: true });
+        yield* sql`UPDATE nuko_bot_questions SET draft_json = ${JSON.stringify({ ...draft, ...part })}
+          WHERE question_id = ${id}`;
+      }
+      const sent = yield* card("Send that?", { option: 0 }, START - DAY + 5, { draft: true });
+      yield* sql`UPDATE nuko_bot_questions SET answer_json = ${JSON.stringify({
+        option: 0,
+        draft: { ...draft, body: "Keep this confidential." },
+      })} WHERE question_id = ${sent}`;
+      yield* card("Send the plain one?", { option: 1 }, START - DAY + 6, { draft: true });
+      yield* addMemoryControlRule(
+        { botThreadId: BOT, mode: "forget", claim: "lighthouse@acme.example", createdBy: "owner" },
+        sql,
+      );
+      assert.strictEqual(yield* recordCardOutcomes(sql, START), 1);
+    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+  ),
+);

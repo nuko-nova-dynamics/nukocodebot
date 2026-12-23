@@ -3,7 +3,6 @@ import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
-  ModelSelection,
   type NukoBotQuestionAnswer,
   NukoRsiError,
   nukoIsBot,
@@ -75,6 +74,8 @@ import {
   incrementDreamReportAppliedCount,
 } from "./dreamIntegration.ts";
 import { evaluateBehaviorPolicyQuality, runRsiSuiteEvaluation } from "./evaluator.ts";
+import { loopModels, modelForAttempt } from "./loopModels.ts";
+import { dueForVerdict, keepWaiting, requeueUnjudged } from "./waitingIdeas.ts";
 import { hillclimbEvidenceFromPayload, meanOfPerCaseScores } from "./hillclimb.ts";
 import {
   appendExperimentLedgerEntry,
@@ -883,8 +884,6 @@ const normalizeFingerprint = (domain: RsiDomain, title: string): string =>
     .replace(/^-+|-+$/gu, "")
     .slice(0, 80)}`;
 
-const decodeModelSelectionJson = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
-
 const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* (
   sql: SqlClient.SqlClient,
   projectionsOpt: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>,
@@ -902,34 +901,13 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
       ),
       Effect.orElseSucceed(() => null),
     );
-  const dreamModels = (botThreadId: string) =>
-    sql<{
-      readonly own_model: number | null;
-      readonly fallback_model_json: string | null;
-      readonly model_selection_json: string | null;
-    }>`
-      SELECT r.own_model, r.fallback_model_json, s.model_selection_json
-      FROM nuko_routines r JOIN scheduled_tasks s ON s.task_id = r.task_id
-      WHERE r.bot_thread_id = ${botThreadId} AND r.kind = 'dream' AND s.enabled = 1
-      LIMIT 1
-    `.pipe(
-      Effect.map((rows) => {
-        const row = rows[0];
-        if (row === undefined) return [] as ReadonlyArray<ModelSelection>;
-        const own = row.own_model === 0 ? null : row.model_selection_json;
-        return [own, row.fallback_model_json].flatMap((json) =>
-          json == null ? [] : Option.toArray(decodeModelSelectionJson(json)),
-        );
-      }),
-      Effect.orElseSucceed(() => [] as ReadonlyArray<ModelSelection>),
-    );
   return makeRsiAutoVerifier({
     currentPolicy,
     modelFor: Effect.fn("RsiAutoVerifier.modelFor")(function* (item: RsiImprovement) {
       const own = yield* botModel(item.botThreadId);
       if (own === null) return null;
-      const [first] = yield* model.usable([own, ...(yield* dreamModels(item.botThreadId))]);
-      return first ?? null;
+      const models = yield* loopModels(sql, model, { botThreadId: item.botThreadId, own });
+      return yield* modelForAttempt(sql, models, item.id);
     }),
     generate: model.generate,
   });
@@ -1040,6 +1018,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   const approvalCardLock = yield* Semaphore.make(1);
   const rollbackCardLock = yield* Semaphore.make(1);
   const lastVerifiedPolicyVersion = new Map<string, string>();
+  let requeued = false;
   const notify = (botThreadId: ThreadId) =>
     PubSub.publish(changes, botThreadId).pipe(Effect.asVoid);
 
@@ -2592,6 +2571,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             verifierThreadId: input.verifierThreadId,
             verifierModel: input.verifierModel ?? null,
             verifierVerdict: "approved",
+            decisionReason: null,
             verifierNotes: input.notes ?? null,
             updatedAt: nowIso,
           };
@@ -2612,7 +2592,6 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   )(function* (input: RsiRecordVerifierFailureInput) {
     const now = yield* DateTime.now;
     const nowIso = DateTime.formatIso(now);
-    const nowMs = DateTime.toEpochMillis(now);
     const reason = input.reason.trim().slice(0, 4_000) || `Verifier ${input.outcome}.`;
 
     const updated = yield* sql
@@ -2670,51 +2649,15 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               });
             }
           }
-          const failedItem: RsiImprovement = {
-            ...item,
-            stage: "rejected",
-            verifierThreadId: input.verifierThreadId ?? item.verifierThreadId,
-            verifierModel: input.verifierModel ?? item.verifierModel,
-            verifierVerdict: "pending",
-            verifierNotes: reason,
-            decisionReason: reason,
-            updatedAt: nowIso,
-            decidedAt: nowIso,
-          };
-          yield* saveImprovement(sql, failedItem);
-          yield* recordLedgerOutcome({
-            item: failedItem,
-            verdict: "inconclusive",
-            evidenceSummary: reason,
-            reopenCondition: "new_live_failure",
-            createdAt: nowIso,
-          });
-          if (item.weaknessId !== null) {
-            const wk = yield* updateWeaknessStatus(sql, {
-              botThreadId: input.botThreadId,
-              weaknessId: item.weaknessId,
-              status: "open",
-              preserveDismissed: true,
-              incrementFailure: true,
-              cooldownUntil: computeCooldownIso(nowMs, 1),
-              nowIso,
-            });
-            if (wk !== null && wk.failureCount > 1) {
-              yield* updateWeaknessStatus(sql, {
-                botThreadId: input.botThreadId,
-                weaknessId: item.weaknessId,
-                status: "open",
-                preserveDismissed: true,
-                cooldownUntil: computeCooldownIso(nowMs, wk.failureCount),
-                nowIso,
-              });
-            }
-          }
+          const model = input.verifierModel ?? item.verifierModel;
+          const failedItem = yield* keepWaiting(sql, item, { reason, model, nowIso });
+          const paid = (input.inputTokens ?? 0) + (input.outputTokens ?? 0) > 0;
+          if (item.verifierNotes === reason && !paid) return failedItem;
           yield* recordVerifierTelemetryOutcome(sql, {
             botThreadId: input.botThreadId,
             improvementId: failedItem.id,
-            verifierThreadId: failedItem.verifierThreadId,
-            verifierModel: failedItem.verifierModel,
+            verifierThreadId: input.verifierThreadId ?? item.verifierThreadId,
+            verifierModel: model,
             outcome: input.outcome,
             durationMs: input.durationMs,
             inputTokens: input.inputTokens,
@@ -3729,41 +3672,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             ) {
               return false;
             }
-            const next: RsiImprovement = {
-              ...current,
-              stage: "rejected",
-              verifierThreadId: input.verifierThreadId ?? current.verifierThreadId,
-              verifierModel: input.verifierModel ?? current.verifierModel,
-              verifierVerdict: "pending",
-              verifierNotes: input.reason,
-              decisionReason: input.reason,
-              updatedAt: nowIso,
-              decidedAt: nowIso,
-            };
-            yield* saveImprovement(sql, next);
-            yield* recordLedgerOutcome({
-              item: next,
-              verdict: "inconclusive",
-              evidenceSummary: input.reason,
-              reopenCondition: "new_live_failure",
-              createdAt: nowIso,
-            });
-            if (current.weaknessId !== null) {
-              yield* updateWeaknessStatus(sql, {
-                botThreadId: current.botThreadId,
-                weaknessId: current.weaknessId,
-                status: "open",
-                preserveDismissed: true,
-                incrementFailure: true,
-                cooldownUntil: computeCooldownIso(nowMs, 1),
-                nowIso,
-              });
-            }
+            const model = input.verifierModel ?? current.verifierModel;
+            yield* keepWaiting(sql, current, { reason: input.reason, model, nowIso });
             yield* recordVerifierTelemetryOutcome(sql, {
               botThreadId: current.botThreadId,
               improvementId: current.id,
-              verifierThreadId: next.verifierThreadId,
-              verifierModel: next.verifierModel,
+              verifierThreadId: input.verifierThreadId ?? current.verifierThreadId,
+              verifierModel: model,
               outcome: input.outcome,
               durationMs: input.durationMs,
               failureSummary: input.reason,
@@ -3775,6 +3690,12 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         )
         .pipe(Effect.orElseSucceed(() => false));
     });
+
+    if (!requeued)
+      requeued = yield* requeueUnjudged(sql, nowIso).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
 
     // 1. Expire stale in-flight experiments and hung verifiers, and sync approval/rollback cards.
     const active = yield* listActiveImprovementsAllBots(sql).pipe(Effect.orElseSucceed(() => []));
@@ -3915,6 +3836,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             ? verifierFor(item)
             : undefined;
         if (strandedVerifier !== undefined) {
+          if (!dueForVerdict(item, nowMs)) continue;
           yield* runImprovementVerification({
             botThreadId: item.botThreadId,
             improvementId: item.id,
@@ -3925,7 +3847,10 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         }
         if (!handledByRunCheck) {
           const elapsedMs = Number.isFinite(updatedMs) ? nowMs - updatedMs : 0;
-          if (Number.isFinite(updatedMs) && elapsedMs >= pendingVerificationTimeoutMs) {
+          if (
+            (item.verifierNotes === null || boundVerifierThreadId !== null) &&
+            elapsedMs >= pendingVerificationTimeoutMs
+          ) {
             const reason = `Verifier timed out after ${Math.round(elapsedMs / 1_000)}s without verdict.`;
             const committed = yield* commitVerifierAbort({
               item,
@@ -4000,7 +3925,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               yield* saveImprovement(sql, next);
               yield* recordLedgerOutcome({
                 item: next,
-                verdict: "rejected",
+                verdict: "inconclusive",
                 evidenceSummary: next.decisionReason ?? "Experiment timed out after 24h.",
                 reopenCondition: "new_live_failure",
                 createdAt: nowIso,
@@ -4271,7 +4196,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
                       yield* saveImprovement(sql, failedItem);
                       yield* recordLedgerOutcome({
                         item: failedItem,
-                        verdict: "rejected",
+                        verdict: "inconclusive",
                         evidenceSummary:
                           failedItem.decisionReason ?? "Autonomous evaluation failed.",
                         reopenCondition: "new_live_failure",
@@ -4890,7 +4815,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   });
 });
 
-const makeLayer = (options?: RsiServiceOptions) => Layer.effect(RsiService, make(options));
+export const makeLayer = (options?: RsiServiceOptions) => Layer.effect(RsiService, make(options));
 
 export const layer = makeLayer();
 

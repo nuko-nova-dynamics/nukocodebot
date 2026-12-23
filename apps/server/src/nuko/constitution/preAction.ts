@@ -1221,7 +1221,12 @@ const checkRedundantMergeAsk = (
       readonly host: string | null;
       readonly repo: string | null;
       readonly number: number;
-      readonly outcome: "auto_merge" | "fix_first" | "waits_for_owner" | "recheck_unsafe";
+      readonly outcome:
+        | "auto_merge"
+        | "fix_first"
+        | "unreadable"
+        | "waits_for_owner"
+        | "recheck_unsafe";
     }
   >();
   for (const obs of observations) {
@@ -1269,6 +1274,15 @@ const checkRedundantMergeAsk = (
       code: "redundant_merge_ask",
       message: renderOwnerText(
         "Blocked: t3_bot_merge_check returned toFix for this PR. Fix those things, or have the worker fix them, and check again before you ask {{owner}} about it.",
+      ),
+    };
+  }
+  if (matching.every((entry) => entry.outcome === "unreadable")) {
+    return {
+      ok: false,
+      code: "redundant_merge_ask",
+      message: renderOwnerText(
+        "Blocked: t3_bot_merge_check could not read this PR from GitHub, so a yes could not merge it. Check the link and the GitHub sign-in, then run the check again. If GitHub still cannot be read, tell {{owner}} that with the proof, instead of asking for the merge.",
       ),
     };
   }
