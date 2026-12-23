@@ -4645,6 +4645,7 @@ function withThreadSkillSettings(
 
 const ClaudePromptCacheTtl = Schema.Literals(["5m", "1h"]);
 const decodeClaudePromptCacheTtl = Schema.decodeUnknownOption(ClaudePromptCacheTtl);
+// nuko: the restricted-model notice is read by nukoModelSwitch.
 // A message from another session that Claude Code parked or let expire; the SDK types omit it.
 const ClaudePeerMessageHold = Schema.Struct({
   type: Schema.Literal("system"),
