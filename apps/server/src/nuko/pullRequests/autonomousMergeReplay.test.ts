@@ -154,6 +154,10 @@ export default defineSchema({
       "giving_fund",
       "paymentFailedAt",
       "stripeFeeCents",
+      "CRMDonorId",
+      "giving2026",
+      "donorid",
+      "ACHRefunds",
     ])
       expect(
         spreadDiff(
@@ -188,6 +192,9 @@ export default defineSchema({
       ['    .index("by_kind", ["kind"])', '    .index("by_kind", ["kind", "status"])'],
       ["{ name: v.string() }", "{ name: v.string(), floor: v.number() }"],
       ["{ name: v.string() }", "{}"],
+      ["{ name: v.string() }", '{ name: v.string(), "n\\u0061me": v.optional(v.number()) }'],
+      ["import { visitKind }", 'import {} from "./init";\nimport { visitKind }'],
+      ['    .index("by_status"', '    .index("by_kind", ["place"])\n    .index("by_status"'],
       ['v.literal("open"), ', ""],
       ["name: v.string()", "name: v.number()"],
       ["import { visitKind }", "import { otherKind as visitKind }"],

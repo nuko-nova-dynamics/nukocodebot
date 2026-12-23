@@ -61,6 +61,7 @@ describe("nukoMergeGate", () => {
       checks: [
         { name: "PR checks", outcome: "SUCCESS" },
         { name: "Lint", outcome: "FAILURE" },
+        { name: "Release approval", outcome: "ACTION_REQUIRED" },
       ],
       files: [...lowRisk.files, { path: "src/auth/login.ts", additions: 1, deletions: 1 }],
       changedFiles: 3,
@@ -72,6 +73,7 @@ describe("nukoMergeGate", () => {
       "It changes what people see, but the proof has no screenshot or recording.",
     ]);
     expect(held.reasons.filter((reason) => !held.toFix?.includes(reason))).toEqual([
+      "Checks not passed: Release approval (action_required).",
       "It touches auth: src/auth/login.ts.",
     ]);
   });

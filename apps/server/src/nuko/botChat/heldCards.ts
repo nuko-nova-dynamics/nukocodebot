@@ -1,8 +1,11 @@
-import { ThreadId } from "@t3tools/contracts";
+import { type NukoBotQuestionOption, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import {
+  addMemoryControlRule,
+  isIncognitoActiveForTurn,
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
@@ -13,10 +16,43 @@ export interface CardSource {
   readonly question_id: string;
   readonly bot_thread_id: string;
   readonly question: string;
+  readonly options_json: string;
   readonly answer_json: string | null;
   readonly asked_run_id: string | null;
   readonly delivery_attempt: number;
 }
+
+const optionTexts = (card: CardSource) =>
+  (JSON.parse(card.options_json) as ReadonlyArray<NukoBotQuestionOption>).map(
+    ({ label, detail }) => `${label} ${detail ?? ""}`,
+  );
+
+const answerIds = (questionId: string, attempts: number) =>
+  Array.from({ length: attempts + 1 }, (_, attempt) =>
+    nukoQuestionAnswerMessageId(questionId, attempt),
+  );
+
+export const withholdIncognitoAnswer = Effect.fn("NukoBotChat.withholdIncognitoAnswer")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  questionId: string,
+  text: string,
+) {
+  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const rules = yield* loadActiveControlRulesReadOnly(sql, botThreadId);
+  if (!isIncognitoActiveForTurn(botThreadId, text, nowMs, rules)) return;
+  yield* addMemoryControlRule(
+    {
+      botThreadId,
+      mode: "withhold",
+      excludedMessageIds: answerIds(questionId, 0),
+      createdBy: "owner",
+      reason: "Card answered while incognito",
+      createdAtMs: nowMs,
+    },
+    sql,
+  );
+});
 
 export const withoutHeldCards = Effect.fn("NukoBotChat.withoutHeldCards")(function* <
   Card extends CardSource,
@@ -41,7 +77,10 @@ export const withoutHeldCards = Effect.fn("NukoBotChat.withoutHeldCards")(functi
       isPrivateText(text) || isMessageSuppressedByControlRules(rules, messageId, text);
     if (
       !held(undefined, card.question) &&
-      !held(undefined, card.answer_json ?? "") &&
+      !optionTexts(card).some((text) => held(undefined, text)) &&
+      !answerIds(card.question_id, card.delivery_attempt).some((id) =>
+        held(id, card.answer_json ?? ""),
+      ) &&
       !messages.some(({ message_id, text }) => held(message_id, text ?? ""))
     )
       kept.push(card);

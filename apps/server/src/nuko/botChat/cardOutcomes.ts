@@ -13,7 +13,7 @@ const DAYS_AFTER = 7;
 const MUST_FALL_TO = 0.75;
 const FEW_A_DAY = 1;
 const BOTS_NAMED = 5;
-const ASKS_ABOUT_A_MERGE = /\b(?:merge|pull request|PR ?#?\d+)\b/iu;
+const ASKS_ABOUT_A_MERGE = /\bmerg(?:e|ing)\b/iu;
 
 export type CardOutcome =
   | "first_option"
@@ -30,6 +30,7 @@ type SettledCard = Pick<
   | "bot_thread_id"
   | "created_at"
   | "question"
+  | "options_json"
   | "status"
   | "answer_json"
   | "answered_at"
@@ -56,7 +57,7 @@ const settledCards = Effect.fn("CardOutcomes.settled")(function* (
   which: Fragment,
 ) {
   const cards = yield* sql<SettledCard>`
-    SELECT question_id, bot_thread_id, created_at, question, status, answer_json, answered_at,
+    SELECT question_id, bot_thread_id, created_at, question, options_json, status, answer_json, answered_at,
       closed_by, draft_json, answered_by_bot_id, asked_run_id, delivery_attempt
     FROM nuko_bot_questions q
     WHERE status IN ('answered', 'closed') AND bot_thread_id <> ''
@@ -91,16 +92,19 @@ export const recordCardOutcomes = Effect.fn("CardOutcomes.record")(function* (
   `;
   const cards = yield* settledCards(
     sql,
-    sql`NOT EXISTS (SELECT 1 FROM nuko_card_outcomes o WHERE o.question_id = q.question_id)`,
+    sql`NOT EXISTS (SELECT 1 FROM nuko_card_outcomes o WHERE o.question_id = q.question_id
+      AND o.settled_at = COALESCE(q.answered_at, q.created_at))`,
   );
   const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
   for (const card of cards)
     yield* sql`
-      INSERT OR IGNORE INTO nuko_card_outcomes (question_id, bot_thread_id, outcome, about_merge,
+      INSERT INTO nuko_card_outcomes (question_id, bot_thread_id, outcome, about_merge,
         asked_at, settled_at, recorded_at)
       VALUES (${card.question_id}, ${card.bot_thread_id}, ${outcomeOf(card)},
         ${card.draft_json === null && ASKS_ABOUT_A_MERGE.test(card.question) ? 1 : 0},
         ${card.created_at}, ${card.answered_at ?? card.created_at}, ${now})
+      ON CONFLICT (question_id) DO UPDATE SET outcome = excluded.outcome,
+        settled_at = excluded.settled_at
     `;
   return cards.length;
 });

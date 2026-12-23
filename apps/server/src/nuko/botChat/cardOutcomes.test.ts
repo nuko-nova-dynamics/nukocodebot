@@ -4,10 +4,12 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { setNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 import { mergeQuestions, mergeQuestionsNotFalling, recordCardOutcomes } from "./cardOutcomes.ts";
+import { earlierAnswersText } from "./earlierAnswers.ts";
 import { chatLayer, draft } from "./questionCards.testkit.ts";
 
 const BOT = ThreadId.make("bot:site");
@@ -96,6 +98,77 @@ it.effect("records once how each card ended, and nothing from a private one", ()
         ended,
       );
       assert.deepEqual(yield* mergeQuestions(sql, START - DAY, START), { asked: 2, first: 1 });
+    }),
+  ),
+);
+
+it.effect(
+  "keeps nothing of a card answered or dismissed while incognito, before its delivery",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* addMemoryControlRule(
+          {
+            botThreadId: BOT,
+            mode: "incognito",
+            createdAtMs: START - DAY,
+            expiresAtMs: START - DAY / 2,
+          },
+          sql,
+        );
+        const inside = START - DAY + 3_600_000;
+        yield* card("Merge the quiet page?", { option: 0 }, inside);
+        yield* card("Keep the quiet page?", "discard", inside + 1);
+        yield* card("Merge the loud page?", { option: 0 }, START - 3_600_000);
+        yield* TestClock.setTime(START);
+        assert.strictEqual(yield* recordCardOutcomes(sql, START), 1);
+        const text = yield* earlierAnswersText(sql, {
+          botThreadId: BOT,
+          question: "Merge the quiet page now?",
+          nowMs: START,
+        });
+        assert.notInclude(text, "quiet");
+      }),
+    ).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+);
+
+it.effect("leaves out a card whose option is private, and one that only names a pull request", () =>
+  run(
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat;
+      const sql = yield* SqlClient.SqlClient;
+      yield* TestClock.setTime(START - DAY);
+      const { questionId } = yield* chat.ask({
+        botThreadId: BOT,
+        question: "What should the Riverside page say?",
+        options: [{ label: "Keep this private: the acquisition" }, { label: "Nothing" }],
+        runId: null,
+      });
+      yield* chat.recordAnswer({ threadId: BOT, questionId, answer: { option: 0 }, source: "web" });
+      yield* card("Which screenshot belongs on PR #123?", { option: 0 }, START - DAY + 1);
+      yield* TestClock.setTime(START);
+      assert.strictEqual(yield* recordCardOutcomes(sql, START), 1);
+      assert.strictEqual((yield* mergeQuestions(sql, START - 2 * DAY, START)).asked, 0);
+    }),
+  ),
+);
+
+it.effect("follows a card whose answer could not be delivered and was then dismissed", () =>
+  run(
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat;
+      const sql = yield* SqlClient.SqlClient;
+      const questionId = yield* card("Merge the menu fix?", { option: 0 }, START - DAY);
+      yield* recordCardOutcomes(sql, START - DAY + 1);
+      yield* chat.delivery.move((yield* chat.delivery.find(questionId))!, ["pending"], "failed");
+      yield* TestClock.setTime(START);
+      yield* chat.dismissQuestion({ threadId: BOT, questionId });
+      yield* recordCardOutcomes(sql, START);
+      assert.deepEqual(
+        yield* sql`SELECT outcome, recorded_at < settled_at AS kept FROM nuko_card_outcomes`,
+        [{ outcome: "discarded", kept: 1 }],
+      );
     }),
   ),
 );

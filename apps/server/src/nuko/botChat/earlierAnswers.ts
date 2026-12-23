@@ -13,7 +13,6 @@ const DAYS = 14;
 const SHOWN = 3;
 
 interface AnsweredCard extends CardSource {
-  readonly options_json: string;
   readonly answer_json: string;
   readonly answered_at: string;
 }

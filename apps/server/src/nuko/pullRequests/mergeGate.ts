@@ -583,9 +583,14 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     );
 
   if (failing.length > 0 && !flakeCleared) {
-    fix(
-      `Checks not passed: ${failing.map((check) => `${check.name} (${check.outcome.toLowerCase()})`).join(", ")}.`,
+    const listed = (some: typeof failing) =>
+      `Checks not passed: ${some.map((check) => `${check.name} (${check.outcome.toLowerCase()})`).join(", ")}.`;
+    const needsAPerson = failing.filter(
+      (check) => check.outcome.toLowerCase() === "action_required",
     );
+    const fixable = failing.filter((check) => !needsAPerson.includes(check));
+    if (fixable.length > 0) fix(listed(fixable));
+    if (needsAPerson.length > 0) reasons.push(listed(needsAPerson));
   }
   if (input.changedFiles > input.files.length) {
     reasons.push(`GitHub listed ${input.files.length} of its ${input.changedFiles} files.`);

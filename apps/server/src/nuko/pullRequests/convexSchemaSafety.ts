@@ -252,7 +252,7 @@ const parseObjectProperties = (
       key = keyTok.value;
     } else if (keyTok.kind === "string") {
       const inner = keyTok.value.slice(1, -1);
-      if (inner === "") return null;
+      if (inner === "" || inner.includes("\\")) return null;
       key = inner;
     } else {
       return null;
@@ -395,6 +395,7 @@ const ALLOWED_INDEX_CHAINS = new Set(["index", "searchIndex", "vectorIndex"]);
 interface ParsedIndexChain {
   readonly normalized: string;
   readonly pureArgs: boolean;
+  readonly name: string;
 }
 
 interface ParsedDefineTable {
@@ -439,11 +440,19 @@ const parseDefineTable = (tokens: ReadonlyArray<Token>): ParsedDefineTable | nul
     chains.push({
       normalized: normalizePreservingNewlines(tokens.slice(cursor, closeArg + 1)),
       pureArgs,
+      name:
+        args?.[0]
+          ?.map(({ value }) => value)
+          .join("")
+          .slice(1, -1) ?? "",
     });
     cursor = closeArg + 1;
   }
   return { fields, chains };
 };
+
+const repeatsIndexName = ({ chains }: ParsedDefineTable): boolean =>
+  new Set(chains.map(({ name }) => name)).size < chains.length;
 
 const addsBeforeSpreads = (
   base: ReadonlyMap<string, unknown>,
@@ -511,7 +520,7 @@ const splitImports = (tokens: ReadonlyArray<Token>) => {
       continue;
     }
     const listed = splitTopLevelArgs(tokens, i + 1, close);
-    if (listed === null) return null;
+    if (listed === null || listed.length === 0) return null;
     for (const name of listed)
       names.add(`${name.map(({ value }) => value).join(" ")} from ${from.value.slice(1, -1)}`);
     i = close + 3;
@@ -581,7 +590,10 @@ export const classifyConvexSchemaDiff = (
 
   const names = (tokens: ReadonlyArray<Token>) =>
     moneyNamesIn(tokens.map(({ value }) => value).join(" "));
+  const escaped = (tokens: ReadonlyArray<Token>) =>
+    tokens.filter(({ kind, value }) => kind === "string" && value.includes("\\")).length;
   if (names(headTokens) !== names(baseTokens)) return "unsafe";
+  if (escaped(headTokens) !== escaped(baseTokens)) return "unsafe";
 
   const baseSchema = parseDefineSchema(baseTokens);
   const headSchema = parseDefineSchema(headTokens);
@@ -614,7 +626,7 @@ export const classifyConvexSchemaDiff = (
       if (chain.normalized === baseTable.chains[kept]?.normalized) kept += 1;
       else if (!chain.pureArgs) return "unsafe";
     }
-    if (kept < baseTable.chains.length) return "unsafe";
+    if (kept < baseTable.chains.length || repeatsIndexName(headTable)) return "unsafe";
 
     if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields)) return "unsafe";
   }
@@ -623,7 +635,8 @@ export const classifyConvexSchemaDiff = (
     if (baseSchema.tables.has(tableName)) continue;
     const newTable = parseDefineTable(headTableTokens);
     if (newTable === null || newTable.fields === null) return "unsafe";
-    if (!newTable.chains.every((chain) => chain.pureArgs)) return "unsafe";
+    if (!newTable.chains.every((chain) => chain.pureArgs) || repeatsIndexName(newTable))
+      return "unsafe";
     for (const fieldTokens of newTable.fields.values()) {
       if (!isPureValidator(fieldTokens)) return "unsafe";
     }
