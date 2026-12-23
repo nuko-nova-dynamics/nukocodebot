@@ -31,6 +31,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
 import { ensureCorrectionTables } from "../dayReview/corrections.ts";
+import { type CorrectionCause, lessonFor } from "./lessons.ts";
 import * as RsiService from "./RsiService.ts";
 import { hashChangePayload, listExperimentLedgerEntries } from "./experimentLedger.ts";
 import {
@@ -2319,7 +2320,7 @@ describe("RsiService persistent lifecycle", () => {
   );
 
   it.effect(
-    "asks about protected candidates only when the chief does, and applies, keeps, or rolls back on owner answer",
+    "asks about a learned rule only when the chief does, and applies, keeps, or rolls back on owner answer",
     () =>
       Effect.gen(function* () {
         const rsi = yield* RsiService.RsiService;
@@ -2331,31 +2332,32 @@ describe("RsiService persistent lifecycle", () => {
         ) VALUES (${BOT_A}, 'project:demo', 'Avery', 'opencode', 'full-access', 'default',
           '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
           '{"botConfig":{"enabled":true,"chief":true}}', 'opencode')`;
-        const ask = (of: { readonly title: string; readonly targetArtifact: string }) =>
-          rsi
-            .askAboutRules(BOT_A, [`${of.title} (Avery, ${of.targetArtifact})`])
-            .pipe(Effect.map(({ questionId }) => questionId));
-
-        // 1. A verified protected candidate waits without a card until the chief asks once.
-        const propA = yield* rsi.proposeImprovement({
-          botThreadId: BOT_A,
-          domain: "behavior",
-          title: "Confirm before mutating protected controls",
-          hypothesis: "Explicit owner confirmation prevents unsafe autonomous edits.",
-          targetArtifact: "policy:behavior",
-          changeSummary: "Add guarded approval behavior rule.",
-          changePayload: {
-            deltaOps: [
-              {
-                op: "add",
-                id: "beh-card-rule-1",
-                area: "escalation",
-                rule: "Always ask the owner for explicit confirmation before modifying protected RSI controls.",
-                verified: true,
-              },
-            ],
-          },
+        const ask = ({ title }: { readonly title: string }) =>
+          rsi.askAboutRules(BOT_A, [title]).pipe(Effect.map(({ questionId }) => questionId));
+        const ruleIdea = Effect.fn("ruleIdea")(function* (cause: CorrectionCause) {
+          const { title, rule, targetArtifact } = lessonFor(cause);
+          yield* ensureCorrectionTables(sql);
+          for (let index = 0; index < 8; index += 1)
+            yield* rsi.recordOwnerCorrection({
+              botThreadId: BOT_A,
+              messageId: `${cause}-${index}`,
+              cause,
+              quote: "I already told you",
+              saidAt: "2026-12-20T12:00:00.000Z",
+            });
+          return yield* rsi.proposeImprovement({
+            botThreadId: BOT_A,
+            domain: "behavior",
+            title,
+            hypothesis: rule,
+            targetArtifact,
+            changeSummary: rule,
+            changePayload: { text: rule },
+          });
         });
+
+        // 1. A verified rule waits without a card until the chief asks once.
+        const propA = yield* ruleIdea("asked_again");
         assert.isTrue(propA.requiresOwnerApproval);
         yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: propA.id });
         const evalA = yield* rsi.evaluateImprovement({
@@ -2401,9 +2403,7 @@ describe("RsiService persistent lifecycle", () => {
           snapAdopted.improvements.find((i) => i.id === propA.id)?.stage,
           "adopted",
         );
-        assert.isTrue(
-          snapAdopted.behaviorPolicy.strategies.some((s) => s.id === "beh-card-rule-1"),
-        );
+        assert.isTrue(snapAdopted.behaviorPolicy.strategies.some((s) => s.id === propA.id));
 
         const repeatApply = yield* rsi.applyApprovalCardAnswer({
           kind: "approval",
@@ -2516,21 +2516,10 @@ describe("RsiService persistent lifecycle", () => {
           snapRolledBack.improvements.find((i) => i.id === propA.id)?.stage,
           "rolled_back",
         );
-        assert.isFalse(
-          snapRolledBack.behaviorPolicy.strategies.some((s) => s.id === "beh-card-rule-1"),
-        );
+        assert.isFalse(snapRolledBack.behaviorPolicy.strategies.some((s) => s.id === propA.id));
 
         // 4. Re-evaluation bumps approval revision so a stale answered card from rev 2 cannot carry over to rev 3.
-        const propB = yield* rsi.proposeImprovement({
-          botThreadId: BOT_A,
-          domain: "meta_rsi",
-          title: "Raise daily experiment USD budget",
-          hypothesis: "More experiment headroom.",
-          targetArtifact: "budget:dailyUsdBudget",
-          changeSummary: "Raise dailyUsdBudget to $20.",
-          changePayload: { dailyUsdBudget: 20 },
-        });
-        assert.strictEqual(propB.riskTier, "protected_control");
+        const propB = yield* ruleIdea("not_as_asked");
         yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: propB.id });
         yield* rsi.evaluateImprovement({
           botThreadId: BOT_A,
@@ -2602,9 +2591,7 @@ describe("RsiService persistent lifecycle", () => {
         const cardBRev4Id = yield* ask(propB);
         assert.notStrictEqual(cardBRev4Id, cardBRev3Id);
 
-        // Approving a protected budget card actually applies the budget change and supports rollback.
-        const beforeBudget = (yield* rsi.getBotSnapshot(BOT_A)).budget.dailyUsdBudget;
-        const approvedBudget = yield* rsi.applyApprovalCardAnswer({
+        const approved = yield* rsi.applyApprovalCardAnswer({
           kind: "approval",
           botThreadId: BOT_A,
           improvementId: propB.id,
@@ -2612,21 +2599,10 @@ describe("RsiService persistent lifecycle", () => {
           revision: 4,
           answer: { option: 0 },
         });
-        assert.strictEqual(approvedBudget.status, "applied");
-        assert.strictEqual((yield* rsi.getBotSnapshot(BOT_A)).budget.dailyUsdBudget, 20);
-        yield* rsi.rollbackImprovement(BOT_A, propB.id, "Restore prior budget", true);
-        assert.strictEqual((yield* rsi.getBotSnapshot(BOT_A)).budget.dailyUsdBudget, beforeBudget);
+        assert.strictEqual(approved.status, "applied");
 
         // 5. Dismissing the card leaves the candidate waiting.
-        const propC = yield* rsi.proposeImprovement({
-          botThreadId: BOT_A,
-          domain: "meta_rsi",
-          title: "Raise daily token budget",
-          hypothesis: "More token headroom.",
-          targetArtifact: "budget:dailyTokenBudget",
-          changeSummary: "Raise dailyTokenBudget to 2M.",
-          changePayload: { dailyTokenBudget: 2_000_000 },
-        });
+        const propC = yield* ruleIdea("stale_facts");
         yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: propC.id });
         yield* rsi.evaluateImprovement({
           botThreadId: BOT_A,
@@ -2647,6 +2623,42 @@ describe("RsiService persistent lifecycle", () => {
           (yield* rsi.getBotSnapshot(BOT_A)).improvements.find((i) => i.id === propC.id)?.stage,
           "verified",
         );
+
+        // 6. A protected change is never on a card. The owner decides it in the panel.
+        const propD = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "meta_rsi",
+          title: "Raise daily experiment USD budget",
+          hypothesis: "More experiment headroom.",
+          targetArtifact: "budget:dailyUsdBudget",
+          changeSummary: "Raise dailyUsdBudget to $20.",
+          changePayload: { dailyUsdBudget: 20 },
+        });
+        assert.strictEqual(propD.riskTier, "protected_control");
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: propD.id });
+        yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: propD.id,
+          externalBaselineScore: 0.85,
+          externalCandidateScore: 0.92,
+        });
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: propD.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        assert.include((yield* Effect.flip(ask(propD))).message, "exact titles");
+        const budgetOf = Effect.map(rsi.getBotSnapshot(BOT_A), (one) => one.budget.dailyUsdBudget);
+        const beforeBudget = yield* budgetOf;
+        yield* rsi.decideImprovement({
+          botThreadId: BOT_A,
+          improvementId: propD.id,
+          decision: "approve",
+        });
+        assert.strictEqual(yield* budgetOf, 20);
+        yield* rsi.rollbackImprovement(BOT_A, propD.id, "Restore prior budget", true);
+        assert.strictEqual(yield* budgetOf, beforeBudget);
       }).pipe(
         Effect.provide(
           RsiService.layer.pipe(

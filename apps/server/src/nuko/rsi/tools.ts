@@ -627,7 +627,7 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
       if (adopted._tag === "Failure") {
         if (adopted.failure.message.includes("requires explicit owner approval")) {
           return yield* mcpFailure(
-            `${adopted.failure.message} It waits: the chief-of-staff Bot asks about all approved rules at once. Do not ask yourself.`,
+            `${adopted.failure.message} It waits: the chief-of-staff Bot asks about learned rules, and other changes are decided in the panel. Do not ask yourself.`,
           );
         }
         return yield* mapErr(adopted.failure);

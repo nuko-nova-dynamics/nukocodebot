@@ -55,6 +55,8 @@ import { NukoDraftMail, type NukoDraftMailPort, type NukoMailStep } from "../beh
 import { nukoDraftEditOf, nukoDraftSendAnswer } from "@t3tools/shared/nuko/draftCard";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
+import { ensureCorrectionTables } from "../dayReview/corrections.ts";
+import { type CorrectionCause, lessonFor } from "../rsi/lessons.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 
 // These tests assert the text Alex's installs get.
@@ -1556,23 +1558,26 @@ it.effect(
         rsiDismiss: (input) => rsi.dismissApprovalCard(input).pipe(Effect.asVoid),
       });
 
-      const makeVerifiedProtected = (input: {
-        readonly domain: "behavior" | "meta_rsi";
-        readonly title: string;
-        readonly targetArtifact: string;
-        readonly hypothesis: string;
-        readonly changeSummary: string;
-        readonly changePayload: Record<string, unknown>;
-      }) =>
+      const makeVerifiedRule = (cause: CorrectionCause) =>
         Effect.gen(function* () {
+          const { title, rule, targetArtifact } = lessonFor(cause);
+          yield* ensureCorrectionTables(sql);
+          for (let index = 0; index < 8; index += 1)
+            yield* rsi.recordOwnerCorrection({
+              botThreadId: botId,
+              messageId: `${cause}-${index}`,
+              cause,
+              quote: "I already told you",
+              saidAt: "2026-12-20T12:00:00.000Z",
+            });
           const prop = yield* rsi.proposeImprovement({
             botThreadId: botId,
-            domain: input.domain,
-            title: input.title,
-            hypothesis: input.hypothesis,
-            targetArtifact: input.targetArtifact,
-            changeSummary: input.changeSummary,
-            changePayload: input.changePayload,
+            domain: "behavior",
+            title,
+            hypothesis: rule,
+            targetArtifact,
+            changeSummary: rule,
+            changePayload: { text: rule },
           });
           yield* rsi.startExperiment({ botThreadId: botId, improvementId: prop.id });
           yield* rsi.evaluateImprovement({
@@ -1588,32 +1593,12 @@ it.effect(
             verifierModel: "gpt-6.2-sol",
             verdict: "approved",
           });
-          const { questionId } = yield* rsi.askAboutRules(botId, [
-            `${prop.title} (Avery, ${prop.targetArtifact})`,
-          ]);
+          const { questionId } = yield* rsi.askAboutRules(botId, [title]);
           return { improvementId: prop.id, cardId: questionId };
         });
 
       // Card A: Alex approves -> placed at composer immediately, applied on answer, note sent to Bot.
-      const cardA = yield* makeVerifiedProtected({
-        domain: "behavior",
-        title: "Ask before changing protected RSI controls",
-        targetArtifact: "policy:behavior",
-        hypothesis: "Owner-gated behavior rule (beh-q-approve).",
-        changeSummary:
-          "Always require explicit owner approval before modifying auth, billing, or protected RSI controls.",
-        changePayload: {
-          deltaOps: [
-            {
-              op: "add",
-              id: "beh-q-approve",
-              area: "escalation",
-              rule: "Always require explicit owner approval before modifying auth, billing, or protected RSI controls.",
-              verified: true,
-            },
-          ],
-        },
-      });
+      const cardA = yield* makeVerifiedRule("asked_again");
       yield* delivery.reconcile;
       assert.strictEqual((yield* chat.delivery.find(cardA.cardId))?.anchor, "composer");
 
@@ -1631,12 +1616,12 @@ it.effect(
         "adopted",
       );
       assert.isTrue(
-        snapAfterApprove.behaviorPolicy.strategies.some((s) => s.id === "beh-q-approve"),
+        snapAfterApprove.behaviorPolicy.strategies.some((s) => s.id === cardA.improvementId),
       );
       assert.isTrue(
         sentTexts.some((text) =>
           text.includes(
-            'Nuko: applied for every Bot on the card: "Ask before changing protected RSI controls".',
+            'Nuko: applied for every Bot on the card: "Read earlier answers before posting a card".',
           ),
         ),
       );
@@ -1662,7 +1647,7 @@ it.effect(
         "rolled_back",
       );
       assert.isFalse(
-        snapAfterRollback.behaviorPolicy.strategies.some((s) => s.id === "beh-q-approve"),
+        snapAfterRollback.behaviorPolicy.strategies.some((s) => s.id === cardA.improvementId),
       );
       assert.isTrue(
         sentTexts.some((text) =>
@@ -1670,15 +1655,8 @@ it.effect(
         ),
       );
 
-      // Card B: Alex rejects -> improvement moves to rejected and protected config is not mutated.
-      const cardB = yield* makeVerifiedProtected({
-        domain: "meta_rsi",
-        title: "Raise daily USD limit",
-        targetArtifact: "budget:dailyUsdLimit",
-        hypothesis: "Higher USD headroom for experiments.",
-        changeSummary: "Raise dailyUsdLimit to $5.00.",
-        changePayload: { dailyUsdLimit: 5 },
-      });
+      // Card B: Alex rejects -> improvement moves to rejected.
+      const cardB = yield* makeVerifiedRule("not_as_asked");
       yield* delivery.answer({
         threadId: botId,
         questionId: cardB.cardId,
@@ -1693,18 +1671,13 @@ it.effect(
         "rejected",
       );
       assert.isTrue(
-        sentTexts.some((text) => text.includes('Nuko: dropped: "Raise daily USD limit".')),
+        sentTexts.some((text) =>
+          text.includes('Nuko: dropped: "Compare the result with the request".'),
+        ),
       );
 
       // Card C: Alex dismisses -> the candidate keeps waiting.
-      const cardC = yield* makeVerifiedProtected({
-        domain: "meta_rsi",
-        title: "Raise daily token budget",
-        targetArtifact: "budget:dailyTokenBudget",
-        hypothesis: "Higher token headroom for experiments.",
-        changeSummary: "Raise dailyTokenBudget to 2M.",
-        changePayload: { dailyTokenBudget: 2_000_000 },
-      });
+      const cardC = yield* makeVerifiedRule("stale_facts");
       yield* delivery.dismiss({ threadId: botId, questionId: cardC.cardId });
       const snapAfterDismiss = yield* rsi.getBotSnapshot(botId);
       assert.strictEqual(

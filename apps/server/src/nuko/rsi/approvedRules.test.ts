@@ -20,7 +20,7 @@ import { setNukoOwner } from "../owner.ts";
 import { botInstructions } from "../standingRules.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import { rsiApprovalSourceKey } from "./approvalCards.ts";
-import { reportApprovedRules, waitingRules } from "./approvedRules.ts";
+import { reportApprovedRules } from "./approvedRules.ts";
 import { rsiAutoVerifierPrompt } from "./autoVerifier.ts";
 import { type CorrectionCause, lessonFor } from "./lessons.ts";
 import { untriedLessons } from "./loopHealth.ts";
@@ -206,7 +206,7 @@ it.effect("an upgraded database: 15 ideas, one message, one card, one yes, one r
         '"Compare the result with the request" for Avery, Desk, Mail, Shop, Site',
       );
 
-      const titles = (yield* rsi.approvedRules()).map(({ title }) => title);
+      const titles = (yield* rsi.approvedRules())!.map(({ title }) => title);
       assert.lengthOf(titles, 4);
       const refused = yield* rsi.askAboutRules(idOf("shop"), titles).pipe(Effect.flip);
       assert.include(refused.message, "Only the chief-of-staff Bot");
@@ -331,7 +331,7 @@ it.effect("a rule that a yes could not apply never reaches the chief", () =>
       yield* idea("shop", "not_as_asked");
       const failed = yield* idea("site", "asked_again");
       yield* sql`UPDATE nuko_rsi_improvements SET holdout_passed = 0 WHERE id = ${failed}`;
-      const offered = yield* rsi.approvedRules();
+      const offered = (yield* rsi.approvedRules())!;
       assert.deepEqual(
         offered.map(({ bots }) => bots),
         [["Shop"]],
@@ -348,54 +348,62 @@ it.effect("a rule that a yes could not apply never reaches the chief", () =>
   ),
 );
 
-it.effect("a protected change needs its own card, and only the named chief hears of any", () =>
+it.effect("a card is only about learned rules, and other changes are named for the panel", () =>
   run(
     Effect.gen(function* () {
       const rsi = yield* RsiService.RsiService;
       const sql = yield* SqlClient.SqlClient;
       yield* idea("shop", "asked_again");
       yield* oldCard("site", "stale_facts", "open");
-      yield* oldCard("desk", "stale_facts", "open");
       yield* sql`UPDATE nuko_rsi_improvements SET title = 'Raise the daily limit',
-        change_summary = 'Raise the daily limit to $20.', change_payload_json = '{"text":"To $20.","dailyUsdBudget":100}',
-        target_artifact = 'budget:dailyUsdBudget', domain = 'meta_rsi',
-        risk_tier = 'protected_control', baseline_metrics_json = NULL,
-        candidate_metrics_json = NULL WHERE title <> ${lessonFor("asked_again").title}`;
+        change_payload_json = '{"dailyUsdBudget":20}', target_artifact = 'budget:dailyUsdBudget',
+        domain = 'meta_rsi', risk_tier = 'protected_control' WHERE id = 'imp-site-stale_facts'`;
       yield* rsi.reconcile();
-      assert.deepEqual(yield* stages, { verified: 3 });
-      const titles = (yield* rsi.approvedRules()).map(({ title }) => title);
-      assert.sameMembers(titles, [
-        lessonFor("asked_again").title,
-        "Raise the daily limit (Desk, budget:dailyUsdBudget)",
-        "Raise the daily limit (Site, budget:dailyUsdBudget)",
-      ]);
-      const mixed = yield* rsi.askAboutRules(CHIEF, titles).pipe(Effect.flip);
-      assert.include(
-        mixed.message,
-        'on a card of its own: "Raise the daily limit (Desk, budget:dailyUsdBudget)", "Raise the daily limit (Site, budget:dailyUsdBudget)"',
+      assert.deepEqual(yield* stages, { verified: 2 });
+      assert.lengthOf(yield* openCards, 0);
+      const { title } = lessonFor("asked_again");
+      const rules = yield* rsi.approvedRules();
+      assert.deepEqual(
+        rules?.map((rule) => rule.title),
+        [title],
       );
+      const refused = yield* rsi.askAboutRules(CHIEF, ["Raise the daily limit"]).pipe(Effect.flip);
+      assert.include(refused.message, `These wait: "${title}".`);
+
+      const archive = (at: string | null) =>
+        sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}
+          WHERE thread_id = ${CHIEF}`;
+      yield* archive(at);
+      assert.isFalse(yield* reportApprovedRules(sql, rules, START));
+      yield* archive(null);
+      assert.isTrue(yield* reportApprovedRules(sql, rules, START));
+      const [wake] = yield* sql<{ readonly text: string }>`SELECT text FROM nuko_bot_wakes`;
+      assert.include(wake!.text, 'Not for that card: "Raise the daily limit" (Site).');
+    }),
+  ),
+);
+
+it.effect("one card at a time, and none about a rule that just changed or an archived Bot", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* idea("shop", "asked_again");
+      const ask = rsi.askAboutRules(CHIEF, [lessonFor("asked_again").title]);
       yield* sql`CREATE TRIGGER busy AFTER INSERT ON nuko_bot_questions BEGIN
         UPDATE nuko_rsi_improvements SET approval_revision = approval_revision + 1; END`;
-      const ask = rsi.askAboutRules(CHIEF, ["Raise the daily limit (Site, budget:dailyUsdBudget)"]);
       assert.include((yield* Effect.flip(ask)).message, "changed while the card was made");
       assert.lengthOf(yield* openCards, 0);
       yield* sql`DROP TRIGGER busy`;
       const { questionId } = yield* ask;
-      const [card] = yield* openCards;
-      assert.include(
-        card!.question,
-        '(Site, budget:dailyUsdBudget): exactly this: {"text":"To $20.","dailyUsdBudget":100}',
-      );
-      assert.strictEqual((yield* answer(questionId, 0)).status, "applied");
-      assert.deepEqual(yield* stages, { adopted: 1, verified: 2 });
-
+      yield* idea("site", "stale_facts");
+      assert.isNull(yield* rsi.approvedRules());
+      assert.isFalse(yield* reportApprovedRules(sql, null, START));
+      yield* answer(questionId, 1);
+      assert.lengthOf((yield* rsi.approvedRules())!, 1);
       yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}
-        WHERE thread_id = ${CHIEF}`;
-      const rules = yield* waitingRules(sql);
-      assert.lengthOf(rules, 2);
-      assert.isFalse(yield* reportApprovedRules(sql, rules, START));
-      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}`;
-      assert.lengthOf(yield* waitingRules(sql), 0);
+        WHERE thread_id = ${idOf("site")}`;
+      assert.lengthOf((yield* rsi.approvedRules())!, 0);
     }),
   ),
 );

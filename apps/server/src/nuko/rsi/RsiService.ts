@@ -614,7 +614,7 @@ export interface RsiServiceShape {
     readonly approvalRevision: number;
     readonly updatedAt: string;
   } | null>;
-  readonly approvedRules: () => Effect.Effect<ReadonlyArray<ApprovedRule>, NukoRsiError>;
+  readonly approvedRules: () => Effect.Effect<ReadonlyArray<ApprovedRule> | null, NukoRsiError>;
   readonly askAboutRules: (
     chiefThreadId: ThreadId,
     titles: ReadonlyArray<string>,
@@ -1131,12 +1131,12 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           message: `Only the chief-of-staff Bot asks ${ownerWords().name} about rules.`,
         });
       }
-      if (yield* rulesCardOpen) {
+      const waiting = yield* approvedRules();
+      if (waiting === null) {
         return yield* new NukoRsiError({
           message: `${ownerWords().name} has not answered the last card about rules. Wait for that answer.`,
         });
       }
-      const waiting = yield* approvedRules();
       const chosen = waiting.filter(({ title }) => titles.includes(title));
       if (
         chosen.length === 0 ||
@@ -1146,19 +1146,11 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           message: `Name rules by their exact titles. These wait: ${waiting.map(({ title }) => `"${title}"`).join(", ") || "none"}.`,
         });
       }
-      if (chosen.length > 1 && chosen.some(({ alone }) => alone)) {
-        return yield* new NukoRsiError({
-          message: `Ask about each of these on a card of its own: ${chosen
-            .filter(({ alone }) => alone)
-            .map(({ title }) => `"${title}"`)
-            .join(", ")}.`,
-        });
-      }
       const question = rulesQuestion(chosen);
       if (question === null) {
         return yield* new NukoRsiError({
           message:
-            "This does not fit on one card. Name fewer rules, and ask about the rest after this answer. A single change that is too long has to be proposed in smaller parts.",
+            "These rules do not fit on one card. Name fewer, and ask about the rest after this answer.",
         });
       }
       const { questionId } = yield* botChatOpt.value.ask({
@@ -3249,9 +3241,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             refused.set(idea.id, message.startsWith(NO_ROOM) ? null : message);
           }
           for (const idea of ideas) {
-            const item = yield* getImprovement(sql, botOf(idea), idea.id);
-            if (refused.has(idea.id) || item?.targetArtifact.startsWith("hypothesis:") !== true)
-              continue;
+            if (refused.has(idea.id)) continue;
             const { policy } = yield* getActiveBehaviorPolicy(sql, botOf(idea));
             if (!getActiveStrategies(policy).some(({ id }) => id === idea.id))
               refused.set(idea.id, null);
@@ -3279,34 +3269,29 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
 
   const approvedRules: RsiServiceShape["approvedRules"] = Effect.fn("NukoRsi.approvedRules")(
     function* () {
-      if (yield* rulesCardOpen) return [];
+      if (yield* rulesCardOpen) return null;
       const without = new Set<string>();
       for (;;) {
         const waiting = yield* waitingRules(sql, without);
-        const together = waiting.filter(({ alone }) => !alone).flatMap(({ ideas }) => ideas);
-        const rehearsals = [
-          together,
-          ...waiting.filter(({ alone }) => alone).flatMap(({ ideas }) => ideas.map((one) => [one])),
-        ];
-        const before = without.size;
-        for (const ideas of rehearsals) {
-          for (const [id, reason] of yield* rehearse(ideas)) {
-            without.add(id);
-            const idea = ideas.find((one) => one.id === id)!;
-            yield* Effect.logWarning("An approved rule cannot be applied, so nobody is asked.", {
-              improvementId: id,
-              reason: reason ?? "The Bot has no room for another rule.",
+        const ideas = waiting.flatMap((rule) => rule.ideas);
+        const refused = yield* rehearse(ideas);
+        if (refused.size === 0) return waiting;
+        for (const idea of ideas) {
+          const reason = refused.get(idea.id);
+          if (reason === undefined) continue;
+          without.add(idea.id);
+          yield* Effect.logWarning("An approved rule cannot be applied, so nobody is asked.", {
+            improvementId: idea.id,
+            reason: reason ?? "The Bot has no room for another rule.",
+          });
+          if (reason !== null)
+            yield* decideImprovement({
+              botThreadId: botOf(idea),
+              improvementId: idea.id,
+              decision: "reject",
+              reason: `It cannot be applied: ${reason}`,
             });
-            if (reason !== null && ideas === together)
-              yield* decideImprovement({
-                botThreadId: botOf(idea),
-                improvementId: id,
-                decision: "reject",
-                reason: `It cannot be applied: ${reason}`,
-              });
-          }
         }
-        if (without.size === before) return waiting;
       }
     },
     Effect.mapError(sqlErr),
