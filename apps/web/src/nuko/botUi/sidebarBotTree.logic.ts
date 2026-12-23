@@ -1,4 +1,5 @@
 import { nukoBotTreeOf } from "@t3tools/client-runtime/nuko/bot-chain";
+import { nukoLiftChiefReports } from "@t3tools/client-runtime/nuko/bot-teams";
 
 type Bot = Parameters<typeof nukoBotTreeOf>[0][number];
 
@@ -10,11 +11,7 @@ type Bot = Parameters<typeof nukoBotTreeOf>[0][number];
 export function nukoSidebarBotTree<T extends Bot>(
   bots: ReadonlyArray<T>,
 ): ReadonlyArray<{ bot: T; depth: number }> {
-  let underChief = false;
-  return nukoBotTreeOf(bots).map(({ bot, depth }) => {
-    if (depth === 0) underChief = bot.botConfig?.chief === true;
-    return { bot, depth: underChief && depth > 0 ? depth - 1 : depth };
-  });
+  return nukoLiftChiefReports(nukoBotTreeOf(bots), (bot) => bot.botConfig?.chief === true);
 }
 
 export interface NukoTreeGuide {

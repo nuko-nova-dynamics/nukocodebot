@@ -1,4 +1,3 @@
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { nukoArrangeRoster } from "@t3tools/client-runtime/nuko/bot-roster";
 import { botWorkersBoard, groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
@@ -12,8 +11,11 @@ import type { AtomRegistry } from "effect/reactivity";
 
 import { resolveBotStatus } from "~/components/bot/botStatus";
 import { environmentThreadShells } from "~/state/threads";
+import { arrangeBotTeams } from "../botUi/botTeamRoster";
 import { nukoSidebarLayoutAtom } from "../botUi/sidebarLayout";
 import { nukoSidebarBotTree } from "../botUi/sidebarBotTree.logic";
+import { nukoConversationsNow } from "../layout/nukoLayout";
+import { botKeyOf } from "../layout/useNeedsYou";
 import { nukoBotNotificationIcon } from "../notifications/botNotificationIcon";
 import { nukoMenuBarBotState } from "./menuBar.logic";
 
@@ -84,14 +86,21 @@ export function startNukoMenuBar(
   const send = async () => {
     const current = ++generation;
     const groups = groupBots(registry.get(environmentThreadShells.quietThreadShellsAtom));
-    const roster = nukoArrangeRoster({
-      tree: nukoSidebarBotTree(groups.bots),
-      layout: registry.get(nukoSidebarLayoutAtom),
-      keyOf: (bot) => scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id)),
-      isPinned: (bot) => bot.pinnedAt !== null,
-      sortPinned: sortPinnedThreadsByOrderKey,
-    });
+    const layout = registry.get(nukoSidebarLayoutAtom);
+    const { lead, teams } = nukoConversationsNow()
+      ? arrangeBotTeams(groups.bots, layout)
+      : { lead: null, teams: null };
+    const roster =
+      teams ??
+      nukoArrangeRoster({
+        tree: nukoSidebarBotTree(groups.bots),
+        layout,
+        keyOf: botKeyOf,
+        isPinned: (bot) => bot.pinnedAt !== null,
+        sortPinned: sortPinnedThreadsByOrderKey,
+      });
     const entries = [
+      ...(lead === null ? [] : [{ bot: lead, key: botKeyOf(lead) }]),
       ...roster.pinned,
       ...roster.sections.flatMap((section) => section.entries),
       ...roster.unassigned,

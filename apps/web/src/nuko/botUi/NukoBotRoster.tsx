@@ -28,6 +28,13 @@ import {
   nukoSectionName,
   nukoSetSectionCollapsed,
 } from "@t3tools/client-runtime/nuko/bot-roster";
+import {
+  nukoMoveTeam,
+  type NukoTeam,
+  type NukoTeamEntry,
+  type NukoTeamRoster,
+  nukoTeams,
+} from "@t3tools/client-runtime/nuko/bot-teams";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { AuthOrchestrationOperateScope, NUKO_SIDEBAR_SECTION_NAME_MAX } from "@t3tools/contracts";
@@ -50,6 +57,7 @@ import { readEnvironmentScope } from "~/state/session";
 import { nukoMoveBotThenUnpin } from "./botMenu";
 import { nukoStartSectionRename, useNukoRenamingSection } from "./sectionRename";
 import { nukoCreateSectionAndRename, nukoEditSidebarLayout } from "./sidebarLayout";
+import { NukoTeamBranch, NukoTeamReports } from "./NukoTeamRow";
 
 type Bot = EnvironmentThreadShell;
 type Entry = NukoRosterEntry<Bot>;
@@ -61,10 +69,22 @@ const sectionContainer = (id: string) => `section:${id}`;
 
 export interface NukoRosterRender {
   /** A Bot as a row or, pinned, as a tile; its own button, without the list item. */
-  readonly bot: (entry: Entry, tile: boolean) => ReactNode;
+  readonly bot: (entry: Entry, tile: boolean, place?: NukoTeamPlace) => ReactNode;
   /** The Bot under the pointer while it is dragged. */
-  readonly dragged: (bot: Bot) => ReactNode;
+  readonly dragged: (bot: Bot, team: ReadonlyArray<Bot>) => ReactNode;
 }
+
+export interface NukoTeamPlace {
+  readonly team: NukoTeam<Bot>;
+  readonly nested: boolean;
+}
+
+interface Teams {
+  readonly roster: NukoTeamRoster<Bot>;
+  readonly folded: ReadonlySet<string>;
+}
+
+const NOBODY: ReadonlySet<string> = new Set();
 
 /** A Bot, in a list or the pinned row, that can be dragged to another place or into a chat. */
 function SortableBot(props: {
@@ -74,6 +94,7 @@ function SortableBot(props: {
   dropBefore: boolean;
   reduceMotion: boolean;
   contextDrag: boolean;
+  className?: string;
   children: ReactNode;
 }) {
   const { setNodeRef, transform, transition, isDragging, attributes, listeners } = useSortable({
@@ -89,6 +110,7 @@ function SortableBot(props: {
       }
       className={cn(
         "relative",
+        props.className,
         isDragging && !props.contextDrag && "opacity-40",
         !props.contextDrag &&
           props.dropBefore &&
@@ -131,7 +153,7 @@ function DropList(props: {
       ref={setNodeRef}
       aria-label={props.label}
       className={cn(
-        "rounded-lg",
+        "relative rounded-lg",
         props.tile ? "flex flex-wrap justify-center gap-0.5 pb-1" : "flex flex-col gap-px",
         props.highlight && "bg-sidebar-row-hover/60",
       )}
@@ -144,10 +166,10 @@ function DropList(props: {
 function SectionName(props: {
   id: string;
   name: string;
+  label: string;
   canEdit: boolean;
   onRename: (name: string) => void;
 }) {
-  const gt = useGT();
   const renaming = useNukoRenamingSection() === props.id;
   const [draft, setDraft] = useState<string | null>(null);
   if (!renaming || !props.canEdit) {
@@ -164,7 +186,7 @@ function SectionName(props: {
     <input
       autoFocus
       onFocus={(event) => event.currentTarget.select()}
-      aria-label={gt`Section name`}
+      aria-label={props.label}
       maxLength={NUKO_SIDEBAR_SECTION_NAME_MAX}
       value={value}
       onChange={(event) => setDraft(event.target.value)}
@@ -267,14 +289,14 @@ export function NukoBotRoster(props: {
   footer: ReactNode;
   /** A still tile ahead of the pinned Bots that never takes part in pin reordering. */
   pinnedLead?: ReactNode;
-  oneList?: boolean;
+  teams?: Teams | undefined;
   speaking?: ReadonlySet<string>;
 }) {
   const gt = useGT();
-  const tiles = props.oneList !== true;
-  const { roster, canEdit } = props;
+  const { roster, canEdit, teams, speaking = NOBODY } = props;
+  const tiles = teams === undefined;
   const asking = (entries: ReadonlyArray<Entry>) =>
-    entries.filter((entry) => props.speaking?.has(entry.key));
+    entries.filter((entry) => speaking.has(entry.key));
   const hiddenAsking = asking(roster.hidden);
   const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const { pinThread, reorderPinnedThread } = useThreadActions();
@@ -298,6 +320,45 @@ export function NukoBotRoster(props: {
   }
   const entryOf = (key: string) =>
     [...containers.values(), roster.hidden].flat().find((entry) => entry.key === key);
+  const teamEntries: ReadonlyArray<NukoTeamEntry<Bot>> =
+    teams === undefined
+      ? []
+      : [
+          ...teams.roster.pinned,
+          ...teams.roster.sections.flatMap((section) => section.entries),
+          ...teams.roster.unassigned,
+        ];
+  const siblingsOf = (key: string): ReadonlyArray<string> => {
+    const entry = teamEntries.find((candidate) => candidate.key === key);
+    const container = containerOf.get(key);
+    return teamEntries
+      .filter(
+        (other) =>
+          containerOf.get(other.key) === container &&
+          other.depth === entry?.depth &&
+          (other.depth === 0 || other.manager?.key === entry.manager?.key),
+      )
+      .map((other) => other.key);
+  };
+  const isNested = (key: string) =>
+    (teamEntries.find((entry) => entry.key === key)?.depth ?? 0) > 0;
+  const managerPlaceIn = (key: string, container: string): string | undefined => {
+    const manager = teamEntries.find((entry) => entry.key === key)?.manager;
+    const place = teamEntries.find((entry) => entry.key === manager?.key);
+    if (place === undefined || container === PINNED) return undefined;
+    const home = place.home === null ? UNASSIGNED : sectionContainer(place.home);
+    return home === container ? containerOf.get(place.key) : undefined;
+  };
+  const membersOf = (key: string): ReadonlyArray<Bot> => {
+    const start = teamEntries.findIndex((entry) => entry.key === key);
+    if (start === -1) return [];
+    const depth = teamEntries[start]!.depth;
+    const rest = teamEntries.slice(start + 1);
+    const end = rest.findIndex(
+      (entry) => entry.depth <= depth || containerOf.get(entry.key) !== containerOf.get(key),
+    );
+    return (end === -1 ? rest : rest.slice(0, end)).map((entry) => entry.bot);
+  };
   const activeEntry = activeKey === null ? undefined : entryOf(activeKey);
   const activeContainer = activeKey === null ? undefined : containerOf.get(activeKey);
 
@@ -370,6 +431,28 @@ export function NukoBotRoster(props: {
     }
     const hits = pointerWithin(args);
     const bots = hits.filter((hit) => !String(hit.id).startsWith(CONTAINER_PREFIX));
+    if (teams !== undefined) {
+      const key = String(args.active.id);
+      const from = containerOf.get(key);
+      const siblings = siblingsOf(key);
+      const beside = bots.filter((hit) => siblings.includes(String(hit.id)));
+      if (beside.length > 0) return beside;
+      const list = hits.find((hit) => String(hit.id).startsWith(CONTAINER_PREFIX));
+      const container = String(list?.id ?? "").slice(CONTAINER_PREFIX.length);
+      if (list !== undefined && container !== from && managerPlaceIn(key, container)) {
+        return isNested(key) ? [] : [list];
+      }
+      const elsewhere = bots.filter(
+        (hit) => containerOf.get(String(hit.id)) !== from && !isNested(String(hit.id)),
+      );
+      if (elsewhere.length > 0) return elsewhere;
+      return hits.filter((hit) => {
+        const container = String(hit.id).slice(CONTAINER_PREFIX.length);
+        return (
+          String(hit.id).startsWith(CONTAINER_PREFIX) && (container !== from || !isNested(key))
+        );
+      });
+    }
     return bots.length > 0 ? bots : hits;
   };
 
@@ -381,18 +464,59 @@ export function NukoBotRoster(props: {
     return container === undefined ? null : { container, before: overId };
   };
 
-  const onDragOver = (event: DragOverEvent) =>
-    setDrop(event.over === null ? null : target(String(event.over.id)));
+  const onDragOver = (event: DragOverEvent) => {
+    const to = event.over === null ? null : target(String(event.over.id));
+    const beside = to === null ? undefined : managerPlaceIn(String(event.active.id), to.container);
+    setDrop(beside === undefined ? to : { container: beside, before: null });
+  };
+
+  const commitTeam = (key: string, from: string, to: NonNullable<Drop>) => {
+    const entry = teamEntries.find((candidate) => candidate.key === key);
+    if (teams === undefined || entry === undefined) return;
+    const siblings = siblingsOf(key);
+    const topPins = teams.roster.pinned.filter(({ depth }) => depth === 0).map((row) => row.key);
+    if (to.container === PINNED && (from !== PINNED || entry.depth === 0)) {
+      const at = to.before === null ? topPins.length : topPins.indexOf(to.before);
+      if (to.before !== key) commit(key, PINNED, at);
+      return;
+    }
+    if (to.container === from) {
+      const fromIndex = siblings.indexOf(key);
+      const toIndex = to.before === null ? siblings.length - 1 : siblings.indexOf(to.before);
+      if (toIndex === -1 || toIndex === fromIndex) return;
+      const beside = {
+        key: siblings[toIndex]!,
+        side: toIndex > fromIndex ? ("after" as const) : ("before" as const),
+      };
+      const home =
+        entry.home === null
+          ? ({ kind: "unassigned" } as const)
+          : ({ kind: "section", id: entry.home } as const);
+      void nukoEditSidebarLayout((current, now) =>
+        nukoMoveTeam(current, teams.roster, { key, to: home, beside }, now),
+      );
+      return;
+    }
+    const target =
+      to.container === UNASSIGNED
+        ? ({ kind: "unassigned" } as const)
+        : ({ kind: "section", id: to.container.slice("section:".length) } as const);
+    const beside = to.before === null ? null : { key: to.before, side: "before" as const };
+    void nukoMoveBotThenUnpin(entry.bot, (current, now) =>
+      nukoMoveTeam(current, teams.roster, { key, to: target, beside }, now),
+    );
+  };
 
   const commit = (key: string, to: string, index: number) => {
     const entry = entryOf(key);
     const from = containerOf.get(key);
     if (entry === undefined || from === undefined) return;
     if (to === PINNED) {
-      const pinned = roster.pinned.map((item) => item.key).filter((k) => k !== key);
+      const row = roster.pinned.filter((item) => item.depth === 0);
+      const pinned = row.map((item) => item.key).filter((k) => k !== key);
       const ordered = [...pinned.slice(0, index), key, ...pinned.slice(index)];
       const keysById = new Map<string, string | null>(
-        roster.pinned.map((item) => [item.key, item.bot.pinOrderKey ?? null]),
+        row.map((item) => [item.key, item.bot.pinOrderKey ?? null]),
       );
       if (from !== PINNED) keysById.set(key, null);
       const writes = planPinnedReorder({ orderedIds: ordered, keysById, movedId: key });
@@ -432,6 +556,7 @@ export function NukoBotRoster(props: {
     const from = containerOf.get(key);
     const to = event.over === null ? null : target(String(event.over.id));
     if (from === undefined || to === null) return;
+    if (teams !== undefined) return commitTeam(key, from, to);
     const keys = (containers.get(to.container) ?? []).map((entry) => entry.key);
     if (to.container === from) {
       const fromIndex = keys.indexOf(key);
@@ -467,18 +592,20 @@ export function NukoBotRoster(props: {
   const onSectionContextMenu = async (event: React.MouseEvent, sectionId: string) => {
     if (!canEdit) return;
     const picked = await showMenu(event, [
-      { id: "rename", label: gt`Rename section`, icon: "pencil" },
-      { id: "create", label: gt`Create section`, icon: "folder-plus" },
+      { id: "rename", label: tiles ? gt`Rename section` : gt`Rename group`, icon: "pencil" },
+      { id: "create", label: tiles ? gt`Create section` : gt`New group`, icon: "folder-plus" },
       {
         id: "delete",
-        label: gt`Delete section`,
+        label: tiles ? gt`Delete section` : gt`Delete group`,
         icon: "trash",
         destructive: true,
         separatorBefore: true,
       },
     ]);
     if (picked === "rename") nukoStartSectionRename(sectionId);
-    if (picked === "create") void nukoCreateSectionAndRename(gt`New section`);
+    if (picked === "create") {
+      void nukoCreateSectionAndRename(tiles ? gt`New section` : gt`New group`);
+    }
     if (picked === "delete") {
       void nukoEditSidebarLayout((current, now) => nukoDeleteSection(current, sectionId, now));
     }
@@ -489,6 +616,41 @@ export function NukoBotRoster(props: {
     !contextDrag &&
     drop?.container === container &&
     activeContainer !== container;
+
+  const teamList = (
+    container: string,
+    shown: ReadonlyArray<NukoTeam<Bot>>,
+    nested = false,
+  ): ReactNode => (
+    <SortableContext
+      items={shown.map((team) => team.entry.key)}
+      strategy={verticalListSortingStrategy}
+    >
+      {shown.map((team, index) => (
+        <SortableBot
+          key={team.entry.key}
+          id={team.entry.key}
+          container={container}
+          tile={false}
+          dropBefore={crossDrop(container) && drop?.before === team.entry.key}
+          reduceMotion={reduceMotion}
+          contextDrag={contextDrag}
+          {...(nested ? { className: "ps-2" } : {})}
+        >
+          {nested ? <NukoTeamBranch last={index === shown.length - 1} /> : null}
+          {props.render.bot(team.entry, false, { team, nested })}
+          {team.reports.length === 0 ? null : (
+            <NukoTeamReports nested={nested}>
+              {teamList(container, team.reports, true)}
+            </NukoTeamReports>
+          )}
+        </SortableBot>
+      ))}
+    </SortableContext>
+  );
+
+  const shownTeams = (entries: ReadonlyArray<NukoTeamEntry<Bot>>, closed = false) =>
+    nukoTeams(entries, { folded: teams?.folded ?? NOBODY, speaking, closed });
 
   const list = (container: string, entries: ReadonlyArray<Entry>, tile = false) => (
     <SortableContext
@@ -512,12 +674,15 @@ export function NukoBotRoster(props: {
   );
 
   const hasSections = roster.sections.length > 0;
+  const ungrouped = tiles
+    ? gt({ context: "Bots in no section" })`Unassigned`
+    : gt({ context: "heading: the Bots that are in none of the user's groups" })`Other Bots`;
   const nameOf = (id: string | number) => entryOf(String(id))?.bot.title ?? "";
   const placeOf = (id: string | number) => {
     const drop = target(String(id));
     if (drop === null) return "";
     if (drop.container === PINNED) return gt`Pinned Bots`;
-    if (drop.container === UNASSIGNED) return gt({ context: "Bots in no section" })`Unassigned`;
+    if (drop.container === UNASSIGNED) return ungrouped;
     return (
       roster.sections.find((section) => sectionContainer(section.id) === drop.container)?.name ?? ""
     );
@@ -585,16 +750,29 @@ export function NukoBotRoster(props: {
           >
             {props.pinnedLead}
             {roster.pinned.length > 0 ? (
-              list(PINNED, roster.pinned, tiles)
+              teams === undefined ? (
+                list(PINNED, roster.pinned, tiles)
+              ) : (
+                teamList(PINNED, shownTeams(teams.roster.pinned))
+              )
             ) : activeKey !== null && !contextDrag ? (
-              <li className="w-full rounded-lg border border-dashed border-sidebar-border px-2 py-3 text-center text-2xs text-sidebar-muted-foreground">
+              <li
+                className={cn(
+                  "w-full rounded-lg border border-dashed border-sidebar-border px-2 py-3 text-center text-2xs text-sidebar-muted-foreground",
+                  !tiles &&
+                    props.pinnedLead !== undefined &&
+                    "absolute inset-0 z-1 flex items-center justify-center bg-popover text-popover-foreground",
+                )}
+              >
                 <T>Drop here to pin</T>
               </li>
             ) : null}
           </DropList>
         ) : null}
-        {roster.sections.map((section) => {
+        {roster.sections.map((section, index) => {
           const container = sectionContainer(section.id);
+          const team = teams?.roster.sections[index];
+          const closed = canEdit && section.collapsed;
           const toggle = () =>
             void nukoEditSidebarLayout((current, now) =>
               nukoSetSectionCollapsed(current, section.id, !section.collapsed, now),
@@ -606,6 +784,7 @@ export function NukoBotRoster(props: {
                   <SectionName
                     id={section.id}
                     name={section.name}
+                    label={tiles ? gt`Section name` : gt`Group name`}
                     canEdit={canEdit}
                     onRename={(name) =>
                       void nukoEditSidebarLayout((current, now) =>
@@ -620,10 +799,12 @@ export function NukoBotRoster(props: {
                 onContextMenu={(event) => void onSectionContextMenu(event, section.id)}
               />
               <DropList container={container} label={section.name} highlight={crossDrop(container)}>
-                {canEdit && section.collapsed ? (
-                  list(container, asking(section.entries))
-                ) : section.entries.length === 0 ? (
+                {section.entries.length === 0 && !closed ? (
                   <EmptyDrop />
+                ) : team !== undefined ? (
+                  teamList(container, shownTeams(team.entries, closed))
+                ) : closed ? (
+                  list(container, asking(section.entries))
                 ) : (
                   list(container, section.entries)
                 )}
@@ -633,17 +814,13 @@ export function NukoBotRoster(props: {
         })}
         <section aria-label={gt`Bots`}>
           {hasSections ? (
-            <GroupHeading
-              label={
-                <span className="truncate">
-                  {gt({ context: "Bots in no section" })`Unassigned`}
-                </span>
-              }
-            />
+            <GroupHeading label={<span className="truncate">{ungrouped}</span>} />
           ) : null}
           <DropList container={UNASSIGNED} label={gt`Bots`} highlight={crossDrop(UNASSIGNED)}>
             {hasSections && roster.unassigned.length === 0 ? <EmptyDrop /> : null}
-            {list(UNASSIGNED, roster.unassigned)}
+            {teams === undefined
+              ? list(UNASSIGNED, roster.unassigned)
+              : teamList(UNASSIGNED, shownTeams(teams.roster.unassigned))}
             {props.footer}
           </DropList>
         </section>
@@ -657,17 +834,25 @@ export function NukoBotRoster(props: {
             />
             {showHidden || hiddenAsking.length > 0 ? (
               <ul className={cn("flex flex-col gap-px", showHidden && "opacity-70")}>
-                {(showHidden ? roster.hidden : hiddenAsking).map((entry) => (
-                  <DraggableBot key={entry.key} id={entry.key}>
-                    {props.render.bot(entry, false)}
-                  </DraggableBot>
-                ))}
+                {teams === undefined
+                  ? (showHidden ? roster.hidden : hiddenAsking).map((entry) => (
+                      <DraggableBot key={entry.key} id={entry.key}>
+                        {props.render.bot(entry, false)}
+                      </DraggableBot>
+                    ))
+                  : shownTeams(teams.roster.hidden, !showHidden).map((team) => (
+                      <DraggableBot key={team.entry.key} id={team.entry.key}>
+                        {props.render.bot(team.entry, false, { team, nested: false })}
+                      </DraggableBot>
+                    ))}
               </ul>
             ) : null}
           </section>
         )}
         <DragOverlay dropAnimation={reduceMotion ? null : undefined}>
-          {activeEntry === undefined || contextDrag ? null : props.render.dragged(activeEntry.bot)}
+          {activeEntry === undefined || contextDrag
+            ? null
+            : props.render.dragged(activeEntry.bot, membersOf(activeEntry.key))}
         </DragOverlay>
       </DndContext>
     </div>

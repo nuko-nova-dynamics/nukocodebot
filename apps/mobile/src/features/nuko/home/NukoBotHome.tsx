@@ -38,6 +38,8 @@ import { type NukoBotRowMark, type NukoBotRowView, nukoBotRowView } from "./botH
 import { useNukoLayout } from "../layout/nukoLayout";
 import { useLostMachines } from "./lostMachines";
 import type { NukoRosterMenu, NukoSectionMenu } from "./useNukoBotRoster";
+import { NukoFoldSpace } from "./NukoTeamFrame";
+import type { NukoTeam } from "@t3tools/client-runtime/nuko/bot-teams";
 
 type Pane = "screen" | "sidebar";
 
@@ -139,6 +141,7 @@ const MENU_MOVE_TO = "move-to:";
 /** Pin, unpin and move a Bot among the owner's sections. */
 function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
   const gt = useGT();
+  const groups = useNukoLayout().layout === "conversations";
   const pinned = row.bot.pinnedAt != null;
   const current = menu.sectionOf(row);
   // A connection that cannot change threads is not offered a pin it cannot save.
@@ -183,13 +186,19 @@ function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
                 : [
                     {
                       id: MENU_MOVE_NONE,
-                      title: gt({ context: "Bots outside any section" })`Unassigned`,
+                      title: groups
+                        ? gt({
+                            context: "a Bot that is in none of the user's groups of Bots",
+                          })`No group`
+                        : gt({ context: "Bots outside any section" })`Unassigned`,
                       state: current === null ? ("on" as const) : ("off" as const),
                     },
                   ]),
               {
                 id: MENU_MOVE_NEW,
-                title: gt({ context: "makes a section and moves the Bot in" })`New section…`,
+                title: groups
+                  ? gt({ context: "makes a group of Bots and moves the Bot in" })`New group…`
+                  : gt({ context: "makes a section and moves the Bot in" })`New section…`,
                 image: "folder.badge.plus",
               },
             ],
@@ -238,12 +247,13 @@ function BotRowMenu(props: {
   });
   const rosterActions = useRosterActions(props.row, props.menu);
   const { bot } = props.row;
+  const groups = useNukoLayout().layout === "conversations";
   const newSection = () =>
     Dialog.prompt({
-      title: gt`New section`,
+      title: groups ? gt`New group` : gt`New section`,
       message: gt`${{ name: bot.title }} moves into it.`,
       initialValue: "",
-      placeholder: gt`Section name`,
+      placeholder: groups ? gt`Group name` : gt`Section name`,
       confirmText: gt({ context: "verb, makes a section" })`Create`,
       onConfirm: (name) => props.menu.moveToNewSection(props.row, name),
     });
@@ -327,22 +337,28 @@ export interface NukoBotSpeech {
   readonly more: number;
 }
 
+function PinnedMark(props: { readonly tint: string }) {
+  return <SymbolView name="pin.fill" size={12} tintColorClassName={props.tint} type="monochrome" />;
+}
+
 function SpeakingRow(props: {
   readonly bot: EnvironmentThreadShell;
   readonly speech: NukoBotSpeech;
   readonly others: string | null;
+  readonly nested: boolean;
+  readonly awayFrom: string | null;
 }) {
-  const { bot, speech, others } = props;
+  const { bot, speech, others, nested } = props;
   const { themeId, themeAppearance } = useAppearancePreferences();
   const onLightGlass = themeId === NUKO_GLASS_THEME_ID && themeAppearance === "light";
   return (
     <>
-      <View className="w-12 items-center">
+      <View className={nested ? "w-9 items-center" : "w-12 items-center"}>
         <BotAvatar
           threadId={bot.id}
           choice={bot.botConfig?.avatar}
           state="waiting"
-          size={54}
+          size={nested ? 42 : 54}
           live
         />
       </View>
@@ -359,10 +375,21 @@ function SpeakingRow(props: {
           >
             {bot.title}
           </Text>
+          {props.awayFrom === null ? null : (
+            <Text className="min-w-0 shrink text-sm text-foreground/80" numberOfLines={1}>
+              {props.awayFrom}
+            </Text>
+          )}
           {others === null ? null : (
             <Text className="shrink-0 text-sm text-foreground/80" numberOfLines={1}>
               {others}
             </Text>
+          )}
+          {bot.pinnedAt == null ? null : (
+            <>
+              <View className="flex-1" />
+              <PinnedMark tint="accent-foreground" />
+            </>
           )}
         </View>
         <Text className="font-t3-bold text-base text-foreground" numberOfLines={1}>
@@ -385,8 +412,12 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   readonly onSelect: (bot: EnvironmentThreadShell) => void;
   readonly menu: NukoRosterMenu;
   readonly speech?: NukoBotSpeech | undefined;
+  readonly team?: NukoTeam<HomeBotRow> | undefined;
+  readonly nested?: boolean;
+  readonly startInset?: number | undefined;
 }) {
   const gt = useGT();
+  const nested = props.nested === true;
   const { bot } = props.row;
   const { speech } = props;
   const others =
@@ -415,7 +446,15 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
           })`Handling an approval: ${{ title: handling }}`;
   const doing = useDoingText(props.row);
   const failedText = useFailedWorkersText(lost === null ? view.unseenFailedWorkers : 0);
-  const title = bot.botConfig?.title;
+  const manager = props.team?.awayFrom ?? null;
+  const awayFrom =
+    manager === null
+      ? null
+      : gt({
+          context: "after a Bot's name: the Bot it reports to",
+        })`under ${{ name: manager.bot.title }}`;
+  const pinned = botsFirst && bot.pinnedAt != null;
+  const title = awayFrom ?? bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.
   const showsTitle = useWindowDimensions().fontScale < LARGE_TEXT_SCALE;
   const hasDetailLine =
@@ -424,6 +463,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   const label = [
     bot.title,
     title,
+    pinned ? gt({ context: "a Bot pinned to the top of the list" })`Pinned` : null,
     ...(speech === undefined
       ? [
           view.unread ? gt`Unread` : null,
@@ -464,6 +504,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
             speech === undefined ? "py-2.5" : "py-1.5",
             sidebar && "px-3",
           )}
+          style={props.startInset === undefined ? undefined : { paddingStart: props.startInset }}
         >
           {speech === undefined ? (
             <>
@@ -471,7 +512,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
                 <NukoAvatarPlate
                   bot={bot}
                   status={props.row.status}
-                  size={48}
+                  size={nested ? 36 : 48}
                   fidget
                   greet={greeting}
                   live={botsFirst && view.working}
@@ -489,7 +530,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
                   >
                     {bot.title}
                   </Text>
-                  {title === undefined || !showsTitle ? null : (
+                  {title === undefined || (!showsTitle && awayFrom === null) ? null : (
                     <Text
                       className={cn(
                         "max-w-[40%] shrink text-xs",
@@ -514,6 +555,8 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
                       )}
                     />
                   )}
+                  {pinned ? <PinnedMark tint={appearance.mutedIconTintClassName} /> : null}
+                  {hasDetailLine ? null : <NukoFoldSpace team={props.team} />}
                 </View>
                 {!hasDetailLine ? (
                   // A Bot that has not written yet shows its name alone, centered on the avatar.
@@ -559,12 +602,22 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
                     {view.unread && !botsFirst ? (
                       <View className="size-2.5 shrink-0 rounded-full bg-primary" />
                     ) : null}
+                    <NukoFoldSpace team={props.team} />
                   </View>
                 )}
               </View>
             </>
           ) : (
-            <SpeakingRow bot={bot} speech={speech} others={others} />
+            <>
+              <SpeakingRow
+                bot={bot}
+                speech={speech}
+                others={others}
+                nested={nested}
+                awayFrom={awayFrom}
+              />
+              <NukoFoldSpace team={props.team} />
+            </>
           )}
         </View>
       </RowPressable>
@@ -865,6 +918,7 @@ export function NukoRosterSectionHeader(props: {
   readonly edit?: NukoSectionEdit | null;
 }) {
   const gt = useGT();
+  const groups = useNukoLayout().layout === "conversations";
   const sidebar = props.pane === "sidebar";
   const className = cn("mb-1.5 mt-4 flex-row items-center gap-2.5", sidebar ? "px-3" : "px-5");
   const label = props.collapsed
@@ -890,7 +944,19 @@ export function NukoRosterSectionHeader(props: {
             sidebar ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
           }
           type="monochrome"
-          style={{ transform: [{ rotate: props.collapsed ? "0deg" : "180deg" }] }}
+          style={{
+            transform: [
+              {
+                rotate: groups
+                  ? props.collapsed
+                    ? "-90deg"
+                    : "0deg"
+                  : props.collapsed
+                    ? "0deg"
+                    : "180deg",
+              },
+            ],
+          }}
         />
       )}
     </>
@@ -909,11 +975,19 @@ export function NukoRosterSectionHeader(props: {
       accessibilityHint={
         props.edit == null
           ? props.collapsed
-            ? gt`Shows the section's Bots.`
-            : gt`Hides the section's Bots.`
+            ? groups
+              ? gt`Shows the group's Bots.`
+              : gt`Shows the section's Bots.`
+            : groups
+              ? gt`Hides the group's Bots.`
+              : gt`Hides the section's Bots.`
           : props.collapsed
-            ? gt`Shows the section's Bots. Touch and hold for more.`
-            : gt`Hides the section's Bots. Touch and hold for more.`
+            ? groups
+              ? gt`Shows the group's Bots. Touch and hold for more.`
+              : gt`Shows the section's Bots. Touch and hold for more.`
+            : groups
+              ? gt`Hides the group's Bots. Touch and hold for more.`
+              : gt`Hides the section's Bots. Touch and hold for more.`
       }
       accessibilityState={{ expanded: !props.collapsed }}
       className={className}

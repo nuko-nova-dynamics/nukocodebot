@@ -4,6 +4,13 @@ import {
   nukoEmptySidebarLayout,
   nukoMoveBot,
 } from "@t3tools/client-runtime/nuko/bot-roster";
+import {
+  nukoArrangeTeams,
+  nukoLiftChiefReports,
+  nukoMoveTeam,
+  type NukoTeam,
+  type NukoTeamRoster,
+} from "@t3tools/client-runtime/nuko/bot-teams";
 import { compareNukoSidebarLayouts, type NukoSidebarLayout } from "@t3tools/contracts";
 
 const at = (layout: NukoSidebarLayout | null) =>
@@ -57,23 +64,63 @@ export function nukoMoveBotToGroup<T>(input: {
   );
 }
 
-export function nukoChiefFirst<T>(
-  roster: NukoRoster<T>,
-  isChief: (bot: T) => boolean,
-): NukoRoster<T> {
-  const shown = [
-    ...roster.pinned,
-    ...roster.sections.flatMap((section) => section.entries),
-    ...roster.unassigned,
-  ];
-  const chief = shown.find((entry) => isChief(entry.bot));
-  if (chief === undefined) return roster;
-  const others = (entries: NukoRoster<T>["pinned"]) =>
-    entries.filter((entry) => entry.key !== chief.key);
+export function nukoPhoneTeams<T>(input: {
+  readonly tree: ReadonlyArray<{ readonly bot: T; readonly depth: number }>;
+  readonly layout: NukoSidebarLayout | null;
+  readonly keyOf: (bot: T) => string;
+  readonly isChief: (bot: T) => boolean;
+  readonly isPinned: (bot: T) => boolean;
+  readonly sortPinned: (bots: ReadonlyArray<T>) => ReadonlyArray<T>;
+}): { readonly lead: T | null; readonly teams: NukoTeamRoster<T> } {
+  const { tree, layout, keyOf, isChief, isPinned, sortPinned } = input;
+  const lead =
+    tree.find(
+      ({ bot }) => isChief(bot) && !isPinned(bot) && layout?.hidden.includes(keyOf(bot)) !== true,
+    )?.bot ?? null;
   return {
-    pinned: [chief, ...others(roster.pinned)],
-    sections: roster.sections.map((section) => ({ ...section, entries: others(section.entries) })),
-    unassigned: others(roster.unassigned),
-    hidden: roster.hidden,
+    lead,
+    teams: nukoArrangeTeams({
+      ...input,
+      sortPinned: (bots) => [
+        ...bots.filter(isChief),
+        ...sortPinned(bots.filter((bot) => !isChief(bot))),
+      ],
+      tree: nukoLiftChiefReports(tree, isChief).filter(({ bot }) => bot !== lead),
+    }),
   };
+}
+
+export interface NukoTeamLine<T> {
+  readonly team: NukoTeam<T>;
+  readonly depth: number;
+  readonly passing: ReadonlyArray<number>;
+  readonly last: boolean;
+}
+
+export function nukoTeamLines<T>(
+  teams: ReadonlyArray<NukoTeam<T>>,
+  depth = 0,
+  passing: ReadonlyArray<number> = [],
+): ReadonlyArray<NukoTeamLine<T>> {
+  return teams.flatMap((team, index) => {
+    const last = index === teams.length - 1;
+    const below = depth === 0 || last ? passing : [...passing, depth - 1];
+    return [{ team, depth, passing, last }, ...nukoTeamLines(team.reports, depth + 1, below)];
+  });
+}
+
+export function nukoMoveTeamToGroup<T>(input: {
+  readonly layout: NukoSidebarLayout | null;
+  readonly teams: NukoTeamRoster<T>;
+  readonly key: string;
+  readonly to: NukoRosterGroup;
+  readonly now: Date;
+}): NukoSidebarLayout {
+  const stamp = nukoLayoutStamp(input.now, input.layout);
+  return nukoMoveTeam(
+    input.layout ?? nukoEmptySidebarLayout(stamp),
+    input.teams,
+    { key: input.key, to: input.to, beside: null },
+    stamp,
+  );
 }

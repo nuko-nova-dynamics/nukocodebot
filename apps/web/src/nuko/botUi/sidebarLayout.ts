@@ -22,6 +22,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentPresentations } from "~/state/presentation";
 import { environmentCatalog } from "~/connection/catalog";
+import { nukoConversationsNow } from "~/nuko/layout/nukoLayout";
 import { nukoStartSectionRename } from "./sectionRename";
 import { botChatEnvironment } from "./state";
 
@@ -195,12 +196,21 @@ export async function nukoSidebarBlankContextMenu(event: React.MouseEvent): Prom
   const api = readLocalApi();
   if (!api) return;
   const m = await getMessages();
+  const groups = nukoConversationsNow();
   const picked = await api.contextMenu.show(
-    [{ id: "create-section", label: m(msg("Create section")), icon: "folder-plus" }],
+    [
+      {
+        id: "create-section",
+        label: groups ? m(msg("New group")) : m(msg("Create section")),
+        icon: "folder-plus",
+      },
+    ],
     { x: event.clientX, y: event.clientY },
     contextMenuSourceOf(event),
   );
-  if (picked === "create-section") void nukoCreateSectionAndRename(m(msg("New section")));
+  if (picked === "create-section") {
+    void nukoCreateSectionAndRename(groups ? m(msg("New group")) : m(msg("New section")));
+  }
 }
 
 /** Ids only need to differ between the owner's sections; a remote browser may lack crypto.randomUUID. */

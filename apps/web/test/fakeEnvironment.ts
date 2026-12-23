@@ -271,6 +271,8 @@ export interface FakeThread {
   readonly workerOf?: ThreadId;
   /** nuko: when it last changed; every fixture shares one time otherwise. */
   readonly updatedAt?: DateTime.Utc;
+  /** nuko: when it was pinned. */
+  readonly pinnedAt?: DateTime.Utc;
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -440,6 +442,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.pinnedAt === undefined ? {} : { pinnedAt: thread.pinnedAt }), // nuko:
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
 }
