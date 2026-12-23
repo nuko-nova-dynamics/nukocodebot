@@ -12,7 +12,6 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
-  MessageId,
   RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -43,7 +42,11 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsBackgroundWorkRefusal } from "../backgroundWorkRefusal.ts";
-import { nukoChiefQuestionWakeMessageId, nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import {
+  nukoChiefQuestionWakeMessageId,
+  nukoDraftReplyMessageId,
+  nukoQuestionAnswerMessageId,
+} from "./answerMessage.ts";
 import { earlierAnswersText } from "./earlierAnswers.ts";
 import {
   NukoAskSourceHolder,
@@ -1175,9 +1178,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       .findThread(input.threadId)
       .pipe(Effect.orElseSucceed(() => null));
     if (gone(thread)) return yield* cannotAnswer();
-    const messageId = MessageId.make(
-      `nuko-draft-reply:${question.questionId}:${yield* Clock.currentTimeMillis}`,
-    );
+    const messageId = nukoDraftReplyMessageId(question.questionId, yield* Clock.currentTimeMillis);
     yield* dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(messageId),

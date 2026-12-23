@@ -132,7 +132,8 @@ const ownWords = (text: string) =>
     .replace(/\s+/gu, " ")
     .trim();
 
-const NOT_THEIR_WORDS = /["“][^"“”]*["”]|‘[^‘’]*’|«[^«»]*»|\[[^\]]*\]\([^)]*\)|\bhttps?:\/\/\S+/gu;
+const NOT_THEIR_WORDS =
+  /["“][^"“”]*["”]|‘(?:[^‘’]|(?<=\p{L})’(?=\p{L}))*’|«[^«»]*»|\[[^\]]*\]\([^)]*\)|\bhttps?:\/\/\S+/gu;
 
 const withoutQuotes = (words: string) =>
   words.replace(NOT_THEIR_WORDS, (part) => "_".repeat(part.length));
@@ -415,8 +416,12 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
   let read = 0;
   let found = 0;
   const stop = Effect.fnUntraced(function* (problem: string) {
-    if (problem === OUT_OF_TIME)
+    if (problem === OUT_OF_TIME) {
+      if (read === 0)
+        yield* sql`UPDATE nuko_rsi_corrections_read
+          SET failing_since = COALESCE(failing_since, ${until}) WHERE id = 1`;
       return { read, found, problem: null, caughtUp: false } satisfies CorrectionsRun;
+    }
     yield* sql`UPDATE nuko_rsi_corrections_read
       SET failures = failures + 1, problem = ${problem},
         failing_since = COALESCE(failing_since, ${until}) WHERE id = 1`;

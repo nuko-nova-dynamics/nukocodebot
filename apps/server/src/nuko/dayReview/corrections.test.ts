@@ -20,7 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
-import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
+import { nukoDraftReplyMessageId, nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { ensureBotChatTables } from "../botChat/store.ts";
 import { isKeptPrivate } from "../memory/privateText.ts";
 import { setNukoOwner } from "../owner.ts";
@@ -389,10 +389,18 @@ it.effect("ends a run on time when models hang, and starts the next with one tha
         problem: null,
         caughtUp: false,
       });
+      const sql = yield* SqlClient.SqlClient;
+      const failing = Effect.map(
+        sql<{ readonly since: string | null }>`
+          SELECT failing_since AS since FROM nuko_rsi_corrections_read`,
+        ([row]) => row!.since,
+      );
+      assert.strictEqual(yield* failing, DateTime.formatIso(DateTime.makeUnsafe(NOW)));
       const next = yield* Effect.forkChild(read(generate, models, failedAt));
       yield* Queue.take(started);
       yield* TestClock.adjust("3 minutes");
       assert.strictEqual((yield* Fiber.join(next)).read, 30);
+      assert.isNull(yield* failing);
     }),
   ),
 );
@@ -654,6 +662,7 @@ it.effect("never takes a quoted title or a citation link for the owner's own wor
       yield* say("bot:a", `“${title}”`, NOW - 2 * HOUR + 1);
       yield* say("bot:a", `what does ‘${title}’ mean`, NOW - 2 * HOUR + 2);
       yield* say("bot:a", `«${title}», is that yours`, NOW - 2 * HOUR + 3);
+      yield* say("bot:a", `read ‘We’re here. ${title}’ again`, NOW - 2 * HOUR + 4);
       yield* say("bot:a", `"${title}" and ${ANSWERED}`, NOW - HOUR, { id: "m-own" });
       const prompts: Array<string> = [];
       const generate: CorrectionsReaderDeps["generate"] = ({ prompt }) =>
@@ -675,7 +684,7 @@ it.effect("never takes a quoted title or a citation link for the owner's own wor
       assert.strictEqual((yield* read(generate)).found, 1);
       assert.notInclude(prompts.join("\n"), title);
       assert.notInclude(prompts.join("\n"), link);
-      assert.lengthOf(linesOf(prompts[0]!), 5);
+      assert.lengthOf(linesOf(prompts[0]!), 6);
       assert.strictEqual(yield* correctionWords(sql, "m-own"), ANSWERED);
     }),
   ),
@@ -704,10 +713,17 @@ it.effect.each([
     attempt: 0,
     copy: true,
   },
+  {
+    name: "corrected while it was still a draft from an incognito turn",
+    card: PLAIN,
+    turn: "go incognito: plan the surprise",
+    attempt: 0,
+    draft: true,
+  },
 ])("reads the answer to a card only when no part of it is held: one $name", (row) =>
   run(
     Effect.gen(function* () {
-      const { card, turn, attempt, hold, copy, found = 0 } = row;
+      const { card, turn, attempt, hold, copy, draft, found = 0 } = row;
       const sql = yield* SqlClient.SqlClient;
       yield* ensureBotChatTables(sql);
       yield* bot("bot:a");
@@ -737,7 +753,12 @@ it.effect.each([
           },
           sql,
         );
-      yield* say("bot:a", ANSWERED, NOW - HOUR, { id: nukoQuestionAnswerMessageId("q1", attempt) });
+      yield* say("bot:a", ANSWERED, NOW - HOUR, {
+        id:
+          draft === true
+            ? nukoDraftReplyMessageId("q1", NOW - HOUR)
+            : nukoQuestionAnswerMessageId("q1", attempt),
+      });
       const { generate, prompts } = reading([{ said: ANSWERED, kind: "asked_again" }]);
       assert.strictEqual((yield* read(generate)).found, found);
       assert.strictEqual(prompts.join("\n").includes(ANSWERED), found === 1);

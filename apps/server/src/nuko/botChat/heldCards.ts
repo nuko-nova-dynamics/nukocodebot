@@ -1,5 +1,4 @@
 import { type NukoBotQuestionOption, ThreadId } from "@t3tools/contracts";
-import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -11,7 +10,7 @@ import {
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
 import { isPrivateText } from "../memory/privateText.ts";
-import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import { nukoCardOfMessage, nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 
 export interface CardSource {
   readonly question_id: string;
@@ -111,7 +110,7 @@ export const answersHeldCard = Effect.fn("NukoBotChat.answersHeldCard")(function
   sql: SqlClient.SqlClient,
   messageId: string,
 ) {
-  const questionId = nukoQuestionAnswerQuestionId(messageId);
+  const questionId = nukoCardOfMessage(messageId);
   if (questionId === null) return false;
   const table = yield* sql`SELECT 1 FROM sqlite_master WHERE name = 'nuko_bot_questions'`;
   return table.length > 0 && (yield* isHeldAnywhere(sql, questionId));
