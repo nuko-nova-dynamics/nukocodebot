@@ -9,10 +9,10 @@ import {
   mergeQuestions,
   mergeQuestionsNotFalling,
 } from "../botChat/cardOutcomes.ts";
-import { sortMessages } from "../dayReview/corrections.ts";
+import { NO_MODEL, sortMessages } from "../dayReview/corrections.ts";
 import { formatOwnerTime } from "../dayReview/time.ts";
 import { ownerWords } from "../owner.ts";
-import { DAY_MS, tellChief } from "../tellChief.ts";
+import { DAY_MS, ensureTold, tellChief } from "../tellChief.ts";
 import { verifierNeverAnswered } from "./experimentLedger.ts";
 import { type Lesson, LESSONS } from "./lessons.ts";
 import { computeWeaknessPriority } from "./store.ts";
@@ -93,6 +93,12 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
     SELECT COUNT(*) AS n FROM nuko_rsi_corrections
     WHERE recorded_at > ${from} AND recorded_at <= ${to}`);
 
+  const [noReader] = yield* sql<{ readonly n: number }>`
+    SELECT COUNT(*) AS n FROM nuko_rsi_corrections_read
+    WHERE problem = ${NO_MODEL} AND NOT EXISTS (SELECT 1 FROM nuko_rsi_corrections)
+  `.pipe(Effect.orElseSucceed(() => []));
+  const neverHadReader = (noReader?.n ?? 0) > 0;
+
   const settledCards = yield* countSettledCards(sql, from, to).pipe(Effect.orElseSucceed(() => 0));
   const recordedCards = yield* count(sql<{ readonly n: number }>`
     SELECT COUNT(*) AS n FROM nuko_card_outcomes
@@ -148,8 +154,10 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
     {
       stage: "corrections",
       input: `${messages} messages from ${ownerWords().name}`,
-      output: `${corrections} corrections recorded`,
-      silent: messages >= MESSAGES_THAT_HOLD_A_CORRECTION && corrections === 0,
+      output: neverHadReader
+        ? "not read: this server has no model that may read them"
+        : `${corrections} corrections recorded`,
+      silent: !neverHadReader && messages >= MESSAGES_THAT_HOLD_A_CORRECTION && corrections === 0,
     },
     {
       stage: "cards",
@@ -209,6 +217,7 @@ export const reportSilentStages = Effect.fn("RsiLoop.reportSilentStages")(functi
   sql: SqlClient.SqlClient,
   nowMs: number,
 ) {
+  yield* ensureTold(sql);
   const silent = yield* silentStages(sql, nowMs);
   for (const { stage, input, output } of silent) {
     const [read] = yield* sql<{ readonly read_until: string; readonly problem: string | null }>`

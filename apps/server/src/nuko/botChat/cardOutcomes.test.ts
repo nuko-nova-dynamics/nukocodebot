@@ -219,3 +219,32 @@ it.effect.each([
     }),
   ),
 );
+
+it.effect("drops the record of a card the owner later asks to forget", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* card("Use the lighthouse photo for Mira?", { option: 0 }, START - DAY);
+      const other = yield* card("Blue header?", { option: 0 }, START - DAY + 1);
+      yield* recordCardOutcomes(sql, START);
+      yield* addMemoryControlRule(
+        {
+          botThreadId: BOT,
+          mode: "forget",
+          claim: "the lighthouse photo for Mira",
+          createdBy: "owner",
+          reason: "The owner asked to forget it",
+          createdAtMs: START + DAY,
+        },
+        sql,
+      );
+      yield* recordCardOutcomes(sql, START + DAY);
+      const left = yield* sql<{ readonly question_id: string }>`
+        SELECT question_id FROM nuko_card_outcomes`;
+      assert.deepEqual(
+        left.map(({ question_id }) => question_id),
+        [other],
+      );
+    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+  ),
+);

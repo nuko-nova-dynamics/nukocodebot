@@ -16,6 +16,13 @@ const chief = (sql: SqlClient.SqlClient) =>
     LIMIT 1
   `.pipe(Effect.map(([row]) => (row === undefined ? null : ThreadId.make(row.thread_id))));
 
+export const ensureTold = (sql: SqlClient.SqlClient) => sql`
+  CREATE TABLE IF NOT EXISTS nuko_rsi_loop_checks (
+    subject TEXT PRIMARY KEY,
+    told_at INTEGER NOT NULL
+  )
+`;
+
 export const tellChief = Effect.fn("Nuko.tellChief")(function* (
   sql: SqlClient.SqlClient,
   input: {
@@ -26,12 +33,7 @@ export const tellChief = Effect.fn("Nuko.tellChief")(function* (
     readonly everyMs: number;
   },
 ) {
-  yield* sql`
-    CREATE TABLE IF NOT EXISTS nuko_rsi_loop_checks (
-      subject TEXT PRIMARY KEY,
-      told_at INTEGER NOT NULL
-    )
-  `;
+  yield* ensureTold(sql);
   const to = yield* chief(sql);
   if (to === null) return false;
   const due = yield* sql<{ readonly subject: string }>`

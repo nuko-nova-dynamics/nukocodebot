@@ -18,7 +18,12 @@ import {
   hashChangePayload,
 } from "./experimentLedger.ts";
 import { LESSONS } from "./lessons.ts";
-import { clearWeaknessBacklog, reportSilentStages, silentStages } from "./loopHealth.ts";
+import {
+  clearWeaknessBacklog,
+  readLoopDay,
+  reportSilentStages,
+  silentStages,
+} from "./loopHealth.ts";
 import * as RsiService from "./RsiService.ts";
 import { encodeRsiJson, listWeaknesses, upsertWeakness } from "./store.ts";
 import { recordTurnTelemetryAndDetectWeaknesses } from "./telemetry.ts";
@@ -354,4 +359,24 @@ it.effect.each(LESSONS.filter(({ weakness }) => weakness.startsWith("owner_corre
         assert.isTrue(tried?.requiresOwnerApproval);
       }),
     ),
+);
+
+it.effect("says that a server has no model to read with, without calling the stage broken", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      for (const date of [9, 10, 11]) yield* messages(day(date, 8), 60);
+      yield* sql`INSERT INTO nuko_rsi_corrections_read (id, read_until, problem)
+        VALUES (1, ${iso(day(8))}, 'no model can read them now')`;
+      const corrections = (yield* readLoopDay(sql, day(11))).find(
+        ({ stage }) => stage === "corrections",
+      );
+      assert.include(corrections!.output, "no model that may read them");
+      assert.deepEqual([...(yield* stagesOn(11))], []);
+      yield* reportSilentStages(sql, day(11));
+      assert.lengthOf(yield* wakes, 0);
+      yield* correction(day(3));
+      assert.deepEqual([...(yield* stagesOn(11))], ["corrections"]);
+    }),
+  ),
 );

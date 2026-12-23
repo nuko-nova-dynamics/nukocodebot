@@ -99,7 +99,14 @@ export const recordCardOutcomes = Effect.fn("CardOutcomes.record")(function* (
       AND o.settled_at = COALESCE(q.answered_at, q.created_at))`,
   );
   const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-  for (const { question_id } of held)
+  const forgotten = yield* settledCards(
+    sql,
+    sql`EXISTS (SELECT 1 FROM nuko_card_outcomes o JOIN nuko_memory_control_rules r
+      ON r.bot_thread_id = o.bot_thread_id AND r.active = 1
+      WHERE o.question_id = q.question_id
+        AND r.created_at_ms >= CAST(strftime('%s', o.recorded_at) AS INTEGER) * 1000)`,
+  ).pipe(Effect.orElseSucceed(() => ({ kept: [], held: [] })));
+  for (const { question_id } of [...held, ...forgotten.held])
     yield* sql`DELETE FROM nuko_card_outcomes WHERE question_id = ${question_id}`;
   for (const card of kept)
     yield* sql`

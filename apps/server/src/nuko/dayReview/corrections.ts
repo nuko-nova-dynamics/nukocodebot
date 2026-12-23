@@ -31,6 +31,7 @@ import { clampDayReviewModel } from "./model.ts";
 const BATCH_SIZES = [25, 10, 5] as const;
 const RUN_MS = 10 * 60_000;
 const CALL_MS = 3 * 60_000;
+export const NO_MODEL = "no model can read them now" as const;
 const OUT_OF_TIME = "this run is out of time" as const;
 const FIRST_LOOKBACK_DAYS = 14;
 const COMBINED_CONFIDENCE = 150;
@@ -129,6 +130,11 @@ const ownWords = (text: string) =>
     .join("\n")
     .replace(/\s+/gu, " ")
     .trim();
+
+const NOT_THEIR_WORDS = /["“][^"“”]*["”]|\[[^\]]*\]\([^)]*\)|\bhttps?:\/\/\S+/gu;
+
+const withoutQuotes = (words: string) =>
+  words.replace(NOT_THEIR_WORDS, (part) => "_".repeat(part.length));
 
 const comparable = (text: string) =>
   text.replace(/\s+/gu, " ").replace(/^["'“”‘’….\s]+|["'“”‘’….\s]+$/gu, "");
@@ -257,12 +263,12 @@ const readable = Effect.fn("Corrections.readable")(function* (
       leftOut.private += 1;
       continue;
     }
-    const owner = ownWords(message.text);
+    const owner = withoutQuotes(ownWords(message.text));
     const nothingToRead = owner.startsWith("[User attached one or more files")
       ? "attachmentOnly"
       : owner.startsWith("/")
         ? "command"
-        : owner === ""
+        : /^[_\W]*$/u.test(owner)
           ? "linkOrQuoteOnly"
           : owner.length >= 4
             ? null
@@ -412,7 +418,7 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
 
   const ask = Effect.fnUntraced(function* (planned: ReadonlyArray<OwnerMessage>) {
     const models = yield* deps.models;
-    if (models.length === 0) return "no model can read them now" as const;
+    if (models.length === 0) return NO_MODEL;
     const lastFailure = (model: ModelSelection) => deps.failedAt.get(modelKey(model)) ?? 0;
     for (const model of models.toSorted((one, other) => lastFailure(one) - lastFailure(other))) {
       const batch = yield* Effect.filter(planned, ({ botThreadId, messageId, revision }) =>

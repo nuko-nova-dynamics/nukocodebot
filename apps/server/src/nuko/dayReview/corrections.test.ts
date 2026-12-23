@@ -26,6 +26,7 @@ import * as RsiService from "../rsi/RsiService.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import {
   type CorrectionsReaderDeps,
+  correctionWords,
   readOwnerCorrections,
   withOwnCorrections,
 } from "./corrections.ts";
@@ -637,4 +638,41 @@ it.each(["you never told me it finished", "why did you not tell me it broke", AN
   (text) => {
     assert.isFalse(isKeptPrivate(text));
   },
+);
+
+it.effect("never takes a quoted title or a citation link for the owner's own words", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* bot("bot:a");
+      const title = "You asked me twice again";
+      const link = "https://example.test/you-forgot";
+      yield* say("bot:a", `what does "${title}" mean`, NOW - 3 * HOUR);
+      yield* say("bot:a", `see [You forgot it](${link}) and ${link}`, NOW - 2 * HOUR);
+      yield* say("bot:a", `“${title}”`, NOW - 2 * HOUR + 1);
+      yield* say("bot:a", `"${title}" and ${ANSWERED}`, NOW - HOUR, { id: "m-own" });
+      const prompts: Array<string> = [];
+      const generate: CorrectionsReaderDeps["generate"] = ({ prompt }) =>
+        Effect.sync(() => {
+          prompts.push(prompt);
+          return {
+            findings: linesOf(prompt).flatMap(({ id }) =>
+              [title, link, ANSWERED].map((evidence) => ({
+                kind: "asked_again",
+                severity: 90,
+                machine: "",
+                threadId: id,
+                evidence,
+                suggestedAction: "",
+              })),
+            ),
+          };
+        });
+      assert.strictEqual((yield* read(generate)).found, 1);
+      assert.notInclude(prompts.join("\n"), title);
+      assert.notInclude(prompts.join("\n"), link);
+      assert.lengthOf(linesOf(prompts[0]!), 3);
+      assert.strictEqual(yield* correctionWords(sql, "m-own"), ANSWERED);
+    }),
+  ),
 );
