@@ -25,6 +25,7 @@ import {
 } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
 import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
+import { makeNukoSafetyStopTeller } from "../nuko/safetyStopTell.ts";
 import { NukoBotToolsService } from "../nuko/botTools/tag.ts";
 import { RsiService } from "../nuko/rsi/RsiService.ts"; // nuko:
 import { nukoToolsRefusalTeller } from "../nuko/botTools/deferred.ts"; // nuko:
@@ -125,6 +126,7 @@ const make = Effect.gen(function* () {
 
   // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
   const nukoBackup = yield* makeNukoBackupModel(projections, engine.dispatch);
+  const nukoSafetyStops = makeNukoSafetyStopTeller({ projections, threads: threadManagement, sql });
   // nuko: wakes watching Bots once when a local worker's active run goes quiet.
   const nukoWorkerStall = makeLocalWorkerStallWatcher({
     bots,
@@ -190,6 +192,7 @@ const make = Effect.gen(function* () {
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onDomainEvent(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onDomainEvent(event)), // nuko:
           Effect.andThen(nukoBackup.onDomainEvent(event)), // nuko:
+          Effect.andThen(nukoSafetyStops.onDomainEvent(event)),
           Effect.andThen(
             Option.isSome(nukoQuestions) ? nukoQuestions.value.onDomainEvent(event) : Effect.void,
           ), // nuko:
