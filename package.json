@@ -69,7 +69,7 @@
     "nuko:specs": "node scripts/nuko/specs.ts",
     "nuko:regression": "node scripts/nuko/regression-suite.ts",
     "nuko:memory-eval": "node apps/server/scripts/nuko-memory-eval/run.ts",
-    "nuko:test-maintenance": "node --experimental-test-module-mocks --test scripts/nuko/test-maintenance.mjs scripts/nuko/acceptance/rollbackReadinessProof.mjs",
+    "nuko:test-maintenance": "node --experimental-test-module-mocks --test scripts/nuko/test-maintenance.mjs scripts/nuko/test-catch-up-recovery.mjs scripts/nuko/acceptance/rollbackReadinessProof.mjs",
     "nuko:rebrand": "node scripts/lib/nuko/rebrand.ts",
     "nuko:evals": "node scripts/nuko/evals.ts",
     "nuko:acceptance": "node scripts/nuko/acceptance-live.ts",

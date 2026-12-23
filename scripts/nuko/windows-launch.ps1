@@ -26,20 +26,24 @@ try {
     }
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
     $tools = Join-Path $root 'tools'
+    # A script must be able to run even if the build's own Node is missing; it installs that one.
+    $newest = Get-ChildItem -LiteralPath $tools -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match "^node-v\d+\.\d+\.\d+-win-$arch$" -and (Test-Path (Join-Path $_.FullName 'node.exe')) } |
+        Sort-Object { [version]($_.Name.Split('-')[1].Substring(1)) } -Descending |
+        Select-Object -First 1
     if ($Action -eq 'serve') {
         $build = Get-Content (Join-Path $root 'current') -Raw | ConvertFrom-Json
         $version = (Get-Content (Join-Path $build 'package.json') -Raw | ConvertFrom-Json).engines.node
         if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'The installed build must pin an exact Node version.' }
         $node = Join-Path $tools "node-v$version-win-$arch/node.exe"
+        if (!(Test-Path -LiteralPath $node)) {
+            if (!$newest) { throw "Nuko needs Node $version on $env:COMPUTERNAME, and no private Node there can install it." }
+            $node = Join-Path $newest.FullName 'node.exe'
+        }
         & $node (Join-Path $PSScriptRoot 'windows-serve.ts')
     } else {
-        # The update coordinator must be able to run even if the old build's Node was removed.
-        $node = Get-ChildItem -LiteralPath $tools -Directory |
-            Where-Object { $_.Name -match "^node-v\d+\.\d+\.\d+-win-$arch$" -and (Test-Path (Join-Path $_.FullName 'node.exe')) } |
-            Sort-Object { [version]($_.Name.Split('-')[1].Substring(1)) } -Descending |
-            Select-Object -First 1
-        if (!$node) { throw 'Install a private Node runtime before updating Nuko.' }
-        & (Join-Path $node.FullName 'node.exe') (Join-Path $PSScriptRoot 'service.ts') update @updateArgs
+        if (!$newest) { throw 'Install a private Node runtime before updating Nuko.' }
+        & (Join-Path $newest.FullName 'node.exe') (Join-Path $PSScriptRoot 'service.ts') update @updateArgs
         if ($LASTEXITCODE -ne 0) { throw 'The Nuko maintenance job exited unsuccessfully.' }
     }
     Remove-Item -LiteralPath $claim -Force -ErrorAction SilentlyContinue

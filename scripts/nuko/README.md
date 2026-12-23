@@ -6,7 +6,7 @@ Run `scripts/nuko/install-service.sh` from a permanent Nuko checkout (add `--cat
 
 Configuration lives in `~/.nuko/service.env` (mode `600`, literal `KEY=value` per line; see [`service.env.example`](service.env.example)):
 
-- Set absolute `PATH` containing `claude` and `codex`, `NUKO_NODE` (exact `engines.node`), `VITE_PLUS_BIN_DIR` if `vp` is outside `~/.local/share/vite-plus/bin`, `NUKO_RELEASE_INTERVAL_HOURS` (default `6`), `NUKO_UPDATE_QUIET_TIME` (default `04:00` local), and `CHECK_CHANGED_TIMEOUT`.
+- Set absolute `PATH` containing `claude` and `codex`, `NUKO_NODE` (optional, used while it is the exact `engines.node`), `VITE_PLUS_BIN_DIR` if `vp` is outside `~/.local/share/vite-plus/bin`, `NUKO_RELEASE_INTERVAL_HOURS` (default `6`), `NUKO_UPDATE_QUIET_TIME` (default `04:00` local), and `CHECK_CHANGED_TIMEOUT`.
 - Memory endpoints: `NUKO_HINDSIGHT_{URL,API_KEY,SHARED_BANK,BANK_PREFIX,BOT_BANKS}`, `NUKO_HONCHO_{URL,API_KEY,WORKSPACE,USER_PEER}`, `NUKO_GRAPHITI_{URL,API_KEY}`.
 - Phone access over Tailscale (use the service's pinned Node):
 
@@ -26,7 +26,9 @@ A host that runs Bots should not build Nuko: the build takes 4 to 9 GB of memory
   node --input-type=module -e 'const [checkout, repo] = process.argv.slice(1); const m = await import(`${checkout}/scripts/nuko/maintenance.ts`); m.refreshMaintenance(`${process.env.HOME}/.nuko`, checkout, repo)' <checkout> "$(node -p 'require(process.env.HOME + "/.nuko/maintenance/config.json").repo')"
   ```
 
-- A build host must run the same OS and CPU architecture and have the commit's exact Node (`NUKO_NODE` in its own `~/.nuko/service.env`, or fnm/mise) and Vite+, and must be able to fetch `origin`. A host that cannot answer, cannot build for this machine, or drops the copy gives way to the next one; a host that fails the build fails the update.
+- A build host must run the same OS and CPU architecture and have fnm (Linux) or mise (macOS) and Vite+, and must be able to fetch `origin`. A host that cannot answer, cannot build for this machine, or drops the copy gives way to the next one; a host that fails the build fails the update.
+- Every host installs the exact Node that `package.json` pins when it lacks it, without changing its default: with fnm on Linux, with mise on macOS, and from nodejs.org after a SHA-256 check on Windows. `NUKO_NODE` is used when it is that version. A host that cannot install it is named in the reason.
+- A build host keeps a run's temporary files in its build cache, not in `/tmp`, and deletes them when the run ends.
 - When no build host answers, the run skips and the next 10-minute run asks again. After 2 hours without an answer the run fails, which sends the chief Bot the maintenance failure notice; the commit then waits for a newer main, the next day, or a tap on Update. The host never builds by itself while `NUKO_BUILD_HOSTS` is set.
 - Unset `NUKO_BUILD_HOSTS` to build on the host itself again.
 - The setting also keeps the catch-up's heavy work off the host. `verify` sends the merge to the first build host as a diff from Nuko main, which regenerates the lockfile, branding and catalogs there (`remote-build.sh regenerate`) and sends back the change. The checks run only on the Mac or instabox boxes; when none of them can, the run skips and the timer tries again, as `accept` does. The live-database upgrade check is left to the update, which runs it on the copied build before it switches, so the database never leaves the host. `prepare` rebrands with the installed build instead of installing.
@@ -65,7 +67,7 @@ Packaged macOS Nuko uses the `Nuko Safe Storage` keychain entry (switching from 
 
 ## Windows
 
-Extract the official Windows Node ZIP matching `engines.node` into `%USERPROFILE%\.nuko\tools\node-v<version>-win-<arch>`, install Vite+ privately:
+For the first install, extract the official Windows Node ZIP matching `engines.node` into `%USERPROFILE%\.nuko\tools\node-v<version>-win-<arch>` (updates install later versions themselves), and install Vite+ privately:
 
 ```powershell
 $env:VP_HOME = Join-Path $HOME '.nuko/tools/vite-plus'

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";
@@ -109,6 +110,19 @@ it.live("returns both maintenance results only to a bot caller or its heartbeat 
         catchUp: { ...report, upstream: { main: report.upstream.main } },
         update: { status: "skipped" },
       });
+      const skip = {
+        ...report,
+        at: "2099-01-01T07:00:00.000Z",
+        status: "skipped",
+        reason: "Busy.",
+      };
+      yield* fs.writeFileString(
+        path.join(home, "catch-up", "last-skip.json"),
+        JSON.stringify(skip),
+      );
+      expect((yield* as(true)).structuredContent).toMatchObject({
+        catchUpSkip: { status: "skipped", reason: "Busy." },
+      });
       const run = (heartbeatOf?: ThreadId) =>
         call.pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, {
@@ -130,6 +144,29 @@ it.live("returns both maintenance results only to a bot caller or its heartbeat 
       }
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("tells the chief once that a night failed, and again when its timer stops trying", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-stopped-" });
+    const texts: string[] = [];
+    const send = (input: ThreadManagementService.ThreadManagementSendInput) =>
+      Effect.sync(() => {
+        texts.push(input.text);
+      });
+    const cycle = `${night}T01`;
+    const files = [
+      yield* writeFailure(queue, 1, { cycle }),
+      yield* writeFailure(queue, 2, { cycle }),
+      yield* writeFailure(queue, 3, { cycle, gaveUp: true, reason: "It needs Node 26.15.1." }),
+    ];
+    yield* deliverMaintenanceFailures(queue, files, chief, send, new Map());
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toContain("restart nothing");
+    expect(texts[1]).toContain("It needs Node 26.15.1.");
+    expect(texts[1]).toContain("run ~/.nuko/maintenance/nightly.sh");
+  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
 );
 
 it.effect("delivers failed jobs per cycle/kind and still honors legacy markers", () =>
@@ -327,6 +364,32 @@ it.effect("reads the worker's own attempt, which another routine run cannot repl
     expect(JSON.parse(yield* fs.readFileString(path.join(directory, "last.json"))).status).toBe(
       "skipped",
     );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("an agent that fails while the timer still tries leaves its night open, once", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const recorded = Effect.fnUntraced(function* (hour: number, lastTry: boolean) {
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-last-try-" });
+      const directory = path.join(home, "catch-up");
+      yield* fs.makeDirectory(directory);
+      yield* fs.writeFileString(
+        path.join(directory, "tries.json"),
+        JSON.stringify({ cycle: "2026-12-02T01", tries: 2, last: lastTry }),
+      );
+      yield* TestClock.setTime(Date.parse(localTime(hour)));
+      yield* recordCatchUpRoutineFailure(
+        ThreadId.make("catch-up-worker"),
+        localTime(2),
+        "Verify failed.",
+      ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+      return JSON.parse(yield* fs.readFileString(path.join(directory, "last.json")));
+    });
+    expect((yield* recorded(3, false)).gaveUp).toBeUndefined();
+    expect((yield* recorded(3, true)).gaveUp).toBe(true);
+    expect((yield* recorded(8, false)).gaveUp).toBe(true);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

@@ -218,8 +218,8 @@ export function remoteRegenerate(options: {
   const script = [
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "runtime.sh"), "utf8"),
     // Exit 3 means the host cannot build for us, so a failed command exits 1.
-    `regenerate_commands() {\n${commands.map((args) => `  nice -n 10 vp ${args.map(shellQuote).join(" ")} || exit 1`).join("\n")}\n}`,
-    `patch_file=$(mktemp) || exit 3\nbase64 -d > "$patch_file" <<'${end}' || exit 3\n${diffBase64}\n${end}`,
+    `regenerate_commands() {\n${commands.map((args) => `  nice -n 10 vp ${args.map(shellQuote).join(" ")} || { echo ${shellQuote(`vp ${args.join(" ")} failed.`)} >&2; exit 1; }`).join("\n")}\n}`,
+    `write_patch() {\nbase64 -d > "$1" <<'${end}'\n${diffBase64}\n${end}\n}`,
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "remote-build.sh"), "utf8"),
   ].join("\n");
   const platform = `${NodeOS.type()} ${NodeOS.machine()}`;
@@ -243,7 +243,8 @@ export function remoteRegenerate(options: {
     const marker = "nuko-regenerated\n";
     const at = (result.stdout ?? "").indexOf(marker);
     if (result.status !== 0 || at === -1) {
-      failed.push(`${host} could not regenerate it (${result.status ?? result.signal}).`);
+      const why = lastLines(result.stderr ?? "", 4).replaceAll(/\s*\n\s*/g, " | ");
+      failed.push(`${host} could not regenerate it (${result.status ?? result.signal}): ${why}`);
       continue;
     }
     const regenerated = Buffer.from(result.stdout.slice(at + marker.length), "base64");
