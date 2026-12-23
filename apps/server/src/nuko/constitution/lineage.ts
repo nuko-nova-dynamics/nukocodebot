@@ -112,7 +112,7 @@ const TARGET_BRANCH_DIRECTIVE_RE =
 const MERGE_WITHHELD_RE = ownerRegExp(
   (name) =>
     new RegExp(
-      String.raw`\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check(?!\s+(?:the\s+|that\s+)?(?:ci|tests?|checks|builds?|suite|status)\b)|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:ask|(?:check|confirm)\s+with|wait\s+for)\s+me\b[^.\n]{0,40}\b(?:before|whether|if)\b[^.,;\n]{0,30}\bmerg|\b(?:after|until)\s+(?:i|${name})\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merged?\b|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b|\bmerge\s+only\b`,
+      String.raw`\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check(?!\s+(?:the\s+|that\s+)?(?:ci|tests?|checks|builds?|suite|status)\b)|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:ask|(?:check|confirm|talk)\s+with|wait\s+for)\s+me\b[^.\n]*\bmerg|\bmerg[^.;\n]*\bask\s+me\s+first\b|\b(?:after|until)\s+(?:i|${name})\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merged?\b|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b|\bmerge\s+only\b`,
       "iu",
     ),
 );

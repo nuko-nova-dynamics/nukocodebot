@@ -89,6 +89,48 @@ describe("github.ts immutable commit-SHA blob cache and batched project PR looku
     assert.isNull(parseGithubRepoSlug("/local/path/repo"));
   });
 
+  it.effect("does not call it widened when a second schema in the same pull request changes", () =>
+    Effect.gen(function* () {
+      const schema = (fields: string) =>
+        `import { defineSchema, defineTable } from "convex/server";\nimport { v } from "convex/values";\nexport default defineSchema({ users: defineTable({ ${fields} }) });\n`;
+      const base = schema("name: v.string()");
+      const loosened = schema("name: v.optional(v.string())");
+      const added = schema("name: v.string(), apiToken: v.optional(v.string())");
+      const read = (repo: string, heads: Readonly<Record<string, string>>) =>
+        pullRequestFacts(`https://github.com/acme/${repo}/pull/42`).pipe(
+          Effect.map(({ convexSchemaSafety }) => convexSchemaSafety),
+          Effect.provideService(NukoGh, {
+            run: (args: ReadonlyArray<string>) => {
+              const expr = args.find((arg) => arg.startsWith("expression="))?.slice(11) ?? "";
+              const dir = Object.keys(heads).find((name) => expr.endsWith(`:${name}/convex`));
+              if (dir !== undefined)
+                return Effect.succeed(
+                  makeTreeResponse("schema.ts", expr.startsWith(BASE_A) ? base : heads[dir]!),
+                );
+              if (args[1] === "graphql" && expr === "")
+                return Effect.succeed(makeFactsResponse(BASE_A, HEAD_1));
+              const endpoint = args.find((arg) => arg.startsWith("repos/")) ?? "";
+              if (endpoint.includes("/files"))
+                return Effect.succeed(
+                  JSON.stringify([
+                    Object.keys(heads).map((name) => ({
+                      filename: `${name}/convex/schema.ts`,
+                      additions: 1,
+                      deletions: 1,
+                    })),
+                  ]),
+                );
+              return Effect.fail(new NukoGhError({ message: `unexpected ${args.join(" ")}` }));
+            },
+          }),
+        );
+      assert.strictEqual(yield* read("one", { a: loosened }), "widened");
+      assert.strictEqual(yield* read("two", { a: loosened, b: added }), "unsafe");
+      assert.strictEqual(yield* read("three", { a: added, b: loosened }), "unsafe");
+      assert.strictEqual(yield* read("four", { a: added, b: added }), "additive");
+    }),
+  );
+
   it.effect(
     "caches policy and schema blobs by immutable (repo, commitSha, path), misses on SHA change, and never caches transient errors",
     () =>

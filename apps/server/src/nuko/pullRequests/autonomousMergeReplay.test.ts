@@ -1374,6 +1374,8 @@ describe("preAction redundant_merge_ask guard", () => {
       "Ask me before this gets merged.",
       "Ask me before you hit merge.",
       "Check with me before merging.",
+      "Fix login and ask me to confirm the merge.",
+      "Do not merge it yet, ask me first.",
     ])
       expect(ask(99, said).ok, said).toBe(true);
     for (const said of ["Check CI before you merge.", "Check CI before merging."])
