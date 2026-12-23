@@ -24,6 +24,7 @@ import {
   nukoSafetyLines,
   nukoSafetyThreadFields,
   nukoStayOnChosenModel,
+  nukoStoppedPrompt,
   nukoWithResend,
   nukoWithSafetyNotes,
   type NukoSafetyEnd,
@@ -14027,8 +14028,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return true;
           });
           yield* Effect.gen(function* () {
-            yield* live.query.close.pipe(Effect.ignore);
-            const exited = yield* Deferred.await(live.closed).pipe(
+            // nuko: closing alone lets Claude Code run a refused call and ask again meanwhile.
+            const exited = yield* live.query.interrupt.pipe(
+              Effect.timeout("2 seconds"),
+              Effect.ignore,
+              Effect.andThen(live.query.close.pipe(Effect.ignore)),
+              Effect.andThen(Deferred.await(live.closed)),
               Effect.andThen(live.query.exited ?? Effect.void),
               Effect.timeoutOption("10 seconds"),
             );
@@ -14050,7 +14055,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const background = isClaudeProviderContinuationTurn(turn);
             const ownMessage = cut.after === "message" && !background;
             const again = safety.continued === true;
-            if (cut.after === "tool") safety.removed = nukoAddRemoved(safety.removed, cut);
+            if (cut.tools.length > 0) safety.removed = nukoAddRemoved(safety.removed, cut);
             const at = again && cut.after === "message" ? undefined : cut.at;
             safety.end = { at, leaves: at === undefined ? "history" : undefined };
             context.nativeMessageCursor = at ?? null;
@@ -14117,7 +14122,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             context.gatedFramesBeforeEcho = 0;
             context.nukoOpenerPending = false;
             context.heldRootFrames.length = 0;
-            const content = nukoContinueText(cut, background, endsWork, nukoRemovedSteps);
+            const content = nukoContinueText(
+              cut,
+              background,
+              endsWork,
+              cut.after === "message"
+                ? nukoAddRemoved(nukoRemovedSteps, safety.removed)
+                : undefined,
+            );
             yield* opened.query.offer(
               { type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid },
               () => {},
@@ -14198,6 +14210,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               context,
               nukoSafetyLines.stoppedPart(context.nukoSafety.selection.model),
             );
+          }
+          const stopped = nukoStoppedPrompt(message);
+          if (
+            stopped !== undefined &&
+            (context.promptEcho === "confirmed" || stopped === context.promptUuid) &&
+            !(yield* Ref.get(interruptedTurns)).has(context.providerTurnId)
+          ) {
+            yield* nukoRecover(live, context, undefined);
+            return true;
           }
           if (nukoIsSafetyStopChatter(message)) return true;
           const { model } = context.nukoSafety.selection;

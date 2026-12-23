@@ -6028,6 +6028,27 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("recovers at the final notice, once, whatever the old process still sends", () =>
+    Effect.gen(function* () {
+      const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness({
+        onClose: (controller, index) => controller.emitAll([...step, ...refusedTurn], index),
+      });
+      yield* send("Send the note.");
+      yield* stop(
+        [...messageSent, called("w", "Write", "w", {}, "refusal"), returned("ran", "w")],
+        [],
+        refusedTurn.slice(0, 3),
+      );
+      assert.include(yield* nextPrompt, "already run: Write");
+      assert.equal(h.claude.interrupts(), 1);
+      assert.equal(h.claude.processCount(), 2);
+      assert.equal((yield* reply()).status, "completed");
+      assert.lengthOf(h.harness.terminals(), 1);
+      assert.lengthOf(h.claude.offers(), 2);
+      assert.include(yield* send("What is next?"), "already run: Write");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("reads the session only after Claude Code has exited", () =>
     Effect.gen(function* () {
       const waiting = yield* Deferred.make<void>();

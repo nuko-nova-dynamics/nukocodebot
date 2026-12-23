@@ -30,6 +30,7 @@ const pieces: Record<string, (id: string) => ReadonlyArray<Entry>> = {
     called(id, id, id, {}, "refusal"),
     returned(`${id}-result`, id, { refusalRetry: true }),
   ],
+  refusedRan: (id) => [called(id, id, id, {}, "refusal"), returned(`${id}-result`, id)],
   call: (id) => [called(id, id), returned(`${id}-result`, id)],
   parallel: (id) => [
     called(id, id),
@@ -56,6 +57,9 @@ it("cuts every order of entries after an answer to a whole, unflagged conversati
       reached.add(at);
     const kept = (uuid: string) =>
       reached.has(uuid) || reached.has(byUuid.get(uuid)?.parentUuid ?? "");
+    const refusedRan = order.flatMap((name, index) =>
+      name === "refusedRan" && index > lastCall ? [`${name}${index}`] : [],
+    );
     const named =
       lastCall < 0 ? [] : groups[lastCall]!.filter(({ uuid }) => !uuid.endsWith("result"));
     if (
@@ -64,14 +68,15 @@ it("cuts every order of entries after an answer to a whole, unflagged conversati
       entries.some(
         ({ uuid }) => byUuid.has(`${uuid}-result`) && reached.has(uuid) && !kept(`${uuid}-result`),
       ) ||
-      cut?.tools.join() !== named.map(({ uuid }) => uuid).join()
+      cut?.tools.join() !== [...named.map(({ uuid }) => uuid), ...refusedRan].join()
     )
       wrong.push(order.join(" > "));
   };
   const grow = (order: ReadonlyArray<string>) => {
     check(order, refusal());
+    if (order.length === 5) return;
     check(order, [thinking, ...refusal()]);
-    if (order.length < 5) for (const name of names) grow([...order, name]);
+    for (const name of names) grow([...order, name]);
   };
   grow([]);
   assert.deepEqual(wrong.slice(0, 5), []);
@@ -102,10 +107,22 @@ it("does not take a block of the refused reply for an answer, and names the tool
   assert.deepEqual(cut, { after: "tool", at: "one", tools: ["Write /a.md"], droppedMessage: true });
 });
 
-it("never says a refused call ran", () => {
+it("does not take Claude Code's own interrupt entry for a removed message", () => {
+  const interrupted = said("interrupted", { interruptedByCancel: true });
+  const cut = nukoSafetyCut(transcript(said("one"), ...step, ...refusal(), interrupted));
+  assert.isFalse(cut?.droppedMessage);
+});
+
+it("names a refused call only when it really ran", () => {
   const refused = called("w", "Write", "refused", { file_path: "/b.md" }, "refusal");
-  const entries = [said("one"), ...step, refused, returned("never", "w"), ...refusal()];
-  assert.deepEqual(nukoSafetyCut(transcript(...entries))?.tools, ["Write /a.md"]);
+  const tools = (result: Entry) =>
+    nukoSafetyCut([
+      ...transcript(said("one"), ...step, refused, result, ...refusal()),
+      { type: "api-request-blob", message: returned("copy", "w").message },
+    ])?.tools;
+  assert.deepEqual(tools(returned("not-run", "w", { refusalRetry: true })), ["Write /a.md"]);
+  assert.deepEqual(tools(returned("cut-off", "w", { toolDenialBeforeRun: true })), ["Write /a.md"]);
+  assert.deepEqual(tools(returned("ran", "w")), ["Write /a.md", "Write /b.md"]);
 });
 
 it.each([

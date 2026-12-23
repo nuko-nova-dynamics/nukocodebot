@@ -116,6 +116,11 @@ export function nukoIsSafetyStopChatter(message: SDKMessage): boolean {
   );
 }
 
+export const nukoStoppedPrompt = (message: SDKMessage): string | null | undefined =>
+  message.type === "system" && message.subtype === "model_refusal_no_fallback"
+    ? (message.refused_user_message_uuid ?? null)
+    : undefined;
+
 export const nukoClaudeRetriedStop = (message: SDKMessage): boolean =>
   message.type === "user" &&
   message.parent_tool_use_id === null &&
@@ -156,14 +161,32 @@ export function nukoSafetyCut(
       : field(field(entry, "message"), "model") !== "<synthetic>" && !refused.has(id);
   });
   const answer = accepted < 0 ? undefined : messageIdOf(chain[accepted]!);
-  const tools = entries
-    .filter((entry) => answer !== undefined && messageIdOf(entry) === answer)
-    .flatMap((entry) => field(field(entry, "message"), "content"))
-    .filter((block) => field(block, "type") === "tool_use")
-    .map(toolLabel);
-  const called = tools.length > 0;
+  const callsOf = (ids: ReadonlySet<string>) =>
+    entries
+      .filter((entry) => ids.has(messageIdOf(entry) ?? ""))
+      .flatMap((entry) => field(field(entry, "message"), "content"))
+      .filter((block) => field(block, "type") === "tool_use");
+  const calls = callsOf(new Set(answer === undefined ? [] : [answer]));
+  const called = calls.length > 0;
   const last = called ? chain.findIndex((entry) => messageIdOf(entry) === answer) - 1 : accepted;
   const removed = chain.slice(last + 1);
+  const ran = new Set<unknown>(
+    entries
+      .filter(
+        (entry) =>
+          field(entry, "type") === "user" &&
+          field(entry, "refusalRetry") !== true &&
+          field(entry, "toolDenialBeforeRun") !== true,
+      )
+      .flatMap((entry) => blockIds(entry, "tool_result")),
+  );
+  const refusedHere = removed
+    .flatMap((entry) => messageIdOf(entry) ?? [])
+    .filter((id) => refused.has(id));
+  const tools = [
+    ...calls,
+    ...callsOf(new Set(refusedHere)).filter((block) => ran.has(field(block, "id"))),
+  ].map(toolLabel);
   const point =
     field(chain[last], "isCompactSummary") === true && Array.isArray(preservedUuids)
       ? preservedUuids.at(-1)
@@ -179,6 +202,7 @@ export function nukoSafetyCut(
           field(field(entry, "attachment"), "commandMode") === "prompt" ||
           (field(entry, "type") === "user" &&
             field(entry, "isMeta") !== true &&
+            field(entry, "interruptedByCancel") !== true &&
             blockIds(entry, "tool_result").length === 0),
       ),
   };
