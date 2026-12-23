@@ -1,8 +1,11 @@
 import type { HandoffHistoryItem } from "../orchestration-v2/ProjectionStore.ts";
 
-// Only tool rows are ever left unread, so an unread row is never a message.
+type UnreadToolRow = Extract<HandoffHistoryItem, { readonly unread: true }>;
+
+const isUnreadToolRow = (item: HandoffHistoryItem): item is UnreadToolRow => "unread" in item;
+
 const nukoTypedByPerson = (item: HandoffHistoryItem): boolean =>
-  "unread" in item ||
+  isUnreadToolRow(item) ||
   item.type !== "user_message" ||
   item.idleCompaction !== undefined ||
   (item.createdBy === "user" &&
