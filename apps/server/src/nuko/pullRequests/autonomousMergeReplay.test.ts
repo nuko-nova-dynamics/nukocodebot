@@ -1358,9 +1358,16 @@ describe("preAction redundant_merge_ask guard", () => {
     if (unfixed.ok) throw new Error("A card about an unfinished PR was posted.");
     expect(unfixed.message).toContain("Fix those things");
     expect(ask(12, "No auto-merge on this one.").ok).toBe(true);
-    for (const said of ["Ask me before you merge.", "Ask me whether to merge this PR."])
+    for (const said of [
+      "Ask me before you merge.",
+      "Ask me whether to merge this PR.",
+      "Ask me before this gets merged.",
+      "Ask me before you hit merge.",
+      "Check with me before merging.",
+    ])
       expect(ask(99, said).ok, said).toBe(true);
-    expect(ask(99, "Check CI before you merge.").ok).toBe(false);
+    for (const said of ["Check CI before you merge.", "Check CI before merging."])
+      expect(ask(99, said).ok, said).toBe(false);
     clearTurnObservationsForTest();
   });
 
