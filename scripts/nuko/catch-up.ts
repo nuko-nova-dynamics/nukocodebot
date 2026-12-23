@@ -460,7 +460,7 @@ await job(
     const last = NodeFS.existsSync(lastFile) ? json<Result>(lastFile) : undefined;
     const done = !dryRun && last?.cycle === cycle && last.status !== "skipped";
     const tried = NodeFS.existsSync(triesFile)
-      ? json<{ cycle: string; tries: number }>(triesFile)
+      ? json<{ cycle: string; tries: number; last?: boolean }>(triesFile)
       : undefined;
     let tries = tried?.cycle === cycle ? tried.tries : 0;
     let trying = false;
@@ -1079,6 +1079,10 @@ await job(
       NodeFS.rmSync(state.scratch, { recursive: true, force: true });
       NodeFS.unlinkSync(stateFile);
     } catch (error) {
+      const noTimerRunLeft =
+        (tried?.cycle === cycle && tried.last === true) ||
+        new Date().getHours() >= hourOfLastTimerStart;
+      if (agentWork && terminal && !(error instanceof Skip) && noTimerRunLeft) result.gaveUp = true;
       if (!trying || !lastTry || !(error instanceof Error)) throw error;
       const known = error.constructor === Error || error instanceof Skip;
       throw giveUp(error, known ? error.message : "See the last recorded step.");

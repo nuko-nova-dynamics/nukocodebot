@@ -242,7 +242,7 @@ registerHooks({
   };
 }
 
-async function reviewAndPublish(box, thread) {
+async function approveReview(box, thread) {
   const prepared = await box.agent(thread, "prepare");
   NodeAssert.match(prepared.stdout, /"verified":true/);
   const refused = await box.agent(thread, "publish");
@@ -276,8 +276,6 @@ async function reviewAndPublish(box, thread) {
     "medium",
   );
   NodeAssert.equal(recorded.status, 0, recorded.stderr);
-  const published = await box.agent(thread, "publish");
-  NodeAssert.equal(published.status, 0, published.stderr);
 }
 
 NodeTest.test(
@@ -302,7 +300,9 @@ NodeTest.test(
       [],
     );
 
-    await reviewAndPublish(box, "agent-2");
+    await approveReview(box, "agent-2");
+    const published = await box.agent("agent-2", "publish");
+    NodeAssert.equal(published.status, 0, published.stderr);
     NodeAssert.equal(box.shared(), "nuko and upstream");
     NodeAssert.equal(box.lockfile(), "regenerated");
     NodeAssert.equal(box.last().status, "ok");
@@ -434,6 +434,28 @@ NodeTest.test(
     write(box.vpFails, "run nuko:rebrand");
     await box.timer();
     NodeAssert.equal(box.started(), 3);
+  },
+);
+
+NodeTest.test(
+  "a publish that fails for the last try's agent ends the night with a notice",
+  posix,
+  async (t) => {
+    const box = await night(t);
+    await box.firstAgentStops();
+    write(box.online, "");
+    const triesFile = NodePath.join(box.folder, "tries.json");
+    write(triesFile, JSON.stringify({ ...json(triesFile), tries: 5 }));
+    await box.timer();
+    NodeAssert.equal(box.started(), 2);
+    await approveReview(box, "agent-2");
+    write(box.at("origin.git/hooks/pre-receive"), "#!/bin/bash\nexit 1\n", 0o755);
+    await box.agent("agent-2", "publish");
+    const { status, gaveUp } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    const notices = NodeFS.readdirSync(box.at("maintenance-failures"));
+    NodeAssert.equal(json(box.at("maintenance-failures", notices[0])).gaveUp, true);
+    NodeAssert.equal(box.published(), false);
   },
 );
 
