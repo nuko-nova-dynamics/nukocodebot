@@ -21,8 +21,7 @@ const restarts = [
   Story.advance("5 seconds"),
 ];
 const resumes = Story.turnStarts(worker, /Continue where you left off/);
-const resumesInAMinute = [
-  ...restarts,
+const resumeFails = [
   ...resumes,
   Story.emit(
     Provider.turnFailed(worker, {
@@ -33,6 +32,7 @@ const resumesInAMinute = [
   ),
   Story.advance("5 seconds"),
 ];
+const resumesInAMinute = [...restarts, ...resumeFails];
 const aMinuteLater = Story.advance("1 minute");
 const runs = (text: RegExp) => [
   ...Story.turnStarts(worker, text),
@@ -59,6 +59,20 @@ describe("messages caught by a restart", () => {
       ...resumes,
       Story.emit(Provider.turnCompleted(worker)),
       ...runs(/And the footer/),
+    ),
+  );
+
+  it.effect("#266 when every try to resume fails, the waiting message still runs by itself", () =>
+    Story.make({ name: "restart-gives-up", continueThreadsAfterServerUpdate: true })(
+      Story.runningTurn(worker, "Build the page"),
+      ...resumesInAMinute,
+      Story.when(Thread.send(worker, "And the footer")),
+      aMinuteLater,
+      ...resumeFails,
+      Story.advance("3 minutes"),
+      ...resumeFails,
+      ...runs(/And the footer/),
+      Story.projection(worker, ({ runs }) => assert.notInclude(states(runs), "queued:held")),
     ),
   );
 
