@@ -1453,6 +1453,21 @@ export const extractTrustedScorecardMetrics = (
   return out;
 };
 
+const withoutWordScore = (improvement: RsiImprovement): RsiImprovement => {
+  if (improvement.domain !== "behavior" || !improvement.targetArtifact.startsWith("hypothesis:"))
+    return improvement;
+  const drop = (metrics: RsiImprovement["baselineMetrics"]) => {
+    if (metrics === null) return null;
+    const { behavior_live_policy_quality: _wordScore, ...rest } = metrics;
+    return rest;
+  };
+  return {
+    ...improvement,
+    baselineMetrics: drop(improvement.baselineMetrics),
+    candidateMetrics: drop(improvement.candidateMetrics),
+  };
+};
+
 export const evaluateCapabilityNonInferiority = (
   improvement: RsiImprovement,
 ): {
@@ -1753,7 +1768,7 @@ export const checkRsiAdoptionGate = Effect.fn("NukoRsi.checkAdoptionGate")(funct
         reason: "Quantitative evaluation deltaScore is required before adoption.",
       };
     }
-    const nonInferiority = evaluateCapabilityNonInferiority(improvement);
+    const nonInferiority = evaluateCapabilityNonInferiority(withoutWordScore(improvement));
     if (!nonInferiority.nonDegraded) {
       return {
         allowed: false as const,

@@ -2376,7 +2376,10 @@ describe("RsiService persistent lifecycle", () => {
         yield* rsi.reconcile();
         assert.lengthOf(yield* chat.openQuestions(BOT_A), 0);
         const firstCardId = yield* ask(propA.title);
-        assert.include((yield* Effect.flip(ask(propA.title))).message, "These wait: none");
+        assert.include(
+          (yield* Effect.flip(ask(propA.title))).message,
+          "has not answered the last card",
+        );
         yield* rsi.reconcile();
         const openAfterReconcile = yield* chat.openQuestions(BOT_A);
         assert.lengthOf(openAfterReconcile, 1);

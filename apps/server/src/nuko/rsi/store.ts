@@ -1647,31 +1647,6 @@ export const bumpImprovementApprovalRevision = Effect.fn("NukoRsi.bumpImprovemen
   },
 );
 
-export const bumpImprovementApprovalRevisionForCard = Effect.fn(
-  "NukoRsi.bumpImprovementApprovalRevisionForCard",
-)(function* (
-  sql: SqlClient.SqlClient,
-  input: {
-    readonly botThreadId: ThreadId;
-    readonly improvementId: string;
-    readonly expectedRevision: number;
-    readonly expectedQuestionId: string;
-  },
-) {
-  const rows = yield* sql<{ readonly approval_revision: number }>`
-    UPDATE nuko_rsi_improvements
-    SET approval_revision = COALESCE(approval_revision, 1) + 1,
-        approval_question_id = NULL
-    WHERE id = ${input.improvementId}
-      AND bot_thread_id = ${input.botThreadId}
-      AND stage = 'verified'
-      AND approval_revision = ${input.expectedRevision}
-      AND approval_question_id = ${input.expectedQuestionId}
-    RETURNING approval_revision
-  `;
-  return rows[0]?.approval_revision ?? null;
-});
-
 export const bumpImprovementRollbackRevision = Effect.fn("NukoRsi.bumpImprovementRollbackRevision")(
   function* (
     sql: SqlClient.SqlClient,

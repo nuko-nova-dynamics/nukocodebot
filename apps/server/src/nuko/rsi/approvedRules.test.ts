@@ -101,15 +101,16 @@ const idea = Effect.fn("idea")(function* (bot: Bot, cause: CorrectionCause) {
   yield* sql`INSERT INTO nuko_rsi_weaknesses (id, bot_thread_id, domain, source, title, evidence,
       fingerprint, severity, frequency, status, created_at, updated_at)
     VALUES (${`wk-${bot}-${cause}`}, ${idOf(bot)}, 'behavior', 'correction',
-      'Owner correction: did not check first', 'seen', ${`owner_correction:${cause}`}, 4, 3,
+      'seen', 'seen', ${`owner_correction:${cause}`}, 4, 3,
       'targeted', ${at}, ${at})`;
   yield* sql`INSERT INTO nuko_rsi_improvements (id, bot_thread_id, weakness_id, domain, stage,
       risk_tier, title, hypothesis, target_artifact, change_summary, change_payload_json,
-      candidate_metrics_json, holdout_passed, delta_score, requires_owner_approval,
+      baseline_metrics_json, candidate_metrics_json, holdout_passed, delta_score, requires_owner_approval,
       verifier_verdict, verifier_thread_id, verifier_model, created_at, updated_at)
     VALUES (${id}, ${idOf(bot)}, ${`wk-${bot}-${cause}`}, 'behavior', 'verified', 'guarded',
       ${title}, ${rule}, ${targetArtifact}, ${rule}, ${JSON.stringify({ text: rule })},
-      '{"behavior_active_sig":1}', 1, 0.058, 1, 'approved', 'judge', 'ember', ${at}, ${at})`;
+      '{"behavior_live_policy_quality":0.85}',
+      '{"behavior_live_policy_quality":0.79,"behavior_active_sig":1}', 1, 0.058, 1, 'approved', 'judge', 'ember', ${at}, ${at})`;
   yield* sql`INSERT INTO nuko_rsi_experiment_ledger (id, experiment_id, bot_thread_id,
       domain, target_artifact, hypothesis_key, change_payload_hash, verdict, evidence_summary,
       reopen_condition, evidence_watermark, created_at)
@@ -190,8 +191,10 @@ it.effect("an upgraded database: 15 ideas, one message, one card, one yes, one r
       assert.deepEqual(yield* stages, { adopted: 3, verified: 12, rejected: 1 });
       assert.lengthOf(yield* openCards, 0);
 
-      assert.isTrue(yield* reportApprovedRules(sql, START));
-      assert.isFalse(yield* reportApprovedRules(sql, START + 3 * 86_400_000));
+      assert.isTrue(yield* reportApprovedRules(sql, yield* rsi.approvedRules(), START));
+      assert.isFalse(
+        yield* reportApprovedRules(sql, yield* rsi.approvedRules(), START + 3 * 86_400_000),
+      );
       const wakes = yield* sql<{ readonly bot_thread_id: string; readonly text: string }>`
         SELECT bot_thread_id, text FROM nuko_bot_wakes`;
       assert.deepEqual(
@@ -203,7 +206,7 @@ it.effect("an upgraded database: 15 ideas, one message, one card, one yes, one r
         '"Compare the result with the request" for Avery, Desk, Mail, Shop, Site',
       );
 
-      const titles = (yield* waitingRules(sql)).map(({ title }) => title);
+      const titles = (yield* rsi.approvedRules()).map(({ title }) => title);
       assert.lengthOf(titles, 4);
       const refused = yield* rsi.askAboutRules(idOf("shop"), titles).pipe(Effect.flip);
       assert.include(refused.message, "Only the chief-of-staff Bot");
@@ -213,7 +216,12 @@ it.effect("an upgraded database: 15 ideas, one message, one card, one yes, one r
       assert.include(card!.question, "• Check facts at their source (Desk, Shop)");
       assert.notMatch(card!.question + wakes[0]!.text, /imp-|rsi:|%|ember|holdout|hypothesis/iu);
 
-      assert.strictEqual((yield* answer(questionId, 0)).status, "applied");
+      const wait = yield* rsi.askAboutRules(CHIEF, titles).pipe(Effect.flip);
+      assert.include(wait.message, "has not answered the last card");
+      const yes = yield* answer(questionId, 0);
+      assert.strictEqual(yes.status, "applied");
+      assert.match(yes.note!, /^applied for every Bot on the card: "[^.]+"\.$/u);
+      assert.include((yield* answer(questionId, 0)).note, "already carried out. applied:");
       assert.deepEqual(yield* stages, { adopted: 15, rejected: 1 });
       const rules = Effect.map(rsi.getBotSnapshot(idOf("shop")), ({ behaviorPolicy }) =>
         behaviorPolicy.strategies.map(({ rule }) => rule),
@@ -288,5 +296,90 @@ it.effect("the judge reads what the Bot is already told: its own, learned and sh
         assert.include(before, text);
       assert.include(candidate, lessonFor("asked_again").rule);
     }).pipe(Effect.scoped),
+  ),
+);
+
+it.effect("a rule that a yes could not apply never reaches the chief", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      const sql = yield* SqlClient.SqlClient;
+      const strategies = [
+        "Name the branch in each handoff.",
+        "Quote prices with their currency.",
+        "Attach a screenshot to visual work.",
+        "Write dates with the weekday.",
+        "Group small fixes into a batch.",
+        "Keep invoices in the billing folder.",
+        "Reply in the language of the email.",
+        "List open tasks by deadline.",
+        "Link the ticket in every report.",
+      ].map((rule, index) => ({
+        id: `known-${index}`,
+        area: "planning",
+        rule,
+        evidenceCount: 9,
+        helpfulCount: 9,
+        verified: true,
+      }));
+      yield* sql`INSERT INTO nuko_rsi_policy_versions (id, bot_thread_id, policy_kind, version,
+          policy_json, reason, active, created_at)
+        VALUES ('p1', ${idOf("shop")}, 'behavior', 1,
+          ${JSON.stringify({ maxActiveStrategies: 10, maxTotalStrategyChars: 1800, strategies })},
+          'known', 1, ${at})`;
+      yield* idea("shop", "asked_again");
+      yield* idea("shop", "not_as_asked");
+      const failed = yield* idea("site", "asked_again");
+      yield* sql`UPDATE nuko_rsi_improvements SET holdout_passed = 0 WHERE id = ${failed}`;
+      const offered = yield* rsi.approvedRules();
+      assert.deepEqual(
+        offered.map(({ bots }) => bots),
+        [["Shop"]],
+      );
+      assert.deepEqual(yield* stages, { verified: 2, rejected: 1 });
+      const { questionId } = yield* rsi.askAboutRules(CHIEF, [offered[0]!.title]);
+      assert.notInclude((yield* answer(questionId, 0)).note, "not saved");
+      const { behaviorPolicy } = yield* rsi.getBotSnapshot(idOf("shop"));
+      assert.include(
+        behaviorPolicy.strategies.filter((one) => one.retiredAt == null).map(({ rule }) => rule),
+        offered[0]!.rule,
+      );
+    }),
+  ),
+);
+
+it.effect("a protected change needs its own card, and only the named chief hears of any", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* idea("shop", "asked_again");
+      yield* oldCard("site", "stale_facts", "open");
+      yield* sql`UPDATE nuko_rsi_improvements SET title = 'Raise the daily limit',
+        change_summary = 'Raise the daily limit to $20.', change_payload_json = '{"dailyUsdBudget":20}',
+        target_artifact = 'budget:dailyUsdBudget', domain = 'meta_rsi',
+        risk_tier = 'protected_control', baseline_metrics_json = NULL,
+        candidate_metrics_json = NULL WHERE id = 'imp-site-stale_facts'`;
+      yield* rsi.reconcile();
+      assert.deepEqual(yield* stages, { verified: 2 });
+      const titles = (yield* rsi.approvedRules()).map(({ title }) => title);
+      assert.sameMembers(titles, [lessonFor("asked_again").title, "Raise the daily limit"]);
+      const mixed = yield* rsi.askAboutRules(CHIEF, titles).pipe(Effect.flip);
+      assert.include(mixed.message, 'on a card of its own: "Raise the daily limit"');
+      yield* rsi.askAboutRules(CHIEF, ["Raise the daily limit"]);
+      const [card] = yield* openCards;
+      assert.include(
+        card!.question,
+        "Should Nuko make this change?\n• Raise the daily limit to $20.",
+      );
+
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}
+        WHERE thread_id = ${CHIEF}`;
+      const rules = yield* waitingRules(sql);
+      assert.lengthOf(rules, 1);
+      assert.isFalse(yield* reportApprovedRules(sql, rules, START));
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}`;
+      assert.lengthOf(yield* waitingRules(sql), 0);
+    }),
   ),
 );

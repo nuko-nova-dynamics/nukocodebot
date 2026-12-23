@@ -36,8 +36,11 @@ export const loopDaemon = Layer.effectDiscard(
       const nowMs = yield* Clock.currentTimeMillis;
       yield* reportSilentStages(sql, nowMs);
       yield* reportMergeQuestions(sql, nowMs);
-      yield* reportApprovedRules(sql, nowMs);
       yield* clearWeaknessBacklog(sql, nowMs);
+    });
+    const tell = Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      yield* reportApprovedRules(sql, yield* rsi.approvedRules(), nowMs);
     });
     const logged = <A, E>(step: string, effect: Effect.Effect<A, E>) =>
       effect.pipe(
@@ -49,6 +52,7 @@ export const loopDaemon = Layer.effectDiscard(
       logged("record card outcomes", cards).pipe(
         Effect.andThen(logged("read corrections", read)),
         Effect.andThen(logged("check its own stages", check)),
+        Effect.andThen(logged("tell the chief about approved rules", tell)),
         Effect.repeat(Schedule.spaced(EVERY)),
       ),
     );

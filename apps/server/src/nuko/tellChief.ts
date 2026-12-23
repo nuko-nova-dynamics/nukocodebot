@@ -6,11 +6,12 @@ import { makeBotWakeBatch } from "./botWakeBatch.ts";
 
 export const DAY_MS = 86_400_000;
 
-export const chiefBot = (sql: SqlClient.SqlClient) =>
+export const chiefBot = (sql: SqlClient.SqlClient, named = false) =>
   sql<{ readonly thread_id: string }>`
     SELECT thread_id FROM orchestration_v2_projection_threads
     WHERE deleted_at IS NULL AND archived_at IS NULL
       AND json_extract(payload_json, '$.botConfig.enabled') = 1
+      AND (${named ? 0 : 1} OR json_extract(payload_json, '$.botConfig.chief') = 1)
     ORDER BY json_extract(payload_json, '$.botConfig.chief') = 1 DESC,
       json_extract(payload_json, '$.pinned') = 1 DESC, created_at ASC
     LIMIT 1
@@ -32,10 +33,11 @@ export const tellChief = Effect.fn("Nuko.tellChief")(function* (
     readonly nowMs: number;
     readonly everyMs: number;
     readonly outcome?: "failed" | "updated";
+    readonly named?: true;
   },
 ) {
   yield* ensureTold(sql);
-  const to = yield* chiefBot(sql);
+  const to = yield* chiefBot(sql, input.named);
   if (to === null) return false;
   const due = yield* sql<{ readonly subject: string }>`
     INSERT INTO nuko_rsi_loop_checks (subject, told_at) VALUES (${input.subject}, ${input.nowMs})

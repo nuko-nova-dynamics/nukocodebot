@@ -1633,7 +1633,9 @@ it.effect(
       );
       assert.isTrue(
         sentTexts.some((text) =>
-          text.includes('Nuko: applied "Ask before changing protected RSI controls" for Avery.'),
+          text.includes(
+            'Nuko: applied for every Bot on the card: "Ask before changing protected RSI controls".',
+          ),
         ),
       );
 
@@ -1689,7 +1691,7 @@ it.effect(
         "rejected",
       );
       assert.isTrue(
-        sentTexts.some((text) => text.includes('Nuko: dropped "Raise daily USD limit" for Avery.')),
+        sentTexts.some((text) => text.includes('Nuko: dropped: "Raise daily USD limit".')),
       );
 
       // Card C: Alex dismisses -> the candidate keeps waiting.
