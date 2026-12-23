@@ -62,7 +62,12 @@ export interface MergeGateInput {
   readonly files: ReadonlyArray<MergeGateFile>;
   /** GitHub's count; more than `files` holds means some files were not listed. */
   readonly changedFiles: number;
-  readonly checks: ReadonlyArray<{ readonly name: string; readonly outcome: string }>;
+  readonly checks: ReadonlyArray<{
+    readonly name: string;
+    readonly outcome: string;
+    readonly createdAt?: string;
+  }>;
+  readonly baseChangedAt?: string;
   /**
    * The repository runs CI (Actions workflows, or any check or status on its base branch); null
    * when that could not be read.
@@ -398,11 +403,18 @@ const isUiFile = (path: string): boolean => UI_FILE.test(path) && !TEST_UI_FILE.
 const WAITING = new Set(["pending", "expected", "queued", "in_progress", "waiting", "requested"]);
 
 /** A required status on the head: success only when every check or status by that name succeeded. */
-const requiredStatusState = (checks: MergeGateInput["checks"], name: string): string => {
-  const outcomes = checks
-    .filter((check) => check.name === name)
+const requiredStatusState = (
+  { checks, baseChangedAt = "" }: Pick<MergeGateInput, "checks" | "baseChangedAt">,
+  name: string,
+): string => {
+  const named = checks.filter((check) => check.name === name);
+  const outcomes = named
+    .filter(({ createdAt = "" }) => baseChangedAt === "" || createdAt > baseChangedAt)
     .map((check) => check.outcome.toLowerCase());
-  if (outcomes.length === 0) return "missing";
+  if (outcomes.length === 0)
+    return named.length === 0
+      ? "missing"
+      : "from before the base branch changed (close and reopen the pull request to run it again)";
   if (outcomes.every((outcome) => outcome === "success")) return "success";
   return outcomes.find((outcome) => outcome !== "success" && !WAITING.has(outcome)) ?? "pending";
 };
@@ -511,7 +523,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     // Only GitHub's own record of the head counts, with or without CI; the proof cannot stand in.
     const head = input.headSha.slice(0, 12) || "an unknown commit";
     for (const name of input.localChecksPolicy.value.requiredStatuses) {
-      const state = requiredStatusState(input.checks, name);
+      const state = requiredStatusState(input, name);
       if (state !== "success")
         fix(
           `${requiredStatusLabel(name)} has not passed on ${head}: ${name} is ${state}.${requiredStatusFix(name)}`,

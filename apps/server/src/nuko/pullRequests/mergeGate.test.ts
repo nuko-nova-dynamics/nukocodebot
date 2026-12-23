@@ -317,6 +317,37 @@ describe("nukoMergeGate", () => {
     );
   });
 
+  it("does not count GitHub's tests from before the pull request changed its base", () => {
+    const read = (retargeted: ReadonlyArray<object>, runAt: string) => {
+      const run = (name: string) => ({
+        __typename: "CheckRun",
+        name,
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        checkSuite: { createdAt: runAt },
+      });
+      const contexts = { nodes: [run("Check"), run("nuko/regression-suite")] };
+      const pullRequest = {
+        timelineItems: { nodes: retargeted },
+        commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] },
+      };
+      const { checks, baseChangedAt } = parsePullRequestQuery(
+        JSON.stringify({ data: { repository: { pullRequest } } }),
+      );
+      return nukoMergeGate({
+        ...serverChange,
+        checks,
+        ...(baseChangedAt === undefined ? {} : { baseChangedAt }),
+      });
+    };
+    const moved = [{ createdAt: "2026-12-22T09:00:00Z" }];
+    const stale = read(moved, "2026-12-22T08:59:00Z");
+    expect(stale.autoMerge).toBe(false);
+    expect(stale.reasons.join(" ")).toContain("Check is from before the base branch changed");
+    expect(read(moved, "2026-12-22T09:01:00Z").autoMerge).toBe(true);
+    expect(read([], "2026-12-22T08:59:00Z").autoMerge).toBe(true);
+  });
+
   it("checks both ends of a rename, so a migration moved out of its folder still counts", () => {
     const moved = nukoMergeGate({
       ...lowRisk,
