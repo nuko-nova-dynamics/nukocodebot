@@ -14168,7 +14168,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 turnInput.providerThread,
                 yield* queryRunner.allocateSessionId,
               ),
-              nativeMetadata: metadata,
+              nativeMetadata: {
+                ...metadata,
+                nukoEarlierSessions: [
+                  ...(metadata.nukoEarlierSessions ?? []),
+                  resolveAdoptedNativeThreadId(yield* getNativeThreadId(turnInput.providerThread)),
+                ],
+              },
             },
           };
           return clean;
@@ -19406,6 +19412,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           Effect.orElseSucceed(() => undefined),
         );
 
+        // nuko: a rollback or fork target can be in a session a safety stop set aside.
+        const nukoSessionHolding = Effect.fnUntraced(function* (
+          providerThread: OrchestrationV2ProviderThread,
+          nativeThreadId: string,
+          cursor: string,
+        ) {
+          const earlier = providerThread.nativeMetadata?.nukoEarlierSessions ?? [];
+          const sessions = [...earlier, nativeThreadId];
+          for (let index = sessions.length - 1; index >= 0; index--) {
+            const held = yield* resolveCopiedCursor(sessions[index]!, cursor);
+            if (held !== undefined)
+              return { id: sessions[index]!, cursor: held, earlier: earlier.slice(0, index) };
+          }
+          return { id: nativeThreadId, cursor, earlier };
+        });
+
         const discardPreparedCompaction = Effect.fn("ClaudeAdapter.discardPreparedCompaction")(
           function* (prepared: ProviderAdapter.ProviderAdapterPreparedCompaction) {
             if (prepared.nativeThreadId === prepared.sourceNativeThreadId) return;
@@ -20429,15 +20451,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               deliveredAppContext.set(resolveAdoptedNativeThreadId(nativeThreadId), new Map());
               const now = yield* DateTime.now;
               const recordedCursor = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
-              const resumeSessionAt =
+              const nukoHeld =
                 recordedCursor === null
                   ? null
-                  : ((yield* resolveCopiedCursor(nativeThreadId, recordedCursor)) ??
-                    recordedCursor);
+                  : yield* nukoSessionHolding(
+                      rollbackInput.providerThread,
+                      nativeThreadId,
+                      recordedCursor,
+                    ); // nuko:
+              const resumeSessionAt = nukoHeld?.cursor ?? null; // nuko:
               // A turn rollback without a cursor has nothing native to remove.
               if (rollbackInput.target.type === "thread_start" || resumeSessionAt !== null) {
                 yield* undoRemovedAutoMemoryWrites({
-                  nativeThreadId,
+                  nativeThreadId: nukoHeld?.id ?? nativeThreadId, // nuko:
                   providerThread: rollbackInput.providerThread,
                   cursorUuid: resumeSessionAt,
                 });
@@ -20468,14 +20494,26 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 };
               }
 
-              const { claudeDeliveredAppContext: _delivered, ...nativeMetadata } =
-                rollbackInput.providerThread.nativeMetadata ?? {};
+              const {
+                claudeDeliveredAppContext: _delivered,
+                nukoSafetyStop: _stop,
+                nukoEarlierSessions: _earlier, // nuko: a rewind leaves the stop behind
+                ...nativeMetadata
+              } = rollbackInput.providerThread.nativeMetadata ?? {};
+              const nukoEarlier = nukoHeld?.earlier ?? _earlier ?? []; // nuko:
               return {
                 providerThread: {
-                  ...rollbackInput.providerThread,
+                  ...(nukoHeld === null || nukoHeld.id === nativeThreadId
+                    ? rollbackInput.providerThread
+                    : adoptProviderThread(rollbackInput.providerThread, nukoHeld.id)), // nuko:
                   ...(rollbackInput.providerThread.nativeMetadata === null
                     ? {}
-                    : { nativeMetadata }),
+                    : {
+                        nativeMetadata: {
+                          ...nativeMetadata,
+                          ...(nukoEarlier.length === 0 ? {} : { nukoEarlierSessions: nukoEarlier }),
+                        },
+                      }), // nuko:
                   providerSessionId: input.providerSessionId,
                   nativeConversationHeadRef:
                     resumeSessionAt === null
@@ -20519,17 +20557,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const sourceNativeThreadId = yield* getNativeThreadId(forkInput.sourceProviderThread);
               yield* closeLiveQueryForNativeThread(sourceNativeThreadId);
               const recordedCursor = yield* resolveClaudeForkUpToMessageId(forkInput);
-              const upToMessageId =
+              const nukoHeld =
                 recordedCursor === undefined
                   ? undefined
-                  : ((yield* resolveCopiedCursor(sourceNativeThreadId, recordedCursor)) ??
-                    recordedCursor);
+                  : yield* nukoSessionHolding(
+                      forkInput.sourceProviderThread,
+                      sourceNativeThreadId,
+                      recordedCursor,
+                    ); // nuko:
+              const upToMessageId = nukoHeld?.cursor; // nuko:
               // A moved project still has its transcript under the original cwd.
               // Let the SDK find the session by ID within this Claude home.
               const forkOptions: ForkSessionOptions =
                 upToMessageId === undefined ? {} : { upToMessageId };
               const forked = yield* queryRunner.forkSession({
-                sessionId: sourceNativeThreadId,
+                sessionId: nukoHeld?.id ?? sourceNativeThreadId, // nuko:
                 options: forkOptions,
                 environment: adapterOptions.environment,
                 threadId: forkInput.targetThreadId,

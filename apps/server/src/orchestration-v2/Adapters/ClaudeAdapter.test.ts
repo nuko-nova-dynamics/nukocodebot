@@ -6017,6 +6017,87 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("rolls back and forks to turns in a conversation that was set aside", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const environment = yield* savedClaudeHome();
+      const replacement = "22222222-2222-4222-8222-222222222222";
+      const cursor = "aaaaaaaa-0000-4000-8000-000000000001";
+      yield* fileSystem.writeFileString(
+        path.join(
+          environment.CLAUDE_CONFIG_DIR,
+          "projects",
+          "-workspace",
+          `${NATIVE_SESSION}.jsonl`,
+        ),
+        `${encodeJsonString({
+          type: "assistant",
+          uuid: cursor,
+          parentUuid: null,
+          sessionId: NATIVE_SESSION,
+          cwd: "/workspace",
+          isSidechain: false,
+          timestamp: "2026-12-23T00:00:00.000Z",
+          message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+        })}\n`,
+      );
+      const h = yield* makeClaudeHarness({
+        environment,
+        modelSelection: chosen,
+        query: {
+          onForkSession: () => Effect.succeed({ sessionId: "forked", headMessageId: "head" }),
+        },
+      });
+      const now = yield* DateTime.now;
+      const providerThread: OrchestrationV2ProviderThread = {
+        ...h.providerThread,
+        nativeThreadRef: {
+          driver: ClaudeAdapter.CLAUDE_PROVIDER,
+          nativeId: replacement,
+          strength: "strong",
+        },
+        nativeMetadata: { nukoEarlierSessions: [NATIVE_SESSION], nukoSafetyStop: "history" },
+      };
+      const providerTurn = {
+        id: ProviderTurnId.make("provider-turn-set-aside"),
+        providerThreadId: providerThread.id,
+        nodeId: NodeId.make("node-set-aside"),
+        runAttemptId: RunAttemptId.make("attempt-set-aside"),
+        nativeTurnRef: {
+          driver: ClaudeAdapter.CLAUDE_PROVIDER,
+          nativeId: cursor,
+          strength: "weak",
+        },
+        ordinal: 1,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+      } as const;
+      yield* h.runtime.forkThread({
+        sourceProviderThread: providerThread,
+        targetThreadId: ThreadId.make("thread-fork-set-aside"),
+        providerTurnId: providerTurn.id,
+        sourceProviderTurns: [providerTurn],
+      });
+      assert.equal(h.claude.forkCalls().at(-1)?.sessionId, NATIVE_SESSION);
+
+      const rolledBack = yield* h.runtime.rollbackThread({
+        providerThread,
+        target: {
+          type: "provider_turn",
+          checkpointId: CheckpointId.make("checkpoint-set-aside"),
+          appRunOrdinal: 1,
+          providerTurn,
+        },
+        providerThreadTurns: [providerTurn],
+      });
+      yield* h.startTurn("Go on.", { providerThread: rolledBack.providerThread });
+      assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, cursor);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("starts clean after two messages in a row are stopped", () =>
     Effect.gen(function* () {
       const { h, nextPrompt } = yield* makeSafetyHarness;

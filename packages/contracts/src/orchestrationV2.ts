@@ -1445,6 +1445,7 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   /** MCP app notes already in the Claude session's history: note key to a digest of its text. */
   claudeDeliveredAppContext: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   nukoSafetyStop: Schema.optional(Schema.Literals(["message", "history"])), // nuko: what the safety filter stopped last
+  nukoEarlierSessions: Schema.optional(Schema.Array(TrimmedNonEmptyString)), // nuko: Claude sessions a safety stop set aside, oldest first
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
