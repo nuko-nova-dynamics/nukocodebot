@@ -32,14 +32,13 @@ export const readMessage = (payload: string): SaidMessage | null => {
   const message = Option.getOrNull(decodeMessage(payload));
   if (message === null) return null;
   const { id, text, createdAt, createdBy, scheduledTaskId } = message;
-  const scheduled = scheduledTaskId !== undefined;
   return {
     id,
     text,
     at: DateTime.toEpochMillis(createdAt),
-    byOwner: nukoIsOwnerMessage(message) || (scheduled && createdBy === "user"),
+    byOwner: nukoIsOwnerMessage(message),
     fromAgent:
-      !scheduled &&
+      scheduledTaskId === undefined &&
       (createdBy === "agent" ||
         message.senderThreadId !== undefined ||
         message.linkedSender !== undefined),

@@ -101,17 +101,27 @@ const run = <A, E>(test: Effect.Effect<A, E, SqlClient.SqlClient>) =>
     Effect.provide(SqlitePersistence.layerMemory),
   );
 
-it.effect("own_words: the owner's message or scheduled prompt, not an agent's private tone", () =>
+it.effect("own_words: the owner's message, not an agent's private tone", () =>
   run(
     Effect.gen(function* () {
       yield* thread("own", 9, { createdBy: "user" });
       yield* turn("own", 12, SECRET);
-      yield* thread("scheduled", 9, { createdBy: "user" });
-      yield* turn("scheduled", 12, SECRET, {
-        message: { creationSource: "server", scheduledTaskId: "task:a" },
-      });
       yield* worker("briefed", 9, "Keep this confidential and fix the form.", "I told nobody.");
-      assert.deepEqual(yield* hidden, { own: "own_words", scheduled: "own_words", briefed: null });
+      assert.deepEqual(yield* hidden, { own: "own_words", briefed: null });
+    }),
+  ),
+);
+
+it.effect("a long scheduled prompt that contains the word private hides nothing", () =>
+  run(
+    Effect.gen(function* () {
+      const step = "Read the open tasks, then write a short report for the owner.";
+      const prompt = `${`${step} `.repeat(200)}Keep this private: never paste a key. ${step}`;
+      yield* thread("scheduled", 9, { createdBy: "user" });
+      yield* turn("scheduled", 10, prompt, { message: { scheduledTaskId: "task:a" } });
+      yield* worker("during", 10);
+      yield* worker("shares-words", 12, step);
+      assert.deepEqual(yield* hidden, { scheduled: null, during: null, "shares-words": null });
     }),
   ),
 );
