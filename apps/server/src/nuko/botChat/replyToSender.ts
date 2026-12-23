@@ -33,6 +33,7 @@ import {
   type EffectOutboxV2Shape,
   type PendingOrchestrationEffectV2,
 } from "../../orchestration-v2/EffectOutbox.ts";
+import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
@@ -176,6 +177,7 @@ type Request = {
   readonly askingRuns: NukoAskingRun[];
   ownerAsked?: true;
   readonly sharedTurn?: boolean;
+  readonly later?: boolean;
   readonly parts: string[];
   progress?: string;
   withheld?: true;
@@ -420,7 +422,12 @@ export const nukoWakeBotReplies = (
  * retries, when a send fails; sends that went through replay under their ids and are not repeated.
  */
 export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
-  function* (threads: Threads, botThreadId: ThreadId, runId: RunId) {
+  function* (
+    threads: Threads,
+    botThreadId: ThreadId,
+    runId: RunId,
+    askerHeard: ProjectionStoreV2Shape["nukoAskerHeard"] = () => Effect.succeed(false),
+  ) {
     // A failed read fails the effect, so the outbox retries; only a missing or deleted Bot ends it.
     const bot = yield* threads.getThreadShell(botThreadId);
     if (!nukoIsBot(bot) || bot.deletedAt !== null) return;
@@ -501,10 +508,24 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         const request = waiting.get(threadId) ?? {
           asker: { key: nukoAskerKey(threadId), threadId },
           askingRuns: [],
+          later: true,
           parts: [],
         };
         request.askingRuns.push(asking);
         waiting.set(threadId, request);
+      }
+    if (shared || runShows || waiting.size > 1)
+      for (const { asker, askingRuns } of waiting.values()) {
+        const about = { botThreadId: bot.id, turnId: chain.at(-1)!.id, asker, shared };
+        const heard = yield* askerHeard({
+          botThreadId: bot.id,
+          askerThreadId: asker.threadId,
+          askingRunIds: askingRuns.map(({ originRunId }) => originRunId),
+          exceptNoteIds: [true, false].map(
+            (stillWorking) => nukoUnsentAnswerNotice({ ...about, stillWorking }).messageId,
+          ),
+        });
+        if (heard) waiting.delete(asker.threadId);
       }
     const sharedTurn = shared || runShows || waiting.size > 1;
     const lastAnswer = nukoRunAnswerText(
@@ -554,10 +575,18 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         ? `read it with t3_thread_read, threadId ${bot.id}`
         : `read it with t3_thread_read, threadId ${bot.id}, environmentId ${linked.environmentId}`;
     // A turn of only tool calls still ends, and the thread that asked still needs to hear it did.
-    const textFor = (asker: NukoAsker, reply: string | undefined, progress: string | undefined) => {
+    const textFor = (
+      asker: NukoAsker,
+      reply: string | undefined,
+      progress: string | undefined,
+      later: boolean,
+    ) => {
       const recipientId = asker.key;
       const read = readFor(asker);
       const how = startedBy === recipientId ? "started" : "joined";
+      const turn = later
+        ? "a later turn that came from your message"
+        : `the turn your message ${how}`;
       const wrote = reply ?? progress;
       if (stillWorking)
         return wrote === undefined
@@ -572,11 +601,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           turnItems.filter((item) => item.runId === run.id),
         ) !== undefined
       )
-        return `${bot.title} finished the turn your message ${how}. It also answered other requests in it, so ${read}.`;
+        return `${bot.title} finished ${turn}. It also answered other requests in it, so ${read}.`;
       if (reply === undefined)
         return sentToAsker(asker).length > 0
-          ? `${bot.title} finished the turn your message ${how} with no written reply beyond what it sent you, so ${read}.`
-          : `${bot.title} finished the turn your message ${how} with no written reply, so ${read}.`;
+          ? `${bot.title} finished ${turn} with no written reply beyond what it sent you, so ${read}.`
+          : `${bot.title} finished ${turn} with no written reply, so ${read}.`;
       return reply.length <= REPLY_TEXT_MAX
         ? `${bot.title}'s answer to your message:\n\n${reply}`
         : `${bot.title}'s answer to your message, cut at ${REPLY_TEXT_MAX} characters (${read} for the rest):\n\n${nukoClip(reply, REPLY_TEXT_MAX)}`;
@@ -663,6 +692,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       askingRuns,
       ownerAsked,
       sharedTurn = shared,
+      later = false,
       parts,
       progress,
       withheld: cut,
@@ -671,7 +701,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const withheld = cut === true;
       if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))
         return;
-      const answered = textFor(asker, reply, progress);
+      const answered = textFor(asker, reply, progress, later);
       if (asker.environmentId !== undefined) {
         if (shared) yield* tellBotUnsent(asker);
         return yield* deliverLinked(asker, answered, withheld);

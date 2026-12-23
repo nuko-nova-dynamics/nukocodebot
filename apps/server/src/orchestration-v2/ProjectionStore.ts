@@ -15,6 +15,7 @@ import {
   ProviderRequestKind,
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
+import { NUKO_UNSENT_ANSWER_NOTE_PREFIX } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
 import { readNukoChatRunIds, readNukoFinalAnswerOnlyRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
 import {
@@ -927,6 +928,13 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     options: ProjectionTimelinePageOptions,
   ) => Effect.Effect<ProjectionTimelinePage, ProjectionStoreV2Error>;
+  /** nuko: whether a Bot already wrote to an asker about one of these runs, or was told it must. */
+  readonly nukoAskerHeard: (input: {
+    readonly botThreadId: ThreadId;
+    readonly askerThreadId: ThreadId;
+    readonly askingRunIds: ReadonlyArray<RunId>;
+    readonly exceptNoteIds: ReadonlyArray<MessageId>;
+  }) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly getMessageCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Bytes of tool output a transcript export is sure to hold, or 0 when it can fit in `limit`. */
   readonly getTranscriptByteFloor: (
@@ -9989,6 +9997,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(controlReadError(threadId)),
       );
 
+    // nuko: a message one Bot sends another names the runs that wait for it, and so does the note
+    // that an answer was not sent.
+    const nukoAskerHeard: ProjectionStoreV2Shape["nukoAskerHeard"] = (input) =>
+      sql<{ readonly found: number }>`
+        SELECT 1 AS found
+        FROM orchestration_v2_projection_messages AS message,
+          json_each(message.payload_json, '$.nukoAskingRuns') AS asking
+        WHERE message.thread_id IN ${sql.in([input.askerThreadId, input.botThreadId])}
+          AND message.created_at >= (
+            SELECT MIN(requested_at) FROM orchestration_v2_projection_runs
+            WHERE run_id IN ${sql.in(input.askingRunIds)}
+          )
+          AND json_extract(asking.value, '$.originRunId') IN ${sql.in(input.askingRunIds)}
+          AND CASE message.thread_id
+            WHEN ${input.askerThreadId} THEN
+              json_extract(message.payload_json, '$.senderThreadId') = ${input.botThreadId}
+              AND json_extract(message.payload_json, '$.creationSource') = 'mcp'
+            ELSE message.message_id LIKE ${`${NUKO_UNSENT_ANSWER_NOTE_PREFIX}%:${input.askerThreadId}`}
+              AND message.message_id NOT IN ${sql.in(input.exceptNoteIds)}
+          END
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(controlReadError(input.botThreadId)),
+      );
+
     const getMessageCount: ProjectionStoreV2Shape["getMessageCount"] = (threadId) =>
       sql<{
         count: number;
@@ -15096,6 +15130,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRunProviderRecords: readOnReader(getRunProviderRecords),
       getRunCardRecords: readOnReader(getRunCardRecords),
       isNodeStored: readOnReader(isNodeStored),
+      nukoAskerHeard: readOnReader(nukoAskerHeard), // nuko:
       getMessageCount: readOnReader(getMessageCount),
       getTranscriptByteFloor: readOnReader(getTranscriptByteFloor),
       getSubagentCount: readOnReader(getSubagentCount),
