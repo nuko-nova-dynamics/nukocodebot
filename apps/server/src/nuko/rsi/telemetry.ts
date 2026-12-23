@@ -976,7 +976,8 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
 
   if (
     toolErrors >= SINGLE_TURN_TOOL_ERROR_THRESHOLD ||
-    (!isSyntheticRow &&
+    (toolErrors > 0 &&
+      !isSyntheticRow &&
       recentCount >= ROLLING_TOOL_ERROR_MIN_TURNS &&
       rollingToolErrorRate >= ROLLING_TOOL_ERROR_RATE_THRESHOLD)
   ) {

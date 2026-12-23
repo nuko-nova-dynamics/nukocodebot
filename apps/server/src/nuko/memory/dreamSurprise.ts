@@ -1,6 +1,5 @@
 import { DEFAULT_RSI_DREAM_POLICY } from "@t3tools/contracts";
 
-import { detectLiveOwnerCorrection } from "../constitution/rsiCompiler.ts";
 import { ownerWords } from "../owner.ts";
 import { detectClaimRelationship, tokenizeForMatching } from "../rsi/knowledge.ts";
 import { parseMemoryCorrection } from "./corrections.ts";
@@ -31,7 +30,7 @@ export interface DreamSurpriseInput {
   readonly exchanges: ReadonlyArray<DreamSurpriseExchange>;
   readonly minOwnerMessages: number;
   readonly maxTokenBudgetPerDream?: number | undefined;
-  /** Authenticated owner correction events logged in `nuko_correction_events` during this window. */
+  /** Authenticated owner correction events recorded in `nuko_rsi_corrections` during this window. */
   readonly correctionEventsCount?: number | undefined;
   /** Failed or interrupted worker runs in this window. */
   readonly workerFailureCount?: number | undefined;
@@ -120,9 +119,7 @@ const extractDomainEntities = (text: string): Set<string> => {
 };
 
 const isExplicitOwnerCorrection = (text: string): boolean =>
-  parseMemoryCorrection(text) !== null ||
-  detectLiveOwnerCorrection(text) !== null ||
-  OWNER_CORRECTION_CUE.test(text);
+  parseMemoryCorrection(text) !== null || OWNER_CORRECTION_CUE.test(text);
 
 const analyzeDayReviewFindings = (
   section: string | null | undefined,

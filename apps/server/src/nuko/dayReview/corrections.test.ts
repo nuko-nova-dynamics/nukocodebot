@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   MessageId,
+  type ModelSelection,
   OrchestrationV2ConversationMessageJson,
   ProviderInstanceId,
   RunId,
@@ -8,117 +9,137 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { setNukoOwner } from "../owner.ts";
+import * as RsiService from "../rsi/RsiService.ts";
 import { TEST_OWNER } from "../testOwner.ts";
-import { withOwnCorrections } from "./corrections.ts";
 import {
-  DAY_REVIEW_SECTION_MAX_CHARS,
-  type DayReviewInput,
-  runDayReviewStage,
-} from "./dayReview.ts";
-import type { DayReviewGenerate } from "./model.ts";
-import { findDayReview } from "./store.ts";
+  type CorrectionsReaderDeps,
+  readOwnerCorrections,
+  withOwnCorrections,
+} from "./corrections.ts";
+import { DAY_REVIEW_SECTION_MAX_CHARS } from "./dayReview.ts";
 
 const encode = Schema.encodeEffect(Schema.fromJsonString(OrchestrationV2ConversationMessageJson));
+const NOW = Date.UTC(2026, 11, 17, 10, 15);
+const HOUR = 3_600_000;
 
-const chat = Effect.fn("chat")(function* (
-  bot: string,
-  lines: ReadonlyArray<readonly ["owner" | "bot", string]>,
-) {
+const bot = Effect.fn("bot")(function* (id: string) {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
     INSERT INTO orchestration_v2_projection_threads (
       thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
       created_at, updated_at, payload_json, provider_instance_id
-    ) VALUES (${bot}, 'project:demo', ${bot}, 'opencode', 'full-access', 'default',
+    ) VALUES (${id}, 'project:demo', ${id}, 'opencode', 'full-access', 'default',
       '2026-12-01T00:00:00.000Z', '2026-12-17T09:00:00.000Z',
       '{"botConfig":{"enabled":true}}', 'opencode')
   `;
-  for (const [index, [who, text]] of lines.entries()) {
-    const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 17, 9) + index * 1000);
-    const message = {
-      id: MessageId.make(`${bot}-${index}`),
-      threadId: ThreadId.make(bot),
-      runId: RunId.make(`run:${bot}-${index}`),
-      nodeId: null,
-      role: who === "owner" ? ("user" as const) : ("assistant" as const),
-      text,
-      attachments: [],
-      streaming: false,
-      createdBy: who === "owner" ? ("user" as const) : ("agent" as const),
-      creationSource: who === "owner" ? ("web" as const) : ("provider" as const),
-      createdAt: at,
-      updatedAt: at,
-    };
-    yield* sql`INSERT INTO orchestration_v2_projection_messages
-      (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
-      VALUES (${message.id}, ${bot}, ${message.runId}, NULL, ${message.role}, 0,
-        ${DateTime.formatIso(at)}, ${DateTime.formatIso(at)}, ${yield* encode(message)})`;
-  }
 });
 
-type Said = { readonly owner: string; readonly kind: string; readonly quote?: string };
-
-const reads = (...passes: ReadonlyArray<ReadonlyArray<Said & { readonly sure: number }>>) => {
-  const asked: Array<string> = [];
-  const generate: DayReviewGenerate = ({ prompt, onUsage }) =>
-    Effect.sync(() => {
-      if (!prompt.startsWith("[Corrections, from Nuko]")) return { findings: [] };
-      const pass = passes[Math.min(asked.length, passes.length - 1)]!;
-      asked.push(prompt);
-      onUsage({ inputTokens: 100, outputTokens: 7 });
-      return {
-        findings: pass.flatMap(({ owner, kind, quote, sure }) => {
-          const line = prompt.split("\n").find((entry) => entry.includes(`"owner":"${owner}`));
-          const id = line === undefined ? null : /"id":"(m\d+)"/u.exec(line)?.[1];
-          return id == null
-            ? []
-            : [
-                {
-                  kind,
-                  severity: sure,
-                  machine: "",
-                  threadId: id,
-                  evidence: quote ?? owner,
-                  suggestedAction: "",
-                },
-              ];
-        }),
-      };
-    });
-  return { generate, asked };
-};
-
-const review = Effect.fn("review")(function* (
-  bot: string,
-  generate: DayReviewGenerate,
-  day = 17,
-  fallback: DayReviewInput["fallback"] = null,
+const say = Effect.fn("say")(function* (
+  botId: string,
+  text: string,
+  at: number,
+  options: { readonly id?: string; readonly by?: "owner" | "bot" } = {},
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const input: DayReviewInput = {
-    sql,
-    occurrenceId: day === 17 ? `occ:${bot}` : `occ:${bot}:${day}`,
-    taskId: `dream:${bot}`,
-    botThreadId: bot,
-    startedAt: `2026-12-${day}T10:15:00.000Z`,
-    windowStart: `2026-12-${day - 1}T10:15:00.000Z`,
-    machine: "laptop",
-    environmentId: null,
-    primary: { instanceId: ProviderInstanceId.make("opencode"), model: "demo/model" },
-    fallback,
-    generate,
-    linked: null,
-    standingRules: "",
+  const sentAt = DateTime.makeUnsafe(at);
+  const id = options.id ?? `${botId}-${at}`;
+  const owner = options.by !== "bot";
+  const message = {
+    id: MessageId.make(id),
+    threadId: ThreadId.make(botId),
+    runId: RunId.make(`run:${id}`),
+    nodeId: null,
+    role: owner ? ("user" as const) : ("assistant" as const),
+    text,
+    attachments: [],
+    streaming: false,
+    createdBy: owner ? ("user" as const) : ("agent" as const),
+    creationSource: owner ? ("web" as const) : ("provider" as const),
+    createdAt: sentAt,
+    updatedAt: sentAt,
   };
-  return yield* runDayReviewStage(input);
+  yield* sql`INSERT INTO orchestration_v2_projection_messages
+    (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+    VALUES (${id}, ${botId}, ${message.runId}, NULL, ${message.role}, 0,
+      ${DateTime.formatIso(sentAt)}, ${DateTime.formatIso(sentAt)}, ${yield* encode(message)})`;
 });
+
+interface Reproach {
+  readonly said: string;
+  readonly kind: string;
+  readonly quote?: string;
+  readonly sure?: number;
+}
+
+const linesOf = (prompt: string) =>
+  prompt
+    .split("\n")
+    .filter((line) => line.startsWith('{"id":"m'))
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          readonly id: string;
+          readonly owner: string;
+          readonly answered?: string;
+        },
+    );
+
+const answers = (prompt: string, reproaches: ReadonlyArray<Reproach>) => ({
+  findings: linesOf(prompt).flatMap(({ id, owner }) =>
+    reproaches
+      .filter(({ said }) => owner.startsWith(said))
+      .map(({ said, kind, quote, sure }) => ({
+        kind,
+        severity: sure ?? 90,
+        machine: "",
+        threadId: id,
+        evidence: quote ?? said,
+        suggestedAction: "",
+      })),
+  ),
+});
+
+const PRIMARY: ModelSelection = {
+  instanceId: ProviderInstanceId.make("opencode"),
+  model: "demo/first",
+};
+const SECOND: ModelSelection = { ...PRIMARY, model: "demo/second" };
+const noRoute = new TextGenerationError({ operation: "generateDayReview", detail: "no route" });
+
+const read = (
+  generate: CorrectionsReaderDeps["generate"],
+  models: ReadonlyArray<ModelSelection> = [PRIMARY],
+) =>
+  Effect.gen(function* () {
+    const rsi = yield* RsiService.RsiService;
+    return yield* readOwnerCorrections({
+      sql: yield* SqlClient.SqlClient,
+      models: Effect.succeed(models),
+      generate,
+      record: rsi.recordOwnerCorrection,
+    });
+  });
+
+const reading = (reproaches: ReadonlyArray<Reproach>) => {
+  const prompts: Array<string> = [];
+  const generate: CorrectionsReaderDeps["generate"] = ({ prompt }) =>
+    Effect.sync(() => {
+      prompts.push(prompt);
+      return answers(prompt, reproaches);
+    });
+  return { generate, prompts };
+};
 
 const recorded = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -128,34 +149,42 @@ const recorded = Effect.gen(function* () {
   `;
 });
 
-const run = <A, E>(test: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+const run = <A, E>(test: Effect.Effect<A, E, SqlClient.SqlClient | RsiService.RsiService>) =>
   Effect.suspend(() => {
     setNukoOwner(TEST_OWNER);
-    return test;
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+    return TestClock.setTime(NOW).pipe(Effect.andThen(test));
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+    Effect.provide(RsiService.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+  );
 
 const ANSWERED = "I already answered that in the thread";
 const AGAIN = "again you ask me what I settled yesterday";
 const REQUEST = "send the report to Mira";
 
 it.effect(
-  "records each correction by cause for the Bot it was said to, and shows only that Bot",
+  "records each correction for the Bot it was said to, and keeps the owner's words out",
   () =>
     run(
       Effect.gen(function* () {
-        yield* chat("bot:a", [
-          ["bot", "Which plan should I use?"],
-          ["owner", ANSWERED],
-          ["owner", REQUEST],
-          ["owner", AGAIN],
+        const sql = yield* SqlClient.SqlClient;
+        yield* bot("bot:a");
+        yield* bot("bot:b");
+        yield* say("bot:a", ANSWERED, NOW - 3 * HOUR);
+        yield* say("bot:a", REQUEST, NOW - 2 * HOUR);
+        yield* say("bot:a", AGAIN, NOW - HOUR);
+        yield* say("bot:b", "you never told me it finished", NOW - HOUR);
+        const { generate, prompts } = reading([
+          { said: ANSWERED, kind: "asked_again", quote: ANSWERED.toUpperCase() },
+          { said: AGAIN, kind: "asked_again" },
+          { said: "you never told me it finished", kind: "no_follow_up" },
         ]);
-        yield* chat("bot:b", [["owner", "you never told me it finished"]]);
-        const { generate } = reads([
-          { owner: ANSWERED, kind: "asked_again", quote: ANSWERED.toUpperCase(), sure: 90 },
-          { owner: AGAIN, kind: "asked_again", sure: 80 },
-          { owner: "you never told me it finished", kind: "no_follow_up", sure: 85 },
-        ]);
-        const own = yield* review("bot:a", generate);
+        assert.deepEqual(yield* read(generate), {
+          read: 4,
+          found: 3,
+          problem: null,
+          caughtUp: true,
+        });
         assert.deepEqual(yield* recorded, [
           {
             bot: "bot:a",
@@ -164,126 +193,214 @@ it.effect(
           },
           { bot: "bot:b", title: "Owner correction: did not answer or report back", frequency: 1 },
         ]);
-        assert.include(
-          own,
-          `Alex corrected you (asked for something already settled): "${ANSWERED}"`,
+        assert.deepEqual(
+          prompts.map((prompt) => linesOf(prompt).length),
+          [4, 3],
         );
-        assert.notInclude(own, "you never told me it finished");
-        const sql = yield* SqlClient.SqlClient;
         const kept = [
           ...(yield* sql`SELECT * FROM nuko_rsi_corrections`),
           ...(yield* sql`SELECT * FROM nuko_rsi_weaknesses`),
+          ...(yield* sql`SELECT * FROM nuko_rsi_live_eval_cases`),
           ...(yield* sql`SELECT * FROM nuko_rsi_telemetry`),
         ].flatMap((row) => Object.values(row));
         for (const said of [ANSWERED, AGAIN, "you never told me it finished"])
           assert.isFalse(kept.some((value) => String(value).includes(said)));
-        const saved = yield* findDayReview(yield* SqlClient.SqlClient, "occ:bot:a");
-        assert.deepEqual(
-          saved?.calls.map((call) => [call.inputTokens, call.outputTokens, call.findings]),
-          [
-            [100, 7, 3],
-            [100, 7, 3],
-          ],
-        );
+        assert.strictEqual((yield* read(generate)).read, 0);
       }),
     ),
 );
 
-it.effect("records nothing the two passes disagree on, are unsure of, or do not quote", () =>
+it.effect("records nothing the second look rejects, is unsure of, or does not quote", () =>
   run(
     Effect.gen(function* () {
-      yield* chat("bot:a", [
-        ["owner", REQUEST],
-        ["owner", ANSWERED],
-        ["owner", AGAIN],
-      ]);
-      const doubtful = { owner: ANSWERED, kind: "asked_again", sure: 70 };
-      const misquoted = { owner: AGAIN, kind: "asked_again", quote: "you are useless", sure: 95 };
-      const { generate } = reads(
-        [{ owner: REQUEST, kind: "pushed_back", sure: 95 }, doubtful, misquoted],
-        [doubtful, misquoted],
+      yield* bot("bot:a");
+      yield* say("bot:a", REQUEST, NOW - 3 * HOUR);
+      yield* say("bot:a", ANSWERED, NOW - 2 * HOUR);
+      yield* say("bot:a", AGAIN, NOW - HOUR);
+      const doubtful = { said: ANSWERED, kind: "asked_again", sure: 70 };
+      const misquoted = { said: AGAIN, kind: "asked_again", quote: "you are useless" };
+      let calls = 0;
+      yield* read(({ prompt }) =>
+        Effect.sync(() => {
+          calls += 1;
+          return answers(
+            prompt,
+            calls === 1
+              ? [{ said: REQUEST, kind: "pushed_back" }, doubtful, misquoted]
+              : [doubtful, misquoted],
+          );
+        }),
       );
-      yield* review("bot:a", generate);
       assert.deepEqual(yield* recorded, []);
     }),
   ),
 );
 
-it.effect("reads a night's messages once, however many Bots dream", () =>
+const seedMany = Effect.fn("seedMany")(function* (count: number, days: number) {
+  yield* bot("bot:a");
+  const step = Math.floor((days * 24 * HOUR) / count);
+  for (let index = 0; index < count; index += 1) {
+    const text = index % 40 === 7 ? `${ANSWERED} ${index}` : `${REQUEST} ${index}`;
+    yield* say("bot:a", text, NOW - days * 24 * HOUR + index * step);
+  }
+});
+const manyReproach = [{ said: ANSWERED, kind: "asked_again" }];
+const countCorrections = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [row] = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM nuko_rsi_corrections`;
+  return row?.n ?? 0;
+});
+
+it.effect("a call that never returns costs one batch of a 400-message day, not the day", () =>
   run(
     Effect.gen(function* () {
-      yield* chat("bot:a", [["owner", ANSWERED]]);
-      yield* chat("bot:b", [["owner", AGAIN]]);
-      const { generate, asked } = reads([
-        { owner: ANSWERED, kind: "asked_again", sure: 90 },
-        { owner: AGAIN, kind: "asked_again", sure: 90 },
-      ]);
-      yield* review("bot:a", generate);
-      const second = yield* review("bot:b", generate);
-      assert.lengthOf(asked, 2);
-      assert.include(second, AGAIN);
-      assert.notInclude(second, ANSWERED);
+      yield* seedMany(400, 1);
+      const seen: Array<string> = [];
+      let calls = 0;
+      let stuckAt = 9;
+      const stuck = yield* Deferred.make<void>();
+      const generate: CorrectionsReaderDeps["generate"] = ({ prompt }) =>
+        Effect.suspend(() => {
+          calls += 1;
+          if (calls === stuckAt)
+            return Deferred.succeed(stuck, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.uninterruptible,
+            );
+          seen.push(...linesOf(prompt).map(({ owner }) => owner));
+          return Effect.succeed(answers(prompt, manyReproach));
+        });
+      const first = yield* Effect.forkChild(read(generate));
+      yield* Deferred.await(stuck);
+      yield* TestClock.adjust("3 minutes");
+      const stopped = yield* Fiber.join(first);
+      assert.isFalse(stopped.caughtUp);
+      assert.isAbove(stopped.read, 75);
+      assert.strictEqual(yield* countCorrections, stopped.found);
+      stuckAt = -1;
+      const rest = yield* read(generate);
+      assert.isTrue(rest.caughtUp);
+      assert.strictEqual(stopped.read + rest.read, 400);
+      assert.strictEqual(yield* countCorrections, 10);
+      assert.strictEqual(new Set(seen).size, 400);
+    }),
+  ),
+);
+
+it.effect("catches up on five days with a slow model over a few runs, each of them bounded", () =>
+  run(
+    Effect.gen(function* () {
+      yield* seedMany(1_500, 5);
+      const generate: CorrectionsReaderDeps["generate"] = ({ prompt }) =>
+        TestClock.adjust("40 seconds").pipe(Effect.as(answers(prompt, manyReproach)));
+      let total = 0;
+      let runs = 0;
+      for (let caughtUp = false; !caughtUp; runs += 1) {
+        assert.isBelow(runs, 10);
+        const result = yield* read(generate);
+        assert.isAbove(result.read, 0);
+        total += result.read;
+        caughtUp = result.caughtUp;
+      }
+      assert.isAbove(runs, 1);
+      assert.strictEqual(total, 1_500);
+      assert.strictEqual(yield* countCorrections, 38);
+    }),
+  ),
+);
+
+it.effect("goes on after a restart in the middle without losing or repeating a correction", () =>
+  run(
+    Effect.gen(function* () {
+      yield* seedMany(400, 1);
+      let calls = 0;
+      const reached = yield* Deferred.make<void>();
+      const generate: CorrectionsReaderDeps["generate"] = ({ prompt }) =>
+        Effect.suspend(() => {
+          calls += 1;
+          return calls === 9
+            ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.succeed(answers(prompt, manyReproach));
+        });
+      const cut = yield* Effect.forkChild(read(generate));
+      yield* Deferred.await(reached);
+      yield* Fiber.interrupt(cut);
+      const before = yield* countCorrections;
+      assert.isAbove(before, 0);
+      assert.isBelow(before, 10);
+      assert.isTrue((yield* read(generate)).caughtUp);
+      assert.strictEqual(yield* countCorrections, 10);
       assert.deepEqual(
         (yield* recorded).map(({ frequency }) => frequency),
-        [1, 1],
+        [10],
       );
     }),
   ),
 );
 
-it.effect("a failed reading is reported and leaves the review standing", () =>
+it.effect(
+  "keeps its place when every model fails, then reads the same messages in smaller batches",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedMany(60, 1);
+        const failed = yield* read(() => Effect.fail(noRoute), [PRIMARY, SECOND]);
+        assert.deepEqual([failed.read, failed.caughtUp], [0, false]);
+        const [place] = yield* sql<{ readonly problem: string | null }>`
+        SELECT problem FROM nuko_rsi_corrections_read`;
+        assert.isNotNull(place?.problem);
+        const { generate, prompts } = reading(manyReproach);
+        assert.strictEqual((yield* read(generate)).read, 60);
+        assert.lengthOf(linesOf(prompts[0]!), 10);
+      }),
+    ),
+);
+
+it.effect("asks the second model when the first fails, without a message forgotten meanwhile", () =>
   run(
     Effect.gen(function* () {
-      yield* chat("bot:a", [["owner", ANSWERED]]);
-      const section = yield* review("bot:a", ({ prompt }) =>
-        prompt.startsWith("[Corrections, from Nuko]")
-          ? Effect.fail(
-              new TextGenerationError({ operation: "generateDayReview", detail: "no route" }),
-            )
-          : Effect.succeed({ findings: [] }),
+      const sql = yield* SqlClient.SqlClient;
+      yield* bot("bot:a");
+      yield* say("bot:a", "you brought up the lighthouse party again", NOW - 2 * HOUR);
+      yield* say("bot:a", ANSWERED, NOW - HOUR);
+      const retries: Array<string> = [];
+      yield* read(
+        ({ prompt, modelSelection }) =>
+          Effect.gen(function* () {
+            if (modelSelection.model === SECOND.model) {
+              retries.push(prompt);
+              return { findings: [] };
+            }
+            assert.include(prompt, "lighthouse");
+            yield* addMemoryControlRule(
+              { botThreadId: ThreadId.make("bot:a"), mode: "forget", claim: "lighthouse party" },
+              sql,
+            ).pipe(Effect.ignore);
+            return yield* noRoute;
+          }),
+        [PRIMARY, SECOND],
       );
-      const saved = yield* findDayReview(yield* SqlClient.SqlClient, "occ:bot:a");
-      assert.strictEqual(saved?.status, "completed");
-      assert.include(section, "not checked: Alex's corrections:");
+      assert.lengthOf(retries, 1);
+      assert.include(retries[0]!, ANSWERED);
+      assert.notInclude(retries[0]!, "lighthouse");
     }),
   ),
 );
 
-it.effect("reads the next night what a failed night could not", () =>
+it.effect("goes back once over the days the old reader skipped without recording anything", () =>
   run(
     Effect.gen(function* () {
-      yield* chat("bot:a", [["owner", ANSWERED]]);
-      yield* review("bot:a", ({ prompt }) =>
-        prompt.startsWith("[Corrections, from Nuko]")
-          ? Effect.fail(
-              new TextGenerationError({ operation: "generateDayReview", detail: "no route" }),
-            )
-          : Effect.succeed({ findings: [] }),
-      );
-      const { generate } = reads([{ owner: ANSWERED, kind: "asked_again", sure: 90 }]);
-      yield* review("bot:a", generate, 18);
-      assert.lengthOf(yield* recorded, 1);
-    }),
-  ),
-);
-
-it.effect("reads the oldest messages first on a full night and the rest the night after", () =>
-  run(
-    Effect.gen(function* () {
-      yield* chat("bot:a", [["owner", ANSWERED]]);
-      yield* chat("bot:b", [
-        ...Array.from({ length: 400 }, () => ["owner", REQUEST] as const),
-        ["owner", AGAIN],
-      ]);
-      const { generate } = reads([
-        { owner: ANSWERED, kind: "asked_again", sure: 90 },
-        { owner: AGAIN, kind: "asked_again", sure: 90 },
-      ]);
-      const bots = Effect.map(recorded, (rows) => rows.map(({ bot }) => bot));
-      yield* review("bot:a", generate);
-      assert.deepEqual(yield* bots, ["bot:a"]);
-      yield* review("bot:a", generate, 18);
-      assert.deepEqual(yield* bots, ["bot:a", "bot:b"]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* bot("bot:a");
+      yield* say("bot:a", ANSWERED, NOW - 9 * 24 * HOUR);
+      yield* sql`CREATE TABLE nuko_rsi_corrections_read (
+        id INTEGER PRIMARY KEY CHECK (id = 1), read_until TEXT NOT NULL)`;
+      yield* sql`INSERT INTO nuko_rsi_corrections_read VALUES (1, '2026-12-17T10:00:00.000Z')`;
+      const { generate } = reading(manyReproach);
+      assert.strictEqual((yield* read(generate)).found, 1);
+      yield* sql`DELETE FROM nuko_rsi_corrections`;
+      assert.strictEqual((yield* read(generate)).read, 0);
     }),
   ),
 );
@@ -291,239 +408,137 @@ it.effect("reads the oldest messages first on a full night and the rest the nigh
 it.effect("never reads what was off the record, forgotten or removed, nor what the Bot said", () =>
   run(
     Effect.gen(function* () {
-      yield* chat("bot:a", [
-        ["owner", "off the record: you keep asking about the marina deal"],
-        ["bot", "Understood, nothing about the harbor gets saved."],
-        ["owner", ANSWERED],
-        ["owner", "you brought up the lighthouse party again"],
-        ["owner", "you sent the glacier draft without asking"],
-      ]);
       const sql = yield* SqlClient.SqlClient;
+      yield* bot("bot:a");
+      yield* say("bot:a", "off the record: you keep asking about the marina deal", NOW - 5 * HOUR);
+      yield* say("bot:a", "Nothing about the harbor gets saved.", NOW - 4 * HOUR, { by: "bot" });
+      yield* say("bot:a", ANSWERED, NOW - 3 * HOUR);
+      yield* say("bot:a", "you brought up the lighthouse party again", NOW - 2 * HOUR);
+      yield* say("bot:a", "you sent the glacier draft without asking", NOW - HOUR, { id: "gone" });
       yield* sql`INSERT INTO orchestration_v2_projection_runs
         (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
-        VALUES ('run:bot:a-4', 'bot:a', 4, 'opencode', 'rolled_back', '2026-12-17T09:00:04.000Z', '{}')`;
+        VALUES ('run:gone', 'bot:a', 4, 'opencode', 'rolled_back', '2026-12-17T09:00:04.000Z', '{}')`;
       yield* addMemoryControlRule({
         botThreadId: ThreadId.make("bot:a"),
         mode: "forget",
         claim: "lighthouse party",
       });
-      const { generate, asked } = reads([{ owner: ANSWERED, kind: "asked_again", sure: 90 }]);
-      yield* review("bot:a", generate);
-      const read = asked.join("\n");
-      assert.include(read, ANSWERED);
+      const { generate, prompts } = reading(manyReproach);
+      yield* read(generate);
+      const sent = prompts.join("\n");
+      assert.include(sent, ANSWERED);
       for (const hidden of ["marina", "harbor", "lighthouse", "glacier"])
-        assert.notInclude(read, hidden);
-    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
-  ),
-);
-
-it.effect("keeps the section within its limit, corrections before other findings", () =>
-  run(
-    Effect.gen(function* () {
-      const said = Array.from({ length: 9 }, (_, index) => `${index} ${AGAIN} `.padEnd(400, "x"));
-      yield* chat(
-        "bot:a",
-        said.map((text) => ["owner", text] as const),
-      );
-      const { generate } = reads(
-        said.map((owner) => ({ owner, kind: "asked_again", quote: owner.slice(0, 390), sure: 90 })),
-      );
-      yield* review("bot:a", generate);
-      for (let width = 60; width <= 160; width += 1) {
-        const findings = Array.from({ length: 40 }, (_, index) =>
-          `- [2] finding ${index} `.padEnd(width, "y"),
-        );
-        const section = yield* withOwnCorrections(
-          yield* SqlClient.SqlClient,
-          "bot:a",
-          "2026-12-17",
-          `head\n\n${findings.join("\n")}`,
-          DAY_REVIEW_SECTION_MAX_CHARS,
-        );
-        assert.isAtMost(section.length, DAY_REVIEW_SECTION_MAX_CHARS);
-        assert.lengthOf(section.match(/Alex corrected you/gu) ?? [], 8);
-        assert.include(section, findings[0]!);
-        assert.isTrue(section.endsWith("y\n…and more findings."));
-      }
+        assert.notInclude(sent, hidden);
     }),
   ),
 );
 
-it.effect("does not show a correction the owner had forgotten after it was read", () =>
+it.effect("reads the owner's own words on a card next to the question, not as the question", () =>
   run(
     Effect.gen(function* () {
-      yield* chat("bot:a", [["owner", ANSWERED]]);
-      yield* chat("bot:b", [
-        ["owner", "you brought up the lighthouse party again"],
-        ["owner", AGAIN],
-      ]);
-      const { generate } = reads([
-        { owner: "you brought up the lighthouse party again", kind: "came_back", sure: 90 },
-        { owner: AGAIN, kind: "asked_again", sure: 90 },
-      ]);
-      yield* review("bot:a", generate);
-      assert.lengthOf(yield* recorded, 2);
-      yield* addMemoryControlRule({
-        botThreadId: ThreadId.make("bot:b"),
-        mode: "forget",
-        claim: "lighthouse party",
+      yield* bot("bot:a");
+      yield* say("bot:a", `> May I start step 3 of 4?\n\n${ANSWERED}`, NOW - HOUR, {
+        id: "nuko-question-answer:q1",
       });
-      const section = yield* review("bot:b", generate);
-      assert.include(section, AGAIN);
-      assert.notInclude(section, "lighthouse");
-    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
-  ),
-);
-
-it.effect("stops sending a message the owner has forgotten while the reading runs", () =>
-  run(
-    Effect.gen(function* () {
-      const party = "you brought up the lighthouse party again";
-      yield* chat("bot:a", [
-        ["owner", party],
-        ["owner", ANSWERED],
-      ]);
-      const sql = yield* SqlClient.SqlClient;
-      const prompts: Array<string> = [];
-      const retries: Array<string> = [];
-      const generate: DayReviewGenerate = ({ prompt, modelSelection }) =>
-        Effect.gen(function* () {
-          if (!prompt.startsWith("[Corrections, from Nuko]")) return { findings: [] };
-          if (modelSelection.model === "demo/second") {
-            retries.push(prompt);
-            return { findings: [] };
-          }
-          prompts.push(prompt);
-          yield* addMemoryControlRule(
-            { botThreadId: ThreadId.make("bot:a"), mode: "forget", claim: "lighthouse party" },
-            sql,
-          ).pipe(Effect.ignore);
-          return yield* new TextGenerationError({
-            operation: "generateDayReview",
-            detail: "no route",
-          });
-        });
-      yield* review("bot:a", generate, 17, {
-        instanceId: ProviderInstanceId.make("opencode"),
-        model: "demo/second",
+      const { generate, prompts } = reading(manyReproach);
+      assert.strictEqual((yield* read(generate)).found, 1);
+      assert.deepInclude(linesOf(prompts[0]!)[0], {
+        owner: ANSWERED,
+        answered: "May I start step 3 of 4?",
       });
-      assert.include(prompts[0]!, party);
-      assert.lengthOf(retries, 2);
-      for (const retry of retries) {
-        assert.include(retry, ANSWERED);
-        assert.notInclude(retry, "lighthouse");
-      }
-    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
-  ),
-);
-
-it.effect("quotes the owner's exact words, and nothing once the message was edited", () =>
-  run(
-    Effect.gen(function* () {
-      const said = "İstanbul: you asked again (twice)!";
-      yield* chat("bot:a", [["owner", said]]);
-      const { generate } = reads([
-        { owner: said, kind: "asked_again", quote: "YOU asked again (twice)", sure: 90 },
-      ]);
-      assert.include(yield* review("bot:a", generate), ': "you asked again (twice)"');
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`UPDATE orchestration_v2_projection_messages
-        SET payload_json = json_set(payload_json, '$.text', 'please book the flight to Lima now',
-          '$.updatedAt', '2026-12-17T09:30:00.000Z')`;
-      const later = yield* withOwnCorrections(sql, "bot:a", "2026-12-17", "head", 4_000);
-      assert.strictEqual(later, "head");
     }),
   ),
-);
-
-it.effect("reads every message when a full page ends between two sent at the same moment", () =>
-  run(
-    Effect.gen(function* () {
-      yield* chat("bot:b", [
-        ...Array.from({ length: 399 }, () => ["owner", REQUEST] as const),
-        ["owner", ANSWERED],
-        ["owner", AGAIN],
-      ]);
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`UPDATE orchestration_v2_projection_messages
-        SET created_at = (SELECT created_at FROM orchestration_v2_projection_messages
-          WHERE message_id = 'bot:b-399') WHERE message_id = 'bot:b-400'`;
-      const { generate } = reads([
-        { owner: ANSWERED, kind: "asked_again", sure: 90 },
-        { owner: AGAIN, kind: "asked_again", sure: 90 },
-      ]);
-      const found = Effect.map(recorded, ([row]) => row?.frequency);
-      yield* review("bot:b", generate);
-      assert.strictEqual(yield* found, 1);
-      yield* review("bot:b", generate, 18);
-      assert.strictEqual(yield* found, 2);
-    }),
-  ),
-);
-
-it.effect(
-  "reopens a resolved weakness when one night holds corrections from before and after",
-  () =>
-    run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const third = "you asked me the same thing a third time";
-        yield* chat("bot:a", [
-          ["owner", ANSWERED],
-          ["owner", AGAIN],
-          ["owner", third],
-        ]);
-        const sentAt = (id: string, at: string) =>
-          sql`UPDATE orchestration_v2_projection_messages SET created_at = ${at} WHERE message_id = ${id}`;
-        yield* sentAt("bot:a-1", "2026-12-17T18:00:00.000Z");
-        yield* sentAt("bot:a-2", "2026-12-17T20:00:00.000Z");
-        const { generate } = reads(
-          [[ANSWERED], [AGAIN], [third]].map(([owner]) => ({
-            owner: owner!,
-            kind: "asked_again",
-            sure: 90,
-          })),
-        );
-        yield* review("bot:a", generate);
-        yield* sql`UPDATE nuko_rsi_weaknesses
-        SET status = 'resolved', updated_at = '2026-12-17T19:00:00.000Z'`;
-        yield* review("bot:a", generate, 18);
-        const [weakness] = yield* sql<{ readonly status: string; readonly frequency: number }>`
-        SELECT status, frequency FROM nuko_rsi_weaknesses`;
-        assert.deepEqual({ ...weakness }, { status: "open", frequency: 3 });
-      }),
-    ),
 );
 
 it.effect("reopens a resolved weakness only for a correction made after it was resolved", () =>
   run(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const resolveAt = (at: string) => sql`UPDATE nuko_rsi_weaknesses
-        SET status = 'resolved', updated_at = ${at}`;
       const status = Effect.map(
         sql<{ readonly status: string }>`SELECT status FROM nuko_rsi_weaknesses`,
         ([row]) => row?.status,
       );
-      yield* chat("bot:a", [
-        ["owner", ANSWERED],
-        ["owner", AGAIN],
+      const resolvedAt = DateTime.formatIso(DateTime.makeUnsafe(NOW - 4 * HOUR));
+      yield* bot("bot:a");
+      yield* say("bot:a", ANSWERED, NOW - 8 * HOUR);
+      const { generate } = reading([
+        { said: ANSWERED, kind: "asked_again" },
+        { said: AGAIN, kind: "asked_again" },
       ]);
-      yield* sql`UPDATE orchestration_v2_projection_messages
-        SET created_at = '2026-12-17T20:00:00.000Z' WHERE message_id = 'bot:a-1'`;
-      const { generate } = reads([
-        { owner: ANSWERED, kind: "asked_again", sure: 90 },
-        { owner: AGAIN, kind: "asked_again", sure: 90 },
-      ]);
-      yield* review("bot:a", generate);
-      yield* resolveAt("2026-12-17T21:00:00.000Z");
-      yield* review("bot:a", generate, 18);
+      yield* read(generate);
+      yield* sql`UPDATE nuko_rsi_weaknesses SET status = 'resolved', updated_at = ${resolvedAt}`;
+      yield* say("bot:a", ANSWERED, NOW - 5 * HOUR);
+      yield* read(generate);
       assert.strictEqual(yield* status, "resolved");
-      yield* sql`DELETE FROM nuko_rsi_corrections WHERE message_id = 'bot:a-1'`;
-      yield* sql`UPDATE nuko_rsi_corrections_read SET read_until = '2026-12-17T10:15:00.000Z'`;
-      yield* resolveAt("2026-12-17T19:00:00.000Z");
-      yield* review("bot:a", generate, 19);
+      yield* say("bot:a", AGAIN, NOW - 2 * HOUR);
+      yield* read(generate);
       assert.strictEqual(yield* status, "open");
+    }),
+  ),
+);
+
+const shown = (botId: string, section = "head", since = "2026-12-16T10:15:00.000Z") =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* withOwnCorrections(sql, botId, since, section, DAY_REVIEW_SECTION_MAX_CHARS);
+  });
+
+it.effect("shows a Bot its own new corrections in the owner's exact words, until they change", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const said = "İstanbul: you asked again (twice)!";
+      yield* bot("bot:a");
+      yield* bot("bot:b");
+      yield* say("bot:a", said, NOW - 2 * HOUR);
+      yield* say("bot:b", AGAIN, NOW - HOUR);
+      const { generate } = reading([
+        { said, kind: "asked_again", quote: "YOU asked again (twice)" },
+        { said: AGAIN, kind: "asked_again" },
+      ]);
+      yield* read(generate);
+      const own = yield* shown("bot:a");
+      assert.include(
+        own,
+        'Alex corrected you (asked for something already settled): "you asked again (twice)"',
+      );
+      assert.notInclude(own, AGAIN);
+      assert.strictEqual(yield* shown("bot:a", "head", "2026-12-18T10:15:00.000Z"), "head");
+      yield* sql`UPDATE orchestration_v2_projection_messages
+        SET payload_json = json_set(payload_json, '$.text', 'please book the flight to Lima now',
+          '$.updatedAt', '2026-12-17T09:30:00.000Z') WHERE thread_id = 'bot:a'`;
+      assert.strictEqual(yield* shown("bot:a"), "head");
+      yield* addMemoryControlRule({
+        botThreadId: ThreadId.make("bot:b"),
+        mode: "forget",
+        claim: "settled yesterday",
+      });
+      assert.strictEqual(yield* shown("bot:b"), "head");
+    }),
+  ),
+);
+
+it.effect("keeps the section within its limit, corrections before other findings", () =>
+  run(
+    Effect.gen(function* () {
+      yield* bot("bot:a");
+      const said = Array.from({ length: 9 }, (_, index) => `${index} ${AGAIN} `.padEnd(400, "x"));
+      for (const [index, text] of said.entries()) yield* say("bot:a", text, NOW - HOUR + index);
+      yield* read(
+        reading(
+          said.map((text) => ({ said: text, kind: "asked_again", quote: text.slice(0, 390) })),
+        ).generate,
+      );
+      for (let width = 60; width <= 160; width += 1) {
+        const findings = Array.from({ length: 40 }, (_, index) =>
+          `- [2] finding ${index} `.padEnd(width, "y"),
+        );
+        const section = yield* shown("bot:a", `head\n\n${findings.join("\n")}`);
+        assert.isAtMost(section.length, DAY_REVIEW_SECTION_MAX_CHARS);
+        assert.lengthOf(section.match(/Alex corrected you/gu) ?? [], 8);
+        assert.include(section, findings[0]!);
+        assert.isTrue(section.endsWith("y\n…and more findings."));
+      }
     }),
   ),
 );

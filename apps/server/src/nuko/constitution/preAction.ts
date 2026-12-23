@@ -18,13 +18,6 @@ import type { MemoryScope } from "../memory/scope.ts";
 import { ownerRegExp, ownerWords, renderOwnerText } from "../owner.ts";
 import { ownerMessageWithholdsMerge } from "./lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "./propagate.ts";
-import {
-  activeRsiCompilerStore,
-  hasLiveOwnerCorrection,
-  type RegressionSurface,
-  type RsiCompilerStore,
-} from "./rsiCompiler.ts";
-import { canonicalStandingRuleKey, matchesCompiledGuard } from "./standingGuard.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 import {
   getTurnObservations,
@@ -1090,103 +1083,6 @@ const checkOpenDelegation = (text: string, ownerMessage?: string): PreActionVerd
   return { ok: true };
 };
 
-const OWNER_AFFIRMATIVE_ROUTINE_APPROVAL_RE =
-  /\b(?:ask(?:\s+me)?\s+(?:first\s+)?(?:for\s+approval|before)|confirm\s+with\s+me|wait\s+for\s+(?:my\s+)?(?:ok|approval)|require\s+approval|use\s+approval\s+(?:prompts?|cards?|wrappers?)|withApprovals)\b/iu;
-const ROUTINE_WORK_TARGET_RE =
-  /\b(?:routine|tests?|testing|lint|build|typecheck|commands?|edits?|tasks?|everything|all\s+(?:tasks?|work|steps?|actions?))\b/iu;
-const OWNER_AFFIRMATIVE_TESTING_MODE_RE =
-  /\b(?:use|keep|leave|set|put|run|configure|stay\s+in|default(?:\s+[a-z0-9_-]+){0,3}\s+to)\s+(?:(?:the|my|our|google|oauth|this)\s+){0,4}(?:(?:in|to)\s+)?testing\s+mode\b/iu;
-
-const hasNonNegatedOwnerClause = (
-  ownerMessage: string,
-  predicate: (clause: string) => boolean,
-): boolean =>
-  ownerMessage
-    .replace(/[\u2018\u2019\u201B\u2032\u02BC]/gu, "'")
-    .split(/(?:\r?\n+|(?<=[.!?])\s+|;+|,|\u2014|\s+-\s+)/u)
-    .some((clause) => !clause.includes("?") && !NEGATION_RE.test(clause) && predicate(clause));
-
-const OWNER_SPEC_MECHANISM_RE =
-  /\b(?:use\s+(hmac|sqlite|redis|postgres)|change\s+([a-z0-9_.-]+\.ts)|add\s+(?:a|the)\s+(table|column|endpoint|flag|hook))\b/giu;
-
-const extractSpecMechanisms = (text: string): ReadonlySet<string> => {
-  const out = new Set<string>();
-  for (const match of text.matchAll(OWNER_SPEC_MECHANISM_RE)) {
-    const token = (match[1] ?? match[2] ?? match[3] ?? "").trim().toLowerCase();
-    if (token !== "") out.add(token);
-  }
-  return out;
-};
-
-const rsiEntryOverriddenByOwner = (
-  entry: {
-    readonly ruleKey: string;
-    readonly expectedCode: PreActionViolationCode;
-    readonly badExample: string;
-  },
-  ownerMessage: string | undefined,
-): boolean => {
-  if (ownerMessage === undefined || hasLiveOwnerCorrection(ownerMessage)) return false;
-  if (entry.expectedCode === "unrequested_approval") {
-    return hasNonNegatedOwnerClause(
-      ownerMessage,
-      (clause) =>
-        OWNER_AFFIRMATIVE_ROUTINE_APPROVAL_RE.test(clause) &&
-        ROUTINE_WORK_TARGET_RE.test(clause) &&
-        !SENSITIVE_AREA_RE.test(clause),
-    );
-  }
-  if (
-    entry.expectedCode === "recurring_human_friction_default" &&
-    (entry.ruleKey === "no-oauth-testing-mode-default" ||
-      FRICTION_DEFAULT_RE.test(entry.badExample))
-  ) {
-    return hasNonNegatedOwnerClause(ownerMessage, (clause) =>
-      OWNER_AFFIRMATIVE_TESTING_MODE_RE.test(clause),
-    );
-  }
-  if (entry.expectedCode === "prescriptive_open_delegation") {
-    if (!PRESCRIPTIVE_FORWARD_RE.test(entry.badExample)) return false;
-    const guardMechanisms = extractSpecMechanisms(entry.badExample);
-    if (guardMechanisms.size === 0) return false;
-    return hasNonNegatedOwnerClause(ownerMessage, (clause) => {
-      const clauseMechanisms = extractSpecMechanisms(clause);
-      return [...guardMechanisms].every((mech) => clauseMechanisms.has(mech));
-    });
-  }
-  return false;
-};
-
-const checkRsiHardGuards = (
-  text: string,
-  surface: RegressionSurface,
-  botThreadId: ThreadId | undefined,
-  rsiStore: RsiCompilerStore,
-  ownerMessage?: string | undefined,
-): PreActionVerdict => {
-  if (botThreadId === undefined) return { ok: true };
-  const blockingRules = new Set(rsiStore.listBlockingRules(botThreadId));
-  if (blockingRules.size === 0) return { ok: true };
-  const hardGuards = new Set(rsiStore.listHardGuards(botThreadId));
-  for (const entry of rsiStore.listRegressionCases(botThreadId)) {
-    const canonicalKey = canonicalStandingRuleKey(entry.ruleKey);
-    const surfaceMatches = entry.surface === surface || canonicalKey.startsWith("standing-");
-    if (!surfaceMatches || !blockingRules.has(canonicalKey)) continue;
-    if (rsiEntryOverriddenByOwner(entry, ownerMessage)) continue;
-    if (matchesCompiledGuard(entry, text)) {
-      const label = hardGuards.has(canonicalKey)
-        ? `RSI hard guard (${entry.ruleKey})`
-        : `RSI block_and_tombstone guard (${entry.ruleKey})`;
-      return {
-        ok: false,
-        code: entry.expectedCode,
-        message: `Blocked by ${label} after repeated owner corrections.`,
-      };
-    }
-  }
-  return { ok: true };
-};
-
 /** Checks a Bot's `t3_thread_launch` / `delegate_task` brief before dispatch. */
 export const evaluateThreadLaunchPreAction = (input: {
   readonly brief: string;
@@ -1200,11 +1096,9 @@ export const evaluateThreadLaunchPreAction = (input: {
   readonly requestedDriverKind?: string | undefined;
   readonly constitution?: ConstitutionStore | undefined;
   readonly worldFacts?: WorldFactStore | undefined;
-  readonly rsiStore?: RsiCompilerStore | undefined;
 }): PreActionVerdict => {
   const constitution = input.constitution ?? activeConstitutionStore();
   const worldFacts = input.worldFacts ?? activeWorldFactStore();
-  const rsiStore = input.rsiStore ?? activeRsiCompilerStore();
   const modelMismatch = checkNamedModelMismatch({
     title: input.title,
     brief: input.brief,
@@ -1249,13 +1143,7 @@ export const evaluateThreadLaunchPreAction = (input: {
   if (!friction.ok) return friction;
   const open = checkOpenDelegation(input.brief, input.ownerMessage);
   if (!open.ok) return open;
-  return checkRsiHardGuards(
-    input.brief,
-    "thread_launch",
-    input.botThreadId,
-    rsiStore,
-    input.ownerMessage,
-  );
+  return { ok: true };
 };
 
 // Strict positive allowlist for single-PR, merge-only approval cards so any extra action
@@ -1389,11 +1277,9 @@ export const evaluateBotAskPreAction = (input: {
   readonly observations?: ReadonlyArray<TurnObservation> | undefined;
   readonly constitution?: ConstitutionStore | undefined;
   readonly worldFacts?: WorldFactStore | undefined;
-  readonly rsiStore?: RsiCompilerStore | undefined;
 }): PreActionVerdict => {
   const constitution = input.constitution ?? activeConstitutionStore();
   const worldFacts = input.worldFacts ?? activeWorldFactStore();
-  const rsiStore = input.rsiStore ?? activeRsiCompilerStore();
   const combined = [
     input.question,
     ...input.options.map((opt) =>
@@ -1434,7 +1320,7 @@ export const evaluateBotAskPreAction = (input: {
   if (!attr.ok) return attr;
   const friction = checkFrictionDefault(combined, input.ownerMessage);
   if (!friction.ok) return friction;
-  return checkRsiHardGuards(combined, "bot_ask", input.botThreadId, rsiStore, input.ownerMessage);
+  return { ok: true };
 };
 
 /** Checks a Bot's `send_to_user` message before delivering it to the owner. */
@@ -1446,11 +1332,9 @@ export const evaluateSendToUserPreAction = (input: {
   readonly enforceLiveStatusProvenance?: boolean | undefined;
   readonly constitution?: ConstitutionStore | undefined;
   readonly worldFacts?: WorldFactStore | undefined;
-  readonly rsiStore?: RsiCompilerStore | undefined;
 }): PreActionVerdict => {
   const constitution = input.constitution ?? activeConstitutionStore();
   const worldFacts = input.worldFacts ?? activeWorldFactStore();
-  const rsiStore = input.rsiStore ?? activeRsiCompilerStore();
 
   const claimedKinds =
     input.enforceLiveStatusProvenance !== false && !LIVE_STATUS_QUALIFIER_RE.test(input.message)
@@ -1541,13 +1425,7 @@ export const evaluateSendToUserPreAction = (input: {
   if (!attr.ok) return attr;
   const friction = checkFrictionDefault(input.message, input.ownerMessage);
   if (!friction.ok) return friction;
-  return checkRsiHardGuards(
-    input.message,
-    "send_to_user",
-    input.botThreadId,
-    rsiStore,
-    input.ownerMessage,
-  );
+  return { ok: true };
 };
 
 /** Checks a Bot's outbound `t3_bot_message` for false attribution or prescriptive open handoffs. */
@@ -1556,21 +1434,13 @@ export const evaluateBotMessagePreAction = (input: {
   readonly botThreadId?: ThreadId | undefined;
   readonly ownerMessage?: string | undefined;
   readonly constitution?: ConstitutionStore | undefined;
-  readonly rsiStore?: RsiCompilerStore | undefined;
 }): PreActionVerdict => {
   const constitution = input.constitution ?? activeConstitutionStore();
-  const rsiStore = input.rsiStore ?? activeRsiCompilerStore();
   const attr = checkRuleAttribution(input.message, constitution, input.botThreadId);
   if (!attr.ok) return attr;
   const open = checkOpenDelegation(input.message, input.ownerMessage);
   if (!open.ok) return open;
-  return checkRsiHardGuards(
-    input.message,
-    "bot_message",
-    input.botThreadId,
-    rsiStore,
-    input.ownerMessage,
-  );
+  return { ok: true };
 };
 
 const BARE_OWNER_ACK_RE =
@@ -1879,7 +1749,6 @@ export const attachOwnerVerbatimMessage = (
   if (botMessage.includes(trimmed) || botMessage.replace(/\s+/gu, " ").includes(normalizedOwner)) {
     return botMessage;
   }
-  // standingGuard recognizes these wrappers by the same owner name (ownerVerbatimPatterns).
   const label = `${ownerWords().possessive} verbatim message`;
   return trimmed.includes("\n")
     ? `[${label}:]\n${trimmed}\n[/${label}]\n\n${botMessage}`

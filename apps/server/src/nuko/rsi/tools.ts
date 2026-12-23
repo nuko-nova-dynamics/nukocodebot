@@ -290,7 +290,7 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
       }));
       return {
         ok: true,
-        summary: `RSI status: autonomous=${snap.budget.autonomousEnabled}, openWeaknesses=${openWeaknesses.length}, activeExperiments=${activeExp.length}, awaitingOwner=${awaiting.length}, 24hSpend=$${snap.telemetry.todayUsdCost.toFixed(3)}/$${snap.budget.dailyUsdBudget.toFixed(2)}.`,
+        summary: `RSI status: autonomous=${snap.budget.autonomousEnabled}, openWeaknesses=${openWeaknesses.length}, activeExperiments=${activeExp.length}, awaitingOwner=${awaiting.length}, 24hSpendOnAllWork=$${snap.telemetry.todayUsdCost.toFixed(3)}, dailyExperimentBudget=$${snap.budget.dailyUsdBudget.toFixed(2)}.`,
         dataJson: encodeRsiJson({
           budget: snap.budget,
           telemetry: snap.telemetry,

@@ -30,7 +30,6 @@ import {
 } from "./verifyEffect.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
-import { findMatchingLiveCorrectionSnippet, matchesCompiledGuard } from "./standingGuard.ts";
 import { ownerMessageWithholdsMerge } from "./lineage.ts";
 import { cmdItem, assistantItem } from "./preAction.testkit.ts";
 
@@ -399,16 +398,10 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       }).ok;
     const cases = (name: string) => ({
       wrapper: launch(`Fix the parser.\nAsk ${name} for approval before running the tests.`),
-      liveCorrection:
-        findMatchingLiveCorrectionSnippet(
-          "no-unrequested-approvals",
-          "",
-          `I will ask ${name} for approval before running the tests.`,
-        ) !== null,
       mergeHold: ownerMessageWithholdsMerge(`Open the PR, then wait until ${name} review it.`),
     });
-    const blocked = { wrapper: false, liveCorrection: true, mergeHold: true };
-    const missed = { wrapper: true, liveCorrection: false, mergeHold: false };
+    const blocked = { wrapper: false, mergeHold: true };
+    const missed = { wrapper: true, mergeHold: false };
     expect(cases("riley")).toEqual(blocked);
     expect(cases("alex")).toEqual(missed);
     setNukoOwner({ name: "Alex", pronouns: "they" });
@@ -416,7 +409,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(cases("riley")).toEqual(missed);
   });
 
-  it("quotes another owner's verbatim message, and guards skip it as their words", () => {
+  it("quotes another owner's verbatim message under that owner's name", () => {
     setNukoOwner({ name: "Riley", pronouns: "they" });
     const forwarded = attachOwnerVerbatimMessage(
       "Here is the bug report.",
@@ -425,37 +418,11 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(forwarded).toBe(
       "[Riley's verbatim message:]\nfirst this\nmay I proceed to run the tests\n[/Riley's verbatim message]\n\nHere is the bug report.",
     );
-    const guard = { ruleKey: "ask-before-tests", badExample: "may I proceed to run the tests" };
-    expect(matchesCompiledGuard(guard, forwarded)).toBe(false);
-    expect(matchesCompiledGuard(guard, "May I proceed to run the tests?")).toBe(true);
-    // The wrapper names the owner it was written for; under another owner it is the Bot's text.
-    setNukoOwner({ name: "Alex", pronouns: "he" });
-    expect(matchesCompiledGuard(guard, forwarded)).toBe(true);
-  });
-
-  it("skips the verbatim quote of an owner whose name has a curly apostrophe or repeated spaces", () => {
-    const guard = { ruleKey: "ask-before-tests", badExample: "may I proceed to run the tests" };
-    for (const name of ["Siobhán O\u2019Connor", "Ana  Maria"]) {
-      setNukoOwner({ name, pronouns: "she" });
-      const forwarded = attachOwnerVerbatimMessage(
-        "Here is the bug report.",
-        "may I proceed to run the tests",
-      );
-      expect(forwarded.startsWith(`[${name}'s verbatim message: "`)).toBe(true);
-      expect(matchesCompiledGuard(guard, forwarded)).toBe(false);
-    }
   });
 
   it("holds a merge for an owner whose name lowercases to more letters, spelled as configured", () => {
     setNukoOwner({ name: "İpek", pronouns: "she" });
     expect(ownerMessageWithholdsMerge("Open the PR, then wait until İpek review it.")).toBe(true);
-    expect(
-      findMatchingLiveCorrectionSnippet(
-        "no-unrequested-approvals",
-        "",
-        "I will ask İpek for approval before running the tests.",
-      ),
-    ).not.toBeNull();
   });
 
   it("matches an owner's name typed with a different hyphen than configured", () => {
@@ -465,13 +432,6 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       ["Anne-Marie", "Anne\u2013Marie"],
     ] as const) {
       setNukoOwner({ name: configured, pronouns: "she" });
-      expect(
-        findMatchingLiveCorrectionSnippet(
-          "no-unrequested-approvals",
-          "",
-          `I will ask ${typed} for approval before running the tests.`,
-        ),
-      ).not.toBeNull();
       expect(ownerMessageWithholdsMerge(`Open the PR, then wait until ${typed} review it.`)).toBe(
         true,
       );
@@ -482,13 +442,6 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     setNukoOwner({ name: "", pronouns: "they" });
     expect(ownerMessageWithholdsMerge("Ship it after the user check completes.")).toBe(false);
     expect(ownerMessageWithholdsMerge("Open the PR, then wait until I review it.")).toBe(true);
-    expect(
-      findMatchingLiveCorrectionSnippet(
-        "no-unrequested-approvals",
-        "",
-        "I will ask the user for approval before running the tests.",
-      ),
-    ).toBeNull();
   });
 
   it("lets expiry and deadline dates through the human-time gate and still blocks estimates", () => {
@@ -505,13 +458,6 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(!estimate.ok && estimate.code).toBe("human_time_estimate");
     // A date in its own sentence never shields an estimate in the next one.
     expect(send("Your trial ends in 2 weeks.\nI'll finish the build in 2 weeks.").ok).toBe(false);
-    // An owner correction never captures a date as the offending example for an RSI guard.
-    const captured = (text: string) =>
-      findMatchingLiveCorrectionSnippet("no-human-time-estimates", "", text);
-    expect(captured("Your trial ends in 2 weeks.")).toBeNull();
-    expect(captured("Your trial ends in 2 weeks. I'll finish the build in 2 weeks.")).toContain(
-      "finish the build",
-    );
   });
 
   it("merges indented Markdown bullet continuations and skips secret owner verbatim quotes", () => {

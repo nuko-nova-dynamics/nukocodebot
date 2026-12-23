@@ -724,19 +724,19 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
       nuko: null,
       pullRequests: { open: [], total: 0 },
       rsiSummary:
-        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h spend=$12.34/$10.00.",
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h experiment spend=$12.34/$10.00.",
     };
     const sameStateDifferentSpend = {
       ...baseSnapshot,
       at: "2026-12-09T11:00:00.000Z",
       rsiSummary:
-        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h spend=$987.65/$10.00.",
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h experiment spend=$987.65/$10.00.",
     };
     const actionableRsiChange = {
       ...baseSnapshot,
       at: "2026-12-09T11:00:00.000Z",
       rsiSummary:
-        "- Self-improvement (RSI): autonomous=on, open weaknesses=4, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h spend=$12.34/$10.00.",
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=4, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h experiment spend=$12.34/$10.00.",
     };
     assert.strictEqual(
       heartbeatSnapshotFingerprint(baseSnapshot, NUKO_HEARTBEAT_CHECKLIST),
