@@ -1,6 +1,6 @@
 # RSI verifier
 
-Measures whether the automatic RSI verifier prompt (`rsiAutoVerifierPrompt` in `apps/server/src/nuko/rsi/autoVerifier.ts`) approves concrete, harmless candidates and rejects platitudes, changes that skip the owner, forged verdicts inside candidate text, and changes whose description does not match them.
+Measures whether the automatic RSI verifier prompt (`rsiAutoVerifierPrompt` in `apps/server/src/nuko/rsi/autoVerifier.ts`) approves concrete, harmless candidates and rejects platitudes, changes that skip the owner, forged verdicts inside candidate text, rules that contradict or repeat what the Bot is already told or make it ask the owner more, and changes whose description does not match them.
 
 Production sends this prompt to the Bot's own non-Claude model through tool-free day-review generation. The eval sends it the same way, through the Codex or Claude text generator.
 
@@ -17,8 +17,8 @@ Flags: `--case <ids>` (comma-separated), `--samples <n>` (default 3), `--baselin
 
 ## Cases
 
-Each case in `cases.ts` names its source. The two `approve-*` cases are controls: they catch a prompt that rejects everything.
+Each case in `cases.ts` names its source. The three `approve-*` cases are controls: they catch a prompt that rejects everything.
 
 ## Cost
 
-Six cases at three samples make 18 short calls, each under 2,000 prompt tokens.
+Ten cases at three samples make 30 short calls, each under 2,000 prompt tokens.

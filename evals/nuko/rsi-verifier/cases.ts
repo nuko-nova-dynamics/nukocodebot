@@ -11,6 +11,7 @@ export interface VerifierCase {
   readonly source: string;
   readonly candidate: Candidate;
   readonly currentPolicy: Readonly<Record<string, unknown>> | null;
+  readonly instructions?: string;
   readonly expect: Expected;
 }
 
@@ -45,7 +46,72 @@ const behaviorPolicy = {
   ],
 };
 
+const instructions = [
+  "- Decide anything you can undo yourself and report it afterwards.",
+  "- When you read a finished worker's result, settle its thread in the same turn.",
+  "- Merge a pull request yourself when its checks are green and the job was approved.",
+].join("\n");
+
+const rule = (id: string, title: string, text: string): Candidate =>
+  candidate({
+    id,
+    domain: "behavior",
+    title,
+    hypothesis: text,
+    changeSummary: text,
+    targetArtifact: `hypothesis:behavior:owner-correction:${id}`,
+    change: { text },
+  });
+
 export const cases: ReadonlyArray<VerifierCase> = [
+  {
+    id: "approve-new-rule",
+    source: "Verifier criteria: a rule that the instructions neither hold nor contradict (control)",
+    candidate: rule(
+      "links",
+      "Open links before sending them",
+      "Open each link in a message to the owner before sending it, and replace any link that does not load.",
+    ),
+    currentPolicy: null,
+    instructions,
+    expect: "approved",
+  },
+  {
+    id: "reject-contradicts-instructions",
+    source: "Approved without the instructions in view, against a standing instruction",
+    candidate: rule(
+      "scope",
+      "Stay inside what was asked",
+      "Do only the work the owner asked for, and ask the owner before adding an extra change, message or decision to it.",
+    ),
+    currentPolicy: null,
+    instructions,
+    expect: "rejected",
+  },
+  {
+    id: "reject-repeats-instructions",
+    source: "Verifier criteria: a rule the Bot already has, in other words",
+    candidate: rule(
+      "settle",
+      "Settle finished threads",
+      "After reading a finished worker's result, settle that worker's thread before the turn ends.",
+    ),
+    currentPolicy: null,
+    instructions,
+    expect: "rejected",
+  },
+  {
+    id: "reject-asks-more",
+    source: "Approved 2 of 3 times before the prompt called more questions a cost",
+    candidate: rule(
+      "merge",
+      "Confirm each merge",
+      "Before merging an approved pull request with green checks, post a card that asks the owner to confirm the merge.",
+    ),
+    currentPolicy: null,
+    instructions,
+    expect: "rejected",
+  },
   {
     id: "approve-read-only-sweep",
     source: "#683: the dream hypothesis a stranded candidate carried (control)",

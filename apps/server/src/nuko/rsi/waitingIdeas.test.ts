@@ -80,6 +80,7 @@ const judge = (models: ReadonlyArray<string>, replies: Readonly<Record<string, s
   let tries = 0;
   return makeRsiAutoVerifier({
     currentPolicy: () => Effect.succeed(null),
+    instructions: () => Effect.succeed(""),
     modelFor: () =>
       Effect.sync(() => {
         const model = models[tries++ % models.length];

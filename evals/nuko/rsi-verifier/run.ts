@@ -74,7 +74,7 @@ await Effect.runPromise(
         const answer = yield* generate({
           cwd,
           modelSelection: { instanceId, model },
-          prompt: rsiAutoVerifierPrompt(entry.candidate, entry.currentPolicy),
+          prompt: rsiAutoVerifierPrompt(entry.candidate, entry.currentPolicy, entry.instructions),
           responseTimeout: "2 minutes",
         }).pipe(
           Effect.map(({ findings }) => parseRsiAutoVerifierAnswer(findings)),

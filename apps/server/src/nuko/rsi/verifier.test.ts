@@ -9,7 +9,6 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
-  buildRsiApprovalCard,
   buildRsiRollbackCard,
   interpretRsiApprovalAnswer,
   parseRsiApprovalImprovementId,
@@ -259,12 +258,6 @@ describe("RSI verifier timeout and approval card helpers", () => {
       updatedAt: "2026-12-11T00:00:00.000Z",
       decidedAt: null,
     };
-    const card = buildRsiApprovalCard(item, 2);
-    assert.strictEqual(card.subject, key);
-    assert.include(card.question, "Approve protected RSI change");
-    assert.include(card.question, "no measurable change");
-    assert.lengthOf(card.options, 2);
-
     const rollbackCard = buildRsiRollbackCard(item, 2, "Latency increased");
     assert.strictEqual(rollbackCard.subject, rsiRollbackSourceKey("imp-abc123", 2));
     assert.include(rollbackCard.question, "Roll back adopted RSI change");

@@ -7,6 +7,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { recordCardOutcomes } from "../botChat/cardOutcomes.ts";
 import { readOwnerCorrections } from "../dayReview/corrections.ts";
+import { reportApprovedRules } from "./approvedRules.ts";
 import { clearWeaknessBacklog, reportMergeQuestions, reportSilentStages } from "./loopHealth.ts";
 import { loopModels } from "./loopModels.ts";
 import { RsiService } from "./RsiService.ts";
@@ -37,6 +38,10 @@ export const loopDaemon = Layer.effectDiscard(
       yield* reportMergeQuestions(sql, nowMs);
       yield* clearWeaknessBacklog(sql, nowMs);
     });
+    const tell = Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      yield* reportApprovedRules(sql, yield* rsi.approvedRules(), nowMs);
+    });
     const logged = <A, E>(step: string, effect: Effect.Effect<A, E>) =>
       effect.pipe(
         Effect.catchCause((cause) =>
@@ -47,6 +52,7 @@ export const loopDaemon = Layer.effectDiscard(
       logged("record card outcomes", cards).pipe(
         Effect.andThen(logged("read corrections", read)),
         Effect.andThen(logged("check its own stages", check)),
+        Effect.andThen(logged("tell the chief about approved rules", tell)),
         Effect.repeat(Schedule.spaced(EVERY)),
       ),
     );

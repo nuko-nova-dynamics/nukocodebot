@@ -415,8 +415,9 @@ export const ensureExperimentLedgerTable = Effect.fn("NukoRsi.ensureExperimentLe
       CREATE INDEX IF NOT EXISTS nuko_rsi_experiment_ledger_experiment_id_idx
       ON nuko_rsi_experiment_ledger (experiment_id)
     `;
+    yield* sql`DROP TRIGGER IF EXISTS nuko_rsi_experiment_ledger_no_replace`;
     yield* sql.unsafe(`
-      CREATE TRIGGER IF NOT EXISTS nuko_rsi_experiment_ledger_no_replace
+      CREATE TRIGGER IF NOT EXISTS nuko_rsi_experiment_ledger_one_result
       BEFORE INSERT ON nuko_rsi_experiment_ledger
       WHEN EXISTS (
         SELECT 1
@@ -425,6 +426,7 @@ export const ensureExperimentLedgerTable = Effect.fn("NukoRsi.ensureExperimentLe
            OR (
              experiment_id = NEW.experiment_id
              AND NOT (verdict = 'validated' AND NEW.verdict = 'rolled_back')
+             AND NOT (verdict = 'inconclusive' AND NEW.verdict <> 'inconclusive')
            )
       )
       BEGIN

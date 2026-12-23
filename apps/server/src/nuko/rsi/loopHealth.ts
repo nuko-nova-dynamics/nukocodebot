@@ -30,6 +30,20 @@ const count = (query: Effect.Effect<ReadonlyArray<{ readonly n: number }>, SqlEr
     Effect.orElseSucceed(() => 0),
   );
 
+export const correctedAfterNo = (sql: SqlClient.SqlClient, botThreadId: ThreadId, asOf: string) =>
+  sql<{ readonly target_artifact: string }>`
+    SELECT i.target_artifact FROM nuko_rsi_improvements i
+    JOIN nuko_rsi_corrections c ON c.bot_thread_id = i.bot_thread_id
+      AND i.target_artifact = 'hypothesis:behavior:owner-correction:' || c.cause
+    WHERE i.bot_thread_id = ${botThreadId} AND i.decided_at <= ${asOf} AND c.said_at <= ${asOf}
+    GROUP BY i.target_artifact
+    HAVING MAX(c.said_at) > MAX(i.decided_at)
+      AND SUM(i.stage = 'rejected' AND i.verifier_verdict = 'approved') > 0
+  `.pipe(
+    Effect.map((rows) => new Set(rows.map((row) => row.target_artifact))),
+    Effect.orElseSucceed(() => new Set<string>()),
+  );
+
 export const untriedLessons = Effect.fn("RsiLoop.untriedLessons")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
@@ -40,7 +54,9 @@ export const untriedLessons = Effect.fn("RsiLoop.untriedLessons")(function* (
 > {
   const found: Array<{ readonly id: string; readonly lesson: Lesson; readonly score: number }> = [];
   const dayBefore = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(asOf) - DAY_MS));
+  const again = yield* correctedAfterNo(sql, botThreadId, asOf);
   for (const lesson of LESSONS) {
+    if (lesson.retired === true) continue;
     const [row] = yield* sql<{ readonly id: string; readonly priority_score: number }>`
       SELECT id, priority_score FROM nuko_rsi_weaknesses
       WHERE bot_thread_id = ${botThreadId} AND domain = 'behavior'
@@ -53,6 +69,7 @@ export const untriedLessons = Effect.fn("RsiLoop.untriedLessons")(function* (
             AND created_at <= ${asOf}
             AND (stage NOT IN ('rejected', 'rolled_back') OR ${judged(sql)}
               OR updated_at > ${dayBefore})
+            AND NOT ${again.has(lesson.targetArtifact) ? sql`stage = 'rejected'` : sql`1 = 0`}
         )
       ORDER BY priority_score DESC, updated_at DESC, id ASC LIMIT 1
     `;
