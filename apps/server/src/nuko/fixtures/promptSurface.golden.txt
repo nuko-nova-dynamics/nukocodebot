@@ -4640,7 +4640,7 @@ Check the login screen.
 {
   "name": "t3_bot_merge_check",
   "title": "Check a pull request before merging",
-  "description": "Before a worker's pull request merges: whether Alex's standing approval covers it. It may merge without him only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Work Alex did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while his bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for Alex's Yes / No.",
+  "description": "Before a worker's pull request merges: whether Alex's standing approval covers it. It may merge without him only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Work Alex did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while his bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask Alex about it. Otherwise it waits for Alex's Yes / No.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -4834,6 +4834,16 @@ Check the login screen.
       },
       "reasons": {
         "type": "array"
+      },
+      "toFix": {
+        "anyOf": [
+          {
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "proof": {
         "type": "object"

@@ -110,6 +110,7 @@ export interface MergeGateResult {
   readonly autoMerge: boolean;
   /** Why it waits for the owner; empty when it may merge. */
   readonly reasons: ReadonlyArray<string>;
+  readonly toFix?: ReadonlyArray<string>;
   /** Changed files that touch an area only the owner approves. */
   readonly sensitive: ReadonlyArray<{ readonly path: string; readonly area: string }>;
 }
@@ -409,12 +410,17 @@ const requiredStatusFix = (name: string) =>
 
 export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   const reasons: string[] = [];
+  const toFix: string[] = [];
+  const fix = (reason: string) => {
+    reasons.push(reason);
+    toFix.push(reason);
+  };
   if (input.state.toLowerCase() !== "open") {
     reasons.push(`The pull request is ${input.state.toLowerCase()}.`);
   }
-  if (input.isDraft) reasons.push("The pull request is a draft.");
+  if (input.isDraft) fix("The pull request is a draft.");
   if (input.mergeable.toUpperCase() !== "MERGEABLE") {
-    reasons.push(
+    fix(
       input.mergeable.toUpperCase() === "CONFLICTING"
         ? "It has merge conflicts."
         : "GitHub has not confirmed it merges cleanly yet.",
@@ -434,7 +440,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       ),
     );
   }
-  if (!input.codexApproved) reasons.push("The Codex review has not approved it.");
+  if (!input.codexApproved) fix("The Codex review has not approved it.");
   // A base moved since the review (a stacked pull request retargeted) brings changes nobody reviewed.
   // GitHub's merge pins the head commit but not the base, so only the default branch—or a release/hotfix
   // branch explicitly targeted in the owner's granted task lineage—qualifies.
@@ -460,22 +466,22 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     );
   }
   if (input.reviewedBase !== input.baseRef) {
-    reasons.push(
+    fix(
       `Codex reviewed it against ${input.reviewedBase || "no branch"}, but it now merges into ${input.baseRef || "an unknown branch"}.`,
     );
   }
   if (input.headSha === "" || input.reviewedSha.toLowerCase() !== input.headSha.toLowerCase()) {
-    reasons.push(
+    fix(
       `Codex reviewed ${input.reviewedSha.slice(0, 12) || "no commit"}, but the pull request is at ${input.headSha.slice(0, 12) || "an unknown commit"}.`,
     );
   }
   if (input.openBlockers > 0) {
-    reasons.push(`${input.openBlockers} blocker finding(s) are still open.`);
+    fix(`${input.openBlockers} blocker finding(s) are still open.`);
   }
   // Should findings get one fix round; round 2 only verifies, so what it leaves open never holds a
   // merge.
   if (input.openShould > 0 && input.reviewRound < 2) {
-    reasons.push(
+    fix(
       `${input.openShould} should finding(s) from round ${input.reviewRound} are still open: fix them once, then have round 2 verify the fixes.`,
     );
   }
@@ -493,14 +499,14 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       (name) => !passed.has(name.trim()),
     );
     if (missing.length > 0) {
-      reasons.push(`These required local checks did not pass: ${missing.join(", ")}.`);
+      fix(`These required local checks did not pass: ${missing.join(", ")}.`);
     }
     // Only GitHub's own record of the head counts, with or without CI; the proof cannot stand in.
     const head = input.headSha.slice(0, 12) || "an unknown commit";
     for (const name of input.localChecksPolicy.value.requiredStatuses) {
       const state = requiredStatusState(input.checks, name);
       if (state !== "success")
-        reasons.push(
+        fix(
           `${requiredStatusLabel(name)} has not passed on ${head}: ${name} is ${state}.${requiredStatusFix(name)}`,
         );
     }
@@ -526,7 +532,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     }
   } else if (!input.checks.some((check) => check.outcome.toLowerCase() === "success")) {
     // A neutral or skipped check alone shows nothing ran, so it cannot stand in for CI.
-    reasons.push(
+    fix(
       input.repositoryHasCi === true
         ? "The repository runs CI, but no check has passed on this commit yet."
         : "Whether the repository runs CI could not be read, and no check has reported.",
@@ -577,7 +583,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     );
 
   if (failing.length > 0 && !flakeCleared) {
-    reasons.push(
+    fix(
       `Checks not passed: ${failing.map((check) => `${check.name} (${check.outcome.toLowerCase()})`).join(", ")}.`,
     );
   }
@@ -616,9 +622,9 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       }`,
     );
   }
-  if (input.proof.checks.length === 0) reasons.push("The proof lists no tests or checks that ran.");
+  if (input.proof.checks.length === 0) fix("The proof lists no tests or checks that ran.");
   if (failed.length > 0 && !flakeCleared) {
-    reasons.push(`The proof lists failed checks: ${failed.map((check) => check.name).join(", ")}.`);
+    fix(`The proof lists failed checks: ${failed.map((check) => check.name).join(", ")}.`);
   }
   const touchesMdx = input.files.some(
     (file) =>
@@ -626,7 +632,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       (file.previousPath !== undefined && /\.mdx$/iu.test(file.previousPath)),
   );
   if (touchesMdx && !hasAnchoredTestProof) {
-    reasons.push("It changes an executable MDX page, but the proof lists no passing test run.");
+    fix("It changes an executable MDX page, but the proof lists no passing test run.");
   }
   const visualProofs = [...input.proof.screenshots, ...(input.bodyVisualProofs ?? [])];
   if (
@@ -636,7 +642,12 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     ) &&
     !visualProofs.some(nukoIsVisualProof)
   ) {
-    reasons.push("It changes what people see, but the proof has no screenshot or recording.");
+    fix("It changes what people see, but the proof has no screenshot or recording.");
   }
-  return { autoMerge: reasons.length === 0, reasons, sensitive };
+  return {
+    autoMerge: reasons.length === 0,
+    reasons,
+    ...(toFix.length === 0 ? {} : { toFix }),
+    sensitive,
+  };
 };

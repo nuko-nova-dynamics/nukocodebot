@@ -107,6 +107,67 @@ describe("classifyConvexSchemaDiff (fail-closed)", () => {
     expect(classifyConvexSchemaDiff(BASE_CONVEX_SCHEMA, newIndex)).toBe("additive");
   });
 
+  const SPREAD_SCHEMA = `
+import { visitKind } from "./helpers/visits";
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+
+export default defineSchema({
+  visits: defineTable({
+    kind: visitKind,
+    status: v.union(v.literal("open"), v.literal("done")),
+    place: v.object({ name: v.string() }),
+    stops: v.array(v.object({ at: v.number() })),
+    ...auditFields,
+  })
+    .index("by_kind", ["kind"])
+    .index("by_status", ["status"]),
+  ...sharedTables,
+});
+`;
+  const spreadDiff = (from: string, to: string) => {
+    expect(SPREAD_SCHEMA).toContain(from);
+    return classifyConvexSchemaDiff(SPREAD_SCHEMA, SPREAD_SCHEMA.replace(from, to));
+  };
+
+  it("sees additions in a schema with spreads, imported validators and nested objects", () => {
+    for (const [from, to] of [
+      [
+        "  ...sharedTables,",
+        "  notes: defineTable({ visit: v.id('visits'), kind: visitKind }),\n  ...sharedTables,",
+      ],
+      ["    ...auditFields,", "    pinned: v.optional(v.boolean()),\n    ...auditFields,"],
+      ["    ...auditFields,", "    was: v.optional(visitKind),\n    ...auditFields,"],
+      ['    .index("by_status"', '    .index("by_place", ["place"])\n    .index("by_status"'],
+      ["{ name: v.string() }", "{ name: v.string(), floor: v.optional(v.number()) }"],
+      ["{ at: v.number() }", "{ at: v.number(), note: v.optional(v.string()) }"],
+      ["import { visitKind }", "import { visitKind, visitNote }"],
+      ["import { visitKind }", 'import { mood } from "./helpers/mood";\nimport { visitKind }'],
+    ] as const)
+      expect(spreadDiff(from, to), to).toBe("additive");
+  });
+
+  it("still holds a change that could replace, narrow or drop something in that schema", () => {
+    for (const [from, to] of [
+      ["  ...sharedTables,", "  ...sharedTables,\n  notes: defineTable({ text: v.string() }),"],
+      ["    ...auditFields,", "    ...auditFields,\n    pinned: v.optional(v.boolean()),"],
+      ["    ...auditFields,", ""],
+      ["  ...sharedTables,", "  ...otherTables,"],
+      ["  ...sharedTables,", "  ...makeTables(),"],
+      ["    ...auditFields,", "    owner: visitKind,\n    ...auditFields,"],
+      ['    .index("by_kind", ["kind"])\n', ""],
+      ['    .index("by_kind", ["kind"])', '    .index("by_kind", ["kind", "status"])'],
+      ["{ name: v.string() }", "{ name: v.string(), floor: v.number() }"],
+      ["{ name: v.string() }", "{}"],
+      ['v.literal("open"), ', ""],
+      ["name: v.string()", "name: v.number()"],
+      ["import { visitKind }", "import { otherKind as visitKind }"],
+      ["import { visitKind }", 'import { fake as v } from "./fake";\nimport { visitKind }'],
+      ["import { visitKind }", 'import "./sideEffect";\nimport { visitKind }'],
+    ] as const)
+      expect(spreadDiff(from, to), to || `without ${from}`).toBe("unsafe");
+  });
+
   it("fails closed on ASI line-break changes, side-effecting expressions, destructive edits, and options", () => {
     // Removing a line break that affects automatic semicolon insertion is never comment-only.
     const asiBase = `const a = 1\n[0]\n${BASE_CONVEX_SCHEMA}`;
