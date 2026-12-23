@@ -1,7 +1,7 @@
 import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
-import { jobCovers } from "./jobCovers.ts";
+import { jobCovers, staysTheOwners } from "./jobCovers.ts";
 import { renderOwnerText } from "../owner.ts";
 
 /**
@@ -235,6 +235,10 @@ const AREA_NAMES: ReadonlyArray<{
     words: new Set(),
   },
 ];
+
+const HELD_NAMES = AREA_NAMES.filter(
+  ({ area }) => area !== "auth" && area !== "production config",
+).flatMap(({ dirs, words }) => [...dirs, ...words]);
 
 const nameWords = (name: string) =>
   name
@@ -599,6 +603,11 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // Executable `.github/workflows/*.yml` files always stay gated behind manual approval because
   // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
+  const oneYesCovers =
+    input.taskGrant?.kind === "owner" &&
+    !input.files.some((file) =>
+      [file.path, file.previousPath ?? ""].some((path) => staysTheOwners(path, HELD_NAMES)),
+    );
   const sensitive = input.files.flatMap((file) => {
     if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
     if (hasAnchoredTestProof && input.taskGrant?.kind === "owner" && isTestOnlyAccessFile(file)) {
@@ -608,14 +617,14 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       file.previousPath === undefined &&
       CONVEX_SCHEMA_FILE.test(file.path) &&
       (input.convexSchemaSafety === "comment_only" ||
-        ((input.convexSchemaSafety === "additive" || input.convexSchemaSafety === "widened") &&
-          input.taskGrant?.kind === "owner"))
+        (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "owner") ||
+        (input.convexSchemaSafety === "widened" && oneYesCovers))
     ) {
       return [];
     }
     return [file.path, file.previousPath].flatMap((path) => {
       if (path === undefined || path === "") return [];
-      if (input.taskGrant?.kind === "owner" && jobCovers(path, sensitiveAreasFor(path))) return [];
+      if (oneYesCovers && jobCovers(path, sensitiveAreasFor(path))) return [];
       const area = nukoSensitiveArea(path);
       return area === null ? [] : [{ path, area }];
     });

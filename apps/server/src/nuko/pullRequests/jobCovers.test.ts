@@ -18,6 +18,7 @@ const merges = (
   }).autoMerge;
 
 const COVERED = [
+  "src/auth/keyboardShortcuts.ts",
   "src/auth/session.ts",
   "convex/crm/linksAccess.ts",
   "packages/ops/src/signin/clerk-oauth.ts",
@@ -67,6 +68,12 @@ it("keeps asking about money, giving, secrets, CI, DNS, migrations and the safet
     "src/secrets/store.ts",
     "src/auth/apiKeys.ts",
     "src/auth/tokenStore.ts",
+    "src/auth/jwt.ts",
+    "src/auth/signingKey.ts",
+    "src/auth/keys.ts",
+    "src/auth/KEYS.ts",
+    "src/auth/route53/config.ts",
+    "src/auth/cNaMe.ts",
     ".env",
     ".env.production",
     ".env.example",
@@ -83,6 +90,12 @@ it("keeps asking about money, giving, secrets, CI, DNS, migrations and the safet
     "infra/dns/site.ts",
     "convex/migrations.ts",
     "db/migrations/1.sql",
+    ".github/app.json",
+    "deploy/eas.json",
+    "apps/server/src/app.json",
+    "src/auth/dNsConfig.ts",
+    "src/auth/mIgRaTion.ts",
+    "src/auth/SeCrEtBox.ts",
     "apps/server/src/nuko/botRules.ts",
     "apps/server/src/mcp/McpToolAccess.ts",
     "apps/server/src/auth/session.ts",
@@ -90,6 +103,27 @@ it("keeps asking about money, giving, secrets, CI, DNS, migrations and the safet
   ])
     assert.isFalse(merges(path), path);
   assert.isFalse(merges("src/auth/a.ts", { kind: "owner" }, "src/billing/a.ts"), "moved");
+  for (const beside of [
+    "src/donors/list.ts",
+    "src/tokens.ts",
+    "apps/server/src/nuko/ordinary.ts",
+    "src/refunds/form.tsx",
+    "src/paypal.ts",
+    "src/money.ts",
+    "src/bank.ts",
+    "src/pay/index.ts",
+  ])
+    for (const covered of ["src/auth/session.ts", "convex/schema.ts"])
+      assert.isFalse(
+        nukoMergeGate({
+          ...lowRisk,
+          files: [covered, beside].map((path) => ({ path, additions: 1, deletions: 1 })),
+          changedFiles: 2,
+          taskGrant: { kind: "owner" },
+          convexSchemaSafety: "widened",
+        }).autoMerge,
+        `${covered} with ${beside}`,
+      );
 });
 
 it("says that a hold inside an approved job is the owner's decision, not an error", () => {

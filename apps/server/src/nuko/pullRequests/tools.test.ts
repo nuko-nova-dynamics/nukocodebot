@@ -109,6 +109,8 @@ it.effect("sends a pull request GitHub cannot show to Alex, with the proof", () 
     );
     assert.isFalse(result.autoMerge);
     assert.include(result.reasons[0] ?? "", "could not be read");
+    assert.include(result.next, "run this check again");
+    assert.notInclude(result.next, "pull_request_merge");
     assert.deepStrictEqual(result.proof, input.proof);
   }),
 );

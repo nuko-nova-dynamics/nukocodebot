@@ -209,8 +209,30 @@ export default defineSchema({
       ["{ at: v.number() }", "{ at: v.optional(v.string()) }"],
       ["{ at: v.number() }", "{ at: v.union(v.string(), v.null()) }"],
       ["{ at: v.number() }", "{ at: v.union(v.number(), makeOne()) }"],
+      ["kind: visitKind,", "kind: v.optional(visitKind),"],
+      ["{ at: v.number() }", "{ at: v.union(v.number(), visitKind) }"],
     ] as const)
       expect(spreadDiff(from, to), to).toBe("unsafe");
+    const nested = SPREAD_SCHEMA.replace("{ name: v.string() }", "{ token: v.string() }");
+    const loosened = "place: v.optional(v.object({ token: v.string() })),";
+    expect(
+      classifyConvexSchemaDiff(
+        nested,
+        nested.replace("place: v.object({ token: v.string() }),", loosened),
+      ),
+    ).toBe("unsafe");
+    const tokens = SPREAD_SCHEMA.replace("visits: defineTable", "apiTokens: defineTable");
+    expect(
+      classifyConvexSchemaDiff(
+        tokens,
+        tokens.replace("{ at: v.number() }", "{ at: v.optional(v.number()) }"),
+      ),
+    ).toBe("unsafe");
+    for (const name of ["donorId", "paymentStatus", "token", "apiKey"]) {
+      const base = SPREAD_SCHEMA.replace("kind: visitKind,", `${name}: v.string(),`);
+      const head = base.replace(`${name}: v.string(),`, `${name}: v.optional(v.string()),`);
+      expect(classifyConvexSchemaDiff(base, head), name).toBe("unsafe");
+    }
   });
 
   it("still holds a change that could replace, narrow or drop something in that schema", () => {
@@ -1336,6 +1358,9 @@ describe("preAction redundant_merge_ask guard", () => {
     if (unfixed.ok) throw new Error("A card about an unfinished PR was posted.");
     expect(unfixed.message).toContain("Fix those things");
     expect(ask(12, "No auto-merge on this one.").ok).toBe(true);
+    for (const said of ["Ask me before you merge.", "Ask me whether to merge this PR."])
+      expect(ask(99, said).ok, said).toBe(true);
+    expect(ask(99, "Check CI before you merge.").ok).toBe(false);
     clearTurnObservationsForTest();
   });
 

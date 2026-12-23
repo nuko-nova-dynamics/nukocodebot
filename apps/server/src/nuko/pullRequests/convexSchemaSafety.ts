@@ -4,6 +4,7 @@
  * destructive, side-effecting, or unrecognized.
  */
 
+import { holdsSecretName } from "./jobCovers.ts";
 import { moneyNamesIn } from "./moneyNames.ts";
 
 export type ConvexSchemaSafety = "comment_only" | "additive" | "widened" | "unsafe";
@@ -469,6 +470,18 @@ const addsBeforeSpreads = (
   return [...head.keys()].every((key, index) => base.has(key) || index < firstSpread);
 };
 
+const readsOtherCode = (...sides: ReadonlyArray<ReadonlyArray<Token>>): boolean =>
+  sides.some((tokens) =>
+    tokens.some(
+      ({ kind, value }, index) =>
+        value === "..." ||
+        (kind === "ident" &&
+          !["v", "true", "false", "null"].includes(value) &&
+          tokens[index - 1]?.value !== "." &&
+          tokens[index + 1]?.value !== ":"),
+    ),
+  );
+
 const addsOnlyOptionalFields = (
   base: ReadonlyMap<string, ReadonlyArray<Token>>,
   head: ReadonlyMap<string, ReadonlyArray<Token>>,
@@ -477,7 +490,14 @@ const addsOnlyOptionalFields = (
   addsBeforeSpreads(base, head) &&
   [...base].every(([name, tokens]) => {
     const now = head.get(name);
-    return now !== undefined && addsToValidator(tokens, now, mayWiden);
+    if (now === undefined) return false;
+    const widens = mayWiden && !addsToValidator(tokens, now, false);
+    const said = [name, ...tokens, ...now]
+      .map((part) => (typeof part === "string" ? part : part.value))
+      .join(" ");
+    if (widens && (moneyNamesIn(said) > 0 || holdsSecretName(said) || readsOtherCode(tokens, now)))
+      return false;
+    return addsToValidator(tokens, now, mayWiden);
   }) &&
   [...head].every(([name, tokens]) => base.has(name) || isOptionalPureValidator(tokens));
 
@@ -656,7 +676,11 @@ export const classifyConvexSchemaDiff = (
     if (kept < baseTable.chains.length || unclearIndexNames(headTable)) return "unsafe";
 
     if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields, false)) {
-      if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields, true)) return "unsafe";
+      if (
+        holdsSecretName(tableName) ||
+        !addsOnlyOptionalFields(baseTable.fields, headTable.fields, true)
+      )
+        return "unsafe";
       widened = true;
     }
   }

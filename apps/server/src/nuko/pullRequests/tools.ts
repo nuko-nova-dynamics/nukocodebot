@@ -226,6 +226,11 @@ const waitsForOwner = () =>
     "It waits for {{owner}}. Ask {{them}} one Yes / No question with t3_bot_ask: what the pull request does, these reasons, and the proof. Do not merge or let a worker merge it until {{they}} {{verb:says|say}} yes. After a yes, merge that head with pull_request_merge (expectedHeadSha), run t3_bot_merge_recheck and follow its next, and report merged, installed and verified as separate states in one short batched line.",
   );
 
+const unreadable = () =>
+  renderOwnerText(
+    "Nothing was checked, so do not merge it and do not ask {{owner}} to approve the merge yet. Check the link and the GitHub sign-in, then run this check again. If GitHub still cannot be read, tell {{owner}} that with the proof.",
+  );
+
 const fixFirst = () =>
   renderOwnerText(
     "Do not ask {{owner}} yet. Fix everything in toFix, or have the worker fix it, then run this check again: only what is left after that can need {{their}} Yes / No. If something in toFix cannot be fixed, tell {{owner}} what blocks it.",
@@ -527,7 +532,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       grantStatus: grantStatusOf(taskGrant),
       reasons: [`It could not be read from GitHub: ${read.failure.message}`],
       proof: input.proof,
-      next: waitsForOwner(),
+      next: unreadable(),
     };
   }
   const facts = read.success;
