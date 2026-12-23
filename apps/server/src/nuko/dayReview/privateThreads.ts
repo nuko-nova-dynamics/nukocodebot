@@ -7,6 +7,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import {
+  isClaimForgotten,
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
@@ -50,7 +51,7 @@ interface Turn {
 
 interface Origin {
   readonly rules: Rules;
-  readonly secrets: ReadonlyArray<string>;
+  readonly repeats: Repeats;
   readonly turns: ReadonlyArray<Turn>;
 }
 
@@ -66,27 +67,41 @@ const runsOfWords = (words: ReadonlyArray<string>, length: number) =>
     words.slice(index, index + length).join(" "),
   );
 
-export const repeatsOneOf = (secrets: ReadonlyArray<string>, texts: ReadonlyArray<string>) => {
-  const wanted = new Map<number, Set<string>>();
+export type Repeats = ReadonlyMap<number, ReadonlySet<string>>;
+
+export const repeatsOf = (secrets: ReadonlyArray<string>): Repeats => {
+  const repeats = new Map<number, Set<string>>();
   for (const secret of secrets) {
     const words = wordsOf(secret);
     if (words.length < SHORTEST_REPEAT) continue;
     const length = Math.min(REPEATED_WORDS, words.length);
-    const known = wanted.get(length) ?? new Set<string>();
+    const known = repeats.get(length) ?? new Set<string>();
     for (const run of runsOfWords(words, length)) known.add(run);
-    wanted.set(length, known);
+    repeats.set(length, known);
   }
-  return texts.some((text) => {
-    const words = wordsOf(text);
-    return [...wanted].some(([length, known]) =>
-      runsOfWords(words, length).some((run) => known.has(run)),
-    );
-  });
+  return repeats;
 };
 
+export const isRepeated = (all: ReadonlyArray<Repeats>, texts: ReadonlyArray<string>) =>
+  texts.some((text) => {
+    const words = wordsOf(text);
+    const lengths = new Set(all.flatMap((repeats) => [...repeats.keys()]));
+    return [...lengths].some((length) =>
+      runsOfWords(words, length).some((run) => all.some((one) => one.get(length)?.has(run))),
+    );
+  });
+
+const isRuledOut = (rules: Rules, text: string, id?: string) =>
+  (id !== undefined && rules.some(({ excludedMessageIds }) => excludedMessageIds.includes(id))) ||
+  isClaimForgotten(rules, text) ||
+  isMessageSuppressedByControlRules(
+    rules.filter(({ mode }) => mode !== "forget"),
+    undefined,
+    text,
+  );
+
 const isPrivateSaid = (rules: Rules, said: SaidMessage) =>
-  (said.byOwner && isKeptPrivate(said.text)) ||
-  isMessageSuppressedByControlRules(rules, said.id, said.text);
+  (said.byOwner && isKeptPrivate(said.text)) || isRuledOut(rules, said.text, said.id);
 
 const readOrigin = Effect.fn("DayReview.readOrigin")(function* (
   sql: SqlClient.SqlClient,
@@ -116,7 +131,7 @@ const readOrigin = Effect.fn("DayReview.readOrigin")(function* (
   }
   return {
     rules,
-    secrets,
+    repeats: repeatsOf(secrets),
     turns: runs.map(({ run_id, requested_at, completed_at }) => ({
       from: Date.parse(requested_at),
       to: completed_at === null ? Infinity : Date.parse(completed_at),
@@ -239,13 +254,13 @@ export const makePrivateThreads = Effect.fn("DayReview.privateThreads")(function
     if (
       chain.some(
         ({ origin: { rules } }) =>
-          said.some(({ id, text }) => isMessageSuppressedByControlRules(rules, id, text)) ||
-          thread.texts.some((text) => isMessageSuppressedByControlRules(rules, undefined, text)),
+          said.some(({ id, text }) => isRuledOut(rules, text, id)) ||
+          thread.texts.some((text) => isRuledOut(rules, text)),
       )
     )
       return "forgotten";
-    return repeatsOneOf(
-      chain.flatMap(({ origin }) => origin.secrets),
+    return isRepeated(
+      chain.map(({ origin }) => origin.repeats),
       texts,
     )
       ? "repeated"

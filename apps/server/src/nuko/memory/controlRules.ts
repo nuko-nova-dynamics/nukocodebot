@@ -10,7 +10,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { retractKnowledge } from "../rsi/knowledge.ts";
 import { deleteForgottenRecallCases, encodeRsiJson } from "../rsi/store.ts";
 import { invalidateTurnRecallCache } from "./engines.ts";
-import { factWords, nearDuplicate, stripRecallMetaSuffix } from "./hygiene.ts";
+import { factWords, nearDuplicate, sameFact, stripRecallMetaSuffix } from "./hygiene.ts";
 import { deleteForgottenRecallStats } from "./recallPromotion.ts";
 import {
   type MemoryScope,
@@ -776,9 +776,7 @@ function matchesControlRule(
   ) {
     return true;
   }
-  const resolvedCandidateScope =
-    normalizeMemoryScope(candidateScope) ??
-    normalizeMemoryScope(parseScopedMemory(candidateText).scope);
+  const resolvedCandidateScope = normalizeMemoryScope(candidateScope) ?? scopeOf(candidateText);
   if (
     rule.scope !== undefined &&
     resolvedCandidateScope !== undefined &&
@@ -885,18 +883,44 @@ const symbolTokens = (tokens: ReadonlyArray<string>): string =>
     .toSorted()
     .join(" ");
 
+const readOnce = <A>(read: (text: string) => A) => {
+  let last: { readonly text: string; readonly value: A } | undefined;
+  return (text: string): A => {
+    if (last?.text !== text) last = { text, value: read(text) };
+    return last.value;
+  };
+};
+const tokensOf = readOnce(claimTokens);
+const symbolsOf = readOnce((text) => symbolTokens(tokensOf(text)));
+const factsOf = readOnce((text) => factWords(stripMemoryEnvelope(stripRecallMetaSuffix(text))));
+const scopeOf = readOnce((text) => normalizeMemoryScope(parseScopedMemory(text).scope));
+
+const readClaims = new WeakMap<
+  MemoryControlRule,
+  {
+    readonly tokens: ReadonlyArray<string>;
+    readonly symbols: string;
+    readonly facts: ReadonlyArray<string>;
+  }
+>();
+const claimOf = (rule: MemoryControlRule) => {
+  const known = readClaims.get(rule);
+  if (known !== undefined) return known;
+  const text = rule.rawClaim || rule.normalizedClaim;
+  const tokens = claimTokens(text);
+  const claim = { tokens, symbols: symbolTokens(tokens), facts: factWords(text) };
+  readClaims.set(rule, claim);
+  return claim;
+};
+
 function statesClaim(rule: MemoryControlRule, candidateText: string): boolean {
-  const claimText = rule.rawClaim || rule.normalizedClaim;
-  const claim = claimTokens(claimText);
-  const candidate = claimTokens(candidateText);
+  const { tokens: claim, symbols, facts } = claimOf(rule);
+  const candidate = tokensOf(candidateText);
   if (claim.length === 0 || candidate.length === 0) return false;
   if (containsRun(candidate, claim) || (candidate.length >= 4 && containsRun(claim, candidate))) {
     return true;
   }
-  return (
-    symbolTokens(claim) === symbolTokens(candidate) &&
-    nearDuplicate(claimText, stripMemoryEnvelope(stripRecallMetaSuffix(candidateText)))
-  );
+  return symbols === symbolsOf(candidateText) && sameFact(facts, factsOf(candidateText));
 }
 
 /**
