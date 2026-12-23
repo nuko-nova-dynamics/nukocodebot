@@ -3,7 +3,6 @@ import {
   MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
   nukoIsBot,
   type NukoBotCandidate,
   type ProjectId,
@@ -59,14 +58,6 @@ export const nukoWaitsNotice = (count: number) => ({
   message:
     "The server restarted before the agent confirmed reading. Your next message here or resuming the queue sends on what waits. Messages from other agents also run once a turn here completes.",
 });
-
-export const nukoHearsItWaits = (sender: OrchestrationV2ThreadShell | null, resumes: boolean) =>
-  sender !== null &&
-  sender.archivedAt === null &&
-  sender.deletedAt === null &&
-  sender.settledOverride !== "settled" &&
-  sender.settledAt === null &&
-  (nukoIsBot(sender) || sender.activeRunId !== null || resumes);
 
 export const nukoTellSenderItWaits = (
   waiting: OrchestrationV2Run,
