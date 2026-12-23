@@ -1,4 +1,5 @@
 import {
+  botChatRunIds,
   EnvironmentId,
   MessageId,
   nukoBotGroupKey,
@@ -586,6 +587,79 @@ describe("deriveBotTimelineRows", () => {
       action: "Progress noting",
     });
   });
+
+  it.each([true, false])(
+    "#245 shows what the Bot said when delegated work ended (question card: %s)",
+    (asks) => {
+      const ended = RunId.make("turn-ended");
+      const start = (id: string, run: RunId, createdBy: "user" | "agent") => {
+        const entry = message(id, "user", 0, id, run);
+        if (entry.kind !== "message") throw new Error("expected a message");
+        return {
+          ...entry,
+          message: {
+            ...entry.message,
+            createdBy,
+            creationSource: createdBy === "user" ? "web" : "server",
+          } as const,
+        };
+      };
+      const shownWhen = (startedBy: "user" | "agent") => {
+        const entries = [
+          start("ask", runId, startedBy),
+          message("handed-off", "assistant", 1),
+          start("task-ended", ended, "agent"),
+          ...(asks
+            ? [
+                work("card", 3, {
+                  runId: ended,
+                  projectedItem: {
+                    item: {
+                      type: "dynamic_tool",
+                      status: "completed",
+                      runId: ended,
+                      toolName: "mcp__t3-code__t3_bot_ask",
+                      output: {
+                        nukoChat: {
+                          kind: "question",
+                          questionId: "q-book",
+                          question: "Book it?",
+                          options: [{ label: "Yes" }, { label: "No" }],
+                        },
+                      },
+                    },
+                  } as never,
+                }),
+              ]
+            : []),
+          message("result", "assistant", 4, "The Palm is cheaper.", ended),
+        ];
+        return chatRows(
+          { timelineEntries: entries, isWorking: false },
+          null,
+          botChatRunIds({
+            messages: [
+              { id: "ask", role: "user", runId, createdBy: startedBy },
+              {
+                id: "task-ended",
+                role: "user",
+                runId: ended,
+                createdBy: "agent",
+                delegatedCompletion: { parentRunId: runId },
+              },
+            ],
+            runs: [
+              { id: runId, userMessageId: "ask" },
+              { id: ended, userMessageId: "task-ended" },
+            ],
+          }),
+        ).map((row) => row.id);
+      };
+      const card = asks ? ["card"] : [];
+      expect(shownWhen("user")).toEqual(["ask", "handed-off", ...card, "result"]);
+      expect(shownWhen("agent")).toEqual(card);
+    },
+  );
 
   it("tracks unloaded vs loaded turn starts across chatRunIds, steers, wake notifications, and ordinals", () => {
     const chatRuns = new Set([runId]);

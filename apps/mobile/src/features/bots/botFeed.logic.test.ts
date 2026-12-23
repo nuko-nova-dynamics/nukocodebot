@@ -1,4 +1,5 @@
 import {
+  botChatRunIds,
   EnvironmentId,
   MessageId,
   nukoBotGroupKey,
@@ -473,6 +474,74 @@ describe("createBotFeedDeriver", () => {
     expect(queued.rows.map((row) => row.id)).not.toContain("noting");
     expect(derive(false).presence.presence).toEqual({ kind: "thinking" });
   });
+
+  it.each([true, false])(
+    "#245 shows what the Bot said when delegated work ended (question card: %s)",
+    (asks) => {
+      const ended = RunId.make("turn-ended");
+      const start = (id: string, run: RunId, createdBy: "user" | "agent") => {
+        const entry = message(id, "user", 0, id, run);
+        if (entry.type !== "message") throw new Error("expected a message");
+        return {
+          ...entry,
+          message: {
+            ...entry.message,
+            createdBy,
+            creationSource: createdBy === "user" ? "web" : "server",
+          } as const,
+        };
+      };
+      const shownWhen = (startedBy: "user" | "agent") => {
+        const feed: ThreadFeedEntry[] = [
+          start("ask", runId, startedBy),
+          message("handed-off", "assistant", 1),
+          start("task-ended", ended, "agent"),
+          ...(asks
+            ? [
+                group("cards", 3, [
+                  activity("card", 3, {
+                    type: "dynamic_tool",
+                    status: "completed",
+                    toolName: "mcp__t3-code__t3_bot_ask",
+                    output: {
+                      nukoChat: {
+                        kind: "question",
+                        questionId: "q-book",
+                        question: "Book it?",
+                        options: [{ label: "Yes" }, { label: "No" }],
+                      },
+                    },
+                  }),
+                ]),
+              ]
+            : []),
+          message("result", "assistant", 4, "The Palm is cheaper.", ended),
+        ];
+        return createBotFeedDeriver()(feed, {
+          ...settled,
+          chatRunIds: botChatRunIds({
+            messages: [
+              { id: "ask", role: "user", runId, createdBy: startedBy },
+              {
+                id: "task-ended",
+                role: "user",
+                runId: ended,
+                createdBy: "agent",
+                delegatedCompletion: { parentRunId: runId },
+              },
+            ],
+            runs: [
+              { id: runId, userMessageId: "ask" },
+              { id: ended, userMessageId: "task-ended" },
+            ],
+          }),
+        }).rows.map((row) => row.id);
+      };
+      const card = asks ? ["nuko-action:card"] : [];
+      expect(shownWhen("user")).toEqual(["ask", "handed-off", ...card, "result"]);
+      expect(shownWhen("agent")).toEqual(card);
+    },
+  );
 
   describe("#178 a question card the Bot asked during a mixed-origin wake", () => {
     const answerRun = RunId.make("turn-answer");
