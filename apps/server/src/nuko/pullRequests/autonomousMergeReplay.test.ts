@@ -147,6 +147,35 @@ export default defineSchema({
       expect(spreadDiff(from, to), to).toBe("additive");
   });
 
+  it("holds an addition that names money, giving or donors", () => {
+    for (const field of [
+      "donorName",
+      "refundedAt",
+      "giving_fund",
+      "paymentFailedAt",
+      "stripeFeeCents",
+    ])
+      expect(
+        spreadDiff(
+          "    ...auditFields,",
+          `    ${field}: v.optional(v.string()),\n    ...auditFields,`,
+        ),
+        field,
+      ).toBe("unsafe");
+    expect(
+      spreadDiff(
+        "  ...sharedTables,",
+        "  pledges: defineTable({ at: v.number() }),\n  ...sharedTables,",
+      ),
+    ).toBe("unsafe");
+    const donations = SPREAD_SCHEMA.replace("visits: defineTable", "donations: defineTable");
+    const noted = donations.replace(
+      "...auditFields",
+      "note: v.optional(v.string()),\n    ...auditFields",
+    );
+    expect(classifyConvexSchemaDiff(donations, noted)).toBe("unsafe");
+  });
+
   it("still holds a change that could replace, narrow or drop something in that schema", () => {
     for (const [from, to] of [
       ["  ...sharedTables,", "  ...sharedTables,\n  notes: defineTable({ text: v.string() }),"],
