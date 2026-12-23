@@ -6490,6 +6490,7 @@ interface ActiveClaudeTurnContext {
   // nuko: what the model's safety filter did to this turn
   readonly nukoSafety: {
     selection: ModelSelection;
+    readonly startedAt: string | undefined;
     stopped?: boolean;
     continued?: boolean;
     end?: NukoSafetyEnd;
@@ -14027,8 +14028,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           });
           yield* Effect.gen(function* () {
             yield* live.query.close.pipe(Effect.ignore);
-            yield* Deferred.await(live.closed).pipe(Effect.timeoutOption("10 seconds"));
-            const exited = yield* (live.query.exited ?? Effect.void).pipe(
+            const exited = yield* Deferred.await(live.closed).pipe(
+              Effect.andThen(live.query.exited ?? Effect.void),
               Effect.timeoutOption("10 seconds"),
             );
             const transcript = Option.isNone(exited)
@@ -14037,7 +14038,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   Effect.orElseSucceed(() => undefined),
                 );
             const cut = nukoSafetyCut(transcript?.entries);
-            if (cut === undefined) return yield* Effect.die("The session file could not be read.");
+            if (cut === undefined) {
+              const at = safety.startedAt;
+              safety.end = { at, leaves: at === undefined ? "history" : undefined };
+              if (yield* stoppedByUser) return;
+              const line = at === undefined ? "endedSetAside" : "endedUnopened";
+              const code = NUKO_SAFETY_STOP_CODE;
+              yield* nukoEndTurn({ context, line: nukoSafetyLines[line](model), code, result });
+              return;
+            }
             const background = isClaudeProviderContinuationTurn(turn);
             const ownMessage = cut.after === "message" && !background;
             const again = safety.continued === true;
@@ -18389,7 +18398,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               subagentsByTaskId: new Map(),
               subagentsByToolUseId: new Map(),
               promptUuid,
-              nukoSafety: { selection: turnInput.modelSelection }, // nuko:
+              nukoSafety: {
+                selection: turnInput.modelSelection,
+                startedAt:
+                  turnInput.providerThread.nativeConversationHeadRef?.nativeId ??
+                  settledTurnByNativeThread.get(querySession.nativeThreadId)?.nativeMessageCursor ??
+                  undefined,
+              }, // nuko:
               promptEcho:
                 isClaudeProviderContinuationTurn(turnInput) || turnInput.resume
                   ? "confirmed"

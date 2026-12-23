@@ -24,8 +24,13 @@ export const answered = (
   type: "assistant",
   message: { id, model: "claude-opus-5-6", content: [content], stop_reason },
 });
-export const called = (uuid: string, name: string, id = uuid, input: object = {}) =>
-  answered(uuid, { type: "tool_use", id: `use-${uuid}`, name, input }, id, "tool_use");
+export const called = (
+  uuid: string,
+  name: string,
+  id = uuid,
+  input: object = {},
+  stop_reason = "tool_use",
+) => answered(uuid, { type: "tool_use", id: `use-${uuid}`, name, input }, id, stop_reason);
 export const returned = (uuid: string, call: string, more: object = {}) => ({
   uuid,
   type: "user",

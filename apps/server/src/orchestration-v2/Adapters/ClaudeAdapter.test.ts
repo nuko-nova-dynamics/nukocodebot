@@ -5880,10 +5880,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     returned("result", "call"),
   ];
   const messageSent = [said("one"), answered("a", {}), attached("tip"), said("two")];
-  const makeSafetyHarness = (
-    query: FakeClaudeQueryOptions = {},
-    exited: Effect.Effect<void> = Effect.void,
-  ) =>
+  const makeSafetyHarness = (query: FakeClaudeQueryOptions = {}, exited?: Effect.Effect<void>) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const environment = yield* savedClaudeHome();
@@ -5895,12 +5892,11 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         nukoQueryRunner: (runner) => ({
           ...runner,
           open: (input) =>
-            runner.open(input).pipe(
-              Effect.map((session) => ({
-                ...session,
-                exited: (session.exited ?? Effect.void).pipe(Effect.andThen(exited)),
-              })),
-            ),
+            runner
+              .open(input)
+              .pipe(
+                Effect.map((session) => (exited === undefined ? session : { ...session, exited })),
+              ),
         }),
         query: {
           allocateSessionId: Effect.sync(() => sessionIds.shift()!),
@@ -6050,19 +6046,43 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("ends the turn and leaves the thread as it was when the session cannot be read", () =>
+  it.effect.each([
+    { name: "goes back to where the turn started", earlier: true },
+    { name: "sets the conversation aside on a first turn", earlier: false },
+  ])("$name when the session cannot be read", ({ earlier }) =>
     Effect.gen(function* () {
       const { h, record, send } = yield* makeSafetyHarness();
+      if (earlier) {
+        yield* send("One.");
+        yield* h.claude.emitAll([F.init(), echoed(h), F.assistantText("Done.", { uuid: "done" })]);
+        yield* h.finishTurn();
+      }
       yield* send("Send the note.");
       yield* record([said("one", { parentUuid: "missing" })]);
       yield* h.claude.emitAll([F.init(), echoed(h), ...step, ...refusedTurn]);
-      const ended = yield* h.awaitTerminal(1);
-      assert.equal(ended.status, "failed");
+      const ended = yield* h.awaitTerminal(earlier ? 2 : 1);
       assert.include(ended.failure?.message, "The model did not change");
-      assert.isUndefined(h.lastProviderThread().nativeMetadata?.nukoSafetyStop);
       yield* send("What now?");
-      assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
-      assert.isUndefined(h.claude.latestOptions()?.resumeSessionAt);
+      const next = h.claude.latestOptions();
+      assert.equal(next?.resumeSessionAt, earlier ? "done" : undefined);
+      assert.equal(next?.resume, earlier ? NATIVE_SESSION : undefined);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("never reopens once Claude Code took more than ten seconds to close and exit", () =>
+    Effect.gen(function* () {
+      const closing = yield* Deferred.make<void>();
+      const { h, stop, send } = yield* makeSafetyHarness(
+        { closeEndsStream: false, onClose: () => Deferred.succeed(closing, undefined) },
+        Effect.void,
+      );
+      yield* send("Send the note.");
+      yield* stop(stepTaken, step);
+      yield* Deferred.await(closing);
+      yield* yieldTicks(50);
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* h.awaitTerminal(1)).status, "failed");
+      assert.equal(h.claude.processCount(), 1);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

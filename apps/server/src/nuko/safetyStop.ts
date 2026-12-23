@@ -140,7 +140,8 @@ export function nukoSafetyCut(
   const whole = entries === undefined ? undefined : activeChain(entries);
   if (entries === undefined || whole === undefined) return undefined;
   const boundary = whole.findLastIndex((entry) => field(entry, "subtype") === "compact_boundary");
-  const kept = field(field(whole[boundary], "compactMetadata"), "preservedMessages");
+  const preserved = field(field(whole[boundary], "compactMetadata"), "preservedMessages");
+  const preservedUuids = field(preserved, "uuids");
   const chain = whole.slice(boundary + 1);
   const refused = new Set(
     entries.flatMap((entry) => [
@@ -151,30 +152,28 @@ export function nukoSafetyCut(
   const accepted = chain.findLastIndex((entry) => {
     const id = messageIdOf(entry);
     return id === undefined
-      ? field(entry, "isCompactSummary") === true && kept === undefined
+      ? field(entry, "isCompactSummary") === true
       : field(field(entry, "message"), "model") !== "<synthetic>" && !refused.has(id);
   });
   const answer = accepted < 0 ? undefined : messageIdOf(chain[accepted]!);
-  const called =
-    answer !== undefined &&
-    entries.some(
-      (entry) => messageIdOf(entry) === answer && blockIds(entry, "tool_use").length > 0,
-    );
+  const tools = entries
+    .filter((entry) => answer !== undefined && messageIdOf(entry) === answer)
+    .flatMap((entry) => field(field(entry, "message"), "content"))
+    .filter((block) => field(block, "type") === "tool_use")
+    .map(toolLabel);
+  const called = tools.length > 0;
   const last = called ? chain.findIndex((entry) => messageIdOf(entry) === answer) - 1 : accepted;
   const removed = chain.slice(last + 1);
-  const gone = new Set(removed.flatMap((entry) => messageIdOf(entry) ?? []));
-  const ran = new Set<unknown>(entries.flatMap((entry) => blockIds(entry, "tool_result")));
-  const tools = entries
-    .filter((entry) => gone.has(messageIdOf(entry) ?? ""))
-    .flatMap((entry) => field(field(entry, "message"), "content"))
-    .filter((block) => field(block, "type") === "tool_use" && ran.has(field(block, "id")))
-    .map(toolLabel);
+  const point =
+    field(chain[last], "isCompactSummary") === true && Array.isArray(preservedUuids)
+      ? preservedUuids.at(-1)
+      : undefined;
   return {
-    after: tools.length > 0 ? "tool" : "message",
-    at: text(field(chain[last], "uuid")),
+    after: called ? "tool" : "message",
+    at: text(point ?? field(chain[last], "uuid")),
     tools,
     droppedMessage:
-      tools.length > 0 &&
+      called &&
       removed.some(
         (entry) =>
           field(field(entry, "attachment"), "commandMode") === "prompt" ||

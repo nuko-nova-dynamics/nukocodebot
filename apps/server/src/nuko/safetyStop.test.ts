@@ -26,6 +26,10 @@ const pieces: Record<string, (id: string) => ReadonlyArray<Entry>> = {
     answered(id, { type: "text" }, id, "refusal"),
     said(`${id}-retry`, { isMeta: true, refusedMessageId: id }),
   ],
+  refusedCall: (id) => [
+    called(id, id, id, {}, "refusal"),
+    returned(`${id}-result`, id, { refusalRetry: true }),
+  ],
   call: (id) => [called(id, id), returned(`${id}-result`, id)],
   parallel: (id) => [
     called(id, id),
@@ -98,17 +102,28 @@ it("does not take a block of the refused reply for an answer, and names the tool
   assert.deepEqual(cut, { after: "tool", at: "one", tools: ["Write /a.md"], droppedMessage: true });
 });
 
+it("never says a refused call ran", () => {
+  const refused = called("w", "Write", "refused", { file_path: "/b.md" }, "refusal");
+  const entries = [said("one"), ...step, refused, returned("never", "w"), ...refusal()];
+  assert.deepEqual(nukoSafetyCut(transcript(...entries))?.tools, ["Write /a.md"]);
+});
+
 it.each([
   { name: "a plain compaction", compactMetadata: {}, at: "summary" },
   {
     name: "one that preserved messages",
-    compactMetadata: { preservedMessages: {} },
-    at: undefined,
+    compactMetadata: { preservedMessages: { uuids: ["old", "old-answer"] } },
+    at: "old-answer",
   },
-])("goes back to the summary of $name only when nothing is lost", ({ compactMetadata, at }) => {
-  const summary = said("summary", { isCompactSummary: true });
-  const compacted = [said("old"), { ...boundary, compactMetadata }, summary];
-  assert.equal(nukoSafetyCut(transcript(...compacted, said("two"), ...refusal()))?.at, at);
+])("resumes after $name with all it kept", ({ compactMetadata, at }) => {
+  const compacted = [
+    said("old"),
+    answered("old-answer", {}),
+    { ...boundary, compactMetadata },
+    said("summary", { isCompactSummary: true }),
+  ];
+  for (const flagged of [[said("two")], step])
+    assert.equal(nukoSafetyCut(transcript(...compacted, ...flagged, ...refusal()))?.at, at);
 });
 
 it("has no cut for a file it cannot follow", () => {
