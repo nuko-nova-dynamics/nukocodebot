@@ -4,10 +4,12 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   TextGenerationError,
   ThreadId,
@@ -15,16 +17,25 @@ import {
   type ModelSelection,
   type OrchestratorMcpThreadListItem,
 } from "@t3tools/contracts";
-import { DayReviewOutput } from "@t3tools/provider-core/server/textGenerationOperations";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { makeLazyProviderTextGeneration } from "@t3tools/provider-core/server/lazyAdapter";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as HttpClient from "effect/http/HttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as SourceControlProviderRegistry from "../../sourceControl/SourceControlProviderRegistry.ts";
+import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../../textGeneration/TextGenerators.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { setNukoOwner } from "../owner.ts";
 import { collectLocalThreads } from "./collector.ts";
@@ -51,7 +62,7 @@ import {
   runDayReviewModelPass,
   triageDayReviewMachines,
 } from "./model.ts";
-import { withoutClaudeUnderManagedHooks } from "./routine.ts";
+import { makeDayReviewRunner, withoutClaudeUnderManagedHooks } from "./routine.ts";
 import { ensureDayReviewTable, findDayReview, saveDayReview } from "./store.ts";
 import { ownerDayKey } from "./time.ts";
 import type {
@@ -62,7 +73,7 @@ import type {
   DayReviewThread,
 } from "./types.ts";
 
-const decodeDayReviewOutput = Schema.decodeUnknownResult(DayReviewOutput);
+const decodeDayReviewOutput = Schema.decodeUnknownResult(TextGenerationOperations.DayReviewOutput);
 const SINCE = "2026-12-09T08:00:00.000Z";
 const UNTIL = "2026-12-10T08:00:00.000Z";
 const IN_WINDOW = "2026-12-09T20:00:00.000Z";
@@ -1087,7 +1098,87 @@ describe("day review model pass", () => {
   );
 });
 
+const layerServerTextGeneration = (instance: ProviderInstance) =>
+  TextGeneration.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.effect(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          Effect.map(ProviderInstanceRegistry.ProviderInstanceRegistry, (empty) =>
+            ProviderInstanceRegistry.ProviderInstanceRegistry.of({
+              ...empty,
+              listInstances: Effect.succeed([instance]),
+              getInstance: (id) =>
+                Effect.succeed(id === instance.instanceId ? instance : undefined),
+            }),
+          ),
+        ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+        TextGenerators.layer,
+        Layer.succeed(
+          SourceControlProviderRegistry.SourceControlProviderRegistry,
+          {} as SourceControlProviderRegistry.SourceControlProviderRegistry["Service"],
+        ),
+        ProviderInstallationGate.layer,
+      ),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("unexpected http request")),
+      ),
+    ),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(NodeCryptoLayer.layer),
+  );
+
 describe("day review stage", () => {
+  it.effect("runs a real nightly step through the server's text generation to a saved review", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedDay(sql);
+      const requests: Array<string> = [];
+      const runner: TextGenerationOperations.Runner = (request) => {
+        requests.push(request.operation);
+        request.onUsage?.({ inputTokens: 1_200, outputTokens: 80 });
+        return TextGenerationOperations.decodeJsonReply(request, "Test", '{"findings":[]}');
+      };
+      const textGeneration = yield* makeLazyProviderTextGeneration({
+        driver: ProviderDriverKind.make("opencode"),
+        nukoIsolation: "isolatedJson",
+        load: Effect.sync(() =>
+          TextGenerationOperations.fromRunner("Test", runner, { isolatedJson: true }),
+        ),
+      });
+      const instance = {
+        instanceId: ember.instanceId,
+        enabled: true,
+        textGeneration,
+      } as ProviderInstance;
+      const runReview = yield* makeDayReviewRunner.pipe(
+        Effect.provide(layerServerTextGeneration(instance)),
+      );
+      const section = yield* runReview({
+        sql,
+        botThreadId: ThreadId.make("thread:bot"),
+        botProviderInstanceId: ember.instanceId,
+        taskId: "task:dream",
+        occurrenceId: "occ:1",
+        startedAt: UNTIL,
+        primary: ember,
+        fallback: null,
+        isClaude: () => Effect.succeed(false),
+        managedHooks: Effect.succeed(false),
+      });
+      assert.notInclude(section, "unavailable");
+      const saved = yield* findDayReview(sql, "occ:1");
+      assert.deepStrictEqual(
+        saved?.calls.map(({ error, inputTokens }) => [error, inputTokens]),
+        requests.map(() => [null, 1_200]),
+      );
+      assert.include(requests, "generateDayReview");
+    }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer))),
+  );
+
   it.live(
     "stops at its time cap, returns the unavailable note, and the next review reports it",
     () =>
