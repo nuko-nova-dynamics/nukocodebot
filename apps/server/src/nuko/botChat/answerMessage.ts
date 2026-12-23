@@ -13,8 +13,10 @@ export const nukoQuestionAnswerMessageId = (questionId: string, attempt: number)
 export const nukoChiefQuestionWakeMessageId = (questionId: string) =>
   MessageId.make(`nuko-chief-question:${questionId}`);
 
+export const nukoDraftReplyPrefix = (questionId: string) => `nuko-draft-reply:${questionId}:`;
+
 export const nukoDraftReplyMessageId = (questionId: string, atMs: number) =>
-  MessageId.make(`nuko-draft-reply:${questionId}:${atMs}`);
+  MessageId.make(`${nukoDraftReplyPrefix(questionId)}${atMs}`);
 
 export const nukoCardOfMessage = (messageId: string): string | null =>
   nukoQuestionAnswerQuestionId(messageId) ??

@@ -226,16 +226,19 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
           }),
         ),
     }),
+    // nuko: a failed or interrupted generation was billed for its finished steps as well.
+    Effect.ensuring(
+      Effect.sync(() => {
+        if (usage.steps > 0)
+          input.onUsage?.({
+            inputTokens: usage.input,
+            outputTokens: usage.output,
+            reasoningTokens: usage.reasoning,
+            ...(usage.priced ? { costUsd: usage.costUsd } : {}),
+          });
+      }),
+    ),
   );
-  // nuko: a failed generation reports the steps it was billed for as well.
-  if (usage.steps > 0) {
-    input.onUsage?.({
-      inputTokens: usage.input,
-      outputTokens: usage.output,
-      reasoningTokens: usage.reasoning,
-      ...(usage.priced ? { costUsd: usage.costUsd } : {}),
-    });
-  }
   if (result._tag === "failed") {
     return yield* new TextGenerationError({
       operation: input.operation,

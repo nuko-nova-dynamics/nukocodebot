@@ -178,8 +178,10 @@ export const ensureCorrectionTables = Effect.fn("Corrections.ensureTables")(func
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN failures INTEGER NOT NULL DEFAULT 0`;
   if (yield* missing("nuko_rsi_corrections_read", "problem"))
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN problem TEXT`;
-  if (yield* missing("nuko_rsi_corrections_read", "has_read"))
+  if (yield* missing("nuko_rsi_corrections_read", "has_read")) {
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN has_read INTEGER NOT NULL DEFAULT 0`;
+    yield* sql`UPDATE nuko_rsi_corrections_read SET has_read = 1 WHERE read_message_id <> ''`;
+  }
   if (yield* missing("nuko_rsi_corrections_read", "failing_since"))
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN failing_since TEXT`;
   if (yield* missing("nuko_rsi_corrections_read", "looked_back_at"))

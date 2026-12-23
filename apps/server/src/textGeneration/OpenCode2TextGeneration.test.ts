@@ -215,6 +215,91 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
     }),
   );
 
+  // nuko: the caller's own limit interrupts the generation before OpenCode ends it.
+  it.effect("reports finished steps once when the caller's limit stops the generation", () =>
+    Effect.gen(function* () {
+      const ended = OPENCODE2_TITLE_GENERATION.findIndex(
+        (entry) => "label" in entry && entry.label === "session.step.ended",
+      );
+      const sessionId = "ses_f0ec85cf6ffebfalpvV2E9nocu";
+      const refused = yield* Deferred.make<void>();
+      const server = yield* OpenCode2AdapterTestkit.replayServer(
+        {
+          provider: "opencode",
+          protocol: OpenCode2AdapterTestkit.OPENCODE2_HTTP_PROTOCOL,
+          version: "2.0.18",
+          scenario: "opencode2_day_review_interrupted",
+          entries: [
+            ...OPENCODE2_TITLE_GENERATION.slice(0, ended + 1).map((entry) =>
+              "label" in entry && entry.label === "session.create" ? toolFreeSession(entry) : entry,
+            ),
+            {
+              type: "emit_inbound",
+              frame: {
+                type: "sdk.event",
+                event: {
+                  id: "evt_0f137a9ce001qLIAQz6psEXDM5",
+                  created: 1790753352143,
+                  type: "permission.asked",
+                  data: {
+                    id: "per_0f137a9ce001qLIAQz6psEXDM5",
+                    sessionID: sessionId,
+                    action: "shell",
+                    resources: ["ls"],
+                  },
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: { type: "permission.reply", input: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              frame: { type: "sdk.response", operation: "permission.reply", data: null },
+            },
+            {
+              type: "expect_outbound",
+              frame: { type: "session.remove", input: { sessionID: sessionId } },
+            },
+            {
+              type: "emit_inbound",
+              frame: { type: "sdk.response", operation: "session.remove", data: null },
+            },
+            { type: "runtime_exit", status: "success" },
+          ],
+        },
+        {
+          beforeResponse: (path) =>
+            path.endsWith("/reply")
+              ? Deferred.succeed(refused, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const textGeneration = yield* OpenCode2TextGeneration.make().pipe(
+        Effect.provideService(OpenCode2Server.OpenCode2Server, server),
+      );
+      const usage: Array<TextGenerationUsage> = [];
+      const review = yield* textGeneration.generateDayReview!({
+        cwd: process.cwd(),
+        prompt: "Review the day.",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("opencode"),
+          model: "opencode/big-pickle",
+        },
+        responseTimeout: "2 minutes",
+        onUsage: (reported) => usage.push(reported),
+      }).pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(refused);
+      assert.lengthOf(usage, 0);
+      yield* TestClock.adjust("2 minutes");
+      yield* Fiber.join(review);
+      assert.deepEqual(usage, [
+        { inputTokens: 9_414, outputTokens: 11, reasoningTokens: 0, costUsd: 0 },
+      ]);
+    }),
+  );
+
   it.effect("times out when the prompt request and its interrupt never answer", () =>
     Effect.gen(function* () {
       const [subscribe, connected, create, created] = OPENCODE2_TITLE_GENERATION;

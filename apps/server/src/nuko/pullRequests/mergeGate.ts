@@ -130,7 +130,11 @@ const AREA_FILES: ReadonlyArray<{ readonly area: Area; readonly pattern: RegExp 
   // CI and build automation run with the repository's secrets and publish its releases.
   { area: "production config", pattern: /(^|\/)\.(github|circleci|buildkite|gitlab-ci)(\/|\.|$)/ },
   { area: "production config", pattern: /(^|\/)\.env(\.|$)/ },
-  { area: "keys", pattern: /\.(pem|p8|p12|pfx|key|crt|cer|jks|keystore|mobileprovision)$/ },
+  {
+    area: "keys",
+    pattern:
+      /\.(pem|p8|p12|pfx|key|crt|cer|der|ppk|jks|keystore|mobileprovision)$|(^|\/)id_(rsa|dsa|ecdsa|ed25519)(?![^/]*\.pub$)([._-][^/]*)?$/,
+  },
   { area: "production config", pattern: /\.(service|timer|socket)$|(^|\/)render\.ya?ml$/ },
   // An app's build, signing and update settings ship to every installed copy.
   {

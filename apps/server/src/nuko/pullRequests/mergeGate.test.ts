@@ -64,6 +64,11 @@ describe("nukoMergeGate", () => {
     "certs/AuthKey.p8",
     "certs/site.crt",
     "certs/site.cer",
+    "certs/site.der",
+    "src/server.ppk",
+    "src/id_ed25519",
+    "deploy-keys/id_rsa.bak",
+    "ssh/id_ecdsa_sk",
     "docs/example.key",
     "src/refunds.ts",
     "src/paypal.ts",
@@ -82,6 +87,18 @@ describe("nukoMergeGate", () => {
             taskGrant,
           }).sensitive.map((held) => held.path),
         ).toEqual([path]);
+  });
+
+  it("lets a public SSH key and a file that only starts like one through", () => {
+    for (const path of ["ssh/id_ed25519.pub", "ssh/id_rsa_work.pub", "src/id_rsaparser.ts"])
+      expect(
+        nukoMergeGate({
+          ...lowRisk,
+          files: [{ path, additions: 1, deletions: 1 }],
+          changedFiles: 1,
+        }).sensitive,
+        path,
+      ).toEqual([]);
   });
 
   it("names both areas of a file moved from one to another", () => {

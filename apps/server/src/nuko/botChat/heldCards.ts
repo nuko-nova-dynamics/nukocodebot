@@ -10,7 +10,11 @@ import {
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
 import { isPrivateText } from "../memory/privateText.ts";
-import { nukoCardOfMessage, nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import {
+  nukoCardOfMessage,
+  nukoDraftReplyPrefix,
+  nukoQuestionAnswerMessageId,
+} from "./answerMessage.ts";
 
 export interface CardSource {
   readonly question_id: string;
@@ -79,6 +83,7 @@ const isHeld = Effect.fn("NukoBotChat.isHeldCard")(function* (
     rulesOf.get(card.bot_thread_id) ??
     (yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(card.bot_thread_id)));
   rulesOf.set(card.bot_thread_id, rules);
+  const replies = nukoDraftReplyPrefix(card.question_id);
   const messages = yield* sql<{ readonly message_id: string; readonly text: string | null }>`
     SELECT message_id, json_extract(payload_json, '$.text') AS text
     FROM orchestration_v2_projection_messages
@@ -86,7 +91,12 @@ const isHeld = Effect.fn("NukoBotChat.isHeldCard")(function* (
     UNION
     SELECT message_id, json_extract(payload_json, '$.text') AS text
     FROM orchestration_v2_projection_messages
-    WHERE message_id = ${nukoQuestionAnswerMessageId(card.question_id, card.delivery_attempt)}
+    WHERE ${sql.in("message_id", answerIds(card.question_id, card.delivery_attempt))}
+      AND thread_id = ${card.bot_thread_id} AND role = 'user'
+    UNION
+    SELECT message_id, json_extract(payload_json, '$.text') AS text
+    FROM orchestration_v2_projection_messages
+    WHERE message_id >= ${replies} AND message_id < ${`${replies.slice(0, -1)};`}
       AND thread_id = ${card.bot_thread_id} AND role = 'user'
   `;
   const held = (messageId: string | undefined, text: string) =>
