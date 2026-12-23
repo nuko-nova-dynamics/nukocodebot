@@ -14,6 +14,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { TestClock } from "effect/testing";
 
+import type { TextGenerationUsage } from "@t3tools/provider-core/server/textGeneration";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as OpenCode2AdapterTestkit from "../orchestration-v2/Adapters/OpenCode2Adapter.testkit.ts";
@@ -22,6 +23,22 @@ import * as OpenCode2TextGeneration from "@t3tools/provider-opencode/server/v2/t
 import { OPENCODE2_TITLE_GENERATION } from "./OpenCode2TextGeneration.fixture.ts";
 
 const layer = TestProviderHost.layer().pipe(Layer.provideMerge(NodeServices.layer));
+
+// nuko: the session.create a tool-free run sends instead of a title's.
+const toolFreeSession = (entry: ProviderReplayEntry): ProviderReplayEntry => {
+  return {
+    ...entry,
+    frame: {
+      type: "session.create",
+      input: {
+        title: "Nuko tool-free run",
+        location: { directory: "<any>" },
+        model: { providerID: "opencode", id: "big-pickle" },
+        permissions: [{ action: "*", resource: "*", effect: "deny" }],
+      },
+    },
+  } as ProviderReplayEntry;
+};
 
 it.layer(layer)("OpenCode2TextGeneration", (it) => {
   it.effect("generates a title in a temporary session on the free tier and removes it", () =>
@@ -89,20 +106,7 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
       };
       const entries = OPENCODE2_TITLE_GENERATION.map((entry): ProviderReplayEntry => {
         if (!("label" in entry)) return entry;
-        if (entry.label === "session.create") {
-          return {
-            ...entry,
-            frame: {
-              type: "session.create",
-              input: {
-                title: "Nuko tool-free run",
-                location: { directory: "<any>" },
-                model: { providerID: "opencode", id: "big-pickle" },
-                permissions: [{ action: "*", resource: "*", effect: "deny" }],
-              },
-            },
-          } as ProviderReplayEntry;
-        }
+        if (entry.label === "session.create") return toolFreeSession(entry);
         if (entry.label === "session.text.ended") {
           const frame = entry.frame as { event: { data: Record<string, unknown> } };
           return {
@@ -128,6 +132,154 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
       const textGeneration = yield* OpenCode2TextGeneration.make().pipe(
         Effect.provideService(OpenCode2Server.OpenCode2Server, server),
       );
+      const usage: Array<TextGenerationUsage> = [];
+      const review = yield* textGeneration.generateDayReview!({
+        cwd: process.cwd(),
+        prompt: "Review the day.",
+        onUsage: (reported) => usage.push(reported),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("opencode"),
+          model: "opencode/big-pickle",
+        },
+      });
+      assert.deepEqual(review, findings);
+      assert.deepEqual(usage, [
+        { inputTokens: 9_414, outputTokens: 11, reasoningTokens: 0, costUsd: 0 },
+      ]);
+    }),
+  );
+
+  // nuko: a spend limit that never hears of a failed call's cost cannot hold.
+  it.effect("reports what a generation was billed for before it failed", () =>
+    Effect.gen(function* () {
+      const ended = OPENCODE2_TITLE_GENERATION.findIndex(
+        (entry) => "label" in entry && entry.label === "session.step.ended",
+      );
+      const sessionId = "ses_f0ec85cf6ffebfalpvV2E9nocu";
+      const step = OPENCODE2_TITLE_GENERATION[ended] as ProviderReplayEntry & {
+        readonly frame: { readonly event: { readonly data: Record<string, unknown> } };
+      };
+      const removed = OPENCODE2_TITLE_GENERATION.findIndex(
+        (entry) =>
+          "frame" in entry && (entry.frame as { readonly type?: string }).type === "session.remove",
+      );
+      const server = yield* OpenCode2AdapterTestkit.replayServer({
+        provider: "opencode",
+        protocol: OpenCode2AdapterTestkit.OPENCODE2_HTTP_PROTOCOL,
+        version: "2.0.18",
+        scenario: "opencode2_title_generation_failed_after_a_step",
+        entries: [
+          ...OPENCODE2_TITLE_GENERATION.slice(0, ended).map((entry) =>
+            "label" in entry && entry.label === "session.create" ? toolFreeSession(entry) : entry,
+          ),
+          {
+            ...step,
+            frame: {
+              ...step.frame,
+              event: { ...step.frame.event, data: { ...step.frame.event.data, cost: 0.02 } },
+            },
+          } as ProviderReplayEntry,
+          {
+            type: "emit_inbound",
+            frame: {
+              type: "sdk.event",
+              event: {
+                id: "evt_0f137a9ce001qLIAQz6psEXDM4",
+                created: 1790753352142,
+                type: "session.execution.failed",
+                data: { sessionID: sessionId, error: { type: "unknown", message: "No route." } },
+                durable: { aggregateID: sessionId, seq: 10, version: 1 },
+              },
+            },
+          },
+          ...OPENCODE2_TITLE_GENERATION.slice(removed),
+          { type: "runtime_exit", status: "success" },
+        ],
+      });
+      const textGeneration = yield* OpenCode2TextGeneration.make().pipe(
+        Effect.provideService(OpenCode2Server.OpenCode2Server, server),
+      );
+      const usage: Array<TextGenerationUsage> = [];
+      yield* textGeneration.generateDayReview!({
+        cwd: process.cwd(),
+        prompt: "Review the day.",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("opencode"),
+          model: "opencode/big-pickle",
+        },
+        onUsage: (reported) => usage.push(reported),
+      }).pipe(Effect.flip);
+      assert.deepEqual(usage, [
+        { inputTokens: 9_414, outputTokens: 11, reasoningTokens: 0, costUsd: 0.02 },
+      ]);
+    }),
+  );
+
+  // nuko: the caller's own limit interrupts the generation before OpenCode ends it.
+  it.effect("reports finished steps once when the caller's limit stops the generation", () =>
+    Effect.gen(function* () {
+      const ended = OPENCODE2_TITLE_GENERATION.findIndex(
+        (entry) => "label" in entry && entry.label === "session.step.ended",
+      );
+      const sessionId = "ses_f0ec85cf6ffebfalpvV2E9nocu";
+      const refused = yield* Deferred.make<void>();
+      const server = yield* OpenCode2AdapterTestkit.replayServer(
+        {
+          provider: "opencode",
+          protocol: OpenCode2AdapterTestkit.OPENCODE2_HTTP_PROTOCOL,
+          version: "2.0.18",
+          scenario: "opencode2_day_review_interrupted",
+          entries: [
+            ...OPENCODE2_TITLE_GENERATION.slice(0, ended + 1).map((entry) =>
+              "label" in entry && entry.label === "session.create" ? toolFreeSession(entry) : entry,
+            ),
+            {
+              type: "emit_inbound",
+              frame: {
+                type: "sdk.event",
+                event: {
+                  id: "evt_0f137a9ce001qLIAQz6psEXDM5",
+                  created: 1790753352143,
+                  type: "permission.asked",
+                  data: {
+                    id: "per_0f137a9ce001qLIAQz6psEXDM5",
+                    sessionID: sessionId,
+                    action: "shell",
+                    resources: ["ls"],
+                  },
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: { type: "permission.reply", input: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              frame: { type: "sdk.response", operation: "permission.reply", data: null },
+            },
+            {
+              type: "expect_outbound",
+              frame: { type: "session.remove", input: { sessionID: sessionId } },
+            },
+            {
+              type: "emit_inbound",
+              frame: { type: "sdk.response", operation: "session.remove", data: null },
+            },
+            { type: "runtime_exit", status: "success" },
+          ],
+        },
+        {
+          beforeResponse: (path) =>
+            path.endsWith("/reply")
+              ? Deferred.succeed(refused, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const textGeneration = yield* OpenCode2TextGeneration.make().pipe(
+        Effect.provideService(OpenCode2Server.OpenCode2Server, server),
+      );
+      const usage: Array<TextGenerationUsage> = [];
       const review = yield* textGeneration.generateDayReview!({
         cwd: process.cwd(),
         prompt: "Review the day.",
@@ -135,8 +287,16 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
           instanceId: ProviderInstanceId.make("opencode"),
           model: "opencode/big-pickle",
         },
-      });
-      assert.deepEqual(review, findings);
+        responseTimeout: "2 minutes",
+        onUsage: (reported) => usage.push(reported),
+      }).pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(refused);
+      assert.lengthOf(usage, 0);
+      yield* TestClock.adjust("2 minutes");
+      yield* Fiber.join(review);
+      assert.deepEqual(usage, [
+        { inputTokens: 9_414, outputTokens: 11, reasoningTokens: 0, costUsd: 0 },
+      ]);
     }),
   );
 

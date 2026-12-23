@@ -55,6 +55,24 @@ describe("nukoMergeGate", () => {
   });
 
   it.each([
+    "certs/signing.p12",
+    "src/server.pem",
+    "ios/AppStore.mobileprovision",
+    "android/release.KEYSTORE",
+    "android/upload.jks",
+    "certs/site.pfx",
+    "certs/AuthKey.p8",
+    "certs/site.crt",
+    "certs/site.cer",
+    "certs/site.der",
+    "src/server.ppk",
+    "src/id_ed25519",
+    "deploy-keys/id_rsa.bak",
+    "ssh/id_ecdsa_sk",
+    "ssh/id_rsa copy",
+    "ssh/id_ed25519 (1)",
+    "ssh/id_dsa~",
+    "docs/example.key",
     "src/refunds.ts",
     "src/paypal.ts",
     "site/giving/list.tsx",
@@ -72,6 +90,28 @@ describe("nukoMergeGate", () => {
             taskGrant,
           }).sensitive.map((held) => held.path),
         ).toEqual([path]);
+  });
+
+  it("lets a public SSH key through", () => {
+    for (const path of ["ssh/id_ed25519.pub", "ssh/id_rsa_work.pub"])
+      expect(
+        nukoMergeGate({
+          ...lowRisk,
+          files: [{ path, additions: 1, deletions: 1 }],
+          changedFiles: 1,
+        }).sensitive,
+        path,
+      ).toEqual([]);
+  });
+
+  it("names both areas of a file moved from one to another", () => {
+    const files = [
+      { path: "src/refunds.ts", previousPath: "src/auth/login.ts", additions: 1, deletions: 1 },
+    ];
+    expect(nukoMergeGate({ ...lowRisk, files, changedFiles: 1 }).sensitive).toEqual([
+      { path: "src/refunds.ts", area: "money or giving" },
+      { path: "src/auth/login.ts", area: "auth" },
+    ]);
   });
 
   it("says that a hold inside an approved job is the owner's decision, not an error", () => {

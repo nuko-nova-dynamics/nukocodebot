@@ -38,6 +38,7 @@ import {
 import { createApnsClient, isApnsDeadline, readApnsConfig } from "./apns.ts";
 import { createDesktopPresenceTracker } from "./desktopPresence.ts";
 import { buildNukoPushDelivery, type NukoPushEventDelivery, runNukoPushEvents } from "./events.ts";
+import { tellPagingBroken } from "./pagingCheck.ts";
 import { createPushStore, isPairedIphone, setupPushStore, unregistered } from "./store.ts";
 
 const parseOutboxCandidate = (
@@ -92,6 +93,7 @@ export class NukoPush extends Context.Service<
       readonly collapseId: string;
       readonly failedNight: boolean;
     }) => Effect.Effect<NukoUrgentPushResult>;
+    readonly pagingBroken: (why: string) => Effect.Effect<void>;
     readonly changes: Stream.Stream<void>;
   }
 >()("t3/nuko/push/service/NukoPush") {}
@@ -565,6 +567,14 @@ const make = Effect.gen(function* () {
     setDesktopPresence,
     clearDesktopPresence,
     sendUrgent,
+    pagingBroken: Effect.fn("NukoPush.pagingBroken")((why: string) =>
+      tellPagingBroken(sql, why).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Nuko could not tell the chief that a page failed.", { cause }),
+        ),
+        Effect.asVoid,
+      ),
+    ),
     changes: Stream.fromPubSub(changes),
   });
 });

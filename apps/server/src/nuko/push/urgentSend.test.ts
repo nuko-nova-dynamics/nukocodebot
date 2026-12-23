@@ -16,7 +16,8 @@ import {
   NukoPush,
   type NukoUrgentPushResult,
 } from "./service.ts";
-import { NukoBotSecretReader, nukoDeliverUrgentSend } from "./urgentSend.ts";
+import { NukoBotSecretReader, SecretUnreadable } from "./secretReader.ts";
+import { nukoDeliverUrgentSend } from "./urgentSend.ts";
 
 const botId = ThreadId.make("thread:jwc");
 const environmentId = EnvironmentId.make("env:hermes-home");
@@ -100,10 +101,13 @@ const layer = (input: {
   readonly posts: Array<{ url: string; body: Record<string, unknown> }>;
   readonly notifications?: Record<string, unknown>;
   readonly settingsFail?: boolean;
+  readonly unreadable?: string;
+  readonly told?: Array<string>;
 }) =>
   Layer.mergeAll(
     Layer.succeed(NukoPush, {
       sendUrgent: () => Effect.succeed(input.push),
+      pagingBroken: (why: string) => Effect.sync(() => void input.told?.push(why)),
     } as unknown as NukoPush["Service"]),
     Layer.succeed(ThreadManagementService.ThreadManagementService, {
       getThreadShell: () =>
@@ -120,9 +124,9 @@ const layer = (input: {
           nukoUrgentSidetoneSecret: input.webhook === "" ? "" : "SIDETONE_URGENT_WEBHOOK_URL",
         }),
     Layer.succeed(NukoBotSecretReader, (name: string) =>
-      name === "SIDETONE_URGENT_WEBHOOK_URL"
+      name === "SIDETONE_URGENT_WEBHOOK_URL" && input.unreadable === undefined
         ? Effect.succeed(input.webhook)
-        : Effect.fail("unreadable" as const),
+        : Effect.fail(new SecretUnreadable({ why: input.unreadable ?? "no such secret" })),
     ),
     Layer.succeed(
       HttpClient.HttpClient,
@@ -292,6 +296,28 @@ it.effect("keeps an accepted phone alert when the paging settings cannot be read
         push: { state: "delivered", devices: 1 },
         posts,
         settingsFail: true,
+      }),
+    ),
+  );
+});
+
+it.effect("tells the chief in plain words why a real page failed", () => {
+  const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const told: Array<string> = [];
+  const why = "this server's 1Password account can't see the vault Agent Secrets";
+  return Effect.gen(function* () {
+    const result = yield* nukoDeliverUrgentSend(send);
+    assert.include(result.message, `Sidetone: the page failed (${why}).`);
+    assert.deepStrictEqual(told, [why]);
+    assert.strictEqual(posts.length, 0);
+  }).pipe(
+    Effect.provide(
+      layer({
+        webhook: webhookUrl,
+        push: { state: "delivered", devices: 1 },
+        posts,
+        unreadable: why,
+        told,
       }),
     ),
   );

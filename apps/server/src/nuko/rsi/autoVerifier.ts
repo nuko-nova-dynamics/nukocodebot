@@ -21,6 +21,7 @@ const APPROVE_KIND = "approve";
 const REJECT_KIND = "reject";
 const FIELD_MAX_CHARS = 2_000;
 const PROMPT_MAX_CHARS = 16_000;
+const CHARS_PER_TOKEN = 4;
 const RESPONSE_TIMEOUT: DayReviewGenerationInput["responseTimeout"] = "2 minutes";
 
 export type RsiAutoVerifierGenerate = (input: {
@@ -137,7 +138,7 @@ export const makeRsiAutoVerifier =
       if (selection === null) {
         return yield* new NukoRsiError({
           message:
-            "No non-Claude model can verify for this Bot here (the Bot must be live; checked its model and its enabled dream's models, skipping any that is unavailable).",
+            "No non-Claude model can verify for this Bot here (the Bot must be live; checked its own model, its enabled dream's models, then Ember and DeepSeek Flash, skipping any that is unavailable).",
         });
       }
       const prompt = rsiAutoVerifierPrompt(item, yield* deps.currentPolicy(item));
@@ -164,6 +165,17 @@ export const makeRsiAutoVerifier =
           },
         })
         .pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              if (usage.inputTokens === undefined && usage.costUsd === undefined)
+                onUsage?.({
+                  model: selection.model,
+                  inputTokens: Math.ceil(prompt.length / CHARS_PER_TOKEN),
+                  outputTokens: 0,
+                  usdCost: 0,
+                });
+            }),
+          ),
           Effect.mapError(
             (error) =>
               new NukoRsiError({

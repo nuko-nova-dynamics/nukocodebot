@@ -8,39 +8,20 @@ import {
   nukoUrgentAlerts,
   type ThreadId,
 } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { nukoSecretsVault, readOnePasswordField } from "../linkedCommandOp.ts";
-import { nukoLoginPath } from "../loginPath.ts";
 import { holdsSecretValue, quotesHoldSecretValue } from "../memory/secrets.ts";
+import { NukoBotSecretReader, SecretUnreadable } from "./secretReader.ts";
 import { NukoPush, type NukoUrgentPushResult } from "./service.ts";
 import { pageSidetone, type SidetonePageResult } from "./sidetone.ts";
 
 type PageOutcome = SidetonePageResult | { readonly status: "off" };
 
-export const NukoBotSecretReader = Context.Reference<
-  (name: string) => Effect.Effect<string, "unreadable">
->("nuko/push/NukoBotSecretReader", {
-  defaultValue: () => (name) =>
-    Effect.gen(function* () {
-      const environment = { ...(yield* HostProcess.Environment), PATH: yield* nukoLoginPath() };
-      return yield* Effect.tryPromise({
-        try: (signal) =>
-          readOnePasswordField(
-            name,
-            `op://${nukoSecretsVault(environment)}/${name}/credential`,
-            environment,
-            signal,
-          ),
-        catch: () => "unreadable" as const,
-      });
-    }),
-});
+const isUnreadable = Schema.is(SecretUnreadable);
 
 const nukoUrgentSendKey = (input: {
   readonly threadId: string;
@@ -134,12 +115,17 @@ export const nukoDeliverUrgentSend = Effect.fn("NukoUrgentSend.deliver")(functio
       dedupKey: `nuko-urgent:${key}`,
     });
   }).pipe(
-    Effect.orElseSucceed((): PageOutcome => ({
-      status: "failed",
-      reason: "settings or webhook secret unreadable",
-    })),
+    Effect.catch((error) =>
+      Effect.succeed<PageOutcome>({
+        status: "failed",
+        reason: isUnreadable(error) ? error.why : "the paging settings could not be read",
+      }),
+    ),
   );
-  if (page.status === "failed") yield* Effect.logWarning("Nuko urgent Sidetone page failed", page);
+  if (page.status === "failed") {
+    yield* Effect.logWarning("Nuko urgent Sidetone page failed", page);
+    yield* (yield* NukoPush).pagingBroken(page.reason);
+  }
 
   return {
     pushed: push.state === "delivered" || (push.state === "failed" && push.failed < push.devices),

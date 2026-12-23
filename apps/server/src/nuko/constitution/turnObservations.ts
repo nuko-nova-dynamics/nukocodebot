@@ -16,7 +16,12 @@ export interface MergeGateObservation {
   readonly host: string | null;
   readonly repo: string | null;
   readonly number: number | null;
-  readonly outcome: "auto_merge" | "fix_first" | "waits_for_owner" | "recheck_unsafe";
+  readonly outcome:
+    | "auto_merge"
+    | "fix_first"
+    | "unreadable"
+    | "waits_for_owner"
+    | "recheck_unsafe";
 }
 
 export interface TurnObservation {
@@ -334,7 +339,9 @@ const extractMergeGateObservation = (
           ? "auto_merge"
           : Array.isArray(payload.toFix) && payload.toFix.length > 0
             ? "fix_first"
-            : "waits_for_owner",
+            : pr?.headSha === ""
+              ? "unreadable"
+              : "waits_for_owner",
     };
   }
   if (toolName === "t3_bot_merge_recheck") {

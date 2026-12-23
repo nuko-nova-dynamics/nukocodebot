@@ -799,6 +799,8 @@ export const verifierNeverAnswered = (sql: SqlClient.SqlClient, column: string) 
       "Verifier thread % ended with status % without a verdict.",
       "Verifier failed while reviewing %",
       "Verifier returned an invalid verdict payload for %",
+      "Experiment timed out after 24h%",
+      "Autonomous evaluation failed%",
     ].map((pattern) => sql`COALESCE(${sql(column)}, '') LIKE ${pattern}`),
   )})`;
 

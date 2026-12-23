@@ -10,6 +10,9 @@ import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { TextGenerators } from "../../textGeneration/TextGenerators.ts";
 import { canGenerateDayReview } from "../dayReview/generation.ts";
 
+export const isClaude = (driver: string, model: string) =>
+  driver === "claudeAgent" || /claude|anthropic/iu.test(model);
+
 export const makeToolFreeModel = Effect.fn("NukoRsi.toolFreeModel")(function* () {
   const generation = yield* Effect.serviceOption(TextGeneration);
   const providers = yield* Effect.serviceOption(ProviderRegistry);
@@ -36,7 +39,7 @@ export const makeToolFreeModel = Effect.fn("NukoRsi.toolFreeModel")(function* ()
       return yield* Effect.filter(selections, (selection) => {
         const provider = list.find((entry) => entry.instanceId === selection.instanceId);
         return provider === undefined ||
-          provider.driver === "claudeAgent" ||
+          isClaude(provider.driver, selection.model) ||
           nukoProviderTrouble(provider, selection.model) !== null
           ? Effect.succeed(false)
           : canGenerateDayReview(instances.value, textGenerators.value, selection.instanceId);
