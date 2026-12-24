@@ -58,8 +58,19 @@ export const nukoPlainBotTurn = (turn: NukoBotTurn): NukoBotTurn => {
   return plain;
 };
 
-export const NukoAskingRun = Schema.Struct({ botThreadId: ThreadId, originRunId: RunId });
+export const NukoAskingRun = Schema.Struct({
+  botThreadId: ThreadId,
+  originRunId: RunId,
+  toldToSend: Schema.optional(Schema.Literals(["question", "other"])),
+});
 export type NukoAskingRun = typeof NukoAskingRun.Type;
+
+export const NukoOwedTo = Schema.Struct({
+  threadId: ThreadId,
+  environmentId: Schema.optional(EnvironmentId),
+  askedIn: Schema.optional(RunId),
+});
+export type NukoOwedTo = typeof NukoOwedTo.Type;
 
 export const nukoRunVisibilityFields = {
   nukoVisibility: Schema.optional(Schema.Literals(["private", "owner_final_only", "owner"])),
@@ -77,6 +88,8 @@ export const nukoBotTurnFields = {
   nukoBotGroup: Schema.optional(NukoBotGroupMeta),
   nukoAnswerBy: Schema.optional(Schema.Literals(["reply", "tool"])),
   nukoOwnWorker: Schema.optional(Schema.Literal(true)),
+  nukoNeedsAnswer: Schema.optional(Schema.Boolean),
+  nukoOwedTo: Schema.optional(NukoOwedTo),
   nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
@@ -189,6 +202,7 @@ export function nukoRenderBotTurnNote(
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
     readonly nukoAnswerBy?: "reply" | "tool" | undefined;
     readonly nukoOwnWorker?: true | undefined;
+    readonly nukoNeedsAnswer?: boolean | undefined;
     readonly senderThreadId?: string | undefined;
     readonly linkedSender?:
       | { readonly environmentId: string; readonly threadId: string }
@@ -223,17 +237,19 @@ export function nukoRenderBotTurnNote(
   const thread = message.linkedSender?.threadId ?? message.senderThreadId;
   const environmentId = message.linkedSender?.environmentId;
   const { name } = nukoBotTurnMarkers();
-  const send = `t3_thread_send (threadId ${JSON.stringify(thread)}${environmentId === undefined ? "" : `, environmentId ${JSON.stringify(environmentId)}`})`;
+  const to = `threadId ${JSON.stringify(thread)}${environmentId === undefined ? "" : `, environmentId ${JSON.stringify(environmentId)}`}`;
   const answer =
     thread === undefined
       ? ""
-      : message.nukoOwnWorker === true
-        ? `\n[T3 Code: your closing text does not reach this worker. Only ${name} can read it, and only if this turn also answers ${name}. If the worker needs an answer, send it with ${send}.]`
-        : message.nukoAnswerBy === undefined
-          ? ""
-          : message.nukoAnswerBy === "reply"
-            ? `\n[T3 Code: your closing text goes back to this thread as its answer. Send anything for ${name} with send_to_user instead.]`
-            : `\n[T3 Code: someone else also wrote in this turn, so your closing text will not go to this thread. Answer it with ${send}, with only what is meant for it.]`;
+      : message.nukoNeedsAnswer === false
+        ? `\n[T3 Code: this thread needs no answer, and your closing text does not go to it. If it must know something, send it with t3_thread_send (${to}, needsAnswer false unless you ask something).]`
+        : message.nukoOwnWorker === true
+          ? `\n[T3 Code: your closing text does not reach this worker. Only ${name} can read it, and only if this turn also answers ${name}. If the worker needs an answer, send it with t3_thread_send (${to}).]`
+          : message.nukoAnswerBy === undefined
+            ? ""
+            : message.nukoAnswerBy === "reply"
+              ? `\n[T3 Code: your closing text goes back to this thread as its answer. It does not if your last tool call messaged this thread with needsAnswer set. Send anything for ${name} with send_to_user instead.]`
+              : `\n[T3 Code: someone else also wrote in this turn, so your closing text will not go to this thread. Answer it with t3_thread_send (${to}, needsAnswer false unless you ask something), with only what is meant for it.]`;
   if (turn === undefined || thread === undefined)
     return body === text && answer === "" ? undefined : `${senderNote}${answer}\n\n${body}`;
   return `${nukoBotTurnLine(turn, thread, environmentId)}${answer}\n\n${body}`;

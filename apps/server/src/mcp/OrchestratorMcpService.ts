@@ -4466,6 +4466,7 @@ const make = Effect.gen(function* () {
               target.thread,
               {
                 includeOwnerMessage: input.includeOwnerMessage,
+                needsAnswer: input.needsAnswer,
                 inGroup: options?.nukoBotGroup !== undefined,
               },
             )), // nuko:

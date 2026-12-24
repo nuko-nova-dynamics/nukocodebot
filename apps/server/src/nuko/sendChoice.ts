@@ -61,7 +61,11 @@ export const nukoAdvertiseSendChoice = <S>(tool: string, schema: S): S => {
       ...properties,
       mode: { ...mode, enum: mode.enum.filter((value) => value !== "auto") },
     },
-    required: [...(required ?? []).filter((name) => name !== "mode"), "mode"],
+    required: [
+      ...(required ?? []).filter((name) => name !== "mode"),
+      "mode",
+      ...(tool === "t3_bot_message" ? ["needsAnswer"] : []),
+    ],
   };
 };
 
