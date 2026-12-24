@@ -14,6 +14,8 @@ export interface AgentProcess {
 export interface DetachedCommand {
   readonly pid: number;
   readonly command: string;
+  /** Sockets it or a process it started accepts connections on, by an id that lasts as long as one. */
+  readonly listening: ReadonlyArray<string>;
 }
 /** nuko: */
 export interface DetachedCommands {

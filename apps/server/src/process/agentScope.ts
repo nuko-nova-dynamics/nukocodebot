@@ -693,14 +693,51 @@ export const make = Effect.gen(function* () {
     );
     // Whatever is left is about to be stopped with the scope.
     if (!pids.has(agentPid)) return undefined;
+    const children = new Map<number, Array<number>>();
+    const roots: Array<number> = [];
+    for (const pid of pids) {
+      const stat = yield* read(`/proc/${pid}/stat`);
+      const [state, parentText] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (parentText === undefined || state === "Z") continue;
+      const parent = Number(parentText);
+      if (pids.has(parent)) children.set(parent, [...(children.get(parent) ?? []), pid]);
+      else if (pid !== agentPid) roots.push(pid);
+    }
+    if (roots.length === 0) return { scope: own.path, commands: [] };
+    // The fourth column is the state, 0A for listening, and the tenth the socket's inode.
+    const listeners = new Set(
+      [
+        ...(yield* read(`/proc/${agentPid}/net/tcp`)).split("\n"),
+        ...(yield* read(`/proc/${agentPid}/net/tcp6`)).split("\n"),
+      ].flatMap((line) => {
+        const columns = line.trim().split(/\s+/);
+        return columns[3] === "0A" && columns[9] !== undefined ? [`socket:[${columns[9]}]`] : [];
+      }),
+    );
+    const listeningOf = Effect.fnUntraced(function* (root: number) {
+      const found = new Set<string>();
+      const tree = [root];
+      for (const pid of tree) {
+        tree.push(...(children.get(pid) ?? []));
+        if (listeners.size === 0) continue;
+        const directory = `/proc/${pid}/fd`;
+        const files = yield* fileSystem
+          .readDirectory(directory)
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+        for (const file of files) {
+          const target = yield* fileSystem
+            .readLink(path.join(directory, file))
+            .pipe(Effect.orElseSucceed(() => ""));
+          if (listeners.has(target)) found.add(target);
+        }
+      }
+      return [...found];
+    });
     const found = yield* Effect.forEach(
-      [...pids].filter((pid) => pid !== agentPid),
+      roots,
       Effect.fnUntraced(function* (pid) {
-        const stat = yield* read(`/proc/${pid}/stat`);
-        const [state, parent] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-        if (parent === undefined || state === "Z" || pids.has(Number(parent))) return [];
         const command = (yield* read(`/proc/${pid}/cmdline`)).replaceAll("\0", " ").trim();
-        return command === "" ? [] : [{ pid, command }];
+        return command === "" ? [] : [{ pid, command, listening: yield* listeningOf(pid) }];
       }),
     );
     return { scope: own.path, commands: found.flat() };

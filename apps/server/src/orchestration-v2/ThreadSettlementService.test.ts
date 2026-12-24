@@ -503,7 +503,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
           : Effect.die(new Error(`Unexpected command: ${command.type}`)),
     }),
     Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
-      hasUnreportedWork: () => Effect.succeed(false),
+      hasDetachedWork: () => Effect.succeed(false),
     }),
     Layer.mock(TerminalManager.TerminalManager)({
       closeOnSettle: () => Effect.void,

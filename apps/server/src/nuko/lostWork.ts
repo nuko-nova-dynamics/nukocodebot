@@ -22,6 +22,7 @@ import { ownerGone } from "./autoSettle/launchClaims.ts";
 
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 
+export const NUKO_LEFTOVER = "leftover:";
 const SUMMARY = "Background work stopped before it finished";
 export const NUKO_LOST_WORK_REASONS = {
   restart: "T3 Code restarted and stopped:",
@@ -88,6 +89,7 @@ export const nukoLostWorkNotice = (input: {
 } => {
   const threadId = input.thread.id;
   const key = input.recordedBy;
+  const lostMoreThanLeftovers = input.work.some(({ id }) => !id?.startsWith(NUKO_LEFTOVER));
   const message = `${input.reason}\n${lostWorkList(input.work)}`;
   const notice = noticeEvent({
     eventId: input.noticeEventId,
@@ -105,7 +107,7 @@ export const nukoLostWorkNotice = (input: {
   } satisfies PendingOrchestrationEffectV2;
   return {
     events: input.continues ? [] : [notice],
-    effects: parentOf(input.thread) === null ? [] : [tellParent],
+    effects: lostMoreThanLeftovers && parentOf(input.thread) !== null ? [tellParent] : [],
   };
 };
 

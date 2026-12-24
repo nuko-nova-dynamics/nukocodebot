@@ -42,6 +42,7 @@ const providerInstanceId = ProviderInstanceId.make("claude-lost-work");
 const modelSelection = { instanceId: providerInstanceId, model: "work-model" };
 
 export const leadId = ThreadId.make("thread:lost-work-lead");
+export const DEV_SERVER = "pnpm dev";
 const NOTICE = "Background work stopped before it finished";
 
 interface LiveTurn {
@@ -272,7 +273,7 @@ export const withWorkServer = <A, E>(
     readonly dbPath: string;
     readonly restarted: boolean;
     readonly process?: ProcessKind;
-    readonly detached?: ReadonlyMap<ThreadId, string>;
+    readonly detached?: ReadonlyMap<ThreadId, ReadonlyArray<string>>;
     readonly crashed?: ReadonlySet<ThreadId>;
   },
   body: (server: Effect.Success<ReturnType<typeof makeServer>>) => Effect.Effect<A, E>,
@@ -302,11 +303,13 @@ export const withWorkServer = <A, E>(
           ...scope,
           detachedCommands: (threadId: string) => {
             const id = ThreadId.make(threadId);
-            const command = input.detached?.get(id);
+            const commands = (input.detached?.get(id) ?? []).map((command, index) => ({
+              pid: 4242 + index,
+              command,
+              listening: command.startsWith(DEV_SERVER) ? [`socket:[${index}]`] : [],
+            }));
             return Effect.succeed(
-              input.crashed?.has(id) === true
-                ? undefined
-                : { scope: id, commands: command === undefined ? [] : [{ pid: 4242, command }] },
+              input.crashed?.has(id) === true ? undefined : { scope: id, commands },
             );
           },
         })),
@@ -368,6 +371,21 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
         Stream.runDrain,
       );
     });
+  const autoSettle = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      yield* dispatch({
+        type: "thread.auto-settle",
+        commandId: commandId(),
+        threadId,
+        snapshotAt: (yield* projections.getThread(threadId)).updatedAt,
+      });
+    }).pipe(
+      Effect.as("settled" as const),
+      Effect.catchTags({
+        OrchestratorDispatchError: () => Effect.succeed("kept open" as const),
+      }),
+      Effect.tap(() => worker.drain()),
+    );
   const dispatch = (command: OrchestrationV2Command) => orchestrator.dispatch(command);
   return {
     dispatch,
@@ -470,21 +488,16 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
         isOpen: sessions.isLive(providerSessions.at(-1)!.id),
       };
     }),
-    autoSettle: (threadId: ThreadId) =>
+    autoSettle,
+    sweepUntilSettled: (threadId: ThreadId) =>
       Effect.gen(function* () {
-        yield* dispatch({
-          type: "thread.auto-settle",
-          commandId: commandId(),
-          threadId,
-          snapshotAt: (yield* projections.getThread(threadId)).updatedAt,
-        });
-      }).pipe(
-        Effect.as("settled" as const),
-        Effect.catchTags({
-          OrchestratorDispatchError: () => Effect.succeed("kept open" as const),
-        }),
-        Effect.tap(() => worker.drain()),
-      ),
+        let minutes = 0;
+        while ((yield* autoSettle(threadId)) !== "settled") {
+          yield* TestClock.adjust("1 minute");
+          minutes += 1;
+        }
+        return minutes;
+      }),
     told: (threadId: ThreadId) =>
       projections
         .getThreadProjection(threadId)

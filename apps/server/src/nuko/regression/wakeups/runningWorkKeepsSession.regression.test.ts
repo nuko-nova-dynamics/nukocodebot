@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 
-import { leadId, withWorkServer } from "../../lostWork.testkit.ts";
+import { DEV_SERVER, leadId, withWorkServer } from "../../lostWork.testkit.ts";
 
 const withDatabase = <A, E>(body: (dbPath: string) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
@@ -56,18 +56,18 @@ it.effect("#329 a worker's running command outlives its turn, its report and idl
 // Regression for #329
 it.effect("#329 a command detached with & holds the session as a reported one does", () =>
   withDatabase((dbPath) => {
-    const detached = new Map<ThreadId, string>();
+    const detached = new Map<ThreadId, ReadonlyArray<string>>();
     return withWorkServer({ dbPath, restarted: false, detached }, (server) =>
       Effect.gen(function* () {
         yield* server.startLead;
         const { workerId, isOpen } = yield* server.delegate;
-        detached.set(workerId, "bash eval-run.sh");
+        detached.set(workerId, ["bash eval-run.sh"]);
         yield* server.finishTurn(workerId);
         assert.isTrue(yield* isOpen);
         assert.strictEqual(yield* server.autoSettle(workerId), "kept open");
         yield* server.idleUntilListed(workerId);
         assert.deepStrictEqual(yield* server.listed(workerId), ["bash eval-run.sh"]);
-        yield* TestClock.adjust("5 hours");
+        yield* TestClock.adjust("1 hour");
         assert.isTrue(yield* isOpen);
 
         detached.clear();
@@ -82,16 +82,49 @@ it.effect("#329 a command detached with & holds the session as a reported one do
 );
 
 // Regression for #329
-it.effect.each(["finishTurn", "failTurn"] as const)(
-  "#329 Stop ends a command detached with &, and each thread hears once: after %s",
-  (end) =>
+it.effect.each([
+  { left: [DEV_SERVER], heldFor: "9 minutes" },
+  { left: ["bash test-run.sh"], heldFor: "115 minutes" },
+  { left: [DEV_SERVER, "bash test-run.sh"], heldFor: "115 minutes" },
+] as const)(
+  "#329 a forgotten process does not keep a finished worker open for good: $left",
+  ({ left, heldFor }) =>
     withDatabase((dbPath) => {
-      const detached = new Map<ThreadId, string>();
+      const detached = new Map<ThreadId, ReadonlyArray<string>>();
       return withWorkServer({ dbPath, restarted: false, detached }, (server) =>
         Effect.gen(function* () {
           yield* server.startLead;
           const { workerId, isOpen } = yield* server.delegate;
-          detached.set(workerId, "bash eval-run.sh");
+          detached.set(workerId, left);
+          yield* server.finishTurn(workerId);
+          yield* server.finishTurn(leadId);
+          assert.strictEqual(yield* server.autoSettle(workerId), "kept open");
+          yield* TestClock.adjust(heldFor);
+          assert.strictEqual(yield* server.autoSettle(workerId), "kept open");
+
+          assert.isAtMost(yield* server.sweepUntilSettled(workerId), 10);
+          yield* server.drain;
+          assert.isFalse(yield* isOpen);
+          const told = yield* server.told(workerId);
+          assert.strictEqual(told.length, 1);
+          for (const command of left) assert.include(told[0], command);
+          assert.deepStrictEqual(yield* server.told(leadId), []);
+        }),
+      );
+    }),
+);
+
+// Regression for #329
+it.effect.each(["finishTurn", "failTurn"] as const)(
+  "#329 Stop ends a command detached with &, and each thread hears once: after %s",
+  (end) =>
+    withDatabase((dbPath) => {
+      const detached = new Map<ThreadId, ReadonlyArray<string>>();
+      return withWorkServer({ dbPath, restarted: false, detached }, (server) =>
+        Effect.gen(function* () {
+          yield* server.startLead;
+          const { workerId, isOpen } = yield* server.delegate;
+          detached.set(workerId, ["bash eval-run.sh"]);
           yield* server[end](workerId);
           yield* server.finishTurn(leadId);
           yield* server.idleUntilListed(workerId);
@@ -110,13 +143,13 @@ it.effect.each(["finishTurn", "failTurn"] as const)(
 // Regression for #329
 it.effect("#329 a crash of the agent takes its detached command, and each thread hears once", () =>
   withDatabase((dbPath) => {
-    const detached = new Map<ThreadId, string>();
+    const detached = new Map<ThreadId, ReadonlyArray<string>>();
     const crashed = new Set<ThreadId>();
     return withWorkServer({ dbPath, restarted: false, detached, crashed }, (server) =>
       Effect.gen(function* () {
         yield* server.startLead;
         const { workerId } = yield* server.delegate;
-        detached.set(workerId, "bash eval-run.sh");
+        detached.set(workerId, ["bash eval-run.sh"]);
         yield* server.finishTurn(workerId);
         yield* server.finishTurn(leadId);
         yield* server.idleUntilListed(workerId);
@@ -224,11 +257,11 @@ it.effect.each(["own", "shared", "server that outlives its threads"] as const)(
 it.effect("#329 a server stop tells each thread once, also after another restart", () =>
   withDatabase((dbPath) =>
     Effect.gen(function* () {
-      const detached = new Map<ThreadId, string>();
+      const detached = new Map<ThreadId, ReadonlyArray<string>>();
       const { workerId } = yield* withWorkServer({ dbPath, restarted: false, detached }, (server) =>
         workerLeavesRunning(server, ["run evals"]).pipe(
           Effect.tap(({ workerId }) =>
-            Effect.sync(() => detached.set(workerId, "bash eval-run.sh")),
+            Effect.sync(() => detached.set(workerId, ["bash eval-run.sh"])),
           ),
         ),
       );

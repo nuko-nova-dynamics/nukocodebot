@@ -2478,7 +2478,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return false;
   });
 
-  const hasUnreportedWork = (threadId: ThreadId) => providerSessions.hasUnreportedWork(threadId); // nuko:
+  const hasDetachedWork = (threadId: ThreadId) => providerSessions.hasDetachedWork(threadId); // nuko:
   /** nuko: the rule idle release follows, for every other close no person asked for. */
   const threadRunsWork = Effect.fn("Orchestrator.threadRunsWork")(function* (threadId: ThreadId) {
     const records = yield* projectionStore
@@ -2487,7 +2487,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const session of records.providerSessions) {
       if (yield* sessionHasBackgroundWork(session, records.providerThreads)) return true;
     }
-    return yield* hasUnreportedWork(threadId);
+    return yield* hasDetachedWork(threadId);
   });
 
   // A delegate can deliver its result while a silent command still runs in the provider.
@@ -19488,7 +19488,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             child.providerThreads.some(
               (thread) => (thread.pendingBackgroundTasks ?? []).length > 0,
             ) ||
-            (yield* hasUnreportedWork(childThreadId)) // nuko:
+            (yield* hasDetachedWork(childThreadId)) // nuko:
           )
             return;
           const { providerSessions } = yield* projectionStore.getThreadRecords(childThreadId, [

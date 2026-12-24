@@ -139,7 +139,14 @@ const withFakeSystemd = <A, E>(
             return NodeFS.existsSync(target) ? NodeFS.readFileSync(target, "utf8") : "";
           }),
         readDirectory: (path, options) =>
-          fileSystem.readDirectory(path.replace("/sys/fs/cgroup", cgroupRoot), options),
+          fileSystem.readDirectory(
+            path
+              .replace("/sys/fs/cgroup", cgroupRoot)
+              .replace(/^\/proc\/(?=\d)/, `${cgroupRoot}/proc/`),
+            options,
+          ),
+        readLink: (path) =>
+          fileSystem.readLink(path.replace(/^\/proc\/(?=\d)/, `${cgroupRoot}/proc/`)),
         writeFileString: (path, data, options) =>
           fileSystem.writeFileString(path.replace("/sys/fs/cgroup", cgroupRoot), data, options),
       }),
@@ -344,7 +351,23 @@ describe("AgentScope service", () => {
         ]);
         const listed = () =>
           Effect.map(scope.detachedCommands!("worker"), (found) => found?.commands);
-        expect(yield* listed()).toEqual([{ pid: detached, command: "bash eval-run.sh" }]);
+        const evalRun = { pid: detached, command: "bash eval-run.sh" };
+        expect(yield* listed()).toEqual([{ ...evalRun, listening: [] }]);
+
+        // A server is often a child of the command that was detached. 0A is listening, 01 connected.
+        const proc = NodePath.join(cgroupRoot, "proc");
+        NodeFS.mkdirSync(NodePath.join(proc, String(agent), "net"));
+        NodeFS.writeFileSync(
+          NodePath.join(proc, String(agent), "net", "tcp"),
+          "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+            "   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 555 1\n" +
+            "   1: 0100007F:0BB9 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 556 1\n",
+        );
+        const files = NodePath.join(proc, String(childOfDetached), "fd");
+        NodeFS.mkdirSync(files);
+        NodeFS.symlinkSync("socket:[555]", NodePath.join(files, "3"));
+        NodeFS.symlinkSync("socket:[556]", NodePath.join(files, "4"));
+        expect(yield* listed()).toEqual([{ ...evalRun, listening: ["socket:[555]"] }]);
         expect(yield* scope.detachedCommands!("another thread")).toBeUndefined();
 
         runs(own);
