@@ -131,8 +131,8 @@ type QueuedRunMessage = NonNullable<
   NonNullable<ReturnType<typeof useThreadQueueWorkflow>>["queuedRuns"][number]["message"]
 >;
 
-/** Who sent a queued message, as its sent form shows it in the thread. */
-function QueuedRunSender(props: {
+// nuko: the name alone, for a Bot's row and its screen reader label
+function useQueuedRunSender(props: {
   readonly environmentId: EnvironmentId;
   readonly message: QueuedRunMessage;
 }) {
@@ -164,6 +164,15 @@ function QueuedRunSender(props: {
         : attribution === "t3code"
           ? { icon: null, label: gt`Sent by Nuko` }
           : null;
+  return sender; // nuko:
+}
+
+/** Who sent a queued message, as its sent form shows it in the thread. */
+function QueuedRunSender(props: {
+  readonly environmentId: EnvironmentId;
+  readonly message: QueuedRunMessage;
+}) {
+  const sender = useQueuedRunSender(props); // nuko:
   if (sender === null) return null;
   return (
     <View className="flex-row items-center gap-1">
@@ -227,7 +236,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     (entry) => !hideBotSystemQueued || !entry.message || !isBotSystemMessage(entry.message),
   );
   const { own, fromBots } = nukoGroupQueue(queuedRuns); // nuko: the owner's messages first
-  const [botsOpen, setBotsOpen] = useState(false); // nuko:
+  // nuko: open at once when nothing else waits
+  const [botsToggled, setBotsToggled] = useState<boolean | null>(null);
+  const botsOpen = botsToggled ?? own.length === 0; // nuko:
   const [openBotRunId, setOpenBotRunId] = useState<RunId | null>(null); // nuko:
   const hasQueuedCardAnswer = queuedRuns.some(({ run }) =>
     nukoIsQuestionAnswerMessage(run.userMessageId),
@@ -367,25 +378,17 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         (source) => mentionedModels.find((model) => model.source === source)?.label,
       ) || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
     // nuko: a Bot's message opens in place, and only then offers to be sent early
-    if (nukoIsFromBot({ message }))
+    if (message && nukoIsFromBot({ message }))
       return (
         <BotUpdateRow
           key={run.id}
           open={openBotRunId === run.id}
           onToggle={() => setOpenBotRunId((open) => (open === run.id ? null : run.id))}
-          sender={
-            message ? (
-              <QueuedRunSender environmentId={target.environmentId} message={message} />
-            ) : null
-          }
+          environmentId={target.environmentId}
+          message={message}
           text={title}
-          attachments={
-            <QueueAttachmentThumbnails
-              environmentId={target.environmentId}
-              attachments={attachments}
-              onPressPreview={setPreviewFile}
-            />
-          }
+          attachments={attachments}
+          onPressPreview={setPreviewFile}
           canSend={controls.canSend}
           canRemove={controls.canDismiss}
           onSend={() => void act(run.id, "steer")}
@@ -512,6 +515,15 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     );
   };
 
+  // nuko:
+  const botsLine = gt`${plural(
+    { count: fromBots.length },
+    {
+      one: part`${{ count: fromBots.length }} update from Bots`,
+      other: part`${{ count: fromBots.length }} updates from Bots`,
+    },
+  )}`;
+
   const content = (
     <ScrollView
       nestedScrollEnabled
@@ -575,12 +587,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         <View className={own.length > 0 ? "mt-3" : undefined}>
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel={botsLine}
             accessibilityState={{ expanded: botsOpen }}
             onPress={() => {
               void Haptics.selectionAsync();
-              setBotsOpen((open) => !open);
+              setBotsToggled(!botsOpen);
             }}
-            className="min-h-14 flex-row items-center gap-2.5 px-5 active:opacity-70"
+            className="mx-5 min-h-14 flex-row items-center gap-2.5 border-b border-border active:opacity-70"
           >
             <SymbolView
               name="bubble.left.and.bubble.right"
@@ -588,15 +601,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               tintColorClassName="accent-foreground-muted"
               type="monochrome"
             />
-            <Text className="min-w-0 flex-1 text-sm text-foreground-muted">
-              {gt`${plural(
-                { count: fromBots.length },
-                {
-                  one: part`${{ count: fromBots.length }} update from Bots`,
-                  other: part`${{ count: fromBots.length }} updates from Bots`,
-                },
-              )}`}
-            </Text>
+            <Text className="min-w-0 flex-1 text-sm text-foreground-muted">{botsLine}</Text>
             <ThreadDisclosureChevron
               expanded={botsOpen}
               collapsedDirection="down"
@@ -628,56 +633,73 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
 function BotUpdateRow(props: {
   readonly open: boolean;
   readonly onToggle: () => void;
-  readonly sender: React.ReactNode;
+  readonly environmentId: EnvironmentId;
+  readonly message: QueuedRunMessage;
   readonly text: string;
-  readonly attachments: React.ReactNode;
+  readonly attachments: ReadonlyArray<ChatAttachment>;
+  readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly canSend: boolean;
   readonly canRemove: boolean;
   readonly onSend: () => void;
   readonly onRemove: () => void;
 }) {
+  const sender = useQueuedRunSender(props)?.label;
   return (
-    <View className="mx-5 border-b border-border">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: props.open }}
-        accessibilityLabel={props.text}
-        onPress={props.onToggle}
-        className="min-h-14 flex-row items-center gap-2.5 py-2.5 active:opacity-70"
-      >
-        {props.attachments}
-        <View className="min-w-0 flex-1 gap-0.5">
-          {props.sender}
+    <View
+      className={`mx-5 flex-row gap-2.5 border-b border-border ${props.open ? "items-start" : "items-center"}`}
+    >
+      {props.attachments.length > 0 ? (
+        <View className={props.open ? "pt-3" : undefined}>
+          <QueueAttachmentThumbnails
+            environmentId={props.environmentId}
+            attachments={props.attachments}
+            onPressPreview={props.onPressPreview}
+          />
+        </View>
+      ) : null}
+      <View className="min-w-0 flex-1">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: props.open }}
+          accessibilityLabel={sender ? `${sender}, ${props.text}` : props.text}
+          onPress={props.onToggle}
+          className="min-h-14 justify-center gap-0.5 py-2.5 active:opacity-70"
+        >
+          {sender ? (
+            <Text numberOfLines={1} className="font-t3-medium text-2xs text-foreground-muted">
+              {sender}
+            </Text>
+          ) : null}
           <Text className="text-sm text-foreground" {...(props.open ? {} : { numberOfLines: 1 })}>
             {props.text}
           </Text>
-        </View>
-      </Pressable>
-      {props.open ? (
-        <View className="flex-row items-center gap-5 pb-2">
-          {props.canSend ? (
+        </Pressable>
+        {props.open ? (
+          <View className="flex-row flex-wrap items-center gap-x-5 pb-2">
+            {props.canSend ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={props.onSend}
+                className="min-h-[44px] justify-center active:opacity-70"
+              >
+                <Text className="font-t3-medium text-sm text-primary">
+                  <T>Send now</T>
+                </Text>
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
-              onPress={props.onSend}
-              className="min-h-11 justify-center active:opacity-70"
+              disabled={!props.canRemove}
+              onPress={props.onRemove}
+              className="min-h-[44px] justify-center active:opacity-70 disabled:opacity-40"
             >
-              <Text className="font-t3-medium text-sm text-primary">
-                <T>Send now</T>
+              <Text className="font-t3-medium text-sm text-foreground-muted">
+                <T context="verb, menu action">Remove</T>
               </Text>
             </Pressable>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            disabled={!props.canRemove}
-            onPress={props.onRemove}
-            className="min-h-11 justify-center active:opacity-70 disabled:opacity-40"
-          >
-            <Text className="font-t3-medium text-sm text-foreground-muted">
-              <T context="verb, menu action">Remove</T>
-            </Text>
-          </Pressable>
-        </View>
-      ) : null}
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
