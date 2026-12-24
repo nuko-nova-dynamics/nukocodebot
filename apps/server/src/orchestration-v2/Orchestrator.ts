@@ -15,7 +15,10 @@ import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
-import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import {
+  nukoCardAnswerPosition,
+  nukoIsQuestionAnswerMessage,
+} from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
@@ -10723,7 +10726,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
               })
               .pipe(mapDispatchError(command)));
-      let steerFollowUpQueuePosition: number | undefined;
+      let steerFollowUpQueuePosition = nukoCardAnswerPosition(projection, command); // nuko:
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
         const steerOrdinal = existingItem?.ordinal ?? -1;
@@ -10777,9 +10780,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : {}), // nuko:
             }
           : {}),
-        ...(queuedRunStop !== undefined && command.createdBy === "user"
-          ? { nukoPlacedByHand: true as const }
-          : {}), // nuko:
         queuePosition:
           queuedRunStop !== undefined
             ? 1
@@ -15612,7 +15612,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, queuePosition: 1, nukoPlacedByHand: true }, // nuko:
+        payload: { ...queuedRun, queuePosition: 1 },
       });
       const stops =
         isLiveRun(target) && !(yield* stopReachedRun(command, command.threadId, target.id));
@@ -15699,7 +15699,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, queuePosition: 1, nukoPlacedByHand: true }, // nuko:
+        payload: { ...queuedRun, queuePosition: 1 },
       });
       return yield* stopRunForQueuedCommand({
         command,
@@ -15889,8 +15889,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (run, index) =>
         Effect.gen(function* () {
           const queuePosition = index + 1;
-          const placed = run === moving ? { nukoPlacedByHand: true as const } : {}; // nuko:
-          if (run.queuePosition === queuePosition && run !== moving) {
+          if (run.queuePosition === queuePosition) {
             return;
           }
           yield* emitEvent({
@@ -15903,7 +15902,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: {
               ...run,
               queuePosition,
-              ...placed, // nuko:
             },
           });
         }),
@@ -20781,7 +20779,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: {
               ...nukoClearedQueueHold(run), // nuko:
               ...(position === -1 ? {} : { queuePosition: position + 1 }),
-              ...(run === selectedRun ? { nukoPlacedByHand: true as const } : {}), // nuko:
             },
           });
         }

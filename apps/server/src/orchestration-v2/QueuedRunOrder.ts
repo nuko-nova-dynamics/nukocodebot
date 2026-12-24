@@ -5,7 +5,7 @@ import type {
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { nukoOwnersAnswersFirst } from "../nuko/botChat/answersFirst.ts"; // nuko:
+import { nukoIsOwnersCardAnswer } from "../nuko/botChat/answerMessage.ts"; // nuko:
 
 // Stored queue positions only order runs within one of these lanes; nothing keeps them comparable
 // across lanes, so each lane is ordered by itself.
@@ -28,11 +28,7 @@ export function isAutomaticCompletionRun(
   );
 }
 
-export const queuedRunsInDeliveryOrder = (
-  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
-) => nukoOwnersAnswersFirst(projection.messages, queuedRunsByLane(projection)); // nuko:
-
-function queuedRunsByLane(
+export function queuedRunsInDeliveryOrder(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
 ): ReadonlyArray<OrchestrationV2Run> {
   const queued = projection.runs.filter((run) => run.status === "queued");
@@ -50,6 +46,9 @@ function queuedRunsByLane(
   );
   const laneOf = (run: OrchestrationV2Run) => laneByMessageId.get(run.userMessageId) ?? "message";
   if (queued.every((run) => laneOf(run) === "message")) return queued;
+  const nukoAnswerWaits = projection.messages.some(
+    (message) => queuedIds.has(message.id) && nukoIsOwnersCardAnswer(message),
+  ); // nuko:
   const lanes = LANES.map((lane) => ({
     runs: queued.filter((run) => laneOf(run) === lane),
     index: 0,
@@ -66,6 +65,7 @@ function queuedRunsByLane(
       if (
         run !== undefined &&
         (next === undefined ||
+          (nukoAnswerWaits && lane === lanes.at(-1)) || // nuko: the owner's card answer goes first
           DateTime.toEpochMillis(run.requestedAt) < DateTime.toEpochMillis(next.run.requestedAt))
       ) {
         next = { lane, run };

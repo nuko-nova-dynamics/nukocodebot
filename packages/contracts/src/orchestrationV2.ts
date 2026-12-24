@@ -1008,7 +1008,6 @@ export const OrchestrationV2Run = Schema.Struct({
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
   nukoWorkspaceHeld: Schema.optional(Schema.Literal(true)), // nuko: hold released when moved-workspace work drains
-  nukoPlacedByHand: Schema.optional(Schema.Literal(true)), // nuko: someone put it at its queue position
   nukoHeldByRestart: Schema.optional(Schema.Literal(true)), // nuko: held by a restart, not by a person
   nukoExecutionCwd: Schema.optional(Schema.String), // nuko: where the run's turn started
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
