@@ -7,6 +7,7 @@ import {
   nukoBotPresenceActivity,
   nukoBotReplies,
   nukoBotStepOf,
+  nukoPresenceWaitingOnBots,
   nukoSameBotPresence,
 } from "./botTranscript.ts";
 
@@ -212,5 +213,38 @@ describe("nukoBotReplies", () => {
     ).toEqual([]);
     expect(replies([bot("answer", "chat"), steer, bot("reply", "chat")]).answered).toEqual([]);
     expect(replies([steer, bot("answer", "chat"), user("join", "chat")]).answered).toEqual([]);
+  });
+});
+
+describe("nukoPresenceWaitingOnBots", () => {
+  const idle = { kind: "idle" } as const;
+  const line = (...names: ReadonlyArray<string>) =>
+    nukoPresenceWaitingOnBots(
+      idle,
+      names.map((name) => ({ name })),
+    );
+
+  it("names whom a Bot at rest waits for", () => {
+    expect(line()).toBe(idle);
+    expect(line("Studio")).toMatchObject({ action: "Waiting on Studio" });
+    expect(line("Studio", "Hall")).toMatchObject({ action: "Waiting on Studio and Hall" });
+    expect(line("Studio", "Hall", "Guide")).toMatchObject({
+      action: "Waiting on Studio and 2 others",
+    });
+  });
+
+  it("keeps what matters more: its own work, the user's turn, a failure", () => {
+    for (const presence of [
+      { kind: "thinking" },
+      { kind: "waiting" },
+      { kind: "blocked" },
+    ] as const)
+      expect(nukoPresenceWaitingOnBots(presence, [{ name: "Studio" }])).toBe(presence);
+  });
+
+  it("celebrates only once the last answer is in", () => {
+    const activity = nukoBotPresenceActivity(line("Studio"));
+    expect(botAvatarReaction("working", activity)).not.toBe("done");
+    expect(botAvatarReaction(activity, "idle")).toBe("done");
   });
 });

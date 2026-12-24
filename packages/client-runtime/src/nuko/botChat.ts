@@ -113,6 +113,10 @@ export function createBotChatEnvironmentAtoms<R, E>(
       label: "environment-data:nuko:bot-chat:proposals-waiting",
       tag: NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting,
     }),
+    waitingOnBots: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:waiting-on-bots",
+      tag: NUKO_BOT_CHAT_WS_METHODS.waitingOnBots,
+    }),
     undoMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:undo-memory",
       tag: NUKO_BOT_CHAT_WS_METHODS.undoMemory,
@@ -286,4 +290,17 @@ export function createNukoDesktopPresenceReporter(input: {
       { reportFailure: false },
     );
   };
+}
+
+export function createWaitingOnBotsAtom(
+  environmentsAtom: Atom.Atom<ReadonlyMap<EnvironmentId, unknown>>,
+  { waitingOnBots }: Pick<ReturnType<typeof createBotChatEnvironmentAtoms>, "waitingOnBots">,
+) {
+  return Atom.family((threadId: ThreadId) =>
+    Atom.make((get) =>
+      [...get(environmentsAtom).keys()].flatMap((environmentId) =>
+        AsyncResult.getOrElse(get(waitingOnBots({ environmentId, input: { threadId } })), () => []),
+      ),
+    ),
+  );
 }
