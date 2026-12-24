@@ -13,6 +13,7 @@ import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // 
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
+import { nukoRestingSince, nukoUnsettled } from "../nuko/restingRun.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
 import {
@@ -5878,7 +5879,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     origin: "direct" | "side-chat" | "auto-settle" = "direct",
   ) {
-    const thread = yield* projectionStore.getThread(command.threadId).pipe(
+    let thread = yield* projectionStore.getThread(command.threadId).pipe(
       Effect.mapError(
         (cause) =>
           new OrchestratorProjectionError({
@@ -5903,6 +5904,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         threadId: command.threadId,
       });
+    }
+    // nuko: an automatic turn keeps its thread settled, but a watch is new work, so it brings it back.
+    if (
+      command.type === "thread.pull-request.watch" &&
+      command.watching &&
+      thread.settledOverride === "settled"
+    ) {
+      const shell = yield* projectionStore
+        .getThreadShell(command.threadId)
+        .pipe(mapDispatchError(command));
+      if (shell?.latestRunRestingSince != null && shell.activeRunId !== null) {
+        const now = yield* DateTime.now;
+        thread = nukoUnsettled(thread, now);
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.unsettled",
+          threadId: command.threadId,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: thread,
+        });
+      }
     }
     if (
       command.type === "thread.pull-request.watch" &&
@@ -9808,7 +9833,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           )
     )?.delegatedTaskId;
 
-    if (projection.thread.settledOverride !== null) {
+    // nuko: an automatic turn on a thread at rest leaves it where it is.
+    const nukoResting = yield* nukoRestingSince(projectionStore, projection.thread, command);
+    if (
+      projection.thread.settledOverride !== null &&
+      nukoResting === undefined && // nuko:
+      command.idleCompaction === undefined // nuko:
+    ) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
         ...projection.thread,
@@ -11381,6 +11412,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : {}),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...wakeWorkStartedAt(projection, command),
+        ...(nukoResting === undefined ? {} : { nukoRestingSince: nukoResting }), // nuko:
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
       };

@@ -52,6 +52,7 @@ export function resolveBackgroundThreadRunStatus(thread: {
     SidebarThreadSummary["source"],
     | "latestRunBackgroundWake"
     | "latestRunQuiet"
+    | "latestRunRestingSince"
     | "latestRunStopRequested"
     | "pendingBackgroundTasks"
   >;
@@ -61,6 +62,7 @@ export function resolveBackgroundThreadRunStatus(thread: {
     status === "completed" &&
     (thread.source.latestRunStopRequested === true ||
       thread.source.latestRunQuiet === true ||
+      thread.source.latestRunRestingSince != null || // nuko:
       backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) ||
       monitorHoldsWakeCompletion(thread.source))
   ) {

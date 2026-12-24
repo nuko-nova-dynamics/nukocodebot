@@ -350,6 +350,7 @@ export const layer = Layer.effectDiscard(
                     : { backgroundContinuationLaunchItemId }),
                   ...(owned.mixedOriginWake ? { nukoMixedOriginWake: true as const } : {}), // nuko:
                 }),
+            ...(request.nukoUnawaitedWork === true ? { nukoUnawaitedWork: true as const } : {}), // nuko:
             attachments: [],
             dispatchMode: { type: "queue_after_active" },
             createdBy: "agent",

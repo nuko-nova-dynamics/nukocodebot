@@ -17,6 +17,7 @@ type WorkingThreadInput = Pick<
   | "pendingGuestMessageCount"
   | "interactionMode"
   | "latestRun"
+  | "restingSince"
   | "runtime"
   | "remoteWorking"
 >;
@@ -31,6 +32,7 @@ export function isThreadRunWorking(thread: WorkingThreadInput): boolean {
   if (thread.hasPendingApprovals || thread.hasPendingUserInput) return false;
   if (thread.pendingSubagentRequest != null) return false;
   if (thread.remoteWorking) return true;
+  if (thread.restingSince != null) return false; // nuko:
   if (!threadRuntimeIsActive(thread.runtime) && thread.runtime?.status !== "idle") return false;
   const run = thread.latestRun;
   const runSettled =
@@ -65,7 +67,7 @@ export function asLaunchingThread<T extends EnvironmentThreadShell>(thread: T): 
 
 type InboxThreadInput = Pick<
   EnvironmentThreadShell,
-  "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun"
+  "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun" | "restingSince"
 > &
   Partial<
     Pick<EnvironmentThreadShell, "activeOrderKey" | "activeOrderAt" | "archivedAt" | "group">
@@ -88,8 +90,8 @@ function computeInboxThreadSortKey(thread: InboxThreadInput, observedReturnAt?: 
   const returnedAt = Math.max(
     toSortableTimestamp(thread.createdAt) ?? 0,
     toSortableTimestamp(thread.unsettledAt ?? undefined) ?? 0,
-    toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
-    toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
+    toSortableTimestamp(thread.restingSince ?? thread.latestRun?.requestedAt ?? undefined) ?? 0,
+    toSortableTimestamp(thread.restingSince ?? thread.latestRun?.completedAt ?? undefined) ?? 0,
   );
   // The tracker drops an observed return when it sees a later move, so one still here is newer
   // than the move. Comparing it to the stamp would mix two clocks.
@@ -340,7 +342,7 @@ export function createInboxReturnTracker() {
         const snoozedAt = hasPlacement ? (thread.snoozedAt ?? null) : null;
         const snoozedUntil = hasPlacement ? (thread.snoozedUntil ?? null) : null;
         const activeOrderKey = hasPlacement ? (thread.activeOrderKey ?? null) : null;
-        const completedAtIso = thread.latestRun?.completedAt ?? null;
+        const completedAtIso = thread.restingSince ?? thread.latestRun?.completedAt ?? null; // nuko:
         const endedAt =
           previous !== undefined && previous.endedAtIso === completedAtIso
             ? previous.endedAt

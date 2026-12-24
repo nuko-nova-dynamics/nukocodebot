@@ -819,6 +819,48 @@ describe("IdleCompactionService", () => {
       }).pipe(Effect.provide(runtimeLayer));
     }),
   );
+
+  it.effect("keeps a thread the user reopened marked active through an idle compaction", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* sink.write({
+          events: seedEventsFromRecords(records({ cacheExpiresInMs: 2 * MINUTE_MS }), "reopened"),
+        });
+        for (const type of ["thread.settle", "thread.unsettle"] as const) {
+          yield* orchestrator.dispatch({
+            type,
+            threadId,
+            commandId: CommandId.make(`user:${type}`),
+            ...(type === "thread.unsettle" ? { reason: "user" as const } : {}),
+          } as Parameters<typeof orchestrator.dispatch>[0]);
+        }
+        const before = yield* projections.getThreadShell(threadId);
+        expect(before?.settledOverride).toBe("active");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+          messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+          threadId,
+          text: IDLE_COMPACTION_TEXT,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          idleCompaction: "beforeCacheExpires",
+          dispatchMode: { type: "start_immediately" },
+        });
+        const after = yield* projections.getThreadShell(threadId);
+        expect((yield* projections.getThreadProjection(threadId)).runs).toHaveLength(2);
+        expect(after?.settledOverride).toBe("active");
+        expect(after?.latestRunId).toBe(before?.latestRunId);
+        expect(after?.latestRunCompletedAt).toEqual(before?.latestRunCompletedAt);
+        expect(after?.activityRunStatus).toBeNull();
+      }).pipe(Effect.provide(dispatchOnlyRuntime("idle-compaction-reopened")));
+    }),
+  );
 });
 
 describe("Bot maintenance dispatch", () => {
