@@ -31,6 +31,8 @@ import { banksForBot } from "../memory/banks.ts";
 import { configuredMemory } from "../memory/config.ts";
 import { RoutineService } from "../routines/RoutineService.ts";
 import { activeOccurrences } from "../routines/routineStore.ts";
+import { tagPreferenceLines } from "../constitution/lineage.ts";
+import { activeConstitutionStore } from "../constitution/store.ts";
 import { readBotCopyFiles } from "./botFiles.ts";
 import { RoutineCopy, Selection, copyRoutine } from "./copyRoutine.ts";
 import { StandbySummary, updateStandbySummary } from "./summary.ts";
@@ -177,6 +179,7 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
       reports: nukoDirectReports(thread, bots).map(identity),
     },
     ...files,
+    preferences: tagPreferenceLines(activeConstitutionStore().readPreferenceLines(botThreadId)),
     watches: watches.map((watch) => ({
       ...watch,
       environmentId: watch.environmentId ?? homeEnvironmentId,

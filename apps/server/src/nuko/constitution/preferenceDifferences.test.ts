@@ -51,21 +51,26 @@ it.effect("tells the chief once a day which Bots differ, with counts and no rule
     yield* store.recordTombstone({ scope: "shared", text: "Use the blue template.", reason: "" });
     yield* bot(
       "Garden",
-      "- Water on Mondays.\n- Prune in March.\n",
-      "- Water on Thursdays.\n- Prune in March.\n- Buy soil.\n- Use the blue template.\n",
+      "## No digging on Fridays\n- Water on Mondays.\n- Prune in March.\n",
+      "## Dig on Fridays\n- Water on Thursdays.\n- Prune in March.\n- Buy soil.\n- Use the blue template.\n",
     );
     yield* bot("Kitchen", "- Send the menu at noon.\n", null);
+    yield* bot("New", undefined, "- Feed the fish.\n- Use the blue template.\n");
     yield* reportPreferenceDifferences(sql, NOW);
     yield* reportPreferenceDifferences(sql, NOW + DAY_MS / 2);
     const [message, ...more] = yield* told;
     assert.lengthOf(more, 0);
-    assert.include(message!.text, "2 Bots' instructions differ from what Alex approved.");
+    assert.include(message!.text, "3 Bots' instructions differ from what Alex approved.");
     assert.include(
       message!.text,
-      "- Garden: 2 rules saved by the Bot, not approved; 1 rule approved, no longer in its file; 1 rule retired for all Bots, still in its file.",
+      "- Garden: 3 lines saved by the Bot, not approved; 2 lines approved, no longer in its file; 1 line retired for all Bots, still in its file.",
     );
+    assert.include(message!.text, "- New: 1 line retired for all Bots, still in its file.");
     assert.include(message!.text, "- Kitchen: its file could not be read");
-    assert.notMatch(message!.text, /Water|Prune|soil|template|menu|Chief:|Unrecorded/u);
+    assert.notMatch(
+      message!.text,
+      /Water|Prune|Dig|dig|fish|soil|template|menu|Chief:|Unrecorded/u,
+    );
 
     yield* reportPreferenceDifferences(sql, NOW + DAY_MS);
     assert.lengthOf(yield* told, 2);

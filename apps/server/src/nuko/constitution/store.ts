@@ -20,6 +20,7 @@ import {
   type AttestationSource,
   type AttestedRuleRecord,
   type AttestedRuleScope,
+  carriesText,
   clipRuleEntry,
   extractPreferenceRules,
   isRuleLine,
@@ -421,16 +422,14 @@ function makeInternalConstitutionStore(
   };
 
   const comparePreferences = (botThreadId: ThreadId): PreferenceDifference => {
-    const same = { botSaved: 0, gone: 0, retired: 0, unreadable: false };
-    const attested = attestedPreferences.get(botThreadId);
-    if (attested === undefined) return same;
-    const ruleKeys = (text: string) => [
-      ...new Set(preferenceTextLines(text).filter(isRuleLine).map(ruleKey)),
+    const keys = (text: string) => [
+      ...new Set(preferenceTextLines(text).filter(carriesText).map(ruleKey)),
     ];
-    const approved = ruleKeys(attested).filter((rule) => !isTombstonedRule(rule));
     const file = readDiskPreferences(botThreadId);
-    if (file === null) return { ...same, unreadable: approved.length > 0 };
-    const current = ruleKeys(file);
+    const attested = attestedPreferences.get(botThreadId) ?? file ?? "";
+    const approved = keys(attested).filter((rule) => !isTombstonedRule(rule));
+    if (file === null) return { botSaved: 0, gone: 0, retired: 0, unreadable: approved.length > 0 };
+    const current = keys(file);
     const live = current.filter((rule) => !isTombstonedRule(rule));
     return {
       botSaved: live.filter((rule) => !approved.includes(rule)).length,
