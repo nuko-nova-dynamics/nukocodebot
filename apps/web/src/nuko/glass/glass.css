@@ -242,6 +242,11 @@
   --info-foreground: #8fcfaa;
 }
 
+/* A solid info fill with a white label (a count, a device element's name) takes the deeper sage. */
+:root.dark[data-nuko-glass] .bg-info.text-white {
+  --info: #3f7d5c;
+}
+
 /*
  * Stock dims a read thread's title to 75%. Glass keeps quiet text readable by brightening it, which
  * left the project and machine labels brighter than the title between them. A read title still
