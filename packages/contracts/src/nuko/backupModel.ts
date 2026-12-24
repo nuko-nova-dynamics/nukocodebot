@@ -30,6 +30,13 @@ export const NukoBotOnBackup = Schema.Struct({
 });
 export type NukoBotOnBackup = typeof NukoBotOnBackup.Type;
 
+export const NukoOntoBackup = Schema.Struct({
+  reason: NukoProviderTrouble,
+  since: IsoDateTime,
+  unconfirmed: Schema.optional(Schema.Literal(true)),
+});
+export type NukoOntoBackup = typeof NukoOntoBackup.Type;
+
 export type NukoProviderHealth = Pick<
   ServerProvider,
   | "instanceId"
