@@ -119,6 +119,30 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
   Effect.catchCause(() => Effect.undefined),
 );
 
+export const nukoLaunchTaskGrant = Effect.fn("NukoConstitution.launchTaskGrant")(
+  function* (
+    botThreadId: ThreadId,
+    options?: Parameters<typeof nukoDeriveBotTurnTaskGrant>[1],
+  ): Effect.fn.Return<LineageTaskGrant | undefined> {
+    const derived = yield* nukoDeriveBotTurnTaskGrant(botThreadId, options);
+    if (derived !== undefined) return derived.grant;
+    const threads =
+      options?.threads ??
+      Option.getOrUndefined(
+        yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+      );
+    if (threads === undefined) return undefined;
+    const run =
+      options?.callerRun !== undefined
+        ? options.callerRun
+        : yield* nukoCallerRunFor(threads, botThreadId);
+    const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
+    if (turn === undefined || turn.byOwner || turn.messages.length === 0) return undefined;
+    return yield* activeConstitutionStore().orderBehind(botThreadId, turn.messages);
+  },
+  Effect.catchCause(() => Effect.undefined),
+);
+
 /** A verified bundle from a linked peer, when this request carries one. */
 const linkedPeerBundle = Effect.gen(function* () {
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
@@ -181,11 +205,8 @@ export const nukoPropagateRuleBundleAroundLaunch =
         if (claimed) peer = candidate;
       }
       const parentIsBot = nukoIsBot(caller, true);
-      const derived =
-        caller !== undefined && parentIsBot
-          ? yield* nukoDeriveBotTurnTaskGrant(caller.id)
-          : undefined;
-      const taskGrant = derived?.grant;
+      const taskGrant =
+        caller !== undefined && parentIsBot ? yield* nukoLaunchTaskGrant(caller.id) : undefined;
       const issued = yield* store
         .issueChildBundle({
           childThreadId: workerThreadId,
@@ -271,8 +292,11 @@ export const nukoForwardRuleBundlePayload = Effect.fn("NukoConstitution.forwardR
   ): Effect.fn.Return<ForwardedLineageBundle | undefined> {
     if (caller === undefined || !isPeerLineageTool(toolName)) return undefined;
     const callerIsBot = nukoIsBot(caller, true);
-    const derived = callerIsBot ? yield* nukoDeriveBotTurnTaskGrant(caller.id) : undefined;
-    const taskGrant = derived?.grant;
+    const taskGrant = !callerIsBot
+      ? undefined
+      : toolName === "t3_thread_send"
+        ? (yield* nukoDeriveBotTurnTaskGrant(caller.id))?.grant
+        : yield* nukoLaunchTaskGrant(caller.id);
     const payload = store.buildForwardedBundlePayload({
       callerThreadId: caller.id,
       callerIsBot,

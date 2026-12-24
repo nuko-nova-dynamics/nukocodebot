@@ -45,7 +45,7 @@ import {
   mergeTaskGrants,
 } from "../constitution/lineage.ts";
 import { explainHolds as explainHoldsOf, type ShownHold } from "../constitution/mergeHold.ts";
-import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
+import { nukoDeriveBotTurnTaskGrant, nukoLaunchTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoLoadRunHumanReplies, nukoRunChat } from "../notifications/messagedKind.ts";
@@ -673,6 +673,7 @@ const make = Effect.gen(function* () {
             readonly unattested?: true | undefined;
           }
         | undefined;
+      readonly launched?: boolean;
     },
     kind: "assignment" | "followUp",
   ) {
@@ -719,12 +720,15 @@ const make = Effect.gen(function* () {
             derivedGrant = syncedBundle.payload.taskGrant;
           }
         }
+      } else if (input.launched === true && input.dispatchedBotTurn.unattested !== true) {
+        const issued = activeConstitutionStore().getVerifiedThreadBundle(input.threadId)?.payload;
+        if (issued?.rootBotThreadId === input.botThreadId) derivedGrant = issued.taskGrant;
       }
     } else {
-      derivedGrant = (yield* nukoDeriveBotTurnTaskGrant(input.botThreadId, {
-        callerRun,
-        threads,
-      }))?.grant;
+      derivedGrant =
+        input.launched === true
+          ? yield* nukoLaunchTaskGrant(input.botThreadId, { callerRun, threads })
+          : (yield* nukoDeriveBotTurnTaskGrant(input.botThreadId, { callerRun, threads }))?.grant;
     }
     const byOwner =
       origin === "owner" || derivedGrant !== undefined
@@ -849,6 +853,7 @@ const make = Effect.gen(function* () {
           runId: message.runId,
           title: target?.title ?? message.text.split("\n")[0] ?? "",
           machine: undefined,
+          launched: !nukoIsBot(target) && run?.ordinal === 1,
           ...(message.nukoBotTurn === undefined ? {} : { dispatchedBotTurn: message.nukoBotTurn }),
         },
         kind,
@@ -1122,7 +1127,9 @@ const make = Effect.gen(function* () {
   );
 
   const linkedOpened: OpenWork["Service"]["linkedOpened"] = ({ kind, ...input }) =>
-    openItem(input, kind).pipe(Effect.ignoreCause({ log: true }));
+    openItem({ ...input, launched: kind === "assignment" }, kind).pipe(
+      Effect.ignoreCause({ log: true }),
+    );
 
   const linkedRead: OpenWork["Service"]["linkedRead"] = Effect.fn("OpenWork.linkedRead")(
     function* (input) {

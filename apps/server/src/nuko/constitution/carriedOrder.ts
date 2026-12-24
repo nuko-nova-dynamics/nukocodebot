@@ -1,0 +1,82 @@
+import type { OrchestrationV2ConversationMessage, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import { isValidTaskGrant, type LineageTaskGrant, mergeTaskGrants } from "./lineage.ts";
+
+const WAKE = "bot-wake:";
+
+const memberOf = (key: string): string | undefined => {
+  try {
+    const [, threadId] = JSON.parse(key) as ReadonlyArray<unknown>;
+    return typeof threadId === "string" ? threadId : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const grantIn = (json: string | null | undefined): LineageTaskGrant | undefined => {
+  const grant: unknown = JSON.parse(json ?? "null");
+  return isValidTaskGrant(grant) ? grant : undefined;
+};
+
+const workersBehind = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  message: OrchestrationV2ConversationMessage,
+) {
+  if (
+    message.createdBy !== "agent" ||
+    message.scheduledTaskId !== undefined ||
+    message.nukoBotGroup !== undefined ||
+    message.context?.guest !== undefined
+  )
+    return [];
+  if (message.creationSource === "mcp") {
+    if (message.nukoBotTurn !== undefined || message.linkedSender?.nukoBot !== undefined) return [];
+    const sender = message.linkedSender?.threadId ?? message.senderThreadId;
+    return sender === undefined ? [] : [sender as string];
+  }
+  if (message.creationSource !== "server") return [];
+  if (message.delegatedCompletion !== undefined) {
+    const { taskIds } = message.delegatedCompletion;
+    if (taskIds.length === 0) return [];
+    const tasks = yield* sql<{ readonly child_thread_id: string | null }>`
+      SELECT child_thread_id FROM orchestration_v2_projection_subagents
+      WHERE thread_id = ${botThreadId} AND ${sql.in("subagent_id", taskIds)}
+    `;
+    const children = tasks.flatMap(({ child_thread_id: id }) => (id === null ? [] : [id]));
+    return children.length === taskIds.length ? children : [];
+  }
+  if (!message.id.startsWith(WAKE)) return [];
+  const wakes = yield* sql<{ readonly subject: string | null }>`
+    SELECT COALESCE(subject_key, worker_key) AS subject FROM nuko_bot_wakes
+    WHERE bot_thread_id = ${botThreadId} AND batch_id = ${message.id.slice(WAKE.length)}
+  `;
+  const workers = wakes.map(({ subject }) => (subject === null ? undefined : memberOf(subject)));
+  return workers.every((worker) => worker !== undefined) ? workers : [];
+});
+
+export const orderBehindMessages = Effect.fn("NukoConstitution.orderBehindMessages")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+) {
+  let order: LineageTaskGrant | undefined;
+  for (const message of messages) {
+    if (nukoIsOwnerMessage(message)) continue;
+    const workers = yield* workersBehind(sql, botThreadId, message);
+    if (workers.length === 0) return undefined;
+    for (const worker of workers) {
+      const rows = yield* sql<{ readonly merge_grant_json: string | null }>`
+        SELECT merge_grant_json FROM nuko_open_work
+        WHERE bot_thread_id = ${botThreadId} AND thread_id = ${worker} AND by_owner = 1
+      `;
+      const grant = grantIn(rows[0]?.merge_grant_json);
+      if (rows.length !== 1 || grant === undefined) return undefined;
+      order = mergeTaskGrants(order, { ...grant, allowedBaseBranches: [] });
+    }
+  }
+  return order;
+});
