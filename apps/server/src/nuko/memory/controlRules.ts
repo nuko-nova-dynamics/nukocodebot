@@ -16,6 +16,7 @@ import {
   type MemoryScope,
   normalizeMemoryScope,
   parseScopedMemory,
+  sourceScopeCoveredByTarget,
   scopesEqualForRetire,
   stripMemoryEnvelope,
 } from "./scope.ts";
@@ -850,6 +851,21 @@ export function isClaimSuppressedByControlRules(
   }
   return false;
 }
+
+export const isClaimHiddenFromRecall = (
+  rules: ReadonlyArray<MemoryControlRule>,
+  text: string,
+  scope: MemoryScope | undefined,
+  nowMs: number,
+): boolean =>
+  rules.some((rule) =>
+    isClaimSuppressedByControlRules(
+      [rule],
+      text,
+      scope !== undefined && sourceScopeCoveredByTarget(scope, rule.scope) ? rule.scope : scope,
+      nowMs,
+    ),
+  );
 
 // Whole tokens with operators kept, so "3000" is not "30001" and "< 500 ms" is not "> 500 ms".
 // List markers go only at the start of a line. Paired bold marks are formatting; inline code

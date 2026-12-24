@@ -614,6 +614,7 @@ function mapKnownTool(
     case "t3_bot_recall":
       return { phrase: resolve(msg("Searching memory")), icon: "memory" };
     case "t3_bot_memory_read":
+    case "t3_bot_memory_removals":
       return { phrase: resolve(msg("Checking memory")), icon: "memory" };
     case "t3_bot_remember":
     case "t3_bot_share":
