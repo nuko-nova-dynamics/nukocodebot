@@ -771,40 +771,79 @@ describe("a report of background work", () => {
         ),
     );
 
-    it.effect("#328 leaves the side conversation of a schedule alone", () => {
-      const child = Thread.ref("nightly-child");
-      return story(
-        "schedule",
-        ends,
-        later,
-        Story.when(
-          Thread.send(bot, "Nightly check", {
-            freshContext: true,
-            scheduledTaskId: ScheduledTaskId.make("task:nightly"),
-          }),
+    const child = Thread.ref("nightly-child");
+    const childEnds = [
+      Story.emit(Provider.assistantMessage(child, "LOGS_READ")),
+      Story.emit(Provider.turnCompleted(child)),
+    ];
+    it.effect.each<{ readonly when: string; readonly steps: Nested }>([
+      {
+        when: "after the thread returned",
+        steps: [
+          ends,
+          back(Thread.send),
+          switchesProvider,
+          Story.turnStarts(bot, /And the footer.*Back again/su),
+          ends,
+          childEnds,
+        ],
+      },
+      {
+        when: "while the other agent works, then that one fails and the owner picks the first again",
+        steps: [
+          later,
+          childEnds,
+          Story.emit(Provider.turnFailed(bot, { message: "Broken", class: "provider_error" })),
+          later,
+          Story.when(Thread.setModel(bot, model("test-model").modelSelection)),
+          Story.when(Thread.resumeQueue(bot)),
+          switchesProvider,
+        ],
+      },
+    ])(
+      "#328 leaves a schedule's side conversation alone when its helper ends $when",
+      ({ when, steps }) =>
+        Story.make({
+          name: when,
+          openEnded: true,
+          providers: {
+            codex: {},
+            claudeAgent: {
+              capabilities: {
+                turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: false },
+              },
+            },
+          },
+        })(
+          ...flat([
+            createsBots(bot),
+            Story.when(Thread.send(bot, "Check the deploy")),
+            Story.turnStarts(bot, /Check the deploy/),
+            ends,
+            later,
+            Story.when(
+              Thread.send(bot, "Nightly check", {
+                freshContext: true,
+                scheduledTaskId: ScheduledTaskId.make("task:nightly"),
+              }),
+            ),
+            Story.turnStarts(bot, /Nightly check/),
+            Story.when(Thread.delegate(bot, "Read the logs", { as: child })),
+            Story.turnStarts(child),
+            ends,
+            later,
+            Story.when(Thread.send(bot, "And the footer", claude("newest"))),
+            switchesProvider,
+            switchesProvider,
+            Story.turnStarts(bot, /And the footer/, { model: "newest" }),
+            steps,
+            Story.turnStarts(bot, /^(?!.*And the footer)/su),
+            Story.projection(bot, ({ runs }) =>
+              assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId),
+            ),
+          ]),
         ),
-        Story.turnStarts(bot, /Nightly check/),
-        Story.when(Thread.delegate(bot, "Read the logs", { as: child })),
-        Story.turnStarts(child),
-        ends,
-        later,
-        Story.when(Thread.send(bot, "And the footer", claude("newest"))),
-        switchesProvider,
-        switchesProvider,
-        Story.turnStarts(bot, /And the footer/, { model: "newest" }),
-        ends,
-        back(Thread.send),
-        switchesProvider,
-        Story.turnStarts(bot, /And the footer.*Back again/su),
-        ends,
-        Story.emit(Provider.assistantMessage(child, "LOGS_READ")),
-        Story.emit(Provider.turnCompleted(child)),
-        Story.turnStarts(bot, /^(?!.*And the footer)/su),
-        Story.projection(bot, ({ runs }) =>
-          assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId),
-        ),
-      );
-    });
+    );
   });
 
   it.effect("#316 goes to the session that did the work, not to a fresh one", () =>

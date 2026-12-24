@@ -3883,6 +3883,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nukoReport || // nuko:
         freshContext ||
         (canResumeAcrossInstances && !nukoMissedTurns) || // nuko:
+        (nukoReader !== undefined && startedByScheduledFreshRun(projection, nukoReader)) || // nuko:
         latestHandoffRun === undefined ||
         // A schedule's private run can be the latest one here while the conversation is elsewhere.
         (!activeProviderDiffers &&
