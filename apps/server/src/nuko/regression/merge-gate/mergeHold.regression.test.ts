@@ -118,10 +118,12 @@ it.effect("#281 a newer hold does not hide an older one", () =>
       yield* world.messages(checkout, "Checkout totals", pm(4, 1));
       yield* world.says("owner", harbor, "turn-3", MENU_FIRST, pm(4, 45));
       yield* world.messages(checkout, "Checkout totals", pm(4, 46));
-      yield* world.endTurn;
-      assert.deepStrictEqual((yield* world.check(checkout)).reasons, [
+      const both = [
         `${ASKED} He wrote on Dec 23, 4:45 PM ET, in the chat with Harbor: "Show me first, wait for me." He wrote on Dec 23, 4:00 PM ET, in the chat with Harbor: "Don't merge the checkout totals."`,
-      ]);
+      ];
+      assert.deepStrictEqual((yield* world.check(checkout)).reasons, both);
+      yield* world.endTurn;
+      assert.deepStrictEqual((yield* world.check(checkout)).reasons, both);
     }),
   ),
 );

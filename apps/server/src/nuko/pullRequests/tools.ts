@@ -288,13 +288,6 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   // 1. Active Bot turn started by the owner: an explicit hold always wins immediately.
   const activeDerived = yield* nukoDeriveBotTurnTaskGrant(callerId);
   const activeTurnGrant = activeDerived?.grant;
-  if (activeTurnGrant?.mergeWithheld === true) {
-    return {
-      kind: "withheld",
-      grantedAtMs: activeTurnGrant.grantedAtMs,
-      holds: holdsOfGrant(activeTurnGrant),
-    };
-  }
 
   // 2. Canonical PR binding (and OpenWork lookup) checked FIRST so an unrelated workerThreadId
   //    cannot lend its grant to a PR bound to another task, and stale rows cannot lend approval.
@@ -310,6 +303,31 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
           ...(input.callerIsChief ? { includeAllBots: true } : {}),
         })
       : null;
+
+  const bundleHoldsOf = (threadIds: ReadonlyArray<ThreadId>): ReadonlyArray<LineageHold> =>
+    threadIds.flatMap((threadId) => {
+      const payload = activeConstitutionStore().getVerifiedThreadBundle(threadId)?.payload;
+      return payload !== undefined && (payload.rootBotThreadId === callerId || input.callerIsChief)
+        ? holdsOfGrant(payload.taskGrant)
+        : [];
+    });
+
+  if (activeTurnGrant?.mergeWithheld === true) {
+    return {
+      kind: "withheld",
+      grantedAtMs: activeTurnGrant.grantedAtMs,
+      holds: [
+        ...holdsOfGrant(activeTurnGrant),
+        ...(openWorkLookup?.grant?.kind === "withheld" ? (openWorkLookup.grant.holds ?? []) : []),
+        ...bundleHoldsOf([
+          ...(openWorkLookup?.localThreadIds ?? []),
+          ...(input.workerThreadId !== undefined && input.environmentId === undefined
+            ? [input.workerThreadId]
+            : []),
+        ]),
+      ],
+    };
+  }
 
   if (openWorkLookup?.source === "mismatch" || openWorkLookup?.source === "stale_binding") {
     return { kind: "unrequested" };
@@ -327,7 +345,6 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       ]),
     ];
     let liveHoldMs: number | undefined;
-    const liveHolds: Array<LineageHold> = [];
     const store = activeConstitutionStore();
     for (const threadId of localIds) {
       const bundle = store.getVerifiedThreadBundle(threadId);
@@ -339,9 +356,9 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       ) {
         liveHoldMs =
           liveHoldMs === undefined ? tg.grantedAtMs : Math.max(liveHoldMs, tg.grantedAtMs);
-        liveHolds.push(...holdsOfGrant(tg));
       }
     }
+    const liveHolds = bundleHoldsOf(localIds);
     if (openWorkLookup.grant.kind === "withheld") {
       return {
         ...openWorkLookup.grant,

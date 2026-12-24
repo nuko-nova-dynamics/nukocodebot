@@ -111,5 +111,5 @@ export const explainHolds = Effect.fn("NukoMergeHold.explainHolds")(function* (
       ),
     ),
   );
-  return shown.flat();
+  return shown.flat().toSorted((left, right) => right.atMs - left.atMs);
 });
