@@ -522,6 +522,7 @@ export interface ThreadManagementServiceShape {
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
   readonly hasUnreadSteer: Orchestrator.OrchestratorV2["Service"]["hasUnreadSteer"];
   readonly awaitActiveSteerDelivery: Orchestrator.OrchestratorV2["Service"]["awaitActiveSteerDelivery"];
+  readonly awaitAnswerTaken: Orchestrator.OrchestratorV2["Service"]["awaitAnswerTaken"]; // nuko:
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, Orchestrator.OrchestratorV2Error>;
@@ -2630,6 +2631,7 @@ const make = Effect.gen(function* () {
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
     hasUnreadSteer: orchestrator.hasUnreadSteer,
     awaitActiveSteerDelivery: orchestrator.awaitActiveSteerDelivery,
+    awaitAnswerTaken: orchestrator.awaitAnswerTaken, // nuko:
     getThreadProjection,
     getCheckpointContext,
     getThreadSnapshot,
