@@ -42,6 +42,22 @@ const commandEnded = (
     },
   }) as const;
 
+const followUpWithoutReason = {
+  createdBy: "agent",
+  creationSource: "provider",
+  notification: {
+    source: { kind: "background_task" },
+    outcome: "updated",
+    summary: "Background task updated",
+  },
+} as const;
+
+const housekeeping = {
+  createdBy: "agent",
+  creationSource: "server",
+  idleCompaction: "onReturn",
+} as const;
+
 type Placement = {
   readonly section: "active" | "working" | "settled";
   readonly aboveNewer: boolean;
@@ -298,6 +314,35 @@ describe("Regressions: automatic turns on finished threads", () => {
       );
     },
   );
+
+  it.effect.each([
+    { during: "a quiet turn", asked: { text: "Command finished", options: commandEnded() } },
+    { during: "housekeeping", asked: { text: "/compact", options: housekeeping } },
+    { during: "new work", asked: { text: "now ship it", options: fromBot } },
+  ])("an empty follow-up during $during changes nothing about it", ({ during, asked }) => {
+    const name = `resting-follow-up-${during.replaceAll(" ", "-")}`;
+    const story = Story.make({ name });
+    const worker = Thread.ref(name);
+    const { rememberNow, listed } = storyClock();
+    return story(
+      ...finishedWorker(worker),
+      rememberNow,
+      Story.advance("1 minute"),
+      Story.when(Thread.queue(worker, asked.text, asked.options)),
+      ...(during === "housekeeping"
+        ? [
+            Story.call(Provider.compactThread, { threadId: worker }),
+            Story.succeed(Provider.compactThread),
+            Story.emit(Provider.turnRunning(worker)),
+          ]
+        : turnStarts(worker)),
+      Story.when(Thread.queue(worker, "Continue", followUpWithoutReason)),
+      Story.emit(Provider.turnCompleted(worker)),
+      ...turnStarts(worker),
+      Story.emit(Provider.turnCompleted(worker)),
+      ...listed(worker, during === "new work" ? { ...BACK_ON_TOP, unread: true } : AT_REST),
+    );
+  });
 
   it.effect.each([{ creationSource: "provider" as const }, { creationSource: "server" as const }])(
     "a worker that waits for its own tests continues when they finish ($creationSource wake)",

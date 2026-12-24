@@ -441,6 +441,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
             notification,
             ends: [],
             urgent: true,
+            needsYou: input.outcome !== "completed",
           })
           .pipe(Effect.orElseSucceed(() => false));
         if (woke) return;

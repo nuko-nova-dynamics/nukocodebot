@@ -142,6 +142,10 @@ export function withCreationProvenance(
           provenance,
         ); // nuko: only the server sends a card's answer, so no client can pass for one
       return { ...nukoWithoutBotTurn(nukoWithoutServerOnlyFields(command)), ...provenance }; // nuko:
+    case "queued-run.edit": {
+      const { nukoNotification: _nukoNotification, ...rest } = command; // nuko:
+      return rest;
+    }
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":

@@ -14,6 +14,7 @@ import type { NukoBotTurn } from "@t3tools/contracts/nuko/botTurnNote";
 import type {
   OrchestrationV2Command,
   OrchestrationV2ServerCommand, // nuko:
+  OrchestrationV2IdleCompaction, // nuko:
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
   OrchestrationV2StoredEvent,
@@ -119,6 +120,7 @@ interface SendOptions {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
   readonly nukoUnawaitedWork?: true;
+  readonly idleCompaction?: OrchestrationV2IdleCompaction;
   readonly nukoBotTurn?: NukoBotTurn; // nuko:
   readonly explicitQueue?: true;
 }
@@ -145,6 +147,7 @@ const dispatchMessage = (
   ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),
   ...(options.deliveryIntent === undefined ? {} : { deliveryIntent: options.deliveryIntent }),
   ...(options.freshContext === undefined ? {} : { freshContext: options.freshContext }),
+  ...(options.idleCompaction === undefined ? {} : { idleCompaction: options.idleCompaction }), // nuko:
   ...(options.scheduledTaskId === undefined ? {} : { scheduledTaskId: options.scheduledTaskId }),
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   ...(options.nukoBotTurn === undefined ? {} : { nukoBotTurn: options.nukoBotTurn }), // nuko:

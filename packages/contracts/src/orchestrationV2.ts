@@ -4204,6 +4204,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     text: Schema.String,
+    nukoNotification: Schema.optional(OrchestrationV2Notification), // nuko: only the server extends its own waiting notice
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
   }),
