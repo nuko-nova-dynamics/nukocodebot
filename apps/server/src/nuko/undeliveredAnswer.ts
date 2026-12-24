@@ -10,6 +10,7 @@ import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadMan
 import type { NukoLinkedBotReply } from "./botChat/linkedReply.ts";
 import { NukoBotReplyNotDeliveredError, nukoDeliverBotReply } from "./botChat/replyToSender.ts";
 import { nukoErrorReason } from "./errorReason.ts";
+import { ownerWords } from "./owner.ts";
 
 type Threads = Pick<
   ThreadManagementServiceShape,
@@ -29,6 +30,7 @@ const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
     id: string,
     what: string,
     kind: "answer" | "message" = "answer",
+    next = "If it still matters, check there with t3_thread_read whether it arrived before you send it with t3_thread_send.",
   ) {
     const summary = `Your ${kind} may not have arrived`;
     const bot = yield* threads.getThreadShell(botThreadId);
@@ -43,7 +45,7 @@ const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
       commandId: CommandId.make(id),
       threadId: botThreadId,
       messageId: MessageId.make(id),
-      text: `${summary}: ${what} Nothing sends it again by itself. If it still matters, check there with t3_thread_read whether it arrived before you send it with t3_thread_send.`,
+      text: `${summary}: ${what} Nothing sends it again by itself. ${next}`,
       attachments: [],
       createdBy: "agent",
       creationSource: "server",
@@ -59,7 +61,7 @@ const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
   ),
 );
 
-export type NukoGaveUp = "refused" | "unreachable";
+export type NukoGaveUp = "refused" | "unreachable" | "above-modes";
 
 export const nukoTellRelayLost = (
   threads: Threads,
@@ -97,8 +99,14 @@ export const nukoTellLinkedUndelivered = (
     `${
       why === "refused"
         ? "the linked machine refused it."
-        : "the linked machine did not confirm it for 24 hours."
+        : why === "above-modes"
+          ? "that thread runs in broader modes than your messages to it may use, so the linked machine refused it."
+          : "the linked machine did not confirm it for 24 hours."
     } It was for thread ${threadId}, environmentId ${environmentId}, and began: "${text.slice(0, 200)}".`,
+    "answer",
+    why === "above-modes"
+      ? `Sending it with t3_thread_send is refused too. If it still matters, tell ${ownerWords().name}, who can pass it on in that thread.`
+      : undefined,
   );
 
 export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(function* (
