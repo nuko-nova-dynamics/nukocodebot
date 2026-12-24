@@ -426,7 +426,12 @@ export const untoldBatches = (sql: SqlClient, wakes = sql`wake.text <> ''`) => s
   GROUP BY carrying.batch_id
   HAVING max(run.status IN ('completed', 'rolled_back')) = 0
     AND max(
-      run.status <> 'cancelled' OR json_extract(run.payload_json, '$.startedAt') IS NOT NULL
+      run.status <> 'cancelled'
+      OR EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items AS prompt
+        WHERE prompt.thread_id = run.thread_id AND prompt.run_id = run.run_id
+          AND prompt.type IN ('user_message', 'notification')
+      )
       OR EXISTS (
         SELECT 1 FROM orchestration_command_receipts
         WHERE command_id = ${WITHDRAW_COMMAND_PREFIX} || carrying.batch_id AND status = 'accepted'
@@ -571,16 +576,19 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
         AND batch_id IS NOT ${waitingId ?? null}
         AND COALESCE(batch_id, '') NOT IN (SELECT batch_id FROM (${untoldBatches(sql)}))
     `.pipe(Effect.asVoid),
-  toTellAgain: Effect.fn("Nuko.botsToTellAgain")(function* (now: number) {
-    const bots = yield* sql<{
+  toTellAgain: Effect.fn("Nuko.batchesToTellAgain")(function* (now: number) {
+    const batches = yield* sql<{
       readonly botThreadId: ThreadId;
+      readonly batchId: string;
+      readonly heldRunId: RunId | null;
       readonly tries: number;
       readonly endedAt: string;
       readonly stopped: number;
       readonly resumesAt: string | null;
     }>`
-      SELECT wake.bot_thread_id AS botThreadId, min(wake.failed_tries) AS tries,
-        max(untold.ended_at) AS endedAt, max(untold.stopped) AS stopped,
+      SELECT wake.bot_thread_id AS botThreadId, untold.batch_id AS batchId,
+        untold.held_run_id AS heldRunId, min(wake.failed_tries) AS tries,
+        untold.ended_at AS endedAt, untold.stopped AS stopped,
         (
           SELECT json_extract(thread.payload_json, '$.limitRecovery.resetAt')
           FROM orchestration_v2_projection_threads AS thread
@@ -603,25 +611,16 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
           OR (busy.status = 'queued' AND json_extract(busy.payload_json, '$.queueHeld') IS NOT 1)
         )
       )
-      GROUP BY wake.bot_thread_id
+      GROUP BY untold.batch_id
     `;
-    return bots
-      .filter(({ tries, endedAt, stopped, resumesAt }) => {
-        const pause = Math.min(TELL_AGAIN_FIRST_MS * 2 ** tries, TELL_AGAIN_MAX_MS);
-        const pauseAfterStop = Math.max(pause, LATER_NOTICE_WAIT_MS);
-        const since = Math.max(Date.parse(endedAt), resumesAt === null ? 0 : Date.parse(resumesAt));
-        return now >= since + (stopped === 1 ? pauseAfterStop : pause);
-      })
-      .map(({ botThreadId }) => botThreadId);
+    return batches.filter(({ tries, endedAt, stopped, resumesAt }) => {
+      const pause = Math.min(TELL_AGAIN_FIRST_MS * 2 ** tries, TELL_AGAIN_MAX_MS);
+      const pauseAfterStop = Math.max(pause, LATER_NOTICE_WAIT_MS);
+      const since = Math.max(Date.parse(endedAt), resumesAt === null ? 0 : Date.parse(resumesAt));
+      return now >= since + (stopped === 1 ? pauseAfterStop : pause);
+    });
   }),
-  heldByFailedTurns: (botThreadId: ThreadId) =>
-    sql<{ readonly batchId: string; readonly runId: RunId }>`
-      SELECT DISTINCT untold.batch_id AS batchId, untold.held_run_id AS runId
-      FROM (${untoldBatches(sql)}) AS untold
-      JOIN nuko_bot_wakes AS wake ON wake.batch_id = untold.batch_id
-      WHERE wake.bot_thread_id = ${botThreadId} AND untold.held_run_id IS NOT NULL
-    `,
-  tellAgain: (botThreadId: ThreadId) =>
+  tellAgain: (batchId: string) =>
     sql`
       UPDATE nuko_bot_wakes AS wake SET
         failed_tries = failed_tries + 1, batch_id = NULL,
@@ -630,8 +629,9 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
           WHERE ended.bot_thread_id = wake.bot_thread_id AND ended.is_terminal = 1
             AND ended.subject_key = wake.subject_key AND ended.rowid > wake.rowid
         ) THEN sent_at END
-      WHERE bot_thread_id = ${botThreadId}
-        AND batch_id IN (SELECT batch_id FROM (${untoldBatches(sql)}) WHERE over = 1 AND held_run_id IS NULL)
+      WHERE batch_id = ${batchId} AND batch_id IN (
+        SELECT batch_id FROM (${untoldBatches(sql)}) WHERE over = 1 AND held_run_id IS NULL
+      )
     `.pipe(Effect.asVoid),
   extended: Effect.fn("Nuko.extendedBotWakeBatch")(function* (waitingId: string, batchId: string) {
     const rows = yield* sql<Row>`

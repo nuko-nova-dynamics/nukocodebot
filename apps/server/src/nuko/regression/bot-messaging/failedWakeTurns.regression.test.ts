@@ -179,6 +179,40 @@ describe("a worker's news in a Bot turn that did not complete", () => {
     ),
   );
 
+  it.effect("1f2d2e4ec1 a worker's end survives a restart before the agent took it", () =>
+    newsWaitsBehindATurn(
+      { name: "restart-before-start", continueThreadsAfterServerUpdate: true },
+      failure,
+      Story.call(Provider.startTurn, { threadId: bot, text: /ONE failed/ }),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      after(2),
+      Story.turnStarts(bot, /ONE failed/),
+      answers(bot, "Read."),
+      after(600),
+      assertRuns("completed,cancelled,completed"),
+    ),
+  );
+
+  it.effect("1f2d2e4ec1 newer news that fails does not hurry older news", () =>
+    newsWaitsBehindATurn(
+      { name: "own-pace" },
+      failure,
+      Story.turnStarts(bot, /ONE failed/),
+      turnFails,
+      [2, 4].map((pause) => [after(pause), Story.turnStarts(bot, /ONE failed/), turnFails]),
+      linkedTurnEnds(bot, "TWO", Thread.ref("worker-two"), { outcome: "failed" }),
+      Story.turnStarts(bot, /TWO failed/),
+      turnFails,
+      after(2),
+      Story.turnStarts(bot, /^(?!.*ONE failed).*TWO failed/su),
+      answers(bot, "Read."),
+      after(5),
+      assertTurns(6),
+      after(1),
+      Story.turnStarts(bot, /ONE failed/),
+    ),
+  );
+
   const newsWaits = (name: string, ...steps: ReadonlyArray<Nested>) =>
     Story.make({ name, openEnded: true })(
       ...flat([

@@ -1086,19 +1086,20 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const tellAgain = Effect.fn("BotService.tellAgain")(
-    function* (threadId: ThreadId) {
-      for (const { batchId, runId } of yield* wakeBatch.heldByFailedTurns(threadId))
-        yield* threads.dispatch({
-          type: "queued-run.cancel",
-          commandId: CommandId.make(`${WITHDRAW_COMMAND_PREFIX}${batchId}`),
-          threadId,
-          runId,
-        });
-      yield* wakeBatch.tellAgain(threadId);
-    },
-    Effect.ignoreCause({ log: true }),
-  );
+  const tellFailedAgain = Effect.fn("BotService.tellFailedAgain")(function* (now: number) {
+    for (const { botThreadId, batchId, heldRunId } of yield* wakeBatch.toTellAgain(now))
+      yield* Effect.gen(function* () {
+        if (!(yield* wakeable(botThreadId))) return;
+        if (heldRunId !== null)
+          yield* threads.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make(`${WITHDRAW_COMMAND_PREFIX}${batchId}`),
+            threadId: botThreadId,
+            runId: heldRunId,
+          });
+        yield* wakeBatch.tellAgain(batchId);
+      }).pipe(Effect.ignoreCause({ log: true }));
+  });
 
   // nuko: a batch-watched worker's successful end waits for the rest of its batch. Its last end,
   // a failure, a stop or a question lets what the batch held go out at once.
@@ -2226,8 +2227,7 @@ const make = Effect.gen(function* () {
       function* () {
         const now = yield* Clock.currentTimeMillis;
         yield* wakeBatch.overdue(now - BATCH_WATCH_HOLD_MS);
-        for (const botThreadId of yield* wakeBatch.toTellAgain(now))
-          if (yield* wakeable(botThreadId)) yield* tellAgain(botThreadId);
+        yield* tellFailedAgain(now);
         for (const botThreadId of yield* wakeBatch.due(now - wakeWindowMs)) {
           yield* flushWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
         }
