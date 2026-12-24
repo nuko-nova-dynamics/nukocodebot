@@ -49,6 +49,8 @@ const namedInFull = (text: string): ReadonlyArray<string> =>
 const bareNumbers = (text: string): ReadonlyArray<string> =>
   [...text.replace(FULL_REFERENCE, " ").matchAll(NUMBER)].map(([, number]) => number!);
 
+const repositoryOf = (subject: string) => subject.slice(0, subject.lastIndexOf("#"));
+
 const numberOf = (subject: string) => subject.slice(subject.lastIndexOf("#") + 1);
 
 const namesAny = (text: string) => namedInFull(text).length > 0 || bareNumbers(text).length > 0;
@@ -93,10 +95,17 @@ export const refusalIsAbout = (said: SaidAbout, url: string): boolean => {
     : !namesAny(typed) && (inFull.includes(target) || mentions(question, target));
 };
 
-const asksToMerge = (question: string, subject: string | undefined, target: string): boolean => {
+const asksToMerge = (
+  question: string,
+  subject: string | undefined,
+  target: string,
+  isClear: boolean,
+): boolean => {
   const isIn = (pattern: RegExp) =>
-    [...question.matchAll(pattern)].some(([, references]) =>
-      namedInFull(references!).includes(target),
+    [...question.matchAll(pattern)].some(
+      ([, references]) =>
+        namedInFull(references!).includes(target) ||
+        (isClear && bareNumbers(references!).includes(numberOf(target))),
     );
   const isOnlyMentioned = [...question.matchAll(ONLY_MENTIONS)].some(([, references]) =>
     mentions(references!, target),
@@ -110,7 +119,10 @@ export const yesNames = (said: SaidAbout, url: string): boolean => {
   if (target === undefined) return false;
   const { question, labels, typed, inFull } = cardOf(said);
   const sameNumber = new Set(inFull.filter((other) => numberOf(other) === numberOf(target)));
-  const isClear = sameNumber.size === 1 && sameNumber.has(target);
+  const isClear =
+    sameNumber.size === 0
+      ? inFull.length > 0 && inFull.every((other) => repositoryOf(other) === repositoryOf(target))
+      : sameNumber.size === 1 && sameNumber.has(target);
   const selects = (text: string) => {
     const clauses = text.split(CLAUSES).filter((clause) => mentions(clause, target));
     return (
@@ -125,7 +137,7 @@ export const yesNames = (said: SaidAbout, url: string): boolean => {
   };
   const picks = labels.filter(namesAny);
   const isPicked =
-    picks.length > 0 ? picks.some(selects) : asksToMerge(question, said.subject, target);
+    picks.length > 0 ? picks.some(selects) : asksToMerge(question, said.subject, target, isClear);
   if (!namesAny(typed)) return isPicked && [question, ...labels].some(speaksOfMerging);
   return (labels.length === 0 || isPicked) && !ownerMessageWithholdsMerge(typed) && selects(typed);
 };
@@ -144,7 +156,12 @@ export const holdsByName = (said: SaidAbout, url: string): boolean => {
 export const leavesInDoubt = (said: SaidAbout, url: string): boolean => {
   const target = subjectOf(url);
   const { labels, typed } = cardOf(said);
-  return target !== undefined && [...labels, typed].some((text) => mentions(text, target));
+  return (
+    target !== undefined &&
+    [...labels, typed]
+      .flatMap((text) => text.split(CLAUSES))
+      .some((clause) => mentions(clause, target) && !MERGES_IT.test(clause))
+  );
 };
 
 export const isForAnother = (said: SaidAbout, urls: ReadonlyArray<string>): boolean => {
