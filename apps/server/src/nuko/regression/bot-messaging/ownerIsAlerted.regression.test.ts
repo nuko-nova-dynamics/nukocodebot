@@ -85,7 +85,11 @@ const wakeStarts = (messageId: string): ReadonlyArray<Steps> => [
   ),
   Story.turnStarts(guide),
 ];
-const writesCommentary = (id: string, text: string) =>
+const writes = (
+  phase: "commentary" | "partial_answer" | "final_answer",
+  id: string,
+  text: string,
+) =>
   Story.emit(
     Provider.turnItem(guide, {
       id: `item-${id}`,
@@ -94,7 +98,7 @@ const writesCommentary = (id: string, text: string) =>
       messageId: MessageId.make(`message-${id}`),
       text,
       streaming: false,
-      phase: "commentary",
+      phase,
     }),
   );
 const marksWorkReported = Story.emit(
@@ -115,51 +119,55 @@ const sendsToOwner = (text: string) =>
 const ends = Story.emit(Provider.turnCompleted(guide));
 const later = Story.advance("1 second");
 
-// Regression for #375
+// Regression for fe2699fd0b
 it.effect.each([
   ["a heartbeat", "nuko-list-only:routine-wake:1"],
   ["a nightly review", "nuko-list-only:routine-wake:dream:1"],
-] as const)("#375 alerts once for the answer when the owner writes into %s", ([wake, messageId]) =>
-  story(
-    `writes-into-${wake.replaceAll(" ", "-")}`,
-    createsBots(guide),
-    wakeStarts(messageId),
-    sendsToOwner("Two bills came in."),
-    assertPhoneAlerts(guide, []),
-    assertUnreadMark(guide, "list only"),
-    later,
-    ownerJoins(guide, "Any news?"),
-    answers(guide, "All is paid."),
-    assertPhoneAlerts(guide, ["All is paid."]),
-    assertUnreadMark(guide, "alerts"),
-    assertPhoneAlerts(guide, []),
-  ),
+] as const)(
+  "fe2699fd0b alerts once for the answer when the owner writes into %s",
+  ([wake, messageId]) =>
+    story(
+      `writes-into-${wake.replaceAll(" ", "-")}`,
+      createsBots(guide),
+      wakeStarts(messageId),
+      sendsToOwner("Two bills came in."),
+      assertPhoneAlerts(guide, []),
+      assertUnreadMark(guide, "list only"),
+      later,
+      ownerJoins(guide, "Any news?"),
+      answers(guide, "All is paid."),
+      assertPhoneAlerts(guide, ["All is paid."]),
+      assertUnreadMark(guide, "alerts"),
+      assertPhoneAlerts(guide, []),
+    ),
 );
 
-// Regression for #375
-it.effect("#375 alerts for a later answer while a card is open, and not for the card's turn", () =>
-  story(
-    "card-open",
-    createsBots(guide),
-    ownerStarts(guide, "Book the hall"),
-    Story.emit(Provider.userInputRequest(guide, { id: "req-hall", responseMode: "message" })),
-    answers(guide, "Which day?"),
-    assertPhoneAlerts(guide, []),
-    later,
-    ownerStarts(guide, "What did the printer say?"),
-    answers(guide, "The posters are ready."),
-    assertPhoneAlerts(guide, ["The posters are ready."]),
-    assertPhoneAlerts(guide, []),
-  ),
+// Regression for fe2699fd0b
+it.effect(
+  "fe2699fd0b alerts for a later answer while a card is open, and not for the card's turn",
+  () =>
+    story(
+      "card-open",
+      createsBots(guide),
+      ownerStarts(guide, "Book the hall"),
+      Story.emit(Provider.userInputRequest(guide, { id: "req-hall", responseMode: "message" })),
+      answers(guide, "Which day?"),
+      assertPhoneAlerts(guide, []),
+      later,
+      ownerStarts(guide, "What did the printer say?"),
+      answers(guide, "The posters are ready."),
+      assertPhoneAlerts(guide, ["The posters are ready."]),
+      assertPhoneAlerts(guide, []),
+    ),
 );
 
-// Regression for #375
-it.effect("#375 alerts for an answer that only a bookkeeping call follows", () =>
+// Regression for fe2699fd0b
+it.effect("fe2699fd0b alerts for an answer that only a bookkeeping call follows", () =>
   story(
     "bookkeeping",
     createsBots(guide),
     ownerStarts(guide, "Any news?"),
-    writesCommentary("answer", "All is paid."),
+    writes("commentary", "answer", "All is paid."),
     marksWorkReported,
     ends,
     assertPhoneAlerts(guide, ["All is paid."]),
@@ -167,28 +175,30 @@ it.effect("#375 alerts for an answer that only a bookkeeping call follows", () =
   ),
 );
 
-// Regression for #375
-it.effect("#375 keeps commentary of a private turn, and from before the owner joined, silent", () =>
-  story(
-    "private-commentary",
-    createsBots(guide),
-    routineStarts(guide, "Check the mail"),
-    writesCommentary("private", "The card was declined."),
-    marksWorkReported,
-    ends,
-    later,
-    routineStarts(guide, "Check the mail"),
-    writesCommentary("before", "The card was declined again."),
-    marksWorkReported,
-    ownerJoins(guide, "Thanks"),
-    ends,
-    assertPhoneAlerts(guide, []),
-    assertUnreadMark(guide, "none"),
-  ),
+// Regression for fe2699fd0b
+it.effect(
+  "fe2699fd0b keeps commentary of a private turn, and from before the owner joined, silent",
+  () =>
+    story(
+      "private-commentary",
+      createsBots(guide),
+      routineStarts(guide, "Check the mail"),
+      writes("commentary", "private", "The card was declined."),
+      marksWorkReported,
+      ends,
+      later,
+      routineStarts(guide, "Check the mail"),
+      writes("commentary", "before", "The card was declined again."),
+      marksWorkReported,
+      ownerJoins(guide, "Thanks"),
+      ends,
+      assertPhoneAlerts(guide, []),
+      assertUnreadMark(guide, "none"),
+    ),
 );
 
-// Regression for #375
-it.effect("#375 does not alert for a progress note after the result was sent", () =>
+// Regression for fe2699fd0b
+it.effect("fe2699fd0b does not alert for a progress note after the result was sent", () =>
   story(
     "progress-note",
     createsBots(guide),
@@ -199,5 +209,33 @@ it.effect("#375 does not alert for a progress note after the result was sent", (
     later,
     ends,
     assertPhoneAlerts(guide, ["The hall is free on Friday."]),
+  ),
+);
+
+// Regression for fe2699fd0b
+it.effect("fe2699fd0b keeps what a heartbeat sent silent when its push waits until he writes", () =>
+  story(
+    "push-waits",
+    createsBots(guide),
+    wakeStarts("nuko-list-only:routine-wake:1"),
+    sendsToOwner("Two bills came in."),
+    later,
+    ownerJoins(guide, "Any news?"),
+    later,
+    answers(guide, "All is paid."),
+    assertPhoneAlerts(guide, ["All is paid."]),
+  ),
+);
+
+// Regression for fe2699fd0b
+it.effect("fe2699fd0b alerts with the final answer when a partial one follows it", () =>
+  story(
+    "partial-after-final",
+    createsBots(guide),
+    ownerStarts(guide, "Any news?"),
+    writes("final_answer", "final", "All is paid."),
+    writes("partial_answer", "partial", "One more"),
+    ends,
+    assertPhoneAlerts(guide, ["All is paid."]),
   ),
 );

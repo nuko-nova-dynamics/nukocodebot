@@ -232,7 +232,9 @@ function nukoRunHumanRepliesFromTurnItems(
     }
     lastText = reply;
     workFollowsLastText = false;
-    if (item.phase === "commentary") continue;
+    const answers =
+      item.phase === "final_answer" || (item.phase === undefined && !labelledFinalAnswer);
+    if (!answers) continue;
     shown.push(reply);
     finalAnswer = undefined;
   }
