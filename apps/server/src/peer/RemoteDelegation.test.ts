@@ -1123,10 +1123,13 @@ const seedParent = (
     });
   });
 
-const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+const delegateToBox = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  task = "Run the full suite on the box.",
+) =>
   laptopEnv
     .call("delegate_task", {
-      task: "Run the full suite on the box.",
+      task,
       target: {
         environmentId: box.environmentId,
         providerInstanceId: instanceId,
@@ -1353,6 +1356,12 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
 
 it.effect.each([
   { end: "completed", status: "completed", reply: "All 412 tests pass on the box.", woken: false },
+  {
+    end: "completed quoting its prompt",
+    status: "completed",
+    reply: "> Does the full suite pass on the box?\n\nAll 412 tests pass on the box.",
+    woken: false,
+  },
   { end: "failed", status: "failed", reply: "All 412 tests pass on the box.", woken: true },
   { end: "ends asking", status: "completed", reply: "Should I deploy it?", woken: true },
 ] as const)(
@@ -1361,7 +1370,7 @@ it.effect.each([
     Effect.scoped(
       Effect.gen(function* () {
         const { thread, a } = yield* setupDelegation({ bot: true });
-        const delegated = yield* delegateToBox(a);
+        const delegated = yield* delegateToBox(a, "Does the full suite pass on the box?");
         const workerMessageAt = DateTime.makeUnsafe(0);
         yield* a.sink.write({
           events: [

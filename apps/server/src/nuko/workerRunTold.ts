@@ -225,9 +225,11 @@ export const nukoReportedRemoteTaskAck = Effect.gen(function* () {
     taskId: NodeId,
     remote: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
     run: { readonly startedAt: string | null; readonly completedAt: string | null } | undefined,
-    end: { readonly status: string; readonly text: string | undefined },
+    end: { readonly status: string; readonly text: string | undefined; readonly prompt: string },
   ) =>
-    nukoIsBot(parent) && end.status === "completed" && !replyNeedsBot(end.text ?? "")
+    nukoIsBot(parent) &&
+    end.status === "completed" &&
+    !replyNeedsBot(end.text ?? "", undefined, end.prompt)
       ? acknowledgeReportedRemoteTask(sql, threads, {
           botThreadId,
           taskId,
