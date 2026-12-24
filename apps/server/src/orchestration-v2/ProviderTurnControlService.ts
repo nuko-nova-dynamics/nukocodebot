@@ -26,6 +26,7 @@ import {
   nukoFinishDeferredSteerOffer,
   nukoPrepareSteerPrompt,
 } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoOffTheRecordLine } from "../nuko/memory/offTheRecordLine.ts"; // nuko:
 import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { nukoRunsNextHoweverTheTurnEnds } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { nukoMessagePrompt, nukoMessageSkills, nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
@@ -451,6 +452,7 @@ export const layer: Layer.Layer<
             message,
             nukoPrompt.text,
             Option.getOrUndefined(sqlOption),
+            nukoOffTheRecordLine(eventSink, nukoThread, run), // nuko:
           ); // nuko:
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,

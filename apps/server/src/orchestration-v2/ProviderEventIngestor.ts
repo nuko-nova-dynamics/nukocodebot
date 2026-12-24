@@ -50,6 +50,7 @@ import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { nukoRunsNextHoweverTheTurnEnds } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { nukoWithoutBotImageBytes } from "../nuko/fileRead/storedImage.ts"; // nuko:
 import { nukoSettleSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoMoveOffTheRecordLine } from "../nuko/memory/offTheRecordLine.ts"; // nuko:
 import { capToolItemForStorage } from "./toolItemStorage.ts";
 import { boundFileChangeForStorage } from "./WireProjection.ts";
 
@@ -1078,7 +1079,21 @@ export const layer: Layer.Layer<
                   ...steerReposition,
                   events,
                 })
-                .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
+                .pipe(
+                  retryLockTimeout,
+                  Effect.mapError(mapWriteError),
+                  // nuko: the off-the-record line stays under its message.
+                  Effect.tap(() =>
+                    update?.type === "turn-item.updated" && update.payload.type === "user_message"
+                      ? nukoMoveOffTheRecordLine(
+                          eventSink,
+                          projections,
+                          update.payload,
+                          steerReposition,
+                        )
+                      : Effect.void,
+                  ),
+                );
             }
             const result = yield* eventSink
               .writeIfRunCurrent({

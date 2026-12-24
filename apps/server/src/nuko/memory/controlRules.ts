@@ -196,9 +196,12 @@ export function resetMemoryControlStoreForTest(): void {
   attachedSql = undefined;
 }
 
+export const incognitoDirectiveWords = (messageText: string): string | undefined =>
+  INCOGNITO_DIRECTIVE_RE.exec(messageText)?.[0].replace(/\s+/gu, " ");
+
 /** Detects explicit inline incognito directives (English & Spanish) in an owner message. */
 export function detectIncognitoDirective(messageText: string): boolean {
-  return INCOGNITO_DIRECTIVE_RE.test(messageText);
+  return incognitoDirectiveWords(messageText) !== undefined;
 }
 
 const makeControlRuleId = (

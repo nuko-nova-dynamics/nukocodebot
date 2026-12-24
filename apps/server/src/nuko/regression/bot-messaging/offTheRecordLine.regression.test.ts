@@ -1,0 +1,173 @@
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import { steerTaken } from "../../../../testkit/story/Step.ts";
+import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import {
+  isIncognitoActiveForTurn,
+  resetMemoryControlStoreForTest,
+} from "../../memory/controlRules.ts";
+import { swapNukoOwner } from "../../owner.ts";
+
+const bot = Thread.ref("bot-guide");
+const ASKS = "Off the record: which gift should I buy?";
+const JOINS = "Also, do not log\nthis: the ring is silver.";
+const ORDINARY = "Which plan is cheaper?";
+
+const story = (name: string) => Story.make({ name, continueThreadsAfterServerUpdate: true });
+const at = (iso: string) =>
+  Story.perform(`the clock reads ${iso}`, TestClock.setTime(Date.parse(iso)));
+const FIVE_PM = "2026-07-01T21:00:00.000Z";
+const createsBot = [at(FIVE_PM), Story.when(Thread.create(bot, { title: "Guide", bot: true }))];
+const starts = (text: string): Steps => [
+  Story.when(Thread.send(bot, text)),
+  ...Story.turnStarts(bot),
+];
+const joins = (text: string): Steps => [Story.when(Thread.steer(bot, text)), ...steerTaken(bot)];
+const crashes = [
+  Story.reconcile("startup", { abortInFlightCalls: true }),
+  Story.advance("5 seconds"),
+];
+const answers = [
+  Story.emit(Provider.assistantMessage(bot, "The blue one.", { phase: "final_answer" })),
+  Story.emit(Provider.turnCompleted(bot)),
+];
+/** What the chat shows, top to bottom: the owner's messages and the server's lines. */
+const chat = ({ turnItems }: OrchestrationV2ThreadProjection) =>
+  turnItems
+    .toSorted((left, right) => left.ordinal - right.ordinal)
+    .flatMap((item) =>
+      item.type === "user_message"
+        ? [item.text]
+        : item.type === "assistant_message"
+          ? [item.text]
+          : item.type === "system_notice" && item.nukoBotTool === true
+            ? [item.message]
+            : [],
+    );
+const shows = (expected: ReadonlyArray<string>) =>
+  Story.projection(bot, (projection) => assert.deepEqual(chat(projection), expected));
+const line = (until: string, words: string) =>
+  `Off the record until ${until}, because you wrote "${words}". No new memories are saved from here. The chat itself stays.`;
+
+beforeEach(() => swapNukoOwner({ name: "Sam", pronouns: "they", timeZone: "America/New_York" }));
+afterEach(resetMemoryControlStoreForTest);
+
+// Regression for 6c1cce9906
+describe("the chat says when a message turns saving off", () => {
+  it.effect("6c1cce9906 one line under the message that starts a turn, and none for others", () =>
+    story("off-the-record-start")(
+      ...createsBot,
+      starts(ORDINARY),
+      ...answers,
+      starts(ASKS),
+      ...answers,
+      starts(ORDINARY),
+      ...answers,
+      shows([
+        ORDINARY,
+        "The blue one.",
+        ASKS,
+        line("Jul 1, 6:00 PM ET", "Off the record"),
+        "The blue one.",
+        ORDINARY,
+        "The blue one.",
+      ]),
+    ),
+  );
+
+  it.effect("6c1cce9906 one line under a message that joins a running turn", () =>
+    story("off-the-record-joins")(
+      ...createsBot,
+      starts(ORDINARY),
+      joins(JOINS),
+      shows([ORDINARY, JOINS, line("Jul 1, 6:00 PM ET", "do not log this")]),
+    ),
+  );
+
+  it.effect("6c1cce9906 the line follows a joined message that the Bot reads later", () =>
+    Story.make({
+      name: "off-the-record-follows",
+      providers: { codex: { driver: "codex", reportsSteerAcceptance: true } },
+    })(
+      ...createsBot,
+      starts(ORDINARY),
+      Story.when(Thread.steer(bot, JOINS)),
+      Story.call(Provider.steerTurn, { threadId: bot }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.assistantMessage(bot, "Still looking.")),
+      Story.emit(Provider.steerUpdated(bot, { status: "completed", atPromptStart: true })),
+      shows([ORDINARY, "Still looking.", JOINS, line("Jul 1, 6:00 PM ET", "do not log this")]),
+    ),
+  );
+
+  it.effect("6c1cce9906 a second such message gets its own line with the later end", () =>
+    story("off-the-record-extends")(
+      ...createsBot,
+      starts(ASKS),
+      ...answers,
+      Story.advance("20 minutes"),
+      starts(JOINS),
+      shows([
+        ASKS,
+        line("Jul 1, 6:00 PM ET", "Off the record"),
+        "The blue one.",
+        JOINS,
+        line("Jul 1, 6:20 PM ET", "do not log this"),
+      ]),
+    ),
+  );
+
+  it.effect("6c1cce9906 a restart while the turn starts leaves one line, with the true end", () =>
+    story("off-the-record-restart")(
+      ...createsBot,
+      Story.when(Thread.send(bot, ASKS)),
+      Story.call(Provider.startTurn, { threadId: bot }),
+      Story.advance("10 minutes"),
+      ...crashes,
+      ...Story.turnStarts(bot, /which gift/),
+      Story.projection(bot, (projection) => {
+        const lines = chat(projection).filter((text) => text.startsWith("Off the record until"));
+        assert.deepEqual(lines, [line("Jul 1, 6:10 PM ET", "Off the record")]);
+      }),
+    ),
+  );
+
+  it.effect("6c1cce9906 a thread that is no Bot's chat gets no line", () =>
+    story("off-the-record-worker")(
+      at(FIVE_PM),
+      Story.when(Thread.create(bot, { title: "Worker" })),
+      starts(ORDINARY),
+      joins(JOINS),
+      shows([ORDINARY, JOINS]),
+    ),
+  );
+});
+
+describe("a line that cannot be written", () => {
+  it.effect("6c1cce9906 stops neither the turn nor the hour", () =>
+    story("off-the-record-unwritable")(
+      ...createsBot,
+      Story.perform(
+        "the database refuses the line",
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql.unsafe(`CREATE TRIGGER refuse_line BEFORE INSERT ON orchestration_v2_turn_item_positions
+            WHEN NEW.turn_item_id LIKE 'turn-item:nuko-off-the-record:%' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+        }),
+      ),
+      starts(ASKS),
+      Story.perform(
+        "saving is off",
+        Effect.sync(() =>
+          assert.isTrue(isIncognitoActiveForTurn(bot, "", Date.parse(FIVE_PM) + 59 * 60_000)),
+        ),
+      ),
+      ...answers,
+      shows([ASKS, "The blue one."]),
+    ),
+  );
+});
