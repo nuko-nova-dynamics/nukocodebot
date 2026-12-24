@@ -125,6 +125,14 @@ const sendsToOwner = (text: string) =>
       output: { sentMessage: text, message: "Accepted" },
     }),
   );
+const listsFinding = (text: string) =>
+  Story.emit(
+    Provider.toolCompleted(guide, {
+      toolName: "mcp__t3-code__send_to_user",
+      input: { message: text, listOnly: true },
+      output: { sentMessage: text, listOnly: true, message: "Accepted" },
+    }),
+  );
 const ends = Story.emit(Provider.turnCompleted(guide));
 const later = Story.advance("1 second");
 
@@ -280,4 +288,26 @@ it.effect("fcf1dc71a7 quotes the answer to the owner's follow-up, not the longer
     assertPhoneAlerts(guide, ["Yes, it does."]),
     assertPreview(guide, "Yes, it does."),
   ),
+);
+
+// Regression for 568f772f18
+it.effect.each(["before", "after"] as const)(
+  "568f772f18 alerts only for the answer when a listed finding comes %s it",
+  (when) => {
+    const finding = listsFinding("The disk is 81% full.");
+    const answer = writes("final_answer", "answer", "All is paid.");
+    return story(
+      `listed-finding-${when}`,
+      createsBots(guide),
+      wakeStarts("nuko-list-only:routine-wake:1"),
+      ownerJoins(guide, "Any news?"),
+      later,
+      when === "before" ? [finding, later, answer] : [answer, later, finding],
+      later,
+      ends,
+      assertPhoneAlerts(guide, ["All is paid."]),
+      assertPreview(guide, "All is paid."),
+      assertUnreadMark(guide, "alerts"),
+    );
+  },
 );

@@ -13,7 +13,11 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
-import { sentMessageFromToolItem, sentUrgentFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  sentListOnlyFromToolItem,
+  sentMessageFromToolItem,
+  sentUrgentFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -43,6 +47,7 @@ export const nukoMessagedKind = (
   urgent = false,
   /** the owner's own message joined the run after something else started it. */
   ownerJoined = false,
+  sentListOnly = false,
 ) => {
   const isDreamWake = startedBy?.id.startsWith(DREAM_WAKE_PREFIX) === true;
   return {
@@ -52,7 +57,8 @@ export const nukoMessagedKind = (
           ? ("failedNight" as const)
           : null,
       messagedListOnly:
-        !ownerJoined && startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true
+        sentListOnly ||
+        (!ownerJoined && startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true)
           ? (true as const)
           : null,
       messagedPriority:
@@ -544,6 +550,7 @@ const latestShownText = Effect.fnUntraced(function* (
             text,
             at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
             urgent: sentUrgentFromToolItem({ toolName: item.toolName, output: item.output }),
+            listOnly: sentListOnlyFromToolItem({ toolName: item.toolName, output: item.output }),
           },
         ];
   });
@@ -555,9 +562,21 @@ const latestShownText = Effect.fnUntraced(function* (
   );
   // An urgent alert shows what the Bot flagged, not a later reply.
   const urgent = sent.filter((entry) => entry.urgent);
+  const alerting = sent.filter((entry) => !entry.listOnly);
+  const listOnly = !chatTurn && sent.length > 0 && alerting.length === 0;
   return urgent.length > 0
-    ? { text: nukoShownText({ chatTurn: false, replies, sent: urgent }), urgent: true, lastAt }
-    : { text: nukoShownText({ chatTurn, replies, sent }), urgent: false, lastAt };
+    ? {
+        text: nukoShownText({ chatTurn: false, replies, sent: urgent }),
+        urgent: true,
+        listOnly: false,
+        lastAt,
+      }
+    : {
+        text: nukoShownText({ chatTurn, replies, sent: listOnly ? sent : alerting }),
+        urgent: false,
+        listOnly,
+        lastAt,
+      };
 });
 
 /**
@@ -666,5 +685,6 @@ export const nukoMessaged = Effect.fnUntraced(function* (
     nukoStoredPreview(shown.text),
     shown.urgent,
     ownerJoined,
+    shown.listOnly,
   );
 });
