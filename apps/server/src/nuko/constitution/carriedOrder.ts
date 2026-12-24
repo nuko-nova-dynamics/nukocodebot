@@ -112,8 +112,7 @@ export const ownerOrderedWorkBehind = Effect.fn("NukoConstitution.ownerOrderedWo
     const ordered = yield* sql`
       SELECT 1 FROM nuko_open_work
       WHERE bot_thread_id = ${botThreadId} AND by_owner = 1 AND ${sql.in("thread_id", workers)}
-        AND COALESCE(origin_since, CASE assignment_generation WHEN 1 THEN started_at END)
-          <= ${card.askedAt}
+        AND origin_since <= ${card.askedAt}
       LIMIT 1
     `;
     return ordered.length > 0;

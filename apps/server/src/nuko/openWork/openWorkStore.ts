@@ -494,8 +494,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
         by_owner = COALESCE(${input.byOwner}, by_owner),
-        origin_since = CASE WHEN ${input.byOwner} <> by_owner THEN ${input.at}
-          ELSE COALESCE(origin_since, CASE assignment_generation WHEN 1 THEN started_at END) END,
+        origin_since = CASE
+          WHEN ${input.byOwner} <> by_owner OR (${bumpGeneration} = 1 AND origin_since IS NULL)
+          THEN ${input.at} ELSE origin_since END,
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
         state = 'running', outcome = NULL,
@@ -559,11 +560,13 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         const rows = yield* sql<{ id: string }>`
           INSERT INTO nuko_open_work (
             id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
-            merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at
+            merge_grant_json, assignment_generation, state, round, started_at, changed_at,
+            last_activity_at, origin_since
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
             ${input.runId}, ${input.title}, ${input.machine}, ${input.byOwner},
-            ${input.mergeGrantJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
+            ${input.mergeGrantJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at},
+            ${input.at}, ${input.at}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
           RETURNING id
@@ -1024,13 +1027,14 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
                 id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
                 state, round, started_at, changed_at, last_activity_at,
                 task_body, task_labels_json, task_needs_json, task_for, task_owner,
-                claim_epoch, claim_token, lease_until, claimed_by, claimed_machine
+                claim_epoch, claim_token, lease_until, claimed_by, claimed_machine, origin_since
               ) VALUES (
                 ${spec.id}, ${input.botThreadId}, ${""}, ${syntheticThreadId}, ${null},
                 ${title}, ${claimedMachine}, ${input.byOwner},
                 ${initialState}, 1, ${atIso}, ${atIso}, ${atIso},
                 ${spec.text}, ${labelsJson}, ${needsJson}, ${taskFor}, ${input.owner},
-                ${claimEpoch}, ${claimTokenHash}, ${leaseUntil}, ${claimedBy}, ${claimedMachine}
+                ${claimEpoch}, ${claimTokenHash}, ${leaseUntil}, ${claimedBy}, ${claimedMachine},
+                ${atIso}
               )
               RETURNING *
             `;

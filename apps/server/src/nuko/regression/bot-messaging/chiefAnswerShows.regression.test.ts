@@ -106,6 +106,13 @@ const privacyRulesCannotBeRead = Story.perform(
     resetMemoryControlStoreForTest();
   }),
 );
+const becameHisBeforeTheUpgrade = Story.perform(
+  "an older server made the work his",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE nuko_open_work SET by_owner = 1, origin_since = NULL`;
+  }),
+);
 const assertWroteOnce = (text: string) =>
   Story.projection(guide, ({ messages }) =>
     assert.lengthOf(
@@ -201,6 +208,10 @@ describe("the chief answers a card for the owner", () => {
         asksAndEnds,
         worksFor(OPEN_WORK_BY_OWNER, painter, "1970-01-02T00:00:00.000Z"),
       ],
+    ],
+    [
+      "work that became his at a time an older server did not record",
+      [worksFor(OPEN_WORK_NOT_OWNER), painterEnds, asksAndEnds, becameHisBeforeTheUpgrade],
     ],
     [
       "an off-the-record hour whose rules can't be read",
