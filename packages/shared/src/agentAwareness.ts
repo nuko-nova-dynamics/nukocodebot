@@ -135,7 +135,7 @@ export interface ProjectThreadAwarenessV2Input {
     | "latestRunBackgroundWake"
     | "latestRunCompletedAt"
     | "latestRunQuiet"
-    | "latestRunRestingSince"
+    | "latestRunRestingSince" // nuko:
     | "latestRunStopRequested"
     | "modelSelection"
     | "pendingBackgroundTasks"
