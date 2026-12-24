@@ -1,4 +1,9 @@
-import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
+import {
+  nukoCardCameWithMessage,
+  nukoIsBot,
+  type NukoBotCandidate,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
 import {
   nukoBotMessageKind,
   nukoBotMessageListOnly,
@@ -88,6 +93,20 @@ export function nukoBotMessageWords(
   if (status === "input") return { kind: "question", bot: thread.title };
   return null;
 }
+
+export const nukoAnsweredPastCard = (
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    "botConfig" | "latestRunStartedAt" | "pendingRuntimeRequest"
+  >,
+): boolean =>
+  thread.botConfig?.messagedAt !== undefined &&
+  thread.pendingRuntimeRequest !== null &&
+  !nukoCardCameWithMessage(
+    thread.pendingRuntimeRequest,
+    thread.latestRunStartedAt,
+    thread.botConfig.messagedAt,
+  );
 
 export function nukoCountedCompletionAt(input: {
   readonly settled: boolean;
