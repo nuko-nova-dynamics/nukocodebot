@@ -165,6 +165,45 @@ describe("a card for a chief whose turn runs long", () => {
     ),
   );
 
+  it.effect("#410 has its 15 minutes when a resumed turn is the one that read it", () =>
+    story(
+      "resumed",
+      answers(chief, "Done."),
+      postsCard,
+      Story.turnStarts(chief, notice),
+      Story.emit(Provider.turnInterrupted(chief, { promptDropped: true })),
+      Story.when(Thread.continue(chief)),
+      Story.advance("55 minutes"),
+      cardIsWith("chief"),
+      Story.turnStarts(chief, notice),
+      cardIsWith("chief"),
+      Story.advance("14 minutes"),
+      cardIsWith("chief"),
+      Story.advance("2 minutes"),
+      cardIsWith("owner"),
+      Story.projection(chief, ({ runs }) =>
+        assert.deepEqual(
+          runs.map((run) => run.status),
+          ["completed", "interrupted", "running"],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("#410 stays with a chief who read it just before the 60 minutes ran out", () =>
+    story(
+      "read-late",
+      noticeJoins,
+      Story.advance("59 minutes"),
+      Story.emit(Provider.steerUpdated(chief, { status: "completed" })),
+      Story.advance("2 minutes"),
+      cardIsWith("chief"),
+      Story.advance("16 minutes"),
+      cardIsWith("owner"),
+      Story.projection(chief, ({ runs }) => assert.lengthOf(runs, 1)),
+    ),
+  );
+
   it.effect(
     "#410 goes to the owner after 60 minutes unread, and the chief can still take it back",
     () =>

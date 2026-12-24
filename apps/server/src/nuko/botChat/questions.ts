@@ -2,6 +2,7 @@ import {
   CommandId,
   nukoIsBot,
   NukoBotChatError,
+  type MessageId,
   type NukoBotDraft,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
@@ -833,6 +834,51 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       runId,
     });
 
+  const followNotice = Effect.fnUntraced(function* (chiefId: ThreadId, wakeId: MessageId) {
+    const message = (yield* projections.getMessagesById(chiefId, [wakeId])).get(wakeId);
+    if (message === undefined) return undefined;
+    const initialRun =
+      message.runId === null ? undefined : yield* projections.getRun(chiefId, message.runId);
+    if (initialRun === undefined) return { read: false, run: undefined };
+    const joinedATurn = initialRun.status !== "queued" && initialRun.userMessageId !== wakeId;
+    const { turnItems } = joinedATurn
+      ? yield* projections.getThreadRecords(chiefId, ["turnItems"], {
+          turnItemTypes: ["notification"],
+          turnItemRunIds: [initialRun.id],
+        })
+      : { turnItems: [] };
+    const joined = turnItems.find(
+      (item) => item.id === derive.userTurnItem({ messageId: wakeId }),
+    )?.status;
+    if (joined === "pending") return { read: false, run: undefined };
+    const tookIt = (carrier: OrchestrationV2Run) =>
+      joinedATurn
+        ? Effect.succeed(joined === "completed")
+        : nukoAnswerTaken(projections, chiefId, undefined, carrier);
+    let run: OrchestrationV2Run = initialRun;
+    const seen = new Set<RunId>([run.id]);
+    while (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
+      if (yield* deps.continuationPending(run.id))
+        return { read: yield* tookIt(initialRun), run: undefined };
+      const currentId = run.id;
+      const { runs: threadRuns } = yield* projections.getThreadRecords(chiefId, ["runs"]);
+      const direct = threadRuns
+        .filter(
+          (candidate) =>
+            candidate.restartContinuationOfRunId === currentId ||
+            candidate.manualContinuationOfRunId === currentId,
+        )
+        .toSorted((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0))
+        .at(-1);
+      const next: OrchestrationV2Run | undefined =
+        direct ?? (yield* projections.findFirstManualContinuation(chiefId, currentId));
+      if (next === undefined || seen.has(next.id)) break;
+      seen.add(next.id);
+      run = next;
+    }
+    return { read: (yield* tookIt(initialRun)) || (yield* tookIt(run)), run };
+  });
+
   const reviewForChief = Effect.fn("Nuko.questionDelivery.reviewForChief")(function* (
     question: NukoStoredQuestion,
   ) {
@@ -858,13 +904,15 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         ? Math.max(untilMs, Date.parse(question.createdAt) + NUKO_CHIEF_REVIEW_UNREAD_MS)
         : untilMs;
     const now = yield* Clock.currentTimeMillis;
-    if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
+    const wakeId = nukoChiefQuestionWakeMessageId(question.questionId);
+    const notice = yield* followNotice(chiefId, wakeId);
+    if (notice?.read === true && question.chiefReceivedAt === null)
+      yield* chat.chiefReceived(question.questionId);
+    else if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
       yield* chat.escalateToOwner(question.questionId, "time");
       return;
     }
-    const wakeId = nukoChiefQuestionWakeMessageId(question.questionId);
-    const existing = (yield* projections.getMessagesById(chiefId, [wakeId])).get(wakeId);
-    if (existing === undefined) {
+    if (notice === undefined) {
       const botName = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");
       const earlier = yield* deps.earlierAnswers?.(question) ?? Effect.succeed("");
       const sent = yield* Effect.exit(
@@ -891,46 +939,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       }
       return;
     }
-    const initialRun =
-      existing.runId === null ? undefined : yield* projections.getRun(chiefId, existing.runId);
-    if (initialRun === undefined) return;
-    const joinedATurn = initialRun.status !== "queued" && initialRun.userMessageId !== wakeId;
-    const { turnItems } = joinedATurn
-      ? yield* projections.getThreadRecords(chiefId, ["turnItems"], {
-          turnItemTypes: ["notification"],
-          turnItemRunIds: [initialRun.id],
-        })
-      : { turnItems: [] };
-    const joined = turnItems.find(
-      (item) => item.id === derive.userTurnItem({ messageId: wakeId }),
-    )?.status;
-    if (joined === "pending") return;
-    let run: OrchestrationV2Run = initialRun;
-    const seen = new Set<RunId>([run.id]);
-    while (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
-      if (yield* deps.continuationPending(run.id)) return;
-      const currentId = run.id;
-      const { runs: threadRuns } = yield* projections.getThreadRecords(chiefId, ["runs"]);
-      const direct = threadRuns
-        .filter(
-          (candidate) =>
-            candidate.restartContinuationOfRunId === currentId ||
-            candidate.manualContinuationOfRunId === currentId,
-        )
-        .toSorted((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0))
-        .at(-1);
-      const next: OrchestrationV2Run | undefined =
-        direct ?? (yield* projections.findFirstManualContinuation(chiefId, currentId));
-      if (next === undefined || seen.has(next.id)) break;
-      seen.add(next.id);
-      run = next;
-    }
-    const wasRead = joinedATurn
-      ? joined === "completed"
-      : (yield* nukoAnswerTaken(projections, chiefId, undefined, initialRun)) ||
-        (yield* nukoAnswerTaken(projections, chiefId, undefined, run));
-    if (wasRead && question.chiefReceivedAt === null)
-      yield* chat.chiefReceived(question.questionId);
+    const run = notice.run;
+    if (run === undefined) return;
     if (run.status === "queued") {
       const bot = yield* turns(chiefId);
       if (bot.busy || bot.continuing) return;
