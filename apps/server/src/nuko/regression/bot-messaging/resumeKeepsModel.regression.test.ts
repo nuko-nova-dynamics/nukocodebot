@@ -81,6 +81,26 @@ describe("a turn the server resumes by itself runs on the thread's model", () =>
     ),
   );
 
+  it.effect("#283 after the thread moves to a worktree", () =>
+    Story.make({ name: "resume-worktree", openEnded: true })(
+      ...Story.runningTurn(worker, "Build the page"),
+      ...picks,
+      Story.when(
+        Thread.updateMetadata(worker, {
+          worktreePath: process.cwd(),
+          continuation: "resume",
+        }),
+      ),
+      Story.call(Provider.interruptTurn, { threadId: worker }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.noWait(Provider.turnInterrupted(worker))),
+      Story.call(Provider.unloadThread, { threadId: worker }),
+      Story.succeed(Provider.unloadThread),
+      ...Story.turnStarts(worker, /Handoff succeeded/),
+      assertModel(owners),
+    ),
+  );
+
   it.effect("#283 after a usage limit resets", () =>
     Story.make({ name: "resume-usage-limit", openEnded: true })(
       ...Story.runningTurn(worker, "Build the page"),

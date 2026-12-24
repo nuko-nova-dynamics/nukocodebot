@@ -20615,7 +20615,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           } else if (continuation !== undefined) {
             continuation = {
               ...continuation,
-              modelSelection: run.modelSelection,
+              // nuko: names no model, so it runs on the thread's
               ...(run.outputSchema === undefined ? {} : { outputSchema: run.outputSchema }),
             };
           }
