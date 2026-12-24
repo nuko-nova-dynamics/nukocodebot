@@ -45,7 +45,7 @@ jobs:
     name: lint
     # A draft cannot merge; ready_for_review starts its run.
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_PROOF || 'ubuntu-latest' }}
     # A normal PR takes a few minutes. A catch-up changes thousands of files: #312 measured 65
     # minutes for 5,885, of which the tests took 59.
     timeout-minutes: 100
@@ -104,7 +104,7 @@ jobs:
   regression-suite:
     name: nuko/regression-suite
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
-    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_PROOF || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
