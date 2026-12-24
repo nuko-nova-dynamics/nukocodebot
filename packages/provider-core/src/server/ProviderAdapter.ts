@@ -182,7 +182,7 @@ export const ProviderAdapterEvent = Schema.Union([
     driver: ProviderDriverKind,
     threadId: ThreadId,
     instanceId: ProviderInstanceId,
-    /** Applies only where the thread still holds `from`, so newer user picks win. */
+    /** nuko: The model the agent uses. It never changes the thread's pick. */
     modelChange: Schema.optional(Schema.Struct({ from: Schema.String, to: Schema.String })),
     changes: Schema.Array(
       Schema.Struct({ id: Schema.String, from: Schema.String, to: Schema.String }),

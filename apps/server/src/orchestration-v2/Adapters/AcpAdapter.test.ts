@@ -1582,7 +1582,8 @@ describe("AcpAdapter", () => {
   );
 
   // The agent declines a model change it must confirm and keeps reporting its own model.
-  it.effect("reports a model the agent kept so a declined change is not replayed", () =>
+  // nuko: The pick is asked for again, and the chat says so once.
+  it.effect("asks again for a model the agent declined, and tells the owner once", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-declined-model");
       const modelOption = selectOpt("model", "Agent", "model", "agent", [
@@ -1606,10 +1607,24 @@ describe("AcpAdapter", () => {
       });
       yield* acp.thread.turn("first", { modelSelection: { instanceId, model: "agent" } });
       yield* acp.thread.turn("second", { modelSelection: { instanceId, model: "beta" } });
+      yield* acp.thread.turn("third", { modelSelection: { instanceId, model: "beta" } }); // nuko:
       assert.deepStrictEqual(
         acp.eventsOf("thread_model_selection.updated").map((e) => e.modelChange),
-        [{ from: "beta", to: "agent" }],
+        [
+          { from: "beta", to: "agent" },
+          { from: "beta", to: "agent" },
+        ], // nuko:
       );
+      // nuko:
+      const writes = acp.controller().configWrites();
+      assert.deepEqual(
+        writes.filter(({ configId }) => configId === "model").map(({ value }) => value),
+        ["agent", "beta", "beta"],
+      );
+      const notices = acp
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) => (turnItem.type === "system_notice" ? [turnItem.title] : []));
+      assert.deepEqual(notices, ["The agent used Current, not Beta"]);
     }).pipe(Effect.provide(layerTest)),
   );
 

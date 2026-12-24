@@ -805,6 +805,27 @@ describe("AcpRegistryAdapter", () => {
       },
     );
 
+    // nuko: The agent never lists a model that was entered by hand, also when it declines it.
+    it.effect("asks again for a model entered by hand that the agent declined", () =>
+      Effect.gen(function* () {
+        const configOptions = [modelOpt("model", "other", false, ["other"])];
+        const { controller, modelChanges } = yield* openPicks({
+          customModels: ["house"],
+          runtime: { configOptions, onSetConfigOption: () => Effect.succeed({ configOptions }) },
+          storedModel: "other",
+          turnModels: ["house", "house"],
+        });
+        assert.deepEqual(
+          controller.configWrites().map(({ value }) => value),
+          ["other", "house", "house"],
+        );
+        assert.deepEqual(modelChanges, [
+          { from: "house", to: "other" },
+          { from: "house", to: "other" },
+        ]);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
     // regression: #19519 models come from session model state, not a hardcoded list
     it.effect("keeps unadvertised default and auto selections agent-controlled", () =>
       Effect.gen(function* () {
