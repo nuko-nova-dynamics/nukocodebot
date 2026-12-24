@@ -5098,10 +5098,10 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
   // nuko:
   it.effect.each(
     (["process exits", "answer fails", "Bot is stopped"] as const).flatMap((cut) => [
-      { cut, wrote: false, status: "pending" as const },
-      { cut, wrote: true, status: "completed" as const },
+      { cut, calledATool: false, status: "pending" as const },
+      { cut, calledATool: true, status: "completed" as const },
     ]),
-  )("a message Claude started is $status when the $cut (wrote=$wrote)", ({ cut, wrote, status }) =>
+  )("a message Claude started is $status when the $cut (calledATool=$calledATool)", ({ cut, calledATool, status }) =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();
       yield* startClaudesOwnTurn(h);
@@ -5113,13 +5113,14 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       const uuid = h.claude.promptUuid(1);
       yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
       yield* h.claude.emitAndWait(F.init());
-      if (wrote)
-        yield* h.claude.emitAndWait(
-          F.assistantToolUse(
-            { id: "toolu-push", name: "Bash", input: { command: "git push" } },
-            { userMessageUuids: [uuid] },
-          ),
-        );
+      const starts = (index: number, content_block: Record<string, unknown>) =>
+        h.claude.emitAndWait(F.streamDelta({ type: "content_block_start", index, content_block }));
+      yield* h.claude.emitAndWait(
+        F.streamDelta({ type: "message_start", message: { id: "msg_push", usage: {} } }),
+      );
+      yield* starts(0, { type: "thinking", thinking: "", signature: "" });
+      if (calledATool)
+        yield* starts(1, { type: "tool_use", id: "toolu-push", name: "Bash", input: {} });
       if (cut === "process exits") {
         yield* h.claude.endStream;
       } else if (cut === "answer fails") {

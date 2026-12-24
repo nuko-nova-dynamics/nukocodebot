@@ -210,6 +210,11 @@ const claudeStartsOnNewsAsItsOwnTurnEnds = Effect.fn("claudeStartsOnNewsAsItsOwn
     return uuid;
   },
 );
+const callsATool = (uuid: string) =>
+  F.assistantToolUse(
+    { id: "toolu-push", name: "Bash", input: { command: "git push" } },
+    { userMessageUuids: [uuid] },
+  );
 const claudeAnswers = Effect.fn("claudeAnswers")(function* (
   claude: Claude,
   threadId: ThreadId,
@@ -235,39 +240,44 @@ const ownerWritesToTheBot = Effect.fn("ownerWritesToTheBot")(function* (claude: 
   );
 });
 
+const resultReachesTheWorker = Effect.fn("resultReachesTheWorker")(function* (claude: Claude) {
+  yield* open(lead);
+  yield* send(lead, "Lead the work");
+  yield* claude.isGiven("Lead the work");
+  const parent = yield* claude.inThread(lead, ({ runs }) => runs[0]);
+  yield* dispatch({
+    type: "delegated_task.request",
+    commandId: CommandId.make("delegate"),
+    parentThreadId: lead,
+    parentRunId: parent.id,
+    parentNodeId: parent.rootNodeId!,
+    task: "Fix the queue",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    completionWake: "always",
+    createdBy: "agent",
+    creationSource: "mcp",
+  });
+  const worker = yield* claude.inThread(
+    lead,
+    ({ subagents }) => subagents[0]?.childThreadId ?? undefined,
+  );
+  const uuid = yield* claudeStartsOnNewsAsItsOwnTurnEnds(
+    claude,
+    worker,
+    "Fix the queue",
+    send(worker, NEWS, { ...fromAnAgent, deliveryIntent: "steer" }),
+  );
+  return { worker, uuid };
+});
+
 // Regression for f44d552b0c2
 describe("a message that reaches Claude in the second its turn ends", () => {
   it.live("f44d552b0c2 is answered in that run by a worker, whose session closes only then", () =>
     withClaude((claude) =>
       Effect.gen(function* () {
-        yield* open(lead);
-        yield* send(lead, "Lead the work");
-        yield* claude.isGiven("Lead the work");
-        const parent = yield* claude.inThread(lead, ({ runs }) => runs[0]);
-        yield* dispatch({
-          type: "delegated_task.request",
-          commandId: CommandId.make("delegate"),
-          parentThreadId: lead,
-          parentRunId: parent.id,
-          parentNodeId: parent.rootNodeId!,
-          task: "Fix the queue",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          completionWake: "always",
-          createdBy: "agent",
-          creationSource: "mcp",
-        });
-        const worker = yield* claude.inThread(
-          lead,
-          ({ subagents }) => subagents[0]?.childThreadId ?? undefined,
-        );
-        const uuid = yield* claudeStartsOnNewsAsItsOwnTurnEnds(
-          claude,
-          worker,
-          "Fix the queue",
-          send(worker, NEWS, { ...fromAnAgent, deliveryIntent: "steer" }),
-        );
+        const { worker, uuid } = yield* resultReachesTheWorker(claude);
         assert.isFalse(claude.isClosed());
         const answer = yield* claudeAnswers(claude, worker, uuid);
         assert.strictEqual(answer.run.id, runWith(answer.projection, NEWS)?.id);
@@ -282,6 +292,20 @@ describe("a message that reaches Claude in the second its turn ends", () => {
         assert.lengthOf(claude.given(NEWS), 1);
       }),
     ),
+  );
+
+  it.live(
+    "f44d552b0c2 is not given to a worker again once Claude called a tool, and the lead hears it failed",
+    () =>
+      withClaude((claude) =>
+        Effect.gen(function* () {
+          const { worker, uuid } = yield* resultReachesTheWorker(claude);
+          yield* claude.says(worker, callsATool(uuid));
+          yield* claude.exits(worker);
+          yield* claude.inThread(lead, ({ subagents }) => subagents[0]?.status === "failed");
+          assert.lengthOf(claude.given(NEWS), 1);
+        }),
+      ),
   );
 
   it.live("f44d552b0c2 is answered by a Bot where its owner sees it", () =>
@@ -326,6 +350,29 @@ describe("a message that reaches Claude in the second its turn ends", () => {
           const { run, projection } = yield* claudeAnswers(claude, bot, again);
           assert.isTrue(botChatRunIds(projection).has(run.id));
           assert.lengthOf(claude.given(NEWS), 2);
+        }),
+      ),
+  );
+
+  it.live(
+    "f44d552b0c2 is not given to a Bot again once Claude called a tool, and the owner sees it failed",
+    () =>
+      withClaude((claude) =>
+        Effect.gen(function* () {
+          const uuid = yield* ownerWritesToTheBot(claude);
+          yield* claude.says(bot, callsATool(uuid));
+          yield* claude.exits(bot);
+          const { run, projection } = yield* claude.inThread(bot, (after) => {
+            const joined = runWith(after, NEWS);
+            return joined?.status === "failed" && { run: joined, projection: after };
+          });
+          assert.isTrue(botChatRunIds(projection).has(run.id));
+          assert.isTrue(
+            projection.turnItems.some((item) => item.type === "error" && item.runId === run.id),
+          );
+          yield* send(bot, "Are you there?");
+          yield* claude.isGiven("Are you there?");
+          assert.lengthOf(claude.given(NEWS), 1);
         }),
       ),
   );

@@ -5985,10 +5985,11 @@ function isClaudePromptEchoGatedFrame(message: SDKMessage): boolean {
   }
 }
 
-// nuko: Claude's first text or tool call for what it was given. Its thinking changes nothing yet,
-// and a "<synthetic>" reply is the CLI's own, such as an API error.
+// nuko: Claude's first text or tool call for what it was given. The CLI announces a call before it
+// runs it. Thinking changes nothing yet, and a "<synthetic>" reply is the CLI's own, such as an API
+// error.
 function nukoClaudeStartsAnswer(message: SDKMessage): boolean {
-  const answers = (type: string) => type === "text" || type === "tool_use";
+  const answers = (type: string) => type !== "thinking" && type !== "redacted_thinking";
   if (message.type === "stream_event") {
     return (
       message.parent_tool_use_id == null &&
@@ -12462,11 +12463,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               true, // nuko: terminal cleanup without a confirmed read
             );
           }
-          // nuko: a person who stops their own thread's turn has seen the message was read; every
-          // other message goes back in line.
+          // nuko: these go back in line, but only when Claude itself ended the turn: a process cut
+          // off by T3 could have run a tool T3 never saw. A person who stops their own thread's turn
+          // has seen that the message was read.
           for (const steer of input.context.nukoUnansweredSteers.values()) {
             if (
               input.status === "completed" ||
+              input.providerEnded !== true ||
               (input.status === "interrupted" && steer.direct && !steer.requeuedIfUnread)
             )
               continue;
@@ -14071,6 +14074,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly result?: SDKResultMessage | undefined;
         }) {
           if ((yield* Ref.get(activeTurn)) !== input.context) return;
+          input.context.nukoUnansweredSteers.clear();
           yield* finalizeActiveTurn({
             context: input.context,
             status: "failed",
@@ -14104,6 +14108,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           for (const [, { messageId }] of context.pendingSteers)
             yield* nukoDropPendingSteerCommit(turn.threadId, messageId);
           context.pendingSteers.clear();
+          context.nukoUnansweredSteers.clear(); // nuko:
           const stoppedByUser = Effect.gen(function* () {
             if (!(yield* Ref.get(interruptedTurns)).has(context.providerTurnId)) return false;
             const completedAt = yield* DateTime.now;
