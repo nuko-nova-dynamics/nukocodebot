@@ -193,20 +193,26 @@ describe("a worker's news in a Bot turn that did not complete", () => {
     ),
   );
 
-  it.effect("1f2d2e4ec1 newer news that fails does not hurry older news", () =>
+  it.effect("1f2d2e4ec1 news that failed together goes on at its own pace", () =>
     newsWaitsBehindATurn(
       { name: "own-pace" },
       failure,
       Story.turnStarts(bot, /ONE failed/),
       turnFails,
-      [2, 4].map((pause) => [after(pause), Story.turnStarts(bot, /ONE failed/), turnFails]),
+      after(2),
+      Story.turnStarts(bot, /ONE failed/),
+      turnFails,
+      after(2),
       linkedTurnEnds(bot, "TWO", Thread.ref("worker-two"), { outcome: "failed" }),
       Story.turnStarts(bot, /TWO failed/),
       turnFails,
       after(2),
+      Story.turnStarts(bot, /ONE failed.*TWO failed/su),
+      turnFails,
+      after(4),
       Story.turnStarts(bot, /^(?!.*ONE failed).*TWO failed/su),
       answers(bot, "Read."),
-      after(5),
+      after(3),
       assertTurns(6),
       after(1),
       Story.turnStarts(bot, /ONE failed/),

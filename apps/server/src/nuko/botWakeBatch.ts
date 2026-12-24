@@ -576,8 +576,8 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
         AND batch_id IS NOT ${waitingId ?? null}
         AND COALESCE(batch_id, '') NOT IN (SELECT batch_id FROM (${untoldBatches(sql)}))
     `.pipe(Effect.asVoid),
-  toTellAgain: Effect.fn("Nuko.batchesToTellAgain")(function* (now: number) {
-    const batches = yield* sql<{
+  toTellAgain: Effect.fn("Nuko.wakesToTellAgain")(function* (now: number) {
+    const wakes = yield* sql<{
       readonly botThreadId: ThreadId;
       readonly batchId: string;
       readonly heldRunId: RunId | null;
@@ -587,7 +587,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
       readonly resumesAt: string | null;
     }>`
       SELECT wake.bot_thread_id AS botThreadId, untold.batch_id AS batchId,
-        untold.held_run_id AS heldRunId, min(wake.failed_tries) AS tries,
+        untold.held_run_id AS heldRunId, wake.failed_tries AS tries,
         untold.ended_at AS endedAt, untold.stopped AS stopped,
         (
           SELECT json_extract(thread.payload_json, '$.limitRecovery.resetAt')
@@ -611,16 +611,16 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
           OR (busy.status = 'queued' AND json_extract(busy.payload_json, '$.queueHeld') IS NOT 1)
         )
       )
-      GROUP BY untold.batch_id
+      GROUP BY untold.batch_id, wake.failed_tries
     `;
-    return batches.filter(({ tries, endedAt, stopped, resumesAt }) => {
+    return wakes.filter(({ tries, endedAt, stopped, resumesAt }) => {
       const pause = Math.min(TELL_AGAIN_FIRST_MS * 2 ** tries, TELL_AGAIN_MAX_MS);
       const pauseAfterStop = Math.max(pause, LATER_NOTICE_WAIT_MS);
       const since = Math.max(Date.parse(endedAt), resumesAt === null ? 0 : Date.parse(resumesAt));
       return now >= since + (stopped === 1 ? pauseAfterStop : pause);
     });
   }),
-  tellAgain: (batchId: string) =>
+  tellAgain: (batchId: string, tries: number) =>
     sql`
       UPDATE nuko_bot_wakes AS wake SET
         failed_tries = failed_tries + 1, batch_id = NULL,
@@ -629,7 +629,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
           WHERE ended.bot_thread_id = wake.bot_thread_id AND ended.is_terminal = 1
             AND ended.subject_key = wake.subject_key AND ended.rowid > wake.rowid
         ) THEN sent_at END
-      WHERE batch_id = ${batchId} AND batch_id IN (
+      WHERE batch_id = ${batchId} AND failed_tries = ${tries} AND batch_id IN (
         SELECT batch_id FROM (${untoldBatches(sql)}) WHERE over = 1 AND held_run_id IS NULL
       )
     `.pipe(Effect.asVoid),
