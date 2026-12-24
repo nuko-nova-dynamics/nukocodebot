@@ -98,18 +98,20 @@ export const nukoLaterNotices = Effect.fn("Nuko.laterNotices")(function* (
   commandMessageIds: ReadonlySet<string>,
 ) {
   if (commandMessageIds.has(run.userMessageId)) return "";
+  const dismissal = sql`subject LIKE ${`${DISMISSED_CARD_NOTICE}%`}`;
   const notices = yield* sql<{
     readonly text: string;
     readonly at: number;
     readonly waitsBehindAnswers: number;
   }>`
     UPDATE nuko_later_notices SET told_run_id = ${run.id}
-    WHERE rowid IN (
-      SELECT rowid FROM nuko_later_notices
-      WHERE thread_id = ${run.threadId} AND (told_run_id = ${run.id} OR ${untold(sql)})
-      ORDER BY subject LIKE ${`${DISMISSED_CARD_NOTICE}%`} DESC,
-        subject NOT LIKE 'nuko-bot-reply:%', noted_at LIMIT ${NOTICES_TOLD_AT_ONCE}
-    )
+    WHERE thread_id = ${run.threadId} AND (told_run_id = ${run.id} OR ${untold(sql)})
+      AND (${dismissal} OR rowid IN (
+        SELECT rowid FROM nuko_later_notices
+        WHERE thread_id = ${run.threadId} AND (told_run_id = ${run.id} OR ${untold(sql)})
+          AND NOT ${dismissal}
+        ORDER BY subject NOT LIKE 'nuko-bot-reply:%', noted_at LIMIT ${NOTICES_TOLD_AT_ONCE}
+      ))
     RETURNING text, noted_at AS at, subject NOT LIKE 'nuko-bot-reply:%' AS waitsBehindAnswers
   `;
   return notices.length === 0
