@@ -446,7 +446,8 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       }
       const shell = yield* threads
         .getThreadShell(input.threadId)
-        .pipe(Effect.orElseSucceed(() => null));
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (shell === undefined) return false;
       if (shell === null || shell.deletedAt !== null) return true;
       return yield* threads
         .sendToThread({
