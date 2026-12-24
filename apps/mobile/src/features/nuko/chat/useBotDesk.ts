@@ -30,6 +30,7 @@ import { botChatEnvironment } from "../botChat/botChatState";
 import { useLostMachines } from "../home/lostMachines";
 import { useNukoBotOrder } from "../home/useNukoBotRoster";
 import { useNukoDecisions } from "../home/useNukoDecisions";
+import { useNukoLayout } from "../layout/nukoLayout";
 import { askWay } from "./askWay";
 import { useAnswersInChat } from "./useAnswersInChat";
 
@@ -74,7 +75,8 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
   const [held, setHeld] = useState(nextKey);
   const offer = nukoHeldOffer({ held, next: nextKey, waiting, pointing: false });
   if (offer !== held) setHeld(offer);
-  const next = reachable.find((item) => keyOfBot(item) === offer) ?? null;
+  const botsFirst = useNukoLayout().layout === "conversations";
+  const next = (botsFirst && reachable.find((item) => keyOfBot(item) === offer)) || null;
   if (bot === null)
     return { bot, ready, asks: [], ownControls: false, onTheWay: [], failures: [], next };
   const approvals = requests.map(({ thread, title, approval }): Item => {
