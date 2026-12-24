@@ -635,6 +635,41 @@ it.effect("leaves a Bot without a backup, a failed backup turn, or a stopped tur
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("stays on the owner's pick when an earlier agent fails to collect its report", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-report",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry({ signedIn: false })),
+    );
+    const first = yield* send;
+    yield* end("completed");
+    const pick = { instanceId: codex, model: "gpt-6-luna" } satisfies ModelSelection;
+    yield* picks(threadId, pick);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("command:report"),
+      threadId,
+      messageId: MessageId.make("message:report"),
+      text: "BUILD_DONE",
+      attachments: [],
+      nukoHolder: { providerThreadId: first.providerThreadId!, modelSelection: main },
+      dispatchMode: { type: "defer_start" },
+      createdBy: "agent",
+      creationSource: "provider",
+    });
+    const report = yield* end("failed");
+    assert.deepEqual(report.modelSelection, main);
+    yield* joined(backupModel.onRunSettled(settled(threadId, report.id, "failed")));
+    const { runs, modelSelection, onBackup } = yield* state;
+    assert.lengthOf(runs, 2);
+    assert.deepEqual(modelSelection, pick);
+    assert.isUndefined(onBackup);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 const routineModel = { instanceId: claude, model: "claude-sonnet-4-5" } satisfies ModelSelection;
 const probedRegistry = (probed: ReadonlyArray<ServerProvider>, probes: Array<string>) =>
   Layer.mock(ProviderRegistry)({
