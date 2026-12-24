@@ -424,8 +424,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           }),
     };
     const queue = dispatch({ ...message, explicitQueue: true });
-    if (!busy || question.answeredBy === null) return yield* queue;
-    return yield* dispatch({ ...message, deliveryIntent: "steer" }).pipe(
+    if (!busy) return yield* queue;
+    const deliveryIntent = question.answeredBy === null ? "auto" : "steer";
+    return yield* dispatch({ ...message, deliveryIntent }).pipe(
       Effect.catchTags({ OrchestratorSteerBlockedByQuestionError: () => queue }),
     );
   });
