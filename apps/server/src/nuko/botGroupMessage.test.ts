@@ -195,6 +195,7 @@ describe("nukoSendGroupMessage", () => {
         });
         const result = yield* nukoSendGroupMessage({
           group: "Life chat",
+          mode: "steer",
           members: [{ bot: "Acme" }, { bot: "Acme Web" }],
           message: "Sunday lunch at 1pm?",
           clientRequestId: "x".repeat(256),
@@ -210,6 +211,7 @@ describe("nukoSendGroupMessage", () => {
             ["Acme Web", "woken"],
           ],
         );
+        assert.isTrue(result.delivered.every(({ happened }) => happened));
         assert.strictEqual(localSends.length, 1);
         assert.strictEqual(localSends[0]?.threadId, churchId);
         assert.strictEqual(localSends[0]?.message, "Sunday lunch at 1pm?");
@@ -299,6 +301,7 @@ describe("nukoSendGroupMessage", () => {
 
         const result = yield* nukoSendGroupMessage({
           group: "Life chat",
+          mode: "steer",
           message: "1pm works great!",
         }).pipe(Effect.provide(layer));
 
@@ -363,6 +366,7 @@ describe("nukoSendGroupMessage", () => {
 
       const result = yield* nukoSendGroupMessage({
         group: "Life chat",
+        mode: "steer",
         message: "Replying back!",
       }).pipe(Effect.provide(layer));
 
@@ -411,6 +415,7 @@ describe("nukoSendGroupMessage", () => {
 
       const result = yield* nukoSendGroupMessage({
         group: "Life chat",
+        mode: "steer",
         message: "@Nico can you confirm the restaurant?",
       }).pipe(Effect.provide(layer));
 
@@ -489,6 +494,7 @@ describe("nukoSendGroupMessage", () => {
 
         const result = yield* nukoSendGroupMessage({
           group: "Life chat",
+          mode: "steer",
           message: "Sounds good!",
         }).pipe(Effect.provide(layer));
 

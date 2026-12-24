@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { nukoAnswersThisTurn, nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
 import { NUKO_CARD_ANSWERED_PREFIX } from "./notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
 
@@ -260,6 +261,18 @@ export const makeNukoRunVisibility = (
       };
     });
 
+    const turnOf = Effect.fnUntraced(function* (threadId: ThreadId, last: OrchestrationV2Run) {
+      const chain = [last];
+      for (let run = last; ;) {
+        const earlierId = nukoContinues(run);
+        const earlier = earlierId === undefined ? undefined : yield* readRun(threadId, earlierId);
+        if (earlier === undefined || chain.some(({ id }) => id === earlier.id)) break;
+        chain.push(earlier);
+        run = earlier;
+      }
+      return new Set(nukoTurnRunIds(chain, last));
+    });
+
     const joinedBy = Effect.fnUntraced(function* (
       threadId: ThreadId,
       item: OrchestrationV2TurnItem,
@@ -285,6 +298,7 @@ export const makeNukoRunVisibility = (
           })).messages.find(isItems);
         if (message === undefined || message.id === run.userMessageId) return undefined;
         if (message.id.startsWith(NUKO_CARD_ANSWERED_PREFIX)) return undefined;
+        if (nukoAnswersThisTurn(threadId, message, yield* turnOf(threadId, run))) return undefined;
         brought = yield* broughtBy(threadId, message);
       }
       const askingRuns = nukoUniqueAskingRuns([

@@ -58,6 +58,7 @@ const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
     threadId: Schema.optional(ThreadId),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     message: Schema.optional(Schema.String.check(Schema.isMaxLength(120000))),
+    mode: Schema.optional(Schema.Literals(["auto", "queue", "steer"])), // nuko: as in `t3_thread_send`
     attachments: Schema.Array(McpAttachmentInput).check(
       Schema.isMinLength(1),
       Schema.isMaxLength(8),
@@ -68,6 +69,7 @@ const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
     messageId: MessageId,
     runId: RunId,
     status: OrchestrationV2RunStatus,
+    happened: Schema.optional(Schema.String), // nuko: what became of the message, in words
   }),
 })
   .annotate(Tool.Destructive, true)

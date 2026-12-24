@@ -836,8 +836,8 @@ export const deliverRelayedBotMessage = Effect.fn("Nuko.deliverRelayedBotMessage
   const messageId = MessageId.make(`nuko-bot-relay:${key}`);
   const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
 
-  return yield* deps.threads
-    .sendToThread({
+  const send = (mode: "steer" | "queue") =>
+    deps.threads.sendToThread({
       projectId: target.projectId,
       commandId,
       threadId: item.botThreadId,
@@ -845,34 +845,42 @@ export const deliverRelayedBotMessage = Effect.fn("Nuko.deliverRelayedBotMessage
       messageId,
       text: nukoAgentText(item.message),
       attachments: [],
-      mode: item.mode,
+      mode,
       createdBy: "agent",
       creationSource: "mcp",
-    })
-    .pipe(
-      Effect.provideService(DispatchModeLimit, { ...limits, refused }),
-      Effect.as<RelayDeliveryOutcome>({ status: "delivered" }),
-      Effect.catch((error) =>
-        Ref.get(refused).pipe(
-          Effect.map((refusal): RelayDeliveryOutcome => {
-            if (refusal !== undefined) {
-              return { status: "rejected", code: "mode_ceiling", notifySender: true };
-            }
-            const tag =
-              typeof error === "object" && error !== null && "_tag" in error
-                ? String((error as { readonly _tag: unknown })._tag)
-                : "";
-            if (tag === "ThreadManagementThreadNotFoundError") {
-              return { status: "rejected", code: "bot_unavailable", notifySender: true };
-            }
-            if (tag === "OrchestratorRuntimeModeAboveCeilingError") {
-              return { status: "rejected", code: "mode_ceiling", notifySender: true };
-            }
-            return { status: "retry" };
+    });
+  return yield* (
+    item.mode === "queue"
+      ? send("queue")
+      : send("steer").pipe(
+          Effect.catchTags({
+            OrchestratorSteerBlockedByQuestionError: () => send("queue"),
           }),
-        ),
+        )
+  ).pipe(
+    Effect.provideService(DispatchModeLimit, { ...limits, refused }),
+    Effect.as<RelayDeliveryOutcome>({ status: "delivered" }),
+    Effect.catch((error) =>
+      Ref.get(refused).pipe(
+        Effect.map((refusal): RelayDeliveryOutcome => {
+          if (refusal !== undefined) {
+            return { status: "rejected", code: "mode_ceiling", notifySender: true };
+          }
+          const tag =
+            typeof error === "object" && error !== null && "_tag" in error
+              ? String((error as { readonly _tag: unknown })._tag)
+              : "";
+          if (tag === "ThreadManagementThreadNotFoundError") {
+            return { status: "rejected", code: "bot_unavailable", notifySender: true };
+          }
+          if (tag === "OrchestratorRuntimeModeAboveCeilingError") {
+            return { status: "rejected", code: "mode_ceiling", notifySender: true };
+          }
+          return { status: "retry" };
+        }),
       ),
-    );
+    ),
+  );
 });
 
 /** Older peers without `t3_peer_bot_relay` return tool-not-found; skip them until retry window. */

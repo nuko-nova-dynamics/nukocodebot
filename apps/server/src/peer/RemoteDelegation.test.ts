@@ -2205,6 +2205,7 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
         environmentId: box.environmentId,
         threadId: delegated.remoteChild.threadId,
         message: "Now run the slow suite too.",
+        mode: "steer",
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUpId = (sent.structuredContent as { taskId: NodeId }).taskId;
@@ -2286,6 +2287,7 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
         environmentId: box.environmentId,
         threadId: delegated.remoteChild.threadId,
         message: "Now run the slow suite too.",
+        mode: "steer",
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUp = sent.structuredContent as { taskId?: NodeId };
@@ -2358,6 +2360,7 @@ it.effect("a follow-up is still a task when an old run of its parent cannot be r
         environmentId: box.environmentId,
         threadId: delegated.remoteChild.threadId,
         message: "Now run the slow suite too.",
+        mode: "steer",
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       expect(sent.structuredContent).toHaveProperty("taskId");
@@ -2400,7 +2403,7 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
         environmentId: box.environmentId,
         threadId: remoteThreadId,
         message,
-        ...(mode === undefined ? {} : { mode }),
+        mode: mode ?? "steer",
       })
       .pipe(
         Effect.map((sent) => {

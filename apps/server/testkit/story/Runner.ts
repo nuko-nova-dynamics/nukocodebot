@@ -36,7 +36,7 @@ import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
 import { makeProviderOps, type ProviderOps } from "./ProviderOps.ts";
 import { describeStep, renderReport, StepFailed, type StepReport, StoryFailure } from "./Report.ts";
-import { emit, type Step, type Steps, turnStarts } from "./Step.ts"; // nuko:
+import { emit, steerTaken, type Step, type Steps, turnStarts } from "./Step.ts"; // nuko:
 import { ProviderEvents } from "./ProviderEvents.ts";
 import * as StubAdapter from "./StubAdapter.ts";
 import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
@@ -439,6 +439,20 @@ const run = Effect.fn("Story.run")(function* (
           for (const inner of turnStarts(threadId, other ? undefined : step.text))
             yield* executeInner(inner, index);
           if (!other) return;
+          // nuko: or the turn that runs takes it
+          const joins = calls
+            .pending()
+            .some(
+              (call) =>
+                call.op === "steerTurn" &&
+                !call.checked &&
+                call.view.threadId === threadId &&
+                step.text.test(call.view.text),
+            );
+          if (joins) {
+            for (const inner of steerTaken(threadId)) yield* executeInner(inner, index);
+            return;
+          }
           yield* executeInner(emit(ProviderEvents.turnCompleted(threadId)), index);
         }
       }

@@ -268,6 +268,7 @@ export const make = (input: {
         steerTurn: (steer) =>
           calls
             .suspend("steerTurn", {
+              model: steer.modelSelection?.model ?? null, // nuko:
               ...base,
               threadId: steer.threadId,
               providerThreadId: steer.providerThread.id,

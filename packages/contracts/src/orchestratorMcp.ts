@@ -718,6 +718,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  happened: Schema.optional(Schema.String), // nuko: what became of the message, in words
   ...NukoChatOutputFields, // nuko: a hand-off line in the sending Bot's chat
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),

@@ -2,6 +2,8 @@ import * as Predicate from "effect/Predicate";
 import * as SchemaAST from "effect/SchemaAST";
 import { Tool } from "effect/ai";
 
+import { nukoAdvertiseSendChoice } from "../nuko/sendChoice.ts"; // nuko:
+
 declare module "effect/Schema" {
   namespace Annotations {
     interface Annotations {
@@ -168,7 +170,8 @@ const advertiseNullPaths = (ast: SchemaAST.AST, path = ""): ReadonlyArray<string
  */
 export const advertisedJsonSchema = (tool: Tool.Any) => {
   const keepsNull = new Set(advertiseNullPaths(tool.parametersSchema.ast));
-  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
-    typeof Tool.getJsonSchema
-  >;
+  return nukoAdvertiseSendChoice(
+    tool.name,
+    compact(Tool.getJsonSchema(tool), false, keepsNull),
+  ) as ReturnType<typeof Tool.getJsonSchema>; // nuko: "send now" or "queue" is a required choice
 };
