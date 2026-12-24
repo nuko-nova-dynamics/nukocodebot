@@ -612,7 +612,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     },
   ].flatMap(({ test, root: appRoot, name, compiled, always }) => {
     const changed = files.filter((file) => file.startsWith(appRoot) && compiled(file));
-    if (changed.length === 0 || tests.has(test) || inCiTestJobs(test)) return []; // nuko: ci.yml runs it unfiltered
+    if (changed.length === 0 || tests.has(test)) return [];
+    if (inCiTestJobs(test) && !files.includes(test)) return []; // nuko: ci.yml runs it unfiltered, unless this change deletes it
     const names = changed
       .filter((file) => present.includes(file))
       .map((file) => `compiles ${escapeRegExp(name(file))}$`);
