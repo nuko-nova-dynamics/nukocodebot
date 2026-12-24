@@ -436,7 +436,7 @@ const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) 
   );
   return {
     task,
-    receive: (text: string) => {
+    receive: (text: string, relayDeliveryId?: string) => {
       const bodyText = JSON.stringify({ text });
       return scheduled
         .triggerWebhook({
@@ -448,6 +448,7 @@ const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) 
           headers: { "content-type": "application/json" },
           body: new TextEncoder().encode(bodyText),
           bodyText,
+          ...(relayDeliveryId === undefined ? {} : { relayDeliveryId }),
         })
         .pipe(Effect.andThen(TestClock.adjust("1 second")));
     },
@@ -609,6 +610,23 @@ it.effect("a server stop during a launch loses neither its event nor the one beh
     assert.lengthOf(texts.split("message two"), 2);
     assert.lengthOf(yield* sql`SELECT * FROM nuko_routine_kept_events`, 0);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("the relay's retry runs when the first try could not read the routine's Bot", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox();
+      world.failNextBotProjectionRead();
+      yield* receive("message one", "relay-1");
+      assert.lengthOf(world.launched, 0);
+      yield* receive("message one", "relay-1");
+      yield* TestClock.adjust("20 minutes");
+      assert.lengthOf(world.launched, 1);
+      assert.include(textOf(world, 0), "message one");
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
 
 it.effect("an event whose run could not start is tried again until it does", () => {

@@ -120,7 +120,7 @@ export function resolveMessageDispatch(
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     "dispatchMode" | "deliveryIntent" | "modelSelection" // nuko:
   > &
-    NukoSkillMessage & { readonly messageId?: string }, // nuko: who sent it
+    NukoSkillMessage, // nuko: who sent it
 ): MessageDispatchMode {
   const mode = nukoOwnerMode(
     projection,
