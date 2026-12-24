@@ -190,8 +190,6 @@ export interface NukoRunShown {
   readonly joinedItemId?: string | undefined;
 }
 
-const plainText = (text: string) => text.replace(/\s+/gu, " ").trim();
-
 /**
  * The run's replies its chat with the owner shows, by the same rule as `nukoExtractPeerChat`. Text
  * from before he came in stays private. When only the answer shows, or his joining input is not
@@ -258,7 +256,7 @@ function nukoRunHumanRepliesFromTurnItems(
         item.type === "dynamic_tool" && item.status === "completed"
           ? sentMessageFromToolItem({ toolName: item.toolName, output: item.output })
           : undefined;
-      if (text !== undefined) sentSinceHeWrote.add(plainText(text));
+      if (text !== undefined) sentSinceHeWrote.add(text.trim());
       textWithoutWorkAfter = undefined;
       if (!nukoIsBookkeeping(item)) lastText = undefined;
       else if (lastText !== undefined) lastText.thenNoted = true;
@@ -275,7 +273,7 @@ function nukoRunHumanRepliesFromTurnItems(
       item.textOmitted === true
         ? (options.messageTextById?.get(item.messageId) ?? item.text)
         : item.text;
-    if (text.trim() === "" || sentSinceHeWrote.has(plainText(text))) continue;
+    if (text.trim() === "" || sentSinceHeWrote.has(text.trim())) continue;
     const isFuller = lastText?.thenNoted === true && lastText.reply.text.length > text.length;
     const fuller = isFuller && lastText !== undefined ? [...lastText.fuller, lastText.reply] : [];
     const reply = {

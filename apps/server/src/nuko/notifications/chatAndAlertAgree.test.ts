@@ -40,6 +40,7 @@ type Step =
   | "comment"
   | "plain"
   | "repeat"
+  | "respaced"
   | "tool"
   | "send"
   | "owner"
@@ -57,6 +58,7 @@ const LABELLED: ReadonlyArray<Step> = [
   "final",
   "comment",
   "repeat",
+  "respaced",
   "tool",
   "send",
   "owner",
@@ -152,6 +154,8 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
           toolName: "mcp__t3-code__send_to_user",
           output: { sentMessage: lastSent },
         };
+      case "respaced":
+        return text(ordinal, lastSent.replaceAll(" ", "  "), "final_answer");
       case "repeat":
         return text(ordinal, ` ${lastSent}\n`, "final_answer");
       case "final":
