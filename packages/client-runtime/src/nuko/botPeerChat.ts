@@ -1,6 +1,7 @@
 import {
   type BotAvatarChoice,
   type EnvironmentId,
+  isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
   type NukoBotGroupMember,
@@ -538,6 +539,7 @@ export function nukoExtractPeerChat(
   const maybeProgressIds = new Set<string>();
   const answeredBeforeJoinByRun = new Map<string, string>();
   const sentTextsByRun = new Map<string, Set<string>>();
+  const sentSinceInputRunIds = new Set<string>();
   const finalAnswerOnly = (runId: string) => options.finalAnswerOnlyRunIds?.has(runId) === true;
   const wasPrivate = (runId: string) =>
     options.finalAnswerOnlyRunIds?.has(nukoPrivateUntilJoined(runId)) === true;
@@ -589,7 +591,7 @@ export function nukoExtractPeerChat(
     }
     pendingAnswerByRun.delete(runId);
     if (
-      sentTextsByRun.has(runId) &&
+      sentSinceInputRunIds.has(runId) &&
       maybeProgressIds.has(lastHumanCandidateByRun.get(runId) ?? "")
     ) {
       const answered = answeredBeforeJoinByRun.get(runId);
@@ -634,7 +636,8 @@ export function nukoExtractPeerChat(
           ownerByRun.set(runId, { kind: "human" });
           lastHumanFinalAnswerByRun.delete(runId);
           gaveFinalAnswerRunIds.delete(runId);
-          sentTextsByRun.delete(runId);
+          sentSinceInputRunIds.delete(runId);
+          if (isBotChatMessage(entry)) sentTextsByRun.delete(runId);
         } else if (peerKey !== undefined) {
           // Another Bot's message never takes a run of the human's chat over: its sender gets an
           // answer only through a tool, and the closing text is the human's.
@@ -676,6 +679,7 @@ export function nukoExtractPeerChat(
       if (entry.runId !== null) {
         const sent = sentTextsByRun.get(entry.runId) ?? new Set();
         sentTextsByRun.set(entry.runId, sent.add(plainText(entry.text)));
+        sentSinceInputRunIds.add(entry.runId);
       }
       noteWork(entry.runId);
     } else if (entry.kind === "work") {

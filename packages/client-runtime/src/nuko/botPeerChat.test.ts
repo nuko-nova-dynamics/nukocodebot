@@ -799,6 +799,19 @@ describe("nukoExtractPeerChat", () => {
       expect(shown(sent("Yes."), steer, says("last"), tool)).toEqual(["last"]);
     });
 
+    it("shows a sent message once and keeps the answer after another Bot's relayed reply", () => {
+      const relay: NukoPeerScanEntry = {
+        ...ask,
+        id: "relay",
+        messageId: "nuko-bot-reply:owner:1:studio",
+        createdBy: "agent",
+        creationSource: "server",
+        senderThreadId: nicoId,
+      };
+      expect(shown(sent("Yes."), relay, says("closing", "final_answer", "Yes."))).toEqual([]);
+      expect(shown(sent("I asked Studio."), relay, says("answer"), tool)).toEqual(["answer"]);
+    });
+
     it("shows a turn's last text when it gave no final answer and sent nothing", () => {
       expect(shown(says("only", "commentary"), tool)).toEqual(["only"]);
     });
