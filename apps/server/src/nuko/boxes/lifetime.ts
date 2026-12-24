@@ -662,8 +662,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       }
       const lost = lostWork(git, true);
       if (lost !== null && reason !== "owner") {
-        const threadsNow = yield* boxThreads(row.box_id).pipe(Effect.orElseSucceed(() => []));
-        if (yield* keepShared(row, life, threadsNow)) return "skipped" as Outcome;
+        const threadsNow = yield* boxThreads(row.box_id).pipe(Effect.result);
+        if (threadsNow._tag === "Failure") {
+          yield* updateLifetime(sql, row.id, { last_error: redact(threadsNow.failure.message) });
+          return "retry" as Outcome;
+        }
+        if (yield* keepShared(row, life, threadsNow.success)) return "skipped" as Outcome;
         yield* hold(row, lost, git.repositories, thread.link);
         return "held" as Outcome;
       }

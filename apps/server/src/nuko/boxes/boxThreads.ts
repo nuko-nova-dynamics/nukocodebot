@@ -121,7 +121,8 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
     const threads = listed._tag === "Success" ? parseBoxThreads(listed.success.stdout) : null;
     if (threads === null) return keep(`its threads could not be listed (${ended(listed)})`);
     if (threads.some((thread) => thread.busy)) return keep("a thread there is still running");
-    if (!checkpointed && ownThreadId !== null && sharedBox(threads, ownThreadId))
+    const mayBeShared = !checkpointed && ownThreadId !== null;
+    if (mayBeShared && sharedBox(threads, ownThreadId))
       return keep("another thread there is still open");
     const gitState = Effect.fn("Nuko.boxSettleGit")(function* () {
       const checked = yield* gitOn(requestId, boxId);
@@ -134,7 +135,13 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
       return lost === null ? git : keep(`deleting it would lose ${lost}`, git);
     });
     const first = yield* gitState();
-    if ("_tag" in first) return first;
+    if ("_tag" in first) {
+      if (!mayBeShared || !first.lost) return first;
+      const again = yield* threadsOn(boxId);
+      const now = again._tag === "Success" ? parseBoxThreads(again.success.stdout) : null;
+      if (now === null) return keep(`its threads could not be listed (${ended(again)})`);
+      return sharedBox(now, ownThreadId) ? keep("another thread there is still open") : first;
+    }
     if (checkpointed) return { _tag: "remove", reopen: Effect.void, git: first } as const;
     const reopen = onBox(boxId, openBoxCommand, "@@OPENED").pipe(
       Effect.flatMap((opened) =>
