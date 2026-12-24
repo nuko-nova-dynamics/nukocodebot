@@ -2,6 +2,7 @@ import { nukoWorkOfTask } from "../nuko/lostWork.ts"; // nuko:
 import { nukoContinuesRun, nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
+import { nukoToOwnWorker } from "../nuko/botChat/ownWorkerLine.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
@@ -4456,7 +4457,7 @@ const make = Effect.gen(function* () {
             target.thread.settledOverride === "settled" ||
             target.thread.settledAt != null ||
             target.thread.archivedAt != null ||
-            ownedBySenderBot
+            (ownedBySenderBot && input.needsAnswer !== false) // nuko: a question got no answer
           ) {
             return yield* failure(
               "thread_not_sendable",
@@ -4508,6 +4509,7 @@ const make = Effect.gen(function* () {
               ? {}
               : { ifLatestMessageId: input.ifLatestMessageId }), // nuko:
             ...(isAutoBotReply ? { nukoAutoBotReply: true } : {}), // nuko:
+            ...(isAutoBotReply && input.needsAnswer === false ? nukoToOwnWorker : {}), // nuko:
             createdBy: "agent",
             creationSource: "mcp",
           })
@@ -4539,7 +4541,8 @@ const make = Effect.gen(function* () {
         if (
           result.dispatch.replayed === true &&
           sent?.type === "message.updated" &&
-          sent.payload.text !== nukoAgentText(input.message) // nuko:
+          sent.payload.text !== nukoAgentText(input.message) && // nuko:
+          !(isAutoBotReply && input.needsAnswer === false) // nuko: one line per question, whatever the reason
         ) {
           return yield* failure(
             "invalid_request",
