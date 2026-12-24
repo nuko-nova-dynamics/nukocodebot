@@ -34,6 +34,7 @@ const REVIEW_STATE =
 const reviewRunningOn = (
   remarks: ReadonlyArray<PullRequestComment> | null,
   before: string | null,
+  headSha: string | null,
 ): string | null => {
   const summary = remarks?.findLast(
     (remark) =>
@@ -44,10 +45,10 @@ const reviewRunningOn = (
   const state = Option.getOrUndefined(
     decodeReviewState(REVIEW_STATE.exec(summary.body)?.[1] ?? ""),
   );
-  return (
-    [state?.code_review, state?.security_review].find((review) => review?.status === "running")
-      ?.commit_sha ?? null
+  const running = [state?.code_review, state?.security_review].flatMap((review) =>
+    review?.status === "running" && review.commit_sha !== null ? [review.commit_sha] : [],
   );
+  return running.find((commit) => commit === headSha) ?? running[0] ?? null;
 };
 
 const isPassNews = (change: PullRequestWatchChange): change is PassNews =>
@@ -65,7 +66,7 @@ export const holdPassUntilAllFinished = (
   now: number,
 ): PullRequestWatchReport => {
   const { headSha } = report.next;
-  const reviewedSha = reviewRunningOn(remarks, watch.nukoReviewRunningOn ?? null);
+  const reviewedSha = reviewRunningOn(remarks, watch.nukoReviewRunningOn ?? null, headSha);
   const reviewRuns = reviewedSha !== null && reviewedSha === headSha;
   const othersRun = reviewRuns || checks.some((check) => check.status === "pending");
 
@@ -96,10 +97,11 @@ export const holdPassUntilAllFinished = (
     };
   return {
     ...report,
+    exhausted: false,
     changes:
       freshPass === undefined
         ? [...report.changes, { kind: "checks-passed", count, required }]
         : report.changes,
-    next,
+    next: { ...next, wakes: 0 },
   };
 };
