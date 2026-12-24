@@ -1,20 +1,27 @@
 import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 import type { NukoLinkedBotReply } from "./botChat/linkedReply.ts";
+import { NukoBotReplyNotDeliveredError, nukoDeliverBotReply } from "./botChat/replyToSender.ts";
+import { nukoErrorReason } from "./errorReason.ts";
 
 type Threads = Pick<
   ThreadManagementServiceShape,
-  "getThreadShell" | "getThreadRecords" | "dispatch"
+  "getThreadShell" | "getThreadRecords" | "sendToThread" | "dispatch"
 >;
 
 const SUMMARY = "Your answer may not have arrived";
 const NOTICE = "nuko-undelivered:";
 const TOLD_FOR_MS = 24 * 60 * 60_000;
+const RETRIED_FOR_MS = 15 * 60_000;
+const NOT_REACHED = /did not reach ([^\n(]+) \(/u;
+const isNotDelivered = Schema.is(NukoBotReplyNotDeliveredError);
 
 const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
   function* (threads: Threads, botThreadId: ThreadId, key: string, what: string) {
@@ -65,15 +72,22 @@ export const nukoTellLinkedUndelivered = (
     } It was for thread ${threadId}, environmentId ${environmentId}, and began: "${text.slice(0, 200)}".`,
   );
 
-export const nukoTellFailedReplies = Effect.fn("Nuko.tellFailedReplies")(function* (
+export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(function* (
   sql: SqlClient,
   threads: Threads,
 ) {
   const since = DateTime.formatIso(
     DateTime.makeUnsafe((yield* Clock.currentTimeMillis) - TOLD_FOR_MS),
   );
-  const failed = yield* sql<{ readonly thread_id: string; readonly run_id: string }>`
-    SELECT thread_id, json_extract(payload_json, '$.runId') AS run_id
+  const failed = yield* sql<{
+    readonly effect_id: string;
+    readonly thread_id: string;
+    readonly run_id: string;
+    readonly completed_at: string;
+    readonly last_error: string | null;
+  }>`
+    SELECT effect_id, thread_id, json_extract(payload_json, '$.runId') AS run_id, completed_at,
+      last_error
     FROM orchestration_v2_effect_outbox AS effect
     WHERE status = 'failed' AND effect_type = 'nuko.bot-reply' AND completed_at >= ${since}
       AND NOT EXISTS (
@@ -81,15 +95,32 @@ export const nukoTellFailedReplies = Effect.fn("Nuko.tellFailedReplies")(functio
         WHERE notice.message_id = ${NOTICE} || json_extract(effect.payload_json, '$.runId')
       )
   `;
-  yield* Effect.forEach(
-    failed,
-    ({ thread_id, run_id }) =>
-      tellBot(
+  for (const { effect_id, thread_id, run_id, completed_at, last_error } of failed) {
+    const botThreadId = ThreadId.make(thread_id);
+    const runId = RunId.make(run_id);
+    const who = NOT_REACHED.exec(last_error ?? "")?.[1] ?? "those who asked";
+    if ((yield* Clock.currentTimeMillis) - Date.parse(completed_at) >= RETRIED_FOR_MS) {
+      yield* tellBot(
         threads,
-        ThreadId.make(thread_id),
+        botThreadId,
         run_id,
-        `sending it to those who asked in your run ${RunId.make(run_id)} failed several times.`,
-      ),
-    { discard: true },
-  );
+        `sending the answer of your run ${runId} to ${who} failed for 15 minutes. Answers of that run that already wait for a linked machine are sent separately.`,
+      );
+      continue;
+    }
+    const sent = yield* Effect.exit(nukoDeliverBotReply(threads, botThreadId, runId, true));
+    if (sent._tag === "Success") {
+      yield* sql`
+        UPDATE orchestration_v2_effect_outbox SET status = 'succeeded', last_error = NULL
+        WHERE effect_id = ${effect_id} AND status = 'failed'
+      `;
+      continue;
+    }
+    const error = Cause.squash(sent.cause);
+    yield* sql`
+      UPDATE orchestration_v2_effect_outbox
+      SET last_error = ${isNotDelivered(error) ? error.message : `The answer did not reach ${who} (${nukoErrorReason(error)}).`}
+      WHERE effect_id = ${effect_id} AND status = 'failed'
+    `;
+  }
 });

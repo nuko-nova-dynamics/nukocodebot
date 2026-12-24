@@ -35,6 +35,7 @@ import {
 } from "../../orchestration-v2/EffectOutbox.ts";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoErrorReason } from "../errorReason.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { ownerWords } from "../owner.ts";
 import { nukoClip } from "./clip.ts";
@@ -164,13 +165,19 @@ type Threads = Pick<
 
 export class NukoBotReplyNotDeliveredError extends Schema.TaggedError<NukoBotReplyNotDeliveredError>()(
   "NukoBotReplyNotDeliveredError",
-  { recipients: Schema.Array(Schema.String) },
+  { recipients: Schema.Array(Schema.String), reasons: Schema.Array(Schema.String) },
 ) {
   override get message(): string {
-    return `A Bot's answer did not reach ${this.recipients.join(", ")}.`;
+    return `A Bot's answer did not reach ${this.recipients.join(", ")} (${this.reasons.join("; ")}).`;
   }
 }
 
+class NukoWroteSinceError extends Schema.TaggedError<NukoWroteSinceError>()(
+  "NukoWroteSinceError",
+  {},
+) {}
+
+const RECENT_MESSAGES = 100;
 const TOLD_OF_END = /^(?:Watch update\.[^\n]*\n)?[^\n]* finished the turn your message /u;
 
 type Request = {
@@ -425,7 +432,7 @@ export const nukoWakeBotReplies = (
  * retries, when a send fails; sends that went through replay under their ids and are not repeated.
  */
 export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
-  function* (threads: Threads, botThreadId: ThreadId, runId: RunId) {
+  function* (threads: Threads, botThreadId: ThreadId, runId: RunId, late = false) {
     // A failed read fails the effect, so the outbox retries; only a missing or deleted Bot ends it.
     const bot = yield* threads.getThreadShell(botThreadId);
     if (!nukoIsBot(bot) || bot.deletedAt !== null) return;
@@ -685,7 +692,10 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       withheld: boolean,
     ) {
       if (linked.send === undefined)
-        return yield* new NukoBotReplyNotDeliveredError({ recipients: [asker.key] });
+        return yield* new NukoBotReplyNotDeliveredError({
+          recipients: [asker.key],
+          reasons: ["links are not ready"],
+        });
       if (
         linked.ownsLinkedWorker !== undefined &&
         (yield* linked.ownsLinkedWorker(bot.id, asker.environmentId, asker.threadId))
@@ -728,6 +738,20 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           ),
       });
       return told.some(({ text }) => TOLD_OF_END.test(text));
+    });
+    const wroteSince = Effect.fn("Nuko.wroteToAskerSince")(function* (recipientId: ThreadId) {
+      const { messages: recent } = yield* threads.getThreadRecords(recipientId, ["messages"], {
+        messageRoles: ["user"],
+        recentMessageLimit: RECENT_MESSAGES,
+      });
+      return recent.some(
+        ({ id, senderThreadId, createdAt }) =>
+          senderThreadId === bot.id &&
+          !id.startsWith("nuko-bot-reply:") &&
+          !id.startsWith(NUKO_OWNER_RELAY_PREFIX) &&
+          run.completedAt !== null &&
+          DateTime.isGreaterThan(createdAt, run.completedAt),
+      );
     });
     const deliver = Effect.fn("Nuko.replyToSender")(function* ({
       asker,
@@ -787,6 +811,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         messageIds: [idWith(NUKO_OWNER_RELAY_PREFIX), idWith("nuko-bot-reply:")],
       });
       if (delivered.length > 0) return;
+      if (late && (yield* wroteSince(recipientId))) return yield* new NukoWroteSinceError({});
       // As t3_thread_send would: a message from a thread with narrower modes cannot drive a broader
       // one. A Bot gets the answer as data, like a worker's reply in a watch update; any other
       // thread would start a turn from it, so it gets nothing and reads the Bot's thread instead.
@@ -855,6 +880,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     });
     // Each recipient's send fails on its own; the effect fails afterwards so the outbox retries.
     const failed: Array<string> = [];
+    const reasons: Array<string> = [];
     const sentInRun = sendsIn(ownItems);
     const owedToWaiting = (stillWorking ? sharedTurn : wrote)
       ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
@@ -875,10 +901,18 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           Effect.logWarning("A Bot's answer did not reach a thread that asked.", {
             recipientId: request.asker.key,
             cause,
-          }).pipe(Effect.andThen(Effect.sync(() => failed.push(request.asker.key)))),
+          }).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                failed.push(request.asker.key);
+                reasons.push(nukoErrorReason(Cause.squash(cause)));
+              }),
+            ),
+          ),
         ),
       );
-    if (failed.length > 0) return yield* new NukoBotReplyNotDeliveredError({ recipients: failed });
+    if (failed.length > 0)
+      return yield* new NukoBotReplyNotDeliveredError({ recipients: failed, reasons });
     // A running effect holds back the Bot thread's later effects, so a stuck send gives up and retries.
   },
   (effect) => Effect.timeout(effect, "30 seconds"),
