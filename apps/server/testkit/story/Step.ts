@@ -40,7 +40,7 @@ export type StoryServices = // nuko:
   | EventSink.EventSinkV2
   | Orchestrator.OrchestratorV2
   | ProjectionStore.ProjectionStoreV2
-  | ProviderSessionManager.ProviderSessionManagerV2
+  | ProviderSessionManager.ProviderSessionManagerV2 // nuko:
   | SqlClient.SqlClient
   | ThreadManagementService.ThreadManagementService;
 

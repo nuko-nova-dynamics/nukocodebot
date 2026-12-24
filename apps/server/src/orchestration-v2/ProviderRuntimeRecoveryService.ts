@@ -330,7 +330,7 @@ export const make = Effect.gen(function* () {
       );
       const messageRequestIds = new Set(messageRequests.map((request) => request.id));
       const messageRequestNodeIds = new Set(messageRequests.map((request) => request.nodeId));
-      // Only a startup ends the requests a stop cut off, so a planned stop and a crash read the
+      // nuko: only a startup ends the requests a stop cut off, so a planned stop and a crash read the
       // same and the lapse counts from when the server is back to tell of it.
       const requests =
         trigger === "startup"
@@ -756,7 +756,7 @@ export const make = Effect.gen(function* () {
           occurredAt: now,
           payload: {
             ...request,
-            status: "expired",
+            status: "expired", // nuko:
             responseCapability: {
               type: "not_resumable",
               reason: "The server restarted before this runtime request was resolved.",

@@ -509,7 +509,7 @@ function releaseStatusFor(
 function releasedRuntimeRequestStatusFor(
   reason: ProviderSessionReleaseReason,
 ): OrchestrationV2RuntimeRequest["status"] {
-  return reason === "manual_shutdown" ? "cancelled" : "expired";
+  return reason === "manual_shutdown" ? "cancelled" : "expired"; // nuko:
 }
 
 function sessionKey(providerSessionId: ProviderSessionId): string {
@@ -1399,7 +1399,7 @@ export const layerWithOptions = (
         readonly releasedAt: DateTime.Utc;
         readonly detachedThreadId?: ThreadId;
       }) {
-        // The next startup ends what a stop cut off, as it does after a crash.
+        // nuko: the next startup ends what a stop cut off, as it does after a crash.
         if (input.reason === "server_shutdown") return;
         const providerSessionId = input.entry.runtime.providerSessionId;
         const now = yield* DateTime.now;
@@ -1421,7 +1421,7 @@ export const layerWithOptions = (
               request.status === "pending" &&
               request.responseCapability.type === "live" &&
               request.responseCapability.providerSessionId === providerSessionId &&
-              DateTime.isLessThanOrEqualTo(request.createdAt, input.releasedAt),
+              DateTime.isLessThanOrEqualTo(request.createdAt, input.releasedAt), // nuko:
           );
 
           if (releasedRequests.length === 0) continue;
