@@ -120,7 +120,7 @@ describe("routine checklist and auto-pause", () => {
       "1. Done: no new mail.\n2. Done: no new chats.\n3. Skipped: none open.",
       "1. Done: checked both inboxes.",
       "1. Acme: nothing in the window\n2. Chats: none\n3. Requests: two open, both answered",
-      "1. Done: no new mail.\n2. Done: no new chats.\n3. Blocked: None",
+      "1. Done: no new mail.\n2. Done: no new chats.\n3. Blocked: None\n4. Blocked: 0 items",
       "1. Done: no new mail.\n\n## Blocked\n- Nothing",
       "1. Done: no new mail.\n\n> Last run: Blocked: signed out.\n\n2. Done: signed in again.",
       "1. Done: blocked senders: 0.\n2. Blocked chats: none.\nNothing is blocked today.",
@@ -135,6 +135,7 @@ describe("routine checklist and auto-pause", () => {
       "1. Done: no new mail.\n2. Chats: from customers — Blocked: signed out",
       "1. Done: no new mail.\n2. Chats: checked — Blocked: signed out",
       "1. Done: no new mail.\n2. Read the new chats: blocked by a sign-in.",
+      "1. Done: no new mail.\n2. Blocked: none of the accounts can sign in.",
       "1. Done: no new mail.\n\n**Blocked**\n- The chat app is signed out.",
     ])
       assert.strictEqual(kindOf(blocked), "attention", blocked);

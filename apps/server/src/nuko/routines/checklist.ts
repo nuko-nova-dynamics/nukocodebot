@@ -23,7 +23,7 @@ const TRAILING_BRACKET_STATUS =
 const NON_TERMINAL_PREFIX =
   /^(?:\[|\()?(?:pending|todo|to\s+do|open|in\s+progress|waiting|not\s+done|not\s+checked|haven'?t\s+checked|didn'?t\s+check|still\s+need|will\s+check|incomplete|remaining|tbd)(?:\]|\))?(?=$|[\s:.,;—–(-])/iu;
 const BLOCKED_ANSWER =
-  /^(?:[[(]\s*blocked\s*[\])]|blocked\b[\]) \t]*(?:\n|$|[:.,;—–(-]|(?:by|because|on|until|waiting)\b))(?![\s:—–-]*(?:none|nothing|0|n\/a)\b)/iu;
+  /^(?:[[(]\s*blocked\s*[\])]|blocked\b[\]) \t]*(?:\n|$|[:.,;—–(-]|(?:by|because|on|until|waiting)\b))(?![\s:—–-]*(?:0\b|(?:none|nothing|n\/a)\s*(?:$|[\n.,;)—–-])))/iu;
 const STATUS_START = /^|[:|—–]\s*|\s-\s+|(?=[[(])/gu;
 const FIRST_SENTENCE_BREAK = /[.!?](?:\s+|$)/u;
 const NOTHING_TO_REPORT_LINE = /^NOTHING TO REPORT$/u;
