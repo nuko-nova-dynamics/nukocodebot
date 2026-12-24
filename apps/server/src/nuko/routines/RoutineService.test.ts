@@ -1199,7 +1199,7 @@ it.effect(
         const first = world.finishRun(
           worker,
           "completed",
-          "NEEDS ALEX NOW\nVerify is running in the background.",
+          "NEEDS OWNER NOW\nVerify is running in the background.",
         );
         yield* routines.handleRunSettled({
           threadId: worker,
