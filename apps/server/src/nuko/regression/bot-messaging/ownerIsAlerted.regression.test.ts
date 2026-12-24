@@ -265,3 +265,19 @@ it.effect("5f34d45382 quotes the answer, not the shorter line after it saved a n
     assertPreview(guide, "The plumber comes on Tuesday at 9."),
   ),
 );
+
+// Regression for fcf1dc71a7
+it.effect("fcf1dc71a7 quotes the answer to the owner's follow-up, not the longer one before", () =>
+  story(
+    "short-follow-up",
+    createsBots(guide),
+    ownerStarts(guide, "When does the plumber come?"),
+    writes("commentary", "answer", "The plumber comes on Tuesday at 9."),
+    marksWorkReported,
+    ownerJoins(guide, "Does that suit the tenant?"),
+    writes("final_answer", "follow-up", "Yes, it does."),
+    ends,
+    assertPhoneAlerts(guide, ["Yes, it does."]),
+    assertPreview(guide, "Yes, it does."),
+  ),
+);

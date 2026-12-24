@@ -221,7 +221,12 @@ function nukoRunHumanRepliesFromTurnItems(
   let labelledAnswer: ShownText | undefined;
   let textWithoutWorkAfter: ShownText | undefined;
   let lastText:
-    | { reply: ShownText; thenNoted: boolean; fuller: ReadonlyArray<ShownText> }
+    | {
+        reply: ShownText;
+        thenNoted: boolean;
+        thenHeWrote: boolean;
+        fuller: ReadonlyArray<ShownText>;
+      }
     | undefined;
   const showFullerTexts = () => lastText?.fuller.forEach((text) => answered.add(text));
   for (const [index, item] of items.entries()) {
@@ -234,6 +239,7 @@ function nukoRunHumanRepliesFromTurnItems(
         answerIsCommentary = false;
       }
       answersSomeone = true;
+      if (lastText !== undefined) lastText.thenHeWrote = true;
       gaveLabelledAnswer = false;
       labelledAnswer = textWithoutWorkAfter = undefined;
       if (isWrittenByOwner(item)) sentSinceHeWrote.clear();
@@ -270,7 +276,9 @@ function nukoRunHumanRepliesFromTurnItems(
       id: item.messageId,
       text,
       at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
-      ...(fuller[0] === undefined ? {} : { fullAnswer: fuller[0].text }),
+      ...(isFuller && lastText?.thenHeWrote === false
+        ? { fullAnswer: nukoAlertTextOf(lastText.reply) }
+        : {}),
     };
     texts.push(reply);
     if (finalAnswerOnly) {
@@ -285,7 +293,7 @@ function nukoRunHumanRepliesFromTurnItems(
     if (gaveLabelledAnswer && !isLabelledAnswer) continue;
     gaveLabelledAnswer = isLabelledAnswer;
     answer = reply;
-    if (answersSomeone) lastText = { reply, thenNoted: false, fuller };
+    if (answersSomeone) lastText = { reply, thenNoted: false, thenHeWrote: false, fuller };
     answerIsCommentary = item.phase === "commentary";
   }
   showFullerTexts();
