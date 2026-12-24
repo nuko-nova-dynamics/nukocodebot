@@ -399,6 +399,14 @@ export const isRuleLine = (line: string): boolean => {
   return !/^#{1,6}\s/u.test(trimmed) && !/^[-*_]{3,}$/u.test(trimmed) && ruleKey(trimmed) !== "";
 };
 
+export const cardRules = (added: ReadonlyArray<string>) => ({
+  rules: [...new Set(added.filter(isRuleLine).map(ruleKey))],
+  asOneText: added
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .join(" "),
+});
+
 export interface PreferenceLine {
   readonly text: string;
   readonly byOwner: boolean;

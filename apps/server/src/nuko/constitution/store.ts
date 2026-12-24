@@ -21,6 +21,7 @@ import {
   type AttestationSource,
   type AttestedRuleRecord,
   type AttestedRuleScope,
+  cardRules,
   carriesText,
   clipRuleEntry,
   extractPreferenceRules,
@@ -291,6 +292,7 @@ function makeInternalConstitutionStore(
   let key = options.signingKey ?? NodeCrypto.randomBytes(32);
   const rules = new Map<string, AttestedRuleRecord>();
   const attestedPreferences = new Map<ThreadId, string>();
+  const rulesByEarlierCopy = new Map<string, ReadonlyArray<string>>();
   const bundles = new Map<ThreadId, StoredThreadBundle>();
   const seenPeerSignatures = new Map<string, { workerThreadId: ThreadId; expiresAtMs: number }>();
   const bundleLock = Semaphore.makeUnsafe(1);
@@ -404,20 +406,9 @@ function makeInternalConstitutionStore(
     return false;
   };
 
-  const sharedRulesIn = (text: string): ReadonlyArray<AttestedRuleRecord> | undefined => {
-    const left = ruleKey(text);
-    if (left === "") return [];
-    for (const record of rules.values()) {
-      if (record.scope !== "shared" || !`${left} `.startsWith(`${record.text} `)) continue;
-      const rest = sharedRulesIn(left.slice(record.text.length));
-      if (rest !== undefined) return [record, ...rest];
-    }
-    return undefined;
-  };
-
   const isRetiredRuleCopy = (text: string): boolean =>
-    !isAttestedSharedRule(text) &&
-    sharedRulesIn(text)?.some(({ status }) => status === "tombstoned") === true;
+    isTombstonedRule(text) ||
+    rulesByEarlierCopy.get(ruleKey(text))?.some((rule) => isTombstonedRule(rule)) === true;
 
   const readPreferenceLines = (
     botThreadId: ThreadId,
@@ -1026,6 +1017,16 @@ function makeInternalConstitutionStore(
         createdAtMs: row.created_at_ms,
         updatedAtMs: row.updated_at_ms,
       });
+    }
+    const sharedCards = yield* sql<{ readonly base_text: string; readonly proposed_text: string }>`
+      SELECT base_text, proposed_text FROM nuko_instruction_proposals
+      WHERE for_all_bots = 1 AND status = 'applied'
+    `.pipe(Effect.orElseSucceed(() => []));
+    rulesByEarlierCopy.clear();
+    for (const card of sharedCards) {
+      const { added } = lineDiff(lines(card.base_text), lines(card.proposed_text));
+      const { rules: ofCard, asOneText } = cardRules(added);
+      rulesByEarlierCopy.set(ruleKey(asOneText), ofCard);
     }
     const prefRows = yield* sql<{ readonly bot_thread_id: string; readonly text: string }>`
       SELECT bot_thread_id, text FROM nuko_attested_preferences

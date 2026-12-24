@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-import { isRuleLine, ruleKey } from "../constitution/lineage.ts";
+import { cardRules } from "../constitution/lineage.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import type * as BotMemory from "../memory/BotMemory.ts";
@@ -14,9 +14,7 @@ import { graphitiSaveEpisodeId, SHARED_GROUP, SHARED_SAYS } from "../memory/grap
 import { hindsightDocumentId } from "../memory/hindsight.ts";
 import { findSave, insertSave, type ProposalRow, type SaveRow } from "./store.ts";
 
-export const nukoSharedRules = (added: ReadonlyArray<string>): ReadonlyArray<string> => [
-  ...new Set(added.filter(isRuleLine).map(ruleKey)),
-];
+export const nukoSharedRules = (added: ReadonlyArray<string>) => cardRules(added).rules;
 
 const addedBy = (row: Pick<ProposalRow, "base_text" | "proposed_text">) =>
   lineDiff(lines(row.base_text), lines(row.proposed_text)).added;
@@ -36,16 +34,11 @@ export const ensureRuleCopies = Effect.fn("RuleCopies.ensure")(function* (
     inForce: ReadonlySet<string>,
   ) {
     const added = addedBy(row);
-    const rules = nukoSharedRules(added).filter((rule) => inForce.has(rule));
+    const { rules: ofCard, asOneText } = cardRules(added);
+    const rules = ofCard.filter((rule) => inForce.has(rule));
     if (rules.length === 0) return;
-    const allLinesAsOneText = added
-      .map((line) => line.trim())
-      .filter((line) => line !== "")
-      .join(" ");
     const document =
-      hindsightBank === undefined
-        ? null
-        : yield* hindsightDocumentId(hindsightBank, allLinesAsOneText);
+      hindsightBank === undefined ? null : yield* hindsightDocumentId(hindsightBank, asOneText);
     const adopt = (saveId: string, destinations: ReadonlyArray<EngineName>) =>
       insertSave(sql, {
         save_id: saveId,
@@ -67,18 +60,35 @@ export const ensureRuleCopies = Effect.fn("RuleCopies.ensure")(function* (
           replace(evidence_json, '"bot-memory:shared"', json_quote(${row.proposal_id})),
           json_quote(${document ?? "bot-memory:shared"}), json_quote(${row.proposal_id})
         )
-        WHERE bot_thread_id = ${row.bot_thread_id} AND claim = ${allLinesAsOneText}
+        WHERE bot_thread_id = ${row.bot_thread_id} AND claim = ${asOneText}
       `;
     }
-    if (yield* hasTable("nuko_memory_content_hashes")) {
-      const idStart = graphitiSaveEpisodeId(ThreadId.make(row.bot_thread_id), "");
-      const body = ` ${SHARED_SAYS}${allLinesAsOneText}`;
-      const episodes = yield* sql<{ readonly id: string }>`
-        SELECT DISTINCT episode_id AS id FROM nuko_memory_content_hashes
-        WHERE group_name = ${SHARED_GROUP} AND substr(body, -length(${body})) = ${body}
-      `;
-      for (const { id } of episodes)
-        if (id.startsWith(idStart)) yield* adopt(id.slice(idStart.length), ["graphiti"]);
+    const body = ` ${SHARED_SAYS}${asOneText}`;
+    const isThisCopy = sql`substr(body, -length(${body})) = ${body}`;
+    const sent = (yield* hasTable("nuko_memory_episode_refs"))
+      ? yield* sql<{ readonly id: string }>`
+          WITH held AS (
+            SELECT episode_id AS id FROM nuko_memory_content_hashes
+            WHERE group_name = ${SHARED_GROUP} AND ${isThisCopy}
+          )
+          SELECT id FROM held
+          UNION SELECT ref_episode_id FROM nuko_memory_episode_refs
+          WHERE group_name = ${SHARED_GROUP} AND graphiti_episode_id IN (SELECT id FROM held)
+        `
+      : [];
+    const waiting = (yield* hasTable("nuko_memory_outbox"))
+      ? yield* sql<{ readonly id: string }>`
+          SELECT id FROM (
+            SELECT id, json_extract(item_json, '$.body') AS body FROM nuko_memory_outbox
+            WHERE engine = 'Graphiti' AND key = ${SHARED_GROUP}
+          ) WHERE ${isThisCopy}
+        `
+      : [];
+    const idStart = graphitiSaveEpisodeId(ThreadId.make(row.bot_thread_id), "");
+    for (const { id } of [...sent, ...waiting]) {
+      const saveId = id.slice(idStart.length);
+      const isAnotherSave = (yield* findSave(sql, saveId)) !== null;
+      if (id.startsWith(idStart) && !isAnotherSave) yield* adopt(saveId, ["graphiti"]);
     }
   });
   yield* sql.withTransaction(
@@ -165,33 +175,39 @@ export const makeRuleCopies = <E>(options: {
   });
 
   const sharingBotIsGone = () => Effect.void;
-  const keepRulesInForce = Effect.fnUntraced(function* (
-    row: SaveRow,
-    rules: ReadonlyArray<string>,
-  ) {
+  const giveRulesInForceTheirOwnCopy = Effect.fnUntraced(function* (row: SaveRow) {
     const store = activeConstitutionStore();
-    if (Option.isNone(memory)) return;
+    const rules = row.text.split("\n");
+    const retired = rules.filter((rule) => !store.isAttestedSharedRule(rule));
+    if (Option.isNone(memory) || retired.length === rules.length) return;
+    const proposalId = row.rule_proposal_id ?? row.save_id;
     for (const [index, text] of rules.entries()) {
-      if (!store.isAttestedSharedRule(text)) continue;
-      const copy = copyOf(row.rule_proposal_id ?? row.save_id, row.bot_thread_id, text, index);
-      if ((yield* findSave(sql, copy.saveId)) !== null) continue;
+      if (retired.includes(text)) continue;
+      const copy = copyOf(proposalId, row.bot_thread_id, text, index);
+      if ((yield* findSave(sql, copy.saveId)) === null) yield* record(copy);
       yield* send(memory.value, copy).pipe(
-        Effect.andThen(record(copy)),
         Effect.catchTags({ NukoMemoryBankDenied: sharingBotIsGone }),
       );
     }
+    yield* sql`
+      UPDATE nuko_memory_saves SET text = ${retired.join("\n")}
+      WHERE rule_proposal_id = ${proposalId} AND text = ${row.text}
+    `;
   });
 
   const oneAtATime = Semaphore.makeUnsafe(1);
   const forgetRetired = Effect.gen(function* () {
-    const copies = yield* sql<SaveRow>`
-      SELECT * FROM nuko_memory_saves
+    const copies = yield* sql<Pick<SaveRow, "save_id">>`
+      SELECT save_id FROM nuko_memory_saves
       WHERE rule_proposal_id IS NOT NULL AND status != 'removed'
     `;
-    for (const row of copies) {
-      const rules = row.text.split("\n");
-      if (!rules.some((rule) => activeConstitutionStore().isTombstonedRule(rule))) continue;
-      yield* keepRulesInForce(row, rules).pipe(
+    for (const { save_id } of copies) {
+      const row = yield* findSave(sql, save_id);
+      const isRetired = row?.text
+        .split("\n")
+        .some((rule) => activeConstitutionStore().isTombstonedRule(rule));
+      if (row === null || isRetired !== true) continue;
+      yield* giveRulesInForceTheirOwnCopy(row).pipe(
         Effect.andThen(removeSave(row)),
         Effect.ignoreCause({ log: true }),
       );
