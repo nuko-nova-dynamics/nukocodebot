@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { type ChangedFile, findViolations } from "./upstream-guard.ts";
+import { type ChangedFile, findViolations, patchesByHeader, patchOf } from "./upstream-guard.ts";
 
 const UPSTREAM_FILE = "apps/server/src/environmentTheme.ts";
 const upstream = new Set([
@@ -174,5 +174,35 @@ describe("upstream guard", () => {
     const body =
       "Upstream-guard-waiver: marker catch-up PR\nUpstream-guard-waiver: evals comment edit";
     expect(findViolations(changed, upstream, body)).toEqual([]);
+  });
+
+  it("splits one diff into each file's own patch", () => {
+    const section = (path: string, ...lines: ReadonlyArray<string>) =>
+      [`diff --git a/${path} b/${path}`, "@@ -1 +1 @@", ...lines, ""].join("\n");
+    const quoting = section("a b.ts", "+diff --git a/x b/x", " diff --git a/y b/y");
+    const removedLink = section("link", "-target");
+    const addedFile = section("link", "+text");
+    const last = section("z.ts", "+last");
+    expect([...patchesByHeader(quoting + removedLink + addedFile + last)]).toEqual([
+      ["diff --git a/a b.ts b/a b.ts", quoting],
+      ["diff --git a/link b/link", removedLink + addedFile],
+      ["diff --git a/z.ts b/z.ts", last],
+    ]);
+    expect(patchesByHeader("").size).toBe(0);
+  });
+
+  it("keeps a file whose name is a pattern apart from the file it matches", () => {
+    const route = "diff --git a/[id].ts b/[id].ts\n@@ -0,0 +1 @@\n+export const a = 1;\n";
+    const table = "diff --git a/d.ts b/d.ts\n@@ -0,0 +1 @@\n+sql`CREATE TABLE nuko_x (id TEXT)`;\n";
+    const patches = patchesByHeader(route + table);
+    const changed = ["[id].ts", "d.ts"].map((path): ChangedFile => ({
+      status: "A",
+      path,
+      patch: patchOf(patches, path, () => expect.unreachable(`read ${path} on its own`)),
+    }));
+    expect(findViolations(changed, upstream, "")).toEqual([
+      { kind: "table", file: "d.ts", line: 1 },
+    ]);
+    expect(patchOf(patches, 'a "b".ts', () => "read on its own")).toBe("read on its own");
   });
 });
