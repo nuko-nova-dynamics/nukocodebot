@@ -29,6 +29,7 @@ import { FetchHttpClient } from "effect/http";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
@@ -92,6 +93,7 @@ import { routineParts, stripWebhookData } from "./checklist.ts";
 import { heartbeatLaunchParts } from "./heartbeat.ts";
 import { runHeartbeatProgram, SCRIPT_SKIP_REASON } from "../script/heartbeatTick.ts";
 import { lateRoutineSlot, routineSchedule } from "./missedSlot.ts";
+import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   activeOccurrences,
@@ -389,6 +391,7 @@ export const routineLaunches = Layer.effect(
     const projects = yield* ProjectService.ProjectService;
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const events = yield* RoutineEvents.RoutineEvents;
+    const continuationEnd = yield* makeRestartContinuationEnd;
     const serverStartedAt = DateTime.formatIso(yield* DateTime.now);
     const random = yield* SecureRandom.SecureRandom;
     const models = {
@@ -822,7 +825,7 @@ export const routineLaunches = Layer.effect(
         const started = leftLaunching.includes(occurrence)
           ? { ...occurrence, state: "running" as const }
           : occurrence;
-        if (yield* stillRunning(sql, threads, started, nowMs)) {
+        if (yield* stillRunning(threads, continuationEnd, started, nowMs)) {
           const reason = `The last run was still working.${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
@@ -1263,7 +1266,7 @@ export const routineLaunches = Layer.effect(
       ),
     });
   }),
-);
+).pipe(Layer.provide(EffectOutbox.layer));
 
 export const routineScheduledTasks = <E, R, E2, R2>(
   inner: Layer.Layer<ScheduledTaskService.ScheduledTaskService, E, R>,
