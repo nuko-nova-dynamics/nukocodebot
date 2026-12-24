@@ -1,3 +1,4 @@
+import { nukoLastReadOrdinal } from "../nuko/heldReports.ts"; // nuko:
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
@@ -122,7 +123,9 @@ export function providerThreadsRetiredByCompaction(
   for (const providerThread of roots) {
     // Imported, forked, and turn-0-rewound roots hold native history; pending reservations do not.
     const lastRunOrdinal =
-      providerThread.lastRunOrdinal ?? (providerThread.nativeThreadRef === null ? null : 0);
+      nukoLastReadOrdinal(projection.runs, providerThread) ?? // nuko:
+      providerThread.lastRunOrdinal ??
+      (providerThread.nativeThreadRef === null ? null : 0);
     if (lastRunOrdinal === null) continue;
     for (const [compactedId, ordinal] of compactedAt) {
       if (compactedId !== providerThread.id && ordinal > lastRunOrdinal) {
