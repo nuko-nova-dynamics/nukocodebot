@@ -845,14 +845,15 @@ export const make = Effect.gen(function* () {
       Effect.asVoid,
     );
 
+  // nuko: these two ask systemd anew each time: it can come back after a start without it.
   const isMovedCommand = (unit: string) => unit.startsWith(`t3code-${MOVED_COMMAND}-`);
 
   const movedCommandRuns = Effect.fn("agentScope.movedCommandRuns")(function* (unit: string) {
     if (!isMovedCommand(unit)) return false;
-    const scope = yield* systemd;
+    const systemctl = yield* resolve("systemctl", hostEnvironment);
     // Without an answer from systemd it counts as running, and the next check asks again.
-    if (scope === undefined) return true;
-    const state = yield* readScope(scope.systemctl, unit);
+    if (systemctl === null) return true;
+    const state = yield* readScope(systemctl, unit);
     return (
       state === undefined ||
       (state.loadState === "loaded" && state.activeState === "active" && state.populated !== false)
@@ -860,9 +861,9 @@ export const make = Effect.gen(function* () {
   });
 
   const stopMovedCommand = Effect.fn("agentScope.stopMovedCommand")(function* (unit: string) {
-    const scope = yield* systemd;
-    if (scope === undefined || !isMovedCommand(unit)) return;
-    yield* run(scope.systemctl, ["--user", "stop", "--no-block", unit]);
+    const systemctl = yield* resolve("systemctl", hostEnvironment);
+    if (systemctl === null || !isMovedCommand(unit)) return;
+    yield* run(systemctl, ["--user", "stop", "--no-block", unit]);
   });
 
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {

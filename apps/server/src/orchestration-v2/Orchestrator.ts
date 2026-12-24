@@ -21967,7 +21967,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
     const [command] = args;
     const dispatch = dispatchCommandWithReceipt(...args).pipe(
-      Effect.tap(() => Effect.sync(() => nukoStopKeptCommands(command))), // nuko:
+      Effect.tap((result) => Effect.sync(() => nukoStopKeptCommands(command, result))), // nuko:
     );
     if (command.type !== "thread.stop" && command.type !== "thread.workspace.move") return dispatch;
     return dispatch.pipe(
