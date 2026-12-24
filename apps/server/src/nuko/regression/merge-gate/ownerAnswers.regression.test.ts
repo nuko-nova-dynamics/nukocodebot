@@ -74,46 +74,48 @@ const statusAfter = (
   );
 
 // Regression for d991b7afd64
-it.effect("d991b7afd64 the check waits for an answer to everything the owner wrote since the job", () =>
-  ordered((world) =>
-    Effect.gen(function* () {
-      yield* world.says("bot", harbor, "turn-3", "Don't merge it.", pm(4));
-      const first = yield* world.checkWith(checkout);
-      assert.isFalse(first.autoMerge);
-      assert.include(first.next, "Do not ask Alex yet");
-      assert.deepStrictEqual(
-        first.ownerSaid?.map(({ text }) => text),
-        [ORDER, "New menu for the cafe site."],
-      );
-      const answers = first.ownerSaid!.map(({ messageId }) => ({
-        messageId,
-        means: "nothing" as const,
-      }));
-      const passed = yield* world.checkWith(checkout, answers);
-      assert.isTrue(passed.autoMerge);
-      assert.include(passed.next, `It rests on this: He wrote on Dec 23, 3:00 PM ET`);
-      assert.include(passed.next, ORDER);
+it.effect(
+  "d991b7afd64 the check waits for an answer to everything the owner wrote since the job",
+  () =>
+    ordered((world) =>
+      Effect.gen(function* () {
+        yield* world.says("bot", harbor, "turn-3", "Don't merge it.", pm(4));
+        const first = yield* world.checkWith(checkout);
+        assert.isFalse(first.autoMerge);
+        assert.include(first.next, "Do not ask Alex yet");
+        assert.deepStrictEqual(
+          first.ownerSaid?.map(({ text }) => text),
+          [ORDER, "New menu for the cafe site."],
+        );
+        const answers = first.ownerSaid!.map(({ messageId }) => ({
+          messageId,
+          means: "nothing" as const,
+        }));
+        const passed = yield* world.checkWith(checkout, answers);
+        assert.isTrue(passed.autoMerge);
+        assert.include(passed.next, `It rests on this: He wrote on Dec 23, 3:00 PM ET`);
+        assert.include(passed.next, ORDER);
 
-      const oneShort = yield* world.checkWith(checkout, answers.slice(1));
-      assert.isFalse(oneShort.autoMerge);
-      assert.deepStrictEqual(
-        oneShort.ownerSaid?.map(({ text }) => text),
-        [ORDER],
-      );
-      const ofABot = { messageId: MessageId.make("message-3"), means: "nothing" as const };
-      const strange = yield* world.checkWith(checkout, [...answers, ofABot]);
-      assert.isFalse(strange.autoMerge);
-      assert.lengthOf(strange.ownerSaid ?? [], 2);
+        const oneShort = yield* world.checkWith(checkout, answers.slice(1));
+        assert.isFalse(oneShort.autoMerge);
+        assert.deepStrictEqual(
+          oneShort.ownerSaid?.map(({ text }) => text),
+          [ORDER],
+        );
+        const ofABot = { messageId: MessageId.make("message-3"), means: "nothing" as const };
+        const strange = yield* world.checkWith(checkout, [...answers, ofABot]);
+        assert.isFalse(strange.autoMerge);
+        assert.lengthOf(strange.ownerSaid ?? [], 2);
 
-      yield* world.says("owner", harbor, "turn-4", "Please hold off on merging.", pm(5));
-      const late = yield* world.checkWith(checkout, answers);
-      assert.isFalse(late.autoMerge);
-      assert.deepStrictEqual(
-        late.ownerSaid?.map(({ text }) => text),
-        ["Please hold off on merging."],
-      );
-    }),
-  ),
+        yield* world.says("owner", harbor, "turn-4", "Please hold off on merging.", pm(5));
+        const late = yield* world.checkWith(checkout, answers);
+        assert.isFalse(late.autoMerge);
+        assert.deepStrictEqual(
+          late.ownerSaid?.map(({ text }) => text),
+          ["Please hold off on merging."],
+        );
+      }),
+    ),
 );
 
 // Regression for d991b7afd64
@@ -194,47 +196,51 @@ it.effect("d991b7afd64 an approval quotes the yes it rests on and the refusal it
 );
 
 // Regression for d991b7afd64
-it.effect("d991b7afd64 a message queued before the worker started counts, an older one does not", () =>
-  inStore((world) =>
-    Effect.gen(function* () {
-      yield* world.says("owner", harbor, "turn-0", "Don't merge the old job.", pm(2));
-      yield* world.says("owner", harbor, "turn-1", ORDER, pm(3));
-      yield* world.says("owner", harbor, "turn-queued", "Don't merge it yet.", pm(3, 1));
-      yield* world.whileStillRunning(
-        "turn-1",
-        world.messages(checkout, "Checkout totals", pm(3, 5)),
-      );
-      yield* wakes(world);
-      const { ownerSaid } = yield* world.checkWith(checkout);
-      assert.deepStrictEqual(
-        ownerSaid?.map(({ text }) => text),
-        [ORDER, "Don't merge it yet."],
-      );
-    }),
-  ),
+it.effect(
+  "d991b7afd64 a message queued before the worker started counts, an older one does not",
+  () =>
+    inStore((world) =>
+      Effect.gen(function* () {
+        yield* world.says("owner", harbor, "turn-0", "Don't merge the old job.", pm(2));
+        yield* world.says("owner", harbor, "turn-1", ORDER, pm(3));
+        yield* world.says("owner", harbor, "turn-queued", "Don't merge it yet.", pm(3, 1));
+        yield* world.whileStillRunning(
+          "turn-1",
+          world.messages(checkout, "Checkout totals", pm(3, 5)),
+        );
+        yield* wakes(world);
+        const { ownerSaid } = yield* world.checkWith(checkout);
+        assert.deepStrictEqual(
+          ownerSaid?.map(({ text }) => text),
+          [ORDER, "Don't merge it yet."],
+        );
+      }),
+    ),
 );
 
 // Regression for d991b7afd64
-it.effect("d991b7afd64 a fix that came out of the job waits with it, also after its own follow-up", () =>
-  ordered((world) =>
-    Effect.gen(function* () {
-      const fix = ThreadId.make("worker-fix");
-      yield* world.says("owner", harbor, "turn-3", REFUSAL, pm(4));
-      yield* world.says("bot", harbor, "turn-4", "Found one more.", pm(5), {
-        senderThreadId: checkout,
-      });
-      yield* world.messages(fix, "Round the tax line", pm(5, 1));
-      yield* world.says("owner", harbor, "turn-5", "Round it up.", pm(6));
-      yield* world.messages(fix, "Round the tax line", pm(6, 1));
-      yield* wakes(world);
-      const statusWhenAbout = (job: ThreadId) =>
-        world
-          .check(fix, undefined, reading({ [REFUSAL]: { means: "otherJob", job } }))
-          .pipe(Effect.map(({ grantStatus }) => grantStatus));
-      assert.strictEqual(yield* statusWhenAbout(checkout), "withheld");
-      assert.strictEqual(yield* statusWhenAbout(menu), "owner_task");
-    }),
-  ),
+it.effect(
+  "d991b7afd64 a fix that came out of the job waits with it, also after its own follow-up",
+  () =>
+    ordered((world) =>
+      Effect.gen(function* () {
+        const fix = ThreadId.make("worker-fix");
+        yield* world.says("owner", harbor, "turn-3", REFUSAL, pm(4));
+        yield* world.says("bot", harbor, "turn-4", "Found one more.", pm(5), {
+          senderThreadId: checkout,
+        });
+        yield* world.messages(fix, "Round the tax line", pm(5, 1));
+        yield* world.says("owner", harbor, "turn-5", "Round it up.", pm(6));
+        yield* world.messages(fix, "Round the tax line", pm(6, 1));
+        yield* wakes(world);
+        const statusWhenAbout = (job: ThreadId) =>
+          world
+            .check(fix, undefined, reading({ [REFUSAL]: { means: "otherJob", job } }))
+            .pipe(Effect.map(({ grantStatus }) => grantStatus));
+        assert.strictEqual(yield* statusWhenAbout(checkout), "withheld");
+        assert.strictEqual(yield* statusWhenAbout(menu), "owner_task");
+      }),
+    ),
 );
 
 // Regression for d991b7afd64
