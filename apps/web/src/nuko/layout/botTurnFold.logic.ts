@@ -86,15 +86,13 @@ function botTurnDurationMs(
     const elapsed = Date.parse(latestRun.completedAt) - Date.parse(latestRun.startedAt);
     if (Number.isFinite(elapsed)) return Math.max(0, elapsed);
   }
-  const startLoaded = entries.some(
-    (entry) =>
-      (entry.kind === "message" &&
-        entry.message.role === "user" &&
-        entry.message.runId === runId) ||
-      (entry.kind === "work" &&
-        entry.entry.itemType === "notification" &&
-        entry.entry.runId === runId),
-  );
+  const first = entries.find((entry) => entryRunId(entry) === runId);
+  const startLoaded =
+    first?.kind === "message"
+      ? first.message.role === "user" &&
+        first.message.inputIntent !== "steer" &&
+        first.message.inputIntent !== "promoted_queued_to_steer"
+      : first?.kind === "work" && first.entry.itemType === "notification";
   if (!startLoaded) return null;
   let start = Number.POSITIVE_INFINITY;
   let end = Number.NEGATIVE_INFINITY;
@@ -222,11 +220,16 @@ export function nukoFoldBotTurns(
   // Each fold sits where its turn's own lines start: before the first line of the run that is
   // not the user's message, or after the user's message when the turn drew nothing else.
   const anchors = new Map<number, BotTurnFoldRow[]>();
+  const pageRuns = new Map(
+    input.timelineEntries.flatMap((entry) =>
+      entry.kind === "html-render" ? [[entry.id, entryRunId(entry)] as const] : [],
+    ),
+  );
   for (const [runId, group] of folds) {
     let first = -1;
     let lastOfRun = -1;
     for (const [index, row] of rows.entries()) {
-      if (rowRunId(row) !== runId) continue;
+      if ((rowRunId(row) ?? pageRuns.get(row.id)) !== runId) continue;
       lastOfRun = index;
       if (first < 0 && !(row.kind === "message" && row.message.role === "user")) first = index;
     }

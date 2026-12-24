@@ -1,6 +1,7 @@
 import {
   botChatRunIds,
   botFinalAnswerOnlyRunIds,
+  nukoPrivateUntilJoined,
   EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
@@ -488,7 +489,11 @@ describe("nukoExtractPeerChat", () => {
       "old-listed",
       "shown",
     ]);
-    expect([...botFinalAnswerOnlyRunIds(projection)]).toEqual(["answer-only", "joined"]);
+    expect([...botFinalAnswerOnlyRunIds(projection)]).toEqual([
+      "answer-only",
+      "joined",
+      nukoPrivateUntilJoined("joined"),
+    ]);
   });
 
   describe("a wake that reports the owner's work together with a private turn's", () => {
@@ -648,6 +653,52 @@ describe("nukoExtractPeerChat", () => {
             join("owner-join-2", 6),
           ]),
         ).toEqual(new Set(["answer"]));
+      }
+    });
+
+    it("#55 hides all a private turn wrote before the owner joined it, also its last text", () => {
+      const recorded = {
+        messages: [],
+        runs: [{ id: rWake, nukoVisibility: "owner" as const, nukoOwnerJoinedItemId: "join" }],
+      };
+      const onlyInItsMessages = {
+        messages: [{ id: "join", role: "user", runId: rWake, createdBy: "user" }],
+        runs: [{ id: rWake, nukoVisibility: "private" as const }],
+      };
+      const fromStudio: NukoPeerScanEntry = {
+        ...wakeStart,
+        creationSource: "mcp",
+        senderThreadId: studioId,
+      };
+      const shownIn = (
+        joined: Parameters<typeof botChatRunIds>[0],
+        start: NukoPeerScanEntry,
+        entries: NukoPeerScanEntry[],
+      ) => {
+        const peer = nukoExtractPeerChat([start, ...entries], {
+          activeRunId: null,
+          knownHumanChatRunIds: botChatRunIds(joined),
+          finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds(joined),
+        });
+        return new Set([...peer.humanFinalReplyIds, ...peer.humanAnsweredReplyIds]);
+      };
+      const ownerJoin: NukoPeerScanEntry = {
+        kind: "user",
+        id: "join",
+        messageId: "join",
+        runId: rWake,
+        text: "Any news?",
+        createdAt: at(4),
+        createdBy: "user",
+      };
+      for (const phase of ["final_answer", undefined] as const) {
+        const before = reply("private", 3, "The card was declined again.", phase);
+        const after = reply("after", 5, "All is paid.", phase);
+        for (const joined of [recorded, onlyInItsMessages])
+          for (const start of [wakeStart, fromStudio]) {
+            expect(shownIn(joined, start, [before, ownerJoin])).toEqual(new Set());
+            expect(shownIn(joined, start, [before, ownerJoin, after])).toEqual(new Set(["after"]));
+          }
       }
     });
 

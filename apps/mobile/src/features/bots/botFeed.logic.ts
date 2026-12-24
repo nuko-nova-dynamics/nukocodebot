@@ -6,6 +6,7 @@ import {
   nukoCardAnswerScan,
   nukoExtractPeerChat,
   nukoOutboundHandoffText,
+  nukoProgressLine,
   nukoSamePeerChatMarker,
   type NukoPeerChatMarker,
   type NukoPeerConversation,
@@ -219,27 +220,6 @@ function replyIsStreaming(feed: ReadonlyArray<ThreadFeedEntry>, activeRunId: str
     latest.message.runId === activeRunId &&
     latest.message.streaming
   );
-}
-
-/** Text from before the user's latest message is an answer the chat shows, not progress. */
-function progressLine(
-  feed: ReadonlyArray<ThreadFeedEntry>,
-  activeRunId: string | null,
-): string | undefined {
-  const progress = feed.findLast(
-    (entry) =>
-      entry.type === "message" &&
-      entry.message.runId === activeRunId &&
-      (entry.message.role === "user" || entry.message.text.trim() !== ""),
-  );
-  if (progress?.type !== "message" || progress.message.role !== "assistant") return undefined;
-  return progress.message.text
-    .trim()
-    .split("\n")
-    .findLast((line) => line.trim() !== "")
-    ?.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replaceAll("`", "")
-    .trim();
 }
 
 /**
@@ -708,7 +688,8 @@ export function createBotFeedDeriver() {
       }
     }
     const developerView = input.developerView === true;
-    const peer = nukoExtractPeerChat(toPeerScanEntries(feed), {
+    const scanEntries = toPeerScanEntries(feed);
+    const peer = nukoExtractPeerChat(scanEntries, {
       activeRunId,
       finalAnswerOnlyRunIds: input.finalAnswerOnlyRunIds,
       homeEnvironmentId: input.homeEnvironmentId,
@@ -897,7 +878,7 @@ export function createBotFeedDeriver() {
       failed: !running && input.latestRun?.status === "failed",
       awaitingUser: input.awaitingUser,
       replying: chatRunId !== null && replyIsStreaming(feed, chatRunId),
-      progressLine: chatRunId === null ? undefined : progressLine(feed, chatRunId),
+      progressLine: chatRunId === null ? undefined : nukoProgressLine(scanEntries, chatRunId),
       tools: chatRunId === null ? [] : runSteps(feed, chatRunId, resolve, true),
       sentToUser: feed.some(
         (entry) =>

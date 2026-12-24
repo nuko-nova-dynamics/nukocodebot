@@ -1,4 +1,11 @@
-import { MessageId, RunId, ScheduledTaskId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  MessageId,
+  nukoPrivateUntilJoined,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -98,7 +105,7 @@ describe("nukoBotLibrarySources", () => {
     },
   });
 
-  it("takes links only from replies shown in chat and folds card answers into the card", () => {
+  it("takes links only from replies shown in chat, also from the one before a card answer", () => {
     const shown = nukoBotLibrarySources(
       [
         user("ask", "chat-run", "user"),
@@ -132,8 +139,48 @@ describe("nukoBotLibrarySources", () => {
       true,
       null,
     );
-    expect(nukoBotLibraryItems(folded).map((e) => e.label)).toEqual(["the notes"]);
+    expect(nukoBotLibraryItems(folded).map((e) => e.label)).toEqual(["the plan", "the notes"]);
   });
+
+  it.each(["message", undefined] as const)(
+    "#55 keeps a private turn's links from before a card answer out (%s)",
+    (responseMode) => {
+      const card = {
+        item: {
+          ...base,
+          id: TurnItemId.make("item-card"),
+          runId: RunId.make("wake-run"),
+          type: "user_input_request" as const,
+          responseMode,
+          questionAnswer: { requestId: "req-1" },
+        },
+      };
+      const final = (id: string, text: string) => ({
+        item: { ...reply(id, "wake-run", text).item, phase: "final_answer" as const },
+      });
+      const note = final("note", "Private [bill](https://a.example/bill).");
+      const labels = (...after: ReadonlyArray<unknown>) =>
+        nukoBotLibraryItems(
+          nukoBotLibrarySources(
+            [
+              user("wake", "wake-run", "system"),
+              ...(responseMode === "message"
+                ? [card, note, user("async-answer:req-1", "wake-run", "user")]
+                : [note, card]),
+              ...after,
+            ] as never,
+            true,
+            null,
+            new Set(["wake-run"]),
+            new Set(["wake-run", nukoPrivateUntilJoined("wake-run")]),
+          ),
+        ).map((entry) => entry.label);
+      expect(labels()).toEqual([]);
+      expect(labels(final("after", "All in [the plan](https://a.example/plan)."))).toEqual([
+        "the plan",
+      ]);
+    },
+  );
 
   it("#178 keeps a mixed-origin wake's final answer after another turn's work", () => {
     const command = (id: string, runId: string) => ({

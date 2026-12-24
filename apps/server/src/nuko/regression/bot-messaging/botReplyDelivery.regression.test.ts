@@ -1102,7 +1102,7 @@ it.effect(
     return Effect.gen(function* () {
       yield* reply(threads);
       assert.deepStrictEqual(sent, []);
-      assert.include(toldBot[0]!.text, "Work that turn started still runs");
+      assert.include(toldBot[0]!.text, "Work that turn started still ran when it ended");
       assert.isUndefined(toldBot[0]!.nukoOwedTo);
     });
   },
