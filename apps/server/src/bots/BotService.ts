@@ -111,6 +111,7 @@ import {
   makeBotWakeBatch,
   type WakeBatch,
 } from "../nuko/botWakeBatch.ts"; // nuko:
+import { nukoWaitingUpdate } from "../nuko/waitingUpdate.ts";
 import { type WorkerRun, workerRunTold } from "../nuko/workerRunTold.ts";
 
 type WatchTarget = BotWatchTarget & {
@@ -901,12 +902,45 @@ const make = Effect.gen(function* () {
     return thread !== null && thread.archivedAt === null;
   });
 
+  const joinWaitingUpdate = Effect.fn("BotService.joinWaitingUpdate")(function* (
+    botThreadId: ThreadId,
+    batch: WakeBatch,
+  ) {
+    const commandId = CommandId.make(`bot-wake-join:${batch.id}`);
+    const waiting = yield* nukoWaitingUpdate(threads, botThreadId);
+    yield* wakeBatch.forgetSentExcept(botThreadId, waiting?.batchId);
+    const joined = yield* threads.hasAcceptedReceipt(commandId);
+    if (waiting === undefined || (!joined && batch.alone === true)) return joined;
+    const now = yield* Clock.currentTimeMillis;
+    if (!joined) {
+      const extended = yield* wakeBatch.extended(waiting.batchId, batch.id);
+      if (extended === undefined) return false;
+      const accepted = yield* threads
+        .dispatch({
+          type: "queued-run.edit",
+          commandId,
+          threadId: botThreadId,
+          runId: waiting.runId,
+          text: extended.text,
+          nukoNotification: extended.notification,
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.catchTags({ OrchestratorCommandRejectedError: () => Effect.succeed(false) }),
+        );
+      if (!accepted) return false;
+    }
+    yield* wakeBatch.joined(batch.id, waiting.batchId, now);
+    return true;
+  });
+
   const deliverWake = Effect.fn("BotService.deliverWake")(function* (
     botThreadId: ThreadId,
     batch: WakeBatch,
   ) {
     const shell = yield* threads.getThreadShell(botThreadId);
     if (shell !== null && shell.deletedAt === null) {
+      if (yield* joinWaitingUpdate(botThreadId, batch)) return;
       yield* threads.sendToThread({
         projectId: shell.projectId,
         commandId: CommandId.make(`bot-wake:${batch.id}`),
@@ -1057,7 +1091,10 @@ const make = Effect.gen(function* () {
           const { hold, urgent } = yield* holdFor(input, now);
           yield* wakeBatch.queue(
             input.botThreadId,
-            input,
+            {
+              ...input,
+              needsYou: input.urgent === true && input.notification.outcome !== "completed",
+            },
             now,
             hold,
             input.worker?.phase === "end" ? input.worker : undefined,

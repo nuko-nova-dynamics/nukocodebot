@@ -134,15 +134,27 @@ const layerBots = BotService.layer.pipe(
   ),
 );
 
-export const linkedTurnEnds = (bot: ThreadId, there: string, thread = linkedBot(bot)): Steps =>
+type Threads = ThreadManagementService.ThreadManagementServiceShape;
+export const linkedTurnEnds = (
+  bot: ThreadId,
+  there: string,
+  thread = linkedBot(bot),
+  {
+    outcome = "completed",
+    seen = (threads) => threads,
+  }: {
+    readonly outcome?: "completed" | "failed";
+    readonly seen?: (threads: Threads) => Threads;
+  } = {},
+): Steps =>
   Story.perform(
     `linked turn ${there} ends`,
     Effect.flatMap(BotService.BotService, (bots) =>
       bots.wakeLinkedLaunch({
         botThreadId: bot,
         key: `["${mac}","${thread}","${bot}","run:${there}"]`,
-        text: `Watch update. ${there} completed.`,
-        notification: { source: { kind: "system" }, outcome: "completed", summary: there },
+        text: `Watch update. ${there} ${outcome}.`,
+        notification: { source: { kind: "system" }, outcome, summary: there },
         ends: [],
         worker: {
           environmentId: mac,
@@ -154,6 +166,7 @@ export const linkedTurnEnds = (bot: ThreadId, there: string, thread = linkedBot(
     ).pipe(
       Effect.provide(layerBots),
       Effect.provideService(BotWakeBatchWindowMs, 0),
+      Effect.updateService(ThreadManagementService.ThreadManagementService, seen),
       Effect.scoped,
     ),
   );

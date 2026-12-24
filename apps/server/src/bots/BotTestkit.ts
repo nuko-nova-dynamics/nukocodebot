@@ -150,6 +150,7 @@ export const makeOrchestration = () => {
         }),
     }),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
+      hasAcceptedReceipt: () => Effect.succeed(false),
       getThreadShell: (threadId) => Effect.succeed((threads.get(threadId) ?? null) as never),
       getThreadRecords: (_threadId, _fields, filter) => {
         const ids = filter?.runIds ?? filter?.messageRunIds;
