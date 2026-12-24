@@ -30,6 +30,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoGoalSecretRefusal } from "./botGoals.ts";
+import { nukoNeedsOwnersTurn } from "./answersOwnTurn.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
 import { renderOwnerText } from "./owner.ts";
 import { resolveServerProtectedFolders } from "./fileRead/serverProtectedFolders.ts";
@@ -213,16 +214,18 @@ export const nukoBotGoalsUpdateAction = Effect.fn("Nuko.botGoalsUpdate")(functio
   const protectedPaths = Option.isSome(serverConfig)
     ? yield* Effect.promise(() => resolveServerProtectedFolders(serverConfig.value))
     : [];
+  const request = { params, goals: shell.botConfig.goals ?? [], at, newId, protectedPaths };
   const edit = nukoBotGoalToolEdit({
-    params,
-    goals: shell.botConfig.goals ?? [],
+    ...request,
     byOwner: turn.byOwner,
     mixed: turn.someByOwner && !turn.byOwner,
-    at,
-    newId,
-    protectedPaths,
   });
-  if (typeof edit === "string") return yield* failure(edit);
+  if (typeof edit === "string") {
+    const takesTheOwner = typeof nukoBotGoalToolEdit({ ...request, byOwner: true }) !== "string";
+    return yield* failure(
+      takesTheOwner ? yield* nukoNeedsOwnersTurn(threads, callerId, edit) : edit,
+    );
+  }
   yield* threads
     .dispatch({
       type: "thread.metadata.update",
