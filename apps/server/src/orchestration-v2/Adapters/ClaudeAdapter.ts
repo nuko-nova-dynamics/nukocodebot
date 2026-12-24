@@ -3127,7 +3127,9 @@ export function makeClaudeQueryOptions(input: {
   // Ordinary sessions still let Claude report a bare --plugin-dir as missing its path.
   if (!noTools && launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
   // nuko: Claude still loads a config named on its command line in strict mode.
-  if (input.strictMcpConfig === true) delete extraArgs["mcp-config"];
+  if (input.strictMcpConfig === true) {
+    for (const flag of ["mcp-config", "strict-mcp-config"]) delete extraArgs[flag];
+  }
   // nuko: a run given no tools (the morning brief) keeps none, whatever launch arguments add.
   if (noTools) {
     for (const flag of [

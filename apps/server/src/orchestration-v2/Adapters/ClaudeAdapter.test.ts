@@ -1442,7 +1442,10 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         let pluginScans = 0;
         const h = yield* makeClaudeHarness({
           threadId: ThreadId.make("thread-claude-brief-run-turn"),
-          settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: `--plugin-dir ${pluginPath}` },
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            launchArgs: `--plugin-dir ${pluginPath} --strict-mcp-config`,
+          },
           runtimePolicy: { cwd },
           fileSystem: {
             ...fileSystem,
@@ -1493,6 +1496,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         assert.isUndefined(openedOptions?.mcpServers);
         assert.strictEqual(openedOptions?.strictMcpConfig, managedMcp ? undefined : true);
         assert.deepEqual(openedOptions?.disallowedTools, ["mcp__*"]);
+        assert.isUndefined(openedOptions?.extraArgs?.["strict-mcp-config"]);
         assert.isUndefined(openedOptions?.allowedTools);
         const settings = openedOptions?.settings;
         assert.isTrue(typeof settings === "object" && settings.disableAllHooks === true);
