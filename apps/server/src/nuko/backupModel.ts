@@ -36,7 +36,6 @@ import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
 import { nukoAnswersHeldByStop } from "./botChat/stopHeld.ts";
 import { nukoCopyBotTurn } from "./botTurnNote.ts";
 import { nukoHeldElsewhere } from "./heldReports.ts";
-import { nukoOwnersNextRun } from "./ownerRunsNext.ts";
 import { nukoHadSafetyStop } from "./safetyStop.ts";
 
 const latestCheck = (providers: ReadonlyArray<ServerProvider>) =>
@@ -180,7 +179,7 @@ const nukoBackupRetryCommandId = (runId: string) => CommandId.make(`nuko-backup:
 // backup before trying its main model again.
 const UNCONFIRMED_HOLD_MS = 10 * 60_000;
 
-type Dispatch = Orchestrator.OrchestratorV2["Service"]["dispatch"];
+type Engine = Pick<Orchestrator.OrchestratorV2["Service"], "dispatch" | "nukoStartQueue">;
 type Projections = Pick<
   ProjectionStore.ProjectionStoreV2["Service"],
   "findThread" | "getThreadRecords" | "listBots" | "hasRunInterruptRequest"
@@ -194,8 +193,9 @@ type Projections = Pick<
  */
 export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
   projections: Projections,
-  dispatch: Dispatch,
+  engine: Engine,
 ) {
+  const { dispatch } = engine;
   const registry = yield* Effect.serviceOption(ProviderRegistry);
   const settings = yield* Effect.serviceOption(ServerSettingsService);
 
@@ -301,40 +301,15 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     });
   });
 
-  const startWhatTheOwnerWroteUnlessTheBackupRuns = Effect.fn("Nuko.startWhatTheOwnerWrote")(
-    function* (threadId: ThreadId) {
-      const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
-        runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
-        includeLatestExecutedRun: true,
-      });
-      const failed = latestExecutedRun(runs);
-      if (failed?.status !== "failed") return;
-      const thread = yield* projections.findThread(threadId);
-      if (thread === null || !nukoBackupMayTake(thread, failed)) return;
-      const waitingForThatProvider = runs.filter(
-        (run) => run.status === "queued" && run.providerInstanceId === failed.providerInstanceId,
-      );
-      if (waitingForThatProvider.length === 0) return;
-      const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
-        messageIds: waitingForThatProvider.map((run) => run.userMessageId),
-      });
-      const next = nukoOwnersNextRun({ thread, runs: waitingForThatProvider, messages });
-      if (next === undefined) return;
-      yield* dispatch({
-        type: "queued-run.start",
-        commandId: CommandId.make(`nuko-owner-next:${failed.id}:${next.id}`),
-        threadId,
-        runId: next.id,
-      });
-    },
-  );
-
   const afterFailure = (threadId: ThreadId, runId: OrchestrationV2Run["id"]) =>
     retryOnBackup(threadId, runId).pipe(
       Effect.catchCause((cause) =>
         Effect.logInfo("A Bot's backup model step did not apply.", { threadId, cause }),
       ),
-      Effect.andThen(startWhatTheOwnerWroteUnlessTheBackupRuns(threadId)),
+      Effect.andThen(projections.findThread(threadId)),
+      Effect.flatMap((thread) =>
+        nukoIsBot(thread) ? engine.nukoStartQueue(threadId) : Effect.void,
+      ),
     );
 
   const afterRequeue = Effect.fn("Nuko.afterRequeue")(function* (threadId: ThreadId) {

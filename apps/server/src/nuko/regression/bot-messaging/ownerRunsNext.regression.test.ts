@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, EventId, ProviderInstanceId } from "@t3tools/contracts";
+import { CommandId, EventId, type ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -95,19 +95,38 @@ const assertTurnOfEachMessage = (expected: Readonly<Record<string, string>>) =>
     assert.deepEqual(Object.fromEntries(turns), expected);
   });
 
-const hasABackup = Story.perform(
-  "the Bot has a backup model",
-  Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
-    dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make("command:has-backup"),
-      threadId: bot,
-      nukoBotChain: {
-        backupModel: { instanceId: ProviderInstanceId.make("codex"), model: "backup" },
-      },
+const setsBackup = (backupModel: ModelSelection | null) =>
+  Story.perform(
+    backupModel === null ? "the owner removes the backup model" : "the Bot has a backup model",
+    Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
+      dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`command:backup:${backupModel?.model}`),
+        threadId: bot,
+        nukoBotChain: { backupModel },
+      }),
+    ),
+  );
+const hasABackup = setsBackup({ instanceId: ProviderInstanceId.make("codex"), model: "backup" });
+const turnsAutoResume = (autoResume: boolean) =>
+  Story.perform(
+    `auto-resume is ${autoResume ? "on" : "off"} for the limited turn`,
+    Effect.gen(function* () {
+      const { dispatch, getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+      const { runs, turnItems } = yield* getThreadProjection(bot);
+      const error = turnItems.find((item) => item.type === "error");
+      yield* dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`command:auto-resume:${autoResume}`),
+        threadId: bot,
+        limitRecovery: {
+          runId: runs[0]!.id,
+          resetAt: error?.type === "error" ? error.failure.resetAt! : "",
+          autoResume,
+        },
+      });
     }),
-  ),
-);
+  );
 const noProviderAnswersSoTheBackupDeclines = Story.perform(
   "the message came back to the queue, and the backup declines",
   Effect.gen(function* () {
@@ -116,7 +135,7 @@ const noProviderAnswersSoTheBackupDeclines = Story.perform(
     const requeued = runs.find(({ status }) => status === "queued")!;
     const backup = yield* makeNukoBackupModel(
       yield* ProjectionStore.ProjectionStoreV2,
-      orchestrator.dispatch,
+      orchestrator,
     );
     const step = yield* backup.onDomainEvent({
       id: EventId.make("event:requeued"),
@@ -303,8 +322,27 @@ describe("what the owner sent to a Bot whose turn for somebody else fails", () =
     ),
   );
 
+  it.effect("8a4bc51ab runs after the reset when auto-resume was turned off before it", () =>
+    story(
+      "auto-resume-off",
+      ownerQueues("And the poster?"),
+      fails({ class: "usage_limit", resetInMs: 60 * 60_000 }),
+      turnsAutoResume(true),
+      Story.resumeQueuedRuns(),
+      turnsAutoResume(false),
+      Story.advance("62 minutes"),
+      starts(/And the poster/),
+      assertTurnOfEachMessage({ ONE: "failed", "And the poster?": "running" }),
+    ),
+  );
+
   it.effect.each([
     { until: "the backup declines", decided: noProviderAnswersSoTheBackupDeclines, last: [] },
+    {
+      until: "the owner removed that backup meanwhile",
+      decided: [setsBackup(null), noProviderAnswersSoTheBackupDeclines],
+      last: [],
+    },
     {
       until: "another Bot writes",
       decided: messagesBot(other, bot, "TWO", QUEUE),

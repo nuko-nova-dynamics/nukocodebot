@@ -663,6 +663,8 @@ export interface OrchestratorV2Shape {
   readonly dispatch: (
     command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
+  /** nuko: starts the queue as the end of the latest turn does, once a Bot's backup left that turn. */
+  readonly nukoStartQueue: (threadId: ThreadId) => Effect.Effect<void>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -3410,8 +3412,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const threadId = projection.thread.id;
     const next = nukoOwnersNextRun(projection);
     if (next === undefined) return;
-    const resetMs = nukoUsageLimitResetMs(projection, next.providerInstanceId);
-    if (resetMs === undefined || nukoCutTurnResumesFirst(projection)) return;
+    const now = yield* DateTime.now;
+    const nowMs = DateTime.toEpochMillis(now);
+    const { instanceId } = queuedRunModelSelection(projection, next);
+    const limited = usageLimitHoldsQueue(projection, instanceId, now);
+    const resetMs = limited ? nukoUsageLimitResetMs(projection, instanceId) : nowMs;
+    if (resetMs === undefined) return;
+    // Auto-resume can still be turned off, so look again until the cut turn went on.
+    const startMs =
+      limited && nukoCutTurnResumesFirst(projection) ? Math.max(resetMs, nowMs + 60_000) : resetMs;
     const start = threadDispatch.withLock(
       threadId,
       readCommandProjection(threadId).pipe(
@@ -3424,7 +3433,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Short sleeps, because a machine that slept past the reset resumes a long one late.
     const untilReset = Effect.gen(function* () {
       for (;;) {
-        const left = resetMs - DateTime.toEpochMillis(yield* DateTime.now);
+        const left = startMs - DateTime.toEpochMillis(yield* DateTime.now);
         if (left <= 0) return;
         yield* Effect.sleep(Math.min(left, 60_000));
       }
@@ -21274,13 +21283,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         const now = yield* DateTime.now;
-        // nuko: starting a card's answer, or a message that no hold stops, releases that one, not
-        // the messages held for review.
+        // nuko: starting a card's answer releases that answer, not the messages held for review.
         const released = queued.filter(
           (run) =>
             selectedRun === undefined ||
-            (selectedRun.queueHeld === true &&
-              !nukoIsQuestionAnswerMessage(selectedRun.userMessageId)) ||
+            !nukoIsQuestionAnswerMessage(selectedRun.userMessageId) ||
             run.id === selectedRun.id,
         );
         // A turn-end capture can defer the start; the selected message stays next in line.
@@ -23122,6 +23129,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return threadDispatch.withLock(threadId, effect);
     }), // nuko:
+    // nuko: like the end of a turn, but no longer waiting for the Bot's backup
+    nukoStartQueue: Effect.fn("OrchestratorV2.nukoStartQueue")(
+      function* (threadId) {
+        yield* requeueUnreadSteers(threadId);
+        yield* startNextQueuedRun(threadId, { latestRunEnded: true });
+      },
+      (effect, threadId) =>
+        threadDispatch.withLock(threadId, effect).pipe(Effect.ignoreCause({ log: true })),
+    ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,
