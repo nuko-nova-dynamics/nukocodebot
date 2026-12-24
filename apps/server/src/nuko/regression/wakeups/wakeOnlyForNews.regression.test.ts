@@ -35,7 +35,12 @@ import { makePullRequestWatchNews } from "../../pullRequestWatchNews.ts";
 import { holdPassUntilAllFinished } from "../../pullRequestWatchHold.ts";
 import { TEST_OWNER } from "../../testOwner.ts";
 import { makeUnwatchedWorkers } from "../../unwatchedWorkers.ts";
-import { LATER_NOTICE_WAIT_MS, noticeForLater, nukoLaterNotices } from "../../wakeNews.ts";
+import {
+  LATER_NOTICE_WAIT_MS,
+  makeNukoQuietNotices,
+  noticeForLater,
+  nukoLaterNotices,
+} from "../../wakeNews.ts";
 import { TS } from "../../workerReplies.testkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
@@ -408,6 +413,34 @@ it.effect("#190 a notice that waits is read once, and starts a turn when none co
     yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'failed' WHERE run_id = 'run:next'`;
     assert.strictEqual(yield* wakesAfter(LATER_NOTICE_WAIT_MS), 2);
     assert.strictEqual(yield* wakesAfter(MINUTE), 2);
+  }).pipe(provideBots(orchestration));
+});
+
+// Regression for #359
+it.effect("#359 an answer that waits is read before twenty older notices, and once", () => {
+  const { orchestration, leader: leading } = setupWorker();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const quiet = makeNukoQuietNotices(sql);
+    const saveAnswer = quiet.add(leading.id, "nuko-bot-reply:run:a:bot", "Merge #7 first.");
+    for (let index = 0; index < 20; index += 1)
+      yield* noticeForLater(sql, leading.id, `older-${index}`, `Older ${index}`);
+    yield* TestClock.adjust(MINUTE);
+    yield* saveAnswer;
+    assert.include(yield* nextTurnReads(leading.id), "Merge #7 first.");
+    yield* addRun("run:next", leading.id, "completed");
+    yield* saveAnswer;
+    const left = yield* nukoLaterNotices(
+      sql,
+      {
+        id: RunId.make("run:after"),
+        threadId: leading.id,
+        userMessageId: MessageId.make("message:after"),
+      },
+      new Set(),
+    );
+    assert.include(left, "Older");
+    assert.notInclude(left, "Merge #7 first.");
   }).pipe(provideBots(orchestration));
 });
 

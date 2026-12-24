@@ -335,11 +335,13 @@ const HANDS_WORK_ON = new Set([
   "t3_workflow",
 ]);
 
-const WORKFLOW_ACTIONS_THAT_GO_ON = new Set<unknown>(["start", "signal", "resume", "withdraw"]);
+const encodeOutput = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const LIVE_RUN = /"status":"(?:running|waiting|paused)"/u;
 
-const leavesNoWork = (item: { readonly toolName: string | null; readonly input: unknown }) =>
+const startsNoWorkflow = (item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>) =>
   resolveT3McpToolId(item.toolName) === "t3_workflow" &&
-  !WORKFLOW_ACTIONS_THAT_GO_ON.has((item.input as { readonly action?: unknown } | null)?.action);
+  ((item.input as { readonly action?: unknown } | null)?.action !== "start" ||
+    !LIVE_RUN.test(encodeOutput(item.output ?? null).replace(/[\\\s]/gu, "")));
 
 const needsAnswerIn = (input: unknown) =>
   typeof input === "object" && input !== null
@@ -624,7 +626,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           item.status === "completed" &&
           HANDS_WORK_ON.has(resolveT3McpToolId(item.toolName) ?? "") &&
           compactDynamicToolOutput(item.output)?.isError !== true &&
-          !leavesNoWork(item) &&
+          !startsNoWorkflow(item) &&
           needsAnswerIn(item.input) !== false,
       );
     const endedWithMessageTo = (asker: NukoAsker) => {
@@ -655,11 +657,17 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       });
       const later = quiet === undefined ? [] : yield* quiet.find(bot.id, ids);
       return [
-        ...notes.map(({ id, runId: readIn, nukoAskingRuns }) => ({ id, readIn, nukoAskingRuns })),
+        ...notes.map(({ id, runId: readIn, nukoAskingRuns }) => ({
+          id,
+          readIn,
+          nukoAskingRuns,
+          hadItsOwnTurn: true,
+        })),
         ...later.map(({ subject, toldRunId }) => ({
           id: MessageId.make(subject),
           readIn: toldRunId,
           nukoAskingRuns: undefined,
+          hadItsOwnTurn: false,
         })),
       ];
     });
@@ -667,6 +675,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       asker: NukoAsker,
       askingRuns: ReadonlyArray<NukoAskingRun>,
       early = stillWorking,
+      onlyWithTurn = false,
     ) {
       const questions = new Map(
         askingRuns.map(({ originRunId: question }) => [
@@ -683,10 +692,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       );
       const notes = yield* findNotes([...questions.keys()]);
       const noted = new Set(
-        notes.flatMap(({ id, nukoAskingRuns }) => [
-          questions.get(id),
-          ...(nukoAskingRuns ?? []).map(({ originRunId }) => originRunId),
-        ]),
+        notes.flatMap(({ id, nukoAskingRuns, hadItsOwnTurn }) =>
+          onlyWithTurn && !hadItsOwnTurn
+            ? []
+            : [questions.get(id), ...(nukoAskingRuns ?? []).map(({ originRunId }) => originRunId)],
+        ),
       );
       return askingRuns.filter(({ originRunId }) => !noted.has(originRunId));
     });
@@ -1004,7 +1014,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           ),
         );
       const sendsItself =
-        inherited && (yield* notNoted(asker, askingRuns, true)).length < askingRuns.length;
+        inherited && (yield* notNoted(asker, askingRuns, true, true)).length < askingRuns.length;
       if (sharedTurn || sendsItself) {
         if (toldToSend !== undefined) {
           if (toldToSend === "question" && !ownWorker)

@@ -444,14 +444,18 @@ describe("a Bot that waits for work another Bot handed on", () => {
   it.effect("hears that nothing came unless something can still bring it", () =>
     Effect.gen(function* () {
       const news = { threadId: peer, message: "x", needsAnswer: false };
+      const workflow = (action: string) => ({ toolName: "t3_workflow", input: { action } });
+      const started = (status: string) => ({
+        content: [{ type: "text", text: `{"run": {"id": "run-1", "status": "${status}"}}` }],
+      });
       for (const [toolCall, lines] of [
         [{}, 0],
         [{ ordinal: 1 }, 1],
         [{ input: news }, 1],
         [{ output: { isError: true } }, 1],
-        [{ toolName: "t3_workflow", input: { action: "list" } }, 1],
-        [{ toolName: "t3_workflow", input: { action: "cancel" } }, 1],
-        [{ toolName: "t3_workflow", input: { action: "start" } }, 0],
+        [{ ...workflow("read"), output: started("running") }, 1],
+        [{ ...workflow("start"), output: started("waiting") }, 0],
+        [{ ...workflow("start"), output: started("completed") }, 1],
       ] as const) {
         const turn = told(toolCall);
         yield* reply(turn.threads);
@@ -784,6 +788,34 @@ describe("a reminder while the Bot's work still runs", () => {
       assert.strictEqual(rows.size, 0);
       assert.lengthOf(end.toldBot, 1);
       assert.deepEqual(end.toldBot[0]!.nukoOwedTo, { threadId: chief });
+    }),
+  );
+
+  it.effect("holds no answer back when the turn that read it ends the work alone", () =>
+    Effect.gen(function* () {
+      const { rows, quiet } = yield* begins();
+      rows.get(early)!.toldRunId = continued;
+      const end = world({
+        messages: [
+          { ...continuePrompt, id: "message-build-ended" },
+          answer("Friday works.", "message-final", continued),
+        ],
+        runs: [
+          {
+            id: continued,
+            status: "completed",
+            userMessageId: "message-build-ended",
+            nukoVisibility: "private",
+            nukoAskingRuns: [nico],
+          },
+        ],
+      });
+      yield* reply(end.threads, continued, { quiet });
+      assert.lengthOf(end.toldBot, 0);
+      assert.deepEqual(
+        end.sent.map(({ threadId, text }) => [threadId, text]),
+        [[chief, "SH Example Health's answer to your message:\n\nFriday works."]],
+      );
     }),
   );
 

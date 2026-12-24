@@ -101,7 +101,7 @@ export const nukoLaterNotices = Effect.fn("Nuko.laterNotices")(function* (
     WHERE rowid IN (
       SELECT rowid FROM nuko_later_notices
       WHERE thread_id = ${run.threadId} AND (told_run_id = ${run.id} OR ${untold(sql)})
-      ORDER BY noted_at ASC LIMIT ${NOTICES_TOLD_AT_ONCE}
+      ORDER BY subject NOT LIKE 'nuko-bot-reply:%', noted_at LIMIT ${NOTICES_TOLD_AT_ONCE}
     )
     RETURNING text, noted_at AS at
   `;
