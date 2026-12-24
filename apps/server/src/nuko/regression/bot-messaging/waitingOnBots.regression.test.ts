@@ -9,6 +9,7 @@ import { Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import { nukoWaitingOnBots } from "../../botChat/waitingOnBots.ts";
 import {
   answers,
+  backgroundWorkReports,
   createsBots,
   messagesBot,
   ownerStarts,
@@ -78,27 +79,35 @@ describe("the Bots a Bot waits on", () => {
     ),
   );
 
-  it.effect("#56 lists a Bot that a Bot on a linked machine asked", () =>
-    story(
-      "linked",
-      createsBots(studio),
-      Story.when(
-        Thread.send(studio, "Which day works?", {
-          createdBy: "agent",
-          creationSource: "mcp",
-          linkedSender: {
-            environmentId: EnvironmentId.make("env:linked-mac"),
-            threadId: guide,
-            title: "Guide",
-            nukoBot: {},
-          },
-        }),
+  it.effect(
+    "#56 lists a Bot that a Bot on a linked machine asked, also while its turn goes on",
+    () =>
+      story(
+        "linked",
+        createsBots(studio),
+        Story.when(
+          Thread.send(studio, "Which day works?", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkedSender: {
+              environmentId: EnvironmentId.make("env:linked-mac"),
+              threadId: guide,
+              title: "Guide",
+              nukoBot: {},
+            },
+          }),
+        ),
+        Story.turnStarts(studio),
+        assertWaitsOn(guide, studio),
+        answers(studio, "I am asking the printer."),
+        later,
+        assertWaitsOn(guide),
+        backgroundWorkReports(studio, "Which day works?", "PRINTER_CALLED"),
+        Story.turnStarts(studio, /PRINTER_CALLED/),
+        assertWaitsOn(guide, studio),
+        answers(studio, "Friday works."),
+        later,
+        assertWaitsOn(guide),
       ),
-      Story.turnStarts(studio),
-      assertWaitsOn(guide, studio),
-      answers(studio, "Friday works."),
-      later,
-      assertWaitsOn(guide),
-    ),
   );
 });

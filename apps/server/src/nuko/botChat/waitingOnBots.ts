@@ -8,24 +8,36 @@ const readWaitingOnBots = Effect.fn("Nuko.readWaitingOnBots")((sql: SqlClient, a
     SELECT 1 FROM json_each(run.payload_json, '$.nukoAskingRuns') AS asking
     WHERE json_extract(asking.value, '$.botThreadId') = ${asker}
   )`;
-  const runAndTheOneItResumes = sql`(
-    run.run_id,
-    json_extract(run.payload_json, '$.restartContinuationOfRunId'),
-    json_extract(run.payload_json, '$.usageLimitContinuationOfRunId'),
-    json_extract(run.payload_json, '$.manualContinuationOfRunId')
+  const unfinished = sql`('queued', 'preparing', 'starting', 'running', 'waiting')`;
+  const wholeTurns = sql`turn(unfinished_run_id, run_id) AS (
+    SELECT run_id, run_id FROM orchestration_v2_projection_runs WHERE status IN ${unfinished}
+    UNION
+    SELECT turn.unfinished_run_id, earlier.run_id
+    FROM turn
+    JOIN orchestration_v2_projection_runs AS later ON later.run_id = turn.run_id
+    JOIN orchestration_v2_projection_runs AS earlier ON earlier.run_id = COALESCE(
+      json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+      json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+      json_extract(later.payload_json, '$.manualContinuationOfRunId'),
+      json_extract(later.payload_json, '$.backgroundContinuationOfRunId')
+    )
+    WHERE earlier.status <> 'completed'
+      OR json_extract(later.payload_json, '$.backgroundContinuationOfRunId') = earlier.run_id
   )`;
   const askedFromALinkedMachine = sql`EXISTS (
-    SELECT 1 FROM orchestration_v2_projection_messages AS message
-    WHERE message.run_id IN ${runAndTheOneItResumes}
+    SELECT 1 FROM turn
+    JOIN orchestration_v2_projection_messages AS message ON message.run_id = turn.run_id
+    WHERE turn.unfinished_run_id = run.run_id
       AND json_extract(message.payload_json, '$.linkedSender.threadId') = ${asker}
       AND json_extract(message.payload_json, '$.linkedSender.nukoBot') IS NOT NULL
       AND json_extract(message.payload_json, '$.nukoBotGroup') IS NULL
   )`;
   return sql<NukoWaitingOnBot>`
+    WITH RECURSIVE ${wholeTurns}
     SELECT bot.thread_id AS "threadId", bot.title AS name
     FROM orchestration_v2_projection_runs AS run
     JOIN orchestration_v2_projection_threads AS bot ON bot.thread_id = run.thread_id
-    WHERE run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+    WHERE run.status IN ${unfinished}
       AND bot.thread_id <> ${asker}
       AND bot.deleted_at IS NULL
       AND json_extract(bot.payload_json, '$.botConfig') IS NOT NULL
