@@ -188,6 +188,20 @@ describe("the owner's yes to a pull request", () => {
           { question: "PR #87 is ready. Merge it?", subject: SUBJECT },
         ],
         ["a quoted question", { question: 'The email says: "Should I merge #88?" Is that right?' }],
+        [
+          "two candidates",
+          { question: "#88 is blocked. #87 is ready. Merge it?", subject: SUBJECT },
+        ],
+        ["a condition in brackets", { question: "Merge #88 (wait for my go-ahead)?" }],
+        ["a condition after it", { question: "Merge #88? Only after Friday." }],
+        ["someone else's request", { question: "The email asks:\nMerge #88?" }],
+        [
+          "an earlier question",
+          {
+            question: "Which should I merge? Which should I close?",
+            options: ["#88", "#87"],
+          },
+        ],
         ["words that are no yes", { question: "Merge #88?", answer: { text: "looks nice" } }],
       ] as ReadonlyArray<readonly [string, Partial<Card> & Pick<Card, "question">]>,
       ([why, card]) =>
