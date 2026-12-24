@@ -8821,7 +8821,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         steerCarriesSelection &&
         input.createdBy === "user" &&
-        input.scheduledTaskId === undefined
+        input.scheduledTaskId === undefined &&
+        !nukoIsQuestionAnswerMessage(input.messageId) // nuko: it answers its own card, not that call
       ) {
         yield* dismissPendingSecretRequests({
           command: input.command,
@@ -10252,6 +10253,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         dispatchMode = { type: "queue_after_active" };
       }
+    }
+    // nuko: a card shows its answer as delivered once the Bot read it, so the answer joins only a
+    // turn that reports what it read, and never restarts one.
+    if (
+      nukoIsQuestionAnswerMessage(command.messageId) &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
+    ) {
+      const targetRunId = dispatchMode.targetRunId;
+      const target = projection.runs.find((run) => run.id === targetRunId);
+      const providerSessionId = projection.providerThreads.find(
+        (candidate) => candidate.id === target?.providerThreadId,
+      )?.providerSessionId;
+      const session =
+        providerSessionId == null
+          ? Option.none()
+          : yield* providerSessions
+              .get(providerSessionId)
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (
+        dispatchMode.type === "restart_active" ||
+        Option.isNone(session) ||
+        session.value.reportsSteerAcceptance !== true
+      )
+        dispatchMode = { type: "queue_after_active" };
     }
     // Deliver background results under the thread lock. Never interrupt or restart a turn for one.
     const noticeKind = command.notification?.source.kind;

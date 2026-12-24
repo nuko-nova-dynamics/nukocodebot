@@ -365,6 +365,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
     }
     if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
+    const now = (yield* projections.getMessagesById(threadId, [messageId])).get(messageId);
+    if (now?.runId !== run.id) return { kind: "starting" } satisfies Seen;
     return yield* seeRun(threadId, run);
   });
 
