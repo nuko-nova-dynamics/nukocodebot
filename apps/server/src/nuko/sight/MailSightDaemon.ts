@@ -14,12 +14,14 @@ import { nukoBotRoster } from "../botRoster.ts";
 import { readBehestMailboxes } from "../promises/sentMail.ts";
 import { behestReader } from "../watchers/sources.ts";
 import {
+  cameBackMessage,
   ensureMailSightTable,
   forgetMailSight,
   judgeMailSight,
-  mailSightMessage,
   readMailSight,
   saveMailSight,
+  type SightRow,
+  wentBlindMessage,
 } from "./mailSight.ts";
 
 export const makeMailSightLook = Effect.gen(function* () {
@@ -43,14 +45,10 @@ export const makeMailSightLook = Effect.gen(function* () {
       reading,
       yield* Clock.currentTimeMillis,
     );
-    const message = mailSightMessage(change);
-    if (message !== null) {
-      const key = [
-        ...change.wentBlind.map((row) => `${row.source}:${row.blind_ms}:blind`),
-        ...change.cameBack.map((row) => `${row.source}:${row.blind_ms}:back`),
-      ].join(",");
-      yield* postToOwner(chief.id, `mail-sight:${key}`, message);
-    }
+    const post = (row: SightRow, event: "blind" | "back", text: string) =>
+      postToOwner(chief.id, `mail-sight:${row.source}:${row.blind_ms}:${event}`, text);
+    for (const row of change.wentBlind) yield* post(row, "blind", wentBlindMessage(row));
+    for (const row of change.cameBack) yield* post(row, "back", cameBackMessage(row));
     yield* saveMailSight(sql, change.rows);
   });
 });

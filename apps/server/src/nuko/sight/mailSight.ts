@@ -7,6 +7,7 @@ import { formatOwnerTime } from "../dayReview/time.ts";
 import type { BehestMailbox } from "../promises/sentMail.ts";
 
 const BLIND_AFTER_MS = 60 * 60_000;
+const LONGEST_SYNC_PAUSE_MS = 30 * 60_000;
 
 const SERVICE = "behest";
 
@@ -76,7 +77,8 @@ export const judgeMailSight = (
     (mailbox) => mailbox.status === "connected" && goodOf(mailbox) !== null,
   );
   const newest = Math.max(...working.map((mailbox) => goodOf(mailbox) ?? 0));
-  const stalled = working.length > 1 && now - newest > BLIND_AFTER_MS;
+  const fewestThatShowAnOutage = serviceIsOut(service) ? 1 : 2;
+  const stalled = working.length >= fewestThatShowAnOutage && now - newest > BLIND_AFTER_MS;
   if (stalled) {
     const seenBefore = before.some((row) => row.source !== SERVICE);
     record(
@@ -99,25 +101,23 @@ export const judgeMailSight = (
       false,
     );
   }
-  const lateCountsFrom = serviceIsOut(service) ? now : (service?.good_ms ?? 0);
+  const outageEndedMs = serviceIsOut(service) ? now : (service?.good_ms ?? 0);
+  const hadTimeToCatchUp = now - outageEndedMs > BLIND_AFTER_MS;
+  const syncsOthers = working.length <= 1 || now - newest <= LONGEST_SYNC_PAUSE_MS;
+  const lateIsNews = hadTimeToCatchUp && syncsOthers;
   for (const mailbox of reading.mailboxes) {
     const old = known.get(mailbox.id);
     const wasBlind = old !== undefined && old.blind_ms !== null;
     const good = goodOf(mailbox);
-    const late =
-      good !== null &&
-      (wasBlind
-        ? now - good > BLIND_AFTER_MS
-        : !stalled &&
-          (working.length > 1 ? newest : now) - Math.max(good, lateCountsFrom) > BLIND_AFTER_MS);
-    const why =
-      mailbox.status !== "connected"
-        ? mailbox.signInRefused
-          ? "The mail provider refused the sign-in. Reconnect the mailbox in Behest."
-          : "Behest reports a problem with its connection. Check the mailbox in Behest."
-        : late
-          ? "Behest has not synced it since then."
-          : null;
+    const connected = mailbox.status === "connected";
+    const late = good !== null && now - good > BLIND_AFTER_MS;
+    const why = !connected
+      ? mailbox.signInRefused
+        ? "The mail provider refused the sign-in. Reconnect the mailbox in Behest."
+        : "Behest reports a problem with its connection. Check the mailbox in Behest."
+      : late
+        ? "Behest has not synced it since then."
+        : null;
     record(
       {
         source: mailbox.id,
@@ -128,7 +128,7 @@ export const judgeMailSight = (
         why,
         notice: old === undefined ? "quiet" : old.notice,
       },
-      wasBlind,
+      wasBlind && (!connected || lateIsNews),
     );
   }
   return { rows, wentBlind, cameBack };
@@ -136,27 +136,18 @@ export const judgeMailSight = (
 
 const at = (ms: number) => formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(ms)));
 
-export const mailSightMessage = ({ wentBlind, cameBack }: SightChange): string | null => {
-  const lines = [
-    ...wentBlind.map((row) =>
-      row.source === SERVICE
-        ? `I can't check any mailbox since ${at(row.blind_ms!)}. ${row.why}`
-        : `I can't see new mail in ${row.address} since ${at(row.blind_ms!)}. ${row.why}`,
-    ),
-    ...cameBack.map((row) =>
-      row.source === SERVICE
-        ? `I can check the mailboxes again. I couldn't since ${at(row.blind_ms!)}.`
-        : `I can see new mail in ${row.address} again. I couldn't since ${at(row.blind_ms!)}.`,
-    ),
-  ];
-  if (lines.length === 0) return null;
-  return [
-    lines.length === 1 ? lines[0] : lines.map((line) => `- ${line}`).join("\n"),
-    ...(wentBlind.length === 0
-      ? []
-      : [`Until it is back, a quiet check of it says "Couldn't see", not "Nothing new".`]),
+export const wentBlindMessage = (row: SightRow) =>
+  [
+    row.source === SERVICE
+      ? `I can't check any mailbox since ${at(row.blind_ms!)}. ${row.why}`
+      : `I can't see new mail in ${row.address} since ${at(row.blind_ms!)}. ${row.why}`,
+    `Until it is back, a quiet check of it says "Couldn't see", not "Nothing new".`,
   ].join("\n");
-};
+
+export const cameBackMessage = (row: SightRow) =>
+  row.source === SERVICE
+    ? `I can check the mailboxes again. I couldn't since ${at(row.blind_ms!)}.`
+    : `I can see new mail in ${row.address} again. I couldn't since ${at(row.blind_ms!)}.`;
 
 export const ensureMailSightTable = (sql: SqlClient.SqlClient) =>
   sql`
@@ -279,7 +270,9 @@ export const readChecksLine = Effect.fn("NukoMailSight.checksLine")(function* (
   const blind: string[] = [];
   const unproven: string[] = [];
   for (const check of checks) {
-    const sight = checkSight(rows, `${check.prompt}\n${check.mail_seen ?? ""}`, now);
+    const byPrompt = checkSight(rows, check.prompt, now);
+    const sight =
+      byPrompt.mailboxes.length > 0 ? byPrompt : checkSight(rows, check.mail_seen ?? "", now);
     const title = check.title.replace(/\s+/gu, " ").trim().slice(0, 60);
     if (sight.kind === "sees") sees++;
     else if (sight.kind === "blind") blind.push(`${title}: ${sight.blind}`);

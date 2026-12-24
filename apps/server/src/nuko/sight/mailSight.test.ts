@@ -196,6 +196,56 @@ it.effect("tells Alex about a mailbox that stays connected but stops syncing for
   );
 });
 
+it.effect("files a late mailbox as unseen before it is news", () => {
+  const test = outageWorld();
+  return play(
+    test,
+    Effect.gen(function* () {
+      const server = yield* test.start;
+      const check = yield* test.save("Work mail", "Check mbx_work-1 for new mail.");
+      yield* server.look;
+      test.work.syncs = false;
+      yield* server.pass(25);
+      test.home.syncs = false;
+      yield* server.pass(45);
+      assert.deepStrictEqual(test.posts(), [], "Behest may only be slow with every mailbox");
+      assert.strictEqual((yield* test.runRoutine(check, "NOTHING TO REPORT")).result.kind, "blind");
+      test.home.syncs = true;
+      yield* server.pass(5);
+      assert.strictEqual(test.posts().length, 1);
+      assert.include(test.posts()[0]!, "alex@work.example since Dec 5, 8:00 AM ET");
+    }),
+  );
+});
+
+it.effect("counts a mailbox as seen after an outage only once it has synced", () => {
+  const test = outageWorld();
+  return play(
+    test,
+    Effect.gen(function* () {
+      test.behest.mailboxes = [test.work];
+      const server = yield* test.start;
+      const check = yield* test.save("Work mail", "Check mbx_work-1 for new mail.");
+      yield* server.pass(10);
+      test.work.syncs = false;
+      test.behest.answer = "error";
+      yield* server.pass(3 * 60);
+      test.behest.answer = "list";
+      yield* server.pass(10);
+      assert.strictEqual(test.posts().length, 1);
+      assert.strictEqual((yield* test.runRoutine(check, "NOTHING TO REPORT")).result.kind, "blind");
+      test.work.syncs = true;
+      yield* server.pass(5);
+      assert.strictEqual(test.posts().length, 2);
+      assert.include(test.posts()[1]!, "I can check the mailboxes again.");
+      assert.strictEqual(
+        (yield* test.runRoutine(check, "NOTHING TO REPORT")).result.kind,
+        "nothing",
+      );
+    }),
+  );
+});
+
 it.effect("keeps quiet about an error that Behest's next sync clears", () => {
   const test = outageWorld();
   return play(
@@ -340,6 +390,13 @@ it.effect("files a quiet run as blind only when a mailbox it checks could not be
         ["attention", "The school wrote about the account."],
       );
       assert.strictEqual(test.world.sent.length, 1);
+      yield* test.runRoutine(byPrompt, "NOTHING TO REPORT");
+      yield* test.runRoutine(byPrompt, "The school wrote about the account.");
+      assert.strictEqual(
+        test.world.sent.length,
+        2,
+        "the same news after a quiet run is told again",
+      );
     }),
   );
 });
@@ -374,6 +431,13 @@ it.effect("ends the brief with what its checks can see, on quiet days too", () =
         checks,
         "Checks: 1 can see, 1 is blind (Work mail: alex@work.example since Dec 5, 8:09 AM ET), 1 can't be proven (Site errors).",
       );
+
+      const team = yield* test.save("Team mail", "Check the team inbox.");
+      yield* test.runRoutine(team, "NOTHING TO REPORT", { mailbox: "mbx_work-1" });
+      assert.include(yield* line, "2 are blind (Team mail: ");
+      yield* sql`UPDATE scheduled_tasks SET prompt = 'Check mbx_home_2.' WHERE task_id = ${team}`;
+      assert.include(yield* line, "Checks: 2 can see, 1 is blind (Work mail: ");
+      yield* sql`UPDATE scheduled_tasks SET enabled = 0 WHERE task_id = ${team}`;
 
       const prompt = morningBriefRunText({
         now: "2026-12-05T13:20:00.000Z",

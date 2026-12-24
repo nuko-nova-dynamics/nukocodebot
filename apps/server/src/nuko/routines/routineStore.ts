@@ -942,13 +942,13 @@ export const settleOccurrence = (
               ELSE last_heartbeat_hash
             END,
             last_attention_sig = CASE
-              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} IN ('nothing', 'blind') THEN NULL
               WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
                 THEN ${result.attentionSig ?? null}
               ELSE last_attention_sig
             END,
             last_attention_at = CASE
-              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} IN ('nothing', 'blind') THEN NULL
               WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
                 THEN ${result.at}
               ELSE last_attention_at

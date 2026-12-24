@@ -1422,6 +1422,7 @@ const make = Effect.gen(function* () {
         );
       }
     }
+    const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
     const sight =
       !isBuiltIn && result.kind === "nothing"
         ? yield* mailSightOf(occurrence, threadId, run.id)
@@ -1434,7 +1435,6 @@ const make = Effect.gen(function* () {
     }
     const quiet = result.kind === "nothing" || result.kind === "blind";
     const title = shell?.title ?? "A routine";
-    const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
     const heartbeat =
       owner?.kind !== "heartbeat"
         ? undefined
