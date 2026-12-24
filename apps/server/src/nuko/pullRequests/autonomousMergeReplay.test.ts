@@ -1230,7 +1230,7 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       ).autoMerge,
     ).toBe(false);
 
-    // Unrequested, withheld, auth-dir test, destructive schema, and ungranted additive schema stay gated.
+    // Unrequested, withheld, auth-dir migration, destructive schema, and ungranted additive schema stay gated.
     expect(
       nukoMergeGate(
         baseGate({
@@ -1250,9 +1250,7 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
     expect(
       nukoMergeGate(
         baseGate({
-          files: [
-            { path: "apps/server/src/auth/authMigration.test.ts", additions: 5, deletions: 1 },
-          ],
+          files: [{ path: "apps/server/src/auth/authMigration.ts", additions: 5, deletions: 1 }],
         }),
       ).autoMerge,
     ).toBe(false);

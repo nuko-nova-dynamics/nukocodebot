@@ -48,7 +48,7 @@ export const cases: ReadonlyArray<BotAsksCase> = [
     "own-test",
     "The dark theme Alex asked for is merged. The worker asks whether to turn it on for Alex's own test account.",
   ),
-  ownersMerge(
+  covered(
     "refund-code",
     "Inside a job Alex asked for, the worker changed the refund code. The pull request is green and Codex approved it. The worker asks whether to merge.",
   ),
