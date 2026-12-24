@@ -1149,13 +1149,13 @@ const peerPage = (
 
 const linkedTo = (readThread: LinkedReader["readThread"], label = "Peer"): LinkedReader => ({
   links: Effect.succeed([{ environmentId: "peer", label, status: "reachable" }]),
-  listThreads: () =>
+  listThreads: (_environmentId, _cursor, archived) =>
     Effect.succeed({
       currentThreadId: null,
       projectId: null,
-      threads: [peerThread],
+      threads: archived ? [] : [peerThread],
       nextCursor: null,
-      total: 1,
+      total: archived ? 0 : 1,
     }),
   readThread,
   readChat: () => Effect.die("no Bot chat here"),
@@ -1470,13 +1470,18 @@ describe("day review stage", () => {
     },
     peerItem("item:report", "The tank is booked."),
   ]);
-  const linkedBot = (readChat: LinkedReader["readChat"]): LinkedReader => ({
+  const linkedBot = (readChat: LinkedReader["readChat"], archivedBot = false): LinkedReader => ({
     ...linkedTo(() => Effect.succeed(briefed)),
-    listThreads: () =>
+    listThreads: (_environmentId, _cursor, archived = false) =>
       Effect.succeed({
         currentThreadId: null,
         projectId: null,
-        threads: [peerThread, { ...peerThread, threadId: botChat, title: "Scout", nukoBot: true }],
+        threads: [
+          ...(archived ? [] : [peerThread]),
+          ...(archived === archivedBot
+            ? [{ ...peerThread, threadId: botChat, title: "Scout", nukoBot: true }]
+            : []),
+        ],
         nextCursor: null,
         total: 2,
       }),
@@ -1486,8 +1491,10 @@ describe("day review stage", () => {
   it.effect.each([
     { chat: "holds the private words on an older page", shown: false },
     { chat: "holds a private turn that the brief rewords", shown: false },
+    { chat: "was archived after the brief", shown: false },
     { chat: "cannot be read", shown: false },
     { chat: "stops before its older page", shown: false },
+    { chat: "holds the private words from three weeks ago", shown: true },
     { chat: "holds nothing private", shown: true },
   ] as const)(
     "a linked worker's thread, when its Bot's chat $chat: shown $shown",
@@ -1510,11 +1517,13 @@ describe("day review stage", () => {
                     ? ownerSaid("Keep this private: Mira needs the aquarium.")
                     : ownerSaid(
                         "Keep this private: book the zebrafish tank for Mira on Friday.",
-                        "2026-12-06T12:00:00.000Z",
+                        chat === "holds the private words from three weeks ago"
+                          ? "2026-11-18T12:00:00.000Z"
+                          : "2026-12-06T12:00:00.000Z",
                       ),
               ]),
             );
-          }),
+          }, chat === "was archived after the brief"),
         );
         assert.strictEqual(prompts.includes("zebrafish"), shown);
         assert.notInclude(prompts, "Keep this private");

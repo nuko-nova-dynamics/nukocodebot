@@ -123,12 +123,13 @@ const peerLinkedReader = (input: {
   );
   return {
     links: input.links.disabled === undefined ? input.links.list : Effect.succeed([]),
-    listThreads: (environmentId, cursor) =>
+    listThreads: (environmentId, cursor, archived = false) =>
       input.forwarding
         .call(scope, OrchestratorToolkit.tools.t3_thread_list, EnvironmentId.make(environmentId), {
           allProjects: true,
           cursor,
           limit: 100,
+          ...(archived ? { archived } : {}),
         })
         .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
     readThread: (environmentId, threadId, from) =>

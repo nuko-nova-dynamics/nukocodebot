@@ -648,6 +648,7 @@ export interface LinkedReader {
   readonly listThreads: (
     environmentId: string,
     cursor: number,
+    archived?: boolean,
   ) => Effect.Effect<OrchestratorMcpThreadListResult, LinkedReadError>;
   readonly readThread: (
     environmentId: string,
@@ -837,12 +838,12 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       if (Option.isNone(read)) return null;
       const { hasMore, earlierPosition } = read.value;
       if (before === undefined && hasMore) return null;
-      if (read.value.items.some((entry) => isOwnersOwn(entry) && entry.textTruncated)) return null;
-      items.push(...read.value.items);
-      if (
-        earlierPosition == null ||
-        read.value.items.some(({ updatedAt }) => Date.parse(updatedAt) <= saidSinceMs)
-      ) {
+      const recent = read.value.items.filter(
+        ({ updatedAt }) => Date.parse(updatedAt) > saidSinceMs,
+      );
+      if (recent.some((entry) => isOwnersOwn(entry) && entry.textTruncated)) return null;
+      items.push(...recent);
+      if (earlierPosition == null || recent.length < read.value.items.length) {
         const byRun = Map.groupBy(items, ({ runId }) => runId);
         return items.flatMap((entry) =>
           saidIn([entry]).map((said) => ({
@@ -859,14 +860,23 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       before = earlierPosition;
     }
   });
+  const archived = yield* withinBudget(
+    reader.listThreads(link.environmentId, 0, true).pipe(Effect.option),
+  ).pipe(Effect.map(Option.flatten));
+  const archivedAll = Option.exists(
+    archived,
+    ({ threads, nextCursor }) =>
+      nextCursor === null || threads.some(({ updatedAt }) => Date.parse(updatedAt) <= sinceMs),
+  );
   const chats = yield* Effect.forEach(
-    listed.filter(
-      ({ nukoBot, updatedAt }) => nukoBot === true && Date.parse(updatedAt) > saidSinceMs,
-    ),
+    [
+      ...listed,
+      ...Option.match(archived, { onNone: () => [], onSome: ({ threads }) => threads }),
+    ].filter(({ nukoBot, updatedAt }) => nukoBot === true && Date.parse(updatedAt) > saidSinceMs),
     ({ threadId }) => readBotChat(threadId),
     { concurrency: 4 },
   );
-  const chatsUnread = !listedAll || chats.includes(null);
+  const chatsUnread = !listedAll || !archivedAll || chats.includes(null);
   if (chatsUnread)
     gap("Bot chats", "not all could be read, so threads an agent wrote to were left out");
   const privateThreads = privateHere.onLinkedMachine(
