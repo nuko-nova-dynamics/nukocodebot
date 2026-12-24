@@ -537,6 +537,114 @@ it.effect("wakes a stalled worker's Bot once, also after a restart", () =>
   }).pipe(provideSql),
 );
 
+it.effect("a worker that waits on a helper between turns is called stuck only after 3 hours", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        const shell = w.shells.get(worker)!;
+        shell.activeRunId = null;
+        shell.latestRunId = workerRun;
+        shell.pendingBackgroundTasks = [{ taskId: "review", kind: "subagent" }];
+        w.runs.set(`${worker}:${workerRun}`, {
+          ordinal: 1,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(START),
+        });
+        yield* service.onMilestone(settled(worker, workerRun));
+        for (let check = 0; check < 3; check += 1) {
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+          yield* service.sweep;
+          assert.isUndefined(openWorkOf(w.shells.get(bot))[0]?.stalled);
+        }
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+        assert.lengthOf(w.wakes, 0);
+
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+        yield* service.sweep;
+        yield* service.sweep;
+      }),
+    );
+    assert.deepStrictEqual(
+      w.wakes.map((wake) => wake.notification.summary),
+      ["Fix flaky login test looks stalled"],
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("a worker that also waits for an approval still raises the 45-minute alarm", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        const shell = w.shells.get(worker)!;
+        shell.pendingBackgroundTasks = [{ taskId: "review", kind: "subagent" }];
+        shell.pendingRuntimeRequest = { id: "approval" };
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+        yield* service.sweep;
+      }),
+    );
+    assert.lengthOf(w.wakes, 1);
+  }).pipe(provideSql),
+);
+
+it.effect(
+  "a linked worker that waits on a helper between turns is called stuck only after 3 hours",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      yield* TestClock.setTime(START);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.linkedOpened({
+            ...linkedAt,
+            title: "Audit",
+            machine: "mac",
+            callerRun: null,
+            kind: "assignment",
+          });
+          const read = peerRead(1, false);
+          const waiting = {
+            ...read,
+            thread: {
+              ...read.thread,
+              pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" as const }],
+            },
+            recentRuns: read.recentRuns.map((run) => ({ ...run, completedAt: iso(START) })),
+          };
+          const follow = (minutes: number) =>
+            TestClock.adjust(10 * MINUTE).pipe(
+              Effect.andThen(
+                followLinkedWorker(
+                  { readThread: () => Effect.succeed(waiting) },
+                  { wakeLinkedWorker: () => Effect.void },
+                  linkedScope,
+                  bot,
+                  linkedAt,
+                  0,
+                  service,
+                ),
+              ),
+              Effect.andThen(service.sweep),
+              Effect.repeat({ times: minutes / 10 - 1 }),
+              Effect.orDie,
+            );
+          yield* follow(170);
+          assert.lengthOf(w.wakes, 0);
+          yield* follow(30);
+        }),
+      );
+      assert.deepStrictEqual(
+        w.wakes.map((wake) => wake.notification.summary),
+        ["Audit looks stalled"],
+      );
+    }).pipe(provideSql),
+);
+
 it.effect(
   "versioned dismissal rejects stale rounds and read-only callers, and dismisses current round once",
   () =>

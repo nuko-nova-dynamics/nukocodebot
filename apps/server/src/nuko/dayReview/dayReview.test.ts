@@ -11,6 +11,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   TextGenerationError,
   ThreadId,
   TurnItemId,
@@ -1498,6 +1499,9 @@ describe("day review stage", () => {
   it.effect.each([
     { chat: "holds the private words on an older page", shown: false },
     { chat: "holds a private turn that the brief rewords", shown: false },
+    { chat: "holds a private turn from days ago, still running", shown: false },
+    { chat: "holds a private turn from days ago, resumed twice, still running", shown: false },
+    { chat: "holds a private turn that ended days ago", shown: true },
     { chat: "is on the second page of the archive", shown: false },
     { chat: "may be in an archive that cannot be read", shown: false },
     { chat: "cannot be read", shown: false },
@@ -1517,6 +1521,35 @@ describe("day review stage", () => {
                 (chat === "stops before its older page" && before === 40)
               )
                 return Effect.fail({ message: "the peer went away" });
+              if (chat.startsWith("holds a private turn ") && !chat.endsWith("rewords")) {
+                const runId = RunId.make("run:private");
+                const said = ownerSaid(
+                  "Keep this private: Mira needs the aquarium.",
+                  "2026-12-07T09:00:00.000Z",
+                );
+                const running = chat.endsWith("running");
+                const resumed = chat.includes("resumed");
+                const runs = resumed
+                  ? ["run:private", "run:resumed", "run:again"]
+                  : ["run:private"];
+                return Effect.succeed({
+                  ...peerPage([{ ...said, runId }]),
+                  recentRuns: runs.map((id, index) => {
+                    const open = running && index === runs.length - 1;
+                    return {
+                      runId: RunId.make(id),
+                      ...(index === 0 ? {} : { nukoContinuesRunId: RunId.make(runs[index - 1]!) }),
+                      ordinal: index + 1,
+                      status: open ? ("running" as const) : ("completed" as const),
+                      providerInstanceId: ember.instanceId,
+                      model: ember.model,
+                      requestedAt: said.updatedAt,
+                      startedAt: said.updatedAt,
+                      completedAt: open ? null : "2026-12-07T09:05:00.000Z",
+                    };
+                  }),
+                });
+              }
               if (before === undefined) return Effect.succeed(peerPage([ownerSaid("Thanks!")], 40));
               return Effect.succeed(
                 peerPage([

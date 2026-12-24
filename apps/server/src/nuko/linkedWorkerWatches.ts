@@ -41,7 +41,7 @@ import { NukoAskSourceHolder } from "./botChat/askSource.ts";
 import { makeNukoAskSourcePort } from "./askSourcePort.ts";
 import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
-import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
+import { awaitedWorkActivityAt, OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { workerStillWorking } from "./openWork/stillWorking.ts";
 import { isManagedBox, setAwakeBoxReadListener } from "./boxes/registry.ts";
@@ -283,12 +283,10 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       : run !== undefined && ACTIVE_RUN_STATUSES.has(run.status)
         ? run
         : undefined;
-  const activeRunAwaitingBackground =
-    activeRun !== undefined &&
-    ACTIVE_RUN_STATUSES.has(activeRun.status) &&
-    (thread.nukoAwaitingBackgroundWork === true ||
-      thread.blockedOnThreadWait === true ||
-      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []));
+  const awaitingBackground =
+    thread.nukoAwaitingBackgroundWork === true ||
+    thread.blockedOnThreadWait === true ||
+    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []);
   const reportedActivityAtMs =
     thread.nukoLastActivityAt === undefined ? undefined : Date.parse(thread.nukoLastActivityAt);
   const effectiveActivityAtMs =
@@ -298,16 +296,22 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
         ? activityAtMs
         : undefined;
   // Every successful read counts as the machine answering; input comes from the thread's state.
-  // An active run awaiting declared background work counts as activity for OpenWork's sweep too.
+  // Awaited background work counts as activity for OpenWork's sweep too, for a few hours.
   if (openWork !== undefined) {
+    const lastStepAtMs = Math.max(
+      effectiveActivityAtMs ?? 0,
+      ...first.recentRuns.map(
+        (entry) => Date.parse(entry.completedAt ?? entry.startedAt ?? "") || 0,
+      ),
+    );
     yield* openWork.linkedRead({
       botThreadId,
       environmentId: target.environmentId,
       threadId: target.threadId,
       runId: target.runId ?? null,
       title: thread.title,
-      activityAtMs: activeRunAwaitingBackground
-        ? Math.max(effectiveActivityAtMs ?? 0, nowMs)
+      activityAtMs: awaitingBackground
+        ? awaitedWorkActivityAt(lastStepAtMs, nowMs)
         : effectiveActivityAtMs,
       waitingForInput: thread.pendingRequestCount > 0,
     });
@@ -396,7 +400,8 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       activityAtMs: effectiveActivityAtMs,
       lastItem: thread.nukoLastItem ?? newestItem,
       waitingForInput: thread.pendingRequestCount > 0,
-      awaitingBackgroundWork: activeRunAwaitingBackground,
+      awaitingBackgroundWork: awaitingBackground,
+      commandRunning: thread.nukoCommandRunning,
       nowMs,
       recentToolOutcomes: thread.nukoRecentToolOutcomes,
     });

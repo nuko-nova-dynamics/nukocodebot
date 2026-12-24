@@ -72,7 +72,7 @@ import {
 } from "./openWorkStore.ts";
 import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
-import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
+import { awaitedWorkActivityAt, OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 import { botTookReplyOfEndedRun, workerEndReachedBot } from "../workerRunTold.ts";
 
 type CallerRun = { readonly id: RunId; readonly enteredAt: number } | null;
@@ -1474,10 +1474,13 @@ const make = Effect.gen(function* () {
           const shell = yield* threads
             .getThreadShell(threadId)
             .pipe(Effect.orElseSucceed(() => null));
-          if (shell?.activeRunId != null) {
-            const activeRun = yield* projections
-              .getRun(threadId, shell.activeRunId)
-              .pipe(Effect.orElseSucceed(() => undefined));
+          if (shell !== null) {
+            const activeRun =
+              shell.activeRunId === null
+                ? undefined
+                : yield* projections
+                    .getRun(threadId, shell.activeRunId)
+                    .pipe(Effect.orElseSucceed(() => undefined));
             const live = yield* nukoActiveRunActivity({
               sql,
               readRecords: (id, runId) =>
@@ -1492,9 +1495,22 @@ const make = Effect.gen(function* () {
               shell,
               activeRun,
             });
-            if (live.nukoAwaitingBackgroundWork === true) {
-              yield* store.touch(row.id, iso(now));
-              continue;
+            if (live.nukoAwaitingBackgroundWork === true && shell.pendingRuntimeRequest == null) {
+              const lastRun =
+                shell.latestRunId == null
+                  ? undefined
+                  : yield* projections
+                      .getRun(threadId, shell.latestRunId)
+                      .pipe(Effect.orElseSucceed(() => undefined));
+              const lastStepAt = Math.max(
+                live.nukoLastActivityAt === undefined ? 0 : ms(live.nukoLastActivityAt),
+                lastRun?.completedAt == null ? 0 : DateTime.toEpochMillis(lastRun.completedAt),
+              );
+              const heldAt = awaitedWorkActivityAt(lastStepAt, now);
+              if (now - heldAt < OPEN_WORK_THRESHOLDS.stalledMs) {
+                yield* store.touch(row.id, iso(heldAt));
+                continue;
+              }
             }
             if (live.nukoLastActivityAt !== undefined) {
               const liveAt = ms(live.nukoLastActivityAt);
