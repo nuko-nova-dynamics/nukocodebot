@@ -376,6 +376,88 @@ it.effect(
     ),
 );
 
+it.effect(
+  "the owner takes back an older rule, the newer one stays, and a restart keeps both so",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* knows("shop", KNOWN);
+        const causes = ["asked_again", "stale_facts"] as const;
+        for (const cause of causes) yield* idea("shop", cause);
+        const titles = causes.map((cause) => lessonFor(cause).title);
+        yield* answer((yield* rsi.askAboutRules(CHIEF, titles)).questionId, 0);
+        const [older, newer] = causes.map((cause) => lessonFor(cause).rule);
+        assert.sameMembers(yield* activeRules("shop"), [...KNOWN.slice(0, 8), older, newer]);
+
+        yield* sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+        INSERT INTO nuko_rsi_policy_versions (id, bot_thread_id, policy_kind, version,
+          policy_json, reason, active, created_at)
+        SELECT 'dream-' || i, ${idOf("shop")}, 'dream', i, '{}', 'later', i = 60, '2026-12-30T00:00:00Z'
+        FROM n`;
+        yield* sql`INSERT INTO nuko_rsi_improvements (id, bot_thread_id, domain, stage, risk_tier,
+          title, hypothesis, target_artifact, change_summary, change_payload_json, created_at, updated_at)
+        SELECT id, bot_thread_id, 'dreaming', 'rejected', 'auto_safe', id, id, 'policy:dream', id,
+          '{}', created_at, created_at FROM nuko_rsi_policy_versions WHERE id LIKE 'dream-%'`;
+        const seen = yield* rsi.getBotSnapshot(idOf("shop"));
+        assert.includeMembers(
+          seen.improvements.map(({ id }) => id),
+          ["imp-shop-asked_again", "imp-shop-stale_facts"],
+        );
+        assert.sameMembers(
+          seen.policyCheckpoints.filter(({ active }) => active).map(({ policyKind }) => policyKind),
+          ["behavior", "dream"],
+        );
+
+        yield* rsi.decideImprovement({
+          botThreadId: idOf("shop"),
+          improvementId: "imp-shop-asked_again",
+          decision: "rollback",
+        });
+        const kept = [...KNOWN.slice(0, 8), KNOWN[9]!, newer];
+        assert.sameMembers(yield* activeRules("shop"), kept);
+        yield* sql`UPDATE nuko_rsi_improvements SET updated_at = '2026-12-31T00:00:00Z'
+          WHERE id LIKE 'dream-%'`;
+        const { improvements } = yield* rsi.getBotSnapshot(idOf("shop"));
+        assert.deepEqual(
+          improvements.filter(({ stage }) => stage !== "rejected").map(({ id }) => id),
+          ["imp-shop-stale_facts"],
+        );
+
+        yield* Effect.gen(function* () {
+          yield* (yield* RsiService.RsiService).reconcile();
+          assert.sameMembers(yield* activeRules("shop"), kept);
+        }).pipe(Effect.provide(RsiService.makeLayer({})));
+      }),
+    ),
+);
+
+it.effect("a rule another one replaced is not in use, so it cannot be rolled back", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      yield* knows("shop", KNOWN.slice(0, 9));
+      for (const cause of ["asked_again", "stale_facts"] as const) {
+        yield* idea("shop", cause);
+        const { questionId } = yield* rsi.askAboutRules(CHIEF, [lessonFor(cause).title]);
+        yield* answer(questionId, 0);
+      }
+      const inUse = [...KNOWN.slice(0, 9), lessonFor("stale_facts").rule];
+      assert.sameMembers(yield* activeRules("shop"), inUse);
+      const refused = yield* rsi
+        .decideImprovement({
+          botThreadId: idOf("shop"),
+          improvementId: "imp-shop-asked_again",
+          decision: "rollback",
+        })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "is no longer in use");
+      assert.sameMembers(yield* activeRules("shop"), inUse);
+    }),
+  ),
+);
+
 it.effect("a Bot that filled up after the card keeps its rules, and the rule is asked again", () =>
   run(
     Effect.gen(function* () {

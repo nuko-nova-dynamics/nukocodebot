@@ -174,6 +174,38 @@ export const weakestRulesToDrop = (
   return dropped;
 };
 
+const droppedFor = (ruleId: string) => `Dropped for ${ruleId}.`;
+
+export const dropOp = (id: string, incomingId: string): RsiBehaviorStrategyDeltaOp => ({
+  op: "retire",
+  id,
+  reason: droppedFor(incomingId),
+});
+
+export const takeBackRule = (
+  policy: RsiBehaviorPolicy,
+  ruleId: string,
+  nowIso: string,
+): RsiBehaviorPolicy => {
+  let strategies = policy.strategies.map((strategy): RsiBehaviorStrategy =>
+    strategy.id === ruleId && !isStrategyRetired(strategy)
+      ? { ...strategy, retiredAt: nowIso, retiredReason: "Taken back." }
+      : strategy,
+  );
+  for (const { id, retiredReason } of policy.strategies) {
+    if (retiredReason !== droppedFor(ruleId)) continue;
+    const withIt = strategies.map((strategy) =>
+      strategy.id === id ? { ...strategy, retiredAt: null, retiredReason: null } : strategy,
+    );
+    const active = withIt.filter((strategy) => !isStrategyRetired(strategy));
+    const fits =
+      active.length <= policy.maxActiveStrategies &&
+      computeRenderedStrategyChars(active) <= policy.maxTotalStrategyChars;
+    if (fits) strategies = withIt;
+  }
+  return { ...policy, strategies };
+};
+
 const trimRetiredHistory = (
   retired: ReadonlyArray<RsiBehaviorStrategy>,
 ): ReadonlyArray<RsiBehaviorStrategy> => {
