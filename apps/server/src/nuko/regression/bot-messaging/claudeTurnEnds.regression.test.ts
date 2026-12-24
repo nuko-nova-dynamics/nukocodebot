@@ -18,7 +18,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
@@ -31,67 +34,100 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 
+const CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({});
 const instanceId = ProviderInstanceId.make("claudeAgent");
 const modelSelection = { instanceId, model: "claude-sonnet-4-6" };
 const lead = ThreadId.make("thread:lead");
 const bot = ThreadId.make("thread:bot");
 const NEWS = "The review approved it";
 type Dispatch = Extract<OrchestrationV2Command, { type: "message.dispatch" }>;
+type Services =
+  | Orchestrator.OrchestratorV2
+  | ThreadManagementService.ThreadManagementService
+  | Scope.Scope;
 
-/** The real server and Claude adapter; only the Claude processes are scripted. */
-const world = Effect.gen(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const homePath = yield* fileSystem.makeTempDirectoryScoped({ prefix: "nuko-turn-ends-" });
-  const fake = yield* makeFakeClaudeQueryRunner({ manual: true });
-  const registry = Layer.unwrap(
-    Effect.gen(function* () {
-      const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
-        instanceId,
-        settings: { ...Schema.decodeSync(ClaudeSettings)({}), homePath },
-        environment: {},
-        attachmentsDir: homePath,
-        fileSystem,
-        path,
-        random: yield* SecureRandom.SecureRandom,
-        idAllocator: yield* IdAllocator.IdAllocatorV2,
-        queryRunner: fake.runner,
-        continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
-        resolveSettings: () => Promise.resolve({ effective: {}, provenance: {}, sources: [] }),
-      });
-      return ProviderAdapterRegistry.layerFromAdapters([adapter]);
-    }),
-  ).pipe(Layer.provide(AdapterHarness.testLayer()));
-  const layer = ProviderReplayHarness.layerWithRegistry({ name: "claude-turn-ends" }, registry);
-  return { claude: fake.controller, layer };
+const makeClaude = Effect.gen(function* () {
+  const changes = yield* PubSub.unbounded<void>();
+  const changed = Effect.asVoid(PubSub.publish(changes, undefined));
+  const fake = yield* makeFakeClaudeQueryRunner({ manual: true, onOffer: () => changed });
+  const { controller } = fake;
+  const says = (threadId: ThreadId, frame: Parameters<typeof controller.emitAndWait>[0]) =>
+    Effect.suspend(() => controller.emitAndWait(frame, processOf(threadId)));
+  const processOf = (threadId: ThreadId) =>
+    controller.openedInputs().findLastIndex((opened) => opened.threadId === threadId);
+  const eventually = <A, E, R>(read: Effect.Effect<A | undefined | false, E, R>) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const next = yield* PubSub.subscribe(changes);
+        let found = yield* read;
+        while (found === undefined || found === false) {
+          yield* PubSub.take(next);
+          found = yield* read;
+        }
+        return found;
+      }),
+    );
+  const given = (text: string) =>
+    controller
+      .offers()
+      .filter(({ message }) => JSON.stringify(message.content).includes(text))
+      .map(({ uuid }) => uuid!);
+  return {
+    runner: fake.runner,
+    changed,
+    says,
+    given,
+    exits: (threadId: ThreadId) => Effect.suspend(() => controller.endProcess(processOf(threadId))),
+    isClosed: () => controller.closeCount() > 0,
+    isGiven: (text: string, nth = 0) => eventually(Effect.sync(() => given(text)[nth])),
+    inThread: <A>(
+      threadId: ThreadId,
+      pick: (projection: OrchestrationV2ThreadProjection) => A | undefined | false,
+    ) =>
+      eventually(
+        Orchestrator.OrchestratorV2.use((orchestrator) =>
+          Effect.map(orchestrator.getThreadProjection(threadId), pick),
+        ),
+      ),
+  };
 });
-type Claude = Effect.Success<typeof world>["claude"];
+type Claude = Effect.Success<typeof makeClaude>;
 
-const processOf = (claude: Claude, threadId: ThreadId) =>
-  claude.openedInputs().findLastIndex((opened) => opened.threadId === threadId);
-const says = (claude: Claude, threadId: ThreadId, frame: Parameters<Claude["emit"]>[0]) =>
-  Effect.suspend(() => claude.emit(frame, processOf(claude, threadId)));
-
-const eventually = <A, E, R>(what: string, read: Effect.Effect<A | undefined | false, E, R>) =>
+const withClaude = <E>(story: (claude: Claude) => Effect.Effect<void, E, Services>) =>
   Effect.gen(function* () {
-    for (;;) {
-      const found = yield* read;
-      if (found !== undefined && found !== false) return found;
-      yield* Effect.sleep("10 millis");
-    }
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: "15 seconds",
-      orElse: () => Effect.die(new Error(`never happened: ${what}`)),
-    }),
-  );
-const read = (threadId: ThreadId) =>
-  Orchestrator.OrchestratorV2.use((orchestrator) => orchestrator.getThreadProjection(threadId));
-const inThread = <A>(
-  threadId: ThreadId,
-  what: string,
-  pick: (projection: OrchestrationV2ThreadProjection) => A | undefined | false,
-) => eventually(what, Effect.map(read(threadId), pick));
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const homePath = yield* fileSystem.makeTempDirectoryScoped({ prefix: "nuko-turn-ends-" });
+    const claude = yield* makeClaude;
+    const registry = Layer.unwrap(
+      Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
+          instanceId,
+          settings: { ...CLAUDE_SETTINGS, homePath },
+          environment: {},
+          attachmentsDir: homePath,
+          fileSystem,
+          path,
+          random: yield* SecureRandom.SecureRandom,
+          idAllocator: yield* IdAllocator.IdAllocatorV2,
+          queryRunner: claude.runner,
+          continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
+          resolveSettings: () => Promise.resolve({ effective: {}, provenance: {}, sources: [] }),
+        });
+        return ProviderAdapterRegistry.layerFromAdapters([adapter]);
+      }),
+    ).pipe(Layer.provide(AdapterHarness.testLayer()));
+    yield* Effect.gen(function* () {
+      const { streamStoredEvents } = yield* Orchestrator.OrchestratorV2;
+      yield* streamStoredEvents.pipe(
+        Stream.runForEach(() => claude.changed),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* story(claude);
+    }).pipe(
+      Effect.provide(ProviderReplayHarness.layerWithRegistry({ name: "turn-ends" }, registry)),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
 const dispatch = (command: OrchestrationV2Command) =>
   Orchestrator.OrchestratorV2.use((orchestrator) => orchestrator.dispatch(command));
@@ -102,7 +138,7 @@ const open = (threadId: ThreadId, isBot = false) =>
     creationSource: "web",
     commandId: CommandId.make(`create:${threadId}`),
     threadId,
-    projectId: ProjectId.make("project:claude-turn-ends"),
+    projectId: ProjectId.make("project:turn-ends"),
     title: "Guide",
     modelSelection,
     runtimeMode: "full-access",
@@ -126,83 +162,88 @@ const send = (threadId: ThreadId, text: string, sender: Partial<Dispatch> = {}) 
   });
 const fromAnAgent = { createdBy: "agent", creationSource: "mcp", senderThreadId: lead } as const;
 
-const given = (claude: Claude, text: string) =>
-  claude.offers().filter((offer) => JSON.stringify(offer.message.content).includes(text));
-const uuidOf = (claude: Claude, text: string, nth = 0) =>
-  eventually(
-    `Claude is given "${text}"`,
-    Effect.sync(() => given(claude, text)[nth]?.uuid),
-  );
-
-/** Claude ends its own turn about a finished command just as `news` joins it, then takes the news. */
-const newsJoinsAsTheTurnEnds = Effect.fn("newsJoinsAsTheTurnEnds")(function* (
-  claude: Claude,
-  threadId: ThreadId,
-  task: string,
-  news: ReturnType<typeof dispatch>,
-) {
-  const first = yield* uuidOf(claude, task);
-  yield* says(claude, threadId, F.init());
-  yield* says(claude, threadId, 
-    F.taskStarted({
-      taskId: "build",
-      toolUseId: "toolu-build",
-      description: "Build",
-      isBackgrounded: true,
-      taskType: "local_bash",
-    }),
-  );
-  yield* eventually(
-    "the agent waits for its build",
-    ThreadManagementService.ThreadManagementService.use((threads) =>
-      threads.awaitBackgroundTasks({ threadId, taskIds: ["build"], awaited: true }),
-    ).pipe(Effect.orElseSucceed(() => undefined)),
-  );
-  yield* says(claude, threadId, F.result({ result: "Building.", userMessageUuid: first }));
-  yield* inThread(threadId, "the first turn ends", ({ runs }) => runs[0]?.status === "completed");
-  yield* says(claude, threadId, F.taskNotification({ taskId: "build", toolUseId: "toolu-build" }));
-  yield* says(claude, threadId, F.init());
-  yield* says(claude, threadId, F.assistantText("Waiting for the review."));
-  yield* inThread(threadId, "Claude's own turn shows", ({ messages }) =>
-    messages.some(({ text }) => text === "Waiting for the review."),
-  );
-  yield* news;
-  const uuid = yield* uuidOf(claude, NEWS);
-  yield* says(claude, threadId, F.commandLifecycle(uuid, "queued"));
-  yield* says(claude, threadId, 
-    F.result({ result: "Waiting for the review.", origin: { kind: "task-notification" } }),
-  );
-  // Claude's stop hooks run before it starts on the message.
-  yield* Effect.sleep("150 millis");
-  yield* says(claude, threadId, F.commandLifecycle(uuid, "started"));
-  yield* says(claude, threadId, F.init());
-  // The time Claude needs for its first word.
-  yield* Effect.sleep("300 millis");
-  return uuid;
-});
-const claudeAnswers = Effect.fn("claudeAnswers")(function* (
-  claude: Claude,
-  threadId: ThreadId,
-  uuid: string,
-  text: string,
-) {
-  yield* says(claude, threadId, F.assistantText(text, { userMessageUuids: [uuid] }));
-  yield* says(claude, threadId, F.result({ result: text, userMessageUuid: uuid }));
-});
-const runOf = ({ messages, runs }: OrchestrationV2ThreadProjection, text: string) => {
+const runWith = ({ messages, runs }: OrchestrationV2ThreadProjection, text: string) => {
   const message = messages.find((candidate) => candidate.text === text);
   return runs.find((run) => run.id === message?.runId);
 };
 
+const claudeStartsOnNewsAsItsOwnTurnEnds = Effect.fn("claudeStartsOnNewsAsItsOwnTurnEnds")(
+  function* (
+    claude: Claude,
+    threadId: ThreadId,
+    task: string,
+    sendNews: ReturnType<typeof dispatch>,
+  ) {
+    const says = (frame: Parameters<Claude["says"]>[1]) => claude.says(threadId, frame);
+    const taskUuid = yield* claude.isGiven(task);
+    yield* says(F.init());
+    yield* says(
+      F.taskStarted({
+        taskId: "build",
+        toolUseId: "toolu-build",
+        description: "Build",
+        isBackgrounded: true,
+        taskType: "local_bash",
+      }),
+    );
+    yield* claude.inThread(threadId, ({ providerThreads }) =>
+      providerThreads.some((thread) => (thread.pendingBackgroundTasks ?? []).length > 0),
+    );
+    yield* ThreadManagementService.ThreadManagementService.use((threads) =>
+      threads.awaitBackgroundTasks({ threadId, taskIds: ["build"], awaited: true }),
+    );
+    yield* says(F.result({ result: "Building.", userMessageUuid: taskUuid }));
+    yield* claude.inThread(threadId, ({ runs }) => runs[0]?.status === "completed");
+    yield* says(F.taskNotification({ taskId: "build", toolUseId: "toolu-build" }));
+    yield* says(F.init());
+    yield* says(F.assistantText("Waiting for the review."));
+    yield* claude.inThread(threadId, (projection) =>
+      runWith(projection, "Waiting for the review."),
+    );
+    yield* sendNews;
+    const uuid = yield* claude.isGiven(NEWS);
+    yield* says(
+      F.result({ result: "Waiting for the review.", origin: { kind: "task-notification" } }),
+    );
+    yield* says(F.commandLifecycle(uuid, "started"));
+    yield* says(F.init());
+    return uuid;
+  },
+);
+const claudeAnswers = Effect.fn("claudeAnswers")(function* (
+  claude: Claude,
+  threadId: ThreadId,
+  uuid: string,
+) {
+  yield* claude.says(threadId, F.assistantText("Pushed.", { userMessageUuids: [uuid] }));
+  yield* claude.says(threadId, F.result({ result: "Pushed.", userMessageUuid: uuid }));
+  return yield* claude.inThread(threadId, (projection) => {
+    const run = runWith(projection, "Pushed.");
+    return run?.status === "completed" && { run, projection };
+  });
+});
+
+const ownerWritesToTheBot = Effect.fn("ownerWritesToTheBot")(function* (claude: Claude) {
+  yield* open(lead);
+  yield* open(bot, true);
+  yield* send(bot, "Watch the build", fromAnAgent);
+  return yield* claudeStartsOnNewsAsItsOwnTurnEnds(
+    claude,
+    bot,
+    "Watch the build",
+    send(bot, NEWS, { deliveryIntent: "steer" }),
+  );
+});
+
+// Regression for f44d552b0c2
 describe("a message that reaches Claude in the second its turn ends", () => {
-  it.live("is answered by a worker, whose session closes only after that", () =>
-    Effect.gen(function* () {
-      const { claude, layer } = yield* world;
-      yield* Effect.gen(function* () {
+  it.live("f44d552b0c2 is answered in that run by a worker, whose session closes only then", () =>
+    withClaude((claude) =>
+      Effect.gen(function* () {
         yield* open(lead);
         yield* send(lead, "Lead the work");
-        yield* uuidOf(claude, "Lead the work");
-        const parent = yield* inThread(lead, "the lead works", ({ runs }) => runs[0]);
+        yield* claude.isGiven("Lead the work");
+        const parent = yield* claude.inThread(lead, ({ runs }) => runs[0]);
         yield* dispatch({
           type: "delegated_task.request",
           commandId: CommandId.make("delegate"),
@@ -217,70 +258,53 @@ describe("a message that reaches Claude in the second its turn ends", () => {
           createdBy: "agent",
           creationSource: "mcp",
         });
-        const worker = yield* inThread(
+        const worker = yield* claude.inThread(
           lead,
-          "the worker exists",
           ({ subagents }) => subagents[0]?.childThreadId ?? undefined,
         );
-        const uuid = yield* newsJoinsAsTheTurnEnds(
+        const uuid = yield* claudeStartsOnNewsAsItsOwnTurnEnds(
           claude,
           worker,
           "Fix the queue",
           send(worker, NEWS, { ...fromAnAgent, deliveryIntent: "steer" }),
         );
-        assert.strictEqual(claude.closeCount(), 0);
-
-        yield* claudeAnswers(claude, worker, uuid, "Pushed.");
-        const task = yield* inThread(lead, "the lead hears the end", ({ subagents }) =>
-          subagents[0]?.status === "completed" ? subagents[0] : undefined,
+        assert.isFalse(claude.isClosed());
+        const answer = yield* claudeAnswers(claude, worker, uuid);
+        assert.strictEqual(answer.run.id, runWith(answer.projection, NEWS)?.id);
+        const result = yield* claude.inThread(
+          lead,
+          ({ subagents }) => subagents[0]?.result ?? undefined,
         );
-        assert.strictEqual(task.result, "Pushed.");
-        yield* eventually(
-          "the finished worker's session closes",
-          Effect.sync(() => claude.closeCount() === 1),
+        assert.strictEqual(result, "Pushed.");
+        yield* claude.inThread(worker, ({ providerSessions }) =>
+          providerSessions.every(({ status }) => status === "stopped"),
         );
-        assert.lengthOf(given(claude, NEWS), 1);
-      }).pipe(Effect.provide(layer));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+        assert.lengthOf(claude.given(NEWS), 1);
+      }),
+    ),
   );
 
-  const ownerWritesToTheBot = Effect.fn("ownerWritesToTheBot")(function* (claude: Claude) {
-    yield* open(lead);
-    yield* open(bot, true);
-    yield* send(bot, "Watch the build", fromAnAgent);
-    return yield* newsJoinsAsTheTurnEnds(
-      claude,
-      bot,
-      "Watch the build",
-      send(bot, NEWS, { deliveryIntent: "steer" }),
-    );
-  });
-
-  it.live("is answered by a Bot where its owner sees it", () =>
-    Effect.gen(function* () {
-      const { claude, layer } = yield* world;
-      yield* Effect.gen(function* () {
-        yield* claudeAnswers(claude, bot, yield* ownerWritesToTheBot(claude), "Pushed.");
-        const run = yield* inThread(bot, "the answer", (projection) => {
-          const answer = runOf(projection, "Pushed.");
-          return answer?.status === "completed" && { id: answer.id, projection };
-        });
-        assert.isTrue(botChatRunIds(run.projection).has(run.id));
-        assert.lengthOf(given(claude, NEWS), 1);
-      }).pipe(Effect.provide(layer));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  it.live("f44d552b0c2 is answered by a Bot where its owner sees it", () =>
+    withClaude((claude) =>
+      Effect.gen(function* () {
+        const uuid = yield* ownerWritesToTheBot(claude);
+        const { run, projection } = yield* claudeAnswers(claude, bot, uuid);
+        assert.isTrue(botChatRunIds(projection).has(run.id));
+        assert.lengthOf(claude.given(NEWS), 1);
+      }),
+    ),
   );
 
   it.live.each(["its process exits", "the answer fails", "another Bot stops it"] as const)(
-    "is given to a Bot once more when %s before the answer",
+    "f44d552b0c2 is given to a Bot once more when %s before the answer",
     (cut) =>
-      Effect.gen(function* () {
-        const { claude, layer } = yield* world;
-        yield* Effect.gen(function* () {
+      withClaude((claude) =>
+        Effect.gen(function* () {
           const uuid = yield* ownerWritesToTheBot(claude);
-          if (cut === "its process exits") yield* claude.endProcess(processOf(claude, bot));
+          if (cut === "its process exits") yield* claude.exits(bot);
           else if (cut === "the answer fails")
-            yield* says(claude, bot, 
+            yield* claude.says(
+              bot,
               F.result({
                 result: "API Error: 500",
                 isError: true,
@@ -297,26 +321,21 @@ describe("a message that reaches Claude in the second its turn ends", () => {
               reason: "Stopped by an agent",
               stoppedBy: { threadId: lead },
             });
-          const again = yield* uuidOf(claude, NEWS, 1);
-          yield* says(claude, bot, F.init());
-          yield* claudeAnswers(claude, bot, again, "Pushed.");
-          yield* inThread(bot, "the answer", (projection) => {
-            const answer = runOf(projection, "Pushed.");
-            return answer?.status === "completed" && botChatRunIds(projection).has(answer.id);
-          });
-          assert.lengthOf(given(claude, NEWS), 2);
-        }).pipe(Effect.provide(layer));
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+          const again = yield* claude.isGiven(NEWS, 1);
+          yield* claude.says(bot, F.init());
+          const { run, projection } = yield* claudeAnswers(claude, bot, again);
+          assert.isTrue(botChatRunIds(projection).has(run.id));
+          assert.lengthOf(claude.given(NEWS), 2);
+        }),
+      ),
   );
 
-  it.live("waits on hold when the owner stops the Bot before the answer", () =>
-    Effect.gen(function* () {
-      const { claude, layer } = yield* world;
-      yield* Effect.gen(function* () {
+  it.live("f44d552b0c2 waits on hold when the owner stops the Bot before the answer", () =>
+    withClaude((claude) =>
+      Effect.gen(function* () {
         yield* ownerWritesToTheBot(claude);
-        const runId = yield* inThread(
+        const runId = yield* claude.inThread(
           bot,
-          "the turn runs",
           ({ runs }) => runs.find((run) => run.status === "running")?.id,
         );
         yield* dispatch({
@@ -326,12 +345,12 @@ describe("a message that reaches Claude in the second its turn ends", () => {
           runId,
           holdQueue: true,
         });
-        const run = yield* inThread(bot, "the message waits", (projection) => {
-          const waiting = runOf(projection, NEWS);
-          return waiting?.status === "queued" && waiting;
+        const waiting = yield* claude.inThread(bot, (projection) => {
+          const run = runWith(projection, NEWS);
+          return run?.status === "queued" && run;
         });
-        assert.isTrue(run.queueHeld);
-      }).pipe(Effect.provide(layer));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+        assert.isTrue(waiting.queueHeld);
+      }),
+    ),
   );
 });

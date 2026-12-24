@@ -5037,8 +5037,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     yield* h.claude.emitAndWait(F.init());
     yield* h.awaitContinuation(1);
   });
-  const lastSteerStatus = (h: ClaudeHarness) =>
-    h.harness.eventsOf("steer.updated").at(-1)?.status;
+  const lastSteerStatus = (h: ClaudeHarness) => h.harness.eventsOf("steer.updated").at(-1)?.status;
 
   // nuko:
   it.effect.each([
@@ -5094,52 +5093,50 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       { cut, wrote: false, status: "pending" as const },
       { cut, wrote: true, status: "completed" as const },
     ]),
-  )(
-    "a message Claude started is $status when the $cut (wrote=$wrote)",
-    ({ cut, wrote, status }) =>
-      Effect.gen(function* () {
-        const h = yield* makeClaudeHarness();
-        yield* startClaudesOwnTurn(h);
-        const wake = yield* h.startWakeTurn();
-        yield* h.steerTurn(wake, "The review approved it.", { requeuedIfUnread: true });
+  )("a message Claude started is $status when the $cut (wrote=$wrote)", ({ cut, wrote, status }) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* startClaudesOwnTurn(h);
+      const wake = yield* h.startWakeTurn();
+      yield* h.steerTurn(wake, "The review approved it.", { requeuedIfUnread: true });
+      yield* h.claude.emitAndWait(
+        F.result({ result: "Waiting.", origin: { kind: "task-notification" } }),
+      );
+      const uuid = h.claude.promptUuid(1);
+      yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
+      yield* h.claude.emitAndWait(F.init());
+      if (wrote)
         yield* h.claude.emitAndWait(
-          F.result({ result: "Waiting.", origin: { kind: "task-notification" } }),
+          F.assistantToolUse(
+            { id: "toolu-push", name: "Bash", input: { command: "git push" } },
+            { userMessageUuids: [uuid] },
+          ),
         );
-        const uuid = h.claude.promptUuid(1);
-        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
-        yield* h.claude.emitAndWait(F.init());
-        if (wrote)
-          yield* h.claude.emitAndWait(
-            F.assistantToolUse(
-              { id: "toolu-push", name: "Bash", input: { command: "git push" } },
-              { userMessageUuids: [uuid] },
-            ),
-          );
-        if (cut === "process exits") {
-          yield* h.claude.endStream;
-        } else if (cut === "answer fails") {
-          yield* h.claude.emitAndWait(F.assistantError("server_error"));
-          yield* h.claude.emitAndWait(
-            F.result({
-              result: "API Error: 500",
-              isError: true,
-              apiErrorStatus: 500,
-              terminalReason: "api_error",
-              userMessageUuid: uuid,
-            }),
-          );
-        } else {
-          yield* h.runtime.interruptTurn({
-            providerThread: h.lastProviderThread(),
-            providerTurnId: h.lastProviderTurn().id,
-          });
-        }
-        assert.equal(
-          (yield* h.awaitTerminal(2)).status,
-          cut === "Bot is stopped" ? "interrupted" : "failed",
+      if (cut === "process exits") {
+        yield* h.claude.endStream;
+      } else if (cut === "answer fails") {
+        yield* h.claude.emitAndWait(F.assistantError("server_error"));
+        yield* h.claude.emitAndWait(
+          F.result({
+            result: "API Error: 500",
+            isError: true,
+            apiErrorStatus: 500,
+            terminalReason: "api_error",
+            userMessageUuid: uuid,
+          }),
         );
-        assert.equal(lastSteerStatus(h), status);
-      }).pipe(Effect.provide(layerAdapterTest)),
+      } else {
+        yield* h.runtime.interruptTurn({
+          providerThread: h.lastProviderThread(),
+          providerTurnId: h.lastProviderTurn().id,
+        });
+      }
+      assert.equal(
+        (yield* h.awaitTerminal(2)).status,
+        cut === "Bot is stopped" ? "interrupted" : "failed",
+      );
+      assert.equal(lastSteerStatus(h), status);
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect(
