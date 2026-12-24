@@ -441,7 +441,9 @@ const withheldReason = (grant: Extract<MergeTaskGrant, { readonly kind: "withhel
     return `${waits} ${renderOwnerText("{{They}} wrote that")} on ${at}, in a private message.`;
   const where = hold.chat === undefined ? "" : `, in the chat with ${hold.chat}`;
   return [
-    `${waits} ${renderOwnerText("{{They}} wrote")} on ${at}${where}: "${hold.sentence ?? ""}"`,
+    hold.card === undefined
+      ? `${waits} ${renderOwnerText("{{They}} wrote")} on ${at}${where}: "${hold.sentence ?? ""}"`
+      : `${waits} ${renderOwnerText("{{They}} answered a card")} on ${at}${where}: "${hold.card}" with "${hold.sentence ?? ""}"`,
     ...(hold.unclear === true
       ? [
           renderOwnerText(

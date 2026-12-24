@@ -23,6 +23,7 @@ export interface ShownHold {
   readonly private?: true;
   readonly chat?: string;
   readonly sentence?: string;
+  readonly card?: string;
   readonly unclear?: true;
 }
 
@@ -52,7 +53,7 @@ const COVERS_ALL_WORK_RE =
   /\b(?:any\w*|all|both|every\w*|each|nothing|none|neither|them|these|those|else|others?|another|rest)\b/iu;
 const HELPER_TITLE_RE = /\b(?:reviews?|tests?|checks?|audits?|verif\w*|research)\b/iu;
 const GENERIC_WORDS = new Set(
-  "the and for with from into that this your you our its new add fix fixe make build update change version work worker task job review test code page screen app site bug issue pull request merge show first wait before until ready not don can will please want need see let have has are was".split(
+  "the and for with from into that this your you our its new add fix fixe make build update change version work worker task job review test code page screen app site bug issue pull request merge show first wait before until ready not don can will please want need see let have has are was shall should could would continue keep going start finish about".split(
     " ",
   ),
 );
@@ -218,8 +219,18 @@ const standingInTurn = Effect.fn("NukoMergeHold.standingInTurn")(function* (
     wordsOf(work.title).size > 0 &&
     !mayMean(message, work) &&
     others.some((other) => clearlyNames(message, other) && isHeldBy(other, hold, message));
+  const answersOtherCard = ({ card, ...message }: HoldMessage) =>
+    turn.wholeTurn &&
+    work !== undefined &&
+    card?.saysNothingOfMerging === true &&
+    wordsOf(card.question).size > 0 &&
+    wordsOf(work.title).size > 0 &&
+    !mayMean(message, work);
   const standing = messages.find(
-    (message) => !(turn.wholeTurn && approved(message.atMs)) && !meansOtherWork(message),
+    (message) =>
+      !(turn.wholeTurn && approved(message.atMs)) &&
+      !meansOtherWork(message) &&
+      !answersOtherCard(message),
   );
   if (standing === undefined) return null;
   const { atMs } = standing;
@@ -237,7 +248,8 @@ const standingInTurn = Effect.fn("NukoMergeHold.standingInTurn")(function* (
     ...unread,
     hold: {
       atMs,
-      sentence: clipSentence(standing.sentence),
+      sentence: clipSentence(standing.card?.answer ?? standing.sentence),
+      ...(standing.card === undefined ? {} : { card: clipSentence(standing.card.question) }),
       ...(shell === null ? {} : { chat: shell.title }),
       ...(unclear ? { unclear: true as const } : {}),
     },
