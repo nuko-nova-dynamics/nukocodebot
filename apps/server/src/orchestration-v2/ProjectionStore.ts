@@ -120,6 +120,7 @@ import {
   TurnItemId,
   NodeId,
   ProjectId,
+  type ModelSelection, // nuko:
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import {
@@ -1104,6 +1105,11 @@ export interface ProjectionStoreV2Shape {
     readonly autoResume: boolean;
     readonly snooze: boolean;
   }) => Effect.Effect<ReadonlyArray<LimitRecoveryRow>, ProjectionStoreV2Error>;
+  /** nuko: whether a turn on this model completed after `since`, in any thread. */
+  readonly nukoProviderWorkedSince: (
+    modelSelection: ModelSelection,
+    since: DateTime.Utc,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
@@ -7648,6 +7654,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           });
         }
         return candidates;
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    // nuko: any thread's turn counts, since threads share the provider's limit.
+    const nukoProviderWorkedSince = Effect.fn("ProjectionStore.nukoProviderWorkedSince")(
+      function* (modelSelection: ModelSelection, since: DateTime.Utc) {
+        const rows = yield* sql<{ readonly worked: number }>`
+          SELECT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs
+            WHERE status = 'completed'
+              AND completed_at > ${DateTime.formatIso(since)}
+              AND provider_instance_id = ${modelSelection.instanceId}
+              AND json_extract(payload_json, '$.modelSelection.model') = ${modelSelection.model}
+          ) AS worked
+        `;
+        return rows[0]?.worked === 1;
       },
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
@@ -15142,6 +15165,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
+      nukoProviderWorkedSince: readOnReader(nukoProviderWorkedSince), // nuko:
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),
