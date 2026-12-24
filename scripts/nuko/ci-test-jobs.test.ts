@@ -4,12 +4,12 @@ import * as NodeURL from "node:url";
 import { describe, expect, it } from "vite-plus/test";
 
 import { decide, readWorkspace } from "../../.github/scripts/ci-changes.cjs";
-import { runsEveryTest, runsInCiTestJobs, testCommand } from "./ci-test-jobs.ts";
+import { leftToCi, runsEveryTest, runsInCiTestJobs, testCommand } from "./ci-test-jobs.ts";
 
 const root = NodeURL.fileURLToPath(new URL("../..", import.meta.url));
 const commandOf = (dir: string) => testCommand(root, dir);
 const packages = readWorkspace();
-const leftToCi = (changed: ReadonlyArray<string>, tests: ReadonlyArray<string>) =>
+const delegated = (changed: ReadonlyArray<string>, tests: ReadonlyArray<string>) =>
   tests.filter(
     runsInCiTestJobs(packages, decide([...changed], packages, false).outputs, commandOf),
   );
@@ -21,8 +21,8 @@ const RELAY = "infra/relay/src/worker.test.ts";
 
 describe("tests left to ci.yml", () => {
   it("leaves out only the packages whose job runs for the change", () => {
-    expect(leftToCi(["apps/web/src/router.ts"], [SERVER, WEB, CONTRACTS, RELAY])).toEqual([WEB]);
-    expect(leftToCi(["package.json"], [SERVER, WEB, CONTRACTS, RELAY])).toEqual([
+    expect(delegated(["apps/web/src/router.ts"], [SERVER, WEB, CONTRACTS, RELAY])).toEqual([WEB]);
+    expect(delegated(["package.json"], [SERVER, WEB, CONTRACTS, RELAY])).toEqual([
       SERVER,
       WEB,
       CONTRACTS,
@@ -50,7 +50,7 @@ describe("tests left to ci.yml", () => {
       ".github/scripts/workflow-credentials.test.cjs",
       "native/kde-snap-shot/src/activate.test.ts",
     ];
-    expect(leftToCi(["package.json"], unowned)).toEqual([]);
+    expect(delegated(["package.json"], unowned)).toEqual([]);
   });
 
   it("knows the test command of every package but marketing, whose config runs fewer files", () => {
@@ -59,7 +59,7 @@ describe("tests left to ci.yml", () => {
         (hasTest || name === "@t3tools/web") && !runsEveryTest(dir, commandOf(dir)),
     );
     expect(unknown.map(({ dir }) => dir)).toEqual(["apps/marketing"]);
-    expect(leftToCi(["package.json"], ["apps/marketing/src/a.story.ts"])).toEqual([]);
+    expect(delegated(["package.json"], ["apps/marketing/src/a.story.ts"])).toEqual([]);
   });
 
   it("keeps the tests of a package whose test command runs only some files", () => {
@@ -67,6 +67,13 @@ describe("tests left to ci.yml", () => {
     for (const narrowed of ["vp test run src/one.test.ts", undefined]) {
       expect(runsInCiTestJobs(packages, outputs, () => narrowed)(CONTRACTS)).toBe(false);
     }
+  });
+
+  it("keeps a test file that is gone, so its step fails here", () => {
+    const { outputs } = decide(null, packages, true);
+    const inCi = leftToCi(root, packages, outputs);
+    expect(inCi("apps/web/src/reactCompilerCoverage.test.ts")).toBe(true);
+    expect(inCi("apps/web/src/deletedCoverage.test.ts")).toBe(false);
   });
 
   it("keeps the tests of a package without a test script", () => {

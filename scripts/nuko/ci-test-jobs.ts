@@ -64,3 +64,12 @@ export const runsInCiTestJobs = (
     return owner !== undefined && covered.has(owner.name);
   };
 };
+
+export const leftToCi = (
+  root: string,
+  packages: ReadonlyArray<WorkspacePackage>,
+  outputs: CiTestOutputs,
+) => {
+  const runsInCi = runsInCiTestJobs(packages, outputs, (dir) => testCommand(root, dir));
+  return (file: string) => runsInCi(file) && NodeFS.existsSync(NodePath.join(root, file));
+};

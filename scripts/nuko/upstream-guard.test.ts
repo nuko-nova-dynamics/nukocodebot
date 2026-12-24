@@ -183,10 +183,10 @@ describe("upstream guard", () => {
     const removedLink = section("link", "-target");
     const addedFile = section("link", "+text");
     const last = section("z.ts", "+last");
-    expect([...patchesByHeader(quoting + removedLink + addedFile + last).values()]).toEqual([
-      quoting,
-      removedLink + addedFile,
-      last,
+    expect([...patchesByHeader(quoting + removedLink + addedFile + last)]).toEqual([
+      ["diff --git a/a b.ts b/a b.ts", quoting],
+      ["diff --git a/link b/link", removedLink + addedFile],
+      ["diff --git a/z.ts b/z.ts", last],
     ]);
     expect(patchesByHeader("").size).toBe(0);
   });

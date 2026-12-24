@@ -572,12 +572,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   for (const test of docReaderTests(files)) tests.add(test);
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
-  const ciTestJobs = skipCiTests // nuko: ci.yml runs these packages' tests in full
-    ? yield* Effect.promise(() => import("./nuko/ci-test-jobs.ts"))
-    : undefined;
-  const inCiTestJobs = // nuko:
-    ciTestJobs?.runsInCiTestJobs(packages, outputs, (dir) => ciTestJobs.testCommand(root, dir)) ??
-    (() => false);
+  const inCiTestJobs = skipCiTests // nuko: ci.yml runs these packages' tests in full
+    ? (yield* Effect.promise(() => import("./nuko/ci-test-jobs.ts"))).leftToCi(
+        root,
+        packages,
+        outputs,
+      )
+    : () => false;
   const ownTests = [...tests].filter((file) => !inCiTestJobs(file)); // nuko: the rest run here
   const split = splitTests(ownTests, platform);
   const verifiedUpstream = yield* Config.option(Config.String("NUKO_VERIFIED_UPSTREAM_FAILURES")); // nuko: use results compared with upstream on this host
@@ -612,8 +613,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     },
   ].flatMap(({ test, root: appRoot, name, compiled, always }) => {
     const changed = files.filter((file) => file.startsWith(appRoot) && compiled(file));
-    if (changed.length === 0 || tests.has(test)) return [];
-    if (inCiTestJobs(test) && !files.includes(test)) return []; // nuko: ci.yml runs it unfiltered, unless this change deletes it
+    if (changed.length === 0 || tests.has(test) || inCiTestJobs(test)) return []; // nuko: ci.yml runs it unfiltered
     const names = changed
       .filter((file) => present.includes(file))
       .map((file) => `compiles ${escapeRegExp(name(file))}$`);
