@@ -6,6 +6,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { ensureBotWakeBatch } from "../../botWakeBatch.ts";
 import {
+  activeConstitutionStore,
   createHydratedConstitutionStore,
   resetConstitutionStoreForTest,
   setConstitutionStoreForTest,
@@ -132,14 +133,44 @@ describe("a worker launched from a job's own updates", () => {
     ),
   );
 
-  it.effect("#338 is held when the owner held the job", () =>
+  it.effect("#338 is held when the owner held one of the jobs behind the turn", () =>
+    Effect.forEach([[checkout], [checkout, own], [own, checkout]], (workers) =>
+      orderedAudit((world) =>
+        Effect.gen(function* () {
+          yield* world.says("owner", harbor, "turn-2", "Don't merge the panel work.", pm(3, 30));
+          yield* world.messages(checkout, "Panel audit", pm(3, 31));
+          yield* world.says("owner", harbor, "turn-3", "Yes, merge the menu when done.", pm(3, 40));
+          yield* world.messages(own, "Menu", pm(3, 41));
+          const wake = yield* wakeOf("jobs", ...workers);
+          yield* world.says("report", harbor, "turn-4", "Updates.", pm(4), wake);
+          yield* world.messages(menu, "Fix the finding", pm(4, 1));
+          assert.strictEqual(yield* grantOf(world, menu), "withheld", workers.join());
+        }),
+      ),
+    ),
+  );
+
+  it.effect("#338 is held by the message that started a turn a worker then wrote in", () =>
     orderedAudit((world) =>
       Effect.gen(function* () {
-        yield* world.says("owner", harbor, "turn-2", "Don't merge the panel work.", pm(3, 30));
+        yield* world.says("owner", harbor, "turn-2", "Don't merge anything yet.", pm(4));
+        yield* reports(world, checkout, "turn-2", 1);
+        yield* world.messages(menu, "Fix the finding", pm(4, 2));
+        assert.strictEqual(yield* grantOf(world, menu), "withheld");
+      }),
+    ),
+  );
+
+  it.effect("#338 keeps the release branch the owner named for its one job", () =>
+    orderedAudit((world) =>
+      Effect.gen(function* () {
+        yield* world.says("owner", harbor, "turn-2", "Port this into release/2.0.", pm(3, 30));
         yield* world.messages(checkout, "Panel audit", pm(3, 31));
         yield* reports(world, checkout, "turn-3", 0);
         yield* world.messages(menu, "Fix the finding", pm(4, 1));
-        assert.strictEqual(yield* grantOf(world, menu), "withheld");
+        yield* world.endTurn;
+        const bundle = activeConstitutionStore().getVerifiedThreadBundle(menu);
+        assert.deepStrictEqual(bundle?.payload.taskGrant?.allowedBaseBranches, ["release/2.0"]);
       }),
     ),
   );

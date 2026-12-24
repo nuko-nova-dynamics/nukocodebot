@@ -98,20 +98,18 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
     }
     // In a non-the owner-started turn (e.g. a CI/watch wake), an attested the owner steer never mints new
     // approval, but an explicit veto ("don't merge") must take effect immediately.
-    if (turn.steers.length > 0) {
-      const latestSteer = turn.steers.at(-1)!;
+    const ownerMsgs = [...(turn.starter === undefined ? [] : [turn.starter]), ...turn.steers];
+    const latest = ownerMsgs.at(-1);
+    if (latest !== undefined) {
       const vetoGrant = deriveTaskGrantFromOwnerTurn({
         byOwner: true,
         originBotThreadId: botThreadId,
         originRunId: turn.runId,
-        grantedAtMs: DateTime.toEpochMillis(latestSteer.createdAt),
-        ownerMessages: turn.steers.map((msg) => msg.text),
+        grantedAtMs: DateTime.toEpochMillis(latest.createdAt),
+        ownerMessages: ownerMsgs.map((msg) => msg.text),
       });
       if (vetoGrant?.mergeWithheld === true) {
-        return {
-          grant: vetoGrant,
-          ownerText: turn.steers.map((msg) => msg.text).join("\n"),
-        };
+        return { grant: vetoGrant, ownerText: ownerMsgs.map((msg) => msg.text).join("\n") };
       }
     }
     return undefined;

@@ -58,12 +58,27 @@ const workersBehind = Effect.fnUntraced(function* (
   return workers.every((worker) => worker !== undefined) ? workers : [];
 });
 
+const jobOf = (grant: LineageTaskGrant) => `${grant.originBotThreadId}\0${grant.originRunId}`;
+
+const orderOfJobs = (grants: ReadonlyArray<LineageTaskGrant>): LineageTaskGrant | undefined => {
+  const held = grants.filter(({ mergeWithheld }) => mergeWithheld);
+  if (held.length > 0)
+    return held.reduce<LineageTaskGrant | undefined>(
+      (hold, grant) => mergeTaskGrants(hold, grant),
+      undefined,
+    );
+  const newest = grants.toSorted((left, right) => right.grantedAtMs - left.grantedAtMs)[0];
+  return newest === undefined || new Set(grants.map(jobOf)).size === 1
+    ? newest
+    : { ...newest, allowedBaseBranches: [] };
+};
+
 export const orderBehindMessages = Effect.fn("NukoConstitution.orderBehindMessages")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
 ) {
-  let order: LineageTaskGrant | undefined;
+  const grants: Array<LineageTaskGrant> = [];
   for (const message of messages) {
     if (nukoIsOwnerMessage(message)) continue;
     const workers = yield* workersBehind(sql, botThreadId, message);
@@ -75,8 +90,8 @@ export const orderBehindMessages = Effect.fn("NukoConstitution.orderBehindMessag
       `;
       const grant = grantIn(rows[0]?.merge_grant_json);
       if (rows.length !== 1 || grant === undefined) return undefined;
-      order = mergeTaskGrants(order, { ...grant, allowedBaseBranches: [] });
+      grants.push(grant);
     }
   }
-  return order;
+  return orderOfJobs(grants);
 });
