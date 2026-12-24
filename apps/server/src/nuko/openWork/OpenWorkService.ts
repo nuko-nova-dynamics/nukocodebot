@@ -81,7 +81,7 @@ import {
 import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
 import { awaitedWorkActivityAt, OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
-import { botTookReplyOfEndedRun, workerEndReachedBot } from "../workerRunTold.ts";
+import { botTookReplyOfEndedRun, workerEndReachedBot, workerEndWakeKey } from "../workerRunTold.ts";
 
 type CallerRun = { readonly id: RunId; readonly enteredAt: number } | null;
 
@@ -1017,8 +1017,26 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  const endWakeRuns = (row: OpenWorkRow) =>
+    sql<{ readonly runId: RunId }>`
+      SELECT run_id AS runId FROM orchestration_v2_projection_messages
+      WHERE run_id IS NOT NULL AND message_id IN (
+        SELECT 'bot-wake:' || batch_id FROM nuko_bot_wakes
+        WHERE wake_key = ${workerEndWakeKey({
+          botThreadId: ThreadId.make(row.bot_thread_id),
+          local: row.environment_id === HOME,
+          environmentId: row.environment_id as EnvironmentId,
+          threadId: ThreadId.make(row.thread_id),
+          runId: RunId.make(row.ended_run_id ?? row.run_id ?? ""),
+        })}
+      )
+    `.pipe(
+      Effect.map((rows) => rows.map((found) => found.runId)),
+      Effect.orElseSucceed(() => []),
+    );
+
   /**
-   * nuko: a delegated task's result reached the Bot in a completed turn the owner's own message
+   * nuko: a worker's result reached the Bot in a completed turn the owner's own message
    * started, and that turn's finished reply reached him after the work ended ("heard"), or that
    * turn still runs ("pending"). The result reaches the Bot through the completion notice,
    * task_status, or t3_thread_read of the final result; each records the Bot run that saw it.
@@ -1026,7 +1044,7 @@ const make = Effect.gen(function* () {
   const heardInOwnerTurn = Effect.fn("OpenWork.heardInOwnerTurn")(function* (
     row: OpenWorkRow,
   ): Effect.fn.Return<"heard" | "pending" | "no", ProjectionStore.ProjectionStoreV2Error> {
-    if (row.environment_id !== HOME || row.state !== "ended" || row.ended_at === null) return "no";
+    if (row.state !== "ended" || row.ended_at === null) return "no";
     const botThreadId = ThreadId.make(row.bot_thread_id);
     const { subagents } = yield* projections.getThreadRecords(botThreadId, ["subagents"], {
       subagentChildThreadIds: [ThreadId.make(row.thread_id)],
@@ -1048,10 +1066,21 @@ const make = Effect.gen(function* () {
           seenIn.add(notice.runId);
       }
     }
+    for (const runId of yield* endWakeRuns(row)) seenIn.add(runId);
     if (seenIn.size === 0) return "no";
-    const { runs } = yield* projections.getThreadRecords(botThreadId, ["runs"], {
+    const { runs: tookIt } = yield* projections.getThreadRecords(botThreadId, ["runs"], {
       runIds: [...seenIn].map((id) => RunId.make(id)),
     });
+    const runs = [...tookIt];
+    if (tookIt.some((run) => run.status === "cancelled" || run.status === "interrupted")) {
+      const { runs: recent } = yield* projections.getThreadRecords(botThreadId, ["runs"], {
+        latestRunLimit: HEARD_RUNS_READ,
+      });
+      for (const run of runs) {
+        const next = recent.find((later) => later.restartContinuationOfRunId === run.id);
+        if (next !== undefined && !runs.some((known) => known.id === next.id)) runs.push(next);
+      }
+    }
     const endedRun = yield* projections
       .getRun(ThreadId.make(row.thread_id), RunId.make(row.ended_run_id ?? row.run_id ?? ""))
       .pipe(Effect.orElseSucceed(() => undefined));
@@ -1061,7 +1090,7 @@ const make = Effect.gen(function* () {
     );
     let pending = false;
     for (const run of runs) {
-      if (!seenIn.has(run.id) || !(yield* reachesOwner(botThreadId, run.id))) continue;
+      if (!(yield* reachesOwner(botThreadId, run.id))) continue;
       if (runOutcome(run.status) === null) pending = true;
       if (run.status !== "completed") continue;
       if (reachedOwnerAfter(endedAtMs, yield* sentInRun(botThreadId, run.id, true, false)))
@@ -1109,21 +1138,35 @@ const make = Effect.gen(function* () {
     runId: RunId,
     outcome: string,
   ) {
-    const pending = yield* store.pendingReports(botThreadId, runId);
+    if (outcome !== "completed") return false;
+    const pending = (yield* store.openForBot(botThreadId)).filter(
+      (row) => row.state === "ended" && row.report_run_id !== null,
+    );
     if (pending.length === 0) return false;
-    const sent = outcome === "completed" ? yield* sentInRun(botThreadId, runId, true) : [];
+    const { runs } = yield* projections.getThreadRecords(botThreadId, ["runs"], {
+      latestRunLimit: HEARD_RUNS_READ,
+    });
+    const turn = new Set<string>([runId]);
+    for (const id of turn) {
+      const cut = runs.find((run) => run.id === id)?.restartContinuationOfRunId;
+      if (cut !== undefined) turn.add(cut);
+    }
+    const marked = pending.filter((row) => turn.has(row.report_run_id!));
+    if (marked.length === 0) return false;
+    const sent = yield* sentInRun(botThreadId, runId, true);
     const at = yield* nowIso;
-    for (const row of pending) {
+    for (const row of marked) {
+      const reportRunId = row.report_run_id!;
       const reached = row.ended_at !== null && reachedOwnerAfter(ms(row.ended_at), sent);
       const moved =
         reached &&
         (yield* store.transition(
           row.id,
-          { states: ["ended"], round: row.round, reportRunId: runId },
+          { states: ["ended"], round: row.round, reportRunId },
           "reported",
           at,
         ));
-      if (!moved) yield* store.clearReportPending(row.id, runId);
+      if (!moved) yield* store.clearReportPending(row.id, reportRunId);
     }
     return true;
   });
@@ -1548,9 +1591,16 @@ const make = Effect.gen(function* () {
           const turnRuns = yield* ownerTurnRuns(ThreadId.make(row.bot_thread_id));
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
-          else if (heard === "no" && !turnRuns && !(yield* endReachedBot(row)))
-            yield* wake(row, "unreported", now);
-          else if (overdue && (yield* settleOverdue(row, now))) touched.add(row.bot_thread_id);
+          else {
+            const unasked = row.by_owner === OPEN_WORK_NOT_OWNER;
+            const reminded =
+              heard === "no" &&
+              !turnRuns &&
+              !(unasked && (yield* endReachedBot(row))) &&
+              (yield* wake(row, "unreported", now));
+            if (!reminded && overdue && (yield* settleOverdue(row, now)))
+              touched.add(row.bot_thread_id);
+          }
         } else if (row.unreported_woken === 1 && overdue && (yield* settleOverdue(row, now))) {
           touched.add(row.bot_thread_id);
         }

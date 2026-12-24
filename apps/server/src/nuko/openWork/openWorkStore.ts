@@ -824,11 +824,6 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         WHERE id = ${id} AND round = ${round} AND state = 'ended'
         RETURNING id
       `.pipe(Effect.map((rows) => rows.length > 0)),
-    pendingReports: (botThreadId: string, runId: string) =>
-      sql<OpenWorkRow>`
-        SELECT * FROM nuko_open_work
-        WHERE bot_thread_id = ${botThreadId} AND state = 'ended' AND report_run_id = ${runId}
-      `,
     clearReportPending: (id: string, runId: string) =>
       sql`
         UPDATE nuko_open_work SET report_run_id = NULL

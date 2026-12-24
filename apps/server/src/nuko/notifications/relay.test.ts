@@ -308,7 +308,7 @@ it("classifies message priority/list-only, shown text, and secret-safe stored pr
     false,
     true,
   ).nukoBotChain;
-  expect([steered.messagedPriority, steered.messagedListOnly]).toEqual(["reply", true]);
+  expect([steered.messagedPriority, steered.messagedListOnly]).toEqual(["reply", null]);
   const dream = nukoMessagedKind(
     { id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:dream:1` } as never,
     null,

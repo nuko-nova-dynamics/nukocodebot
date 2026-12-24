@@ -2,7 +2,7 @@ import {
   type ChatAttachment,
   type CommandId,
   IsoDateTime,
-  type MessageId,
+  MessageId, // nuko:
   type ModelSelection,
   type NukoBotTurn,
   type OrchestrationV2Command,
@@ -105,6 +105,7 @@ const delegatedTask = (
   );
 
 interface SendOptions {
+  readonly messageId?: string; // nuko:
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly createdBy?: "user" | "agent";
@@ -135,7 +136,8 @@ const dispatchMessage = (
   type: "message.dispatch",
   commandId: ctx.nextCommandId(prefix),
   threadId,
-  messageId: ctx.nextMessageId(prefix),
+  messageId:
+    options.messageId === undefined ? ctx.nextMessageId(prefix) : MessageId.make(options.messageId), // nuko:
   text,
   attachments: [...(options.attachments ?? [])],
   ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
