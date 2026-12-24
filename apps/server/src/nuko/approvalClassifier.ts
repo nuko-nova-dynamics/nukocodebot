@@ -312,21 +312,38 @@ function sendsData(program: string, words: ReadonlyArray<string>) {
 }
 
 const SHARED_BRANCH =
-  /^(?:refs\/heads\/)?(?:main|master|trunk|develop|development|staging|production|release(?:[/-].+)?)$/u;
+  /^(?:refs\/(?=\*|heads\/))?(?:heads\/)?(?:\*|main|master|trunk|develop|development|staging|production|release(?:[/-].+)?)?$/u;
 
 function rewritesSharedBranch(program: string, words: ReadonlyArray<string>) {
   const push = program === "git" ? words.indexOf("push") : -1;
   if (push === -1) return false;
-  const args = words.slice(push + 1);
-  if (args.includes("--mirror")) return true;
-  const forced = args.some((word) =>
-    /^(?:--force(?:-with-lease(?:=.*)?)?|-[A-Za-z]*f[A-Za-z]*)$/u.test(word),
-  );
-  return args.some(
-    (word) =>
-      (forced || word.startsWith("+")) &&
-      SHARED_BRANCH.test(word.replace(/^\+/u, "").split(":").at(-1)!),
-  );
+  let forced = false;
+  let everyBranch = false;
+  let options = true;
+  const operands: Array<string> = [];
+  for (let index = push + 1; index < words.length; index += 1) {
+    const word = words[index]!;
+    if (!options || !/^-./u.test(word)) operands.push(word);
+    else if (word === "--") options = false;
+    else if (word.startsWith("--")) {
+      if (/^--m[a-z]*$/u.test(word)) return true;
+      if (/^--force(?:-w[a-z-]*)?(?:=|$)/u.test(word)) forced = true;
+      if (/^--(?:all?|b[a-z]*)$/u.test(word)) everyBranch = true;
+      if (/^--(?:push-option|repo|receive-pack|exec)$/u.test(word)) index += 1;
+    } else {
+      const flags = word.slice(1).split("o", 1)[0]!;
+      if (flags.includes("f")) forced = true;
+      if (word.length === flags.length + 2) index += 1;
+    }
+  }
+  if (forced && everyBranch) return true;
+  return operands
+    .slice(1)
+    .some(
+      (refspec) =>
+        (forced || refspec.startsWith("+")) &&
+        SHARED_BRANCH.test(refspec.replace(/^\+/u, "").split(":").at(-1)!),
+    );
 }
 
 // Short options can attach an absolute path. A relative path with a slash can be ambiguous
