@@ -1,5 +1,6 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
+import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
 import type { MessageId } from "@t3tools/contracts"; // nuko:
 import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
@@ -215,6 +216,8 @@ export const layerExecutor: Layer.Layer<
       if (endedAt != null && DateTime.toEpochMillis(endedAt) < stopRequestedAt)
         yield* providerSessions.stopDetachedCommands(threadId);
     });
+    const showOpenOwnerMessages = (threadId: ThreadId, runId: RunId) =>
+      nukoShowOpenOwnerMessages(threads, eventSink, idAllocator, threadId, runId); // nuko:
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -244,10 +247,19 @@ export const layerExecutor: Layer.Layer<
                     : NUKO_LOST_WORK_REASONS.restart,
                 ),
               ),
+              Effect.andThen(showOpenOwnerMessages(effect.threadId, sourceRunId)), // nuko:
               Effect.tapError(() =>
                 willRetry
                   ? Effect.void
                   : threads.recoverDelegatedTask(effect.threadId, { sourceRunId }),
+              ),
+              // nuko:
+              Effect.tapError(() =>
+                willRetry
+                  ? Effect.void
+                  : Effect.ignoreCause(showOpenOwnerMessages(effect.threadId, sourceRunId), {
+                      log: true,
+                    }),
               ),
               Effect.mapError(
                 (cause) =>
@@ -885,10 +897,15 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
-          case "nuko.bot-reply": // nuko:
-            return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId, {
-              quiet: nukoQuiet,
-            }).pipe(
+          // nuko:
+          case "nuko.bot-reply": {
+            const { runId } = effect.request;
+            return Effect.exit(showOpenOwnerMessages(effect.threadId, runId)).pipe(
+              Effect.flatMap((shown) =>
+                nukoDeliverBotReply(threads, effect.threadId, runId, { quiet: nukoQuiet }).pipe(
+                  Effect.andThen(shown),
+                ),
+              ),
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({
@@ -898,6 +915,7 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
+          }
         }
       }),
       // nuko: if a restart continuation settles without starting a run, promote unheld queued runs.

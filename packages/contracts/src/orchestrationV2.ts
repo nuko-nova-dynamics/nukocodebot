@@ -2459,7 +2459,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       message: Schema.String,
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
-      /** nuko: about one of a Bot's own tools, so the Bot's chat shows it. */
+      /** nuko: for the owner, so the Bot's chat shows it: about one of its tools, or an open message. */
       nukoBotTool: Schema.optional(Schema.Literal(true)),
     }),
     Schema.Struct({
