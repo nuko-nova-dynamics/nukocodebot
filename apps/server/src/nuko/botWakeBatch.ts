@@ -27,6 +27,7 @@ export const BATCH_WATCH_HOLD_MS = 9 * 60_000;
 
 // Well under the 120,000 characters a dispatched message may carry.
 const BATCH_MAX_CHARS = 100_000;
+export const JOIN_COMMAND_PREFIX = "bot-wake-join:";
 
 export const ensureBotWakeBatch = (sql: SqlClient) =>
   sql`
@@ -504,25 +505,30 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     const extended = combineWakes(filterSupersededRows(rows).map(queued), waitingId);
     return extended.text.length > BATCH_MAX_CHARS ? undefined : extended;
   }),
-  joins: (batchId: string, waitingId: string | null) =>
+  joins: (batchId: string, waitingId: string) =>
     sql`UPDATE nuko_bot_wakes SET join_to = ${waitingId} WHERE batch_id = ${batchId}`.pipe(
       Effect.asVoid,
     ),
-  openJoins: (botThreadId: ThreadId) =>
-    sql<{ batch_id: string }>`
-      SELECT DISTINCT batch_id FROM nuko_bot_wakes
-      WHERE bot_thread_id = ${botThreadId} AND sent_at IS NULL AND join_to IS NOT NULL
-    `.pipe(Effect.map((rows) => rows.map((row) => row.batch_id))),
-  joined: (batchId: string, at: number) =>
+  settleJoins: (botThreadId: ThreadId, at: number) =>
     sql`
       UPDATE nuko_bot_wakes SET sent_at = ${at}, batch_id = join_to, join_to = NULL
-      WHERE batch_id = ${batchId} AND join_to IS NOT NULL
-    `.pipe(Effect.asVoid),
+      WHERE bot_thread_id = ${botThreadId} AND join_to IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM orchestration_command_receipts
+          WHERE command_id = ${JOIN_COMMAND_PREFIX} || batch_id AND status = 'accepted'
+        )
+    `.pipe(
+      Effect.andThen(sql`
+        UPDATE nuko_bot_wakes SET join_to = NULL
+        WHERE bot_thread_id = ${botThreadId} AND join_to IS NOT NULL
+      `),
+      Effect.asVoid,
+    ),
   /** A batch the thread refused goes out again one wake at a time. */
   split: (batchId: string) =>
     sql`
       UPDATE nuko_bot_wakes SET batch_id = NULL, solo = 1
-      WHERE batch_id = ${batchId} AND sent_at IS NULL
+      WHERE batch_id = ${batchId} AND sent_at IS NULL AND join_to IS NULL
     `.pipe(Effect.asVoid),
 
   /** Starts a batch watch; its members leave any other open batch of the Bot. */

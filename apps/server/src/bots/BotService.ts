@@ -108,6 +108,7 @@ import {
   type BatchMember,
   BotWakeBatchWindowMs,
   ensureBotWakeBatch,
+  JOIN_COMMAND_PREFIX,
   makeBotWakeBatch,
   type WakeBatch,
 } from "../nuko/botWakeBatch.ts"; // nuko:
@@ -903,16 +904,6 @@ const make = Effect.gen(function* () {
     return thread !== null && thread.archivedAt === null;
   });
 
-  const joinCommandId = (batchId: string) => CommandId.make(`bot-wake-join:${batchId}`);
-
-  const settleJoin = Effect.fn("BotService.settleJoin")(function* (batchId: string) {
-    const joined = yield* threads.hasAcceptedReceipt(joinCommandId(batchId));
-    yield* joined
-      ? wakeBatch.joined(batchId, yield* Clock.currentTimeMillis)
-      : wakeBatch.joins(batchId, null);
-    return joined;
-  });
-
   const joinWaitingUpdate = Effect.fn("BotService.joinWaitingUpdate")(function* (
     botThreadId: ThreadId,
     batch: WakeBatch,
@@ -923,17 +914,19 @@ const make = Effect.gen(function* () {
     const extended = yield* wakeBatch.extended(waiting.batchId, batch.id);
     if (extended === undefined) return false;
     yield* wakeBatch.joins(batch.id, waiting.batchId);
-    yield* threads
+    return yield* threads
       .dispatch({
         type: "queued-run.edit",
-        commandId: joinCommandId(batch.id),
+        commandId: CommandId.make(`${JOIN_COMMAND_PREFIX}${batch.id}`),
         threadId: botThreadId,
         runId: waiting.runId,
         text: extended.text,
         nukoNotification: extended.notification,
       })
-      .pipe(Effect.catchTags({ OrchestratorCommandRejectedError: () => Effect.void }));
-    return yield* settleJoin(batch.id);
+      .pipe(
+        Effect.as(true),
+        Effect.catchTags({ OrchestratorCommandRejectedError: () => Effect.succeed(false) }),
+      );
   });
 
   const deliverWake = Effect.fn("BotService.deliverWake")(function* (
@@ -1002,8 +995,8 @@ const make = Effect.gen(function* () {
   // back the wakes behind it.
   const flushWakes = Effect.fn("BotService.flushWakes")(function* (botThreadId: ThreadId) {
     const skip = new Set<string>();
-    for (const batchId of yield* wakeBatch.openJoins(botThreadId)) yield* settleJoin(batchId);
     while (true) {
+      yield* wakeBatch.settleJoins(botThreadId, yield* Clock.currentTimeMillis);
       const batch = yield* wakeBatch.next(botThreadId, yield* newId, skip);
       if (batch === undefined) return;
       const delivered = yield* deliverWake(botThreadId, batch).pipe(
@@ -1318,6 +1311,7 @@ const make = Effect.gen(function* () {
         ...input,
         text,
         notification: { ...input.notification, detail: text },
+        needsYou: input.urgent === true || folded.some((reply) => reply.asks === true),
       });
     } else {
       yield* deliverLinkedWake(input);

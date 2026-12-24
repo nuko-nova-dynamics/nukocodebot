@@ -143,18 +143,22 @@ export const linkedTurnEnds = (
     outcome = "completed",
     text = `Watch update. ${there} ${outcome}.`,
     asks = false,
+    askedEarlier = false,
     seen = (threads) => threads,
   }: {
     readonly outcome?: "completed" | "failed";
     readonly text?: string;
     readonly asks?: boolean;
+    readonly askedEarlier?: boolean;
     readonly seen?: (threads: Threads) => Threads;
   } = {},
 ): Steps =>
   Story.perform(
     `linked turn ${there} ends`,
-    Effect.flatMap(BotService.BotService, (bots) =>
-      bots.wakeLinkedLaunch({
+    Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const target = { environmentId: mac, threadId: thread };
+      const wake = {
         botThreadId: bot,
         key: `["${mac}","${thread}","${bot}","run:${there}"]`,
         text,
@@ -162,13 +166,27 @@ export const linkedTurnEnds = (
         ends: [],
         urgent: asks,
         worker: {
-          environmentId: mac,
-          threadId: thread,
+          ...target,
           phase: "end",
           ended: { runId: RunId.make(there), startedAt: null, completedAt: null },
         },
-      }),
-    ).pipe(
+      } satisfies BotService.BotWake;
+      if (!askedEarlier) return yield* bots.wakeLinkedLaunch(wake);
+      yield* bots.addWatch(bot, { ...target, reason: "manual" });
+      const reply = {
+        runId: RunId.make(`${there}-earlier`),
+        ordinal: 1,
+        completedAt: "2026-12-01T00:00:00.000Z",
+        origin: "watcher" as const,
+        asks: true,
+        summary: "Which branch?",
+      };
+      return yield* bots.wakeLinkedWorker({
+        ...wake,
+        target,
+        worker: { ...wake.worker, reply },
+      });
+    }).pipe(
       Effect.provide(layerBots),
       Effect.provideService(BotWakeBatchWindowMs, 0),
       Effect.updateService(ThreadManagementService.ThreadManagementService, seen),

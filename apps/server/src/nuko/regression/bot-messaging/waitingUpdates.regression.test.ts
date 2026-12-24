@@ -175,6 +175,33 @@ describe("watch updates that arrive while a Bot works", () => {
     ),
   );
 
+  it.effect("#300 put the end of a worker first whose earlier question is still unread", () =>
+    story(
+      "earlier-question",
+      ends("ONE"),
+      ends("ASKED", { askedEarlier: true }),
+      assertOneWaits("The first one failed or needs you.", "ASKED", "Earlier reply", "ONE"),
+    ),
+  );
+
+  it.effect("#300 arrive once when the join worked but the server heard an error", () =>
+    story(
+      "error-after-join",
+      ends("ONE"),
+      ends("TWO", {
+        seen: (threads) => ({
+          ...threads,
+          dispatch: (command) =>
+            command.type === "queued-run.edit"
+              ? threads.dispatch(command).pipe(Effect.andThen(Effect.die("connection lost")))
+              : threads.dispatch(command),
+        }),
+      }),
+      ends("THREE"),
+      assertOneWaits("3 updates", "ONE completed", "TWO completed", "THREE completed"),
+    ),
+  );
+
   it.effect("#300 say so when all of them failed", () =>
     story(
       "all-failed",
