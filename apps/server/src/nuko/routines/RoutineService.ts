@@ -1836,7 +1836,10 @@ const make = Effect.gen(function* () {
       }
       let occurrence = recorded;
       if (occurrence.state === "launching") {
-        if (events.launchesOfThisProcess.has(occurrence.occurrenceId)) continue;
+        if (events.startsInProgress.has(occurrence.occurrenceId)) {
+          deferred.add(occurrence.occurrenceId);
+          continue;
+        }
         const shellOutcome =
           occurrence.threadId === null
             ? ReadOutcome.absent

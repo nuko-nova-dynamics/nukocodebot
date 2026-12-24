@@ -3,6 +3,7 @@ import type { ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -21,7 +22,7 @@ const serve = <A, E>(
   body: Effect.Effect<
     A,
     E,
-    RoutineService.RoutineService | ScheduledTaskService.ScheduledTaskService
+    RoutineService.RoutineService | ScheduledTaskService.ScheduledTaskService | SqlClient.SqlClient
   >,
 ) =>
   Effect.scoped(
@@ -195,6 +196,70 @@ it.effect.each([
     );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
+
+const failRunWrites = Effect.fn(function* (when: "every update" | "marked running") {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.unsafe(`CREATE TRIGGER busy BEFORE UPDATE ON nuko_routine_runs
+    WHEN ${when === "marked running" ? "NEW.state = 'running'" : "1"}
+    BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+  return sql`DROP TRIGGER busy`;
+});
+
+it.effect.each([
+  { name: "is told once the database can save it", busyFor: "10 seconds", runs: 0, told: 1 },
+  { name: "runs once recovery looks again", busyFor: "2 minutes", runs: 1, told: 0 },
+] as const)("a reminder whose failed start could not be saved $name", ({ busyFor, runs, told }) => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const at = yield* clockTimes;
+    yield* TestClock.setTime(at(1, "07:00"));
+    yield* serve(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const runAt = DateTime.formatIso(DateTime.makeUnsafe(at(1, "08:00")));
+        yield* saved("Call the bank", { type: "once", runAt });
+        yield* TestClock.adjust("59 minutes");
+        world.failLaunches("The database is busy.");
+        const writesWork = yield* failRunWrites("every update");
+        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust(busyFor);
+        yield* writesWork;
+        world.failLaunches(null);
+        yield* TestClock.adjust("1 minute");
+        if (told === 0) yield* routines.reconcile();
+        assert.lengthOf(world.launched, runs);
+        assert.lengthOf(world.sent, told);
+      }),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect(
+  "a worker whose start could not be marked keeps the next slot from starting another",
+  () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      const at = yield* clockTimes;
+      yield* TestClock.setTime(at(1, "07:00"));
+      yield* serve(
+        world,
+        Effect.gen(function* () {
+          yield* saved("Queue check", { type: "interval", everyMs: 3_600_000 });
+          const writesWork = yield* failRunWrites("marked running");
+          yield* TestClock.adjust("61 minutes");
+          yield* writesWork;
+          yield* TestClock.adjust("1 hour");
+          assert.lengthOf(world.launched, 1);
+          yield* reply(world, "The queue is stuck.");
+          assert.lengthOf(world.sent, 1);
+          yield* TestClock.adjust("1 hour");
+          assert.lengthOf(world.launched, 2);
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
 
 it.effect("a late run is told when startup recovery looks while it is still launching", () => {
   const world = makeRoutineWorld();

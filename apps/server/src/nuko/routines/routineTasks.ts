@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Random from "effect/Random";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { FetchHttpClient } from "effect/http";
@@ -139,6 +140,8 @@ const isWebhookFire = (commandId: string) => commandId.includes(":webhook:");
 /** Manual "Run now" fires end in `:manual` and always bypass unchanged-state skip gates. */
 const isManualFire = (commandId: string) => commandId.endsWith(":manual");
 const isTimedFire = (commandId: string) => commandId.endsWith(":scheduled");
+
+const FAILURE_WRITE_RETRIES = { times: 5, schedule: Schedule.spaced("5 seconds") };
 
 class RoutineOwnerUnreadableError extends Schema.TaggedError<RoutineOwnerUnreadableError>()(
   "RoutineOwnerUnreadableError",
@@ -385,6 +388,7 @@ export const routineLaunches = Layer.effect(
     const projects = yield* ProjectService.ProjectService;
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const events = yield* RoutineEvents.RoutineEvents;
+    const serverStartedAt = DateTime.formatIso(yield* DateTime.now);
     const random = yield* SecureRandom.SecureRandom;
     const models = {
       settings: yield* Effect.serviceOption(ServerSettingsService),
@@ -790,18 +794,34 @@ export const routineLaunches = Layer.effect(
       }
       const waits = kept ? " Its event waits for the next run." : "";
       const active = yield* activeOccurrences(sql, taskId);
-      const cutByRestart = active.filter(
+      const leftLaunching = active.filter(
         (occurrence) =>
           isTimedFire(input.commandId) &&
           occurrence.state === "launching" &&
-          !events.launchesOfThisProcess.has(occurrence.occurrenceId),
+          !events.startsInProgress.has(occurrence.occurrenceId),
       );
-      if (cutByRestart.length > 0 && (yield* routineSchedule(sql, taskId))?.type === "once") {
-        return yield* skip(input, owner, startedAt, "The run a restart cut off starts again.");
+      const neverStarted = yield* Effect.filter(leftLaunching, ({ threadId }) =>
+        threadId === null
+          ? Effect.succeed(true)
+          : threads.getThreadShell(threadId).pipe(
+              Effect.map((shell) => shell === null),
+              Effect.orElseSucceed(() => false),
+            ),
+      );
+      const once =
+        neverStarted.length > 0 && (yield* routineSchedule(sql, taskId))?.type === "once";
+      for (const occurrence of neverStarted) {
+        if (once && occurrence.startedAt < serverStartedAt) {
+          return yield* skip(input, owner, startedAt, "The run a restart cut off starts again.");
+        }
+        yield* markOccurrence(sql, occurrence.occurrenceId, "abandoned", "This run never started.");
       }
       for (const occurrence of active) {
-        if (cutByRestart.includes(occurrence)) continue;
-        if (yield* stillRunning(threads, occurrence, nowMs)) {
+        if (neverStarted.includes(occurrence)) continue;
+        const started = leftLaunching.includes(occurrence)
+          ? { ...occurrence, state: "running" as const }
+          : occurrence;
+        if (yield* stillRunning(threads, started, nowMs)) {
           const reason = `The last run was still working.${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
@@ -1095,7 +1115,6 @@ export const routineLaunches = Layer.effect(
           ),
         );
       }
-      events.launchesOfThisProcess.add(input.commandId);
       const claimed = insertOccurrence(sql, {
         occurrenceId: input.commandId,
         taskId,
@@ -1131,13 +1150,13 @@ export const routineLaunches = Layer.effect(
       );
     });
 
-    const couldNotPrepare = Effect.fn("RoutineLaunch.couldNotPrepare")(function* (
-      input: ThreadLaunchService.ThreadLaunchInput,
-      reason: string,
-      wakeAtOnce: boolean,
-    ) {
-      const taskId = input.initialMessage?.scheduledTaskId;
-      yield* Effect.gen(function* () {
+    const recordStartFailure = Effect.fn("RoutineLaunch.recordStartFailure")(
+      function* (
+        input: ThreadLaunchService.ThreadLaunchInput,
+        reason: string,
+        wakeAtOnce: boolean,
+      ) {
+        const taskId = input.initialMessage?.scheduledTaskId;
         if (taskId === undefined) return;
         const at = DateTime.formatIso(yield* DateTime.now);
         if ((yield* findOccurrence(sql, input.commandId)) === null) {
@@ -1159,18 +1178,40 @@ export const routineLaunches = Layer.effect(
         });
         if (recorded.wake) yield* PubSub.publish(events.launchFailureWakes, input.commandId);
         yield* PubSub.publish(events.changed, undefined);
-      }).pipe(Effect.ignoreCause({ log: true }));
-      return yield* refused(input, reason);
+      },
+      Effect.retry(FAILURE_WRITE_RETRIES),
+      Effect.ignoreCause({ log: true }),
+    );
+
+    const couldNotPrepare = (
+      input: ThreadLaunchService.ThreadLaunchInput,
+      reason: string,
+      wakeAtOnce: boolean,
+    ) =>
+      recordStartFailure(input, reason, wakeAtOnce).pipe(
+        Effect.andThen(Effect.fail(refused(input, reason))),
+      );
+
+    const couldNotRead = Effect.fn("RoutineLaunch.couldNotRead")(function* (
+      input: ThreadLaunchService.ThreadLaunchInput,
+      reason: string,
+    ) {
+      const recorded = yield* findOccurrence(sql, input.commandId).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const senderMustRetry = isWebhookFire(input.commandId) && recorded === null;
+      if (senderMustRetry) return yield* refused(input, reason);
+      return yield* couldNotPrepare(input, reason, false);
     });
 
-    return ThreadLaunchService.ThreadLaunchService.of({
+    const launches = ThreadLaunchService.ThreadLaunchService.of({
       ...base,
       launch: Effect.fn("RoutineLaunch.launch")(function* (input) {
         const prepared = yield* prepare(input).pipe(
           Effect.catchTags({
             SqlError: (cause) =>
-              couldNotPrepare(input, `Could not record the routine run: ${cause.message}`, false),
-            RoutineOwnerUnreadableError: (error) => couldNotPrepare(input, error.message, false),
+              couldNotRead(input, `Could not record the routine run: ${cause.message}`),
+            RoutineOwnerUnreadableError: (error) => couldNotRead(input, error.message),
             NukoRoutineModelUnavailableError: (error) =>
               couldNotPrepare(input, error.message, true),
           }),
@@ -1180,18 +1221,7 @@ export const routineLaunches = Layer.effect(
           Effect.tapError((error) =>
             Effect.all([
               // A routine that cannot start is a failure its Bot hears about, not a quiet skip.
-              Effect.gen(function* () {
-                const recorded = yield* recordLaunchFailure(sql, {
-                  occurrenceId: input.commandId,
-                  title: input.title,
-                  reason: launchFailureReason(error),
-                  at: DateTime.formatIso(yield* DateTime.now),
-                });
-                if (recorded.wake) {
-                  yield* PubSub.publish(events.launchFailureWakes, input.commandId);
-                }
-                yield* PubSub.publish(events.changed, undefined);
-              }).pipe(Effect.ignoreCause({ log: true })),
+              recordStartFailure(input, launchFailureReason(error), false),
               discardPendingRoutinePreCheckSnapshot(sql, input.commandId).pipe(Effect.ignore),
               discardPendingRoutineShadowPredictions(sql, input.commandId).pipe(Effect.ignore),
             ]),
@@ -1201,6 +1231,15 @@ export const routineLaunches = Layer.effect(
         yield* PubSub.publish(events.changed, undefined);
         return launched;
       }),
+    });
+    return ThreadLaunchService.ThreadLaunchService.of({
+      ...launches,
+      launch: (input) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => events.startsInProgress.add(input.commandId)),
+          () => launches.launch(input),
+          () => Effect.sync(() => events.startsInProgress.delete(input.commandId)),
+        ),
     });
   }),
 );
