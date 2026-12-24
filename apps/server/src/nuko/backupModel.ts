@@ -35,6 +35,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
 import { nukoAnswersHeldByStop } from "./botChat/stopHeld.ts";
 import { nukoCopyBotTurn } from "./botTurnNote.ts";
+import { nukoHeldElsewhere } from "./heldReports.ts";
 import { nukoHadSafetyStop } from "./safetyStop.ts";
 
 const latestCheck = (providers: ReadonlyArray<ServerProvider>) =>
@@ -228,6 +229,8 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     // Once: the backup's own continuation is never retried, whatever the setting says now.
     if (run.userMessageId.startsWith(BACKUP_MESSAGE_PREFIX)) return;
     if (modelSelectionsEqual(run.modelSelection, backup)) return;
+    const threadHasLeftThisAgent = nukoHeldElsewhere(thread, run.nukoHolder) !== undefined;
+    if (threadHasLeftThisAgent) return;
     const failure = latestRootProviderFailure(run, turnItems);
     if (failure === null || failure.class === "usage_limit" || nukoHadSafetyStop(turnItems)) return;
     // A backup turned off for the Bot's project is off.

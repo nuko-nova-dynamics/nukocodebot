@@ -21,6 +21,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
+import { nukoHolderOf } from "../nuko/heldReports.ts"; // nuko:
 import { nukoChatOwnedSources } from "../nuko/nukoChatRunIds.ts";
 import { forkParked } from "../serverActivation.ts";
 
@@ -329,6 +330,7 @@ export const layer = Layer.effectDiscard(
             ordinal: projection.messages.length + 1,
           }));
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
+        const nukoHolder = yield* nukoHolderOf(threads, request); // nuko:
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
@@ -336,6 +338,7 @@ export const layer = Layer.effectDiscard(
             threadId: request.threadId,
             messageId,
             text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
+            ...nukoHolder, // nuko:
             notification: request.notification ?? {
               source: { kind: "background_task" },
               outcome: "updated",

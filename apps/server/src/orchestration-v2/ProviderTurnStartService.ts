@@ -122,6 +122,7 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import { NukoBotToolsService, nukoBotToolsTurn } from "../nuko/botTools/tag.ts"; // nuko:
 import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
+import { nukoOtherAgentNote } from "../nuko/heldReports.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -2133,7 +2134,17 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
+      const nukoMayHaveMissedWork =
+        !compactionMessageIds().has(run.userMessageId) &&
+        projection.runs.some(
+          ({ nukoHolder, manualContinuationOfRunId }) =>
+            nukoHolder?.providerThreadId === run.providerThreadId ||
+            manualContinuationOfRunId !== undefined,
+        ); // nuko:
       const turnContext = [
+        nukoMayHaveMissedWork
+          ? nukoOtherAgentNote((yield* fullTurnRecords).runs, run, compactionMessageIds())
+          : "", // nuko:
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE
