@@ -389,7 +389,7 @@ function maskSecrets(text: string) {
 const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-lines).join("\n");
 
 const maxFailedTestsNamed = 40;
-const linesBeforeAnError = 40;
+const maxLineLength = 400;
 
 export function failureDetail(exit: string, log: string) {
   const lines = maskSecrets(log.replace(/\u001b\[[0-9;]*m/g, "")).split("\n");
@@ -398,11 +398,15 @@ export function failureDetail(exit: string, log: string) {
   for (const [index, line] of lines.entries()) {
     if (!isFailedTest(line)) continue;
     const test = line.trim().replace(/\s+/g, " ");
-    const errorAmongOutputOfParallelSuites = lines
-      .slice(index + 1, index + 1 + linesBeforeAnError)
-      .find((next) => /^\s*\w*(?:Error|Failure)\b/.test(next));
-    if (!errorByTest.has(test))
-      errorByTest.set(test, (errorAmongOutputOfParallelSuites ?? "").trim().slice(0, 300));
+    if (errorByTest.has(test)) continue;
+    const rest = lines.slice(index + 1);
+    const endOfFailure = rest.findIndex((next) => /⎯\[\d+\/\d+\]⎯/.test(next));
+    const failure = rest
+      .slice(0, endOfFailure < 0 ? undefined : endOfFailure)
+      .filter((next) => next.trim() !== "" && !isFailedTest(next));
+    const errorAmongOutputOfParallelSuites =
+      failure.find((next) => /^\s*\w*(?:Error|Failure)\b/.test(next)) ?? failure[0] ?? "";
+    errorByTest.set(test, errorAmongOutputOfParallelSuites.trim());
   }
   const unnamed = errorByTest.size - maxFailedTestsNamed;
   return [
@@ -411,8 +415,10 @@ export function failureDetail(exit: string, log: string) {
       .slice(0, maxFailedTestsNamed)
       .flatMap(([test, error]) => [test, `  ${error}`]),
     ...(unnamed > 0 ? [`${unnamed} more failed tests`] : []),
-    tail(lines.join("\n"), 60),
-  ].join("\n");
+    ...tail(lines.join("\n"), 60).split("\n"),
+  ]
+    .map((line) => line.slice(0, maxLineLength))
+    .join("\n");
 }
 
 /**

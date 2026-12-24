@@ -102,13 +102,15 @@ describe("failureDetail", () => {
       "\u001b[31m⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Tests 3 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯\u001b[39m",
       "",
       "\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m src/merge.test.ts > merge > keeps both sides",
-      "AssertionError: expected 2 to be 1",
+      "both sides must stay",
       " ❯ src/merge.test.ts:12:3",
+      "\u001b[31m\u001b[2m⎯⎯⎯⎯[1/3]⎯\u001b[22m\u001b[39m",
       "",
       " FAIL   t3  src/a.test.tsx > one",
       " FAIL   t3  src/b.test.tsx > two",
-      "   ✓ a suite that runs beside it 24ms",
+      ...Array.from({ length: 50 }, (_, index) => `   ✓ a suite beside it ${index} 24ms`),
       "TypeError: same cause",
+      "\u001b[31m\u001b[2m⎯⎯⎯⎯[2/3]⎯\u001b[22m\u001b[39m",
       ...Array.from({ length: 200 }, (_, index) => `coverage line ${index}`),
       "check:changed summary",
       "  FAIL  test (342 files)  1224.6s",
@@ -117,7 +119,7 @@ describe("failureDetail", () => {
     expect(lines.slice(0, 7)).toEqual([
       "exit 1",
       "FAIL src/merge.test.ts > merge > keeps both sides",
-      "  AssertionError: expected 2 to be 1",
+      "  both sides must stay",
       "FAIL t3 src/a.test.tsx > one",
       "  TypeError: same cause",
       "FAIL t3 src/b.test.tsx > two",
@@ -127,10 +129,12 @@ describe("failureDetail", () => {
     expect(lines.at(-1)).toBe("  FAIL  test (342 files)  1224.6s");
   });
 
-  it("masks a token before it cuts the error", () => {
+  it("masks a token before it cuts a long line", () => {
     const token = `ghp_${"a".repeat(36)}`;
-    const log = ` FAIL  src/a.test.ts > one\nError: ${"x".repeat(285)} ${token}`;
-    expect(failureDetail("1", log)).not.toContain("ghp_");
+    const log = ` FAIL  src/a.test.ts > one\nError: ${"x".repeat(375)} ${token}${"y".repeat(9_000)}`;
+    const detail = failureDetail("1", log);
+    expect(detail).not.toContain("ghp_");
+    expect(detail.length).toBeLessThan(1_000);
   });
 });
 
