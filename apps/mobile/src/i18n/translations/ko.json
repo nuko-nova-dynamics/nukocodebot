@@ -7321,7 +7321,6 @@
   "275f3c8992a5e4af": "Add a skill, MCP server or secret",
   "dd4bce40a79633c0": "예",
   "b92e627de0701ea2": "아니요",
-  "59dce404b5b4ac88": "닫기",
   "23ad65e11896afa1": "답변이 전달되지 않았습니다",
   "c007307739d2a086": ["답변이 전달되지 않음: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
