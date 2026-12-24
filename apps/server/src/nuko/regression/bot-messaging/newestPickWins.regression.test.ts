@@ -1,11 +1,12 @@
 import { ChatImageAttachment, CommandId, MessageId, ProviderInstanceId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import { createsBots } from "./ownerChat.testkit.ts";
+import { backgroundWorkReports, createsBots } from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const model = (name: string, provider = "codex") => ({
@@ -72,7 +73,7 @@ const goesToItsBackup = [
         type: "message.dispatch",
         commandId: CommandId.make("command:backup"),
         threadId: bot,
-        messageId: MessageId.make("message:backup"),
+        messageId: MessageId.make(`nuko-backup:${runs[0]!.id}`),
         text: "",
         attachments: [],
         ...model("backup", "claudeAgent"),
@@ -234,6 +235,7 @@ describe("the owner's newest model pick", () => {
       "backup-with-another-model-waiting",
       waits(["And the footer", "older"], ["Last", "test-model"]),
       goesToItsBackup,
+      Story.when(Thread.resumeQueue(bot)),
       switchesProvider,
       Story.turnStarts(bot, /And the footer/, { model: "older" }),
       ends,
@@ -354,6 +356,190 @@ describe("the owner's newest model pick", () => {
       later,
       ends,
       Story.turnStarts(bot, /And the footer/),
+      assertRunsOn("newest"),
+    ),
+  );
+});
+
+// Regression for #316
+describe("a report of background work", () => {
+  const claude = (name: string) => model(name, "claudeAgent");
+  const reports = backgroundWorkReports(bot, "Check the deploy", "BUILD_DONE");
+  const collects = [
+    Story.call(Provider.startTurn, { threadId: bot, model: "test-model", text: "BUILD_DONE" }),
+    Story.succeed(Provider.startTurn),
+    Story.emit(Provider.turnRunning(bot)),
+  ];
+  const moves = [
+    later,
+    Story.when(Thread.send(bot, "And the footer", claude("newest"))),
+    switchesProvider,
+    Story.turnStarts(bot, /And the footer/, { model: "newest" }),
+  ];
+  const goesOnWithThePick = [
+    ends,
+    Story.when(Thread.send(bot, "Now the menu")),
+    switchesProvider,
+    Story.turnStarts(bot, /Now the menu/, { model: "newest" }),
+    assertRunsOn("newest"),
+  ];
+
+  it.effect("#316 is collected by the agent that did the work, and the owner's pick stays", () =>
+    story(
+      "late",
+      ends,
+      moves,
+      ends,
+      reports,
+      collects,
+      assertRunsOn("test-model", "newest"),
+      goesOnWithThePick,
+    ),
+  );
+
+  it.effect("#316 lets the messages behind it go first while that agent is at its limit", () =>
+    story(
+      "limited",
+      Story.emit(
+        Provider.turnFailed(bot, {
+          message: "You have hit your usage limit.",
+          class: "usage_limit",
+          resetInMs: 3_600_000,
+        }),
+      ),
+      moves,
+      reports,
+      later,
+      Story.when(Thread.queue(bot, "And the menu", claude("newest"))),
+      ends,
+      Story.turnStarts(bot, /And the menu/, { model: "newest" }),
+      ends,
+      Story.projection(bot, ({ runs }) => assert.equal(runs.at(-2)?.status, "queued")),
+      Story.advance("61 minutes"),
+      collects,
+      assertRunsOn("test-model", "newest"),
+    ),
+  );
+
+  it.effect("#316 comes after a message of the owner that waits already", () =>
+    story(
+      "owner-first",
+      reports,
+      later,
+      Story.when(Thread.queue(bot, "And the menu", model("test-model"))),
+      ends,
+      Story.turnStarts(bot, /And the menu/),
+      ends,
+      collects,
+      assertRunsOn("test-model"),
+    ),
+  );
+
+  const waitsWhileTheThreadMoves = [
+    Story.when(Thread.queue(bot, "And the footer", claude("newest"))),
+    later,
+    reports,
+    ends,
+    switchesProvider,
+    Story.turnStarts(bot, /And the footer/, { model: "newest" }),
+  ];
+  const goal = Story.perform(
+    "the turn has an active goal",
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql`
+        UPDATE orchestration_v2_projection_provider_threads
+        SET payload_json = json_set(
+          payload_json, '$.goal', json('{"objective":"Finish the page","status":"active"}')
+        )
+        WHERE provider_instance_id = 'claudeAgent'
+      `,
+    ),
+  );
+  const second = backgroundWorkReports(bot, "Check the deploy", "SECOND_DONE");
+  const collectsBoth = [
+    collects,
+    ends,
+    Story.call(Provider.startTurn, { threadId: bot, model: "test-model", text: "SECOND_DONE" }),
+    Story.succeed(Provider.startTurn),
+    Story.emit(Provider.turnRunning(bot)),
+  ];
+  it.effect.each<{ readonly order: string; readonly steps: Nested }>([
+    {
+      order: "it waited while the thread moved",
+      steps: [waitsWhileTheThreadMoves, ends, collects],
+    },
+    {
+      order: "it arrives while the new agent works",
+      steps: [ends, moves, reports, ends, collects],
+    },
+    {
+      order: "a failed turn pauses the queue",
+      steps: [
+        waitsWhileTheThreadMoves,
+        Story.emit(Provider.turnFailed(bot, { message: "Broken", class: "provider_error" })),
+        collects,
+      ],
+    },
+    { order: "the new agent works on a goal", steps: [ends, moves, goal, reports, ends, collects] },
+    {
+      order: "a second one follows while the first waits",
+      steps: [ends, moves, reports, later, second, ends, collectsBoth],
+    },
+    {
+      order: "a second one follows while the first is collected",
+      steps: [ends, moves, ends, reports, collects, later, second, ends, collectsBoth.slice(2)],
+    },
+  ])("#316 is collected once and leaves the pick alone when $order", ({ order, steps }) =>
+    story(order, steps, assertRunsOn("test-model", "newest"), goesOnWithThePick),
+  );
+
+  it.effect("#316 is collected once when the thread returned to that agent first", () =>
+    story(
+      "returned",
+      ends,
+      moves,
+      later,
+      Story.when(Thread.queue(bot, "And the menu", model("test-model"))),
+      later,
+      reports,
+      ends,
+      switchesProvider,
+      Story.turnStarts(bot, /And the menu/, { model: "test-model" }),
+      ends,
+      collects,
+      assertRunsOn("test-model"),
+    ),
+  );
+
+  it.effect("#316 leaves a Bot on its backup", () =>
+    story(
+      "backup-with-a-report",
+      goesToItsBackup,
+      reports,
+      collects,
+      Story.projection(bot, ({ thread }) => {
+        assert.equal(thread.modelSelection.model, "backup");
+        assert.deepInclude(thread.botConfig, {
+          onBackup: {
+            reason: "provider_down",
+            since,
+            main: model("test-model").modelSelection,
+            backup: model("backup", "claudeAgent").modelSelection,
+          },
+        });
+      }),
+    ),
+  );
+
+  it.effect("#316 as text runs on the model picked since", () =>
+    story(
+      "text",
+      later,
+      backgroundWorkReports(bot, "Check the deploy", "BUILD_DONE", "completed", "message_text"),
+      ownerPicks("newest"),
+      ends,
+      Story.turnStarts(bot, /BUILD_DONE/, { model: "newest" }),
       assertRunsOn("newest"),
     ),
   );

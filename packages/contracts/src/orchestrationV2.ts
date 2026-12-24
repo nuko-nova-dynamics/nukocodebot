@@ -996,6 +996,12 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+const NukoHolder = Schema.Struct({
+  // nuko:
+  providerThreadId: ProviderThreadId,
+  modelSelection: ModelSelection,
+});
+
 export const OrchestrationV2Run = Schema.Struct({
   nukoStandbyThrough: Schema.optional(PositiveInt), // nuko: standby history received by this run
   id: RunId,
@@ -1017,6 +1023,7 @@ export const OrchestrationV2Run = Schema.Struct({
   nukoAutoBotReply: Schema.optional(Schema.Literal(true)), // nuko: a Bot's turn sent it by itself
   nukoHeldByRestart: Schema.optional(Schema.Literal(true)), // nuko: held by a restart, not by a person
   nukoHeldSince: Schema.optional(Schema.String), // nuko: the same for all runs of one hold
+  nukoHolder: Schema.optional(NukoHolder), // nuko: it collects a report this agent holds
   nukoExecutionCwd: Schema.optional(Schema.String), // nuko: where the run's turn started
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
@@ -4072,6 +4079,8 @@ export const OrchestrationV2Command = Schema.Union([
     requireOwnerBotThreadId: Schema.optional(ThreadId),
     /** nuko: only the server sets it: this moves the Bot onto its backup model. */
     nukoOntoBackup: Schema.optional(NukoOntoBackup),
+    /** nuko: only the server sets it: the agent whose session holds this report. */
+    nukoHolder: Schema.optional(NukoHolder),
     /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
     nukoAutoBotReply: Schema.optional(Schema.Boolean),
     commandId: CommandId,
