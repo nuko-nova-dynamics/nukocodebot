@@ -24,7 +24,7 @@ import { nukoAttestedTurn, nukoCallerRunFor } from "../botTurnNote.ts";
 import { nukoBotCheckBackHandler } from "../checkBacks/tool.ts";
 import { heartbeatMaintenanceView } from "../maintenanceStatus.ts";
 import { nukoBotHistorySearchHandler } from "../memory/historySearch.ts";
-import { isMorningBrief } from "../morningBrief.ts";
+import { isMorningBrief, nukoBriefForBots } from "../morningBrief.ts";
 import { isVoiceCheck } from "../voice/check.ts";
 import { nukoBotKnowledgeHandler, nukoBotRecipeHandler, nukoBotRsiHandler } from "../rsi/tools.ts";
 import { nukoBotRoutineProgramHandler } from "../script/tool.ts";
@@ -116,6 +116,9 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (
   const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const watchers = yield* WatcherService.WatcherService;
   const { task } = routine;
+  const brief = yield* isMorningBrief(yield* SqlClient.SqlClient, task.id).pipe(
+    Effect.orElseSucceed(() => true),
+  );
   const watcher = (yield* watchers.list().pipe(Effect.orElseSucceed(() => []))).find(
     (candidate) => candidate.taskId === task.id,
   );
@@ -129,7 +132,10 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (
     nextRunAt: task.nextRunAt,
     lastRunAt: task.lastRunAt,
     lastRunStatus: routine.recentRuns?.[0]?.state === "skipped" ? "skipped" : task.lastRunStatus,
-    lastResult: routine.lastResult,
+    lastResult:
+      brief && routine.lastResult !== null
+        ? nukoBriefForBots(routine.lastResult)
+        : routine.lastResult,
     waitingForUser: routine.pendingChange !== null,
     memoryTools: routine.memoryTools ?? false,
     pauseWhenAway: routine.pauseWhenAway ?? false,

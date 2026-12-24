@@ -20,6 +20,7 @@ import { attachRecallPromotionStore } from "./recallPromotion.ts";
 import { attachRetiredObservationStore } from "./retiredObservations.ts";
 import { nukoGuardDreamSharedWrite, nukoIsDreamWakeTurn, nukoIsServerWakeTurn } from "./dream.ts";
 import { formatWithUntil } from "./hygiene.ts";
+import { memoryRemovals } from "./nightlyCleanup/removals.ts";
 import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
 import { formatMemoryWithScope } from "./scope.ts";
 import { BotMemoryToolkit } from "./tools.ts";
@@ -148,6 +149,22 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
         .forget(threadId, text, reason, { ownOnly, quoteMayOmitScope: true })
         .pipe(Effect.mapError(toolError));
       return { forgotten, unavailable: [...unavailable, ...(copyNotices ?? [])] };
+    }),
+  ),
+  t3_bot_memory_removals: McpToolAccess.actsAsCaller(({ undo }) =>
+    Effect.gen(function* () {
+      const botThreadId = yield* caller;
+      if (undo !== undefined) {
+        yield* refuseWhileIncognito(botThreadId);
+        if (yield* nukoIsDreamWakeTurn(botThreadId))
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "A nightly dream can list removed lines but not put them back.",
+          });
+      }
+      const sql = yield* SqlClient.SqlClient;
+      const memory = yield* BotMemory.BotMemory;
+      return yield* memoryRemovals({ sql, memory, botThreadId, undo });
     }),
   ),
 });

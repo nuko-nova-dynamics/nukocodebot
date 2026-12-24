@@ -41,6 +41,7 @@ const shared = {
     RoutineService.RoutineService,
     WatcherService.WatcherService,
     ManagedProjectFolders.ManagedProjectFolders,
+    SqlClient.SqlClient,
   ],
 };
 
@@ -140,7 +141,7 @@ export class RoutineToolCatalog extends Context.Service<
 
 const RoutineSave = Tool.make("t3_bot_routine_save", {
   ...shared,
-  dependencies: [...shared.dependencies, RoutineToolCatalog, SqlClient.SqlClient],
+  dependencies: [...shared.dependencies, RoutineToolCatalog],
   description:
     "Create one of your routines, or change one by routineId (omitted fields stay as they are; paused=true pauses it). Use this, not schedule_task, for a standing job of yours. Each run is a fresh worker thread: write the prompt as a complete task. A run that finds nothing ends silently; one that finds something wakes you with its result. You may set modelSelection or fallbackModelSelection in any turn (pass botThreadId for a Bot that reports to you). Runs at most hourly unless the user allows more: a faster clock (schedule.everyMs) or webhook rate (minIntervalMinutes). " +
     RATE_RULE +
