@@ -3,6 +3,7 @@ import {
   type NukoRsiMemoryCleanupLog,
   type NukoRsiUndoMemoryCleanupResult,
 } from "@t3tools/contracts";
+import { botOfRecentCleanupKey } from "@t3tools/shared/nuko/memoryCleanup";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -11,7 +12,7 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as BotMemory from "../BotMemory.ts";
 import { configuredSettings } from "../config.ts";
 import { undoCleanupRemoval } from "./stage.ts";
-import { ensureCleanupTables, listCleanupEntries } from "./store.ts";
+import { ensureCleanupTables, listCleanupEntries, listRecentCleanupEntries } from "./store.ts";
 
 const failure = (message: string) => new NukoRsiError({ message });
 
@@ -20,11 +21,16 @@ export const memoryCleanupRpc = Effect.gen(function* () {
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const projection = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
 
+  const entriesOf = (db: SqlClient.SqlClient, nightKey: string) => {
+    const bot = botOfRecentCleanupKey(nightKey);
+    return bot === null ? listCleanupEntries(db, nightKey) : listRecentCleanupEntries(db, bot);
+  };
+
   const log = (nightKey: string): Effect.Effect<NukoRsiMemoryCleanupLog, NukoRsiError> =>
     Option.isNone(sql)
       ? Effect.fail(failure("This server keeps no memory cleanup log."))
       : ensureCleanupTables(sql.value).pipe(
-          Effect.andThen(listCleanupEntries(sql.value, nightKey)),
+          Effect.andThen(entriesOf(sql.value, nightKey)),
           Effect.map((entries) => ({
             nightKey,
             entries: entries.map((entry) => ({

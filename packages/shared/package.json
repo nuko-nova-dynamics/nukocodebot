@@ -230,6 +230,7 @@
     "./nuko/backgroundWait": "./src/nuko/backgroundWait.ts",
     "./nuko/usageReview": "./src/nuko/usageReview.ts",
     "./nuko/typedSkills": "./src/nuko/typedSkills.ts",
+    "./nuko/memoryCleanup": "./src/nuko/memoryCleanup.ts",
     "./nukoGlass/glassColor": {
       "types": "./src/nukoGlass/glassColor.ts",
       "import": "./src/nukoGlass/glassColor.ts"
