@@ -86,8 +86,8 @@ describe("makeLinkedReplyOutbox", () => {
         const outbox = yield* makeLinkedReplyOutbox(undefined, deliver, notTold);
         yield* answers(outbox, thursday);
         yield* serverPasses(outbox, 2 * 60 * 2 + 9);
-        laptop.online = true;
         yield* answers(outbox, friday);
+        laptop.online = true;
         yield* serverPasses(outbox, 2);
         assert.deepEqual([...laptop.read.values()], [thursday.text, friday.text]);
         assert.deepEqual(outbox.pending(), []);
