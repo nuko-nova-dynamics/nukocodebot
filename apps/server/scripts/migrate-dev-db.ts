@@ -211,6 +211,7 @@ const RECOVERY_KIND_SET = {
   "delegated-completions": true,
   "unread-steers": true,
   "nuko-restart-holds": true, // nuko:
+  "nuko-paused-queues": true, // nuko:
 } satisfies Record<ProjectionStore.ProjectionRecoveryKind, true>;
 const RECOVERY_KINDS = Object.keys(
   RECOVERY_KIND_SET,

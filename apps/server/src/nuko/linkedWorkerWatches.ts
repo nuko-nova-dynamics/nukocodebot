@@ -36,6 +36,7 @@ import {
   nukoOwnsLinkedWorker,
 } from "./botChat/linkedReply.ts";
 import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
+import { nukoTellFailedReplies, nukoTellLinkedUndelivered } from "./undeliveredAnswer.ts";
 import { NukoAskSourceHolder } from "./botChat/askSource.ts";
 import { makeNukoAskSourcePort } from "./askSourcePort.ts";
 import * as ServerConfig from "../config.ts";
@@ -763,6 +764,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               clientRequestId: reply.requestId,
             },
           ),
+        (reply, why) => nukoTellLinkedUndelivered(threads, reply, why),
       );
       linkedReply.send = (reply) =>
         replies.send(reply).pipe(
@@ -775,7 +777,12 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           Effect.asVoid,
         );
       yield* Effect.forever(
-        Effect.andThen(Effect.sleep(LINKED_REPLY_RETRY_EVERY), replies.retryDue()),
+        Effect.sleep(LINKED_REPLY_RETRY_EVERY).pipe(
+          Effect.andThen(
+            nukoTellFailedReplies(moveSql, threads).pipe(Effect.ignoreCause({ log: true })),
+          ),
+          Effect.andThen(replies.retryDue()),
+        ),
       ).pipe(Effect.forkScoped);
       linkedReply.ownsLinkedWorker = Effect.fn("ownsLinkedWorker")(
         function* (botThreadId, environmentId, threadId) {

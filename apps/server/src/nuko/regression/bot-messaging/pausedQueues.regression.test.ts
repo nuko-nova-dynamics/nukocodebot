@@ -127,6 +127,68 @@ describe("a Bot whose message waits in a paused queue", () => {
     ),
   );
 
+  // Regression for #320
+  it.effect("#320 hears nothing while a restart holds a message in its own queue", () =>
+    Story.make({ name: "held-by-a-restart-itself", openEnded: true })(
+      ...createsBots(lead).flat(),
+      ...Story.runningTurn(worker, "Build the page"),
+      Story.when(Thread.queue(worker, "And the footer", fromLead)),
+      Story.when(Thread.send(lead, "Check the deploy")),
+      ...Story.turnStarts(lead, /Check the deploy/),
+      Story.when(Thread.queue(lead, "A worker is done", { ...fromLead, senderThreadId: worker })),
+      Story.perform(
+        "a restart held that message",
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            UPDATE orchestration_v2_projection_runs
+            SET payload_json = json_set(
+              payload_json, '$.queueHeld', json('true'), '$.nukoHeldByRestart', json('true')
+            )
+            WHERE status = 'queued' AND thread_id = ${lead}
+          `,
+        ),
+      ),
+      ...fails,
+      Story.projection(lead, ({ messages }) =>
+        assert.isFalse(messages.some(({ id }) => id.startsWith("nuko-paused-queue:"))),
+      ),
+    ),
+  );
+
+  // Regression for #320
+  it.effect("#320 still hears it once when the server stopped before it could tell", () =>
+    Story.make({ name: "crash-before-the-notice", openEnded: true })(
+      ...createsBots(lead).flat(),
+      ...Story.runningTurn(worker, "Build the page"),
+      Story.when(Thread.queue(worker, "And the footer", fromLead)),
+      Story.perform(
+        "the server stops before it can save the notice",
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            CREATE TRIGGER stopped_before_the_notice
+            BEFORE INSERT ON orchestration_v2_projection_messages
+            WHEN NEW.message_id LIKE 'nuko-paused-queue:%'
+            BEGIN SELECT RAISE(ABORT, 'stopped'); END
+          `,
+        ),
+      ),
+      ...fails,
+      assertTold(),
+      Story.perform(
+        "the server starts again",
+        Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DROP TRIGGER stopped_before_the_notice`),
+      ),
+      Story.reconcile("startup"),
+      Story.advance("5 seconds"),
+      assertTold(/And the footer/u),
+      Story.reconcile("startup"),
+      Story.advance("5 seconds"),
+      assertTold(/And the footer/u),
+    ),
+  );
+
   it.effect("#313 hears nothing while its own queue is paused, so its Stop stands", () =>
     Story.make({ name: "stopped-itself", openEnded: true })(
       ...createsBots(lead).flat(),
