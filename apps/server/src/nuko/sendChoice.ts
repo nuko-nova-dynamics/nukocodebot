@@ -12,7 +12,13 @@ import * as Schema from "effect/Schema";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { providerTurnCapabilities } from "../orchestration-v2/CommandPolicy.ts";
-import { nukoAnswersThisTurn, nukoIsHandoff, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
+import {
+  nukoAnswersThisTurn,
+  nukoContinues,
+  nukoIsHandoff,
+  nukoIsSameTurn,
+  nukoTurnRunIds,
+} from "./botChat/sharedTurn.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 export const NUKO_SEND_CHOICE_DESCRIPTION =
@@ -86,6 +92,40 @@ const waitsOnUser = (
       : [],
   );
 };
+
+type Turns = Pick<OrchestrationV2ThreadProjection, "runs" | "messages">;
+
+export const nukoWithEarlierTurns = Effect.fnUntraced(function* <
+  P extends Turns & Pick<OrchestrationV2ThreadProjection, "thread">,
+  E,
+>(
+  projection: P,
+  command: Pick<Dispatch, "nukoAutoBotReply" | "nukoAskingRuns">,
+  running: OrchestrationV2Run,
+  read: (runId: RunId) => Effect.Effect<Turns, E>,
+) {
+  if (command.nukoAutoBotReply !== true || !nukoIsBot(projection.thread)) return projection;
+  const runs = new Map(projection.runs.map((run) => [run.id, run]));
+  const messages = new Map(projection.messages.map((message) => [message.id, message]));
+  const wasRead = new Set<RunId>([running.id]);
+  const readTurn = Effect.fnUntraced(function* (runId: RunId) {
+    wasRead.add(runId);
+    const turn = yield* read(runId);
+    for (const run of turn.runs) if (!runs.has(run.id)) runs.set(run.id, run);
+    for (const message of turn.messages) messages.set(message.id, message);
+    return runs.get(runId);
+  });
+  for (let run: OrchestrationV2Run | undefined = running; run !== undefined;) {
+    const earlierId = nukoContinues(run);
+    if (earlierId === undefined || wasRead.has(earlierId)) break;
+    const earlier: OrchestrationV2Run | undefined = yield* readTurn(earlierId);
+    run = earlier !== undefined && nukoIsSameTurn(earlier, run) ? earlier : undefined;
+  }
+  for (const { botThreadId, originRunId } of command.nukoAskingRuns ?? [])
+    if (botThreadId === projection.thread.id && !wasRead.has(originRunId))
+      yield* readTurn(originRunId);
+  return { ...projection, runs: [...runs.values()], messages: [...messages.values()] };
+});
 
 export const nukoSendNowRefusal = (
   projection: Pick<

@@ -293,7 +293,7 @@ import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { DEFAULT_MAX_IDLE_PIN_MS, ProviderSessionManagerV2 } from "./ProviderSessionManager.ts"; // nuko:
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { formatNewerMessageDetail } from "../nuko/botChatCas.ts"; // nuko:
-import { nukoIsSendNow, nukoSendNowRefusal } from "../nuko/sendChoice.ts"; // nuko:
+import { nukoIsSendNow, nukoSendNowRefusal, nukoWithEarlierTurns } from "../nuko/sendChoice.ts"; // nuko:
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
@@ -8501,6 +8501,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly nukoSenderDevice?: string | undefined; // nuko:
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
+    readonly followsThreadSelection?: true | undefined; // nuko:
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly askingProviderThreadId?: OrchestrationV2ConversationMessage["askingProviderThreadId"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
@@ -8677,6 +8678,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...nukoCopyBotTurn(input), // nuko:
           ...answerBy, // nuko:
+          ...(input.followsThreadSelection === true ? { followsThreadSelection: true } : {}), // nuko:
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
           id: input.messageId,
           threadId: input.command.threadId,
@@ -9986,7 +9988,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       nukoRunning !== undefined &&
       !(yield* stopReachedRun(command, command.threadId, nukoRunning.id))
     ) {
-      const refusal = nukoSendNowRefusal(projection, command, nukoRunning.id);
+      const known = yield* nukoWithEarlierTurns(projection, command, nukoRunning, (runId) =>
+        projectionStore.getThreadRecords(command.threadId, ["runs", "messages"], {
+          runIds: [runId],
+          messageRunIds: [runId],
+          messageRoles: ["user"],
+        }),
+      ).pipe(mapDispatchError(command));
+      const refusal = nukoSendNowRefusal(known, command, nukoRunning.id);
       if (typeof refusal === "object")
         return yield* new OrchestratorSteerBlockedByQuestionError({
           commandId: command.commandId,
@@ -10454,13 +10463,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
+      // nuko: an agent's message names no model. It joins on the turn's, and starts on the thread's.
+      const namesNoModel = command.createdBy === "agent" && command.modelSelection === undefined;
       yield* dispatchSteerIntoRun({
         command,
         events,
         effects,
         projection,
+        ...(namesNoModel && delegatedCompletion === undefined && notification === undefined
+          ? { followsThreadSelection: true as const }
+          : {}),
         modelSelection:
-          delegatedCompletion === undefined && notification === undefined
+          delegatedCompletion === undefined &&
+          notification === undefined &&
+          !(namesNoModel && dispatchMode.type === "steer_active")
             ? modelSelection
             : (projection.runs.find((run) => run.id === dispatchMode.targetRunId)?.modelSelection ??
               modelSelection),
@@ -15847,12 +15863,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     });
 
+    // nuko: as in dispatchMessage, an agent's message that names no model joins on the turn's.
+    const namesNoModel =
+      queuedMessage.createdBy === "agent" && queuedMessage.followsThreadSelection === true;
     yield* dispatchSteerIntoRun({
       command,
       events,
       effects,
       projection,
-      modelSelection,
+      ...(namesNoModel ? { followsThreadSelection: true as const } : {}),
+      modelSelection: namesNoModel ? (target?.modelSelection ?? modelSelection) : modelSelection,
       targetRunId: command.targetRunId,
       messageId: queuedMessage.id,
       text: queuedMessage.text,

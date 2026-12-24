@@ -45,7 +45,7 @@ const text = "The date changed to Friday";
 const sendsNow = (delivery: string, happened: RegExp) =>
   assertSent(sender, reader, text, SEND_NOW, { delivery, happened });
 const isRead = [
-  Story.call(Provider.steerTurn, { threadId: reader }),
+  Story.call(Provider.steerTurn, { threadId: reader, model: null }),
   Story.succeed(Provider.steerTurn),
   Story.emit(Provider.steerUpdated(reader, { status: "completed" })),
 ];
@@ -292,6 +292,30 @@ describe("a message sent now", () => {
     ),
   );
 
+  it.effect("#276 waits for a starting turn and then runs on the model the owner picked", () =>
+    story(
+      "starting-model",
+      Story.when(Thread.send(reader, "Look at the menu")),
+      sendsNow("queued", /only starting/u),
+      Story.when(
+        Thread.setModel(reader, {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: ownersModel,
+        }),
+      ),
+      Story.turnStarts(reader, /Look at the menu/),
+      answers(reader, "Looked."),
+      Story.call(Provider.startTurn, {
+        threadId: reader,
+        text: /changed to Friday/,
+        model: ownersModel,
+      }),
+      Story.projection(reader, ({ thread }) =>
+        assert.strictEqual(thread.modelSelection.model, ownersModel),
+      ),
+    ),
+  );
+
   const worker = Thread.ref("worker");
   const assertTurnGoesOn = (...waiting: ReadonlyArray<string>) =>
     Story.projection(worker, ({ runs, turnItems }) => {
@@ -415,7 +439,7 @@ describe("an answer that a Bot's turn sends by itself", () => {
 
   const third = Thread.ref("bot-hall");
   const takes = (thread: typeof sender, message: RegExp) => [
-    Story.call(Provider.steerTurn, { threadId: thread, text: message }),
+    Story.call(Provider.steerTurn, { threadId: thread, text: message, model: null }),
     Story.succeed(Provider.steerTurn),
     Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
   ];
@@ -490,6 +514,159 @@ describe("an answer that a Bot's turn sends by itself", () => {
       Story.advance("1 second"),
       assertWaitsForTheOther(),
     ),
+  );
+
+  it.effect("#276 stays out of other work also when it comes several turns later", () =>
+    story(
+      "late-answer",
+      createsBots(third),
+      routineStarts(reader, "Check the invoices"),
+      answers(reader, "Checked."),
+      asksTheReader,
+      asksTheThird,
+      answers(reader, "I asked the hall."),
+      Story.advance("1 second"),
+      ownerStarts(reader, "What is on the menu?"),
+      answers(reader, "Soup."),
+      Story.advance("1 second"),
+      linkedTurnEnds(reader, "The deploy is done"),
+      Story.turnReached(reader, /The deploy is done/),
+      answers(third, "Friday is free."),
+      Story.advance("1 second"),
+      assertWaitsForTheOther(),
+      Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "queued")),
+    ),
+  );
+
+  const readerGoesOn = (from: string, news: string) => [
+    Story.advance("1 second"),
+    backgroundWorkReports(reader, from, news),
+    Story.turnReached(reader, new RegExp(news)),
+  ];
+
+  const worker = Thread.ref("menu-worker");
+
+  it.effect("#276 stays out of a wake when a worker asked in the turn that asked", () =>
+    story(
+      "worker-asked-first",
+      createsBots(third),
+      Story.runningTurn(worker, "Write the menu"),
+      routineStarts(reader, "Check the invoices"),
+      answers(reader, "Checked."),
+      messagesBot(worker, reader, "Is the hall free on Friday?", QUEUE),
+      Story.turnStarts(reader, /Is the hall free on Friday/),
+      asksTheThird,
+      answers(reader, "I asked the hall."),
+      Story.advance("1 second"),
+      linkedTurnEnds(reader, "The deploy is done"),
+      Story.turnReached(reader, /The deploy is done/),
+      answers(third, "Friday is free."),
+      Story.advance("1 second"),
+      assertWaitsForTheOther(),
+      Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "queued")),
+    ),
+  );
+
+  it.effect("#276 sees a worker that asked in an earlier part of the turn", () =>
+    story(
+      "worker-asked-earlier",
+      createsBots(third),
+      Story.runningTurn(worker, "Write the menu"),
+      routineStarts(reader, "Check the invoices"),
+      asksTheThird,
+      answers(reader, "I asked the hall."),
+      messagesBot(worker, reader, "What does the soup cost?", QUEUE),
+      Story.turnStarts(reader, /What does the soup cost/),
+      answers(reader, "I am checking the price."),
+      readerGoesOn("I am checking the price.", "PRICE_READ"),
+      answers(third, "Friday is free."),
+      Story.advance("1 second"),
+      assertWaitsForTheOther(),
+      Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "queued")),
+    ),
+  );
+
+  it.effect("#276 knows the turn's own question after it went on several times", () =>
+    story(
+      "own-question-later",
+      createsBots(third),
+      routineStarts(reader, "Check the invoices"),
+      answers(reader, "Checked."),
+      asksTheReader,
+      asksTheThird,
+      answers(reader, "I asked the hall."),
+      readerGoesOn("I asked the hall.", "FIRST_READ"),
+      answers(reader, "One is read."),
+      readerGoesOn("One is read.", "SECOND_READ"),
+      answers(reader, "Two are read."),
+      readerGoesOn("Two are read.", "THIRD_READ"),
+      answers(third, "Friday is free."),
+      takes(reader, /Friday is free/),
+      Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "running")),
+    ),
+  );
+
+  const comesDuringTheTurn = {
+    "an automatic answer": [answers(reader, "Friday works."), takes(sender, /Friday works/)],
+    "a message sent now": [
+      assertSent(reader, sender, "Friday works.", SEND_NOW, {
+        delivery: "steered",
+        happened: JOINED,
+      }),
+      takes(sender, /Friday works/),
+    ],
+  } satisfies Record<string, Nested>;
+
+  it.effect("#276 joins no turn whose provider the owner could have changed meanwhile", () =>
+    Story.make({
+      name: "owners-provider",
+      openEnded: true,
+      providers: { codex: {}, other: { driver: "claudeAgent" } },
+    })(
+      ...all(
+        asksTheReader,
+        Story.when(
+          Thread.setModel(sender, {
+            instanceId: ProviderInstanceId.make("other"),
+            model: "other-model",
+          }),
+        ),
+        Story.rejected("OrchestratorProviderSelectionBusyError"),
+        comesDuringTheTurn["an automatic answer"],
+        Story.projection(sender, ({ thread, runs }) => {
+          assert.strictEqual(thread.providerInstanceId, "codex");
+          assert.strictEqual(runs[0]?.providerInstanceId, "codex");
+          assert.lengthOf(runs, 1);
+        }),
+      ),
+    ),
+  );
+
+  it.effect.each(["an automatic answer", "a message sent now"] as const)(
+    "#276 %s that was not read runs next on the model the owner picked",
+    (what) =>
+      Story.make({
+        name: `unread-${what.length}`,
+        openEnded: true,
+        providers: { codex: { reportsSteerAcceptance: true } },
+      })(
+        ...all(
+          asksTheReader,
+          ownerPicksAModel(sender),
+          comesDuringTheTurn[what][0]!,
+          Story.call(Provider.steerTurn, { threadId: sender, text: /Friday works/, model: null }),
+          Story.succeed(Provider.steerTurn),
+          answers(sender, "I asked."),
+          Story.call(Provider.startTurn, {
+            threadId: sender,
+            text: /Friday works/,
+            model: ownersModel,
+          }),
+          Story.projection(sender, ({ thread }) =>
+            assert.strictEqual(thread.modelSelection.model, ownersModel),
+          ),
+        ),
+      ),
   );
 
   it.effect("#276 leaves the model the owner picked for the Bot that asked", () =>
