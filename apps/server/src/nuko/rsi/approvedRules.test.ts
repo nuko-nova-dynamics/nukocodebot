@@ -299,51 +299,181 @@ it.effect("the judge reads what the Bot is already told: its own, learned and sh
   ),
 );
 
-it.effect("a rule that a yes could not apply never reaches the chief", () =>
+const report = Effect.fn("report")(function* (day: number) {
+  const rsi = yield* RsiService.RsiService;
+  const sql = yield* SqlClient.SqlClient;
+  return yield* reportApprovedRules(sql, yield* rsi.approvedRules(), START + day * 86_400_000);
+});
+const lastWake = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [wake] = yield* sql<{ readonly text: string }>`
+    SELECT text FROM nuko_bot_wakes ORDER BY rowid DESC LIMIT 1`;
+  return wake!.text;
+});
+
+const KNOWN = [
+  "Name the branch in each handoff.",
+  "Quote prices with their currency.",
+  "Attach a screenshot to visual work.",
+  "Write dates with the weekday.",
+  "Group small fixes into a batch.",
+  "Keep invoices in the billing folder.",
+  "Reply in the language of the email.",
+  "List open tasks by deadline.",
+  "Link the ticket in every report.",
+  "Put the total at the top of a quote.",
+];
+const knows = Effect.fn("knows")(function* (bot: Bot, rules: ReadonlyArray<string>) {
+  const sql = yield* SqlClient.SqlClient;
+  const strategies = rules.map((rule, index) => ({
+    id: `known-${index}`,
+    area: "planning",
+    rule,
+    evidenceCount: 9,
+    helpfulCount: 20 - index,
+    verified: true,
+  }));
+  yield* sql`INSERT INTO nuko_rsi_policy_versions (id, bot_thread_id, policy_kind, version,
+      policy_json, reason, active, created_at)
+    VALUES (${`p-${bot}`}, ${idOf(bot)}, 'behavior', 1,
+      ${JSON.stringify({ maxActiveStrategies: 10, maxTotalStrategyChars: 1800, strategies })},
+      'known', 1, ${at})`;
+});
+const activeRules = Effect.fn("activeRules")(function* (bot: Bot) {
+  const { behaviorPolicy } = yield* (yield* RsiService.RsiService).getBotSnapshot(idOf(bot));
+  return behaviorPolicy.strategies.filter((one) => one.retiredAt == null).map(({ rule }) => rule);
+});
+
+it.effect(
+  "a full Bot names the rule it would drop on the card, and a yes drops only that one",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* knows("shop", KNOWN);
+        yield* idea("shop", "asked_again");
+        yield* idea("site", "asked_again");
+        const failed = yield* idea("mail", "asked_again");
+        yield* sql`UPDATE nuko_rsi_improvements SET holdout_passed = 0 WHERE id = ${failed}`;
+
+        const { title, rule } = lessonFor("asked_again");
+        const drops = `Shop has no room for more rules, so it drops "${KNOWN[9]}" for this one.`;
+        assert.isTrue(yield* report(0));
+        assert.include(yield* lastWake, drops);
+        assert.deepEqual(yield* stages, { verified: 2, rejected: 1 });
+        assert.sameMembers(yield* activeRules("shop"), KNOWN);
+
+        const { questionId } = yield* rsi.askAboutRules(CHIEF, [title]);
+        const [card] = yield* openCards;
+        assert.include(card!.question, drops);
+        yield* sql`UPDATE nuko_rsi_policy_versions SET policy_json = json_set(policy_json,
+        '$.strategies[0].harmfulCount', 15) WHERE id = 'p-shop'`;
+        yield* answer(questionId, 0);
+        assert.sameMembers(yield* activeRules("shop"), [...KNOWN.slice(0, 9), rule]);
+        assert.sameMembers(yield* activeRules("site"), [rule]);
+      }),
+    ),
+);
+
+it.effect("a Bot that filled up after the card keeps its rules, and the rule is asked again", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      yield* idea("shop", "asked_again");
+      const { title } = lessonFor("asked_again");
+      const { questionId } = yield* rsi.askAboutRules(CHIEF, [title]);
+      yield* knows("shop", KNOWN);
+      assert.include((yield* answer(questionId, 0)).note, "not saved yet");
+      assert.sameMembers(yield* activeRules("shop"), KNOWN);
+      assert.isTrue(yield* report(1));
+      assert.include(yield* lastWake, `it drops "${KNOWN[9]}"`);
+    }),
+  ),
+);
+
+it.effect("a full Bot can still test a new rule", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      yield* knows("shop", KNOWN);
+      const id = yield* idea("shop", "asked_again");
+      const { holdoutRun } = yield* rsi.evaluateImprovement({
+        botThreadId: idOf("shop"),
+        improvementId: id,
+      });
+      assert.isTrue(holdoutRun.passed, holdoutRun.summary);
+    }),
+  ),
+);
+
+it.effect("a card closes when a rule on it is tested again or the last one is decided", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      yield* idea("shop", "asked_again");
+      yield* idea("site", "stale_facts");
+      const titles = [lessonFor("asked_again").title, lessonFor("stale_facts").title];
+      yield* rsi.askAboutRules(CHIEF, titles);
+      yield* rsi.evaluateImprovement({
+        botThreadId: idOf("shop"),
+        improvementId: "imp-shop-asked_again",
+      });
+      assert.lengthOf(yield* openCards, 0);
+      yield* rsi.reconcile();
+      yield* rsi.askAboutRules(CHIEF, [titles[1]!]);
+      assert.lengthOf(yield* openCards, 1);
+
+      yield* rsi.decideImprovement({
+        botThreadId: idOf("site"),
+        improvementId: "imp-site-stale_facts",
+        decision: "reject",
+      });
+      assert.lengthOf(yield* openCards, 0);
+    }),
+  ),
+);
+
+it.effect("a decision in the panel leaves the card open for the other rules on it", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      yield* idea("chief", "asked_again");
+      yield* idea("site", "stale_facts");
+      const { questionId } = yield* rsi.askAboutRules(CHIEF, [
+        lessonFor("asked_again").title,
+        lessonFor("stale_facts").title,
+      ]);
+      yield* rsi.decideImprovement({
+        botThreadId: CHIEF,
+        improvementId: "imp-chief-asked_again",
+        decision: "reject",
+      });
+      assert.lengthOf(yield* openCards, 1);
+      yield* answer(questionId, 0);
+      assert.deepEqual(yield* stages, { adopted: 1, rejected: 1 });
+    }),
+  ),
+);
+
+it.effect("a new chief of staff takes over the rules on the old one's card", () =>
   run(
     Effect.gen(function* () {
       const rsi = yield* RsiService.RsiService;
       const sql = yield* SqlClient.SqlClient;
-      const strategies = [
-        "Name the branch in each handoff.",
-        "Quote prices with their currency.",
-        "Attach a screenshot to visual work.",
-        "Write dates with the weekday.",
-        "Group small fixes into a batch.",
-        "Keep invoices in the billing folder.",
-        "Reply in the language of the email.",
-        "List open tasks by deadline.",
-        "Link the ticket in every report.",
-      ].map((rule, index) => ({
-        id: `known-${index}`,
-        area: "planning",
-        rule,
-        evidenceCount: 9,
-        helpfulCount: 9,
-        verified: true,
-      }));
-      yield* sql`INSERT INTO nuko_rsi_policy_versions (id, bot_thread_id, policy_kind, version,
-          policy_json, reason, active, created_at)
-        VALUES ('p1', ${idOf("shop")}, 'behavior', 1,
-          ${JSON.stringify({ maxActiveStrategies: 10, maxTotalStrategyChars: 1800, strategies })},
-          'known', 1, ${at})`;
       yield* idea("shop", "asked_again");
-      yield* idea("shop", "not_as_asked");
-      const failed = yield* idea("site", "asked_again");
-      yield* sql`UPDATE nuko_rsi_improvements SET holdout_passed = 0 WHERE id = ${failed}`;
-      const offered = (yield* rsi.approvedRules())!;
-      assert.deepEqual(
-        offered.map(({ bots }) => bots),
-        [["Shop"]],
-      );
-      assert.deepEqual(yield* stages, { verified: 2, rejected: 1 });
-      const { questionId } = yield* rsi.askAboutRules(CHIEF, [offered[0]!.title]);
-      assert.notInclude((yield* answer(questionId, 0)).note, "not saved");
-      const { behaviorPolicy } = yield* rsi.getBotSnapshot(idOf("shop"));
-      assert.include(
-        behaviorPolicy.strategies.filter((one) => one.retiredAt == null).map(({ rule }) => rule),
-        offered[0]!.rule,
-      );
+      const { title } = lessonFor("asked_again");
+      yield* rsi.askAboutRules(CHIEF, [title]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}
+        WHERE thread_id = ${CHIEF}`;
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.botConfig.chief', json('true'))
+        WHERE thread_id = ${idOf("desk")}`;
+      yield* rsi.reconcile();
+      assert.lengthOf(yield* openCards, 0);
+      assert.isTrue(yield* report(1));
+      yield* rsi.askAboutRules(idOf("desk"), [title]);
+      assert.lengthOf(yield* openCards, 1);
     }),
   ),
 );
@@ -393,18 +523,6 @@ it.effect("a card is only about learned rules, and other changes are named for t
     }),
   ),
 );
-
-const report = Effect.fn("report")(function* (day: number) {
-  const rsi = yield* RsiService.RsiService;
-  const sql = yield* SqlClient.SqlClient;
-  return yield* reportApprovedRules(sql, yield* rsi.approvedRules(), START + day * 86_400_000);
-});
-const lastWake = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const [wake] = yield* sql<{ readonly text: string }>`
-    SELECT text FROM nuko_bot_wakes ORDER BY rowid DESC LIMIT 1`;
-  return wake!.text;
-});
 
 it.effect("the chief hears of every rule that waits, however old it is, and once", () =>
   run(
