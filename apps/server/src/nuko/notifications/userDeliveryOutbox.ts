@@ -7,6 +7,7 @@ import {
   nukoBotMessageKind,
   nukoBotMessageListOnly,
   nukoBotMessageUrgent,
+  nukoCardCameWithMessage,
   nukoIsBot,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
@@ -793,14 +794,6 @@ export const makeNukoPushOutboxDeliverer = (deps: {
     }
 
     if (row.kind === "turn_reply") {
-      const pending = thread.pendingRuntimeRequest;
-      if (
-        pending !== null &&
-        pending.kind !== "auth_refresh" &&
-        pending.kind !== "dynamic_tool_call"
-      ) {
-        return null;
-      }
       const runId = (row.runId ?? row.sourceId) as RunId;
       const startedBy = yield* projections.getRunMessage(row.threadId, runId);
       const { chain, effectiveStartedBy, shows } = yield* nukoRunChat(
@@ -809,6 +802,10 @@ export const makeNukoPushOutboxDeliverer = (deps: {
         runId,
         startedBy,
       );
+      if (
+        nukoCardCameWithMessage(thread.pendingRuntimeRequest, chain[0]?.startedAt, row.occurredAt)
+      )
+        return null;
       const replies = yield* nukoLoadRunHumanReplies(
         projections as ProjectionStore.ProjectionStoreV2["Service"],
         row.threadId,

@@ -1,0 +1,203 @@
+import { assert, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  MessageId,
+  nukoBotMessageListOnly,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import type { Step } from "../../../../testkit/story/Step.ts";
+import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import {
+  makeNukoPushOutboxDeliverer,
+  makeNukoUserDeliveryProcessor,
+} from "../../notifications/userDeliveryOutbox.ts";
+import { buildNukoPushDelivery } from "../../push/events.ts";
+import {
+  answers,
+  createsBots,
+  ownerJoins,
+  ownerStarts,
+  routineStarts,
+} from "./ownerChat.testkit.ts";
+
+const guide = Thread.ref("bot-guide");
+
+type Nested = Steps | ReadonlyArray<Nested>;
+const flat = (steps: Nested): ReadonlyArray<Step> =>
+  Array.isArray(steps) ? steps.flatMap(flat) : [steps as Step];
+const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
+  Story.make({ name, openEnded: true })(...flat(steps));
+
+const assertPhoneAlerts = (bot: ThreadId, expected: ReadonlyArray<string>): Steps =>
+  Story.perform(
+    `the phone alerts ${JSON.stringify(expected)}`,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const alerts: Array<string | undefined> = [];
+      yield* makeNukoUserDeliveryProcessor({ sql, engine, projections }).flush();
+      yield* makeNukoPushOutboxDeliverer({
+        sql,
+        environmentId: EnvironmentId.make("env:home"),
+        projections,
+        buildDelivery: buildNukoPushDelivery,
+        listTargets: () => Effect.succeed([{ token: "phone", registeredAt: 0 }]),
+        sendToTarget: (_target, delivery) =>
+          Effect.sync(() => {
+            if (delivery.kind === "alert") alerts.push(delivery.payload.aps.alert.body);
+            return { status: "sent" as const };
+          }),
+      }).flush();
+      assert.deepStrictEqual(alerts, [...expected]);
+    }),
+  );
+
+const assertUnreadMark = (bot: ThreadId, expected: "none" | "list only" | "alerts"): Steps =>
+  Story.perform(
+    `the unread mark: ${expected}`,
+    Effect.gen(function* () {
+      const shell = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadShell(bot);
+      const config = shell?.botConfig;
+      assert.strictEqual(
+        config?.messagedAt === undefined
+          ? "none"
+          : nukoBotMessageListOnly(config)
+            ? "list only"
+            : "alerts",
+        expected,
+      );
+    }),
+  );
+
+const wakeStarts = (messageId: string): ReadonlyArray<Steps> => [
+  Story.when(
+    Thread.send(guide, "Look around.", {
+      messageId,
+      createdBy: "agent",
+      creationSource: "server",
+    }),
+  ),
+  Story.turnStarts(guide),
+];
+const writesCommentary = (id: string, text: string) =>
+  Story.emit(
+    Provider.turnItem(guide, {
+      id: `item-${id}`,
+      type: "assistant_message",
+      status: "completed",
+      messageId: MessageId.make(`message-${id}`),
+      text,
+      streaming: false,
+      phase: "commentary",
+    }),
+  );
+const marksWorkReported = Story.emit(
+  Provider.toolCompleted(guide, {
+    toolName: "mcp__t3-code__t3_bot_open_work_reported",
+    input: { id: "work-1" },
+    output: { ok: true },
+  }),
+);
+const sendsToOwner = (text: string) =>
+  Story.emit(
+    Provider.toolCompleted(guide, {
+      toolName: "mcp__t3-code__send_to_user",
+      input: { message: text },
+      output: { sentMessage: text, message: "Accepted" },
+    }),
+  );
+const ends = Story.emit(Provider.turnCompleted(guide));
+const later = Story.advance("1 second");
+
+// Regression for #375
+it.effect.each([
+  ["a heartbeat", "nuko-list-only:routine-wake:1"],
+  ["a nightly review", "nuko-list-only:routine-wake:dream:1"],
+] as const)("#375 alerts once for the answer when the owner writes into %s", ([wake, messageId]) =>
+  story(
+    `writes-into-${wake.replaceAll(" ", "-")}`,
+    createsBots(guide),
+    wakeStarts(messageId),
+    sendsToOwner("Two bills came in."),
+    assertPhoneAlerts(guide, []),
+    assertUnreadMark(guide, "list only"),
+    later,
+    ownerJoins(guide, "Any news?"),
+    answers(guide, "All is paid."),
+    assertPhoneAlerts(guide, ["All is paid."]),
+    assertUnreadMark(guide, "alerts"),
+    assertPhoneAlerts(guide, []),
+  ),
+);
+
+// Regression for #375
+it.effect("#375 alerts for a later answer while a card is open, and not for the card's turn", () =>
+  story(
+    "card-open",
+    createsBots(guide),
+    ownerStarts(guide, "Book the hall"),
+    Story.emit(Provider.userInputRequest(guide, { id: "req-hall", responseMode: "message" })),
+    answers(guide, "Which day?"),
+    assertPhoneAlerts(guide, []),
+    later,
+    ownerStarts(guide, "What did the printer say?"),
+    answers(guide, "The posters are ready."),
+    assertPhoneAlerts(guide, ["The posters are ready."]),
+    assertPhoneAlerts(guide, []),
+  ),
+);
+
+// Regression for #375
+it.effect("#375 alerts for an answer that only a bookkeeping call follows", () =>
+  story(
+    "bookkeeping",
+    createsBots(guide),
+    ownerStarts(guide, "Any news?"),
+    writesCommentary("answer", "All is paid."),
+    marksWorkReported,
+    ends,
+    assertPhoneAlerts(guide, ["All is paid."]),
+    assertUnreadMark(guide, "alerts"),
+  ),
+);
+
+// Regression for #375
+it.effect("#375 keeps commentary of a private turn, and from before the owner joined, silent", () =>
+  story(
+    "private-commentary",
+    createsBots(guide),
+    routineStarts(guide, "Check the mail"),
+    writesCommentary("private", "The card was declined."),
+    marksWorkReported,
+    ends,
+    later,
+    routineStarts(guide, "Check the mail"),
+    writesCommentary("before", "The card was declined again."),
+    marksWorkReported,
+    ownerJoins(guide, "Thanks"),
+    ends,
+    assertPhoneAlerts(guide, []),
+    assertUnreadMark(guide, "none"),
+  ),
+);
+
+// Regression for #375
+it.effect("#375 does not alert for a progress note after the result was sent", () =>
+  story(
+    "progress-note",
+    createsBots(guide),
+    ownerStarts(guide, "Is the hall free?"),
+    Story.emit(Provider.assistantMessage(guide, "Let me check the calendar.")),
+    later,
+    sendsToOwner("The hall is free on Friday."),
+    later,
+    ends,
+    assertPhoneAlerts(guide, ["The hall is free on Friday."]),
+  ),
+);
