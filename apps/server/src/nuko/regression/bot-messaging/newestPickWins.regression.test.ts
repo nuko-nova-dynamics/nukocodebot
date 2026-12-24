@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import { createsBots } from "./ownerChat.testkit.ts";
+import { backgroundWorkReports, createsBots } from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const model = (name: string, provider = "codex") => ({
@@ -72,7 +72,7 @@ const goesToItsBackup = [
         type: "message.dispatch",
         commandId: CommandId.make("command:backup"),
         threadId: bot,
-        messageId: MessageId.make("message:backup"),
+        messageId: MessageId.make(`nuko-backup:${runs[0]!.id}`),
         text: "",
         attachments: [],
         ...model("backup", "claudeAgent"),
@@ -234,6 +234,7 @@ describe("the owner's newest model pick", () => {
       "backup-with-another-model-waiting",
       waits(["And the footer", "older"], ["Last", "test-model"]),
       goesToItsBackup,
+      Story.when(Thread.resumeQueue(bot)),
       switchesProvider,
       Story.turnStarts(bot, /And the footer/, { model: "older" }),
       ends,
@@ -356,5 +357,96 @@ describe("the owner's newest model pick", () => {
       Story.turnStarts(bot, /And the footer/),
       assertRunsOn("newest"),
     ),
+  );
+});
+
+// Regression for #309
+describe("a report of background work", () => {
+  const held = () => {
+    const seen = { released: 0 };
+    return {
+      wakes: backgroundWorkReports(bot, "Check the deploy", "BUILD_DONE", "completed", {
+        letsGo: () => {
+          seen.released += 1;
+        },
+      }),
+      assertReleased: Story.perform(
+        "the old agent let its output go",
+        Effect.sync(() => assert.isAbove(seen.released, 0)),
+      ),
+    };
+  };
+  const arrivesAsText = Story.turnStarts(
+    bot,
+    /BUILD_DONE.*finished after the thread moved to another model/su,
+    { model: "newest" },
+  );
+
+  it.effect("#309 goes to the current model as text once a waiting message moved it", () => {
+    const { wakes, assertReleased } = held();
+    return story(
+      "moved-while-it-waited",
+      Story.when(Thread.queue(bot, "And the footer", model("newest", "claudeAgent"))),
+      later,
+      wakes,
+      ends,
+      switchesProvider,
+      Story.turnStarts(bot, /And the footer/, { model: "newest" }),
+      ends,
+      arrivesAsText,
+      assertRunsOn("newest"),
+      assertReleased,
+    );
+  });
+
+  it.effect("#309 goes to the current model as text when the work ends after the move", () => {
+    const { wakes, assertReleased } = held();
+    return story(
+      "ends-after-the-move",
+      ends,
+      later,
+      Story.when(Thread.send(bot, "And the footer", model("newest", "claudeAgent"))),
+      switchesProvider,
+      Story.turnStarts(bot, /And the footer/, { model: "newest" }),
+      ends,
+      wakes,
+      arrivesAsText,
+      assertRunsOn("newest"),
+      assertReleased,
+    );
+  });
+
+  it.effect("#309 leaves a Bot on its backup", () =>
+    story(
+      "backup-with-a-wake",
+      goesToItsBackup,
+      held().wakes,
+      Story.turnStarts(bot, /BUILD_DONE.*moved to another model/su, { model: "backup" }),
+      Story.projection(bot, ({ thread }) => {
+        assert.equal(thread.modelSelection.model, "backup");
+        assert.deepInclude(thread.botConfig, {
+          onBackup: {
+            reason: "provider_down",
+            since,
+            main: model("test-model").modelSelection,
+            backup: model("backup", "claudeAgent").modelSelection,
+          },
+        });
+      }),
+    ),
+  );
+
+  it.effect.each(["adapter_buffered", "message_text"] as const)(
+    "#309 runs on the model picked since, on the same provider (%s)",
+    (delivery) =>
+      story(
+        `same-provider-${delivery}`,
+        later,
+        backgroundWorkReports(bot, "Check the deploy", "BUILD_DONE", "completed", { delivery }),
+        ownerPicks("newest"),
+        ends,
+        Story.call(Provider.startTurn, { threadId: bot, model: "newest" }),
+        assertRunsOn("newest"),
+      ),
   );
 });

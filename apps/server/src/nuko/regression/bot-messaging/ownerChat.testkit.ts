@@ -322,13 +322,17 @@ export const backgroundWorkReports = (
   launchedBy: string | ReadonlyArray<string>,
   summary: string,
   outcome: OrchestrationV2Notification["outcome"] = "completed",
+  options: {
+    readonly delivery?: "adapter_buffered" | "message_text";
+    readonly letsGo?: () => void;
+  } = {},
 ): Steps =>
   Story.perform(
     `background work of ${bot}: ${summary}`,
     Effect.scoped(
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const { messages, thread } = yield* orchestrator.getThreadProjection(bot);
+        const { messages, runs, thread } = yield* orchestrator.getThreadProjection(bot);
         const launchers = [launchedBy]
           .flat()
           .map((text) => messages.find((message) => message.text === text)!.runId!);
@@ -341,7 +345,12 @@ export const backgroundWorkReports = (
         const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
         yield* requests.offer({
           threadId: bot,
-          providerThreadId: thread.activeProviderThreadId ?? ProviderThreadId.make("unknown"),
+          providerThreadId:
+            runs.find(({ id }) => id === launchers[0])?.providerThreadId ??
+            thread.activeProviderThreadId ??
+            ProviderThreadId.make("unknown"),
+          ...(options.delivery === undefined ? {} : { delivery: options.delivery }),
+          clearIfCurrent: () => Effect.sync(() => options.letsGo?.()),
           driver: ProviderDriverKind.make("codex"),
           detail: summary,
           notification: { source: { kind: "command" }, outcome, summary },

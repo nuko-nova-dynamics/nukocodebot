@@ -1,0 +1,41 @@
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts";
+import type { ProviderContinuationRequest } from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as Effect from "effect/Effect";
+
+import { isBufferedProviderNotification } from "../orchestration-v2/NotificationMailbox.ts";
+import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
+
+export const nukoWakeAsText = (text: string) =>
+  `${text}\n\nThis finished after the thread moved to another model, so its full output may have stayed with the agent that started it. Check the result, or run it again if you still need it.`;
+
+export const nukoMovedWake = (
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+  run: OrchestrationV2Run,
+): OrchestrationV2ConversationMessage | undefined => {
+  if (run.providerInstanceId === projection.thread.modelSelection.instanceId) return undefined;
+  const message = projection.messages.find(({ id }) => id === run.userMessageId);
+  return message === undefined || !isBufferedProviderNotification(message)
+    ? undefined
+    : {
+        ...message,
+        creationSource: "server",
+        followsThreadSelection: true,
+        text: nukoWakeAsText(message.text),
+      };
+};
+
+export const nukoThreadLeft = Effect.fn("Nuko.threadLeft")(function* (
+  threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
+  request: Pick<ProviderContinuationRequest, "threadId" | "providerThreadId" | "delivery">,
+) {
+  if (request.delivery === "message_text") return false;
+  const { thread, providerThreads } = yield* threads.getThreadRecords(request.threadId, [
+    "providerThreads",
+  ]);
+  const holder = providerThreads.find(({ id }) => id === request.providerThreadId);
+  return holder !== undefined && holder.providerInstanceId !== thread.modelSelection.instanceId;
+});

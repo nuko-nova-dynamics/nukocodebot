@@ -7,6 +7,7 @@ import type {
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 
+import { isBufferedProviderNotification } from "../orchestration-v2/NotificationMailbox.ts";
 import { nukoOnModel } from "./backupContinuation.ts";
 
 const isNewerThan = (thread: OrchestrationV2AppThread, pickedAt: DateTime.Utc) =>
@@ -28,7 +29,8 @@ export const nukoFollowsModel = (
   thread: OrchestrationV2AppThread,
   message: OrchestrationV2ConversationMessage | undefined,
 ) => {
-  if (message === undefined || message.notification !== undefined) return false;
+  if (message === undefined) return false;
+  if (message.notification !== undefined) return isBufferedProviderNotification(message);
   const pickedAt = nukoPickTime(message);
   return pickedAt === undefined
     ? message.nukoPickedAt === null

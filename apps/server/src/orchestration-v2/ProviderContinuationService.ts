@@ -22,6 +22,7 @@ import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 import { nukoChatOwnedSources } from "../nuko/nukoChatRunIds.ts";
+import { nukoThreadLeft, nukoWakeAsText } from "../nuko/wakeModel.ts"; // nuko:
 import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -120,6 +121,12 @@ export const layer = Layer.effectDiscard(
             changed?.();
             return latest;
           }),
+          // nuko: the wake went to another provider as text, so the old one lets its output go
+          Stream.tap((run) =>
+            run.providerInstanceId === created.providerInstanceId
+              ? Effect.void
+              : clearWake(request),
+          ),
           Stream.filter((run) =>
             onRunEndedWithoutStarting === undefined
               ? !isOnItsWay(run)
@@ -329,13 +336,15 @@ export const layer = Layer.effectDiscard(
             ordinal: projection.messages.length + 1,
           }));
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
+        const nukoMoved = yield* nukoThreadLeft(threads, request); // nuko:
+        const text = request.detail ?? CONTINUATION_MESSAGE_TEXT;
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
             commandId,
             threadId: request.threadId,
             messageId,
-            text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
+            text: nukoMoved ? nukoWakeAsText(text) : text, // nuko:
             notification: request.notification ?? {
               source: { kind: "background_task" },
               outcome: "updated",
@@ -355,7 +364,8 @@ export const layer = Layer.effectDiscard(
             dispatchMode: { type: "queue_after_active" },
             createdBy: "agent",
             // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
-            creationSource: request.delivery === "message_text" ? "server" : "provider",
+            creationSource:
+              request.delivery === "message_text" || nukoMoved ? "server" : "provider", // nuko:
           })
           .pipe(Effect.tap((dispatched) => followRun(request, messageId, dispatched)));
         yield* (request.dispatchIfCurrent ?? Effect.asSome)(dispatch).pipe(
@@ -370,6 +380,7 @@ export const layer = Layer.effectDiscard(
               }).pipe(Effect.andThen(request.clearIfCurrent?.() ?? Effect.void)),
           }),
         );
+        if (nukoMoved) yield* clearWake(request); // nuko:
       },
     );
 

@@ -348,6 +348,7 @@ import {
   nukoStillOnBackup,
 } from "../nuko/backupContinuation.ts"; // nuko:
 import { nukoFollowsModel, nukoPickTime, nukoThreadAfter } from "../nuko/modelPick.ts"; // nuko:
+import { nukoMovedWake } from "../nuko/wakeModel.ts"; // nuko:
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -3366,7 +3367,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const currentWake =
         storedQueuedRun === undefined
           ? undefined
-          : currentPullRequestWatchWake(projection, storedQueuedRun);
+          : (currentPullRequestWatchWake(projection, storedQueuedRun) ??
+            nukoMovedWake(projection, storedQueuedRun)); // nuko:
       if (storedQueuedRun !== undefined && currentWake !== undefined) {
         const now = yield* DateTime.now;
         yield* writeSystemEvents([
