@@ -3085,24 +3085,25 @@ NodeTest.test(
       refreshMaintenance(root, checkout, checkout);
       const home = NodePath.join(root, "home");
       NodeFS.mkdirSync(home);
-      const scriptsOf = (...action) => {
+      const installedRun = `old fallback --scheduled --sandbox ${root}`;
+      const nightly = (...action) => {
         const done = NodeChildProcess.spawnSync(
           "bash",
           [NodePath.join(root, "maintenance", "nightly.sh"), ...action, "--sandbox", root],
           { encoding: "utf8", env: { ...process.env, HOME: home, NUKO_NODE: process.execPath } },
         );
         NodeAssert.strict.equal(done.status, 0, done.stderr);
-        return done.stdout.split(" ")[0];
+        return done.stdout.trim();
       };
 
       publish("new");
-      NodeAssert.strict.equal(scriptsOf("--scheduled"), "new");
-      NodeAssert.strict.equal(scriptsOf("accept"), "old");
+      NodeAssert.strict.equal(nightly("--scheduled"), `new fallback --scheduled --sandbox ${root}`);
+      NodeAssert.strict.equal(nightly("accept"), `old accept --sandbox ${root}`);
       git(checkout, "remote", "set-url", "origin", work);
-      NodeAssert.strict.equal(scriptsOf("--scheduled"), "old");
+      NodeAssert.strict.equal(nightly("--scheduled"), installedRun);
       git(checkout, "remote", "set-url", "origin", NodePath.join(root, "origin.git"));
       publish("broken", ["no-such-file.ts"]);
-      NodeAssert.strict.equal(scriptsOf("--scheduled"), "old");
+      NodeAssert.strict.equal(nightly("--scheduled"), installedRun);
     }),
 );
 
