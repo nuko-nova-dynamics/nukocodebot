@@ -246,11 +246,16 @@ function replayWakes(file: string, from: string, to: string): ReadonlyArray<Repl
       SELECT r.status AS status FROM ${MESSAGES} AS m JOIN ${RUNS} AS r ON r.run_id = m.run_id
       WHERE m.thread_id = ? AND m.message_id LIKE 'message:pr-watch:%'
         AND m.created_at >= ? AND m.created_at <= ?
+        AND json_extract(m.payload_json, '$.notification.summary') = ?
       ORDER BY m.created_at DESC LIMIT 1
     `);
-    const workerHadATurn = (worker: string, at: string) => {
-      const status = ownTurnFor(worker, new Date(Date.parse(at) - 120_000).toISOString(), at)[0]
-        ?.status;
+    const workerHadATurn = (worker: string, at: string, news: string) => {
+      const status = ownTurnFor(
+        worker,
+        new Date(Date.parse(at) - 120_000).toISOString(),
+        at,
+        news,
+      )[0]?.status;
       return (
         threads.get(worker)?.gone === 0 &&
         status !== undefined &&
@@ -274,7 +279,7 @@ function replayWakes(file: string, from: string, to: string): ReadonlyArray<Repl
       const pullRequest = /: pull request (?:\w+)\. (#[^\n]*)/u.exec(text)?.[1];
       if (pullRequest !== undefined) {
         const news = pullRequest.replaceAll(/#\d+: /gu, "").replace(/\.$/u, "");
-        return workerHadATurn(about, wake.at)
+        return workerHadATurn(about, wake.at, pullRequest.trim())
           ? {
               kind: `worker's pull request: ${news}`,
               fate: "never",
