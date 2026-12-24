@@ -677,7 +677,7 @@ function makeInternalConstitutionStore(
       WHERE application_event_version = 2 AND aggregate_kind = 'thread'
         AND event_type = 'thread.created' AND stream_id = ${botThreadId}
       ORDER BY sequence LIMIT 1
-    `.pipe(Effect.orElseSucceed(() => []));
+    `;
     if (created === undefined) return undefined;
     if (created.reports_to !== null) return "bot" as const;
     return created.command_id?.startsWith("bot-create:") === true && created.started_blank !== 1

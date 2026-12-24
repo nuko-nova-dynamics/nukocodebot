@@ -124,6 +124,11 @@ describe("Bot rules in the session channel", () => {
           "- [Alex] Sort the mail.\n- [Alex] File the receipts.",
         );
       }
+
+      const { store, file } = yield* start({ command: "bot-create:1", config: {} });
+      yield* sql`ALTER TABLE orchestration_events RENAME TO events_away`;
+      const edit = yield* Effect.exit(store.freezeAttestedPreferencesIfUnset(botId, file.text));
+      expect(edit._tag).toBe("Failure");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
