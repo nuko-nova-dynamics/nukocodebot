@@ -678,7 +678,7 @@ export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadRe
 
 /** nuko: t3_thread_launch and t3_thread_send's `includeOwnerMessage`, for a Bot's worker. */
 export const NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION =
-  "Bots only, to your worker: true adds the owner's own words, verified by Nuko, to relay their approval: the message that started this turn, or from a later turn (a wake), their answer to your card within 30 minutes, if it is still their latest message.";
+  "Bots only, to your worker: true adds the owner's verified words, to relay an approval, wait, limit or changed plan: the message that started this turn, or in a wake, their card answer within 30 minutes if still their latest message. Else quote them.";
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
