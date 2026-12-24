@@ -735,13 +735,12 @@ export const isClaimHiddenFromRecall = (
 // Whole tokens with operators kept, so "3000" is not "30001" and "< 500 ms" is not "> 500 ms".
 // List markers go only at the start of a line. Paired bold marks are formatting; inline code
 // keeps its text as written (so a glob's "**" stays) and loses only its backticks.
-const LINE_END = "\u0001";
+const BLOCK_END = "\u0001";
 const claimWords = (text: string) => {
   const code: Array<string> = [];
-  const prose = text
-    .split("\n")
-    .map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, ""))
-    .join(` ${LINE_END} `)
+  const prose = claimBlocks(text)
+    .map((lines) => lines.map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "")).join(" "))
+    .join(` ${BLOCK_END} `)
     .replace(/`([^`]*)`/gu, (_span, inner: string) => `\u0000${code.push(inner) - 1}\u0000`)
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/gu, "$1")
     .replace(/`/gu, "")
@@ -750,9 +749,9 @@ const claimWords = (text: string) => {
   const sentenceEnds = new Set<number>();
   const introEnds = new Set<number>();
   for (const word of exactClaimKey(prose).split(" ")) {
-    if (word === LINE_END) sentenceEnds.add(tokens.length - 1);
+    if (word === BLOCK_END) sentenceEnds.add(tokens.length - 1);
     const token = word.replace(/^[("'“”‘’[]+|[.,;:!?)"'“”‘’\]]+$/gu, "");
-    if (token === "" || token === LINE_END) continue;
+    if (token === "" || token === BLOCK_END) continue;
     tokens.push(token);
     if (/[.;!?]["'“”‘’)\]]*$/u.test(word)) sentenceEnds.add(tokens.length - 1);
     if (/[,:]$/u.test(word)) introEnds.add(tokens.length - 1);
@@ -834,7 +833,8 @@ function statesClaim(rule: MemoryControlRule, candidateText: string, match: Clai
   const wholeSentence = isSentence && match === "stated";
   if (wholeSentence && hasSentence(wordsOf(candidateText), claim)) return true;
   // A forgotten word such as "alarm" is too short to hide every line that has it.
-  const longEnough = rule.normalizedClaim.length >= 10 || claim.length === candidate.length;
+  const longEnough =
+    claim.length >= 2 || rule.normalizedClaim.length >= 10 || candidate.length === 1;
   if (!wholeSentence && longEnough && containsRun(candidate, claim)) return true;
   return (
     facts.length > 0 &&

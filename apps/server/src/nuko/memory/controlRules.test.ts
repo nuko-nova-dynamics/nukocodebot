@@ -98,6 +98,22 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
               "So production API deploys to legacy-vps-01 on port 8443, can you check it?",
             ),
           ).toBe(true);
+          expect(
+            isClaimSuppressedByControlRules(
+              rules,
+              "- Production API deploys to legacy-vps-01\n  on port 8443\n- Staging runs on Railway",
+            ),
+          ).toBe(true);
+          const portRule = yield* addMemoryControlRule({
+            botThreadId: ThreadId.make("bot-port"),
+            mode: "forget",
+            claim: "port 3000",
+          });
+          expect(
+            ["The development API listens on port 3000.", "It listens on port 4000."].map((line) =>
+              isClaimSuppressedByControlRules([portRule], line),
+            ),
+          ).toEqual([true, false]);
           // The same topic with another value is a different, current fact.
           const limitRule = yield* addMemoryControlRule({
             botThreadId: ThreadId.make("bot-retry-limit"),
@@ -126,6 +142,7 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
           for (const other of [
             "Production API deploys to legacy-vps-01 on port 8443 --canary.",
             "Production API deploys to legacy-vps-01 on port 8443, 8444.",
+            "Production API deploys to legacy-vps-01 on port 8443\nWest.",
             "Until May production API deploys to legacy-vps-01 on port 8443.",
           ]) {
             expect(isClaimSuppressedByControlRules(rules, other)).toBe(false);
