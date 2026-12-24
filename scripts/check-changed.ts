@@ -566,12 +566,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   for (const test of docReaderTests(files)) tests.add(test);
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
-  const inCiTestJobs = input.skipCiTests // nuko: ci.yml runs these packages' tests in full
-    ? (yield* Effect.promise(() => import("./nuko/ci-test-jobs.ts"))).runsInCiTestJobs(
-        packages,
-        outputs,
-      )
-    : () => false;
+  // nuko: ci.yml tests the commit, so an uncommitted or untracked file keeps every test here
+  const onlyCommitted = (yield* gitLines(root, ["status", "--porcelain"])).length === 0;
+  const inCiTestJobs =
+    input.skipCiTests && onlyCommitted // nuko: ci.yml runs these packages' tests in full
+      ? (yield* Effect.promise(() => import("./nuko/ci-test-jobs.ts"))).runsInCiTestJobs(
+          packages,
+          outputs,
+        )
+      : () => false;
   const ownTests = [...tests].filter((file) => !inCiTestJobs(file)); // nuko: the rest run here
   const split = splitTests(ownTests, platform);
   const verifiedUpstream = yield* Config.option(Config.String("NUKO_VERIFIED_UPSTREAM_FAILURES")); // nuko: use results compared with upstream on this host
@@ -815,6 +818,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     "release smoke": outputs.release_smoke,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
+  if (input.skipCiTests && !onlyCommitted)
+    summary.push("  every test runs here: the working tree differs from the commit"); // nuko:
   if (ownTests.length < tests.size)
     summary.push(`  left to CI's test jobs: ${tests.size - ownTests.length} test files`); // nuko:
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");

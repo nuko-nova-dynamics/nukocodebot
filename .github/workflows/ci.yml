@@ -1,4 +1,6 @@
 name: CI
+# nuko: names the merge commit it tests, so Nuko CI's lint job can tell that this run covers it
+run-name: ${{ github.event_name == 'pull_request' && format('{0} (#{1}) {2}', github.sha, github.event.pull_request.number, github.event.pull_request.title) || '' }}
 
 on:
   pull_request:
