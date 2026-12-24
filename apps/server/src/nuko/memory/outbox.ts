@@ -513,8 +513,10 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
       if (accepted.has(item.id) || outbox.entries.some((entry) => entry.item.id === item.id)) {
         continue;
       }
-      const protectedItems = outbox.entries.filter((entry) => entry.durable === true).length;
-      const durable = ifDropped === "lost" && protectedItems < options.limit;
+      const protectedItems = [...outboxes.values()]
+        .flatMap(({ entries }) => entries)
+        .filter((entry) => entry.durable === true).length;
+      const durable = ifDropped === "lost" && protectedItems < totalLimit;
       outbox.entries.push({ item, seq: nextSeq++, saved: false, ...(durable ? { durable } : {}) });
     }
     yield* sync(evict(key));

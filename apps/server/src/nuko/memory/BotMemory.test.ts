@@ -1049,7 +1049,7 @@ it.effect("a save Hindsight is slow to take gets minutes in the queue, as the sa
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.live("fifty chat lines queued after a save do not push it out", () =>
+it.live("neither fifty chat lines nor fifty later saves push a queued save out", () =>
   Effect.gen(function* () {
     const graphiti = yield* graphitiFixture;
     const settings = { graphiti: graphiti.config };
@@ -1059,8 +1059,9 @@ it.live("fifty chat lines queued after a save do not push it out", () =>
       engine!.observe!(threadId, [
         { id: `line-${index}`, author: "owner", text: `Chat line ${index}.` },
       ]);
+    const saves = Array.from({ length: 55 }, (_, index) => `Locker ${index} belongs to Marta.`);
     graphiti.setMode("down");
-    yield* memory.remember(threadId, "The spare key is with Marta.");
+    yield* Effect.forEach(saves, (text) => memory.remember(threadId, text));
     yield* Effect.forEach(
       Array.from({ length: 60 }, (_, index) => index),
       line,
@@ -1068,8 +1069,7 @@ it.live("fifty chat lines queued after a save do not push it out", () =>
     graphiti.setMode("up");
     yield* line(60);
     const sent = graphiti.episodes.map(({ body }) => body);
-    expect(sent).toContain("The spare key is with Marta.");
-    expect(sent.length).toBeLessThanOrEqual(50);
+    expect(saves.filter((text) => !sent.includes(text))).toEqual([]);
   }),
 );
 
