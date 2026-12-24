@@ -4,6 +4,7 @@ import type {
   OrchestrationV2Run,
 } from "@t3tools/contracts";
 import type { ProviderContinuationRequest } from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { latestExecutedRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
 
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
@@ -44,4 +45,28 @@ export const nukoNextRun = (
   const next = ready[0];
   if (next?.nukoHolder === undefined) return next;
   return ready.find((run) => isOwners(messages.find(({ id }) => id === run.userMessageId))) ?? next;
+};
+
+export const nukoOtherAgentNote = (
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  run: OrchestrationV2Run,
+) => {
+  if (run.nukoHolder !== undefined || run.contextHandoffId !== null) return "";
+  const lastRead = latestExecutedRun(
+    runs.filter(
+      ({ providerThreadId, status, nukoHolder }) =>
+        providerThreadId === run.providerThreadId &&
+        status === "completed" &&
+        nukoHolder === undefined,
+    ),
+  );
+  const missed = runs.some(
+    (other) =>
+      other.startedAt !== null &&
+      other.providerInstanceId !== run.providerInstanceId &&
+      (lastRead === null || runRanAfter(other, lastRead)),
+  );
+  return missed
+    ? "Note: another agent worked in this thread since your last message. Read the thread with t3_thread_read before you continue."
+    : "";
 };

@@ -475,6 +475,10 @@ describe("a report of background work", () => {
       steps: [ends, moves, reports, ends, collects],
     },
     {
+      order: "the owner first picked another model of the same agent",
+      steps: [ownerPicks("other"), waitsWhileTheThreadMoves, ends, collects],
+    },
+    {
       order: "a failed turn pauses the queue",
       steps: [
         waitsWhileTheThreadMoves,
@@ -511,6 +515,29 @@ describe("a report of background work", () => {
       collects,
       assertRunsOn("test-model"),
     ),
+  );
+
+  it.effect.each<{ readonly order: string; readonly steps: Nested }>([
+    { order: "arrived after the move", steps: [ends, moves, ends, reports, collects] },
+    { order: "waited while the thread moved", steps: [waitsWhileTheThreadMoves, ends, collects] },
+  ])(
+    "#316 when the thread returns after a report that $order, the agent hears once that another worked",
+    ({ order, steps }) =>
+      story(
+        order,
+        steps,
+        ends,
+        later,
+        Story.when(Thread.send(bot, "Back again", model("test-model"))),
+        Story.turnStarts(bot, /another agent worked in this thread.*Back again/su, {
+          model: "test-model",
+        }),
+        ends,
+        later,
+        Story.when(Thread.send(bot, "And the prices")),
+        Story.turnStarts(bot, /^(?!.*another agent worked).*And the prices/su),
+        assertRunsOn("test-model"),
+      ),
   );
 
   it.effect("#316 goes to the session that did the work, not to a fresh one", () =>

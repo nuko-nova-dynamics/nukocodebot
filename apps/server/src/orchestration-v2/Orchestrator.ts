@@ -1409,10 +1409,10 @@ function queuedRunModelSelection(
   run: OrchestrationV2Run,
 ): ModelSelection {
   const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
-  return followsCurrentConversation(message) ||
-    nukoFollowsModel(projection.thread, message) || // nuko:
-    (run.nukoHolder !== undefined &&
-      nukoHeldElsewhere(projection.thread, run.nukoHolder) === undefined)
+  if (run.nukoHolder !== undefined)
+    return (nukoHeldElsewhere(projection.thread, run.nukoHolder) ?? projection.thread) // nuko:
+      .modelSelection;
+  return followsCurrentConversation(message) || nukoFollowsModel(projection.thread, message) // nuko:
     ? projection.thread.modelSelection
     : run.modelSelection;
 }
