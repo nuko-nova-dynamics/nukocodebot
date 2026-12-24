@@ -601,6 +601,9 @@ const pruneOccurrences = (
       WHERE task_id = ${taskId} AND ${startedWorker(sql)}
       ORDER BY started_at DESC LIMIT 1
     )
+    AND occurrence_id NOT IN (
+      SELECT run_id FROM nuko_routine_kept_events WHERE run_id IS NOT NULL
+    )
   `.pipe(Effect.andThen(pruneDreamRuns(sql, taskId)), Effect.asVoid);
 
 export const findOccurrence = (sql: SqlClient.SqlClient, occurrenceId: string) =>

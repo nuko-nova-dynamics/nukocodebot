@@ -2895,6 +2895,12 @@ export const layer = Layer.effect(
 
     const releaseFailedDelivery = Effect.fn("ScheduledTaskService.releaseFailedDelivery")(
       function* (deliveryId: string) {
+        // nuko: the routine saved this event for a later run, so the sender's retry is a duplicate.
+        const saved = yield* sql`
+          SELECT 1 FROM nuko_routine_kept_events
+          WHERE instr(occurrence_id, ${`:webhook:${deliveryId}`}) > 0
+        `.pipe(Effect.orElseSucceed(() => []));
+        if (saved.length > 0) return;
         yield* releaseReplay(deliveryId);
         yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id IN (
           SELECT substr(value, ${"delivery:relay:".length + 1}) FROM scheduled_task_webhook_pending, json_each(delivery_ids_json)

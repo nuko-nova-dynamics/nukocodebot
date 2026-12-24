@@ -126,6 +126,7 @@ import {
   stillRunning,
   takenEventsText,
   takeWaitingEvents,
+  watcherReadsEventsAgain,
 } from "./keptEvents.ts";
 
 /** Upstream fires a webhook run with command `scheduled-task:<task>:webhook:<delivery>`. */
@@ -692,6 +693,11 @@ export const routineLaunches = Layer.effect(
       if (recorded?.state === "skipped") {
         return yield* refused(input, recorded.skipReason ?? "This run was skipped.");
       }
+      const kept = isWebhookFire(input.commandId) && !(yield* watcherReadsEventsAgain(sql, taskId));
+      const eventsWaitForAnotherRun = kept && recorded?.state === "abandoned";
+      if (eventsWaitForAnotherRun) {
+        return yield* refused(input, recorded.skipReason ?? "This run never started.");
+      }
       if (recorded?.threadId != null) {
         if (owner.kind === "dream") {
           const persisted = yield* findDreamRun(sql, input.commandId);
@@ -755,15 +761,14 @@ export const routineLaunches = Layer.effect(
         yield* PubSub.publish(events.ownersChanged, undefined);
         return yield* skip(input, owner, startedAt, problem);
       }
-      const kept =
-        isRunForWaitingEvents(input.commandId) ||
-        (isWebhookFire(input.commandId) &&
-          (yield* keepEvent(sql, {
-            occurrenceId: input.commandId,
-            taskId,
-            text: message.text,
-            receivedAt: startedAt,
-          })));
+      if (kept && !isRunForWaitingEvents(input.commandId)) {
+        yield* keepEvent(sql, {
+          occurrenceId: input.commandId,
+          taskId,
+          text: message.text,
+          receivedAt: startedAt,
+        });
+      }
       const waits = kept ? " Its event waits for the next run." : "";
       const active = yield* activeOccurrences(sql, taskId);
       for (const occurrence of active) {
@@ -1046,7 +1051,7 @@ export const routineLaunches = Layer.effect(
           ),
         );
       }
-      yield* insertOccurrence(sql, {
+      const claimed = insertOccurrence(sql, {
         occurrenceId: input.commandId,
         taskId,
         threadId,
@@ -1057,7 +1062,11 @@ export const routineLaunches = Layer.effect(
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
         memoryTools: owner.memoryTools && !brief && !voice && owner.kind !== "dream",
       });
-      if (kept) yield* takeWaitingEvents(sql, taskId, input.commandId);
+      yield* kept
+        ? sql.withTransaction(
+            claimed.pipe(Effect.andThen(takeWaitingEvents(sql, taskId, input.commandId))),
+          )
+        : claimed;
       yield* PubSub.publish(events.changed, undefined);
       return yield* routine(
         threadId,

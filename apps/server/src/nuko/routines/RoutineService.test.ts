@@ -391,14 +391,17 @@ it.effect(
   },
 );
 
-const inbox = Effect.fn(function* (webhookEveryMs?: number) {
+const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) {
   const { routines, scheduled } = yield* services;
   const { task } = yield* routines.save(
     {
       botThreadId: botId,
       title: "Inbox",
       prompt: "Answer this message:\n{{body.text}}",
-      schedule: { type: "webhook" },
+      schedule: {
+        type: "webhook",
+        ...(replayKey === undefined ? {} : { dedupe: { replayKey } }),
+      },
       ...(webhookEveryMs === undefined ? {} : { webhookEveryMs }),
     },
     { kind: "user" },
@@ -496,6 +499,53 @@ it.effect("an event that arrives while a run works gets its run when that one en
       assert.notInclude(textOf(world, 1), "events, from Nuko");
     }),
   ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("a sender's retry of an event that waits is a duplicate", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox(3_600_000, "{{body.text}}");
+      yield* receive("message one");
+      yield* finishLast(world);
+      yield* receive("message two");
+      yield* receive("message two");
+      yield* TestClock.adjust("61 minutes");
+      assert.lengthOf(world.launched, 2);
+      assert.lengthOf(textOf(world, 1).split("message two"), 2);
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("a launch the server gave up on leaves its event to one later run", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const launch = (command: ThreadLaunchService.ThreadLaunchInput) =>
+      ThreadLaunchService.ThreadLaunchService.pipe(
+        Effect.flatMap((launches) => launches.launch(command)),
+        Effect.provide(routineLaunches.pipe(Layer.provideMerge(world.layer))),
+        Effect.provideService(ServerActivation, Effect.never),
+      );
+    yield* onServer(
+      world,
+      Effect.gen(function* () {
+        const { receive } = yield* inbox();
+        yield* receive("message one");
+      }),
+    );
+    const cut = world.launched[0]!;
+    yield* sql`UPDATE nuko_routine_runs SET state = 'launching'`;
+    yield* sql`UPDATE nuko_routine_kept_events SET run_id = ${cut.commandId}`;
+    world.threads.delete(cut.threadId!);
+    yield* onServer(world, TestClock.adjust("1 minute"));
+    assert.lengthOf(world.launched, 2);
+    assert.include(textOf(world, 1), "message one");
+    yield* Effect.flip(launch({ ...cut, commandId: cut.commandId }));
+    yield* onServer(world, TestClock.adjust("20 minutes"));
+    assert.lengthOf(world.launched, 2);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
 
 it.effect("an event whose run could not start is tried again until it does", () => {
