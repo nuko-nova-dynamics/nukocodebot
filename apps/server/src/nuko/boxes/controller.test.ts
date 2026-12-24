@@ -200,6 +200,7 @@ const harness = Effect.fn(function* (
     readonly orgWideSpend?: boolean;
     readonly snapshot?: string;
     readonly fork?: BoxControllerDeps["fork"];
+    readonly wake?: (land: Effect.Effect<void>) => Effect.Effect<void>;
   } = {},
 ) {
   const sql = yield* boxStore;
@@ -260,7 +261,7 @@ const harness = Effect.fn(function* (
     forward,
     registerProject,
     answersAs: () => Effect.succeed(boxEnv),
-    wake: (input) => Effect.sync(() => void wakes.push(input)),
+    wake: (input) => (options.wake ?? ((land) => land))(Effect.sync(() => void wakes.push(input))),
     // Inline, so a test sees provisioning finish before launch answers.
     fork: options.fork ?? ((effect) => effect),
     limits:
@@ -1065,6 +1066,109 @@ it.effect("the start sweep deletes a box a restart cut short, once, and tells it
     const row = yield* readBox(sql, "cut");
     assert.equal(row?.state, "failed");
     assert.isNotNull(row?.ended_at);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const launchCutAt = Effect.fn(function* (
+  stop: "during the delete" | "before the wake lands" | "after the wake lands",
+  launchFails: boolean,
+  instabox: ReturnType<typeof fakeInstabox>,
+  client: InstaboxClientShape = instabox.client,
+) {
+  const reached = yield* Deferred.make<void>();
+  const stopHere = Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never));
+  const first = yield* harness(
+    stop === "during the delete" ? { ...client, remove: () => stopHere } : client,
+    {
+      launchFails,
+      wake: (land) => (stop === "after the wake lands" ? Effect.andThen(land, stopHere) : stopHere),
+    },
+  );
+  const launching = yield* first.controller.launch(request()).pipe(Effect.forkChild);
+  yield* Deferred.await(reached);
+  yield* Fiber.interrupt(launching);
+  managedBoxes.clear();
+
+  const next = yield* harness(client);
+  yield* next.controller.restore();
+  yield* next.controller.sweep();
+  const told = next.wakes.length;
+  yield* TestClock.adjust("1 hour");
+  yield* next.controller.retryCleanups();
+  yield* next.controller.sweep();
+  expect(next.wakes).toHaveLength(told);
+  managedBoxes.clear();
+  const firstPerKey = new Map<string, string>();
+  for (const wake of [...first.wakes, ...next.wakes])
+    if (!firstPerKey.has(wake.key)) firstPerKey.set(wake.key, wake.text);
+  return { heard: [...firstPerKey], row: yield* readBox(next.sql, "box-req-1") };
+});
+
+it.effect.each(["during the delete", "before the wake lands", "after the wake lands"] as const)(
+  "a failed launch is told once when the server stops %s",
+  (stop) =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      const { heard, row } = yield* launchCutAt(stop, true, instabox);
+      expect(heard).toEqual([["nuko-box:box-req-1:failed", expect.any(String)]]);
+      assert.include(heard[0]?.[1] ?? "", 'Box launch failed at step "launch": no provider');
+      assert.include(heard[0]?.[1] ?? "", "was deleted");
+      expect(yield* instabox.client.list({ "nuko-request": "box-req-1" })).toEqual([]);
+      assert.isNotNull(row?.ended_at ?? null);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["before the wake lands", "after the wake lands"] as const)(
+  "a ready launch is told once, with its link, when the server stops %s",
+  (stop) =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      const { heard, row } = yield* launchCutAt(stop, false, instabox);
+      expect(heard).toEqual([["nuko-box:box-req-1:ready", expect.any(String)]]);
+      assert.match(heard[0]?.[1] ?? "", /running there: \S*t3-thread:\/\/\S*box-thread/);
+      assert.equal(row?.state, "ready");
+      assert.notInclude(instabox.ops(), "remove");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a failed launch whose box was kept is told so when the server stops first", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { heard } = yield* launchCutAt(
+      "before the wake lands",
+      true,
+      instabox,
+      gitAnswering(instabox, () => dirtyCheck),
+    );
+    expect(heard).toEqual([["nuko-box:box-req-1:kept", expect.any(String)]]);
+    assert.notInclude(instabox.ops(), "remove");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a start says nothing about boxes that had ended before it", () =>
+  Effect.gen(function* () {
+    const { controller, sql, wakes } = yield* harness(fakeInstabox().client);
+    for (const id of ["ready", "failed", "deleted"])
+      yield* insertBox(sql, {
+        id,
+        box_name: id,
+        size: 4,
+        owner_environment: owner,
+        caller_thread_id: caller,
+        parent_thread_id: null,
+        depth: 1,
+        expires_at: "2099-01-01T00:00:00.000Z",
+        created_at: "2026-12-09T00:00:00.000Z",
+      });
+    yield* sql`UPDATE nuko_boxes SET state = 'ready', step = 'running', box_id = 'm_1',
+      environment_id = 'env-1', thread_id = 'thread-1' WHERE id = 'ready'`;
+    yield* sql`UPDATE nuko_boxes SET state = 'failed', step = 'launch', last_error = 'no provider',
+      ended_at = '2026-12-09T01:00:00.000Z' WHERE id = 'failed'`;
+    yield* sql`UPDATE nuko_boxes SET state = 'deleted', step = 'deleted',
+      ended_at = '2026-12-09T01:00:00.000Z' WHERE id = 'deleted'`;
+    yield* controller.sweep();
+    yield* controller.retryCleanups();
+    expect(wakes).toEqual([]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
