@@ -235,6 +235,7 @@ const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
 const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const ROUTINE_AUTO_PAUSE_FAILURES = 5;
 const WAITING_EVENTS_EVERY = Duration.seconds(30);
+const UNSENT_WAKES_EVERY = Duration.minutes(1);
 const CONTINUATION_LOOK_AGAIN = Duration.seconds(5);
 const ROUTINE_ATTENTION_DEDUP_WINDOW_MS = 6 * 60 * 60_000;
 
@@ -2458,7 +2459,22 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const sendUnsentWakes = Effect.fn("RoutineService.sendUnsentWakes")(function* () {
+    for (const { occurrenceId, wakeState } of yield* unfinishedOccurrences(sql)) {
+      if (yield* restartPaused) return;
+      if (wakeState === "pending")
+        yield* deliverWake(occurrenceId).pipe(Effect.ignoreCause({ log: true }));
+    }
+  });
+
   yield* forkParked(reconcile());
+  yield* forkParked(
+    Effect.sleep(UNSENT_WAKES_EVERY).pipe(
+      Effect.andThen(sendUnsentWakes()),
+      Effect.ignoreCause({ log: true }),
+      Effect.forever,
+    ),
+  );
   yield* forkParked(
     runWaitingEvents().pipe(
       Effect.ignoreCause({ log: true }),
