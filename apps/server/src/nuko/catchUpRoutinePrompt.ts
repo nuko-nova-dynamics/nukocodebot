@@ -1,5 +1,6 @@
 export const catchUpPromptPath = "scripts/nuko/catch-up-prompt.md";
 export const catchUpRoutinePrompt = `Read and follow ${catchUpPromptPath} in this checkout.`;
+export const isCatchUpPrompt = (prompt: string) => prompt.includes(catchUpPromptPath);
 
 /**
  * What a catch-up routine run is sent instead of its stored prompt. The updater keeps the

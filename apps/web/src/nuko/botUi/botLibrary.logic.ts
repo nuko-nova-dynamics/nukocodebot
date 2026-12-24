@@ -1,4 +1,5 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
+import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
@@ -93,7 +94,7 @@ export function nukoBotLibrarySources(
       item.type !== "todo_list" &&
       item.type !== "checkpoint"
     ) {
-      lines.push({ role: "work", runId: item.runId });
+      lines.push({ role: "work", runId: item.runId, bookkeeping: nukoIsBookkeeping(item) });
     }
   }
   const rules = botChatRules(lines, greets, chatRunIds, finalAnswerOnlyRunIds);

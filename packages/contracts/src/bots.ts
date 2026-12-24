@@ -557,8 +557,11 @@ export const BotThreadWatch = Schema.Struct({
   runId: Schema.optionalKey(RunId),
   firstRunId: Schema.optionalKey(RunId),
   unreachableSince: Schema.optionalKey(Schema.Number),
+  /** The run a linked worker ended at, once its Bot was told: idle until a newer run starts. */
+  endedRunId: Schema.optionalKey(RunId),
   ...BotWatchFields,
 });
+export type BotThreadWatch = typeof BotThreadWatch.Type;
 export const BotWorkflowRunWatch = Schema.Struct({
   workflowRunId: TrimmedNonEmptyString,
   originRunId: Schema.optionalKey(RunId),
@@ -567,7 +570,8 @@ export const BotWorkflowRunWatch = Schema.Struct({
 
 /**
  * A thread or workflow run, other than a Bot's workers, whose milestones wake it until it settles.
- * Worker threads need no watch: they always wake their Bot.
+ * Worker threads here need no watch: they always wake their Bot. A worker the Bot launched on a
+ * linked machine keeps its watch until its thread is settled, archived or deleted.
  */
 export const BotWatch = Schema.Union([BotThreadWatch, BotWorkflowRunWatch]);
 export type BotWatch = typeof BotWatch.Type;

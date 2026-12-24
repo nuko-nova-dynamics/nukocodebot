@@ -799,6 +799,8 @@ describe("nukoExtractPeerChat", () => {
       expect(shown(sent(result), says("more", "final_answer", "I noted the date too."))).toEqual([
         "more",
       ]);
+      const corrected = says("corrected", "final_answer", "for x in y:\n  a()\nb()");
+      expect(shown(sent("for x in y:\n  a()\n  b()"), corrected)).toEqual(["corrected"]);
     });
 
     it("does not hold a message sent before the owner's next question against its answer", () => {
@@ -821,6 +823,28 @@ describe("nukoExtractPeerChat", () => {
       expect(shown(sent("Yes."), relay, closing)).toEqual([]);
       expect(shown(sent("Yes."), relay, says("note", "commentary"), tool, closing)).toEqual([]);
       expect(shown(sent("Yes."), relay, says("answer"), tool, closing)).toEqual(["answer"]);
+    });
+
+    it("shows the full answer too when only a note was saved before a shorter closing line", () => {
+      const note: NukoPeerScanEntry = { ...tool, bookkeeping: true };
+      const answer = says("answer", "commentary", "The plumber comes on Tuesday at 9.");
+      const closing = says("closing", "final_answer", "Saved that.");
+      const longer = says(
+        "longer",
+        "final_answer",
+        "The plumber comes on Tuesday at 9, for the sink.",
+      );
+      expect(shown(answer, note, closing)).toEqual(["answer", "closing"]);
+      expect(shown(answer, note, tool, closing)).toEqual(["closing"]);
+      expect(shown(answer, note, says("next"), tool, closing)).toEqual(["closing"]);
+      expect(shown(answer, note, closing, steer, says("later"))).toEqual([
+        "closing",
+        "answer",
+        "later",
+      ]);
+      const first = says("first", "final_answer");
+      expect(shown(first, answer, note, says("done"))).toEqual(["first"]);
+      expect(shown(answer, note, longer)).toEqual(["longer"]);
     });
 
     it("shows a turn's last text when it gave no final answer and sent nothing", () => {

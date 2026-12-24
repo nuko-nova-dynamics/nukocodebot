@@ -16,6 +16,7 @@ import {
   ThreadManagementService,
   type ThreadManagementServiceShape,
 } from "../orchestration-v2/ThreadManagementService.ts";
+import { untoldBatches } from "./botWakeBatch.ts";
 import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
 import { replyNeedsBot } from "./workerReplies.ts";
 
@@ -162,11 +163,13 @@ export const workerEndReachedBot = Effect.fn("Nuko.workerEndReachedBot")(functio
   sql: SqlClient,
   run: WorkerRun,
 ) {
-  const endWakeSent = yield* sql<{ readonly n: number }>`
-    SELECT 1 AS n FROM nuko_bot_wakes
-    WHERE wake_key = ${workerEndWakeKey(run)} AND sent_at IS NOT NULL LIMIT 1
+  const isEndWake = sql`wake.wake_key = ${workerEndWakeKey(run)}`;
+  const endWakeReached = yield* sql<{ readonly n: number }>`
+    SELECT 1 AS n FROM nuko_bot_wakes AS wake
+    WHERE ${isEndWake} AND wake.sent_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM (${untoldBatches(sql, isEndWake)}) WHERE over = 1)
   `;
-  if (endWakeSent.length > 0) return true;
+  if (endWakeReached.length > 0) return true;
   return (yield* remoteDelegatedTasksOfRun(sql, run)).some((task) =>
     completionReachedBot(task.delivery),
   );

@@ -87,9 +87,11 @@ export const forgetLaterNotice = (sql: SqlClient, threadId: ThreadId, subject: s
     DELETE FROM nuko_later_notices WHERE thread_id = ${threadId} AND subject = ${subject}
   `.pipe(Effect.asVoid);
 
+export const toldNothing = (sql: SqlClient) => sql`('failed', 'cancelled', 'interrupted')`;
+
 const untold = (sql: SqlClient) => sql`(told_run_id IS NULL OR EXISTS (
   SELECT 1 FROM orchestration_v2_projection_runs AS told
-  WHERE told.run_id = told_run_id AND told.status IN ('failed', 'cancelled', 'interrupted')
+  WHERE told.run_id = told_run_id AND told.status IN ${toldNothing(sql)}
 ))`;
 
 export const nukoLaterNotices = Effect.fn("Nuko.laterNotices")(function* (
