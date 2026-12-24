@@ -255,13 +255,23 @@ it.effect("10. approvals startup recovery expired leave lapse notices once", () 
         (${askedSecrets}, ${worker}, 'node-1', 'user_input', 'expired', ${now}, ${now}, '{}'),
         ('request-mcp-form', ${worker}, 'node-1', 'mcp-elicitation', 'expired', ${now}, ${now}, '{}')
     `;
+    for (const writesBeforeTheStop of [1, 2]) {
+      let writes = 0;
+      yield* nukoBackfillApprovalLapses(sql, projections, {
+        dispatch: (command) =>
+          (writes += 1) > writesBeforeTheStop
+            ? Effect.die("the server stopped")
+            : orchestrator.dispatch(command),
+      });
+    }
     yield* nukoBackfillApprovalLapses(sql, projections, orchestrator);
     yield* nukoBackfillApprovalLapses(sql, projections, orchestrator);
-    const lapses = (yield* projections.getThread(ada)).botConfig?.approvalLapses ?? [];
+    const config = (yield* projections.getThread(ada)).botConfig;
     assert.deepEqual(
-      lapses.map(({ requestId }) => requestId).toSorted(),
+      (config?.approvalLapses ?? []).map(({ requestId }) => requestId).toSorted(),
       [requestA, askedSecrets].toSorted(),
     );
+    assert.deepEqual(config?.approvalQuestions ?? [], []);
   }).pipe(Effect.provide(layerTest)),
 );
 

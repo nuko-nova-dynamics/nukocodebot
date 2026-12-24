@@ -104,32 +104,38 @@ const approvalEnded = Effect.fnUntraced(function* <E, R>(
     question.threadId === event.threadId && question.requestId === event.requestId;
   const bot = yield* projectionStore.findThread(botId).pipe(Effect.orElseSucceed(() => null));
   if (!nukoIsBot(bot)) return false;
+  const tellLapse =
+    event.resolution === "expired"
+      ? recordLapse(threads, botId, {
+          threadId: event.threadId,
+          requestId: event.requestId,
+          title: worker.title,
+          at: event.occurredAt,
+        })
+      : Effect.void;
   let asked = false;
   yield* nukoChangeApprovalQuestions(
     projectionStore.findThread(botId).pipe(
       Effect.map((now) => (nukoIsBot(now) ? (now.botConfig.approvalQuestions ?? []) : [])),
       Effect.orElseSucceed(() => []),
     ),
+    // The question is the only record that the owner was asked, so it goes after the notice.
     (rest) =>
-      threads.dispatch({
-        type: "thread.metadata.update",
-        commandId: CommandId.make(`nuko-approval-answered:${event.threadId}:${event.requestId}`),
-        threadId: botId,
-        nukoApprovalQuestions: rest,
-      }),
+      Effect.andThen(
+        tellLapse,
+        threads.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`nuko-approval-answered:${event.threadId}:${event.requestId}`),
+          threadId: botId,
+          nukoApprovalQuestions: rest,
+        }),
+      ),
     (questions) => {
       asked = questions.some(isAnswered);
       return questions.filter((question) => !isAnswered(question));
     },
   ).pipe(Effect.ignoreCause({ log: true }));
-  // Nobody answered before it lapsed: the Bot's chat says so plainly until the owner clears it.
-  if (event.resolution === "expired" && (event.kind === "approval" || asked))
-    yield* recordLapse(threads, botId, {
-      threadId: event.threadId,
-      requestId: event.requestId,
-      title: worker.title,
-      at: event.occurredAt,
-    });
+  if (event.kind === "approval" && !asked) yield* tellLapse.pipe(Effect.ignoreCause({ log: true }));
   return asked;
 });
 
@@ -140,19 +146,17 @@ const recordLapse = <E, R>(
   botId: ThreadId,
   lapse: { threadId: ThreadId; requestId: RuntimeRequestId; title: string; at: string },
 ) =>
-  threads
-    .dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make(`nuko-approval-lapsed:${lapse.threadId}:${lapse.requestId}`),
-      threadId: botId,
-      nukoBotChain: {
-        addApprovalLapse: {
-          ...lapse,
-          title: (lapse.title.trim() || "A worker").slice(0, 200),
-        },
+  threads.dispatch({
+    type: "thread.metadata.update",
+    commandId: CommandId.make(`nuko-approval-lapsed:${lapse.threadId}:${lapse.requestId}`),
+    threadId: botId,
+    nukoBotChain: {
+      addApprovalLapse: {
+        ...lapse,
+        title: (lapse.title.trim() || "A worker").slice(0, 200),
       },
-    })
-    .pipe(Effect.ignoreCause({ log: true }));
+    },
+  });
 
 /**
  * How far back startup looks. Recovery ends a request when the server starts, so this only has to
