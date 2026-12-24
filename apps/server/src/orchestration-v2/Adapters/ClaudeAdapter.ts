@@ -5985,16 +5985,22 @@ function isClaudePromptEchoGatedFrame(message: SDKMessage): boolean {
   }
 }
 
-// nuko: Claude's first text or tool call for what it was given. The CLI announces a call before it
-// runs it. Thinking changes nothing yet, and a "<synthetic>" reply is the CLI's own, such as an API
-// error.
+// nuko: Claude's first words or tool call for what it was given. The CLI announces a call before it
+// runs it. Thinking and an empty text block change nothing yet, and a "<synthetic>" reply is the
+// CLI's own, such as an API error.
 function nukoClaudeStartsAnswer(message: SDKMessage): boolean {
-  const answers = (type: string) => type !== "thinking" && type !== "redacted_thinking";
+  const answers = (block: { readonly type: string; readonly text?: unknown }) =>
+    block.type === "text"
+      ? block.text !== ""
+      : block.type !== "thinking" && block.type !== "redacted_thinking";
   if (message.type === "stream_event") {
+    const { event } = message;
     return (
       message.parent_tool_use_id == null &&
-      message.event.type === "content_block_start" &&
-      answers(message.event.content_block.type)
+      ((event.type === "content_block_start" && answers(event.content_block)) ||
+        (event.type === "content_block_delta" &&
+          event.delta.type === "text_delta" &&
+          event.delta.text !== ""))
     );
   }
   return (
@@ -6002,7 +6008,7 @@ function nukoClaudeStartsAnswer(message: SDKMessage): boolean {
     message.parent_tool_use_id == null &&
     message.error == null &&
     message.message.model !== "<synthetic>" &&
-    message.message.content.some((block) => answers(block.type))
+    message.message.content.some(answers)
   );
 }
 
@@ -14074,7 +14080,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly result?: SDKResultMessage | undefined;
         }) {
           if ((yield* Ref.get(activeTurn)) !== input.context) return;
-          input.context.nukoUnansweredSteers.clear();
+          input.context.nukoUnansweredSteers.clear(); // nuko:
           yield* finalizeActiveTurn({
             context: input.context,
             status: "failed",

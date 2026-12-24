@@ -5101,51 +5101,56 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       { cut, calledATool: false, status: "pending" as const },
       { cut, calledATool: true, status: "completed" as const },
     ]),
-  )("a message Claude started is $status when the $cut (calledATool=$calledATool)", ({ cut, calledATool, status }) =>
-    Effect.gen(function* () {
-      const h = yield* makeClaudeHarness();
-      yield* startClaudesOwnTurn(h);
-      const wake = yield* h.startWakeTurn();
-      yield* h.steerTurn(wake, "The review approved it.", { requeuedIfUnread: true });
-      yield* h.claude.emitAndWait(
-        F.result({ result: "Waiting.", origin: { kind: "task-notification" } }),
-      );
-      const uuid = h.claude.promptUuid(1);
-      yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
-      yield* h.claude.emitAndWait(F.init());
-      const starts = (index: number, content_block: Record<string, unknown>) =>
-        h.claude.emitAndWait(F.streamDelta({ type: "content_block_start", index, content_block }));
-      yield* h.claude.emitAndWait(
-        F.streamDelta({ type: "message_start", message: { id: "msg_push", usage: {} } }),
-      );
-      yield* starts(0, { type: "thinking", thinking: "", signature: "" });
-      if (calledATool)
-        yield* starts(1, { type: "tool_use", id: "toolu-push", name: "Bash", input: {} });
-      if (cut === "process exits") {
-        yield* h.claude.endStream;
-      } else if (cut === "answer fails") {
-        yield* h.claude.emitAndWait(F.assistantError("server_error"));
+  )(
+    "a message Claude started is $status when the $cut (calledATool=$calledATool)",
+    ({ cut, calledATool, status }) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* startClaudesOwnTurn(h);
+        const wake = yield* h.startWakeTurn();
+        yield* h.steerTurn(wake, "The review approved it.", { requeuedIfUnread: true });
         yield* h.claude.emitAndWait(
-          F.result({
-            result: "API Error: 500",
-            isError: true,
-            apiErrorStatus: 500,
-            terminalReason: "api_error",
-            userMessageUuid: uuid,
-          }),
+          F.result({ result: "Waiting.", origin: { kind: "task-notification" } }),
         );
-      } else {
-        yield* h.runtime.interruptTurn({
-          providerThread: h.lastProviderThread(),
-          providerTurnId: h.lastProviderTurn().id,
-        });
-      }
-      assert.equal(
-        (yield* h.awaitTerminal(2)).status,
-        cut === "Bot is stopped" ? "interrupted" : "failed",
-      );
-      assert.equal(lastSteerStatus(h), status);
-    }).pipe(Effect.provide(layerAdapterTest)),
+        const uuid = h.claude.promptUuid(1);
+        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
+        yield* h.claude.emitAndWait(F.init());
+        const starts = (index: number, content_block: Record<string, unknown>) =>
+          h.claude.emitAndWait(
+            F.streamDelta({ type: "content_block_start", index, content_block }),
+          );
+        yield* h.claude.emitAndWait(
+          F.streamDelta({ type: "message_start", message: { id: "msg_push", usage: {} } }),
+        );
+        yield* starts(0, { type: "thinking", thinking: "", signature: "" });
+        yield* starts(1, { type: "text", text: "" });
+        if (calledATool)
+          yield* starts(2, { type: "tool_use", id: "toolu-push", name: "Bash", input: {} });
+        if (cut === "process exits") {
+          yield* h.claude.endStream;
+        } else if (cut === "answer fails") {
+          yield* h.claude.emitAndWait(F.assistantError("server_error"));
+          yield* h.claude.emitAndWait(
+            F.result({
+              result: "API Error: 500",
+              isError: true,
+              apiErrorStatus: 500,
+              terminalReason: "api_error",
+              userMessageUuid: uuid,
+            }),
+          );
+        } else {
+          yield* h.runtime.interruptTurn({
+            providerThread: h.lastProviderThread(),
+            providerTurnId: h.lastProviderTurn().id,
+          });
+        }
+        assert.equal(
+          (yield* h.awaitTerminal(2)).status,
+          cut === "Bot is stopped" ? "interrupted" : "failed",
+        );
+        assert.equal(lastSteerStatus(h), status);
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect(
