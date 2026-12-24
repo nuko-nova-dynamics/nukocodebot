@@ -557,7 +557,7 @@ const checkEndedWorker = Effect.fn("Nuko.checkEndedWorker")(function* (
   // An ended run missing from the newest runs is older than all of them.
   const endedAt = recentRuns.find((run) => run.runId === watch.endedRunId)?.ordinal ?? 0;
   const next = recentRuns
-    .filter((run) => run.ordinal > endedAt && run.startedAt !== null)
+    .filter((run) => run.ordinal > endedAt && (run.startedAt !== null || run.status === "failed"))
     .toSorted((left, right) => left.ordinal - right.ordinal)[0];
   if (next === undefined) {
     if (thread.settled || thread.archived)
@@ -575,7 +575,7 @@ const checkEndedWorker = Effect.fn("Nuko.checkEndedWorker")(function* (
   return afterPosition;
 });
 
-/** Gives every running linked item without a watch one, such as after a crash between the two. */
+/** Gives every running linked item a watch on its run, such as after a crash between the two. */
 const watchLiveItems = Effect.fn("Nuko.watchLiveItems")(function* (
   bots: Pick<BotService.BotService["Service"], "isBot" | "addWatch" | "linkedWatches">,
   openWork: Pick<OpenWork.OpenWork["Service"], "linkedLiveItems">,
@@ -589,7 +589,8 @@ const watchLiveItems = Effect.fn("Nuko.watchLiveItems")(function* (
           (watch) =>
             "threadId" in watch &&
             watch.threadId === item.threadId &&
-            watch.environmentId === item.environmentId,
+            watch.environmentId === item.environmentId &&
+            (item.runId === null || watch.runId === item.runId),
         );
         if (watched || !(yield* bots.isBot(item.botThreadId))) return;
         yield* bots.addWatch(item.botThreadId, {

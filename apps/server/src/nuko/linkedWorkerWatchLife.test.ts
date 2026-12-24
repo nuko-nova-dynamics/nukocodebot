@@ -62,7 +62,13 @@ const world = () => {
     const read = worker(
       peer.runs
         .map((status, index) => ({
-          ...run(`run-${index + 1}`, index + 1, status, status === "running" ? null : AT, AT),
+          ...run(
+            `run-${index + 1}`,
+            index + 1,
+            status === "failed to start" ? "failed" : status,
+            status === "running" ? null : AT,
+            status === "failed to start" ? null : AT,
+          ),
           requestedAt: AT,
         }))
         .toReversed(),
@@ -200,6 +206,55 @@ it.effect("puts open work back to running while its linked worker works again", 
         w.peer.runs = ["failed", "completed"];
         yield* TestClock.adjust("1 minute");
         expect(yield* item).toEqual({ state: "ended", outcome: "completed" });
+      }),
+    );
+  }).pipe(Effect.provide(w.machine), Effect.scoped);
+});
+
+it.effect("tells a later turn that failed before it started", () => {
+  const w = world();
+  return Effect.gen(function* () {
+    yield* w.start;
+    yield* w.server(
+      Effect.gen(function* () {
+        yield* w.launched;
+        w.peer.runs = ["completed"];
+        yield* TestClock.adjust("1 minute");
+        w.peer.runs = ["completed", "failed to start"];
+        yield* TestClock.adjust("2 minutes");
+        expect(w.heard()).toEqual([ENDED, "Linked worker's turn failed."]);
+      }),
+    );
+  }).pipe(Effect.provide(w.machine), Effect.scoped);
+});
+
+it.effect("ends a follow-up's open work when a crash kept its watch from moving on", () => {
+  const w = world();
+  return Effect.gen(function* () {
+    yield* w.start;
+    yield* w.server(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* w.launched;
+        w.peer.runs = ["completed"];
+        yield* TestClock.adjust("1 minute");
+        expect(w.heard()).toEqual([ENDED]);
+        expect(yield* w.watches).toMatchObject([{ endedRunId: "run-1" }]);
+        w.peer.runs = ["completed", "completed", "completed"];
+        yield* (yield* OpenWork.OpenWork).linkedOpened({
+          botThreadId,
+          ...target,
+          runId: RunId.make("run-3"),
+          title: "One more thing",
+          machine: "Laptop",
+          kind: "followUp",
+          callerRun: null,
+        });
+        yield* TestClock.adjust("3 minutes");
+        expect(w.heard()).toEqual([ENDED, ENDED]);
+        expect(yield* sql`SELECT state, run_id FROM nuko_open_work`).toEqual([
+          { state: "ended", run_id: "run-3" },
+        ]);
       }),
     );
   }).pipe(Effect.provide(w.machine), Effect.scoped);
