@@ -1092,6 +1092,36 @@ it.live("neither fifty chat lines nor fifty later saves push a queued save out",
   }),
 );
 
+it.effect("an earlier rule copy is removed only once the waiting saves are read back", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const store = yield* makeOutboxStore();
+    const rule = "Never deploy on Fridays.";
+    const earlier = { hindsight: hindsight.configure() };
+    BotMemory.memoryEngines(earlier);
+    yield* attachOutboxStore(store);
+    hindsight.setAvailable(false);
+    yield* BotMemory.make(earlier, () => Effect.succeed(bot)).share(threadId, rule);
+    hindsight.setAvailable(true);
+
+    const [engine] = BotMemory.memoryEngines({ hindsight: hindsight.configure() });
+    const forget = engine!.forget!({
+      saveId: "earlier-card",
+      bot: threadId,
+      memory: "shared",
+      text: rule,
+      hindsightBank: "team",
+      hindsightDocument: yield* hindsightDocumentId("team", rule),
+    });
+    yield* attachOutboxStore({ ...store, load: () => Effect.undefined });
+    expect((yield* forget).removed).toBe(false);
+    yield* attachOutboxStore(store);
+    expect((yield* forget).removed).toBe(true);
+    const left = yield* store.load("Hindsight", hindsight.config.url.href);
+    expect(left).toEqual([]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a queued save that is undone or forgotten is never sent", () =>
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;

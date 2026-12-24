@@ -41,6 +41,7 @@ import { nukoClip } from "./clip.ts";
 import { recordKnowledge } from "../rsi/knowledge.ts";
 import { ensureRsiTables } from "../rsi/store.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
+import { attachOutboxStore, makeOutboxStore } from "../memory/outbox.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { NUKO_DEFAULT_VOICE, nukoLegacyVoice } from "../voice/store.ts";
 
@@ -533,6 +534,7 @@ const earlierVersion = Effect.gen(function* () {
     background: (write) => write,
   });
   const sql = yield* SqlClient.SqlClient;
+  yield* attachOutboxStore(yield* makeOutboxStore());
   yield* attachContentHashStore(sql);
   yield* ensureBotChatTables(sql);
   yield* attachConstitutionStore(sql);

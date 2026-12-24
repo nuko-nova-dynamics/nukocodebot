@@ -835,6 +835,12 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     // No bank recorded: Hindsight was not configured when it was saved, so it holds nothing.
     const bank = save.hindsightBank;
     if (bank === undefined) return { removed: true } as ForgetResult;
+    const stillOnItsWay = {
+      removed: false,
+      reason: "This save is still on its way to Hindsight. Try Undo again in a minute.",
+    } as ForgetResult;
+    const waitsUnderAnUnknownId = save.hindsightDocument !== undefined;
+    if (waitsUnderAnUnknownId && !(yield* queue.holdsWhatEarlierRunsLeft())) return stillOnItsWay;
     const documentId = save.hindsightDocument ?? hindsightSaveDocumentId(save.saveId);
     const waitingIds = queue
       .pending(bank)
@@ -842,12 +848,7 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     const queued = yield* Effect.forEach(new Set([documentId, ...waitingIds]), (id) =>
       queue.cancel(bank, id),
     );
-    if (queued.includes("kept") || queued.includes("sending")) {
-      return {
-        removed: false,
-        reason: "This save is still on its way to Hindsight. Try Undo again in a minute.",
-      } as ForgetResult;
-    }
+    if (queued.includes("kept") || queued.includes("sending")) return stillOnItsWay;
     return yield* sendJson({
       url: new URL(
         `v1/default/banks/${encodeURIComponent(bank)}/documents/${encodeURIComponent(documentId)}`,
