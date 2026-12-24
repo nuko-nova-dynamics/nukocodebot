@@ -877,7 +877,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const joined = turnItems.find(
       (item) => item.id === derive.userTurnItem({ messageId: wakeId }),
     )?.status;
-    if (joined === "pending") return { readBy: undefined, run: undefined };
+    if (joinedATurn && (joined === undefined || joined === "pending"))
+      return { readBy: undefined, run: undefined };
     const readerOf = (carrier: OrchestrationV2Run) =>
       joinedATurn
         ? Effect.succeed(joined === "completed" ? initialRun.id : undefined)

@@ -58,6 +58,7 @@ type Chat = NukoBotChat.NukoBotChat["Service"];
 const withCards = <E>(
   label: string,
   use: (cards: Cards, chat: Chat, questionId: string) => Effect.Effect<void, E>,
+  readsEarlierTurn = false,
 ) =>
   Story.perform(
     label,
@@ -65,9 +66,25 @@ const withCards = <E>(
       const chat = yield* NukoBotChat.NukoBotChat;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const sql = yield* SqlClient.SqlClient;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const { runs } = yield* orchestrator.getThreadProjection(chief);
       const cards = yield* makeNukoQuestionDelivery({
         chat,
-        projections: yield* ProjectionStore.ProjectionStoreV2,
+        projections: {
+          ...store,
+          getMessagesById: (threadId, ids) =>
+            store
+              .getMessagesById(threadId, ids)
+              .pipe(
+                Effect.map((found) =>
+                  readsEarlierTurn
+                    ? new Map(
+                        [...found].map(([id, message]) => [id, { ...message, runId: runs[0]!.id }]),
+                      )
+                    : found,
+                ),
+              ),
+        },
         dispatch: orchestrator.dispatch,
         continuationPending: () => Effect.succeed(false),
         stopRequestedSince: nukoStopRequestedSince(sql),
@@ -89,7 +106,7 @@ const postsCard = withCards("a Bot posts a card for the chief", (cards, chat) =>
     yield* cards.reconcile;
   }),
 );
-const cardIsWith = (whom: "chief" | "owner") =>
+const cardIsWith = (whom: "chief" | "owner", readsEarlierTurn = false) =>
   withCards(
     `the card is with the ${whom}`,
     Effect.fnUntraced(function* (cards, chat, questionId) {
@@ -98,6 +115,7 @@ const cardIsWith = (whom: "chief" | "owner") =>
       assert.equal(card?.status, "open");
       assert.equal(card?.chiefReviewBotId === null ? "owner" : "chief", whom);
     }),
+    readsEarlierTurn,
   );
 const chiefAnswers = (cards: Cards, questionId: string) =>
   cards.answerAsBot({
@@ -156,6 +174,7 @@ describe("a card for a chief whose turn runs long", () => {
       answers(chief, "Finishing."),
       Story.call(Provider.startTurn, { threadId: chief, text: notice }),
       cardIsWith("chief"),
+      cardIsWith("chief", true),
       Story.projection(chief, ({ messages }) =>
         assert.lengthOf(
           messages.filter(({ id }) => nukoIsChiefQuestionWake(id)),
