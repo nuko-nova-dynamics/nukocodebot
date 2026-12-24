@@ -1351,86 +1351,95 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a Bot told by its worker's message is not woken again by the task's completion", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { thread, a } = yield* setupDelegation({ bot: true });
-      const delegated = yield* delegateToBox(a);
-      const workerMessageAt = DateTime.makeUnsafe(0);
-      yield* a.sink.write({
-        events: [
-          {
-            id: EventId.make("event:worker-report"),
-            type: "message.updated",
-            threadId: parentThreadId,
-            runId: parentRunId,
-            occurredAt: workerMessageAt,
-            payload: {
-              id: MessageId.make("message:worker-report"),
+it.effect.each([
+  { end: "completed", status: "completed", reply: "All 412 tests pass on the box.", woken: false },
+  { end: "failed", status: "failed", reply: "All 412 tests pass on the box.", woken: true },
+  { end: "ends asking", status: "completed", reply: "Should I deploy it?", woken: true },
+] as const)(
+  "the Bot's worker wrote to it, then its task $end: the task wakes the Bot: $woken",
+  ({ status, reply, woken }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ bot: true });
+        const delegated = yield* delegateToBox(a);
+        const workerMessageAt = DateTime.makeUnsafe(0);
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:worker-report"),
+              type: "message.updated",
               threadId: parentThreadId,
               runId: parentRunId,
-              nodeId: null,
-              role: "user",
-              text: "All 412 tests pass on the box.",
-              attachments: [],
-              streaming: false,
-              createdBy: "agent",
-              creationSource: "mcp",
-              linkedSender: {
-                environmentId: EnvironmentId.make(delegated.remoteChild.environmentId),
-                threadId: delegated.remoteChild.threadId,
-                title: "Box worker",
+              occurredAt: workerMessageAt,
+              payload: {
+                id: MessageId.make("message:worker-report"),
+                threadId: parentThreadId,
+                runId: parentRunId,
+                nodeId: null,
+                role: "user",
+                text: "All 412 tests pass on the box.",
+                attachments: [],
+                streaming: false,
+                createdBy: "agent",
+                creationSource: "mcp",
+                linkedSender: {
+                  environmentId: EnvironmentId.make(delegated.remoteChild.environmentId),
+                  threadId: delegated.remoteChild.threadId,
+                  title: "Box worker",
+                },
+                createdAt: workerMessageAt,
+                updatedAt: workerMessageAt,
               },
-              createdAt: workerMessageAt,
-              updatedAt: workerMessageAt,
             },
-          },
-          {
-            id: EventId.make("event:worker-report-read"),
-            type: "turn-item.updated",
-            threadId: parentThreadId,
-            runId: parentRunId,
-            occurredAt: workerMessageAt,
-            payload: {
-              id: TurnItemId.make("item:worker-report"),
+            {
+              id: EventId.make("event:worker-report-read"),
+              type: "turn-item.updated",
               threadId: parentThreadId,
               runId: parentRunId,
-              nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 2,
-              status: "completed",
-              title: null,
-              type: "user_message",
-              messageId: MessageId.make("message:worker-report"),
-              text: "All 412 tests pass on the box.",
-              attachments: [],
-              createdBy: "agent",
-              creationSource: "mcp",
-              inputIntent: "steer",
-              startedAt: workerMessageAt,
-              completedAt: workerMessageAt,
-              updatedAt: workerMessageAt,
+              occurredAt: workerMessageAt,
+              payload: {
+                id: TurnItemId.make("item:worker-report"),
+                threadId: parentThreadId,
+                runId: parentRunId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "completed",
+                title: null,
+                type: "user_message",
+                messageId: MessageId.make("message:worker-report"),
+                text: "All 412 tests pass on the box.",
+                attachments: [],
+                createdBy: "agent",
+                creationSource: "mcp",
+                inputIntent: "steer",
+                startedAt: workerMessageAt,
+                completedAt: workerMessageAt,
+                updatedAt: workerMessageAt,
+              },
             },
-          },
-        ],
-      });
-      yield* Ref.set(thread.reply, "All 412 tests pass on the box.");
-      yield* Ref.set(thread.status, "completed");
-      yield* Deferred.succeed(thread.finished, undefined);
-      const task = yield* taskResult(a, delegated.taskId);
-      expect(task?.completionDelivery).toEqual({
-        state: "acknowledged",
-        observedByRunId: parentRunId,
-      });
-      const parentRun = (yield* a.orchestrator.getThreadProjection(parentThreadId)).runs.find(
-        (run) => run.id === parentRunId,
-      );
-      expect(parentRun?.delegatedCompletion?.delivery ?? null).toBeNull();
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+          ],
+        });
+        yield* Ref.set(thread.reply, reply);
+        yield* Ref.set(thread.status, status);
+        yield* Deferred.succeed(thread.finished, undefined);
+        const task = yield* taskResult(a, delegated.taskId);
+        if (!woken)
+          expect(task?.completionDelivery).toEqual({
+            state: "acknowledged",
+            observedByRunId: parentRunId,
+          });
+        const parentRun = (yield* a.orchestrator.getThreadProjection(parentThreadId)).runs.find(
+          (run) => run.id === parentRunId,
+        );
+        expect(parentRun?.delegatedCompletion?.delivery?.taskIds ?? []).toEqual(
+          woken ? [delegated.taskId] : [],
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("preserves remote observation guards with no active parent run", () =>

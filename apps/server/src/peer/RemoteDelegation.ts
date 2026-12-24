@@ -1140,6 +1140,7 @@ const make = Effect.gen(function* () {
           taskId,
           remote,
           "run" in reply ? reply.run : undefined,
+          { status, text: reply.text },
         ); // nuko:
         yield* complete(
           parentThreadId,
