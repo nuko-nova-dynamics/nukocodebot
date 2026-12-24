@@ -103,9 +103,14 @@ import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/mes
 import { hasAllOutboxSendDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import { nukoWorkerOwnerNote } from "../nuko/workerOwnerNote.ts"; // nuko:
 import { nukoWorkerHandlesPullRequestNews } from "../nuko/workerPullRequestNews.ts"; // nuko:
-import { nukoReportedLast } from "../nuko/workerReportedLast.ts";
 import { makeUnwatchedWorkers } from "../nuko/unwatchedWorkers.ts";
-import { noticeFate, overdueLaterNotices, type OverdueNotices } from "../nuko/wakeNews.ts";
+import {
+  forgetLaterNotices,
+  LATER_NOTICES_WAKE,
+  noticeFate,
+  noticesWaitAgain,
+  threadsWithOverdueNotices,
+} from "../nuko/wakeNews.ts";
 import {
   BATCH_WATCH_HOLD_MS,
   type BatchMember,
@@ -156,7 +161,7 @@ export interface BotWake {
     readonly threadId: ThreadId;
     readonly phase: "progress" | "end";
     readonly reply?: WorkerReply & { readonly summary: string };
-    readonly ended?: Pick<WorkerRun, "runId" | "startedAt" | "completedAt" | "reportedLast">;
+    readonly ended?: Pick<WorkerRun, "runId" | "startedAt" | "completedAt">;
   };
 }
 
@@ -1144,33 +1149,35 @@ const make = Effect.gen(function* () {
   });
 
   const wakeForNotices = Effect.fn("BotService.wakeForNotices")(function* (
-    overdue: OverdueNotices,
+    threadId: ThreadId,
+    oldest: number,
   ) {
-    const shell = yield* threads.getThreadShell(overdue.threadId);
+    const shell = yield* threads.getThreadShell(threadId);
     if (
-      shell !== null &&
-      shell.deletedAt === null &&
-      shell.archivedAt === null &&
-      shell.settledAt == null
+      shell === null ||
+      shell.deletedAt !== null ||
+      shell.archivedAt !== null ||
+      shell.settledAt != null
     )
-      yield* threads.sendToThread({
-        projectId: shell.projectId,
-        commandId: CommandId.make(overdue.id),
-        threadId: overdue.threadId,
-        messageId: MessageId.make(overdue.id),
-        text: overdue.text,
-        notification: {
-          source: { kind: "system" },
-          outcome: "updated",
-          summary: "Updates that waited for the next turn",
-          detail: overdue.text,
-        },
-        attachments: [],
-        mode: "queue",
-        createdBy: "agent",
-        creationSource: "server",
-      });
-    yield* overdue.told;
+      return yield* forgetLaterNotices(sql, threadId);
+    const id = `later-notices:${threadId}:${oldest}`;
+    yield* threads.sendToThread({
+      projectId: shell.projectId,
+      commandId: CommandId.make(id),
+      threadId,
+      messageId: MessageId.make(id),
+      text: LATER_NOTICES_WAKE,
+      notification: {
+        source: { kind: "system" },
+        outcome: "updated",
+        summary: "Updates that waited for the next turn",
+      },
+      attachments: [],
+      mode: "queue",
+      createdBy: "agent",
+      creationSource: "server",
+    });
+    yield* noticesWaitAgain(sql, threadId);
   });
 
   const saveReply = (key: string, entry: WorkerReplyEntry | undefined, botThreadId: ThreadId) =>
@@ -1242,12 +1249,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const reportedLast = (botThreadId: ThreadId, runId: RunId) =>
-    threads.getThreadShell(botThreadId).pipe(
-      Effect.flatMap((bot) => nukoReportedLast(sql, runId, botThreadId, bot?.title)),
-      Effect.orElseSucceed(() => false),
-    );
-
   const toldWaits = new Map<string, number>();
   const toldElsewhere = Effect.fn("BotService.toldElsewhere")(function* (
     input: BotWake,
@@ -1256,17 +1257,12 @@ const make = Effect.gen(function* () {
     const ended = worker.ended;
     if (ended === undefined) return "no" as const;
     const now = yield* Clock.currentTimeMillis;
-    const local = worker.environmentId === (yield* environment.getEnvironmentId);
-    const completed = input.notification.outcome === "completed";
     const told = yield* workerRunTold(sql, {
       botThreadId: input.botThreadId,
-      local,
+      local: worker.environmentId === (yield* environment.getEnvironmentId),
       environmentId: worker.environmentId,
       threadId: worker.threadId,
       ...ended,
-      reportedLast:
-        completed &&
-        (local ? yield* reportedLast(input.botThreadId, ended.runId) : ended.reportedLast === true),
     }).pipe(Effect.mapError(ioError(input.botThreadId)));
     if (told.state === "waiting") {
       const since = toldWaits.get(input.key) ?? now;
@@ -1276,7 +1272,7 @@ const make = Effect.gen(function* () {
     }
     toldWaits.delete(input.key);
     const unasked =
-      completed &&
+      input.notification.outcome === "completed" &&
       input.urgent !== true &&
       (yield* unwatched
         .ignores(input.botThreadId, worker, ended.runId)
@@ -1661,7 +1657,6 @@ const make = Effect.gen(function* () {
               reply.sender !== botThreadId)
           )
             continue;
-          if (yield* reportedLast(botThreadId, completed.runId)) continue;
           const summary = workerReplyUpdate(shell, thread?.title ?? "Worker");
           const { asksFor, ...baseReply } = reply;
           // nuko: apply name-based urgency per recipient on the owner-started replies so a message
@@ -2207,8 +2202,8 @@ const make = Effect.gen(function* () {
         for (const botThreadId of yield* wakeBatch.due(now - wakeWindowMs)) {
           yield* flushWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
         }
-        for (const overdue of yield* overdueLaterNotices(sql))
-          yield* wakeForNotices(overdue).pipe(Effect.ignoreCause({ log: true }));
+        for (const { threadId, oldest } of yield* threadsWithOverdueNotices(sql))
+          yield* wakeForNotices(threadId, oldest).pipe(Effect.ignoreCause({ log: true }));
       },
       locked,
       Effect.ignoreCause({ log: true }),

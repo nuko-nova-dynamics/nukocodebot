@@ -293,8 +293,8 @@ it.effect(
 );
 
 it.effect.each([
-  ["merged", '{"state":"merged"}', 0],
-  ["tried to merge", '{"state":"open"}', 1],
+  ["merged", '{"repository":"acme/app","number":12,"state":"merged"}', 0],
+  ["tried to merge", '{"repository":"acme/app","number":12,"state":"open"}', 1],
 ] as const)(
   "until: a check-back on a pull request the Bot itself %s meanwhile",
   ([, answered, wakes]) => {

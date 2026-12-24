@@ -11,11 +11,12 @@ import {
   noticeFate,
   noticeForLater,
   nukoEndedPullRequestItself,
-  nukoIsLedByBot,
+  nukoLeadOf,
 } from "./wakeNews.ts";
 
 interface Watched {
   readonly threadId: ThreadId;
+  readonly repository: string;
   readonly number: number;
   readonly url: string;
   readonly watch: ThreadPullRequestWatch;
@@ -45,7 +46,7 @@ export const makePullRequestWatchNews = (sql: SqlClient) => ({
       found.length === 0 ||
       noticeFate({
         known: false,
-        canWait: baseMoved && (yield* nukoIsLedByBot(sql, watched.threadId)),
+        canWait: baseMoved && (yield* nukoLeadOf(sql, watched.threadId)).led,
       }) === "wake"
     )
       return report;
@@ -57,24 +58,34 @@ export const makePullRequestWatchNews = (sql: SqlClient) => ({
     );
     return { ...report, changes: report.changes.filter((change) => !isBaseNews(change)) };
   }),
-  endedItself: Effect.fn("Nuko.pullRequestEndedItself")(function* (
+  endsQuietly: Effect.fn("Nuko.pullRequestEndsQuietly")(function* (
     watched: Watched,
     detail: Pick<PullRequestDetail, "state"> &
       Partial<Pick<PullRequestDetail, "mergedBy" | "viewer">>,
   ) {
     yield* forgetLaterNotice(sql, watched.threadId, baseSubject(watched));
+    const lead = yield* nukoLeadOf(sql, watched.threadId);
     const account = detail.viewer?.toLowerCase();
-    const known =
-      (detail.state === "merged" &&
+    const fate = noticeFate({
+      known: yield* nukoEndedPullRequestItself(
+        sql,
+        lead.here === undefined ? [watched.threadId] : [watched.threadId, lead.here],
+        watched,
+        watched.watch.startedAt,
+      ),
+      canWait:
+        lead.led &&
+        detail.state === "merged" &&
         account !== undefined &&
-        detail.mergedBy?.login.toLowerCase() === account &&
-        (yield* nukoIsLedByBot(sql, watched.threadId))) ||
-      (yield* nukoEndedPullRequestItself(
+        detail.mergedBy?.login.toLowerCase() === account,
+    });
+    if (fate === "later")
+      yield* noticeForLater(
         sql,
         watched.threadId,
-        watched.number,
-        watched.watch.startedAt,
-      ));
-    return noticeFate({ known }) === "never";
+        `pull-request-merged:${watched.url}`,
+        `Pull request #${watched.number} (${watched.url}) was merged, so T3 Code stopped watching it.`,
+      );
+    return fate !== "wake";
   }),
 });

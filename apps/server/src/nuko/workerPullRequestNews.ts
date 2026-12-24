@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 
 import { pullRequestWakeMessageId } from "../milestones/OrchestrationMilestones.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { nukoWaitsInPausedQueue } from "./pausedQueue.ts";
 
 const isBlockingRuntimeRequest = (kind: string): boolean =>
   kind !== "auth_refresh" && kind !== "dynamic_tool_call";
@@ -29,7 +30,10 @@ export const nukoWorkerHandlesPullRequestNews = Effect.fn("Nuko.workerHandlesPul
     if (request != null && isBlockingRuntimeRequest(request.kind)) return false;
     const { runs } = yield* projections.getThreadRecords(event.threadId, ["runs"]);
     const wakes = runs.filter((run) => run.userMessageId === messageId);
-    return wakes.length > 0 && !wakes.some((run) => NEVER_DONE.has(run.status));
+    return (
+      wakes.length > 0 &&
+      !wakes.some((run) => NEVER_DONE.has(run.status) || nukoWaitsInPausedQueue(run))
+    );
   },
   (effect) => effect.pipe(Effect.catchCause(() => Effect.succeed(false))),
 );

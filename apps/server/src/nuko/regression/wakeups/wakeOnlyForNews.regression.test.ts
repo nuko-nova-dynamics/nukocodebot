@@ -33,8 +33,7 @@ import { makePullRequestWatchNews } from "../../pullRequestWatchNews.ts";
 import { holdPassUntilAllFinished } from "../../pullRequestWatchHold.ts";
 import { TEST_OWNER } from "../../testOwner.ts";
 import { LATER_NOTICE_WAIT_MS, noticeForLater, nukoLaterNotices } from "../../wakeNews.ts";
-import { nukoReportedLast, nukoWorkerRunFields } from "../../workerReportedLast.ts";
-import { makeLinkedScope, makeRun, TS } from "../../workerReplies.testkit.ts";
+import { TS } from "../../workerReplies.testkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
@@ -66,29 +65,30 @@ const addRun = (id: string, threadId: ThreadId, status: string, payload: object 
       ) VALUES (${id}, ${threadId}, 1, 'claudeAgent', ${status}, ${TS}, ${JSON.stringify(payload)})
     `,
   );
-const addItems = (runId: string, items: ReadonlyArray<{ readonly type: string }>) =>
-  Effect.flatMap(SqlClient.SqlClient, (sql) =>
-    Effect.forEach(
-      items,
-      (item, ordinal) => sql`
-        INSERT INTO orchestration_v2_projection_turn_items (
-          turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
-        ) VALUES (
-          ${`${runId}:${ordinal}`}, ${worker}, ${runId}, ${ordinal}, ${item.type}, 'completed',
-          ${TS}, ${JSON.stringify({ status: "completed", ...item })}
-        )
-      `,
-      { discard: true },
-    ),
+const addMerge = (threadId: ThreadId, id: string, repository: string) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+      ) VALUES (
+        ${id}, ${threadId}, 'run:merge', 1, 'dynamic_tool', 'completed', ${TS},
+        ${JSON.stringify({
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__pull_request_merge",
+          input: {},
+          output: { structuredContent: { repository, number: 7, state: "merged" } },
+        })}
+      )
+    `,
   );
-const tells = (message: string) => ({
-  type: "dynamic_tool",
-  toolName: "mcp__t3-code__t3_bot_message",
-  input: { bot: "Guide", message },
-  output: { structuredContent: { threadId: leader, status: "starting" } },
+const watched = (watch: ThreadPullRequestWatch) => ({
+  threadId: worker,
+  repository: "acme/app",
+  number: 7,
+  url,
+  watch,
 });
-const says = (text: string) => ({ type: "assistant_message", text });
-const runs = (command: string) => ({ type: "command_execution", input: command });
 
 const nextTurnReads = (threadId: ThreadId) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
@@ -149,32 +149,32 @@ const read = Effect.fn("test.readPullRequest")(function* (
     null,
     now,
   );
-  const sorted = yield* news.sort({ threadId: worker, number: 7, url, watch }, report, "main");
+  const sorted = yield* news.sort(watched(watch), report, "main");
   return { kinds: sorted.changes.map(({ kind }) => kind), next: sorted.next };
 });
 
 // Regression for #190
-it.effect(
-  "#190 a pull request the thread's own Bot merged is no news, one someone else merged is",
-  () =>
-    Effect.gen(function* () {
-      const news = makePullRequestWatchNews(yield* SqlClient.SqlClient);
-      const alone = ThreadId.make("thread:alone");
-      yield* addThread(worker, ledByLinkedBot);
-      yield* addThread(alone, {});
-      const by = (threadId: ThreadId, login: string) =>
-        news.endedItself(
-          { threadId, number: 7, url, watch: watching },
-          {
-            state: "merged",
-            viewer: "agent-user",
-            mergedBy: { login, name: null, avatarUrl: null },
-          },
-        );
-      assert.isTrue(yield* by(worker, "agent-user"));
-      assert.isFalse(yield* by(worker, "someone-else"));
-      assert.isFalse(yield* by(alone, "agent-user"));
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
+it.effect("#190 a merge by the thread or its Bot wakes nobody, one by someone else does", () =>
+  Effect.gen(function* () {
+    const news = makePullRequestWatchNews(yield* SqlClient.SqlClient);
+    yield* addThread(leader, { botConfig: { enabled: true } });
+    yield* addThread(worker, { groupedUnderThreadId: leader });
+    const ended = (login: string) =>
+      news.endsQuietly(watched(watching), {
+        state: "merged",
+        viewer: "agent-user",
+        mergedBy: { login, name: null, avatarUrl: null },
+      });
+    assert.isFalse(yield* ended("someone-else"));
+    assert.strictEqual(yield* nextTurnReads(worker), "");
+
+    yield* addMerge(leader, "merge-elsewhere", "acme/other");
+    assert.isTrue(yield* ended("agent-user"));
+    assert.include(yield* nextTurnReads(worker), "#7");
+
+    yield* addMerge(leader, "merge", "acme/app");
+    assert.isTrue(yield* ended("someone-else"));
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 // Regression for #190
@@ -256,79 +256,6 @@ it.effect("#190 a watch the Bot took off comes back for the answer to its messag
     assert.lengthOf(orchestration.sent, 4);
   }).pipe(provideBots(orchestration));
 });
-
-// Regression for #190
-it.effect("#190 a report stands for the end of its turn only when nothing new came after it", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const report = "PR is green. Should I merge it?";
-    const cases = [
-      [[runs("vp test"), tells(report), says("Reported to Guide.")], true],
-      [[tells(report), says("Should I merge it?")], true],
-      [[tells(report), says("Which branch should I take next?")], false],
-      [[tells(report), runs("vp test"), says("All pass.")], false],
-      [[says("All pass.")], false],
-      [[tells("On it."), says("The menu broke because the cache kept the old one.")], false],
-    ] as const;
-    for (const [at, [items, stands]] of cases.entries()) {
-      yield* addItems(`run-${at}`, items);
-      assert.strictEqual(
-        yield* nukoReportedLast(sql, RunId.make(`run-${at}`), leader, "Guide"),
-        stands,
-        `case ${at}`,
-      );
-    }
-    assert.isFalse(
-      yield* nukoReportedLast(sql, RunId.make("run-0"), ThreadId.make("bot:someone-else")),
-    );
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-// Regression for #190
-it.effect("#190 a linked Bot is not told of a reply it already got as a message", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const home = EnvironmentId.make("env:home");
-    yield* addThread(worker, ledByLinkedBot);
-    for (const [ordinal, closing] of [
-      [1, "Should I merge it?"],
-      [2, "Which branch should I take next?"],
-    ] as const) {
-      const starter = `starter-${ordinal}`;
-      const runId = `run-${ordinal}`;
-      yield* sql`
-        INSERT INTO orchestration_v2_projection_runs (
-          run_id, thread_id, ordinal, provider, status, requested_at, payload_json
-        ) VALUES (${runId}, ${worker}, ${ordinal}, 'claudeAgent', 'completed', ${TS},
-          ${JSON.stringify({ userMessageId: starter })})
-      `;
-      yield* sql`
-        INSERT INTO orchestration_v2_projection_messages (
-          message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json
-        ) VALUES
-          (${starter}, ${worker}, ${runId}, 'user', 0, ${TS}, ${TS}, ${JSON.stringify({
-            linkedSender: { environmentId: home, threadId: leader },
-            text: "Fix it.",
-          })}),
-          (${`answer-${ordinal}`}, ${worker}, ${runId}, 'assistant', 0, ${TS}, ${TS},
-            ${JSON.stringify({ text: closing })})
-      `;
-      yield* addItems(runId, [tells("PR is green. Should I merge it?"), says(closing)]);
-    }
-    const fields = yield* nukoWorkerRunFields(
-      makeLinkedScope({ environmentId: home, threadId: leader, title: "Guide" }),
-      { threadId: worker, nukoWatchAfter: 0 },
-      [makeRun(2), makeRun(1)],
-    );
-    assert.deepEqual(
-      fields.recentRuns?.map((run) => [run.ordinal, run.nukoReplyAsks, run.nukoReportedLast]),
-      [
-        [2, true, undefined],
-        [1, undefined, true],
-      ],
-    );
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
 
 // Regression for #190
 it.effect.each([
@@ -418,32 +345,27 @@ it.effect(
 );
 
 // Regression for #190
-it.effect("#190 a notice that waits is told once, and wakes its thread when no turn comes", () => {
+it.effect("#190 a notice that waits is read once, and starts a turn when none comes", () => {
   const { orchestration, leader: leading } = setupWorker();
   return Effect.gen(function* () {
     const bots = yield* BotService;
     const sql = yield* SqlClient.SqlClient;
-    const texts = () => orchestration.sent.map(({ text }) => text);
+    const wakesAfter = (wait: number) =>
+      TestClock.adjust(wait).pipe(
+        Effect.andThen(bots.flushWakeBatches()),
+        Effect.andThen(bots.flushWakeBatches()),
+        Effect.map(() => orchestration.sent.length),
+      );
     yield* noticeForLater(sql, leading.id, "a", "ONE waits");
-    yield* TestClock.adjust(LATER_NOTICE_WAIT_MS - MINUTE);
-    yield* bots.flushWakeBatches();
-    assert.lengthOf(texts(), 0);
-    yield* TestClock.adjust(MINUTE);
-    yield* bots.flushWakeBatches();
-    yield* bots.flushWakeBatches();
-    assert.lengthOf(texts(), 1);
-    assert.include(texts()[0], "ONE waits");
-
-    yield* noticeForLater(sql, leading.id, "b", "TWO waits");
-    assert.include(yield* nextTurnReads(leading.id), "TWO waits");
+    assert.strictEqual(yield* wakesAfter(LATER_NOTICE_WAIT_MS - MINUTE), 0);
+    assert.strictEqual(yield* wakesAfter(MINUTE), 1);
+    assert.include(yield* nextTurnReads(leading.id), "ONE waits");
     yield* addRun("run:next", leading.id, "completed");
-    yield* TestClock.adjust(LATER_NOTICE_WAIT_MS * 2);
-    yield* bots.flushWakeBatches();
-    assert.lengthOf(texts(), 1);
+    assert.strictEqual(yield* wakesAfter(LATER_NOTICE_WAIT_MS * 2), 1);
 
     yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'failed' WHERE run_id = 'run:next'`;
-    yield* bots.flushWakeBatches();
-    assert.lengthOf(texts(), 2);
+    assert.strictEqual(yield* wakesAfter(LATER_NOTICE_WAIT_MS), 2);
+    assert.strictEqual(yield* wakesAfter(MINUTE), 2);
   }).pipe(provideBots(orchestration));
 });
 

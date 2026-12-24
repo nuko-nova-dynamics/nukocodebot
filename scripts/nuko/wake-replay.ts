@@ -239,13 +239,7 @@ export function replayWakes(file: string, from: string, to: string): ReadonlyArr
         if (news[0] === "merged" || news[0] === "closed") {
           if (mergedIt(wake.thread, number, from, wake.at))
             return { kind, fate: "never", because: "the thread merged or closed it itself" };
-          return led && news[0] === "merged"
-            ? {
-                kind,
-                fate: "never",
-                because: "its Bot merged it (assumes the server's account did)",
-              }
-            : { kind, fate: "wake" };
+          return { kind, fate: led && news[0] === "merged" ? "later" : "wake" };
         }
         if (led && !pushed && news.every((item) => BASE_MOVED.has(item)))
           return { kind, fate: "later" };

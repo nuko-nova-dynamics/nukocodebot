@@ -330,6 +330,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const nukoNews = makePullRequestWatchNews(yield* SqlClient); // nuko: drops news the thread has
   const nukoWatched = ({ thread, link, watch }: WatchTarget) => ({
     threadId: thread.id,
+    repository: link.repository,
     number: link.number,
     url: link.url,
     watch,
@@ -655,9 +656,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       }),
       reason,
     });
-    // nuko: what the thread or its Bot did itself is not news to it.
-    return Effect.flatMap(nukoNews.endedItself(nukoWatched(target), detail), (known) =>
-      known || endedByAgent(target) ? endQuietly : tell,
+    // nuko: what the thread or its Bot did itself wakes nobody.
+    return Effect.flatMap(nukoNews.endsQuietly(nukoWatched(target), detail), (quietly) =>
+      quietly || endedByAgent(target) ? endQuietly : tell,
     );
   };
 

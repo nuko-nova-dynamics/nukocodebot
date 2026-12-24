@@ -31,6 +31,7 @@ const event: MilestoneEvent = {
 const handles = (
   status: OrchestrationV2Run["status"] | undefined,
   thread: { readonly archivedAt?: string; readonly asks?: string } | null = {},
+  queueHeld = false,
 ) =>
   nukoWorkerHandlesPullRequestNews(event, {
     findThread: () =>
@@ -45,7 +46,10 @@ const handles = (
       } as never),
     getThreadRecords: () =>
       Effect.succeed({
-        runs: status === undefined ? [] : [{ id: RunId.make("run"), status, userMessageId: news }],
+        runs:
+          status === undefined
+            ? []
+            : [{ id: RunId.make("run"), status, queueHeld, userMessageId: news }],
       } as never),
   });
 
@@ -63,5 +67,6 @@ it.effect("the Bot is woken when the worker cannot act on the news", () =>
     assert.isFalse(yield* handles("running", null), "deleted");
     assert.isFalse(yield* handles("running", { archivedAt: "2026-12-09T11:00:00.000Z" }));
     assert.isFalse(yield* handles("queued", { asks: "command" }), "waits for an approval");
+    assert.isFalse(yield* handles("queued", {}, true), "its queue is paused");
   }),
 );

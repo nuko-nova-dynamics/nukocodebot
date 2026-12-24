@@ -260,8 +260,11 @@ const make = Effect.gen(function* () {
         pullRequest !== null &&
         (yield* nukoEndedPullRequestItself(
           sql,
-          row.targetThreadId ?? row.botThreadId,
-          Number(pullRequest.number),
+          [row.targetThreadId ?? row.botThreadId],
+          {
+            repository: `${pullRequest.owner}/${pullRequest.repo}`,
+            number: Number(pullRequest.number),
+          },
           row.createdAt,
         ))
       );

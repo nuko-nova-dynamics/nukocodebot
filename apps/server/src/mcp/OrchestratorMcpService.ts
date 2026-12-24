@@ -1,4 +1,4 @@
-import { nukoWorkerRunFields } from "../nuko/workerReportedLast.ts"; // nuko:
+import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
@@ -4400,7 +4400,7 @@ const make = Effect.gen(function* () {
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         ...(earlierPosition === null ? {} : { earlierPosition }),
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
-        ...(yield* nukoWorkerRunFields(scope, input, recentRuns)), // nuko:
+        ...(yield* nukoWorkerReplyFields(scope, input, recentRuns)), // nuko:
       } satisfies OrchestratorMcpThreadReadResult;
     }),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(

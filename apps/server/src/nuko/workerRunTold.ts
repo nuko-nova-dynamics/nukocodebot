@@ -43,7 +43,6 @@ export interface WorkerRun {
   readonly runId: RunId;
   readonly startedAt?: string | null | undefined;
   readonly completedAt?: string | null | undefined;
-  readonly reportedLast?: boolean | undefined;
 }
 
 export const workerEndWakeKey = (run: WorkerRun) =>
@@ -75,23 +74,13 @@ const workerMessagesAtRunEnd = Effect.fn("Nuko.workerMessagesAtRunEnd")(function
   sql: SqlClient,
   run: Pick<
     WorkerRun,
-    | "botThreadId"
-    | "local"
-    | "environmentId"
-    | "threadId"
-    | "startedAt"
-    | "completedAt"
-    | "reportedLast"
+    "botThreadId" | "local" | "environmentId" | "threadId" | "startedAt" | "completedAt"
   >,
 ) {
   const started = epochMs(run.startedAt);
   const completed = epochMs(run.completedAt);
   if (started === undefined || completed === undefined) return { accepted: [], pending: false };
-  const from = isoAt(
-    run.reportedLast === true
-      ? started - LINKED_CLOCK_SLACK_MS
-      : Math.max(started, completed - WORKER_REPORT_WINDOW_MS),
-  );
+  const from = isoAt(Math.max(started, completed - WORKER_REPORT_WINDOW_MS));
   const to = isoAt(completed + LINKED_CLOCK_SLACK_MS);
   const rows = yield* sql<{
     readonly botRunId: RunId;
