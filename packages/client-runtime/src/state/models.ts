@@ -199,6 +199,8 @@ export interface EnvironmentThreadShell {
   readonly connectionPhase?: EnvironmentConnectionPhase | undefined;
   /** A task it delegated to a linked environment is at work while it has no state of its own. */
   readonly remoteWorking?: boolean | undefined;
+  /** nuko: the Bot that has this finished step and still owes its owner the job's result. */
+  readonly waitingForBot?: string | undefined;
   readonly id: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;

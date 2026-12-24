@@ -20,10 +20,12 @@ type WorkingThreadInput = Pick<
   | "restingSince" // nuko:
   | "runtime"
   | "remoteWorking"
+  | "waitingForBot"
 >;
 
 export function isThreadWorking(thread: WorkingThreadInput): boolean {
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
+  if (thread.waitingForBot !== undefined) return true; // nuko:
   return isThreadRunWorking(thread);
 }
 
