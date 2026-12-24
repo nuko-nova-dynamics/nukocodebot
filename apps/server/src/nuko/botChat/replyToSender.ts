@@ -892,8 +892,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         (yield* wroteSince(recipientId, run.completedAt, false))
       )
         return yield* new NukoWroteSinceError({});
-      if (canWait && !relayed && nukoIsBot(recipient) && quiet !== undefined)
-        return yield* quiet.add(recipientId, plainId, text);
+      if (canWait && nukoIsBot(recipient) && quiet !== undefined) {
+        if (!relayed) return yield* quiet.add(recipientId, plainId, text);
+        yield* quiet.forgetUnread(recipientId, [plainId]);
+        if ((yield* quiet.find(recipientId, [plainId])).length > 0) return;
+      }
       // As t3_thread_send would: a message from a thread with narrower modes cannot drive a broader
       // one. A Bot gets the answer as data, like a worker's reply in a watch update; any other
       // thread would start a turn from it, so it gets nothing and reads the Bot's thread instead.
@@ -999,20 +1002,6 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       withheld: cut,
     }: Request) {
       if (toldHowToAnswer) return;
-      const reply = parts.length === 0 ? undefined : parts.join("\n\n");
-      const withheld = cut === true;
-      if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))
-        return;
-      const recipient =
-        asker.environmentId === undefined ? yield* openThread(asker.threadId) : undefined;
-      if (asker.environmentId === undefined && recipient === undefined) return;
-      // The Bot's own workers hear from it through its own sends, and it hears them through
-      // watches, so an answer pushed after each of their messages would only repeat itself.
-      const ownWorker =
-        asker.environmentId === undefined
-          ? !nukoIsBot(recipient) && recipient?.groupedUnderThreadId === bot.id
-          : linked.ownsLinkedWorker !== undefined &&
-            (yield* linked.ownsLinkedWorker(bot.id, asker.environmentId, asker.threadId));
       if (!stillWorking && quiet !== undefined)
         yield* quiet.forgetUnread(
           bot.id,
@@ -1028,6 +1017,20 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
               }).messageId,
           ),
         );
+      const reply = parts.length === 0 ? undefined : parts.join("\n\n");
+      const withheld = cut === true;
+      if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))
+        return;
+      const recipient =
+        asker.environmentId === undefined ? yield* openThread(asker.threadId) : undefined;
+      if (asker.environmentId === undefined && recipient === undefined) return;
+      // The Bot's own workers hear from it through its own sends, and it hears them through
+      // watches, so an answer pushed after each of their messages would only repeat itself.
+      const ownWorker =
+        asker.environmentId === undefined
+          ? !nukoIsBot(recipient) && recipient?.groupedUnderThreadId === bot.id
+          : linked.ownsLinkedWorker !== undefined &&
+            (yield* linked.ownsLinkedWorker(bot.id, asker.environmentId, asker.threadId));
       const sendsItself =
         inherited && (yield* notNoted(asker, askingRuns, true, true)).length < askingRuns.length;
       if (sharedTurn || sendsItself) {

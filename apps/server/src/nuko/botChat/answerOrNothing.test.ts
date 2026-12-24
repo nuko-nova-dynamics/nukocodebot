@@ -738,6 +738,23 @@ describe("an answer to a message that asked nothing", () => {
     }),
   );
 
+  it.effect.each([
+    { read: false, messages: 1 },
+    { read: true, messages: 0 },
+  ])("arrives once when the owner joins before a second try, read: $read", ({ read, messages }) =>
+    Effect.gen(function* () {
+      const { rows, quiet } = quietNotices();
+      const told = answer("Merge #7 first.");
+      yield* reply(world({ messages: [fromBot(chief, report2), told] }).threads, runId, { quiet });
+      for (const row of rows.values()) if (read) row.toldRunId = continued;
+      const ownerReads = { ...report2, nukoBotTurn: { bot: "Nico", personRunId: "run-owner" } };
+      const again = world({ messages: [fromBot(chief, ownerReads), told] });
+      yield* reply(again.threads, runId, { quiet });
+      assert.lengthOf(again.sent, messages);
+      assert.strictEqual(rows.size, 1 - messages);
+    }),
+  );
+
   it.effect("comes at once when it asked, when the owner reads the reply, or for a thread", () =>
     Effect.gen(function* () {
       for (const message of [
@@ -797,6 +814,18 @@ describe("a reminder while the Bot's work still runs", () => {
       assert.strictEqual(rows.size, 0);
       assert.lengthOf(end.toldBot, 1);
       assert.deepEqual(end.toldBot[0]!.nukoOwedTo, { threadId: chief });
+    }),
+  );
+
+  it.effect("is withdrawn also when the thread that asked was settled meanwhile", () =>
+    Effect.gen(function* () {
+      const { rows, quiet } = quietNotices();
+      const film = fromBot(filmThread, { id: "message-film" });
+      const messages = [fromOwner, film, answer("Building.")];
+      yield* reply(world({ messages, background: working }).threads, runId, { quiet });
+      assert.strictEqual(rows.size, 1);
+      yield* reply(world({ messages, filmSettled: true }).threads, runId, { quiet });
+      assert.strictEqual(rows.size, 0);
     }),
   );
 
