@@ -43,7 +43,11 @@ import {
   nukoMarkFoldedCardAnswerMessage,
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards";
-import { nukoBotActionOf, type NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
+import {
+  nukoBotActionOf,
+  nukoIsBookkeeping,
+  type NukoBotAction,
+} from "@t3tools/shared/nuko/chatEvent";
 import { mSource, type M } from "gt-react-native";
 
 import {
@@ -331,6 +335,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
     if (entry.type === "thinking") continue;
     if (entry.type === "activity-group") {
       let sawWork = false;
+      let bookkeeping = true;
       for (const activity of entry.activities) {
         const item = activity.projectedItem.item;
         answers.release(result, activity.createdAt);
@@ -382,9 +387,10 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           });
         } else if (item.type !== "reasoning") {
           sawWork = true;
+          bookkeeping &&= nukoIsBookkeeping(item);
         }
       }
-      if (sawWork) result.push({ kind: "work", runId: entry.runId ?? null });
+      if (sawWork) result.push({ kind: "work", runId: entry.runId ?? null, bookkeeping });
       continue;
     }
     if (entry.type === "sent-message") {
