@@ -46,19 +46,25 @@ function waitingOf(
   const open = questions
     .filter((q) => q.status === "open" && q.closed === undefined)
     .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
-  const failed = questions.filter((q) => q.status === "answered" && q.delivery === "failed");
-  const count = open.length + failed.length;
+  const failedCards = questions
+    .filter((q) => q.status === "answered" && q.delivery === "failed")
+    .map(({ questionId, question, answeredAt, createdAt }) => ({
+      questionId,
+      question,
+      answeredAt: answeredAt ?? createdAt,
+    }));
+  const count = open.length + failedCards.length;
   if (count === 0) return [];
   const newest = open[0] ?? null;
   const since = [
     ...open.map((q) => q.createdAt),
-    ...failed.map((q) => q.answeredAt ?? q.createdAt),
+    ...failedCards.map(({ answeredAt }) => answeredAt),
   ].toSorted()[0]!;
   return [
     {
       threadId,
       count,
-      failed: failed.length,
+      failed: failedCards.length,
       since,
       newest:
         newest === null
@@ -68,9 +74,7 @@ function waitingOf(
               question: newest.question,
               createdAt: newest.createdAt,
             },
-      ...(newest === null && failed[0] !== undefined
-        ? { failedCard: { questionId: failed[0].questionId, question: failed[0].question } }
-        : {}),
+      failedCards,
     },
   ];
 }
@@ -190,16 +194,19 @@ describe("Nuko sidebar Needs you question dismissal", () => {
       await expect
         .element(needsYou.getByText("Accept the viewer invite to the media channel before Jan 5?"))
         .toBeVisible();
+      await expect
+        .element(needsYou.getByText("Answer did not reach it: Retry webhook setup?"))
+        .toBeVisible();
 
       // Dismiss the open card right from the sidebar Needs you row.
       await userEvent.click(
-        needsYou.getByRole("button", { name: "Dismiss question from Acme Ops" }),
+        needsYou.getByRole("button", { name: "Dismiss question from Acme Ops" }).first(),
       );
       await vi.waitFor(() =>
         expect(dismissals).toEqual([{ threadId: bot.id, questionId: "card-invite" }]),
       );
 
-      // Next, the remaining failed-delivery card surfaces under Needs you naming its question and can be dismissed.
+      // The failed-delivery card stays under Needs you and can be dismissed.
       await expect
         .element(needsYou.getByText("Answer did not reach it: Retry webhook setup?"))
         .toBeVisible();
