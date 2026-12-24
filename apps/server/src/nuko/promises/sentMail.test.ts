@@ -209,29 +209,39 @@ it.effect("caps brief mail text, honors the deadline, and reads calendars when s
 );
 
 it.effect.each([
-  { search: "90 seconds" as const, read: true },
-  { search: "1 hour" as const, read: false },
-])("a mail search that takes $search is read ($read) or named as a gap", (expected) =>
+  { search: "70 seconds" as const, read: 2 },
+  { search: "1 hour" as const, read: 0 },
+])("when each page of a mail search takes $search, $read threads are read", (expected) =>
   Effect.gen(function* () {
     const fiber = yield* readSentMail(access).pipe(
       Effect.provide(
         Layer.succeed(HttpClient.HttpClient)(
-          HttpClient.make((request) =>
-            Effect.sleep(
-              (bodyOf(request) as { action?: { type: string } }).action?.type === "search"
-                ? expected.search
-                : "1 second",
-            ).pipe(Effect.as(HttpClientResponse.fromWeb(request, busy(1, 1)(request)))),
-          ),
+          HttpClient.make((request) => {
+            const { action } = bodyOf(request) as { action?: { type: string; cursor?: string } };
+            const page = Number(action?.cursor ?? 0);
+            return action?.type === "search"
+              ? Effect.sleep(expected.search).pipe(
+                  Effect.as(
+                    HttpClientResponse.fromWeb(
+                      request,
+                      executed({
+                        threads: [{ id: `thr_${page}`, subject: "Lease", lastMessageAt: 10 }],
+                        nextCursor: String(page + 1),
+                      }),
+                    ),
+                  ),
+                )
+              : Effect.succeed(HttpClientResponse.fromWeb(request, busy(1, 1)(request)));
+          }),
         ),
       ),
       Effect.forkChild,
     );
     yield* TestClock.adjust("5 minutes");
     const mail = yield* Fiber.join(fiber);
-    assert.strictEqual(mail.threads.length, expected.read ? 1 : 0);
-    if (expected.read) assert.isNull(mail.gap);
-    else assert.include(mail.gap, "Behest did not answer within 240 seconds");
+    assert.strictEqual(mail.threads.length, expected.read);
+    if (expected.read === 0) assert.include(mail.gap, "Behest did not answer within 180 seconds");
+    else assert.include(mail.notes ?? [], "Only the newest 2 sent threads were read.");
     assert.deepStrictEqual(mail.events, [{ title: "Call", start: "2026-12-01" }]);
   }),
 );

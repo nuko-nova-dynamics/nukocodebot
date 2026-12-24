@@ -31,8 +31,9 @@ const THREAD_MAX_MESSAGES = 12;
 /** All mail text a brief reads, so long threads never crowd the model's context. */
 const MAIL_MAX_CHARS = 40_000;
 const MAX_EVENTS = 50;
-/** Behest's mail search can take minutes; a brief waits this long at most. */
+/** Behest's mail search can take minutes; a brief waits this long at most, the last minute for reading threads. */
 const DEADLINE_SECONDS = 240;
+const SEARCH_SECONDS = 180;
 const REQUEST_SECONDS = 20;
 /** Names on one message; a long reply-all list adds little to who a promise was made to. */
 const RECIPIENTS_MAX_CHARS = 300;
@@ -630,12 +631,12 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
   const now = yield* DateTime.now;
   const deadline = DateTime.toEpochMillis(now) + DEADLINE_SECONDS * 1_000;
   /** None once the deadline passes; the reads it cut short are dropped, the finished ones kept. */
-  const inTime = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  const inTime = <A, E, R>(effect: Effect.Effect<A, E, R>, until = deadline) =>
     Clock.currentTimeMillis.pipe(
       Effect.flatMap((at) =>
-        at >= deadline
+        at >= until
           ? Effect.succeed(Option.none<A>())
-          : effect.pipe(Effect.timeoutOption(`${deadline - at} millis`)),
+          : effect.pipe(Effect.timeoutOption(`${until - at} millis`)),
       ),
     );
   let late = false;
@@ -664,12 +665,13 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
             limit: PAGE,
             ...(cursor === undefined ? {} : { cursor }),
           },
-          DEADLINE_SECONDS,
+          SEARCH_SECONDS,
         ).pipe(Effect.result),
+        DateTime.toEpochMillis(now) + SEARCH_SECONDS * 1_000,
       );
       if (Option.isNone(read)) {
-        late = true;
-        if (page === 0) gap = `Behest did not answer within ${DEADLINE_SECONDS} seconds`;
+        if (page === 0) gap = `Behest did not answer within ${SEARCH_SECONDS} seconds`;
+        else mailNotes.push(`Only the newest ${views.length} sent threads were read.`);
         break;
       }
       const found = read.value;
