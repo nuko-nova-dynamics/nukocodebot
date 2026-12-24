@@ -1833,7 +1833,8 @@ export type OpenWorkStore = ReturnType<typeof makeOpenWorkStore>;
 /**
  * Server-held launch claims use the real run as their fence. A launch is already executing,
  * so task_body stays NULL and no lease runs. `unlinked`: the machine has no link now, the launcher
- * was told and no longer waits; a new link resumes the claim.
+ * was told and its own result no longer waits. It is not settled automatically, so that a new link
+ * can still bring the result.
  */
 export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
   return {
@@ -1884,7 +1885,7 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
     }),
     current: (claim: OpenWorkRow) =>
       sql`SELECT 1 FROM nuko_open_work
-      WHERE id = ${claim.id} AND state = ${claim.state} AND claim_epoch = ${claim.claim_epoch}
+      WHERE id = ${claim.id} AND state IN ('claimed', 'unlinked') AND claim_epoch = ${claim.claim_epoch}
         AND run_id = ${claim.run_id}`.pipe(Effect.map((rows) => rows.length > 0)),
     pending: sql<OpenWorkRow & { launch_owner_run: string | null }>`
       SELECT * FROM nuko_open_work WHERE state IN ('claimed', 'unlinked') AND id LIKE 'launch:%'
@@ -1899,7 +1900,7 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
         state = ${state}, changed_at = ${at},
         ended_at = ${done ? at : null}, last_read_at = ${at},
         claimed_by = ${done ? null : claim.claimed_by}
-        WHERE id = ${claim.id} AND state = ${claim.state} AND claim_epoch = ${claim.claim_epoch}
+        WHERE id = ${claim.id} AND state IN ('claimed', 'unlinked') AND claim_epoch = ${claim.claim_epoch}
           AND run_id = ${claim.run_id}`;
     }),
   };

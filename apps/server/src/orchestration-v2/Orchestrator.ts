@@ -20859,7 +20859,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               DateTime.isLessThanOrEqualTo(thread.snoozedUntil, yield* DateTime.now))) ||
           thread.botConfig != null ||
           (projectionStore.hasOutstandingLaunch !== undefined &&
-            (yield* projectionStore.hasOutstandingLaunch(thread.id))) ||
+            (yield* projectionStore.hasOutstandingLaunch(thread.id, undefined, true))) || // nuko: an unlinked launch can still report
           DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt)
         ) {
           return yield* new OrchestratorDispatchError({

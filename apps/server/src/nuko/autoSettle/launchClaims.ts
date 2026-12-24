@@ -121,7 +121,10 @@ export const deliverLaunchClaims = Effect.fn("LaunchClaims.deliver")(function* (
             const linked =
               Option.isSome(link) &&
               DateTime.isGreaterThan(link.value.expiresAt, yield* DateTime.now);
-            if (!linked && claim.state === "unlinked") return;
+            if (claim.state === "unlinked") {
+              if (!linked) return;
+              yield* store.finish(claim, "claimed");
+            }
             const result = linked
               ? yield* forwarding
                   .waitForThread(scopeFor(owner), environmentId, {

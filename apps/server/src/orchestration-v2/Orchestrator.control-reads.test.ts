@@ -46,6 +46,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ensureOpenWorkTable, workerLaunchClaims } from "../nuko/openWork/openWorkStore.ts"; // nuko:
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -5877,6 +5878,47 @@ it.effect(
       assert.isTrue(Result.isFailure(postSettleReply));
       assert.isNotNull((yield* projections.getThread(threadId)).settledAt);
     }).pipe(Effect.provide(layerTest)),
+);
+
+// nuko: settling the launcher would lose the result that a new link can still bring.
+it.effect("keeps a launcher open while the link to its job's machine is gone", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:launcher-unlinked");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-launcher-unlinked"),
+      threadId,
+      projectId: ProjectId.make("project:launcher-unlinked"),
+      title: "Launcher",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    yield* ensureOpenWorkTable(sql);
+    const claims = workerLaunchClaims(sql);
+    yield* claims.open(threadId, "remote", "worker", "run", "Run tests");
+    yield* claims.finish((yield* claims.pending)[0]!, "unlinked");
+    const settle = Effect.fn(function* (commandId: string) {
+      yield* orchestrator.dispatch({
+        type: "thread.auto-settle",
+        commandId: CommandId.make(commandId),
+        threadId,
+        snapshotAt: (yield* projections.getThread(threadId)).updatedAt,
+      });
+    });
+    assert.isTrue(Result.isFailure(yield* settle("settle-while-unlinked").pipe(Effect.result)));
+    assert.isNull((yield* projections.getThread(threadId)).settledAt);
+    yield* claims.finish((yield* claims.pending)[0]!, "completed");
+    yield* settle("settle-once-told");
+    assert.isNotNull((yield* projections.getThread(threadId)).settledAt);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("snoozes a thread without reading its finished runs or answered requests", () =>

@@ -406,6 +406,7 @@ it.effect.each([{ gone: "forgotten" }, { gone: "expired" }] as const)(
       expect(w.heard()).toEqual(["Launched thread unlinked"]);
       expect(yield* w.launcherIsHeld).toBe(false);
       w.machine.link = "again";
+      w.machine.answer = "silent";
       yield* w.sweepFor(4);
       expect(yield* w.launcherIsHeld).toBe(true);
       w.machine.answer = "completed";

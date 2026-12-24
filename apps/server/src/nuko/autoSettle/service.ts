@@ -539,7 +539,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       pendingGuestMessageCount: shell.pendingGuestMessageCount ?? 0,
       hasOpenBotQuestion: aux.hasOpenBotQuestion,
       hasPendingBackgroundTasks:
-        pendingBackgroundForShell(shell) || (yield* hasLaunchClaim(sql, shell.id)),
+        pendingBackgroundForShell(shell) || (yield* hasLaunchClaim(sql, shell.id, undefined, true)),
       blockedOnThreadWait: shell.blockedOnThreadWait === true,
       hasHeldEnd: aux.hasHeldEnd,
       hasPendingBotWait: aux.hasPendingBotWait,
