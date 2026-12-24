@@ -113,19 +113,7 @@ export class OpenWork extends Context.Service<
       /** The run the worker ended at, when it went on past `runId`. */
       readonly endedRunId?: RunId;
     }) => Effect.Effect<void>;
-    /** Linked items that ended with a completed turn and wait for the Bot's report. */
-    readonly linkedEndedItems: Effect.Effect<
-      ReadonlyArray<{
-        readonly id: string;
-        readonly round: number;
-        readonly botThreadId: ThreadId;
-        readonly environmentId: EnvironmentId;
-        readonly threadId: ThreadId;
-        readonly runId: RunId | null;
-        readonly endedRunId: RunId | null;
-        readonly endedAtMs: number;
-      }>
-    >;
+    /** Linked items whose worker still works or waits for input: each must have a watch. */
     readonly linkedLiveItems: Effect.Effect<
       ReadonlyArray<{
         readonly botThreadId: ThreadId;
@@ -135,13 +123,15 @@ export class OpenWork extends Context.Service<
       }>
     >;
     /**
-     * The worker of an ended linked item kept working: the item runs again as a new round, so its
-     * reminder and the owner's list start over. False when the item changed meanwhile.
+     * The worker of an ended linked item works again: the item runs on that run as a new round, so
+     * its reminder and the owner's list start over. An item that did not end stays as it is.
      */
     readonly linkedResumed: (input: {
-      readonly id: string;
-      readonly round: number;
-    }) => Effect.Effect<boolean>;
+      readonly botThreadId: ThreadId;
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly runId: RunId;
+    }) => Effect.Effect<void>;
     /**
      * The Bot marks an ended item reported. It counts only when something from the Bot reached
      * The owner after the item ended: a send_to_user, or the reply of a completed turn he started. In
@@ -1219,22 +1209,6 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
-  const linkedEndedItems: OpenWork["Service"]["linkedEndedItems"] = store.endedLinked.pipe(
-    Effect.map((rows) =>
-      rows.map((row) => ({
-        id: row.id,
-        round: row.round,
-        botThreadId: ThreadId.make(row.bot_thread_id),
-        environmentId: row.environment_id as EnvironmentId,
-        threadId: ThreadId.make(row.thread_id),
-        runId: row.run_id as RunId | null,
-        endedRunId: (row.ended_run_id ?? row.run_id) as RunId | null,
-        endedAtMs: ms(row.ended_at ?? row.changed_at),
-      })),
-    ),
-    Effect.orElseSucceed(() => []),
-  );
-
   const linkedLiveItems: OpenWork["Service"]["linkedLiveItems"] = store.liveLinked.pipe(
     Effect.map((rows) =>
       rows.map((row) => ({
@@ -1249,13 +1223,12 @@ const make = Effect.gen(function* () {
 
   const linkedResumed: OpenWork["Service"]["linkedResumed"] = Effect.fn("OpenWork.linkedResumed")(
     function* (input) {
-      const row = yield* store.byId(input.id);
-      if (row === undefined || row.state !== "ended" || row.round !== input.round) return false;
-      const moved = yield* store.followRun(row, row.run_id, yield* nowIso);
-      if (moved) yield* changed([row.bot_thread_id]);
-      return moved;
+      const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
+      if (row?.state !== "ended") return;
+      if (yield* store.followRun(row, input.runId, yield* nowIso))
+        yield* changed([input.botThreadId]);
     },
-    Effect.orElseSucceed(() => false),
+    Effect.ignoreCause({ log: true }),
   );
 
   const markReported: OpenWork["Service"]["markReported"] = Effect.fn("OpenWork.markReported")(
@@ -1446,6 +1419,8 @@ const make = Effect.gen(function* () {
       const botThreadId = ThreadId.make(row.bot_thread_id);
       const runId = RunId.make(ended);
       const local = row.environment_id === HOME;
+      const watchToldItIsGone = !local && row.outcome === "unreadable";
+      if (watchToldItIsGone) return true;
       if (
         yield* workerEndReachedBot(sql, {
           botThreadId,
@@ -1886,7 +1861,6 @@ const make = Effect.gen(function* () {
     ),
     linkedRead,
     linkedEnded,
-    linkedEndedItems,
     linkedLiveItems,
     linkedResumed,
     markReported,

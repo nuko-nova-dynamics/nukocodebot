@@ -23,6 +23,7 @@ import {
   nukoHoldsCardAnswer,
   nukoOwnerPosition,
   nukoOwnerSends,
+  nukoOwnersWaiting,
   nukoPhoneSendIsAuto,
 } from "../nuko/ownerJoins.ts"; // nuko:
 import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts"; // nuko:
@@ -10365,14 +10366,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
-    // nuko: a card's answer that nobody confirms to have read runs next instead.
+    // nuko: a card's answer that nobody confirms to have read runs next instead. A turn that is
+    // only starting has no session to ask yet: the answer is checked again when it runs.
+    const nukoTargetId =
+      dispatchMode.type === "steer_active" ? dispatchMode.targetRunId : undefined;
+    const nukoTarget = projection.runs.find((run) => run.id === nukoTargetId);
     if (
-      dispatchMode.type === "steer_active" &&
+      nukoTarget !== undefined &&
+      nukoTarget.status !== "preparing" &&
+      nukoTarget.status !== "starting" &&
       nukoIsQuestionAnswerMessage(command.messageId) &&
       nukoIsOwnerMessage(command) &&
-      !(yield* nukoConfirmsReading(projection, dispatchMode.targetRunId))
+      !(yield* nukoConfirmsReading(projection, nukoTarget.id))
     )
       dispatchMode = { type: "queue_after_active" };
+    // nuko: the owner's messages arrive in the order they were sent, so none joins past an earlier
+    // one that waits. When that one is about to join, this one joins after it.
+    let nukoJoinsAfterEarlier = false;
+    if (
+      dispatchMode.type === "steer_active" &&
+      command.deliveryIntent === "auto" &&
+      nukoOwnerSends(command)
+    ) {
+      const queued = projection.runs.filter((run) => run.status === "queued");
+      const waiting = nukoOwnersWaiting(
+        queued,
+        queued.length === 0
+          ? new Map()
+          : yield* projectionStore
+              .getMessagesById(
+                command.threadId,
+                queued.map((run) => run.userMessageId),
+              )
+              .pipe(mapDispatchError(command)),
+      );
+      nukoJoinsAfterEarlier = waiting.length > 0;
+      if (waiting.some((run) => run.steerWhenReadyRunId !== nukoTarget?.id))
+        dispatchMode = { type: "queue_after_active" };
+    }
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
     // explicitly queued as a later turn is no such barrier until it has waited too long:
@@ -10786,9 +10817,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
       if (
-        (target?.status === "preparing" ||
-          target?.status === "starting" ||
-          (target?.status === "running" &&
+        target !== undefined && // nuko:
+        (nukoJoinsAfterEarlier || // nuko:
+          target.status === "preparing" ||
+          target.status === "starting" ||
+          (target.status === "running" &&
             !projection.providerTurns.some(
               (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
             ))) &&
@@ -16117,14 +16150,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return yield* unattendedRefusal;
     }
-    // nuko: whoever sends it now, the approval of a card's answer stays in a turn of the owner's.
+    // nuko: a card's answer joins only when its reading is confirmed, and one that waits for a turn
+    // of its own only where it counts. Nobody else writes in a turn that is all the owner's and
+    // holds one.
     const nukoIsCardAnswer =
       nukoIsQuestionAnswerMessage(queuedMessage.id) && nukoIsOwnerMessage(queuedMessage);
     if (
       target !== undefined &&
       isActiveRun(target) &&
       (nukoIsCardAnswer
-        ? !nukoApprovalCountsIn(projection, target.id) ||
+        ? (queuedRun.explicitQueue === true && !nukoApprovalCountsIn(projection, target.id)) ||
           !(yield* nukoConfirmsReading(projection, target.id))
         : !nukoIsOwnerMessage(queuedMessage) && nukoHoldsCardAnswer(projection, target.id))
     )
@@ -16132,7 +16167,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: nukoIsCardAnswer
-          ? "The approval in this answer counts only in a turn of its own, so it runs when this turn ends."
+          ? "This answer counts only in a turn of its own, so it runs when this turn ends." // nuko:
           : "This turn holds an approval, so the message stays queued and runs after it.",
       });
     // A compacting turn cannot take steering input, so steering skips the compaction instead.
@@ -22620,9 +22655,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               threadId,
               [run, ...pending].map((queued) => queued.userMessageId), // nuko:
             );
-            const nukoOpener = nukoSentBy.get(run.userMessageId); // nuko:
+            // nuko: what the owner sent later never joins past an earlier one that could not.
+            const nukoOpener = nukoSentBy.get(run.userMessageId);
+            let nukoOwnerStillWaits = false;
             for (const queued of pending) {
-              yield* dispatchWithReceiptEffect({
+              // nuko: an agent's message here neither waits for the owner's nor holds one back.
+              const nukoSent = nukoSentBy.get(queued.userMessageId);
+              const nukoByOwner = nukoSent !== undefined && nukoIsOwnerMessage(nukoSent);
+              if (nukoByOwner && nukoOwnerStillWaits) continue;
+              const nukoJoined = yield* dispatchWithReceiptEffect({
                 type: "queued-message.promote-to-steer",
                 ...(nukoSentBy.get(queued.userMessageId)?.createdBy === "agent" ||
                 (nukoOpener !== undefined && !nukoIsOwnerMessage(nukoOpener))
@@ -22635,14 +22676,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 queuedRunId: queued.id,
                 targetRunId: run.id,
               }).pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Failed to deliver a deferred steer", {
-                    threadId,
-                    runId: queued.id,
-                    cause,
-                  }),
+                Effect.as(true), // nuko:
+                Effect.catchCause(
+                  (cause) =>
+                    Effect.logWarning("Failed to deliver a deferred steer", {
+                      threadId,
+                      runId: queued.id,
+                      cause,
+                    }).pipe(Effect.as(false)), // nuko:
                 ),
               );
+              if (nukoByOwner && !nukoJoined) nukoOwnerStillWaits = true; // nuko:
             }
           },
           (effect, stored) => threadDispatch.withLock(stored.event.threadId, effect),

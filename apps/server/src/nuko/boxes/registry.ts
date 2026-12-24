@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { type EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 /**
@@ -24,6 +24,14 @@ export const noteBoxUse = (environmentId: string, atMs: number) => {
 /** Whether something here called the box after `sinceMs`. */
 export const boxUsedSince = (environmentId: string, sinceMs: number) =>
   (lastUse.get(environmentId) ?? 0) > sinceMs;
+
+let awakeBoxReadListener: ((environmentId: EnvironmentId) => Effect.Effect<void>) | undefined;
+
+export const setAwakeBoxReadListener = (listener: typeof awakeBoxReadListener) => {
+  awakeBoxReadListener = listener;
+};
+export const awakeBoxWasRead = (environmentId: EnvironmentId): Effect.Effect<void> =>
+  awakeBoxReadListener?.(environmentId) ?? Effect.void;
 
 /** Whether `environmentId` is a box this server made and still owns. */
 export const isManagedBox = (environmentId: string) => boxes.has(environmentId);
