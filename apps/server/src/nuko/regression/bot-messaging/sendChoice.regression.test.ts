@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ChatImageAttachment, ProviderInstanceId } from "@t3tools/contracts";
+import { ChatImageAttachment, CommandId, MessageId, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
@@ -7,9 +7,11 @@ import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/S
 import { advertisedJsonSchema } from "../../../mcp/advertisedJsonSchema.ts";
 import { AttachmentToolkit } from "../../../mcp/toolkits/attachment/tools.ts";
 import { OrchestratorToolkit } from "../../../mcp/toolkits/orchestrator/tools.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { NukoBotGroupMessage } from "../../botGroupMessage.ts";
 import { NukoBotMessage } from "../../botMessage.ts";
 import { nukoSendChoice } from "../../sendChoice.ts";
+import { NUKO_RELAYED } from "../../usageLimitSend.ts";
 import {
   answers,
   assertGroupPostRefused,
@@ -417,6 +419,97 @@ describe("a message sent now", () => {
         const sent = messages.find((message) => message.text.includes("Yes, merge it"));
         assert.deepInclude(sent, { createdBy: "agent", senderThreadId: sender });
       }),
+    ),
+  );
+});
+
+// Regression for #296
+describe("a message for a Bot at its usage limit", () => {
+  const assertAtLimit = (name: string, autoResumeLimitedThreads: boolean, ...steps: Nested[]) =>
+    Story.make({ name, openEnded: true, settings: { autoResumeLimitedThreads } })(
+      ...all(
+        works,
+        Story.emit(
+          Provider.turnFailed(reader, {
+            message: "You have hit your usage limit.",
+            class: "usage_limit",
+            resetInMs: 3_600_000,
+          }),
+        ),
+        Story.advance("1 second"),
+        ...steps,
+      ),
+    );
+  const refused = assertNotSent(sender, reader, text, SEND_NOW, /Nothing was sent.*usage limit/su);
+  const starts = [
+    sendsNow("started", /started a turn/u),
+    Story.turnStarts(reader, /changed to Friday/),
+    Story.projection(reader, ({ runs }) => assert.lengthOf(runs, 2)),
+  ];
+
+  it.effect("#296 is kept when the Bot goes on by itself after the reset", () =>
+    assertAtLimit(
+      "limit-resumes",
+      true,
+      sendsNow("queued", /usage limit/u),
+      Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "queued")),
+    ),
+  );
+
+  it.effect("#296 is refused when nothing would start the Bot again", () =>
+    assertAtLimit(
+      "limit-stays",
+      false,
+      refused,
+      Story.projection(reader, ({ messages }) =>
+        assert.isFalse(messages.some((message) => message.text.includes(text))),
+      ),
+    ),
+  );
+
+  it.effect("#296 waits when a linked machine relayed it, since its sender cannot be told", () =>
+    assertAtLimit(
+      "limit-relayed",
+      false,
+      Story.perform(
+        "the relayed message arrives",
+        Effect.gen(function* () {
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const shell = yield* threads.getThreadShell(reader);
+          yield* threads.sendToThread({
+            projectId: shell!.projectId,
+            commandId: CommandId.make("command:relayed"),
+            threadId: reader,
+            messageId: MessageId.make(`${NUKO_RELAYED}one`),
+            text: "RELAYED",
+            attachments: [],
+            mode: "steer",
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+        }),
+      ),
+      Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "queued")),
+      Story.advance("2 days"),
+      Story.when(Thread.send(reader, "Are you back?")),
+      Story.turnStarts(reader, /Are you back/),
+      answers(reader, "Yes."),
+      Story.turnStarts(reader, /RELAYED/),
+    ),
+  );
+
+  it.effect("#296 goes out as usual once the reset has passed", () =>
+    assertAtLimit("limit-passed", false, refused, Story.advance("1 hour"), starts),
+  );
+
+  it.effect("#296 goes out as usual once the provider has worked again", () =>
+    assertAtLimit(
+      "limit-lifted",
+      false,
+      createsBots(Thread.ref("bot-hall")),
+      routineStarts(Thread.ref("bot-hall"), "Check the hall"),
+      answers(Thread.ref("bot-hall"), "Checked."),
+      starts,
     ),
   );
 });

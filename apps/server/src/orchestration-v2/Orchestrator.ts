@@ -294,6 +294,7 @@ import { DEFAULT_MAX_IDLE_PIN_MS, ProviderSessionManagerV2 } from "./ProviderSes
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { formatNewerMessageDetail } from "../nuko/botChatCas.ts"; // nuko:
 import { nukoIsSendNow, nukoSendNowRefusal, nukoWithEarlierTurns } from "../nuko/sendChoice.ts"; // nuko:
+import { nukoLimitAhead, nukoLimitRefusal } from "../nuko/usageLimitSend.ts"; // nuko:
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
@@ -502,9 +503,15 @@ export class OrchestratorProviderSelectionBusyError extends Schema.TaggedError<O
 /** An agent's steer into a turn that waits on a live question, which the message never reaches. */
 export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<OrchestratorSteerBlockedByQuestionError>()(
   "OrchestratorSteerBlockedByQuestionError",
-  { commandId: CommandId, threadId: ThreadId, requestIds: Schema.Array(RuntimeRequestId) },
+  {
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestIds: Schema.Array(RuntimeRequestId),
+    nukoLimitedUntil: Schema.optional(Schema.String), // nuko: or on its provider's usage limit
+  },
 ) {
   override get message(): string {
+    if (this.nukoLimitedUntil !== undefined) return nukoLimitRefusal(this.nukoLimitedUntil); // nuko:
     return orchestratorMcpQuestionBlocksSend(this.threadId, this.requestIds);
   }
 }
@@ -10560,8 +10567,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* effectOutbox.nukoRestartContinuationDue(command.threadId))
         ? (latestExecutedRun(projection.runs) ?? undefined)
         : undefined;
+    // nuko: a turn started at the usage limit fails and uses the message up.
+    const nukoLimit =
+      activeRun === undefined && resumingRun === undefined
+        ? yield* nukoLimitAhead({
+            command,
+            projection,
+            instanceId: modelSelection.instanceId,
+            workedSince: projectionStore.nukoProviderWorkedSince,
+            settings: serverSettings.getSettings,
+          }).pipe(mapDispatchError(command))
+        : undefined;
+    if (nukoLimit?.waits === false)
+      return yield* new OrchestratorSteerBlockedByQuestionError({
+        commandId: command.commandId,
+        threadId: command.threadId,
+        requestIds: [],
+        nukoLimitedUntil: nukoLimit.resetAt,
+      });
     const queueBehindRun =
-      activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? deferredRun ?? resumingRun;
+      activeRun ??
+      worktreeMissingRun ??
+      steerFollowUpSource ??
+      deferredRun ??
+      resumingRun ??
+      nukoLimit?.run; // nuko:
     const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     const startsOrQueuesRun =
       dispatchMode.type === "defer_start" ||
@@ -10814,12 +10844,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? "starting"
             : resumingRun !== undefined && queueBehindRun === resumingRun
               ? "resuming"
-              : activeRun !== undefined &&
-                  (yield* stopReachedRun(command, command.threadId, activeRun.id))
-                ? "stopping"
-                : nukoSendNow
-                  ? "turn"
-                  : undefined;
+              : nukoLimit !== undefined // nuko:
+                ? "limit"
+                : activeRun !== undefined &&
+                    (yield* stopReachedRun(command, command.threadId, activeRun.id))
+                  ? "stopping"
+                  : nukoSendNow
+                    ? "turn"
+                    : undefined;
       const run: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,

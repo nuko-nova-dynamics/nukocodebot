@@ -1103,6 +1103,11 @@ export interface ProjectionStoreV2Shape {
     readonly autoResume: boolean;
     readonly snooze: boolean;
   }) => Effect.Effect<ReadonlyArray<LimitRecoveryRow>, ProjectionStoreV2Error>;
+  /** nuko: whether a turn that this provider instance started after `since` completed. */
+  readonly nukoProviderWorkedSince: (
+    instanceId: ProviderInstanceId,
+    since: DateTime.Utc,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
@@ -7643,6 +7648,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           });
         }
         return candidates;
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    // nuko: any thread's turn counts, since threads share the provider's limit.
+    const nukoProviderWorkedSince = Effect.fn("ProjectionStore.nukoProviderWorkedSince")(
+      function* (instanceId: ProviderInstanceId, since: DateTime.Utc) {
+        const rows = yield* sql<{ readonly worked: number }>`
+          SELECT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs
+            WHERE status = 'completed'
+              AND requested_at > ${DateTime.formatIso(since)}
+              AND provider_instance_id = ${instanceId}
+          ) AS worked
+        `;
+        return rows[0]?.worked === 1;
       },
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
@@ -15129,6 +15150,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
+      nukoProviderWorkedSince: readOnReader(nukoProviderWorkedSince), // nuko:
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),
