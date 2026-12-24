@@ -22,6 +22,7 @@ const Entry = Schema.Struct({
   text: Schema.String,
   whole: Schema.optional(Schema.Boolean),
   requestId: Schema.String,
+  needsAnswer: Schema.optional(Schema.Literal(false)),
   firstAt: Schema.Number,
   attempts: Schema.Number,
   nextAt: Schema.Number,
