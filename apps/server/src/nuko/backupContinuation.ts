@@ -7,6 +7,7 @@ import {
   type OrchestrationV2Run,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import * as DateTime from "effect/DateTime";
 
 /**
  * A Bot's failed turn may continue on another model: the one-tap switch and the backup both
@@ -28,9 +29,15 @@ export const nukoStillOnBackup = (thread: OrchestrationV2AppThread, since: strin
 export const nukoOnModel = (
   thread: OrchestrationV2AppThread,
   modelSelection: ModelSelection,
-  onto?: NukoOntoBackup,
+  by: DateTime.Utc | NukoOntoBackup | undefined,
 ): OrchestrationV2AppThread => {
-  const moved = { ...thread, providerInstanceId: modelSelection.instanceId, modelSelection };
+  const onto = DateTime.isDateTime(by) ? undefined : by;
+  const moved = {
+    ...thread,
+    providerInstanceId: modelSelection.instanceId,
+    modelSelection,
+    ...(DateTime.isDateTime(by) ? { nukoModelPickedAt: by } : {}),
+  };
   if (!nukoIsBot<NukoChainConfig>(thread)) return moved;
   const { onBackup: before, ...botConfig } = thread.botConfig;
   const main =
