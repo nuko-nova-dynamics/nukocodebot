@@ -1,6 +1,7 @@
 import { promisesCheckBack, receivedLaunchCheck } from "../nuko/autoSettle/tier0.ts"; // nuko:
 import type { NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import type { NukoAskingRun } from "@t3tools/contracts"; // nuko:
+import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoWithoutServerOnlyFields } from "../nuko/promises/toolFree.ts"; // nuko:
 import type {
@@ -129,6 +130,12 @@ export function withCreationProvenance(
       return { ...rest, ...provenance };
     }
     case "message.dispatch":
+      if (nukoIsQuestionAnswerMessage(command.messageId))
+        return withCreationProvenance(
+          { ...command, messageId: MessageId.make(`client:${command.messageId}`) },
+          provenance,
+        ); // nuko: only the server sends a card's answer, so no client can pass for one
+      return { ...nukoWithoutBotTurn(nukoWithoutServerOnlyFields(command)), ...provenance }; // nuko:
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":

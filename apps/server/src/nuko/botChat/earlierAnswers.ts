@@ -17,9 +17,16 @@ interface AnsweredCard extends CardSource {
   readonly answered_at: string;
 }
 
-const answerOf = (card: AnsweredCard) => {
-  const options = JSON.parse(card.options_json) as ReadonlyArray<NukoBotQuestionOption>;
-  const answer = JSON.parse(card.answer_json) as NukoBotQuestionAnswer;
+const answerOf = (card: AnsweredCard) =>
+  nukoPickedText(
+    JSON.parse(card.options_json) as ReadonlyArray<NukoBotQuestionOption>,
+    JSON.parse(card.answer_json) as NukoBotQuestionAnswer,
+  );
+
+export const nukoPickedText = (
+  options: ReadonlyArray<NukoBotQuestionOption>,
+  answer: NukoBotQuestionAnswer,
+) => {
   const picked = "option" in answer ? [answer.option] : "options" in answer ? answer.options : [];
   const typed = "text" in answer ? (answer.text ?? "") : "";
   return [...picked.map((index) => options[index]?.label ?? ""), typed]

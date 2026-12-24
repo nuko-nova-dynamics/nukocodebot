@@ -1,5 +1,6 @@
 import {
   CommandId,
+  MessageId,
   nukoIsBot,
   NukoBotChatError,
   type NukoBotDraft,
@@ -47,7 +48,8 @@ import {
   nukoDraftReplyMessageId,
   nukoQuestionAnswerMessageId,
 } from "./answerMessage.ts";
-import { earlierAnswersText } from "./earlierAnswers.ts";
+import { nukoClip } from "./clip.ts";
+import { earlierAnswersText, nukoPickedText } from "./earlierAnswers.ts";
 import {
   NukoAskSourceHolder,
   type NukoAskSourcePort,
@@ -71,6 +73,7 @@ import {
 } from "./BotChatService.ts";
 import type { QuestionMailRecord, QuestionMailState } from "./store.ts";
 import { NukoDraftMail, type NukoDraftMailPort, type NukoMailStep } from "../behest/draftMail.ts";
+import { NUKO_CARD_ANSWERED_PREFIX } from "../notifications/messagedKind.ts";
 import { ownerWords } from "../owner.ts";
 import { parseRsiCardSourceKey, type RsiCardKind } from "../rsi/approvalCards.ts";
 import { RsiService } from "../rsi/RsiService.ts";
@@ -365,8 +368,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
     }
     if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
-    const now = (yield* projections.getMessagesById(threadId, [messageId])).get(messageId);
-    if (now?.runId !== run.id) return { kind: "starting" } satisfies Seen;
     return yield* seeRun(threadId, run);
   });
 
@@ -407,14 +408,13 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       ),
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
+      explicitQueue: true,
       ...(question.answeredBy === null
         ? {
-            deliveryIntent: "auto" as const,
             createdBy: "user" as const,
             creationSource: question.answerSource,
           }
         : {
-            explicitQueue: true as const,
             createdBy: "agent" as const,
             creationSource: "server" as const,
             senderThreadId: question.answeredBy.botThreadId,
@@ -422,6 +422,44 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           }),
     });
   };
+
+  const tellRunningTurn = Effect.fn("Nuko.questionDelivery.tellRunningTurn")(
+    function* (question: NukoStoredQuestion, answer: NukoBotQuestionAnswer) {
+      const threadId = question.botThreadId;
+      const { runs, providerThreads, providerSessions } = yield* projections.getThreadRecords(
+        threadId,
+        ["runs", "providerThreads", "providerSessions"],
+        { runStatuses: ["running"] },
+      );
+      const run = runs[0];
+      const sessionId = providerThreads.find(({ id }) => id === run?.providerThreadId);
+      const turn = providerSessions.find(({ id }) => id === sessionId?.providerSessionId)
+        ?.capabilities.turns;
+      if (run === undefined || turn?.supportsActiveSteering !== true) return;
+      if (turn.activeSteeringInterruptsTools === true) return;
+      const owner = ownerWords();
+      const secret = nukoQuestionHoldsSecret(question.question, question.options);
+      const card = secret ? "your card" : `your card "${nukoClip(question.question, 200)}"`;
+      const summary = `${owner.Name} answered ${card}`;
+      const said = secret ? "" : `: ${nukoClip(nukoPickedText(question.options, answer), 300)}`;
+      const id = `${NUKO_CARD_ANSWERED_PREFIX}${question.questionId}:${question.attempt}`;
+      yield* dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId,
+        messageId: MessageId.make(id),
+        text: `${summary}${said}. The answer itself comes as your next turn and carries the approval. Finish what you are doing, don't ask again, and don't act on it before that turn.`,
+        attachments: [],
+        notification: { source: { kind: "system" }, outcome: "updated", summary },
+        dispatchMode: { type: "steer_active", targetRunId: run.id },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+    },
+    Effect.catchCause((cause) =>
+      Effect.logInfo("The running turn did not hear of a card's answer.", { cause }),
+    ),
+  );
 
   const turns = Effect.fn("Nuko.questionDelivery.turns")(function* (threadId: ThreadId) {
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
@@ -646,6 +684,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (yield* stoppedSince(question)) return yield* fail;
       const sent = yield* Effect.exit(send(question, question.answer, rsiNote));
       seen = yield* see(question);
+      if (seen.kind === "queued" && bot.busy && question.answeredBy === null)
+        yield* tellRunningTurn(question, question.answer);
       if (seen.kind === "missing") {
         if (overdue || (Exit.isFailure(sent) && Cause.hasFails(sent.cause))) yield* fail;
         return;

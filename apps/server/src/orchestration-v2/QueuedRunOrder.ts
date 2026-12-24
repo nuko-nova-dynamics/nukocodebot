@@ -5,6 +5,7 @@ import type {
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { nukoOwnersAnswersFirst } from "../nuko/botChat/answersFirst.ts"; // nuko:
 
 // Stored queue positions only order runs within one of these lanes; nothing keeps them comparable
 // across lanes, so each lane is ordered by itself.
@@ -27,7 +28,11 @@ export function isAutomaticCompletionRun(
   );
 }
 
-export function queuedRunsInDeliveryOrder(
+export const queuedRunsInDeliveryOrder = (
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+) => nukoOwnersAnswersFirst(projection.messages, queuedRunsByLane(projection)); // nuko:
+
+function queuedRunsByLane(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
 ): ReadonlyArray<OrchestrationV2Run> {
   const queued = projection.runs.filter((run) => run.status === "queued");

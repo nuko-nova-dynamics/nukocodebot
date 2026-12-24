@@ -58,7 +58,6 @@ const adapter = {
         lastError: null,
       },
       events: Stream.never,
-      reportsSteerAcceptance: input.threadId === "thread:card-answer-while-secret", // nuko:
     } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
 } as ProviderAdapter.ProviderAdapter["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
@@ -503,30 +502,6 @@ it.effect(
       );
       yield* orchestrator.awaitActiveSteerDelivery(interrupted.threadId);
     }).pipe(Effect.provide(layerTest)),
-);
-
-// nuko: a card's answer joins the turn, and the turn still waits for its secret.
-it.effect("keeps a pending secret card when the owner answers another card", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const seeded = yield* seedRunningTurn("card-answer-while-secret", true);
-    const card = TurnItemId.make("turn-item:secret:card-answer");
-    yield* seeded.record("open:card-answer", seeded.rootNodeId, card);
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("card-answer"),
-      threadId: seeded.threadId,
-      messageId: MessageId.make("nuko-question-answer:q-1"),
-      text: "Yes",
-      attachments: [],
-      dispatchMode: { type: "steer_active", targetRunId: seeded.runId },
-      createdBy: "user",
-      creationSource: "web",
-    });
-    const { runs } = yield* orchestrator.getThreadProjection(seeded.threadId);
-    assert.isFalse(runs.some((run) => run.status === "queued"));
-    assert.equal((yield* seeded.readCard(card))?.secretStatus, "pending");
-  }).pipe(Effect.provide(layerTest)),
 );
 
 // nuko: whoever joins a Bot's turn someone else wrote in is told its answer comes through a tool.

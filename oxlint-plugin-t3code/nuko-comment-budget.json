@@ -204,7 +204,7 @@
   "apps/server/src/nuko/botChat/questions.test.ts": 64,
   "apps/server/src/nuko/botChat/questions.testkit.ts": 29,
   "apps/server/src/nuko/botChat/questions.ts": 8,
-  "apps/server/src/nuko/botChat/questionsRestart.integration.test.ts": 23,
+  "apps/server/src/nuko/botChat/questionsRestart.integration.test.ts": 24,
   "apps/server/src/nuko/botChat/refusedAnswers.test.ts": 18,
   "apps/server/src/nuko/botChat/refusedAnswers.ts": 4,
   "apps/server/src/nuko/botChat/replyToSender.testkit.ts": 10,
