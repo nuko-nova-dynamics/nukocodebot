@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
+import { makeNukoQuietNotices } from "./wakeNews.ts";
 import type { NukoLinkedBotReply } from "./botChat/linkedReply.ts";
 import { NukoBotReplyNotDeliveredError, nukoDeliverBotReply } from "./botChat/replyToSender.ts";
 import { nukoErrorReason } from "./errorReason.ts";
@@ -145,7 +146,12 @@ export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(funct
       );
       continue;
     }
-    const sent = yield* Effect.exit(nukoDeliverBotReply(threads, botThreadId, runId, true));
+    const sent = yield* Effect.exit(
+      nukoDeliverBotReply(threads, botThreadId, runId, {
+        late: true,
+        quiet: makeNukoQuietNotices(sql),
+      }),
+    );
     if (sent._tag === "Success") {
       yield* sql`
         UPDATE orchestration_v2_effect_outbox SET status = 'succeeded', last_error = NULL
