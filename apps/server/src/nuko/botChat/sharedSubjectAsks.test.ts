@@ -906,7 +906,8 @@ it.effect(
 
 it.effect.each([
   { closing: "without a reason", reason: "", incognito: false },
-  { closing: "while Alex is incognito", reason: "Alex said yes in private", incognito: true },
+  { closing: "while Alex is incognito", reason: "Alex said yes in chat", incognito: true },
+  { closing: "for a private reason", reason: "Yes in chat, keep it private", incognito: false },
 ])("a card closed $closing still says that no answer comes", ({ reason, incognito }) =>
   Effect.gen(function* () {
     const { chat, sql, nextTurnReads } = yield* serverWithStore;
@@ -924,7 +925,7 @@ it.effect.each([
     yield* (yield* deliveryOn(chat).make).reconcile;
     const read = yield* nextTurnReads(acmeWeb);
     assert.include(read, "No reason came with it. No answer comes from that card.");
-    assert.notInclude(read, "in private");
+    assert.notInclude(read, "in chat");
   }).pipe(Effect.scoped, Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
 );
 
