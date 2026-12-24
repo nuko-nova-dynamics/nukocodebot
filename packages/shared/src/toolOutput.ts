@@ -71,6 +71,7 @@ interface CompactToolOutput {
   sentMessage?: string;
   urgent?: true;
   pushed?: true; // nuko: the urgent call already gave its alert to APNs
+  listOnly?: true; // nuko: goes on the owner's list without a notification
   homeWidgetId?: string;
 }
 
@@ -219,6 +220,7 @@ export function compactDynamicToolOutput(
       output.sentMessage = data.sentMessage;
       if (data.urgent === true) output.urgent = true;
       if (data.pushed === true) output.pushed = true; // nuko:
+      if (data.listOnly === true) output.listOnly = true; // nuko:
     }
     // The wire carries this compact form, which clients compact again.
     const homeWidgetId = boundedId(
@@ -351,6 +353,15 @@ export function sentPushedFromToolItem(item: {
 }): boolean {
   const output = sentOutput(item);
   return output?.sentMessage !== undefined && output.pushed === true;
+}
+
+// nuko: whether a sent message only goes on the owner's list (`send_to_user` with `listOnly: true`).
+export function sentListOnlyFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): boolean {
+  const output = sentOutput(item);
+  return output?.sentMessage !== undefined && output.listOnly === true;
 }
 
 /** The thread-owned file `preview_recording_stop` stored for the agent. */
