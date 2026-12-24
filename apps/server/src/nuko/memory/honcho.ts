@@ -1,4 +1,5 @@
 import { NUKO_LEGACY_OWNER_VALUE, type ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -16,10 +17,12 @@ import {
 import { sendJson } from "./http.ts";
 import { clipMemoryText } from "./hygiene.ts";
 import { makeOutboxes } from "./outbox.ts";
+import { isOldRequest } from "./ownerRequests.ts";
 
 const Conclusions = Schema.Array(
   Schema.Struct({
     content: Schema.String,
+    created_at: Schema.optional(Schema.String),
     session_id: Schema.optional(Schema.NullOr(Schema.String)),
   }),
 );
@@ -102,16 +105,20 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
       budget,
     );
     const groups: MemoryMatch[][] = [];
+    const now = yield* Clock.currentTimeMillis;
     for (const result of results) {
       if (result._tag === "None") continue;
       groups.push(
-        result.value.map(({ content, session_id }) => {
+        result.value.map(({ content, created_at, session_id }) => {
           const bot = session_id == null ? undefined : botsBySession.get(session_id);
+          const old =
+            created_at !== undefined && isOldRequest(content, Date.parse(created_at), now);
           return {
             engine: "honcho" as const,
             memory: "shared" as const,
             ...(bot === undefined ? {} : { bot }),
             text: content,
+            ...(old ? { stale: "old status" as const } : {}),
           };
         }),
       );
