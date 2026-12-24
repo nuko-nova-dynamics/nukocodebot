@@ -7,6 +7,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { BotService } from "../../bots/BotService.ts";
 import { setupWorker } from "../../bots/BotService.testkit.ts";
 import { provideBots } from "../../bots/BotTestkit.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import { LATER_NOTICE_WAIT_MS, noticeForLater, nukoLaterNotices } from "../wakeNews.ts";
@@ -99,6 +100,28 @@ it.effect("dismissing an answer that never arrived does not say there was none",
       "waits for approval in Behest, which then sends it: do not send it again.",
     );
   }).pipe(provideBots(orchestration));
+});
+
+it.effect("the question of a card dismissed while incognito stays out of the line", () => {
+  const { orchestration, leader } = setupWorker();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const chat = yield* NukoBotChat.make({});
+    const { questionId } = yield* askAbout(chat, leader.id);
+    yield* chat.subjects.follow(follower, "subject:mail-1", { questionId, owner: "Leader" });
+    yield* addMemoryControlRule(
+      { botThreadId: leader.id, mode: "incognito", createdAtMs: 0, expiresAtMs: 60_000 },
+      sql,
+    );
+    yield* TestClock.adjust("1 second");
+    yield* chat.dismissQuestion({ threadId: leader.id, questionId });
+    yield* TestClock.adjust("1 hour");
+    for (const reader of [leader.id, follower]) {
+      const read = yield* nextTurnReads(reader);
+      assert.include(read, `a private card (questionId ${questionId})`);
+      assert.notInclude(read, question);
+    }
+  }).pipe(provideBots(orchestration), Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)));
 });
 
 it.effect("a card the Bot closed itself, or one that was answered, tells it nothing", () => {

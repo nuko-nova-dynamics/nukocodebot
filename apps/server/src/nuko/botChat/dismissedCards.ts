@@ -6,6 +6,7 @@ import { formatOwnerTime } from "../dayReview/time.ts";
 import { ownerWords } from "../owner.ts";
 import { DISMISSED_CARD_NOTICE, noticeForLater } from "../wakeNews.ts";
 import { nukoClip } from "./clip.ts";
+import { withoutHeldCards } from "./heldCards.ts";
 import type { QuestionMailState, QuestionRow } from "./store.ts";
 
 const MAY_HAVE_GONE = " Its email may have gone out: check before you send anything.";
@@ -18,13 +19,13 @@ const MAIL_TEXT: Record<QuestionMailState, string> = {
   failed: " Its email did not go out.",
 };
 
-const dismissalText = (card: QuestionRow, dismissedAt: string) => {
+const dismissalText = (card: QuestionRow, dismissedAt: string, isPrivate: boolean) => {
   const owner = ownerWords();
   const what =
     card.status === "open"
       ? "without answering it. That is neither a yes nor a no."
       : `after ${owner.their} answer to it did not reach you. Do not guess the answer.${card.mail_state === null ? "" : MAIL_TEXT[card.mail_state]}`;
-  return `${owner.Name} dismissed the card ${JSON.stringify(nukoClip(card.question, 300))} (questionId ${card.question_id}) on ${formatOwnerTime(dismissedAt)} ${what} Do not put the same question on a new card, reworded or under another subject, unless ${owner.they} ${owner.verb("asks", "ask")} for it or something new changes the decision.`;
+  return `${owner.Name} dismissed ${isPrivate ? "a private card" : `the card ${JSON.stringify(nukoClip(card.question, 300))}`} (questionId ${card.question_id}) on ${formatOwnerTime(dismissedAt)} ${what} Do not put the same question on a new card, reworded or under another subject, unless ${owner.they} ${owner.verb("asks", "ask")} for it or something new changes the decision.`;
 };
 
 export const tellBotsOfDismissal = Effect.fn("NukoBotChat.tellBotsOfDismissal")(function* (
@@ -38,11 +39,12 @@ export const tellBotsOfDismissal = Effect.fn("NukoBotChat.tellBotsOfDismissal")(
       AND json_extract(shared_json, '$.questionId') = ${card.question_id}
       AND json_extract(shared_json, '$.environmentId') IS NULL
   `;
+  const isPrivate = (yield* withoutHeldCards(sql, [card])).length === 0;
   for (const bot of new Set([card.bot_thread_id as ThreadId, ...followers.map(({ bot }) => bot)]))
     yield* noticeForLater(
       sql,
       bot,
       `${DISMISSED_CARD_NOTICE}${card.question_id}`,
-      dismissalText(card, dismissedAt),
+      dismissalText(card, dismissedAt, isPrivate),
     );
 });
