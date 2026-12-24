@@ -102,6 +102,8 @@ describe("failureDetail", () => {
       "\u001b[31m⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Tests 3 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯\u001b[39m",
       "",
       "\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m src/merge.test.ts > merge > keeps both sides",
+      "   ✓ a suite that runs beside it 24ms",
+      "   Start at  10:40:59",
       "both sides must stay",
       " ❯ src/merge.test.ts:12:3",
       "\u001b[31m\u001b[2m⎯⎯⎯⎯[1/3]⎯\u001b[22m\u001b[39m",

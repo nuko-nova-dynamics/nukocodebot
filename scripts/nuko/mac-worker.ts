@@ -394,6 +394,8 @@ const maxLineLength = 400;
 export function failureDetail(exit: string, log: string) {
   const lines = maskSecrets(log.replace(/\u001b\[[0-9;]*m/g, "")).split("\n");
   const isFailedTest = (line: string) => /^\s*FAIL\s.*\.(?:test|spec)\.[cm]?[jt]sx?\b/.test(line);
+  const isProgress = (line: string) =>
+    /^\s*(?:[✓×↓❯⎯]|(?:Test Files|Tests|Start at|Duration)\s\s)/.test(line);
   const errorByTest = new Map<string, string>();
   for (const [index, line] of lines.entries()) {
     if (!isFailedTest(line)) continue;
@@ -403,7 +405,7 @@ export function failureDetail(exit: string, log: string) {
     const endOfFailure = rest.findIndex((next) => /⎯\[\d+\/\d+\]⎯/.test(next));
     const failure = rest
       .slice(0, endOfFailure < 0 ? undefined : endOfFailure)
-      .filter((next) => next.trim() !== "" && !isFailedTest(next));
+      .filter((next) => next.trim() !== "" && !isFailedTest(next) && !isProgress(next));
     const errorAmongOutputOfParallelSuites =
       failure.find((next) => /^\s*\w*(?:Error|Failure)\b/.test(next)) ?? failure[0] ?? "";
     errorByTest.set(test, errorAmongOutputOfParallelSuites.trim());
