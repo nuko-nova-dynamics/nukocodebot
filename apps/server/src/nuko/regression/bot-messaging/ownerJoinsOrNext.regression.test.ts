@@ -322,13 +322,13 @@ describe("what the owner sends to a busy Bot", () => {
         );
       }),
     );
-  const needsTheOwnersTurn = (expected: RegExp) =>
+  const needsTheOwnersTurn = (expected: RegExp, looksAtOnce = true) =>
     withCards("a tool needs the owner's own turn", ({ delivery }) =>
       Effect.gen(function* () {
         const threads = yield* ThreadManagementService.ThreadManagementService;
         assert.isFalse((yield* nukoCallerTurn(threads, bot)).byOwner);
         assert.match(yield* nukoNeedsOwnersTurn(threads, bot, "Ask the owner."), expected);
-        yield* delivery.reconcile;
+        if (looksAtOnce) yield* delivery.reconcile;
       }),
     );
   const countsNext = /opens right after this one/;
@@ -557,6 +557,24 @@ describe("what the owner sends to a busy Bot", () => {
       starts(/already read this answer/),
       later,
       assertByOwner(byOwner),
+    ),
+  );
+
+  // Regression for #424
+  it.effect("#424 a No joins at once while the yes before it still waits for its own turn", () =>
+    story(
+      "no-overtakes-a-waiting-own-turn",
+      botWorks,
+      ownerAnswers("Create the Bot?", 0, mine),
+      joins(/Create the Bot/),
+      later,
+      needsTheOwnersTurn(countsNext, false),
+      ownerAnswers("Go on with it?", 1),
+      joins(/Go on with it/),
+      later,
+      answers(bot, "Stopped."),
+      later,
+      assertByOwner(false),
     ),
   );
 
