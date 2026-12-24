@@ -43,11 +43,13 @@ it.effect("sends a billing change to Alex with the proof, and lets a footer fix 
 );
 
 it.effect(
-  "asks what an ordered giving change does to donors, then merges it and reports back",
+  "asks what an ordered change does that only the owner decides, then follows the answer",
   () =>
     Effect.gen(function* () {
-      const check = (changesDonorCostOrGivingSwitch?: boolean) =>
-        nukoBotMergeCheckAction({ ...input, changesDonorCostOrGivingSwitch }).pipe(
+      const check = (
+        ownerOnlyEffects: typeof input.ownerOnlyEffects | ["deletes_data"] | undefined,
+      ) =>
+        nukoBotMergeCheckAction({ ...input, ownerOnlyEffects }).pipe(
           withGh(answers("convex/giving/receipts.ts")).provide,
           Effect.provideService(McpInvocationContext.McpInvocationContext, {
             environmentId: EnvironmentId.make("env-home"),
@@ -59,14 +61,14 @@ it.effect(
               Effect.succeed({ source: "pr_binding" as const, grant: { kind: "owner" as const } }),
           } as unknown as OpenWork["Service"]),
         );
-      const unsaid = yield* check();
+      const unsaid = yield* check(undefined);
       assert.isFalse(unsaid.autoMerge);
-      assert.include(unsaid.toFix?.join(" "), "changesDonorCostOrGivingSwitch");
+      assert.include(unsaid.toFix?.join(" "), "ownerOnlyEffects");
       assert.include(unsaid.next, "Do not ask Alex yet");
-      const held = yield* check(true);
+      const held = yield* check(["deletes_data"]);
       assert.isFalse(held.autoMerge);
       assert.include(held.next, "It waits for Alex");
-      const allowed = yield* check(false);
+      const allowed = yield* check(["none"]);
       assert.isTrue(allowed.autoMerge);
       assert.strictEqual(allowed.grantStatus, "owner_task");
       assert.include(allowed.next, "tell Alex afterwards in plain words what changed");
@@ -112,6 +114,21 @@ it.effect.each([
     false,
   ],
   ["two results of one run", [ci(1, "FAILURE"), ci(1, "SUCCESS")], false],
+  [
+    "one real result in each run, beside a skipped job of the same name",
+    [ci(1, "FAILURE"), ci(1, "SKIPPED"), ci(2, "SUCCESS"), ci(2, "SKIPPED")],
+    true,
+  ],
+  [
+    "two real results in the older run",
+    [ci(1, "FAILURE"), ci(1, "SUCCESS"), ci(2, "SKIPPED"), ci(2, "SUCCESS")],
+    false,
+  ],
+  [
+    "two real results in the newer run",
+    [ci(1, "FAILURE"), ci(2, "SUCCESS"), ci(2, "SUCCESS")],
+    false,
+  ],
   ["runs of different events", [ci(1, "FAILURE", { event: "push" }), ci(2, "SUCCESS")], false],
   ["a commit status by the same name", [status, ci(2, "SUCCESS")], false],
 ] as const)("reads the newest result of a check: %s", ([, nodes, merges]) =>

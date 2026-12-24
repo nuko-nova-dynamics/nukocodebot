@@ -84,6 +84,7 @@ export const input = {
   reviewRound: 1,
   openBlockers: 0,
   openShould: 0,
+  ownerOnlyEffects: ["none"] as const,
   proof: {
     checks: [{ name: "vp run check:changed", result: "passed" as const }],
     screenshots: ["https://github.com/user-attachments/assets/before-after.png"],

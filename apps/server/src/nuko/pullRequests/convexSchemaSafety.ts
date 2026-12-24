@@ -6,7 +6,7 @@
 
 import { moneyNamesIn } from "./moneyNames.ts";
 
-export type ConvexSchemaSafety = "comment_only" | "additive" | "unsafe";
+export type ConvexSchemaSafety = "comment_only" | "additive" | "additive_money" | "unsafe";
 
 type Token =
   | {
@@ -584,6 +584,7 @@ const parseDefineSchema = (tokens: ReadonlyArray<Token>): ParsedSchema | null =>
 export const classifyConvexSchemaDiff = (
   baseText: string,
   headText: string,
+  moneyAllowed = false,
 ): ConvexSchemaSafety => {
   const baseTokens = tokenize(baseText);
   const headTokens = tokenize(headText);
@@ -596,7 +597,7 @@ export const classifyConvexSchemaDiff = (
     moneyNamesIn(tokens.map(({ value }) => value).join(" "));
   const escaped = (tokens: ReadonlyArray<Token>) =>
     tokens.filter(({ kind, value }) => kind === "string" && value.includes("\\")).length;
-  if (names(headTokens) !== names(baseTokens)) return "unsafe";
+  if (!moneyAllowed && names(headTokens) !== names(baseTokens)) return "unsafe";
   if (escaped(headTokens) !== escaped(baseTokens)) return "unsafe";
 
   const baseSchema = parseDefineSchema(baseTokens);
@@ -618,7 +619,7 @@ export const classifyConvexSchemaDiff = (
     ) {
       continue;
     }
-    if (moneyNamesIn(tableName) > 0) return "unsafe";
+    if (!moneyAllowed && moneyNamesIn(tableName) > 0) return "unsafe";
 
     const baseTable = parseDefineTable(baseTableTokens);
     const headTable = parseDefineTable(headTableTokens);
