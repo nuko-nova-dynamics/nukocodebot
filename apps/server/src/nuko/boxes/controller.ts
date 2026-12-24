@@ -10,6 +10,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as Tool from "effect/ai/Tool";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -331,7 +332,9 @@ export const cloneFolder = (remoteUrl: string) => {
   return name === "" || name === "." || name === ".." ? "project" : name;
 };
 
-export const makeBoxController = (deps: BoxControllerDeps) => {
+export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
+  deps: BoxControllerDeps,
+) {
   const { sql, instabox } = deps;
   const admission = Semaphore.makeUnsafe(1);
 
@@ -499,18 +502,11 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     if (kept === null) yield* wakeFailure(row, step, detail, problems);
   });
 
-  const rowLocks = new Map<string, Semaphore.Semaphore>();
-  const oneAtATime = (id: string) => {
-    let lock = rowLocks.get(id);
-    if (lock === undefined) {
-      lock = Semaphore.makeUnsafe(1);
-      rowLocks.set(id, lock);
-    }
-    return lock.withPermits(1);
-  };
+  const rowLocks = yield* KeyedLock.make<string>();
 
   const fail = (id: string, step: string, detail: string) =>
-    oneAtATime(id)(
+    rowLocks.withLock(
+      id,
       Effect.gen(function* () {
         const row = yield* readBox(sql, id);
         if (row === undefined || row.state === "failed" || row.state === "deleted") return;
@@ -1102,7 +1098,7 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     yield* fail(id, row.state === "ready" ? "delegate" : row.step, detail);
   });
 
-  const retireNested = (id: string) => oneAtATime(id)(retireNestedNow(id));
+  const retireNested = (id: string) => rowLocks.withLock(id, retireNestedNow(id));
 
   const retireNestedNow = Effect.fn("Nuko.boxRetireNested")(function* (id: string) {
     const row = yield* readBox(sql, id);
@@ -1151,7 +1147,8 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
 
   const sweep = Effect.fn("Nuko.boxSweep")(function* () {
     for (const listed of yield* boxesIn(sql, "creating"))
-      yield* oneAtATime(listed.id)(
+      yield* rowLocks.withLock(
+        listed.id,
         Effect.gen(function* () {
           const row = yield* readBox(sql, listed.id);
           if (row?.state === "creating")
@@ -1164,7 +1161,8 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
   const retryCleanups = Effect.fn("Nuko.boxRetryCleanups")(function* () {
     for (const listed of yield* boxesIn(sql, "failed"))
       if (listed.ended_at === null)
-        yield* oneAtATime(listed.id)(
+        yield* rowLocks.withLock(
+          listed.id,
           Effect.gen(function* () {
             const row = yield* readBox(sql, listed.id);
             if (row?.state !== "failed" || row.ended_at !== null) return;
@@ -1194,6 +1192,6 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     restore,
     provision: runProvision,
   };
-};
+});
 
-export type BoxController = ReturnType<typeof makeBoxController>;
+export type BoxController = Effect.Success<ReturnType<typeof makeBoxController>>;
