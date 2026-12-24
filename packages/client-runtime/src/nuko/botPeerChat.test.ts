@@ -790,7 +790,11 @@ describe("nukoExtractPeerChat", () => {
     it("leaves out a closing text that repeats a sent message, and the note before it", () => {
       const result = "He accepts 1,200 a month.";
       expect(
-        shown(says("note", "commentary"), sent(result), says("closing", "final_answer", `${result}\n`)),
+        shown(
+          says("note", "commentary"),
+          sent(result),
+          says("closing", "final_answer", `${result}\n`),
+        ),
       ).toEqual([]);
       expect(shown(sent(result), says("more", "final_answer", "I noted the date too."))).toEqual([
         "more",
