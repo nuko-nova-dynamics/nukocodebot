@@ -414,12 +414,21 @@ export const NukoQuestionsWaiting = Schema.Struct({
       listOnly: Schema.optional(Schema.Boolean),
     }),
   ),
-  /** Newest failed-delivery card when `newest` is null, so Needs you names and can dismiss it. */
+  /** The newest answer that did not reach the Bot, for apps that do not read `failedCards`. */
   failedCard: Schema.optional(
     Schema.Struct({
       questionId: NukoBotQuestionId,
       question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
     }),
+  ),
+  failedCards: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        questionId: NukoBotQuestionId,
+        question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
+        answeredAt: IsoDateTime,
+      }),
+    ),
   ),
 });
 export type NukoQuestionsWaiting = typeof NukoQuestionsWaiting.Type;
@@ -467,6 +476,7 @@ export const NukoQuestionReplyInput = Schema.Struct({
   threadId: ThreadId,
   questionId: NukoBotQuestionId,
   text: AnswerText,
+  replyId: Schema.optional(Schema.String.check(Schema.isPattern(/^[\w-]{1,64}$/u))),
   client: NukoQuestionAnswerInput.fields.client,
 });
 export type NukoQuestionReplyInput = typeof NukoQuestionReplyInput.Type;
