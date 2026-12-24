@@ -1386,6 +1386,29 @@ it.effect("a refused batch goes out one wake at a time and holds back nothing", 
   }).pipe(provideBots(orchestration, 15_000));
 });
 
+it.effect("a wake repeated under its key after a restart is still one message", () => {
+  const orchestration = makeOrchestration();
+  const leader = orchestration.addThread("thread:repeated-wake", { botConfig: bot });
+  const layer = botLayer(orchestration);
+  const wake = Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    const text = "Box launch failed.";
+    yield* bots.wakeLinkedLaunch({
+      botThreadId: leader.id,
+      key: "nuko-box:box-1:failed",
+      text,
+      notification: { source: { kind: "system" }, outcome: "failed", summary: text },
+      ends: [],
+      urgent: true,
+    });
+  });
+  return Effect.gen(function* () {
+    yield* wake.pipe(Effect.provide(layer));
+    yield* wake.pipe(Effect.provide(Layer.fresh(layer)));
+    assert.lengthOf(orchestration.sent, 1);
+  }).pipe(Effect.provide(restartTestServices));
+});
+
 it.effect(
   "BotWakeReactor leaves Claude plugin ui.ask prompts live while still releasing model questions",
   () => {

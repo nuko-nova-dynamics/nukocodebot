@@ -9,6 +9,11 @@
 (* once under the org's box limit, and the server can restart mid-way,     *)
 (* after which the start sweep fails what the restart cut short.           *)
 (*                                                                         *)
+(* The caller is promised one message, ready or failed. The row is closed  *)
+(* (`step` running, or `ended_at`) only after the message is accepted, so  *)
+(* a stop between the two leaves a row the next start tells again, under   *)
+(* the same key.                                                           *)
+(*                                                                         *)
 (* Boot, publish and link are left out: they come before the clone and     *)
 (* fail the same way (delete, record). What decides the clone is when the  *)
 (* credential becomes usable, which shell the command runs in, and which   *)
@@ -30,7 +35,10 @@ CONSTANTS
     RetryDelete,       \* FALSE: a failed delete closes the row, so nothing tries again
     LoginShell,        \* FALSE: commands run in a non-login shell, without Secrets (Dec 10)
     WaitForCredential, \* FALSE: clone without waiting for the credential
-    KeepStderr         \* FALSE: the error drops git's exit code and stderr (Dec 11)
+    KeepStderr,        \* FALSE: the error drops git's exit code and stderr (Dec 11)
+    Promised,          \* launches whose caller's message is modeled ({} keeps the other configs small)
+    TellBeforeClose,   \* FALSE: the row is closed first, and only the running fiber tells (Dec 24)
+    KeyedWake          \* FALSE: a message sent again is a second message
 
 VARIABLES
     pc,          \* each launch's step
@@ -46,11 +54,13 @@ VARIABLES
     explained,   \* that error carries the command's exit code and stderr
     restarts,
     deleteFaults, \* failed deletes of the launch's box so far
-    closed       \* the row has ended_at: no sweep looks at it again
+    closed,      \* the row has ended_at, or step running once ready: no sweep looks at it again
+    told,        \* messages the caller got about how the launch ended (2 is too many)
+    teller       \* the fiber that ended the launch still runs, so it can tell the caller
 
 vars == <<pc, box, credAt, clock, probes, attempts, faults, cloned, cloneBlind, error,
-          explained, restarts, deleteFaults, closed>>
-others == <<restarts, deleteFaults, closed>>
+          explained, restarts, deleteFaults, closed, told, teller>>
+others == <<restarts, deleteFaults, closed, told, teller>>
 
 Steps == {"new", "refused", "probing", "cloning", "registering", "launching", "ready",
           "failed", "orphan"}
@@ -63,6 +73,9 @@ LiveBoxes == {l \in Launches : box[l]}
 
 \* Git on the box can sign in: the command sees the Secrets and the credential is ready.
 CredentialWorks(l) == LoginShell /\ l \notin BadCredential /\ clock[l] >= credAt[l]
+
+\* The row stays open until its caller is told.
+TellsFirst(l) == l \in Promised /\ TellBeforeClose
 
 TypeOK ==
     /\ pc \in [Launches -> Steps]
@@ -79,6 +92,8 @@ TypeOK ==
     /\ restarts \in 0..MaxRestarts
     /\ deleteFaults \in [Launches -> 0..MaxDeleteFaults]
     /\ closed \in [Launches -> BOOLEAN]
+    /\ told \in [Launches -> 0..2]
+    /\ teller \in [Launches -> BOOLEAN]
 
 Init ==
     /\ pc = [l \in Launches |-> "new"]
@@ -96,6 +111,8 @@ Init ==
     /\ restarts = 0
     /\ deleteFaults = [l \in Launches |-> 0]
     /\ closed = [l \in Launches |-> FALSE]
+    /\ told = [l \in Launches |-> 0]
+    /\ teller = [l \in Launches |-> TRUE]
 
 \* failOnError: the row is marked failed with its error; DeleteBox then removes the box.
 Fail(l, kind) ==
@@ -176,8 +193,9 @@ Register(l) ==
 Launch(l) ==
     /\ pc[l] = "launching"
     /\ pc' = [pc EXCEPT ![l] = "ready"]
+    /\ closed' = [closed EXCEPT ![l] = ~TellsFirst(l)]
     /\ UNCHANGED <<box, credAt, clock, probes, attempts, faults, cloned, cloneBlind, error,
-                   explained, others>>
+                   explained, restarts, deleteFaults, told, teller>>
 
 \* cleanUp: `instabox rm`. It can fail; the row then stays open and the sweep tries again
 \* (RetryDelete), until instabox deletes the box (after MaxDeleteFaults failures here).
@@ -190,20 +208,45 @@ DeleteBox(l) ==
           /\ closed' = [closed EXCEPT ![l] = ~RetryDelete]
           /\ UNCHANGED box
        \/ /\ box' = [box EXCEPT ![l] = FALSE]
-          /\ closed' = [closed EXCEPT ![l] = TRUE]
+          /\ closed' = [closed EXCEPT ![l] = ~TellsFirst(l)]
           /\ UNCHANGED deleteFaults
     /\ UNCHANGED <<pc, credAt, clock, probes, attempts, faults, cloned, cloneBlind, error,
-                   explained, restarts>>
+                   explained, restarts, told, teller>>
 
-\* A restart interrupts every launch in flight; its row stays `creating`.
+\* wake: accepted by the caller's thread, which keeps one message per key. A failure is told once
+\* its cleanup was tried. An open row is told by whoever finds it, a closed one only by its fiber.
+Tell(l) ==
+    /\ l \in Promised
+    /\ pc[l] \in {"ready", "failed"}
+    /\ pc[l] = "failed" => ~box[l] \/ deleteFaults[l] > 0
+    /\ IF TellBeforeClose THEN ~closed[l] ELSE teller[l] /\ told[l] = 0
+    /\ told' = [told EXCEPT ![l] = IF KeyedWake \/ @ = 2 THEN IF @ = 0 THEN 1 ELSE @ ELSE @ + 1]
+    /\ UNCHANGED <<pc, box, credAt, clock, probes, attempts, faults, cloned, cloneBlind, error,
+                   explained, restarts, deleteFaults, closed, teller>>
+
+\* The write after the wake: `ended_at` once the box is gone, or step running.
+Close(l) ==
+    /\ TellsFirst(l)
+    /\ pc[l] = "ready" \/ (pc[l] = "failed" /\ ~box[l])
+    /\ told[l] > 0
+    /\ ~closed[l]
+    /\ closed' = [closed EXCEPT ![l] = TRUE]
+    /\ UNCHANGED <<pc, box, credAt, clock, probes, attempts, faults, cloned, cloneBlind, error,
+                   explained, restarts, deleteFaults, told, teller>>
+
+\* A restart interrupts every launch in flight; its row stays `creating`. It also ends the fiber
+\* of a launch that ended, wherever it stood between its writes, its cleanup and its wake.
 Restart ==
     /\ restarts < MaxRestarts
     /\ restarts' = restarts + 1
     /\ pc' = [l \in Launches |->
                 IF pc[l] \in {"probing", "cloning", "registering", "launching"}
                   THEN "orphan" ELSE pc[l]]
+    \* Kept only where the row alone does not decide who is told.
+    /\ teller' = [l \in Launches |->
+                    IF l \in Promised /\ ~TellBeforeClose THEN pc[l] = "new" ELSE teller[l]]
     /\ UNCHANGED <<box, credAt, clock, probes, attempts, faults, cloned, cloneBlind, error,
-                   explained, deleteFaults, closed>>
+                   explained, deleteFaults, closed, told>>
 
 \* The start sweep fails a row a restart left `creating`, and says so; DeleteBox follows.
 Sweep(l) ==
@@ -211,10 +254,12 @@ Sweep(l) ==
     /\ pc' = [pc EXCEPT ![l] = "failed"]
     /\ error' = [error EXCEPT ![l] = "restart"]
     /\ explained' = [explained EXCEPT ![l] = TRUE]
-    /\ UNCHANGED <<box, credAt, clock, probes, attempts, faults, cloned, cloneBlind, others>>
+    /\ teller' = [teller EXCEPT ![l] = TRUE]
+    /\ UNCHANGED <<box, credAt, clock, probes, attempts, faults, cloned, cloneBlind, restarts,
+                   deleteFaults, closed, told>>
 
 Step(l) == Create(l) \/ Probe(l) \/ Clone(l) \/ Register(l) \/ Launch(l) \/ DeleteBox(l)
-           \/ Sweep(l)
+           \/ Sweep(l) \/ Tell(l) \/ Close(l)
 
 Next == Restart \/ \E l \in Launches : Step(l)
 
@@ -241,10 +286,16 @@ FailureExplained == \A l \in Launches : pc[l] = "failed" => error[l] # "none" /\
 
 WithinBoxLimit == Cardinality(LiveBoxes) <= MaxBoxes
 
+\* The caller never hears twice how one launch ended.
+ToldAtMostOnce == \A l \in Launches : told[l] <= 1
+
 (* Liveness *)
 
 \* A failed launch's box is deleted in the end, given instabox deletes after a few failures.
 FailedBoxesDeleted == \A l \in Launches : (pc[l] = "failed") ~> ~box[l]
+
+\* The caller hears how each launch it was promised a message for ended, wherever a restart falls.
+Told == \A l \in Promised : <>(told[l] > 0 \/ pc[l] = "refused")
 
 \* Every launch ends: ready, refused at the limit, or failed with its box deleted.
 Terminates == \A l \in Launches : <>(pc[l] \in Ended)
