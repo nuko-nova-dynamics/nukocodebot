@@ -452,10 +452,7 @@ export class NukoBotChat extends Context.Service<
       /** Closes an open card whose Bot was archived or removed, so it no longer holds its subject. */
       readonly retire: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
       /** The followed card ended unanswered or is gone. */
-      readonly end: (
-        question: NukoStoredQuestion,
-        closing?: NukoCardClosing,
-      ) => Effect.Effect<boolean, NukoBotChatError>;
+      readonly end: (question: NukoStoredQuestion) => Effect.Effect<boolean, NukoBotChatError>;
       /** The followed card gave way to `shared`, which this row follows now. */
       readonly refollow: (
         question: NukoStoredQuestion,
@@ -1563,8 +1560,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         ),
         Effect.mapError(unreadable),
       ),
-    end: (question, closing) =>
-      endFollowedCard(sql, question, closing).pipe(Effect.mapError(unreadable)),
+    end: (question) => endFollowedCard(sql, question).pipe(Effect.mapError(unreadable)),
     retire: (questionId) =>
       now.pipe(
         Effect.flatMap((at) =>

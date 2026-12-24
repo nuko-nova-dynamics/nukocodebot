@@ -5,7 +5,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { formatOwnerTime } from "../dayReview/time.ts";
 import { ownerWords } from "../owner.ts";
 import { DISMISSED_CARD_NOTICE, noticeForLater } from "../wakeNews.ts";
-import { type NukoCardClosing, nukoSubjectOfKey } from "./askSource.ts";
+import { nukoSubjectOfKey } from "./askSource.ts";
 import type { NukoStoredQuestion } from "./BotChatService.ts";
 import { nukoClip } from "./clip.ts";
 import { withoutHeldCards } from "./heldCards.ts";
@@ -74,17 +74,16 @@ const closingText = (
 export const endFollowedCard = Effect.fn("NukoBotChat.endFollowedCard")(function* (
   sql: SqlClient.SqlClient,
   follower: NukoStoredQuestion,
-  closing: NukoCardClosing | undefined,
 ) {
   return yield* sql.withTransaction(
     endSharedRow(sql, follower.questionId, follower.shared?.questionId ?? "").pipe(
       Effect.tap((ended) =>
-        ended && closing?.by === "bot"
+        ended && follower.closing?.by === "bot"
           ? noticeForLater(
               sql,
               follower.botThreadId,
               `nuko-card-closed:${follower.questionId}`,
-              closingText(follower, closing.reason),
+              closingText(follower, follower.closing.reason),
             )
           : Effect.void,
       ),
