@@ -1,4 +1,5 @@
 import { nukoHadSafetyStop } from "../safetyStop.ts";
+import { makePostToOwner } from "../botChat/postToOwner.ts";
 import * as ReadOutcome from "../readOutcome.ts";
 import { nukoChief, nukoIsBot } from "@t3tools/contracts";
 import {
@@ -91,7 +92,6 @@ import {
   ensureMorningBriefTable,
   isMorningBrief,
   morningBriefText,
-  morningBriefWakeText,
   recordBriefMailExtractionsFromRun,
 } from "../morningBrief.ts";
 import * as ServerConfig from "../../config.ts";
@@ -126,6 +126,7 @@ import {
   webhookEveryMs,
 } from "./routineTriggers.ts";
 import {
+  isMorningBriefRun,
   clearAwayPausePromptIfEmpty,
   commitAutoPauseWake,
   defaultPauseWhenAway,
@@ -331,6 +332,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const engine = yield* Orchestrator.OrchestratorV2;
+  const postToOwner = yield* makePostToOwner;
   const serviceScope = yield* Effect.scope;
   const events = yield* RoutineEvents.RoutineEvents;
   const random = yield* SecureRandom.SecureRandom;
@@ -955,6 +957,10 @@ const make = Effect.gen(function* () {
   const deliverWake = Effect.fn("RoutineService.deliverWake")(function* (occurrenceId: string) {
     const occurrence = yield* findOccurrence(sql, occurrenceId);
     if (occurrence === null || occurrence.wakeState !== "pending") return;
+    const brief =
+      occurrence.state === "settled" && (yield* isMorningBrief(sql, occurrence.taskId))
+        ? occurrence.resultText
+        : null;
     const owner = yield* findRoutineOwner(sql, occurrence.taskId);
     const botOutcome =
       owner === null
@@ -965,7 +971,9 @@ const make = Effect.gen(function* () {
                 errorKind: error._tag,
               }),
           });
-    if (botOutcome._tag === "unreadable") return;
+    if (botOutcome._tag === "unreadable") {
+      return brief === null ? undefined : yield* Effect.fail(botOutcome.error);
+    }
     const bot = botOutcome._tag === "present" ? botOutcome.value : null;
     if (
       owner === null ||
@@ -978,6 +986,13 @@ const make = Effect.gen(function* () {
       return;
     }
     const wakeId = occurrence.wakeId;
+    if (brief !== null) {
+      yield* postToOwner(owner.botThreadId, wakeId, brief);
+      yield* markWake(sql, occurrence, "sent");
+      yield* markHandled(sql, occurrence, DateTime.formatIso(yield* DateTime.now));
+      yield* notify;
+      return;
+    }
     yield* threads
       .sendToThread({
         projectId: bot.projectId,
@@ -1275,9 +1290,7 @@ const make = Effect.gen(function* () {
     });
     const runPromptText =
       prompts.find((message) => message.scheduledTaskId !== undefined)?.text ?? "";
-    const brief = yield* isMorningBrief(sql, occurrence.taskId).pipe(
-      Effect.orElseSucceed(() => false),
-    );
+    const brief = yield* isMorningBrief(sql, occurrence.taskId);
     const voiceCheck = yield* isVoiceCheck(sql, occurrence.taskId).pipe(
       Effect.orElseSucceed(() => false),
     );
@@ -1390,7 +1403,7 @@ const make = Effect.gen(function* () {
       result.kind === "nothing" || reported
         ? null
         : brief
-          ? morningBriefWakeText({ link, runThreadId: threadId, brief: result.text })
+          ? result.text
           : wakeText({
               link,
               runThreadId: threadId,
@@ -1417,7 +1430,7 @@ const make = Effect.gen(function* () {
             text === null
               ? null
               : brief
-                ? "Morning brief to send"
+                ? "Morning brief"
                 : result.kind === "failed"
                   ? `Routine ${title} failed`
                   : `Routine ${title} needs attention`,
@@ -1622,6 +1635,18 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
+  const retryRunWithMail = Effect.fn("RoutineService.retryRunWithMail")(function* (
+    threadId: ThreadId,
+  ) {
+    const readMail = yield* isMorningBriefRun(sql, threadId).pipe(Effect.orElseSucceed(() => true));
+    if (!readMail) return false;
+    const occurrence = yield* findOccurrenceByThread(sql, threadId).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (occurrence !== null) yield* scheduleOccurrenceRetry(new Set([occurrence.occurrenceId]));
+    return true;
+  });
+
   const handleRunSettled: RoutineService["Service"]["handleRunSettled"] = Effect.fn(
     "RoutineService.handleRunSettled",
   )(
@@ -1645,11 +1670,11 @@ const make = Effect.gen(function* () {
         yield* finish(occurrence, run, outcome, !handedOff);
       return true;
     },
-    (effect) =>
+    (effect, { threadId }) =>
       effect.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not record a routine run's end.", { cause }).pipe(
-            Effect.as(false),
+            Effect.andThen(retryRunWithMail(threadId)),
           ),
         ),
       ),

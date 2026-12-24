@@ -25,7 +25,11 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
@@ -100,6 +104,7 @@ export const makeRoutineWorld = () => {
     readonly text: string;
     readonly createdBy: string;
   }> = [];
+  const posted = new Map<string, { readonly threadId: ThreadId; readonly text: string }>();
   const deletedProjects = new Set<ProjectId>();
   /** Commands the routine service dispatched to the orchestrator. */
   const dispatched: Array<{ readonly type: string } & Record<string, unknown>> = [];
@@ -114,7 +119,7 @@ export const makeRoutineWorld = () => {
   /** Called after each launch, so a test can await one it did not start itself. */
   const onLaunch: Array<() => void> = [];
   let clock = 1;
-  /** When false, a wake send is lost before it reaches the Bot's thread. */
+  /** When false, a wake or a posted message is lost before it reaches the Bot's thread. */
   let deliverWakes = true;
   let failBotProjection = false;
   let failProjectRead = false;
@@ -354,8 +359,24 @@ export const makeRoutineWorld = () => {
       ),
   });
 
+  const eventSink = Layer.mock(EventSink.EventSinkV2)({
+    commitCommand: ({ commandId, threadId, events }) =>
+      Effect.suspend(() => {
+        if (!deliverWakes) return Effect.die(new Error("the event store is busy"));
+        const committed = !posted.has(commandId);
+        for (const event of committed ? events : []) {
+          if (event.type !== "turn-item.updated" || event.payload.type !== "dynamic_tool") continue;
+          const text = sentMessageFromToolItem(event.payload);
+          if (text !== undefined) posted.set(commandId, { threadId, text });
+        }
+        return Effect.succeed({ committed, storedEvents: [] } as never);
+      }),
+  });
+
   const dependencies = Layer.mergeAll(
     baseLaunch,
+    eventSink,
+    IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
     threadManagement,
     NodeCrypto.layer,
     Scheduler.layer,
@@ -419,6 +440,7 @@ export const makeRoutineWorld = () => {
     turnItems,
     launched,
     sent,
+    posted,
     /** Takes the next sent text, waiting for it. */
     nextSent: Queue.take(sentTexts),
     deletedProjects,
