@@ -169,8 +169,9 @@ const onlyCancelled = (checks: ReadonlyArray<CheckThen>) => {
 };
 
 const WANTS_MORE_AFTER_IT =
-  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b|\b(?:deploy|release|publish|roll ?out|production)/iu;
-const WANTS_THE_MERGE = /\bmerge\b/iu;
+  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b/iu;
+const ONLY_WANTS_THE_MERGE =
+  /^\s*(?:(?:if|once|when)\b[^.;,\n]*,\s*)?merge(?:\s+(?!and\b|then\b)[^\s.;,]+){1,3}\s*\.?\s*$/iu;
 
 function replayWakes(
   file: string,
@@ -319,7 +320,18 @@ function replayWakes(
       const read = readsOf(wake.thread, since, started).find(({ input, output }) => {
         if (!String(input).includes(worker)) return false;
         const result = (JSON.parse(output) as { structuredContent?: ThreadRead }).structuredContent;
-        return result !== undefined && holdsTheEnd(result, run);
+        const { beforePosition, afterPosition, itemId } = JSON.parse(String(input)) as {
+          beforePosition?: number;
+          afterPosition?: number;
+          itemId?: string;
+        };
+        return (
+          result !== undefined &&
+          beforePosition == null &&
+          itemId == null &&
+          (afterPosition == null || result.hasMore === false) &&
+          holdsTheEnd(result, run)
+        );
       });
       if (read === undefined) return undefined;
       return read.at <= wake.at
@@ -469,7 +481,7 @@ function replayWakes(
           return [{ kind: `${kind}, merged, wants more after it`, fate: "wake" }];
         if (over)
           return [
-            WANTS_THE_MERGE.test(checkBack.note)
+            ONLY_WANTS_THE_MERGE.test(checkBack.note)
               ? {
                   kind: `${kind}, already merged or closed`,
                   fate: "never",
@@ -560,6 +572,7 @@ interface ThreadRead {
     readonly ordinal: number;
     readonly status: string;
   }>;
+  readonly hasMore?: boolean;
   readonly items?: ReadonlyArray<{
     readonly position: number;
     readonly runId: string | null;

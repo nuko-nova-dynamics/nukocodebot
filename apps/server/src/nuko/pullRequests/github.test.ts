@@ -574,7 +574,7 @@ it.effect("reads whether every check on a pull request's head commit has finishe
               repository: {
                 pullRequest: {
                   state: "OPEN",
-                  commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] },
+                  commits: { nodes: [{ commit: { oid: HEAD_1, statusCheckRollup: rollup } }] },
                 },
               },
             },
@@ -648,5 +648,31 @@ it.effect("reads whether every check on a pull request's head commit has finishe
     assert.deepStrictEqual(yield* results("SUCCESS", "CANCELLED"), ["SUCCESS", null]);
     assert.deepStrictEqual(yield* results("FAILURE", "CANCELLED"), ["FAILURE", null]);
     assert.deepStrictEqual(yield* results("CANCELLED"), ["SUCCESS", at]);
+
+    const pageOf = (hasNextPage: boolean, ...nodes: ReadonlyArray<unknown>) => ({
+      ...contexts({ CANCELLED: 1, SUCCESS: 1 }),
+      pageInfo: { hasNextPage, endCursor: hasNextPage ? "next" : null },
+      nodes,
+    });
+    const paged = yield* pullRequestProgress("https://github.com/acme/app/pull/12").pipe(
+      Effect.provideService(NukoGh, {
+        run: (args) =>
+          args.includes("after=next")
+            ? Effect.succeed(
+                JSON.stringify({
+                  data: {
+                    repository: {
+                      object: { statusCheckRollup: { contexts: pageOf(false, run(1, "SUCCESS")) } },
+                    },
+                  },
+                }),
+              )
+            : answer({
+                state: "FAILURE",
+                contexts: pageOf(true, run(2, "CANCELLED")),
+              }).run(),
+      }),
+    );
+    assert.strictEqual(paged.checks, "SUCCESS");
   }),
 );

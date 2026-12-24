@@ -35,6 +35,7 @@ const threadRead = (over: { readonly run?: string; readonly cut?: boolean } = {}
       { position: 7, runId: RUN, type: "assistant_message", textTruncated: over.cut === true },
       { position: 6, runId: RUN, type: "user_message", textTruncated: false },
     ],
+    hasMore: true,
   },
 });
 
@@ -151,10 +152,16 @@ describe("news that waits in a Bot's queue", () => {
 
 // Regression for #190
 it("#190 a read holds an answer only when that turn is the newest, over, and read to its end", () => {
-  const holds = (read: object) =>
-    nukoReadHoldsTheEnd(JSON.stringify(read), worker, RunId.make(RUN));
+  const holds = (read: object, input = {}) =>
+    nukoReadHoldsTheEnd(
+      { input: JSON.stringify(input), output: JSON.stringify(read) },
+      worker,
+      RunId.make(RUN),
+    );
   assert.isTrue(holds(threadRead()));
   assert.isFalse(holds(threadRead({ cut: true })));
   assert.isFalse(holds(threadRead({ run: "next" })));
+  assert.isFalse(holds(threadRead(), { beforePosition: 9 }));
+  assert.isFalse(holds(threadRead(), { afterPosition: 2 }));
   assert.isFalse(holds({ structuredContent: { thread: { threadId: worker } } }));
 });

@@ -19,21 +19,42 @@ const ThreadRead = Schema.Struct({
         textTruncated: Schema.Boolean,
       }),
     ),
+    hasMore: Schema.Boolean,
   }),
 });
+const ReadInput = Schema.fromJsonString(
+  Schema.Struct({
+    beforePosition: Schema.optional(Schema.Unknown),
+    afterPosition: Schema.optional(Schema.Unknown),
+    itemId: Schema.optional(Schema.Unknown),
+  }),
+);
+const decodeInput = Schema.decodeUnknownOption(ReadInput);
 const decodeRead = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadRead));
 
 const newestOf = <A>(all: ReadonlyArray<A>, place: (one: A) => number) =>
   all.toSorted((left, right) => place(right) - place(left))[0];
 
-export const nukoReadHoldsTheEnd = (output: string, worker: ThreadId, runId: RunId) =>
+const readsUpToTheEnd = (input: string, hasMore: boolean) =>
+  Option.match(decodeInput(input), {
+    onNone: () => false,
+    onSome: ({ beforePosition, afterPosition, itemId }) =>
+      beforePosition == null && itemId == null && (afterPosition == null || !hasMore),
+  });
+
+export const nukoReadHoldsTheEnd = (
+  { input, output }: { readonly input: string; readonly output: string },
+  worker: ThreadId,
+  runId: RunId,
+) =>
   Option.match(decodeRead(output), {
     onNone: () => false,
-    onSome: ({ structuredContent: { thread, recentRuns, items } }) => {
+    onSome: ({ structuredContent: { thread, recentRuns, items, hasMore } }) => {
       const run = newestOf(recentRuns, ({ ordinal }) => ordinal);
       const last = newestOf(items, ({ position }) => position);
       return (
         thread.threadId === worker &&
+        readsUpToTheEnd(input, hasMore) &&
         run?.runId === runId &&
         run.status === "completed" &&
         last?.runId === runId &&
@@ -52,19 +73,23 @@ export const nukoBotReadTheEnd = Effect.fn("Nuko.botReadTheEnd")(function* (
   runId: RunId,
   nowMs: number,
 ) {
-  const reads = yield* sql<{ readonly output: string | null }>`
-    SELECT json_extract(item.payload_json, '$.output') AS output
+  const reads = yield* sql<{ readonly input: string | null; readonly output: string | null }>`
+    SELECT json_extract(item.payload_json, '$.input') AS input,
+      json_extract(item.payload_json, '$.output') AS output
     FROM orchestration_v2_projection_turn_items AS item
     JOIN orchestration_v2_projection_runs AS reader ON reader.run_id = item.run_id
     WHERE item.thread_id = ${botThreadId} AND item.type = 'dynamic_tool'
       AND item.status = 'completed'
       AND item.updated_at >= ${DateTime.formatIso(DateTime.makeUnsafe(nowMs - LOOK_BACK_MS))}
-      AND reader.status IN ('running', 'waiting', 'completed')
+      AND reader.status = 'completed'
       AND json_extract(item.payload_json, '$.toolName') LIKE '%t3_thread_read'
       AND instr(item.payload_json, ${runId}) > 0
     ORDER BY item.updated_at DESC
   `;
-  return reads.some(({ output }) => output !== null && nukoReadHoldsTheEnd(output, worker, runId));
+  return reads.some(
+    ({ input, output }) =>
+      input !== null && output !== null && nukoReadHoldsTheEnd({ input, output }, worker, runId),
+  );
 });
 
 const WakeKey = Schema.fromJsonString(

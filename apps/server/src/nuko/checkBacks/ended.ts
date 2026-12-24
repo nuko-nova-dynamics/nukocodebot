@@ -6,8 +6,9 @@ import { noticeFate, type NoticeFate, nukoMergedPullRequestItself } from "../wak
 import type { CheckBackRecord } from "./store.ts";
 
 const WANTS_MORE_AFTER_IT =
-  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b|\b(?:deploy|release|publish|roll ?out|production)/iu;
-const WANTS_THE_MERGE = /\bmerge\b/iu;
+  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b/iu;
+const ONLY_WANTS_THE_MERGE =
+  /^\s*(?:(?:if|once|when)\b[^.;,\n]*,\s*)?merge(?:\s+(?!and\b|then\b)[^\s.;,]+){1,3}\s*\.?\s*$/iu;
 
 export const nukoWantsMoreAfterMerge = (note: string) => WANTS_MORE_AFTER_IT.test(note);
 
@@ -30,5 +31,5 @@ export const nukoCheckBackFate = Effect.fn("Nuko.checkBackFate")(function* (
       row.createdAt,
     ).pipe(Effect.orElseSucceed(() => false)));
   if (!over) return "wake";
-  return noticeFate({ known: WANTS_THE_MERGE.test(row.note), canWait: true });
+  return noticeFate({ known: ONLY_WANTS_THE_MERGE.test(row.note), canWait: true });
 });
