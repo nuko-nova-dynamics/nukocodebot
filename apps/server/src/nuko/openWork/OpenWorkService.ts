@@ -1904,7 +1904,7 @@ const make = Effect.gen(function* () {
                 : sentAtMs;
               const atMs = ownerMessageWithholdsMerge(message.text)
                 ? sentAtMs
-                : (answeredAtMs ?? startMs);
+                : (answeredAtMs ?? sentAtMs);
               return {
                 id: message.id,
                 threadId,
@@ -1912,6 +1912,7 @@ const make = Effect.gen(function* () {
                 atMs,
                 sentAtMs,
                 isCardAnswer,
+                isTimeKnown: answeredAtMs !== undefined,
                 text: message.text,
                 chat,
                 isPrivate: isPrivate(message) || turnRunIds.some((id) => privateRunIds.has(id)),

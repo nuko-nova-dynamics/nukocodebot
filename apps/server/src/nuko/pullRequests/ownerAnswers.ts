@@ -26,6 +26,7 @@ export interface OwnerMessage {
   readonly atMs: number;
   readonly sentAtMs: number;
   readonly isCardAnswer: boolean;
+  readonly isTimeKnown: boolean;
   readonly text: string;
   readonly chat?: string | undefined;
   readonly isPrivate: boolean;
@@ -73,7 +74,8 @@ export const decideByOwnerAnswers = (
     const refuses = ownerMessageWithholdsMerge(message.text);
     const isKnownElsewhere = means === "otherJob" && job !== undefined && isOtherJob(job);
     const isElsewhere = isKnownElsewhere || (means === "otherJob" && !refuses);
-    const isAllowed = means === "allows" && ownerMessageMayAllowMerge(message.text);
+    const isAllowed =
+      means === "allows" && message.isTimeKnown && ownerMessageMayAllowMerge(message.text);
     if (allows?.isCardAnswer === true && !isKnownElsewhere && nukoTakesBack(message)) {
       holds = heldBeforeTheYes;
       allows = undefined;
@@ -83,7 +85,7 @@ export const decideByOwnerAnswers = (
       holds.push(message);
       allows = undefined;
     } else if (isAllowed && holds.every(({ atMs }) => atMs < message.atMs)) {
-      heldBeforeTheYes = holds;
+      heldBeforeTheYes = [...(allows?.isCardAnswer === true ? heldBeforeTheYes : []), ...holds];
       holds = [];
       allows = message;
     }

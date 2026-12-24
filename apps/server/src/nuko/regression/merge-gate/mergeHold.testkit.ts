@@ -224,8 +224,14 @@ export const makeHoldWorld = () => {
       openOwnTurn: () => Effect.succeed(false),
     },
   } as unknown as NukoBotChat["Service"];
-  const taps = (question: string, turn: string, text: string, tappedAtMs: number, atMs: number) => {
-    tapped.set(question, tappedAtMs);
+  const taps = (
+    question: string,
+    turn: string,
+    text: string,
+    tappedAtMs: number | undefined,
+    atMs: number,
+  ) => {
+    if (tappedAtMs !== undefined) tapped.set(question, tappedAtMs);
     return says("owner", harbor, turn, text, atMs, {
       id: MessageId.make(`nuko-question-answer:${question}`),
     });

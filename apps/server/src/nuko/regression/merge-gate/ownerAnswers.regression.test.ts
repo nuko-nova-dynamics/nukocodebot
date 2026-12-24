@@ -415,11 +415,12 @@ it.effect("d991b7afd64 an older message still in the queue is not taken for the 
 it.effect("d991b7afd64 a card's yes counts from the tap, and later words take it back", () =>
   Effect.gen(function* () {
     const yes = "> Merge the checkout totals?\n>\n> A. Yes, merge it\n\nA";
-    const status = (tappedAtMs: number, later?: string) =>
+    const status = (tappedAtMs: number | undefined, later?: string, yeses = 1) =>
       ordered((world) =>
         Effect.gen(function* () {
           yield* world.says("owner", harbor, "turn-3", REFUSAL, pm(5));
-          yield* world.taps("card", "turn-4", yes, tappedAtMs, pm(6));
+          for (let nth = 0; nth < yeses; nth += 1)
+            yield* world.taps(`card-${nth}`, `turn-4-${nth}`, yes, tappedAtMs, pm(6, nth));
           if (later !== undefined) yield* world.says("owner", harbor, "turn-5", later, pm(7));
           yield* wakes(world);
           const read = reading({ [REFUSAL]: { means: "holds" }, [yes]: { means: "allows" } });
@@ -429,6 +430,8 @@ it.effect("d991b7afd64 a card's yes counts from the tap, and later words take it
     assert.strictEqual(yield* status(pm(5, 30)), "owner_task");
     assert.strictEqual(yield* status(pm(4, 30)), "withheld");
     assert.strictEqual(yield* status(pm(5, 30), "Actually, cancel that."), "withheld");
+    assert.strictEqual(yield* status(pm(5, 30), "Actually, cancel that.", 2), "withheld");
+    assert.strictEqual(yield* status(undefined), "withheld");
   }),
 );
 
