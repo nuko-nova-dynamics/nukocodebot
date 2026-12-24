@@ -9,6 +9,7 @@ import {
   nukoWaitsAfterRestart,
   nukoWaitsNotice,
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
+import { nukoPausedQueueNotices, nukoWaitsInPausedQueue } from "../nuko/pausedQueue.ts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
@@ -2035,7 +2036,12 @@ function uniqueSessions(
 }
 
 const nukoWithoutWorkspaceHold = (run: OrchestrationV2Run): OrchestrationV2Run => {
-  const { nukoWorkspaceHeld: _workspace, nukoHeldByRestart: _restart, ...rest } = run;
+  const {
+    nukoWorkspaceHeld: _workspace,
+    nukoHeldByRestart: _restart,
+    nukoHeldSince: _since,
+    ...rest
+  } = run;
   return rest;
 }; // nuko: separates workspace holds from holds the user set
 
@@ -2044,9 +2050,14 @@ const nukoClearedQueueHold = (run: OrchestrationV2Run): OrchestrationV2Run => ({
   queueHeld: false,
 }); // nuko: releasing any hold also clears the workspace reason
 
-const nukoManualQueueHold = (run: OrchestrationV2Run): OrchestrationV2Run => ({
+const nukoManualQueueHold = (run: OrchestrationV2Run, at?: DateTime.Utc): OrchestrationV2Run => ({
   ...nukoWithoutWorkspaceHold(run),
   queueHeld: true,
+  ...(at !== undefined && (run.queueHeld !== true || run.nukoWorkspaceHeld === true)
+    ? { nukoHeldSince: DateTime.formatIso(at) }
+    : run.nukoHeldSince === undefined
+      ? {}
+      : { nukoHeldSince: run.nukoHeldSince }),
 }); // nuko: a user or provider hold replaces a workspace hold
 
 function rootProviderThreadsForProvider(
@@ -3472,7 +3483,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: nukoManualQueueHold(run), // nuko:
+              payload: nukoManualQueueHold(run, now), // nuko:
             })),
         );
         return unheld.length > 0;
@@ -3762,7 +3773,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               occurredAt: now,
               payload: busyWorkspaceSession // nuko:
                 ? { ...run, queueHeld: true, nukoWorkspaceHeld: true as const }
-                : nukoManualQueueHold(run),
+                : nukoManualQueueHold(run, now), // nuko:
             })),
         );
         if (busyWorkspaceSession) yield* nukoArmWorkspaceHoldTimer(threadId); // nuko:
@@ -17547,7 +17558,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             runId: run.id,
             providerInstanceId: run.providerInstanceId,
             occurredAt: input.now,
-            payload: nukoManualQueueHold(run),
+            payload: nukoManualQueueHold(run, input.now), // nuko:
           });
         }
         continue;
@@ -17558,7 +17569,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: input.now,
-        payload: nukoManualQueueHold(run), // nuko:
+        payload: nukoManualQueueHold(run, input.now), // nuko:
       });
     }
     const pullRequests = thread.pullRequests ?? [];
@@ -21938,6 +21949,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         logged,
       );
   };
+  // nuko: a Bot whose own queue is on hold hears nothing: a turn there would release what Stop holds
+  const nukoSayQueuePaused = Effect.fn("Orchestrator.nukoSayQueuePaused")(
+    function* (threadId: ThreadId, since: string) {
+      const notices = yield* threadDispatch.withLock(
+        threadId,
+        Effect.gen(function* () {
+          const { runs, thread } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+            runStatuses: ["queued"],
+            includeLatestExecutedRun: true,
+          });
+          const messages = yield* projectionStore.getMessagesById(
+            threadId,
+            runs.map((queued) => queued.userMessageId),
+          );
+          const queued = queuedRunsInDeliveryOrder({ runs, messages: [...messages.values()] });
+          return nukoPausedQueueNotices(thread, queued, messages, latestExecutedRun(runs), since);
+        }),
+      );
+      for (const notice of notices)
+        yield* threadDispatch.withLock(
+          notice.threadId,
+          Effect.gen(function* () {
+            const held = yield* projectionStore.getHeldQueuedRuns(notice.threadId);
+            if (!held.some(nukoWaitsInPausedQueue)) yield* nukoTellBot(notice);
+          }),
+        );
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not say that a paused queue holds a message", { cause }),
+    ),
+  );
   // Only these reactions tell a parent about its child before a restart; a dropped one leaves its task running.
   const updateDelegatedParentTask = Effect.fn("Orchestrator.updateDelegatedParentTask")(function* (
     childThreadId: ThreadId,
@@ -21976,6 +22018,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (stored.event.type !== "run.updated") return;
       const threadId = stored.event.threadId;
       const run = stored.event.payload;
+      const nukoSince = nukoWaitsInPausedQueue(run) ? run.nukoHeldSince : undefined; // nuko:
+      if (nukoSince !== undefined) yield* nukoSayQueuePaused(threadId, nukoSince); // nuko:
       // Take parent and child locks sequentially, never nested: delegation holds the parent
       // while writing child events, so nesting parent inside child would invert the order.
       // The keyed semaphores are neither reentrant nor deadlock-aware.
@@ -22452,7 +22496,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       runId: run.id,
                       providerInstanceId: run.providerInstanceId,
                       occurredAt: now,
-                      payload: { ...nukoManualQueueHold(run), nukoHeldByRestart: true as const }, // nuko:
+                      payload: {
+                        ...nukoManualQueueHold(run),
+                        nukoHeldByRestart: true as const,
+                      }, // nuko:
                     })),
                 );
                 return;

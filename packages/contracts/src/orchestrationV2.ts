@@ -1016,6 +1016,7 @@ export const OrchestrationV2Run = Schema.Struct({
   ), // nuko: why an agent's message had to queue, told to its sender
   nukoAutoBotReply: Schema.optional(Schema.Literal(true)), // nuko: a Bot's turn sent it by itself
   nukoHeldByRestart: Schema.optional(Schema.Literal(true)), // nuko: held by a restart, not by a person
+  nukoHeldSince: Schema.optional(Schema.String), // nuko: the same for all runs of one hold
   nukoExecutionCwd: Schema.optional(Schema.String), // nuko: where the run's turn started
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
