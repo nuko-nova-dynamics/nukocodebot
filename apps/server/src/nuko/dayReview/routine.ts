@@ -153,9 +153,8 @@ const peerLinkedReader = (input: {
           threadId: ThreadId.make(threadId),
           view: "messages",
           limit: 100,
-          runLimit: 1,
           maxCharsPerItem: 20_000,
-          ...(beforePosition === undefined ? {} : { beforePosition }),
+          ...(beforePosition === undefined ? { runLimit: 50 } : { beforePosition }),
         })
         .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
   };

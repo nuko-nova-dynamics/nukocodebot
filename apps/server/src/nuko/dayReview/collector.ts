@@ -825,6 +825,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
   );
   const readBotChat = Effect.fnUntraced(function* (threadId: string) {
     const items: Array<LinkedItem> = [];
+    const turnEnds = new Map<string | null, number>();
     let before: number | undefined;
     while (true) {
       const read: Option.Option<OrchestratorMcpThreadReadResult> = yield* withinBudget(
@@ -840,12 +841,19 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       );
       if (recent.some((entry) => isOwnersOwn(entry) && entry.textTruncated)) return null;
       items.push(...recent);
+      for (const run of read.value.recentRuns.toSorted((a, b) => b.ordinal - a.ordinal)) {
+        const ended = run.completedAt === null ? Infinity : Date.parse(run.completedAt);
+        const end = Math.max(turnEnds.get(run.runId) ?? 0, ended);
+        for (const runId of [run.runId, run.nukoContinuesRunId ?? run.runId])
+          turnEnds.set(runId, Math.max(turnEnds.get(runId) ?? 0, end));
+      }
       if (earlierPosition == null || recent.length < read.value.items.length) {
         const byRun = Map.groupBy(items, ({ runId }) => runId);
         return items.flatMap((entry) =>
           saidIn([entry]).map((said) => ({
             ...said,
             turnEnd: Math.max(
+              turnEnds.get(entry.runId) ?? 0,
               ...(entry.runId === null ? [entry] : (byRun.get(entry.runId) ?? [])).map(
                 ({ updatedAt }) => Date.parse(updatedAt),
               ),
