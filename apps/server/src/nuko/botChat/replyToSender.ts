@@ -682,13 +682,26 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         silentlyWaiting,
         question: open.at(-1)?.originRunId,
       });
-      const early = (byQuestion ? askingRuns.map((run) => run.originRunId) : [undefined]).map(
+      const early = (
+        byQuestion || silentlyWaiting ? askingRuns.map((run) => run.originRunId) : [undefined]
+      ).map(
         (question) => nukoUnsentAnswerNotice({ ...about, stillWorking: true, question }).messageId,
       );
-      const { messages: told } = yield* threads.getThreadRecords(bot.id, ["messages"], {
-        messageIds: [notice.messageId, ...early],
+      const silent = askingRuns.map(
+        ({ originRunId: question }) =>
+          nukoUnsentAnswerNotice({
+            ...about,
+            stillWorking: false,
+            silentlyWaiting: true,
+            question,
+          }).messageId,
+      );
+      const { messages: noted } = yield* threads.getThreadRecords(bot.id, ["messages"], {
+        messageIds: [notice.messageId, ...early, ...silent],
       });
-      if (told.some(({ id }) => id === notice.messageId)) return;
+      if (noted.some(({ id }) => id === notice.messageId)) return;
+      if ((stillWorking || silentlyWaiting) && noted.length > 0) return;
+      const told = noted.filter(({ id }) => !silent.includes(id));
       const runsOf = (notes: ReadonlyArray<Pick<OrchestrationV2ConversationMessage, "runId">>) =>
         notes.flatMap(({ runId: noteRun }) => (noteRun === null ? [] : [noteRun]));
       const noteRunIds = runsOf(told);

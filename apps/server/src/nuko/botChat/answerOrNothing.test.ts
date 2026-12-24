@@ -366,6 +366,45 @@ describe("a Bot that waits for work another Bot handed on", () => {
     ),
   );
 
+  const nico = { botThreadId: chief, originRunId: RunId.make("run-nico") };
+  const kinds = { silent: "-silent", working: "-working", held: "" } as const;
+  const reminder = (kind: keyof typeof kinds) =>
+    `nuko-list-only:shared-turn${kinds[kind]}:${report}/${nico.originRunId}:${chief}`;
+  it.effect.each([
+    { first: "silent", next: "working", sent: 0 },
+    { first: "working", next: "silent", sent: 0 },
+    { first: "silent", next: "held", sent: 1 },
+  ] as const)("costs its Bot $sent more after $first, then $next", ({ first, next, sent }) =>
+    Effect.gen(function* () {
+      const turn = world({
+        messages: [
+          { ...continuePrompt, runId },
+          ...(next === "silent" ? [] : [fromOwner, answer("Friday, and it is filed.")]),
+        ],
+        runs: [
+          {
+            id: runId,
+            status: "completed",
+            userMessageId: continuePrompt.id,
+            nukoVisibility: next === "silent" ? "private" : "owner",
+            nukoAskingRuns: [nico],
+          },
+        ],
+        background:
+          next === "working" ? [{ taskId: "task-build", kind: "command", awaited: true }] : [],
+        toldBot: [
+          { threadId: report, messageId: reminder(first), nukoAskingRuns: [nico] } as never,
+        ],
+      });
+      yield* reply(turn.threads);
+      assert.deepEqual(
+        turn.toldBot.map(({ messageId }) => String(messageId)),
+        [reminder(first), ...(sent === 0 ? [] : [reminder(next)])],
+      );
+      assert.lengthOf(turn.sent, 0);
+    }),
+  );
+
   const told = (toolCall: Fake) =>
     world({
       messages: [
