@@ -66,6 +66,7 @@ import {
 } from "./askSource.ts";
 import { ARCHIVED_BOT_REASON, endFollowedCard, tellBotsOfDismissal } from "./dismissedCards.ts";
 import { withholdIncognitoAnswer, withoutHeldCards } from "./heldCards.ts";
+import { ensureRuleCopies, makeRuleCopies } from "./ruleCopies.ts";
 import { nukoStartingVoice, nukoVoicePath } from "../voice/store.ts";
 import { ownerWords } from "../owner.ts";
 import {
@@ -239,6 +240,7 @@ export class NukoBotChat extends Context.Service<
     readonly decide: (
       input: NukoProposalDecideInput,
     ) => Effect.Effect<NukoInstructionsProposal, NukoBotChatError>;
+    readonly forgetRetiredRules: Effect.Effect<void>;
     /**
      * Stores a question card for the owner and returns its id. A Bot that asks an open question again
      * gets that card back; `drawn` says the chat already shows it, so the result must not draw a
@@ -644,12 +646,6 @@ const parseShared = (json: string | null): NukoInstructionsProposal["shared"] =>
   }
 };
 
-export const nukoSharedRuleText = (added: ReadonlyArray<string>) =>
-  added
-    .map((line) => line.trim())
-    .filter((line) => line !== "")
-    .join(" ");
-
 const parseList = <T>(json: string | null): T[] => {
   if (json === null) return [];
   try {
@@ -1008,6 +1004,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const layoutLock = yield* Semaphore.make(1);
   const memory = yield* Effect.serviceOption(BotMemory.BotMemory);
   yield* ensureBotChatTables(sql);
+  yield* ensureRuleCopies(sql, settings.hindsight?.shared);
   yield* ensureUserDeliveryOutboxTable(sql).pipe(Effect.ignore);
   yield* ensureSidebarLayoutTable(sql);
 
@@ -1224,33 +1221,16 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(Effect.mapError(unreadable));
     }
     if (status === "applied" && row.for_all_bots === 1) {
-      const shared = yield* shareRule(row);
+      const shared = yield* ruleCopies
+        .share(row)
+        .pipe(Effect.catch((error) => Effect.succeed({ saved: false, note: error.message })));
       yield* recordProposalShared(sql, row.proposal_id, shared).pipe(Effect.ignore);
+      yield* Effect.forkDetach(ruleCopies.forgetRetired);
     }
     yield* notify(input.threadId);
     const decided = yield* findProposal(sql, row.proposal_id).pipe(Effect.mapError(unreadable));
     return proposalOf(decided ?? row);
   });
-
-  const shareRule = (row: ProposalRow) => {
-    const text = nukoSharedRuleText(lineDiff(lines(row.base_text), lines(row.proposed_text)).added);
-    if (text === "") {
-      return Effect.succeed({ saved: false, note: "The change adds no line to share." });
-    }
-    return Option.match(memory, {
-      onNone: () =>
-        Effect.succeed({ saved: false, note: "Shared memory is not configured on this server." }),
-      onSome: (bots) =>
-        bots.share(ThreadId.make(row.bot_thread_id), text).pipe(
-          Effect.map((receipt) =>
-            receipt.hindsightBank === undefined
-              ? { saved: true, note: "queued; Graphiti saves it in the background." }
-              : { saved: true },
-          ),
-          Effect.catch((error) => Effect.succeed({ saved: false, note: error.message })),
-        ),
-    });
-  };
 
   const askUnlocked = Effect.fn("NukoBotChat.ask")(function* (
     input: Parameters<NukoBotChat["Service"]["ask"]>[0],
@@ -1947,12 +1927,19 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       return yield* failure("That memory is not this Bot's.");
     }
     if (row.status === "removed") return saveOf(row);
+    const next = yield* removeSave(row);
+    yield* notify(input.threadId);
+    return next;
+  });
+
+  const removeSave = Effect.fn("NukoBotChat.removeSave")(function* (row: SaveRow) {
     const saved = {
       saveId: row.save_id,
       bot: ThreadId.make(row.bot_thread_id),
       memory: row.memory,
       text: row.text,
       hindsightBank: row.hindsight_bank ?? undefined,
+      hindsightDocument: row.hindsight_document ?? undefined,
     };
     const already = new Set(parseList<EngineName>(row.removed_json));
     const destinations = parseList<EngineName>(row.destinations_json).filter(
@@ -2000,8 +1987,15 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       yield* removeMemoryExpiryBySaveId(row.save_id).pipe(Effect.ignoreCause({ log: true }));
       yield* dropRecallPromotionClaim(saved.bot, row.text).pipe(Effect.ignoreCause({ log: true }));
     }
-    yield* notify(input.threadId);
     return next;
+  });
+
+  const ruleCopies = makeRuleCopies({
+    sql,
+    memory,
+    hindsightBank: settings.hindsight?.shared,
+    destinations: engines.flatMap(({ name, forget }) => (forget === undefined ? [] : [name])),
+    removeSave,
   });
 
   const recordSeen = Effect.fn("NukoBotChat.recordSeen")(function* (
@@ -2072,6 +2066,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }),
     instructionsChanged,
     decide,
+    forgetRetiredRules: ruleCopies.forgetRetired,
     newSaveId: newId,
     recordSave,
     undo,
