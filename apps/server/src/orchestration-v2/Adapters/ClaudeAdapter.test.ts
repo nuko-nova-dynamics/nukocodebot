@@ -6049,6 +6049,104 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("nuko: gives back the room of a mid-turn message that a safety stop removed", () =>
+    Effect.gen(function* () {
+      const { h, stop, reply, nextPrompt } = yield* makeSafetyHarness();
+      const turn = yield* h.startTurn("Send the note.");
+      yield* nextPrompt;
+      const used = () =>
+        h.lastProviderThread().nativeMetadata?.claudeAttachmentBudget?.bytesUsed ?? 0;
+      yield* h.steerTurn(turn, "x".repeat(50_000));
+      yield* nextPrompt;
+      const source_uuid = h.claude.promptUuid(1);
+      yield* stop(
+        [
+          ...stepTaken,
+          attached("steer", { type: "queued_command", commandMode: "prompt", source_uuid }),
+        ],
+        step,
+      );
+      assert.include(yield* nextPrompt, "ask for it again");
+      assert.equal((yield* reply()).status, "completed");
+      assert.isAbove(used(), 0);
+      assert.isBelow(used(), 50_000);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("nuko: keeps text removed at a compaction out of the session for good", () =>
+    Effect.gen(function* () {
+      const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness();
+      const fileSystem = yield* FileSystem.FileSystem;
+      yield* send("Send the note.");
+      const compactMetadata = {
+        trigger: "auto",
+        preservedMessages: { anchorUuid: "summary", uuids: ["call", "result"] },
+      };
+      yield* stop(
+        [
+          ...stepTaken,
+          { ...boundary, compactMetadata },
+          said("summary", { isCompactSummary: true }),
+        ],
+        step,
+      );
+      yield* nextPrompt;
+      const reopened = h.claude.latestOptions();
+      assert.equal(reopened?.resumeSessionAt, "summary");
+      const home = String(reopened?.env?.CLAUDE_CONFIG_DIR);
+      const saved = yield* fileSystem.readFileString(
+        `${home}/projects/-workspace/${NATIVE_SESSION}.jsonl`,
+      );
+      const rows = saved
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.deepEqual(rows.find(({ uuid }) => uuid === "boundary").compactMetadata, {
+        trigger: "auto",
+      });
+      assert.lengthOf(rows, 6 + refusal().length);
+      assert.equal((yield* reply()).status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("nuko: a refusal in a cancelled wake does not stop the next one", () =>
+    Effect.gen(function* () {
+      const { h, send, reply } = yield* makeSafetyHarness();
+      const second = { taskId: "task-second", toolUseId: "tool-second" };
+      yield* send("Run both in the background.");
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h),
+        wakeTaskStarted,
+        F.taskStarted({
+          ...second,
+          description: "Second build",
+          isBackgrounded: true,
+          taskType: "local_bash",
+        }),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+      yield* h.claude.emitAll([wakeNotification, F.init()]);
+      const cancelled = yield* h.awaitContinuation(1);
+      yield* cancelled.onRunEndedWithoutStarting!();
+      yield* h.claude.emitAll(refusedTurn);
+      yield* h.claude.emitAll([
+        F.taskNotification({ ...second, summary: "Second build passed" }),
+        F.init(),
+        F.assistantText("The second build passed.", { model: chosen.model }),
+        wakeResult,
+      ]);
+      yield* h.awaitContinuation(2);
+      yield* h.startWakeTurn(undefined, { providerThread: h.lastProviderThread() });
+      assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+      assert.equal(h.claude.processCount(), 1);
+      assert.deepEqual(safetyLines(h), []);
+      yield* send("What is next?");
+      assert.equal((yield* reply()).status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("recovers a wake stopped while the thread was idle, before its turn attached", () =>
     Effect.gen(function* () {
       const { h, record, send, reply, nextPrompt } = yield* makeSafetyHarness();
