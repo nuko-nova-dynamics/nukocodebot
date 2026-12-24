@@ -258,6 +258,21 @@ it("shows the owner every open or failed card but the ones the server still hold
   ]);
 });
 
+it("gives a request one key, on the Bot's row and as the card in its chat", () => {
+  const scout = shell("scout", { bot: true });
+  const at = "2026-11-01T14:00:00.000Z";
+  const proposal = { ...item(scout, "message", at), kind: "proposal" as const, proposalId: "p" };
+  expect(deskDecisionKey({ ...proposal, key: "row" })).toBe(
+    deskDecisionKey({ ...proposal, key: "card" }),
+  );
+  const worker = shell("near", { under: "scout" });
+  const requestId = RuntimeRequestId.make("ask");
+  const row = { ...item(scout, "approval", at, worker), requestId };
+  const thread = scopeThreadRef(worker.environmentId, worker.id);
+  const approval = { thread, requestId, live: true, yes: true, no: true, requestKind: "command" };
+  expect(deskDecisionKey(row)).toBe(deskDecisionKey({ ...row, key: "card", approval }));
+});
+
 it("leaves a worker's approval to its Bot's chat, unless the worker is on another machine", () => {
   const scout = shell("scout", { bot: true });
   const asks = (worker: EnvironmentThreadShell | null) =>
