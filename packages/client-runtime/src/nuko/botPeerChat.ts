@@ -8,6 +8,7 @@ import {
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
   nukoLinkedBotIdentity,
+  nukoPrivateUntilJoined,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2TurnItem,
   type ThreadId,
@@ -317,6 +318,25 @@ export function nukoAnsweredCard(
   };
 }
 
+export function nukoProgressLine(
+  entries: ReadonlyArray<NukoPeerScanEntry>,
+  runId: string,
+): string | undefined {
+  const latest = entries.findLast(
+    (entry) =>
+      (entry.kind === "user" || (entry.kind === "assistant" && entry.text.trim() !== "")) &&
+      entry.runId === runId,
+  );
+  if (latest?.kind !== "assistant") return undefined;
+  return latest.text
+    .trim()
+    .split("\n")
+    .findLast((line) => line.trim() !== "")
+    ?.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replaceAll("`", "")
+    .trim();
+}
+
 export function nukoCardAnswerJoinsRun(
   card: Pick<NukoAnsweredCard, "requestId" | "responseMode" | "answerQueued">,
   answerMessageIds: ReadonlySet<string>,
@@ -512,6 +532,8 @@ export function nukoExtractPeerChat(
   >();
   const lastHumanCandidateByRun = new Map<string, string>();
   const finalAnswerOnly = (runId: string) => options.finalAnswerOnlyRunIds?.has(runId) === true;
+  const wasPrivate = (runId: string) =>
+    options.finalAnswerOnlyRunIds?.has(nukoPrivateUntilJoined(runId)) === true;
   const humanJoinedRunIds = new Set<string>();
   const finalAnswerByRun = new Map<
     string,
@@ -585,7 +607,7 @@ export function nukoExtractPeerChat(
         const peerKey = peerKeyByEntryId.get(entry.id);
         if (isBotChatReplyInput({ ...entry, id: entry.messageId })) {
           if (finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
-            const answerId = settledFinalAnswerId(runId);
+            const answerId = wasPrivate(runId) ? undefined : settledFinalAnswerId(runId);
             if (answerId === undefined) lastHumanCandidateByRun.delete(runId);
             else lastHumanCandidateByRun.set(runId, answerId);
           }

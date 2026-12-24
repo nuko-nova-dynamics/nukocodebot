@@ -26,6 +26,7 @@ import {
   nukoCardAnswerScan,
   nukoExtractPeerChat,
   nukoOutboundHandoffText,
+  nukoProgressLine,
   type NukoPeerConversation,
   type NukoPeerScanEntry,
 } from "@t3tools/client-runtime/nuko/bot-peer-chat"; // nuko:
@@ -506,7 +507,8 @@ export function deriveBotTimelineRows(
     finalAnswerOnlyRunIds,
   );
   const { setupPromptId, chatRunIds } = rules;
-  const peer = nukoExtractPeerChat(toPeerScanEntries(input.timelineEntries), {
+  const scanEntries = toPeerScanEntries(input.timelineEntries);
+  const peer = nukoExtractPeerChat(scanEntries, {
     activeRunId,
     finalAnswerOnlyRunIds,
     homeEnvironmentId,
@@ -751,7 +753,7 @@ export function deriveBotTimelineRows(
       failed: !running && input.latestRun?.status === "failed",
       awaitingUser: (input.pendingApprovalRequestIds?.size ?? 0) > 0,
       replying: chatRunId !== null && replyIsStreaming(input.timelineEntries, chatRunId),
-      progressLine: chatRunId === null ? undefined : progressLine(input.timelineEntries, chatRunId),
+      progressLine: chatRunId === null ? undefined : nukoProgressLine(scanEntries, chatRunId),
       tools:
         chatRunId === null ? [] : nukoBotRunSteps(input.timelineEntries, chatRunId, true, resolve),
       sentToUser: input.timelineEntries.some(
@@ -1107,28 +1109,4 @@ function replyIsStreaming(entries: ReadonlyArray<TimelineEntry>, activeRunId: st
     latest.message.runId === activeRunId &&
     latest.message.streaming
   );
-}
-
-/**
- * The last line of the running turn's latest progress message, as plain text. Text from before
- * the user's latest message is an answer the chat shows, not progress.
- */
-function progressLine(
-  entries: ReadonlyArray<TimelineEntry>,
-  activeRunId: string | null,
-): string | undefined {
-  const progress = entries.findLast(
-    (entry) =>
-      entry.kind === "message" &&
-      entry.message.runId === activeRunId &&
-      (entry.message.role === "user" || entry.message.text.trim() !== ""),
-  );
-  if (progress?.kind !== "message" || progress.message.role !== "assistant") return undefined;
-  return progress.message.text
-    .trim()
-    .split("\n")
-    .findLast((line) => line.trim() !== "")
-    ?.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replaceAll("`", "")
-    .trim();
 }

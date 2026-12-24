@@ -580,6 +580,35 @@ describe("createBotFeedDeriver", () => {
         finalAnswerOnlyRunIds: new Set([runId]),
       }).rows.map((row) => row.id);
 
+    it("#55 keeps text from before a card's answer out of the status line", () => {
+      const tool = group("tools", 6, [
+        {
+          ...(activity(
+            "mail-check",
+            6,
+            { type: "dynamic_tool" },
+            { toolTitle: "Read mail", toolLifecycleStatus: "completed" },
+          ) as object),
+          runId,
+        } as never,
+      ]);
+      const presence = (...after: ThreadFeedEntry[]) =>
+        createBotFeedDeriver()(
+          [
+            card(5),
+            message("private", "assistant", 3, "Not telling Alex about the fee yet."),
+            tool,
+            ...after,
+          ],
+          { ...settled, latestRun: running, chatRunIds: new Set([runId]) },
+        ).presence.presence;
+      expect(presence()).toEqual({ kind: "working", action: "Read mail" });
+      expect(presence(message("public", "assistant", 7, "Comparing the fees."))).toEqual({
+        kind: "working",
+        action: "Comparing the fees.",
+      });
+    });
+
     it("keeps the wake's commentary hidden when the answer started a later turn", () => {
       const answer = message("async-answer:req-2", "user", 6, "Vanguard", answerRun);
       if (answer.type !== "message") throw new Error("expected a message");
