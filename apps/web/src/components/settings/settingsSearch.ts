@@ -1143,6 +1143,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("bots bug fix merge deploy release sentry client automatic approval")],
   },
   {
+    id: "nuko-sight", // nuko:
+    title: msg("Say when a mailbox can't be seen"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("bots routines mail mailbox behest check blind outage sign-in")],
+  },
+  {
     id: "nuko-bot-skill-listing-budget",
     title: msg("Bot skill listing budget"),
     to: "/settings/threads",

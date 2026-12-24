@@ -18,6 +18,7 @@ import { loopDaemon } from "../rsi/loopDaemon.ts";
 import * as Rsi from "../rsi/RsiService.ts";
 import { restartPauseLayer } from "../restartPause.ts";
 import * as Watchers from "../watchers/WatcherService.ts";
+import * as MailSight from "../sight/MailSightDaemon.ts";
 import * as RoutineService from "./RoutineService.ts";
 
 /**
@@ -88,7 +89,7 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
         ),
         Layer.provideMerge(NukoQuestions.layer),
         Layer.provideMerge(
-          Layer.mergeAll(Rsi.daemon, loopDaemon, pagingCheckDaemon).pipe(
+          Layer.mergeAll(Rsi.daemon, loopDaemon, pagingCheckDaemon, MailSight.daemon).pipe(
             Layer.provideMerge(Rsi.layer.pipe(Layer.provide(restartPauseLayer))),
           ),
         ),

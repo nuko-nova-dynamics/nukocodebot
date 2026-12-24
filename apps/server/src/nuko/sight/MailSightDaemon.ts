@@ -1,0 +1,72 @@
+import { nukoChief } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
+import * as SqlClient from "effect/sql/SqlClient";
+import { FetchHttpClient } from "effect/http";
+
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { forkParked } from "../../serverActivation.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
+import { makePostToOwner } from "../botChat/postToOwner.ts";
+import { nukoBotRoster } from "../botRoster.ts";
+import { readBehestMailboxes } from "../promises/sentMail.ts";
+import { behestReader } from "../watchers/sources.ts";
+import {
+  ensureMailSightTable,
+  forgetMailSight,
+  judgeMailSight,
+  mailSightMessage,
+  readMailSight,
+  saveMailSight,
+} from "./mailSight.ts";
+
+export const makeMailSightLook = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const settings = yield* ServerSettingsService;
+  const postToOwner = yield* makePostToOwner;
+  yield* ensureMailSightTable(sql);
+  return Effect.fn("NukoMailSight.look")(function* () {
+    const current = yield* settings.getSettings;
+    const access = current.nukoSight ? behestReader(current).access : null;
+    if (access === null) return yield* forgetMailSight(sql);
+    const chief = nukoChief(yield* nukoBotRoster(projections));
+    if (chief === undefined || chief.archivedAt !== null || chief.deletedAt !== null) return;
+    const reading = yield* readBehestMailboxes(access).pipe(
+      Effect.map((mailboxes) => ({ mailboxes })),
+      Effect.catch((error) => Effect.succeed({ failed: error.message })),
+    );
+    const change = judgeMailSight(
+      yield* readMailSight(sql),
+      reading,
+      yield* Clock.currentTimeMillis,
+    );
+    const message = mailSightMessage(change);
+    if (message !== null) {
+      const key = [
+        ...change.wentBlind.map((row) => `${row.source}:${row.blind_ms}:blind`),
+        ...change.cameBack.map((row) => `${row.source}:${row.blind_ms}:back`),
+      ].join(",");
+      yield* postToOwner(chief.id, `mail-sight:${key}`, message);
+    }
+    yield* saveMailSight(sql, change.rows);
+  });
+});
+
+export const daemon = Layer.effectDiscard(
+  makeMailSightLook.pipe(
+    Effect.flatMap((look) =>
+      forkParked(
+        look().pipe(
+          Effect.provide(FetchHttpClient.layer),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not check whether the mailboxes can be seen.", { cause }),
+          ),
+          Effect.repeat(Schedule.spaced("5 minutes")),
+        ),
+      ),
+    ),
+  ),
+);
