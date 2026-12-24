@@ -130,7 +130,7 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
     }),
     includeOwnerMessage: Schema.optional(Schema.Boolean).annotate({
       description:
-        "Set true when forwarding or handing off the owner's current message (attaches their attested verbatim quote even across paraphrases or languages); set false to suppress it for unrelated messages.",
+        "Set true to pass on the owner's current message, or an approval, wait, limit or change of plan in it (attaches their attested verbatim quote); set false for unrelated messages. In a turn they did not start nothing is attached, so quote them.",
     }),
     clientRequestId: SendFields.clientRequestId,
   }),
