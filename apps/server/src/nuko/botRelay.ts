@@ -38,6 +38,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { nukoClosingTextFields } from "./botTurnNote.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
+import { nukoTellRelayLost } from "./undeliveredAnswer.ts";
 import { NUKO_RELAYED } from "./usageLimitSend.ts";
 
 /** Stale roster entries and undelivered queued sends expire after 24 hours. */
@@ -308,13 +309,66 @@ const purgeSessionRelayState = (sql: SqlClient.SqlClient, sessionId: string) =>
   Effect.all(
     [
       sql`DELETE FROM nuko_peer_bot_roster WHERE session_id = ${sessionId}`.pipe(Effect.ignore),
-      sql`DELETE FROM nuko_peer_bot_outbox WHERE session_id = ${sessionId}`.pipe(Effect.ignore),
       sql`DELETE FROM nuko_peer_bot_authorized_workers WHERE session_id = ${sessionId}`.pipe(
         Effect.ignore,
       ),
     ],
     { discard: true },
   );
+
+const relayNoticeId = (
+  peerEnvironmentId: string,
+  sessionId: string,
+  { id, created_at }: Pick<OutboxRow, "id" | "created_at">,
+) =>
+  Effect.map(
+    hashHex(`${peerEnvironmentId}\n${sessionId}\n${id}\n${created_at}`),
+    (key) => `nuko-bot-relay-refused:${key}`,
+  );
+
+interface LostRow extends Pick<
+  OutboxRow,
+  "id" | "bot_thread_id" | "bot_name" | "sender_thread_id" | "created_at"
+> {
+  readonly peer_environment_id: string;
+  readonly session_id: string;
+  readonly start: string;
+}
+
+export const nukoTellLostRelays = Effect.fn("Nuko.tellLostRelays")(function* (
+  sql: SqlClient.SqlClient,
+  threads: ThreadManagement.ThreadManagementServiceShape,
+) {
+  yield* ensureBotRelayTables(sql);
+  const now = yield* Clock.currentTimeMillis;
+  const cutoff = now - BOT_RELAY_TTL_MS;
+  const lost = yield* sql<LostRow>`
+    SELECT waiting.id, waiting.peer_environment_id, waiting.session_id, waiting.bot_thread_id,
+      waiting.bot_name, waiting.sender_thread_id, waiting.created_at,
+      substr(waiting.message, 1, 200) AS start
+    FROM nuko_peer_bot_outbox AS waiting
+    LEFT JOIN auth_sessions AS link ON link.session_id = waiting.session_id
+    WHERE waiting.created_at < ${cutoff} OR link.session_id IS NULL
+      OR link.revoked_at IS NOT NULL OR unixepoch(link.expires_at, 'subsec') * 1000 <= ${now}
+  `;
+  for (const row of lost) {
+    const told = yield* nukoTellRelayLost(threads, {
+      id: yield* relayNoticeId(row.peer_environment_id, row.session_id, row),
+      sender: ThreadId.make(row.sender_thread_id),
+      bot: ThreadId.make(row.bot_thread_id),
+      botName: row.bot_name,
+      environmentId: EnvironmentId.make(row.peer_environment_id),
+      start: row.start,
+      expired: row.created_at < cutoff,
+    });
+    if (told)
+      yield* sql`
+        DELETE FROM nuko_peer_bot_outbox
+        WHERE id = ${row.id} AND session_id = ${row.session_id}
+          AND peer_environment_id = ${row.peer_environment_id} AND created_at = ${row.created_at}
+      `;
+  }
+});
 
 /** Lists non-stale Bots advertised by the specific inbound link session that launched the caller. */
 export const listInboundPeerBots = Effect.fn("Nuko.listInboundPeerBots")(function* (options: {
@@ -477,13 +531,13 @@ export const enqueueBotRelayMessage = Effect.fn("Nuko.enqueueBotRelayMessage")(f
   return yield* sql
     .withTransaction(
       Effect.gen(function* () {
-        yield* sql`
-          DELETE FROM nuko_peer_bot_outbox
-          WHERE peer_environment_id = ${input.peerEnvironmentId}
-            AND session_id = ${input.sessionId}
-            AND created_at < ${cutoff}
-        `;
         if (requestKey !== null) {
+          yield* sql`
+            DELETE FROM nuko_peer_bot_outbox
+            WHERE peer_environment_id = ${input.peerEnvironmentId}
+              AND session_id = ${input.sessionId}
+              AND request_key = ${requestKey} AND created_at < ${cutoff}
+          `;
           const existing = yield* sql<{ readonly id: string }>`
             SELECT id FROM nuko_peer_bot_outbox
             WHERE peer_environment_id = ${input.peerEnvironmentId}
@@ -498,7 +552,7 @@ export const enqueueBotRelayMessage = Effect.fn("Nuko.enqueueBotRelayMessage")(f
         const [countRow] = yield* sql<{ readonly count: number }>`
           SELECT COUNT(*) AS count FROM nuko_peer_bot_outbox
           WHERE peer_environment_id = ${input.peerEnvironmentId}
-            AND session_id = ${input.sessionId}
+            AND session_id = ${input.sessionId} AND created_at >= ${cutoff}
         `;
         if ((countRow?.count ?? 0) >= MAX_PENDING_OUTBOX_PER_PEER) {
           return yield* mcpFailure(
@@ -587,8 +641,9 @@ export const nukoPeerBotRelayAction = Effect.fn("Nuko.peerBotRelay")(function* (
       const [row] = yield* sql<{
         readonly id: string;
         readonly sender_thread_id: string;
+        readonly created_at: number;
       }>`
-        SELECT id, sender_thread_id
+        SELECT id, sender_thread_id, created_at
         FROM nuko_peer_bot_outbox
         WHERE peer_environment_id = ${peerEnvironmentId}
           AND session_id = ${sessionId}
@@ -608,13 +663,13 @@ export const nukoPeerBotRelayAction = Effect.fn("Nuko.peerBotRelay")(function* (
         recordedRejectionIds.push(rejection.id);
         continue;
       }
-      const noticeKey = yield* hashHex(`${peerEnvironmentId}\n${sessionId}\n${row.id}`);
-      const noticeMessageId = MessageId.make(`nuko-bot-relay-refused:${noticeKey}`);
+      const noticeId = yield* relayNoticeId(peerEnvironmentId, sessionId, row);
+      const noticeMessageId = MessageId.make(noticeId);
       const noticeText = renderRejectionNotice(rejection.code);
       const delivered = yield* threads
         .sendToThread({
           projectId: shell.projectId,
-          commandId: CommandId.make(`nuko-bot-relay-refused:${noticeKey}`),
+          commandId: CommandId.make(noticeId),
           threadId: senderId,
           messageId: noticeMessageId,
           text: noticeText,
@@ -718,12 +773,6 @@ export const nukoPeerBotRelayAction = Effect.fn("Nuko.peerBotRelay")(function* (
             DO UPDATE SET updated_at = excluded.updated_at
           `;
         }
-        yield* sql`
-          DELETE FROM nuko_peer_bot_outbox
-          WHERE peer_environment_id = ${peerEnvironmentId}
-            AND session_id = ${sessionId}
-            AND created_at < ${cutoff}
-        `;
         return yield* sql<OutboxRow>`
           SELECT
             id, bot_thread_id, bot_name, sender_thread_id, sender_title,
@@ -731,7 +780,7 @@ export const nukoPeerBotRelayAction = Effect.fn("Nuko.peerBotRelay")(function* (
             sender_bot_json, message, mode, created_at
           FROM nuko_peer_bot_outbox
           WHERE peer_environment_id = ${peerEnvironmentId}
-            AND session_id = ${sessionId}
+            AND session_id = ${sessionId} AND created_at >= ${cutoff}
           ORDER BY created_at ASC, rowid ASC
           LIMIT ${MAX_PULL_BATCH}
         `;

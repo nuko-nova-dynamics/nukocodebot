@@ -1,4 +1,4 @@
-import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -16,7 +16,6 @@ type Threads = Pick<
   "getThreadShell" | "getThreadRecords" | "sendToThread" | "dispatch"
 >;
 
-const SUMMARY = "Your answer may not have arrived";
 const NOTICE = "nuko-undelivered:";
 const TOLD_FOR_MS = 24 * 60 * 60_000;
 const RETRIED_FOR_MS = 15 * 60_000;
@@ -24,7 +23,14 @@ const NOT_REACHED = /did not reach ([^\n(]+) \(/u;
 const isNotDelivered = Schema.is(NukoBotReplyNotDeliveredError);
 
 const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
-  function* (threads: Threads, botThreadId: ThreadId, key: string, what: string) {
+  function* (
+    threads: Threads,
+    botThreadId: ThreadId,
+    id: string,
+    what: string,
+    kind: "answer" | "message" = "answer",
+  ) {
+    const summary = `Your ${kind} may not have arrived`;
     const bot = yield* threads.getThreadShell(botThreadId);
     if (bot === null || bot.deletedAt !== null || bot.archivedAt !== null) return true;
     const { runs } = yield* threads.getThreadRecords(botThreadId, ["runs"], {
@@ -32,29 +38,52 @@ const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
     });
     const noticeWouldUndoAStop = runs.some(({ queueHeld }) => queueHeld === true);
     if (noticeWouldUndoAStop) return false;
-    const id = `${NOTICE}${key}`;
     yield* threads.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(id),
       threadId: botThreadId,
       messageId: MessageId.make(id),
-      text: `${SUMMARY}: ${what} Nothing sends it again by itself. If it still matters, check there with t3_thread_read whether it arrived before you send it with t3_thread_send.`,
+      text: `${summary}: ${what} Nothing sends it again by itself. If it still matters, check there with t3_thread_read whether it arrived before you send it with t3_thread_send.`,
       attachments: [],
       createdBy: "agent",
       creationSource: "server",
-      notification: { source: { kind: "system" }, outcome: "updated", summary: SUMMARY },
+      notification: { source: { kind: "system" }, outcome: "updated", summary },
       dispatchMode: { type: "queue_after_active" },
     });
     return true;
   },
   Effect.catchCause((cause) =>
-    Effect.logWarning("Could not tell a Bot that its answer may not have arrived.", {
+    Effect.logWarning("Could not tell a Bot that its answer or message may not have arrived.", {
       cause,
     }).pipe(Effect.as(false)),
   ),
 );
 
 export type NukoGaveUp = "refused" | "unreachable";
+
+export const nukoTellRelayLost = (
+  threads: Threads,
+  relay: {
+    readonly id: string;
+    readonly sender: ThreadId;
+    readonly bot: ThreadId;
+    readonly botName: string;
+    readonly environmentId: EnvironmentId;
+    readonly start: string;
+    readonly expired: boolean;
+  },
+) =>
+  tellBot(
+    threads,
+    relay.sender,
+    relay.id,
+    `${
+      relay.expired
+        ? "the linked machine did not confirm it within 24 hours."
+        : "the link it was waiting for has ended."
+    } It was for the Bot ${relay.botName} (threadId ${relay.bot}, environmentId ${relay.environmentId}) and began: "${relay.start}".`,
+    "message",
+  );
 
 export const nukoTellLinkedUndelivered = (
   threads: Threads,
@@ -64,7 +93,7 @@ export const nukoTellLinkedUndelivered = (
   tellBot(
     threads,
     botThreadId,
-    requestId,
+    `${NOTICE}${requestId}`,
     `${
       why === "refused"
         ? "the linked machine refused it."
@@ -103,7 +132,7 @@ export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(funct
       yield* tellBot(
         threads,
         botThreadId,
-        run_id,
+        `${NOTICE}${run_id}`,
         `sending the answer of your run ${runId} to ${who} failed for 15 minutes. Answers of that run that already wait for a linked machine are sent separately.`,
       );
       continue;
