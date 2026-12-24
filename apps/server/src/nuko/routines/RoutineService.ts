@@ -112,6 +112,12 @@ import {
   nukoDreamFallbackSelection,
 } from "./dreamFallback.ts";
 import { nukoOwner, renderOwnerText } from "../owner.ts";
+import { NukoRestartPause } from "../restartPause.ts";
+import {
+  forgetHandledEvents,
+  routinesWithWaitingEvents,
+  waitingEventsMayRun,
+} from "./keptEvents.ts";
 import { isLate } from "./missedSlot.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
@@ -223,6 +229,7 @@ const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
 
 const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const ROUTINE_AUTO_PAUSE_FAILURES = 5;
+const WAITING_EVENTS_EVERY = Duration.seconds(30);
 const CONTINUATION_LOOK_AGAIN = Duration.seconds(5);
 const ROUTINE_ATTENTION_DEDUP_WINDOW_MS = 6 * 60 * 60_000;
 
@@ -351,6 +358,7 @@ const make = Effect.gen(function* () {
   const managedHooks = nukoClaudeManaged(yield* Effect.serviceOption(ProviderInstanceRegistry));
 
   const continuationEnd = yield* makeRestartContinuationEnd;
+  const restartPaused = yield* NukoRestartPause;
   yield* ensureRoutineTables(sql);
   yield* ensureAwayState(sql, DateTime.formatIso(yield* DateTime.now)).pipe(Effect.ignore);
   yield* ensureDreamTable(sql);
@@ -2343,7 +2351,33 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const runWaitingEvents = Effect.fn("RoutineService.runWaitingEvents")(function* () {
+    yield* forgetHandledEvents(sql);
+    if (yield* restartPaused) return;
+    yield* Effect.forEach(
+      yield* routinesWithWaitingEvents(sql),
+      Effect.fnUntraced(
+        function* (taskId) {
+          const owner = yield* findRoutineOwner(sql, taskId);
+          if (owner === null || owner.disabledReason !== null) return;
+          const mayRun = waitingEventsMayRun(sql, threads, owner);
+          if (scheduledTasks.nukoRunWaitingEvents !== undefined && (yield* mayRun))
+            yield* scheduledTasks.nukoRunWaitingEvents(taskId, mayRun);
+        },
+        Effect.ignoreCause({ log: true }),
+      ),
+      { concurrency: "unbounded", discard: true },
+    );
+  });
+
   yield* forkParked(reconcile());
+  yield* forkParked(
+    runWaitingEvents().pipe(
+      Effect.ignoreCause({ log: true }),
+      Effect.repeat(Schedule.spaced(WAITING_EVENTS_EVERY)),
+      Effect.asVoid,
+    ),
+  );
   const launchFailureWakes = yield* PubSub.subscribe(events.launchFailureWakes);
   yield* forkParked(
     Stream.fromSubscription(launchFailureWakes).pipe(
