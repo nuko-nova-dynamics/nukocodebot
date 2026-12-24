@@ -524,7 +524,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       !lastAnswer ||
       waiting.size + recipients.length > 1 ||
       run.nukoMixedWork === true;
-    if (recipients.length === 0 && (waiting.size === 0 || !wrote)) return;
+    const worthANote = Boolean(wrote) || stillWorking;
+    if (recipients.length === 0 && (waiting.size === 0 || !worthANote)) return;
     const starter = messages.find((message) => message.id === chain.at(-1)!.userMessageId);
     const startedBy =
       starter !== undefined && nukoIsHandoff(bot.id, starter)
@@ -623,7 +624,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       if (bot.archivedAt != null) return;
       const about = { botThreadId: bot.id, turnId: chain.at(-1)!.id, asker, shared: sharedTurn };
       if (askingRuns.length > 0) {
-        if (!wrote || sendsIn(ownItems)(asker).length > 0) return;
+        if (!worthANote || sendsIn(ownItems)(asker).length > 0) return;
         const question = (yield* notNoted(asker, askingRuns)).at(-1)?.originRunId;
         if (question !== undefined)
           yield* threads.sendToThread({
@@ -835,7 +836,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     // Each recipient's send fails on its own; the effect fails afterwards so the outbox retries.
     const failed: Array<string> = [];
     const sentInRun = sendsIn(ownItems);
-    const owedToWaiting = wrote
+    const owedToWaiting = worthANote
       ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
       : [];
     for (const request of [

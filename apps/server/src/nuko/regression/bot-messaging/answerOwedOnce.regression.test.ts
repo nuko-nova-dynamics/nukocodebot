@@ -483,17 +483,20 @@ describe("a Bot that waits for another Bot's answer", () => {
       const { first, input } = waitsFromEarlier([
         fromBot(peer, { id: "peer-asks", nukoAskingRuns: [other] }),
       ]);
-      const turn = world({ ...input, ...working });
-      yield* reply(turn.threads, first);
-      assert.deepEqual(
-        turn.sent.map((send) => send.threadId),
-        [peer],
-      );
-      assert.notInclude(turn.sent[0]!.text, "Still building");
-      assert.sameMembers(
-        turn.toldBot.map((note) => note.messageId),
-        [earlyNote, `nuko-list-only:shared-turn-working:${other.originRunId}:${peer}` as never],
-      );
+      const wroteNothing = input.messages.filter((message) => message.id !== first);
+      for (const messages of [input.messages, wroteNothing]) {
+        const turn = world({ ...input, messages, ...working });
+        yield* reply(turn.threads, first);
+        assert.deepEqual(
+          turn.sent.map((send) => send.threadId),
+          [peer],
+        );
+        assert.notInclude(turn.sent[0]!.text, "Still building");
+        assert.sameMembers(
+          turn.toldBot.map((note) => note.messageId),
+          [earlyNote, `nuko-list-only:shared-turn-working:${other.originRunId}:${peer}` as never],
+        );
+      }
     }),
   );
 
