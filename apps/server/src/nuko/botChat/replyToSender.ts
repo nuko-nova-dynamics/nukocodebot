@@ -172,6 +172,12 @@ export class NukoBotReplyNotDeliveredError extends Schema.TaggedError<NukoBotRep
   }
 }
 
+class NukoWroteSinceError extends Schema.TaggedError<NukoWroteSinceError>()(
+  "NukoWroteSinceError",
+  {},
+) {}
+
+const RECENT_MESSAGES = 100;
 const TOLD_OF_END = /^(?:Watch update\.[^\n]*\n)?[^\n]* finished the turn your message /u;
 
 type Request = {
@@ -426,7 +432,7 @@ export const nukoWakeBotReplies = (
  * retries, when a send fails; sends that went through replay under their ids and are not repeated.
  */
 export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
-  function* (threads: Threads, botThreadId: ThreadId, runId: RunId) {
+  function* (threads: Threads, botThreadId: ThreadId, runId: RunId, late = false) {
     // A failed read fails the effect, so the outbox retries; only a missing or deleted Bot ends it.
     const bot = yield* threads.getThreadShell(botThreadId);
     if (!nukoIsBot(bot) || bot.deletedAt !== null) return;
@@ -733,6 +739,20 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       });
       return told.some(({ text }) => TOLD_OF_END.test(text));
     });
+    const wroteSince = Effect.fn("Nuko.wroteToAskerSince")(function* (recipientId: ThreadId) {
+      const { messages: recent } = yield* threads.getThreadRecords(recipientId, ["messages"], {
+        messageRoles: ["user"],
+        recentMessageLimit: RECENT_MESSAGES,
+      });
+      return recent.some(
+        ({ id, senderThreadId, createdAt }) =>
+          senderThreadId === bot.id &&
+          !id.startsWith("nuko-bot-reply:") &&
+          !id.startsWith(NUKO_OWNER_RELAY_PREFIX) &&
+          run.completedAt !== null &&
+          DateTime.isGreaterThan(createdAt, run.completedAt),
+      );
+    });
     const deliver = Effect.fn("Nuko.replyToSender")(function* ({
       asker,
       askingRuns,
@@ -791,6 +811,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         messageIds: [idWith(NUKO_OWNER_RELAY_PREFIX), idWith("nuko-bot-reply:")],
       });
       if (delivered.length > 0) return;
+      if (late && (yield* wroteSince(recipientId))) return yield* new NukoWroteSinceError({});
       // As t3_thread_send would: a message from a thread with narrower modes cannot drive a broader
       // one. A Bot gets the answer as data, like a worker's reply in a watch update; any other
       // thread would start a turn from it, so it gets nothing and reads the Bot's thread instead.

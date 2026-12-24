@@ -83,7 +83,8 @@ const effectState = (check: (state: { status: string; last_error: string | null 
       (rows) => check(rows[0]!),
     ),
   );
-const lost = /may not have arrived: .*in your run .* failed for 15 minutes.*t3_thread_read/su;
+const lost =
+  /may not have arrived: .*your run .* to thread:bot-guide failed for 15 minutes.*t3_thread_read/su;
 
 // Regression for #320
 describe("a Bot whose answer cannot be delivered", () => {
@@ -99,7 +100,7 @@ describe("a Bot whose answer cannot be delivered", () => {
       assertHears(),
       effectState(({ status, last_error }) => {
         assert.equal(status, "failed");
-        assert.match(last_error!, /NukoBotReplyNotDeliveredError.*no room/u);
+        assert.match(last_error!, /did not reach thread:bot-guide \(.*no room\)/u);
         assert.notInclude(last_error!, "Friday works");
       }),
       quarterOfAnHour,
@@ -209,6 +210,32 @@ describe("a Bot whose answer cannot be delivered", () => {
       creationSource: "server",
     }),
   );
+  // Regression for #325
+  it.effect.each([
+    { why: "more than 15 minutes have passed", since: [quarterOfAnHour] },
+    {
+      why: "the Bot has written to that thread itself since",
+      since: [
+        routineStarts(reader, "Check the invoices"),
+        messagesBot(reader, sender, "Friday, as I said", QUEUE),
+      ],
+    },
+  ])("#325 is not sent late when $why, and the Bot hears it", ({ why, since }) =>
+    asksAndHears(
+      why.split(" ")[0]!,
+      takesNoMessage("nuko-bot-reply:"),
+      answers(reader, "Friday works."),
+      triesAll,
+      since,
+      works("nuko-bot-reply:"),
+      looksForLostAnswers,
+      quarterOfAnHour,
+      looksForLostAnswers,
+      assertAnswered(0),
+      assertHears(lost),
+    ),
+  );
+
   // Regression for #325
   it.effect("#325 is not refused for good by one refusal", () =>
     Story.make({ name: "refused-once", openEnded: true })(
