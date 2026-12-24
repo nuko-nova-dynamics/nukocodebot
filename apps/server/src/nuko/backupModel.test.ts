@@ -91,7 +91,11 @@ const provider = (
 
 const registry = (state: { signedIn: boolean }) => {
   const snapshot = () => [
-    provider(claude, [main.model], state.signedIn ? "authenticated" : "unauthenticated"),
+    provider(
+      claude,
+      [main.model, "claude-haiku-5-5"],
+      state.signedIn ? "authenticated" : "unauthenticated",
+    ),
     provider(codex, [backup.model, "gpt-6-luna"]),
   ];
   return Layer.mock(ProviderRegistry)({
@@ -284,6 +288,97 @@ it.effect(
       assert.isUndefined(recovered.onBackup);
       assert.deepEqual((yield* send).modelSelection, main);
     }).pipe(Effect.provide(layerTest)),
+);
+
+const picked = { instanceId: claude, model: "claude-haiku-5-5" } satisfies ModelSelection;
+
+const picks = (threadId: ThreadId, modelSelection: ModelSelection) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "thread.model-selection.set",
+      commandId: CommandId.make(`owner-picks:${threadId}:${modelSelection.model}`),
+      threadId,
+      modelSelection,
+    });
+  });
+
+it.effect("returns from the backup to the model the owner picked while the turn ran", () =>
+  Effect.gen(function* () {
+    const signIn = { signedIn: false };
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-picked-in-turn",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry(signIn)),
+    );
+    yield* send;
+    yield* picks(threadId, picked);
+    const failed = yield* end("failed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    assert.deepEqual((yield* state).modelSelection, backup);
+
+    signIn.signedIn = true;
+    const retry = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, picked);
+    assert.isUndefined((yield* state).onBackup);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps the model the owner picks while the Bot is on its backup", () =>
+  Effect.gen(function* () {
+    const signIn = { signedIn: false };
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-picked-on-backup",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry(signIn)),
+    );
+    yield* send;
+    const failed = yield* end("failed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    yield* end("completed");
+    yield* picks(threadId, picked);
+    yield* send;
+    signIn.signedIn = true;
+    const next = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, next.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, picked);
+    assert.isUndefined((yield* state).onBackup);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("returns to the owner's pick when that model fails too, not to the one before it", () =>
+  Effect.gen(function* () {
+    const signIn = { signedIn: false };
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-picked-fails",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry(signIn)),
+    );
+    yield* send;
+    const failed = yield* end("failed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    const retry = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, backup);
+
+    yield* picks(threadId, picked);
+    yield* send;
+    const again = yield* end("failed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, again.id, "failed")));
+    assert.deepEqual((yield* state).modelSelection, backup);
+
+    signIn.signedIn = true;
+    const last = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, last.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, picked);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect.each(["stopped by the filter", "stopped, then failed in an outage"] as const)(

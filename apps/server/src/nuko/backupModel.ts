@@ -205,7 +205,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
   ) {
     const thread = yield* projections.findThread(threadId);
     if (!nukoIsBot<NukoChainConfig>(thread)) return;
-    const backup = thread.botConfig.backupModel;
+    const { backupModel: backup, onBackup } = thread.botConfig;
     if (backup === undefined) return;
     // Only what the decision needs: the runs that bear on which ran last, and this run's items.
     const { runs, turnItems } = yield* projections.getThreadRecords(
@@ -269,7 +269,10 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       dispatchMode: { type: "start_immediately" },
     });
     yield* setOnBackup(threadId, runId, {
-      main: thread.botConfig.onBackup?.main ?? run.modelSelection,
+      main:
+        onBackup !== undefined && modelSelectionsEqual(thread.modelSelection, onBackup.backup)
+          ? onBackup.main
+          : thread.modelSelection,
       backup,
       reason: trouble,
       since: DateTime.formatIso(yield* DateTime.now),
