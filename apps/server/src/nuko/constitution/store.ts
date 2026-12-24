@@ -528,9 +528,13 @@ function makeInternalConstitutionStore(
     const removed = [...new Set(input.removed.filter(isRuleLine).map(ruleKey))].filter(
       (text) => !kept.has(text) && !holdsSecret(text),
     );
+    const successorOf = (text: string): string | undefined => {
+      if (removed.length === 1 && added.length === 1) return added[0];
+      const match = sameOrReworded(text, added);
+      return match !== undefined && sameOrReworded(match, removed) === text ? match : undefined;
+    };
     for (const text of removed) {
-      const successor =
-        removed.length === 1 && added.length === 1 ? added[0] : sameOrReworded(text, added);
+      const successor = successorOf(text);
       upsert(
         "bot",
         text,

@@ -897,18 +897,20 @@ describe("Nuko constitution authority and lineage", () => {
           forAllBots,
         });
       const report = (kind: string) => `For every release send the ${kind} report to Alex.`;
-      yield* card("", `Use Opus for reviews.\n${report("staging")}`, true);
+      const reports = `${report("staging")}\n${report("production")}`;
+      yield* card("", `Use Opus for reviews.\n${reports}`, true);
       yield* card("Use Opus for reviews.", "Use Flash for reviews.", false);
       yield* card("Use Flash for reviews.", "Use Haiku for reviews.", false);
-      yield* card(report("staging"), "", false);
-      yield* card("", report("production"), false);
+      yield* card(reports, report("daily production"), false);
       expect(store.isAttestedSharedRule("Use Opus for reviews.")).toBe(true);
 
       yield* card("Use Haiku for reviews.", "Use Neon for reviews.", true);
-      yield* card(report("production"), report("weekly"), true);
+      yield* card(report("daily production"), report("weekly production"), true);
       const otherBot = yield* botRules(store, ThreadId.make("bot-other"));
       expect(otherBot).toContain("Use Neon for reviews.");
       expect(otherBot).not.toContain("Use Opus for reviews.");
+      expect(otherBot).toContain(report("weekly production"));
+      expect(otherBot).not.toContain(report("production"));
       expect(otherBot).toContain(report("staging"));
     }),
   );
