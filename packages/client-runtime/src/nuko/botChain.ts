@@ -215,7 +215,7 @@ export interface NukoNeedsYouItem<T> {
   readonly since: string;
   /** The Bot's question to the user about its worker's approval. */
   readonly question?: string;
-  /** For a Bot's question cards: only answers that did not reach the Bot wait. */
+  /** For a Bot's question card: the owner's answer to it did not reach the Bot. */
   readonly answerFailed?: true;
   /** The question card id shown on this Needs you row, so the user can dismiss it directly. */
   readonly questionId?: string;
@@ -327,6 +327,14 @@ export function nukoDismissMessageVisit(item: {
   };
 }
 
+const failedCardsOf = (
+  cards: NukoBotQuestionsWaiting,
+): ReadonlyArray<{
+  readonly questionId?: string;
+  readonly question?: string;
+  readonly answeredAt: string;
+}> => cards.failedCards ?? [{ ...cards.failedCard, answeredAt: cards.since }];
+
 /**
  * What waits on the user across every Bot, newest first: approvals, questions and guest messages
  * of a Bot and its workers, and a message from the Bot they have not read. A Bot speaks from a
@@ -370,20 +378,27 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
     else if (unread !== null)
       items.push({ key, bot, worker: null, kind: "message", since: unread });
     // Question cards wait in the Bot's chat; a pending request of its own is listed above.
-    if (cards !== undefined && own?.kind !== "question") {
-      const questionId = cards.newest?.questionId ?? cards.failedCard?.questionId;
-      const question = cards.newest?.question ?? cards.failedCard?.question;
+    if (cards?.newest != null && own?.kind !== "question")
       items.push({
         key: `questions:${key}`,
         bot,
         worker: null,
         kind: "question",
         since: cards.since,
-        ...(question === undefined ? {} : { question }),
-        ...(cards.newest === null ? { answerFailed: true as const } : {}),
-        ...(questionId === undefined ? {} : { questionId }),
+        question: cards.newest.question,
+        questionId: cards.newest.questionId,
       });
-    }
+    if (cards !== undefined && cards.failed > 0)
+      for (const { answeredAt, ...card } of failedCardsOf(cards))
+        items.push({
+          key: `failed:${key}:${card.questionId ?? ""}`,
+          bot,
+          worker: null,
+          kind: "question",
+          since: answeredAt,
+          answerFailed: true,
+          ...card,
+        });
     const toolsNeedYou = bot.botConfig?.toolsNeedYou;
     if (toolsNeedYou !== undefined)
       items.push({

@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   type NukoBotNotifications,
+  type NukoQuestionsWaiting,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -263,7 +264,7 @@ describe("nukoNeedsYou", () => {
     };
     const listed = (
       bots: ReadonlyArray<
-        typeof waiting & { failedCard?: { questionId: string; question: string } }
+        typeof waiting & Pick<NukoQuestionsWaiting, "failedCard" | "failedCards">
       >,
       envId = nico.environmentId,
     ) =>
@@ -286,6 +287,33 @@ describe("nukoNeedsYou", () => {
         },
       ]),
     ).toEqual([["nico", "question", "Retry deploy?", true, "q-failed"]]);
+    const open = ["nico", "question", "Merge #12?", false, "q2"];
+    const failed = (questionId: string, question: string, answeredAt: string) => ({
+      questionId,
+      question,
+      answeredAt,
+    });
+    expect(
+      listed([
+        {
+          ...waiting,
+          count: 4,
+          failed: 2,
+          failedCards: [
+            failed("q-failed", "Retry deploy?", "2026-12-03T12:00:00.000Z"),
+            failed("q-older", "Refund order 41?", "2026-12-03T09:00:00.000Z"),
+          ],
+        },
+      ]),
+    ).toEqual([
+      ["nico", "question", "Retry deploy?", true, "q-failed"],
+      open,
+      ["nico", "question", "Refund order 41?", true, "q-older"],
+    ]);
+    expect(listed([{ ...waiting, failed: 1 }])).toEqual([
+      open,
+      ["nico", "question", null, true, null],
+    ]);
     expect(listed([waiting], EnvironmentId.make("environment-other"))).toEqual([]);
   });
 
