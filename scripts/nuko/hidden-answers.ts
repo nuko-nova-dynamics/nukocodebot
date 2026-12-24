@@ -159,7 +159,9 @@ export function hiddenAnswers(
         ),
         unsent: inputs.flatMap(
           ({ message }) =>
-            /^nuko-list-only:shared-turn(?:-working)?:(.+)$/u.exec(message ?? "")?.[1] ?? [],
+            /^nuko-list-only:shared-turn(?:-working)?:(.+)$/u
+              .exec(message ?? "")?.[1]
+              ?.replace(`${thread}/`, "") ?? [],
         ),
       };
       read.set(run, links);

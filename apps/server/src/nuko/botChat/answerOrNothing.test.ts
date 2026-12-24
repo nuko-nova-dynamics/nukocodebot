@@ -37,6 +37,7 @@ import {
   type Send,
   world,
 } from "./replyToSender.testkit.ts";
+import { nukoUnsentAnswerNotice } from "./sharedTurn.ts";
 
 const asker = Thread.ref("bot-guide");
 const writer = Thread.ref("bot-studio");
@@ -114,12 +115,13 @@ describe("two Bots that settle something in two messages", () => {
       "asks-back",
       routineStarts(asker, "Plan the opening week"),
       asks,
-      sends("For how many guests?"),
-      Story.emit(Provider.turnCompleted(writer)),
+      sends("For how many guests?", true),
+      answers(writer, "I asked for the number."),
       Story.turnStarts(asker, /For how many guests/),
       answers(asker, "Forty."),
       Story.turnStarts(writer, /Forty/),
       later,
+      heard(asker),
       heard(writer, `${asker}'s answer to your message:\n\nForty.`),
     ),
   );
@@ -339,6 +341,40 @@ describe("a message that needs no answer", () => {
       assert.strictEqual(yield* notes(said), 1);
     }),
   );
+
+  it.effect("does not reopen a question the Bot has answered in that turn", () =>
+    Effect.gen(function* () {
+      const turn = world({
+        messages: [
+          fromOwner,
+          fromBot(chief, { id: "message-ask" }),
+          fromBot(chief, { id: "message-news", nukoNeedsAnswer: false }),
+          answer("Filed."),
+        ],
+        toolCalls: [
+          { type: "user_message", messageId: "message-ask", ordinal: 1 },
+          { toolName: "t3_thread_send", input: { threadId: chief, message: "Yes." }, ordinal: 2 },
+          { type: "user_message", messageId: "message-news", ordinal: 3 },
+        ],
+      });
+      yield* reply(turn.threads);
+      assert.deepEqual([...turn.sent, ...turn.toldBot], []);
+    }),
+  );
+
+  it("gives two Bots that owe the same question reminders of their own", () => {
+    const about = {
+      turnId: runId,
+      asker: { key: chief, threadId: chief },
+      stillWorking: false,
+      shared: true,
+      question: theirs.originRunId,
+    };
+    assert.notStrictEqual(
+      nukoUnsentAnswerNotice({ ...about, botThreadId: report }).messageId,
+      nukoUnsentAnswerNotice({ ...about, botThreadId: peer }).messageId,
+    );
+  });
 
   it("tells the Bot that reads it", () => {
     const text = withMessageSenderNote(

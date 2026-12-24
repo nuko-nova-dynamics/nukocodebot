@@ -218,7 +218,7 @@ describe("a Bot that waits for another Bot's answer", () => {
         (asking) =>
           ({
             threadId: report,
-            messageId: `nuko-list-only:shared-turn${early}:${asking.originRunId}:${asking.botThreadId}`,
+            messageId: `nuko-list-only:shared-turn${early}:${report}/${asking.originRunId}:${asking.botThreadId}`,
             nukoAskingRuns: [asking],
           }) as never,
       ),
@@ -235,7 +235,7 @@ describe("a Bot that waits for another Bot's answer", () => {
     Effect.gen(function* () {
       assert.deepEqual(yield* endsWith([nico, other], [other]), {
         answered: [],
-        noted: [`nuko-list-only:shared-turn:${nico.originRunId}:${chief}` as never],
+        noted: [`nuko-list-only:shared-turn:${report}/${nico.originRunId}:${chief}` as never],
       });
     }),
   );
@@ -374,14 +374,15 @@ describe("a Bot that waits for another Bot's answer", () => {
       yield* reply(turn.threads);
       assert.deepEqual(
         turn.toldBot.map((note) => note.messageId),
-        [`nuko-list-only:shared-turn:${nico.originRunId}:${chief}` as never],
+        [`nuko-list-only:shared-turn:${report}/${nico.originRunId}:${chief}` as never],
       );
     }),
   );
 
   const working = { background: [{ taskId: "build", kind: "command", awaited: true } as never] };
-  const earlyNote = `nuko-list-only:shared-turn-working:${nico.originRunId}:${chief}` as never;
-  const lastNote = `nuko-list-only:shared-turn:${nico.originRunId}:${chief}` as never;
+  const earlyNote =
+    `nuko-list-only:shared-turn-working:${report}/${nico.originRunId}:${chief}` as never;
+  const lastNote = `nuko-list-only:shared-turn:${report}/${nico.originRunId}:${chief}` as never;
 
   it.effect("#270 leaves its Bot a note when the turn's work is stopped and never reports", () =>
     Effect.gen(function* () {
@@ -501,7 +502,10 @@ describe("a Bot that waits for another Bot's answer", () => {
         assert.lengthOf(turn.sent, 0);
         assert.sameMembers(
           turn.toldBot.map((note) => note.messageId),
-          [earlyNote, `nuko-list-only:shared-turn-working:${other.originRunId}:${peer}` as never],
+          [
+            earlyNote,
+            `nuko-list-only:shared-turn-working:${report}/${other.originRunId}:${peer}` as never,
+          ],
         );
       }
     }),

@@ -132,7 +132,10 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
       description:
         "Set true to pass on the owner's current message, or an approval, wait, limit or change of plan in it (attaches their attested verbatim quote); set false for unrelated messages. In a turn they did not start nothing is attached, so quote them.",
     }),
-    needsAnswer: SendFields.needsAnswer,
+    needsAnswer: Schema.optional(Schema.Boolean).annotate({
+      description:
+        "True if you need something back, false for an answer, a report, thanks or news. With false, the Bot's closing text does not come back to you.",
+    }),
     clientRequestId: SendFields.clientRequestId,
   }),
   success: Schema.Struct({

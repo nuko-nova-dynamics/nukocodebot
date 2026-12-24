@@ -680,10 +680,6 @@ export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadRe
 export const NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION =
   "Bots only, to your worker: true adds the owner's verified words, to relay an approval, wait, limit or changed plan: the message that started this turn, or in a wake, their card answer within 30 minutes if still their latest message. Else quote them.";
 
-/** nuko: t3_thread_send and t3_bot_message's `needsAnswer`. */
-const NUKO_NEEDS_ANSWER_DESCRIPTION =
-  "To a Bot: true if you need something back, false for an answer, a report, thanks or news. With false, its closing text does not come back to you.";
-
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -703,7 +699,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   ),
   ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
     description:
-      "Compare-and-swap precondition: send only if this messageId is still the latest message on the thread. Fails with code `newer_message` if a newer message arrived or no message matches.",
+      "Send only if this messageId is still the thread's latest, else fail with code `newer_message`.",
   }),
   /** nuko: marks automatic Bot reply forwarding so settled or Bot-owned targets refuse it under lock. */
   nukoAutoBotReply: Schema.optional(Schema.Boolean),
@@ -711,7 +707,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
     Schema.Boolean.annotate({ description: NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION }),
   ), // nuko:
   needsAnswer: Schema.optional(
-    Schema.Boolean.annotate({ description: NUKO_NEEDS_ANSWER_DESCRIPTION }),
+    Schema.Boolean.annotate({ description: "To a Bot: false if you need no answer." }),
   ), // nuko:
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });

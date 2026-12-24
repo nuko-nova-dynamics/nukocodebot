@@ -327,10 +327,10 @@ const sentText = (input: unknown): string =>
     ? String((input as { readonly message: unknown }).message ?? "")
     : "";
 
-const needsNoAnswer = (input: unknown) =>
+const saysIfItNeedsAnswer = (input: unknown) =>
   typeof input === "object" &&
   input !== null &&
-  (input as { readonly needsAnswer?: unknown }).needsAnswer === false;
+  typeof (input as { readonly needsAnswer?: unknown }).needsAnswer === "boolean";
 
 const plain = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -572,7 +572,10 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const askedIn = new Set(
         messages
           .filter(
-            (message) => nukoIsHandoff(bot.id, message) && nukoAskerOf(message).key === asker.key,
+            (message) =>
+              nukoIsHandoff(bot.id, message) &&
+              asksSomething(bot.id, message) &&
+              nukoAskerOf(message).key === asker.key,
           )
           .map(({ id }) => id),
       );
@@ -583,14 +586,14 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       );
       return sendsIn(items.filter((item) => !(item.ordinal <= lastAsked)))(asker).length > 0;
     };
-    const endedWithAnswerTo = (asker: NukoAsker) => {
+    const endedWithMessageTo = (asker: NukoAsker) => {
       const lastCall = ownItems
         .filter((item) => (TOOL_CALLS as ReadonlyArray<string>).includes(item.type))
         .toSorted((left, right) => left.ordinal - right.ordinal)
         .at(-1);
       return (
         lastCall?.type === "dynamic_tool" &&
-        needsNoAnswer(lastCall.input) &&
+        saysIfItNeedsAnswer(lastCall.input) &&
         sentSinceAsked(asker, [lastCall])
       );
     };
@@ -888,7 +891,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           yield* tellBotUnsent(asker, askingRuns, sharedTurn, !ownWorker);
         return;
       }
-      if (ownWorker || endedWithAnswerTo(asker)) return;
+      if (ownWorker || endedWithMessageTo(asker)) return;
       if (inherited && (yield* notNoted(asker, askingRuns)).length === 0) return;
       if (reply === undefined) {
         if (stillWorking && askingRuns.length > 0) return;

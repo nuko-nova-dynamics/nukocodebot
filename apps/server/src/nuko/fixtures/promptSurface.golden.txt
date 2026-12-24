@@ -6375,7 +6375,7 @@ Check the login screen.
       },
       "needsAnswer": {
         "type": "boolean",
-        "description": "To a Bot: true if you need something back, false for an answer, a report, thanks or news. With false, its closing text does not come back to you."
+        "description": "True if you need something back, false for an answer, a report, thanks or news. With false, the Bot's closing text does not come back to you."
       },
       "clientRequestId": {
         "type": "string"
