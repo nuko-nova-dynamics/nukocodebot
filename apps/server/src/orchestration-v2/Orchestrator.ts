@@ -13,7 +13,7 @@ import {
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
-import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
+import { nukoForcePortableFork, nukoForkIsTypedByPerson } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
@@ -11892,8 +11892,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               sourceBusy: sourceRunsAfterFork.some(isActiveRun),
             }),
           );
+    // nuko: the whole history is read only when some of it may not be the person's own.
     const nativeForkHistoryItems =
-      forkExecution !== "native_fork" || sourceProjection === null || sourceRun === null
+      forkExecution !== "native_fork" ||
+      sourceProjection === null ||
+      sourceRun === null ||
+      (yield* nukoForkIsTypedByPerson(projectionStore, projection.thread))
         ? []
         : (yield* readForkHistoryItems(projectionStore, sourceRun, projection.thread).pipe(
             Effect.mapError(

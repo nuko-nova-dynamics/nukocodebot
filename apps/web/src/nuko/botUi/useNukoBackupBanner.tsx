@@ -10,6 +10,7 @@ import {
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { msg, useMessages } from "gt-react";
 import { ArrowLeftRightIcon, LifeBuoyIcon } from "lucide-react";
@@ -21,7 +22,7 @@ import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 import { newMessageId } from "~/lib/utils";
 import { useEnvironmentProviders } from "~/state/environments";
 import { useComposerDraftStore } from "~/composerDraftStore";
-import { useServerConfigs } from "~/state/entities";
+import { useServerConfigs, useThreadStructureValue } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import { threadEnvironment } from "~/state/threads";
@@ -33,9 +34,13 @@ import { useOrchestrationCommand } from "~/state/use-orchestration-command";
  */
 const NO_BANNER = { items: [], quietedError: null } as const;
 
+const selectErrorItems = (structure: ThreadStructure | null) =>
+  structure === null ? [] : structure.turnItems.filter((item) => item.type === "error");
+
 export function useNukoBackupBanner(
   environmentId: EnvironmentId,
-  projection: Pick<ThreadStructure, "thread" | "runs" | "turnItems"> | null,
+  threadRef: ScopedThreadRef | null,
+  projection: Pick<ThreadStructure, "thread" | "runs"> | null,
 ): {
   readonly items: ReadonlyArray<ComposerBannerStackItem>;
   /** The failed run's error the switch line explains; the general banner leaves that one out. */
@@ -49,12 +54,13 @@ export function useNukoBackupBanner(
   const canSwitch = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const serverConfigs = useServerConfigs();
   const lastUsedByProvider = useComposerDraftStore((store) => store.stickyModelSelectionByProvider);
+  const errorItems = useThreadStructureValue(threadRef, selectErrorItems);
   const [switchingRunId, setSwitchingRunId] = useState<string | null>(null);
   if (projection === null) return NO_BANNER;
   const notice = deriveNukoBackupNotice({
     thread: projection.thread,
     runs: projection.runs,
-    turnItems: projection.turnItems,
+    turnItems: errorItems,
     providers,
     settings: serverConfigs.get(environmentId)?.settings,
     lastUsed: (instanceId) => lastUsedByProvider[instanceId as ProviderInstanceId],

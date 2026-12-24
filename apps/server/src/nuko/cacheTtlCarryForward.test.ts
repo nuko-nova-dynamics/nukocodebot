@@ -318,6 +318,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-2"),
       startMs: streamStart + ttl5m - LEAD_MS,
       endMs: streamStart + ttl5m,
+      hasNativeBackgroundWork: false,
     });
 
     // 5m10s streaming response on a 5-minute TTL: cache already expired at requestStart + 5m.
@@ -393,6 +394,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-2"),
       startMs: t2Start + ttl5m - LEAD_MS,
       endMs: t2Start + ttl5m,
+      hasNativeBackgroundWork: false,
     });
 
     // On a fresh process, an earlier turn from a DIFFERENT native session must NOT be reused.

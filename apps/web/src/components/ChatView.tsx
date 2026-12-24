@@ -3312,7 +3312,11 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const nukoBackupBanner = useNukoBackupBanner(environmentId, serverProjection);
+  const nukoBackupBanner = useNukoBackupBanner(
+    environmentId,
+    isBotThread ? routeThreadDetailRef : null,
+    serverProjection,
+  );
   const nukoAwayPauseBanner = useNukoAwayPauseBanner(environmentId, isBotThread);
   const nukoSwitchPreview = useNukoBotSwitchPreview(isBotThread ? activeThreadRef : null);
   // nuko: the question card typed words answer (or hold for a choice if answered elsewhere).
