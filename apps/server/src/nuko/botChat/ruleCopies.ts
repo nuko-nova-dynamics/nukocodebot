@@ -174,20 +174,31 @@ export const makeRuleCopies = <E>(options: {
       : { saved: true };
   });
 
-  const sharingBotIsGone = () => Effect.void;
+  const replacementFor = Effect.fnUntraced(function* (copy: Copy) {
+    const earlier = yield* sql<Pick<SaveRow, "save_id" | "bot_thread_id">>`
+      SELECT save_id, bot_thread_id FROM nuko_memory_saves
+      WHERE rule_proposal_id = ${copy.proposalId} AND text = ${copy.text}
+    `;
+    const sameBots = earlier.find(({ bot_thread_id }) => bot_thread_id === copy.bot);
+    if (sameBots !== undefined) return { ...copy, saveId: sameBots.save_id };
+    const another =
+      earlier.length === 0 ? copy : { ...copy, saveId: `${copy.saveId}-${earlier.length}` };
+    yield* record(another);
+    return another;
+  });
   const giveRulesInForceTheirOwnCopy = Effect.fnUntraced(function* (row: SaveRow) {
     const store = activeConstitutionStore();
     const rules = row.text.split("\n");
     const retired = rules.filter((rule) => !store.isAttestedSharedRule(rule));
-    if (Option.isNone(memory) || retired.length === rules.length) return;
+    if (retired.length === rules.length) return;
+    const bots = yield* Effect.fromOption(memory);
+    const bot = yield* bots
+      .activeBotInPlaceOf(ThreadId.make(row.bot_thread_id))
+      .pipe(Effect.flatMap(Effect.fromNullishOr));
     const proposalId = row.rule_proposal_id ?? row.save_id;
     for (const [index, text] of rules.entries()) {
       if (retired.includes(text)) continue;
-      const copy = copyOf(proposalId, row.bot_thread_id, text, index);
-      if ((yield* findSave(sql, copy.saveId)) === null) yield* record(copy);
-      yield* send(memory.value, copy).pipe(
-        Effect.catchTags({ NukoMemoryBankDenied: sharingBotIsGone }),
-      );
+      yield* send(bots, yield* replacementFor(copyOf(proposalId, bot, text, index)));
     }
     yield* sql`
       UPDATE nuko_memory_saves SET text = ${retired.join("\n")}

@@ -23,6 +23,7 @@ import {
   attachConstitutionStore,
   resetConstitutionStoreForTest,
 } from "../constitution/store.ts";
+import { BankDenied } from "../memory/banks.ts";
 import * as BotMemory from "../memory/BotMemory.ts";
 import { readMemoryConfig, type MemorySettings } from "../memory/config.ts";
 import {
@@ -30,6 +31,8 @@ import {
   resetMemoryContentHashesForTest,
 } from "../memory/contentHashes.ts";
 import { graphitiFixture } from "../memory/graphiti.testkit.ts";
+import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import { nukoMemorySaved } from "./chatEvents.ts";
@@ -558,17 +561,34 @@ const earlierVersion = Effect.gen(function* () {
     yield* memory.share(botId, added.join(" "));
     yield* commit([], added);
   });
-  const updated = <A, E, R>(use: Effect.Effect<A, E, R>) =>
+  const updated = <A, E, R>(
+    use: Effect.Effect<A, E, R>,
+    memoryLayer = Layer.succeed(BotMemory.BotMemory, memory),
+  ) =>
     attachConstitutionStore(sql).pipe(
       Effect.andThen(use),
       Effect.provide(
         Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make(settings)).pipe(
-          Layer.provide(Layer.succeed(BotMemory.BotMemory, memory)),
+          Layer.provide(memoryLayer),
         ),
       ),
     );
   const savedInGraphiti = () => graphiti.episodes.map(({ body }) => body.split(": ").at(-1)!);
-  return { hindsight, graphiti, memory, sql, commit, approved, updated, savedInGraphiti };
+  const untilSaved = (rule: string) =>
+    Effect.promise(async () => {
+      while (!savedInGraphiti().includes(rule)) await graphiti.nextEpisode();
+    });
+  return {
+    hindsight,
+    memory,
+    settings,
+    sql,
+    commit,
+    approved,
+    updated,
+    savedInGraphiti,
+    untilSaved,
+  };
 });
 
 const withEarlierVersion = <A, E, R>(test: Effect.Effect<A, E, R>) =>
@@ -589,7 +609,7 @@ const withEarlierVersion = <A, E, R>(test: Effect.Effect<A, E, R>) =>
 
 it.live("a rule an earlier version shared loses its copy once Alex takes it back", () =>
   Effect.gen(function* () {
-    const { hindsight, graphiti, memory, commit, approved, updated, savedInGraphiti } =
+    const { hindsight, memory, commit, approved, updated, savedInGraphiti, untilSaved } =
       yield* earlierVersion;
     const deploys = ["Never deploy on Fridays.", "Always run the tests first."];
     const mails = ["## Mail", "Never mail on Sundays.", "Always sign the mails."];
@@ -611,9 +631,7 @@ it.live("a rule an earlier version shared loses its copy once Alex takes it back
         assert.deepStrictEqual(hindsight.deleted, [
           `/v1/default/banks/team/documents/${deploysCopy?.documentId}`,
         ]);
-        yield* Effect.promise(async () => {
-          while (!savedInGraphiti().includes(deploys[1]!)) await graphiti.nextEpisode();
-        });
+        yield* untilSaved(deploys[1]!);
         const { matches } = yield* memory.recall(botId, "What are the rules?");
         return matches.map(({ text }) => text).join("\n");
       }),
@@ -647,6 +665,81 @@ it.live("a Bot's own earlier save in the words of a rule stays when Alex takes t
       }),
     );
     assert.deepStrictEqual(savedInGraphiti(), [rule]);
+  }).pipe(withEarlierVersion),
+);
+
+it.live.each([
+  { state: "archived", archivedAt: DateTime.makeUnsafe(0), deletedAt: null },
+  { state: "deleted", archivedAt: null, deletedAt: DateTime.makeUnsafe(0) },
+])(
+  "a rule in force keeps a shared copy when the Bot that shared it is $state",
+  ({ archivedAt, deletedAt }) =>
+    Effect.gen(function* () {
+      const { hindsight, settings, commit, approved, updated, savedInGraphiti, untilSaved } =
+        yield* earlierVersion;
+      const [retired, inForce] = ["Never deploy on Fridays.", "Always run the tests first."];
+      yield* approved("deploys", [retired!, inForce!]);
+      const chief = ThreadId.make("bot-chief");
+      const projection = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        listBots: () => Effect.succeed([{ threadId: chief, title: "Chief" }]),
+        findThread: (id) =>
+          Effect.succeed({
+            ...McpToolAccessTestkit.idleThreadProjection(McpToolAccessTestkit.liveThreadShell(id))
+              .thread,
+            ...(id === chief
+              ? { botConfig: { ...bot, chief: true } }
+              : { botConfig: bot, archivedAt, deletedAt }),
+          }),
+      });
+      yield* updated(
+        Effect.gen(function* () {
+          const chat = yield* NukoBotChat.NukoBotChat;
+          yield* commit([retired!, inForce!], [inForce!]);
+          yield* chat.forgetRetiredRules;
+          assert.strictEqual(hindsight.retained.length, 2);
+          assert.strictEqual(hindsight.deleted.length, 1);
+          yield* untilSaved(inForce!);
+          assert.deepStrictEqual(savedInGraphiti(), [inForce]);
+
+          yield* commit([inForce!], []);
+          yield* chat.forgetRetiredRules;
+          assert.deepStrictEqual(savedInGraphiti(), []);
+          assert.strictEqual(hindsight.deleted.length, 2);
+        }),
+        BotMemory.layer(settings).pipe(Layer.provide(projection)),
+      );
+    }).pipe(withEarlierVersion),
+);
+
+it.live("an earlier copy stays until its rules in force could be saved again", () =>
+  Effect.gen(function* () {
+    const { hindsight, memory, commit, approved, updated, savedInGraphiti, untilSaved } =
+      yield* earlierVersion;
+    const [retired, inForce] = ["Never deploy on Fridays.", "Always run the tests first."];
+    yield* approved("deploys", [retired!, inForce!]);
+    let refuses = true;
+    yield* updated(
+      Effect.gen(function* () {
+        const chat = yield* NukoBotChat.NukoBotChat;
+        yield* commit([retired!, inForce!], [inForce!]);
+        yield* chat.forgetRetiredRules;
+        assert.deepStrictEqual(savedInGraphiti(), [`${retired} ${inForce}`]);
+        assert.deepStrictEqual(hindsight.deleted, []);
+
+        refuses = false;
+        yield* chat.forgetRetiredRules;
+        yield* untilSaved(inForce!);
+        assert.deepStrictEqual(savedInGraphiti(), [inForce]);
+        assert.strictEqual(hindsight.deleted.length, 1);
+      }),
+      Layer.succeed(BotMemory.BotMemory, {
+        ...memory,
+        share: (...save) =>
+          refuses
+            ? Effect.fail(new BankDenied({ message: "No shared memory bank is configured." }))
+            : memory.share(...save),
+      }),
+    );
   }).pipe(withEarlierVersion),
 );
 

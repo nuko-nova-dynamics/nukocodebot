@@ -66,7 +66,7 @@ export const RoutineSummary = Schema.Struct({
   projectId: Schema.NullOr(ProjectId),
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunAt: Schema.NullOr(IsoDateTime),
-  lastRunStatus: ScheduledTaskRunStatus,
+  lastRunStatus: Schema.Literals([...ScheduledTaskRunStatus.literals, "skipped"]),
   lastResult: Schema.NullOr(RoutineResult),
   /** A change of yours that runs faster than hourly, held until the user approves it. */
   waitingForUser: Schema.Boolean,
