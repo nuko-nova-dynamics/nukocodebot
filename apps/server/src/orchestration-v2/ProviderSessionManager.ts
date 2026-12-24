@@ -2205,7 +2205,7 @@ export const layerWithOptions = (
             (row) => row.providerSessionId === providerSessionId && row.appThreadId === threadId,
           ),
           Effect.fnUntraced(function* (providerThread) {
-            const stopped = yield* Effect.filter(
+            const lostTasks = yield* Effect.filter(
               (providerThread.pendingBackgroundTasks ?? []).filter(
                 ({ kind }) => kind === "command" || kind === "background_task",
               ),
@@ -2222,10 +2222,6 @@ export const layerWithOptions = (
                   ),
                 ),
             );
-            // An image job looks like a script here, and stopping one does nothing.
-            const lostTasks = (yield* stillRunsWork(runtime, providerThread))
-              ? stopped.filter(({ kind }) => kind === "command")
-              : stopped;
             return {
               threadId,
               providerSessionId,
