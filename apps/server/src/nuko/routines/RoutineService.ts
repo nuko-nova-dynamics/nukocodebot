@@ -71,6 +71,7 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import { forkParked } from "../../serverActivation.ts";
 import { isNukoRoutineModelUnavailable, nukoResolveRoutineModel } from "../backupModel.ts";
 import { nukoBotRoster } from "../botRoster.ts";
+import { nukoContinues } from "../botChat/sharedTurn.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
@@ -174,6 +175,7 @@ import {
   settleOccurrence,
   touchUserActivity,
   unfinishedOccurrences,
+  tellAgain,
   unhandledWakes,
   updateOccurrenceChecklistParts,
   updateRoutineOwner,
@@ -234,6 +236,20 @@ const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
 const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const ROUTINE_AUTO_PAUSE_FAILURES = 5;
 const WAITING_EVENTS_EVERY = Duration.seconds(30);
+const BACKUP_MODEL_TAKES_OVER = Duration.minutes(2);
+
+const lastOfTurn = (
+  first: OrchestrationV2Run | undefined,
+  continuedBy: ReadonlyMap<OrchestrationV2Run["id"] | undefined, OrchestrationV2Run>,
+) => {
+  let last = first;
+  while (last !== undefined && last.status !== "completed") {
+    const next = continuedBy.get(last.id);
+    if (next === undefined || next.ordinal <= last.ordinal) break;
+    last = next;
+  }
+  return last;
+};
 const CONTINUATION_LOOK_AGAIN = Duration.seconds(5);
 const ROUTINE_ATTENTION_DEDUP_WINDOW_MS = 6 * 60 * 60_000;
 
@@ -1047,25 +1063,60 @@ const make = Effect.gen(function* () {
     if (messages.length > 0) yield* markWake(sql, occurrence, "sent");
   });
 
+  const turnEnd = Effect.fn("RoutineService.turnEnd")(function* (
+    botThreadId: ThreadId,
+    run: OrchestrationV2Run,
+  ) {
+    if (run.status === "completed") return "handled" as const;
+    const ended =
+      run.status === "failed" ||
+      run.status === "interrupted" ||
+      (run.status === "cancelled" && run.startedAt !== null);
+    if (!ended) return "open" as const;
+    const end = yield* continuationEnd(botThreadId, run.id, terminalOutcome(run.status));
+    if (end.state === "waiting") return "open" as const;
+    if (end.outcome === "completed" || end.outcome === "cancelled") return "handled" as const;
+    const resume = (yield* threads.getThreadShell(botThreadId))?.limitRecovery;
+    return resume?.autoResume === true && resume.runId === run.id ? "open" : "unfinished";
+  });
+
+  const lookAtWakes = Effect.fn("RoutineService.lookAtWakes")(function* (
+    botThreadId: ThreadId,
+    unfinishedIsFinal: boolean,
+  ) {
+    const wakes = yield* unhandledWakes(sql, botThreadId);
+    if (wakes.length === 0) return false;
+    const { runs } = yield* threads.getThreadRecords(botThreadId, ["runs"]);
+    const startedBy = new Map(runs.map((run) => [run.userMessageId as string, run]));
+    const continuedBy = new Map(runs.map((run) => [nukoContinues(run), run]));
+    const at = DateTime.formatIso(yield* DateTime.now);
+    let marked = false;
+    let unfinished = false;
+    for (const wake of wakes) {
+      const last = lastOfTurn(startedBy.get(wake.wakeId), continuedBy);
+      if (last === undefined || (last.status === "failed" && !wake.countsAsTold)) continue;
+      const end = yield* turnEnd(botThreadId, last);
+      if (end === "handled") {
+        yield* markHandled(sql, wake, at);
+        marked = true;
+      } else if (end === "unfinished" && wake.countsAsTold) {
+        if (unfinishedIsFinal) yield* tellAgain(sql, wake.occurrenceId);
+        else unfinished = true;
+      }
+    }
+    if (marked) yield* notify;
+    return unfinished;
+  });
+
   const settleHandledWakes = Effect.fn("RoutineService.settleHandledWakes")(function* (
     botThreadId: ThreadId,
   ) {
-    const wakes = yield* unhandledWakes(sql, botThreadId);
-    if (wakes.length === 0) return;
-    const { runs } = yield* threads.getThreadRecords(botThreadId, ["runs"]);
-    const ended = new Set<string>(
-      runs
-        .filter((run) => run.status === "completed" || run.status === "interrupted")
-        .map((run) => run.userMessageId),
-    );
-    const at = DateTime.formatIso(yield* DateTime.now);
-    let marked = false;
-    for (const wake of wakes) {
-      if (!ended.has(wake.wakeId)) continue;
-      yield* markHandled(sql, wake, at);
-      marked = true;
-    }
-    if (marked) yield* notify;
+    if (yield* lookAtWakes(botThreadId, false))
+      yield* Effect.sleep(BACKUP_MODEL_TAKES_OVER).pipe(
+        Effect.andThen(lookAtWakes(botThreadId, true)),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkIn(serviceScope),
+      );
   });
 
   const ownRuns = Effect.fn("RoutineService.ownRuns")(function* (

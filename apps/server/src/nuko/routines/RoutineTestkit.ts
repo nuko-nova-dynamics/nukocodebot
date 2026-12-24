@@ -76,6 +76,7 @@ interface FakeRun {
   completedAt?: DateTime.Utc;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
   restartContinuationOfRunId?: RunId;
+  manualContinuationOfRunId?: RunId;
   restartCancelledBackgroundWork?: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
   modelSelection?: ModelSelection;
   rootNodeId?: string;

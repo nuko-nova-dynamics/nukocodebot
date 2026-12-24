@@ -1265,8 +1265,16 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
 
 /** Wakes that reached a Bot whose turn on them has not ended, per Bot when one is named. */
 export const unhandledWakes = (sql: SqlClient.SqlClient, botThreadId?: ThreadId) =>
-  sql<{ occurrence_id: string; wake_id: string | null; bot_thread_id: string }>`
-    SELECT runs.occurrence_id, runs.wake_id, owners.bot_thread_id
+  sql<{
+    occurrence_id: string;
+    wake_id: string | null;
+    bot_thread_id: string;
+    counts_as_told: number | null;
+  }>`
+    SELECT runs.occurrence_id, runs.wake_id, owners.bot_thread_id,
+      (owners.last_attention_at = runs.settled_at
+        OR (owners.last_heartbeat_hash IS NOT NULL
+          AND owners.last_result_started_at = runs.started_at)) AS counts_as_told
     FROM nuko_routine_runs AS runs
     JOIN nuko_routines AS owners ON owners.task_id = runs.task_id
     WHERE runs.wake_state = 'sent' AND runs.handled_at IS NULL
@@ -1277,9 +1285,22 @@ export const unhandledWakes = (sql: SqlClient.SqlClient, botThreadId?: ThreadId)
         occurrenceId: row.occurrence_id,
         wakeId: row.wake_id ?? `routine-wake:${row.occurrence_id}`,
         botThreadId: ThreadId.make(row.bot_thread_id),
+        countsAsTold: row.counts_as_told === 1,
       })),
     ),
   );
+
+export const tellAgain = (sql: SqlClient.SqlClient, occurrenceId: string) =>
+  sql`
+    UPDATE nuko_routines
+    SET last_heartbeat_hash = NULL, last_attention_sig = NULL, last_attention_at = NULL
+    WHERE EXISTS (
+      SELECT 1 FROM nuko_routine_runs AS runs
+      WHERE runs.occurrence_id = ${occurrenceId} AND runs.task_id = nuko_routines.task_id
+        AND (nuko_routines.last_attention_at = runs.settled_at
+          OR nuko_routines.last_result_started_at = runs.started_at)
+    )
+  `.pipe(Effect.asVoid);
 
 /**
  * The Bot finished the turn its wake started, so the run no longer waits on anyone. A replacement
