@@ -4806,7 +4806,7 @@ Check the login screen.
           ]
         },
         "maxItems": 7,
-        "description": "What merging or releasing it does that only Alex decides, read from the diff or asked of the worker, never assumed; [\"none\"] when it does none of these. Needed for all work Alex asked for. A destructive database change deletes data. Code that handles payments, or a sign-in change that leaves who has access as it is, is none of these."
+        "description": "What merging or releasing it does that only Alex decides, or [\"none\"]. Needed for all work Alex asked for. Go by the worker's report, and read the diff only when the report leaves it open. A destructive database change deletes data. Code that handles payments, or a sign-in change that leaves who has access as it is, is none of these."
       },
       "bugFix": {
         "type": "object",

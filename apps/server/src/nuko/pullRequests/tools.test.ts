@@ -114,6 +114,21 @@ it.effect.each([
     false,
   ],
   ["two results of one run", [ci(1, "FAILURE"), ci(1, "SUCCESS")], false],
+  [
+    "one real result in each run, beside a skipped job of the same name",
+    [ci(1, "FAILURE"), ci(1, "SKIPPED"), ci(2, "SUCCESS"), ci(2, "SKIPPED")],
+    true,
+  ],
+  [
+    "two real results in the older run",
+    [ci(1, "FAILURE"), ci(1, "SUCCESS"), ci(2, "SKIPPED"), ci(2, "SUCCESS")],
+    false,
+  ],
+  [
+    "two real results in the newer run",
+    [ci(1, "FAILURE"), ci(2, "SUCCESS"), ci(2, "SUCCESS")],
+    false,
+  ],
   ["runs of different events", [ci(1, "FAILURE", { event: "push" }), ci(2, "SUCCESS")], false],
   ["a commit status by the same name", [status, ci(2, "SUCCESS")], false],
 ] as const)("reads the newest result of a check: %s", ([, nodes, merges]) =>
