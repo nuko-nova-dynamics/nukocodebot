@@ -1196,13 +1196,15 @@ const make = Effect.gen(function* () {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
     if (awaitLaterTurns && (yield* engine.restartContinuationPending(run))) {
-      yield* engine
-        .awaitRestartContinuation(run)
-        .pipe(
-          Effect.andThen(Effect.suspend(() => settleAfterRestart(occurrence, run, outcome))),
-          Effect.ignoreCause({ log: true }),
-          Effect.forkIn(serviceScope),
-        );
+      yield* engine.awaitRestartContinuation(run).pipe(
+        Effect.andThen(Effect.suspend(() => settleAfterRestart(occurrence, run, outcome))),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not settle a run after a restart.", { cause }).pipe(
+            Effect.andThen(retryRunWithMail(threadId)),
+          ),
+        ),
+        Effect.forkIn(serviceScope),
+      );
       return;
     }
     const shellOutcome = yield* ReadOutcome.fromNullable(
@@ -1217,7 +1219,11 @@ const make = Effect.gen(function* () {
           }
         : undefined,
     );
-    if (awaitLaterTurns && shellOutcome._tag === "unreadable") return;
+    if (awaitLaterTurns && shellOutcome._tag === "unreadable") {
+      return (yield* isMorningBrief(sql, occurrence.taskId))
+        ? yield* Effect.fail(shellOutcome.error)
+        : undefined;
+    }
     const shell = shellOutcome._tag === "present" ? shellOutcome.value : null;
     if (
       awaitLaterTurns &&
@@ -1635,9 +1641,9 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
-  const retryRunWithMail = Effect.fn("RoutineService.retryRunWithMail")(function* (
-    threadId: ThreadId,
-  ) {
+  const retryRunWithMail: (threadId: ThreadId) => Effect.Effect<boolean> = Effect.fn(
+    "RoutineService.retryRunWithMail",
+  )(function* (threadId) {
     const readMail = yield* isMorningBriefRun(sql, threadId).pipe(Effect.orElseSucceed(() => true));
     if (!readMail) return false;
     const occurrence = yield* findOccurrenceByThread(sql, threadId).pipe(
@@ -1996,17 +2002,24 @@ const make = Effect.gen(function* () {
         }
         occurrence = (yield* findOccurrence(sql, occurrence.occurrenceId)) ?? occurrence;
       }
-      if (occurrence.state === "running" && occurrence.threadId !== null) {
-        const { own, handedOff } = yield* ownRuns(occurrence).pipe(
-          Effect.orElseSucceed(() => ({ own: [], handedOff: false })),
-        );
-        const run = own.at(-1);
-        if (handedOff) yield* abandonHandedOff(occurrence);
-        else if (run !== undefined && ThreadManagementService.isTerminalRunStatus(run.status)) {
-          yield* finish(occurrence, run, terminalOutcome(run.status));
+      const settling = occurrence;
+      yield* Effect.gen(function* () {
+        if (settling.state === "running" && settling.threadId !== null) {
+          const { own, handedOff } = yield* ownRuns(settling);
+          const run = own.at(-1);
+          if (handedOff) yield* abandonHandedOff(settling);
+          else if (run !== undefined && ThreadManagementService.isTerminalRunStatus(run.status)) {
+            yield* finish(settling, run, terminalOutcome(run.status));
+          }
         }
-      }
-      if (occurrence.wakeState === "pending") yield* deliverWake(occurrence.occurrenceId);
+        if (settling.wakeState === "pending") yield* deliverWake(settling.occurrenceId);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not settle a routine run; it is tried again.", { cause }).pipe(
+            Effect.andThen(Effect.sync(() => deferred.add(settling.occurrenceId))),
+          ),
+        ),
+      );
     }
     if (onlyOccurrenceIds === undefined) {
       for (const pending of yield* pendingAutoPauses(sql)) {

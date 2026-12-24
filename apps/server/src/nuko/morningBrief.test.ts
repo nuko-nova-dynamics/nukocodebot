@@ -264,38 +264,46 @@ it.effect("shows Alex a brief that quotes mail, and never to a Bot that has tool
   );
 });
 
-it.effect("posts the brief once when the first try fails, and wakes no Bot to do it", () => {
-  const world = makeRoutineWorld();
-  return run(
-    world,
-    Effect.gen(function* () {
-      const { routines } = yield* services;
-      world.bot.botConfig = chief;
-      yield* routines.reconcile();
-      world.setDeliverWakes(false);
-      yield* runBrief(world, "Needs you: pick a domain.");
-      const threadId = world.launched.at(-1)!.threadId!;
-      const settledAgain = () =>
-        routines.handleRunSettled({
+it.effect.each(["posting", "posting, also at startup", "reading its run"] as const)(
+  "posts the brief once when %s fails first, and wakes no Bot to do it",
+  (step) => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        world.bot.botConfig = chief;
+        yield* routines.reconcile();
+        yield* scheduled.runNow({ id: (yield* briefRoutine)!.task.id });
+        const threadId = world.launched.at(-1)!.threadId!;
+        world.finishRun(threadId, "completed", "Needs you: pick a domain.");
+        const settle = routines.handleRunSettled({
           threadId,
           runId: world.runs.get(threadId)![0]!.id,
           outcome: "completed",
         });
-      assert.isTrue(yield* settledAgain());
-      assert.strictEqual(world.posted.size, 0);
+        if (step === "reading its run") world.failThreadShellReads(threadId, 4);
+        else world.setDeliverWakes(false);
+        assert.isTrue(yield* settle);
+        if (step === "posting, also at startup") {
+          yield* TestClock.adjust("10 minutes");
+          yield* routines.reconcile();
+        }
+        assert.strictEqual(world.posted.size, 0);
 
-      world.setDeliverWakes(true);
-      yield* TestClock.adjust("15 seconds");
-      yield* settledAgain();
-      yield* TestClock.adjust("1 minute");
-      assert.deepStrictEqual(
-        [...world.posted.values()].map(({ text }) => text),
-        ["Needs you: pick a domain."],
-      );
-      assert.lengthOf(world.sent, 0);
-    }),
-  );
-});
+        world.setDeliverWakes(true);
+        yield* TestClock.adjust("1 minute");
+        yield* settle;
+        yield* routines.reconcile();
+        assert.deepStrictEqual(
+          [...world.posted.values()].map(({ text }) => text),
+          ["Needs you: pick a domain."],
+        );
+        assert.lengthOf(world.sent, 0);
+      }),
+    );
+  },
+);
 
 const mergedPr = "https://github.com/acme/app/pull/7";
 const openPr = "https://github.com/acme/app/pull/9";
