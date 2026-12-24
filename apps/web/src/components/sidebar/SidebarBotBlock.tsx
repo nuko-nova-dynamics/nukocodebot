@@ -227,13 +227,14 @@ export function SidebarBotBlock(props: {
   onContextMenu: ThreadContextMenuHandler;
 }) {
   const bots = props.botGroups.bots;
-  // nuko: the owner's arrangement, kept on every machine with a Bot; in Bots first the chief leads it.
-  const { canEdit, lead, teams, arranged, order } = useBotList(bots);
+  // nuko: what each Bot wants from the owner, said in its own row.
+  const asks = useBotAsks();
+  // nuko: the owner's arrangement, kept on every machine with a Bot. In Bots first the chief leads it;
+  // in Classic the Bots that wait on the owner do.
+  const { canEdit, leading, teams, arranged, whole, order } = useBotList(bots, asks);
   const { folded, toggleTeam } = useFoldedTeams(); // nuko:
   const conversations = useNukoConversations();
-  const needsYou = useSharedNeedsYou(); // null in Classic: it counts nothing here
-  // nuko: in Bots first, what each Bot wants from the owner, said in its own row and place.
-  const asks = useBotAsks();
+  const needsYou = useSharedNeedsYou(); // nuko:
   const lost = useLostMachines(); // nuko:
   const stopped = conversations
     ? bots.filter(
@@ -244,7 +245,6 @@ export function SidebarBotBlock(props: {
       )
     : [];
   const speaking = new Set([...asks.keys(), ...stopped.map(botKeyOf)]); // nuko:
-  const leading = lead === null ? [] : [{ bot: lead, key: botKeyOf(lead), depth: 0 }];
   // nuko: only the list in reporting order steps Bots in.
   const guides = nukoTreeGuides(arranged.unassigned.map((entry) => entry.depth));
   const guideOf = new Map(arranged.unassigned.map((entry, index) => [entry.key, guides[index]]));
@@ -302,13 +302,21 @@ export function SidebarBotBlock(props: {
   return (
     <NukoBotRoster
       roster={arranged}
+      whole={whole} // nuko:
       canEdit={canEdit}
       teams={teams === null ? undefined : { roster: teams, folded }} // nuko:
       speaking={speaking} // nuko: these show even in a folded section
       {...(leading.length === 0
         ? {}
         : {
-            pinnedLead: leading.map((entry) => <li key={entry.key}>{renderBot(entry, false)}</li>),
+            pinnedLead: leading.map((bot) => {
+              const key = botKeyOf(bot);
+              return (
+                <li key={key} className="w-full">
+                  {renderBot({ bot, key, depth: 0 }, false)}
+                </li>
+              );
+            }),
           })}
       render={{
         bot: renderBot,

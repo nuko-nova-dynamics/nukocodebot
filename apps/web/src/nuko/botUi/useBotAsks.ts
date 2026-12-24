@@ -17,7 +17,9 @@ export function useBotAsks(): ReadonlyMap<string, BotAsk> {
     const ask = asks.get(key);
     asks.set(
       key,
-      ask === undefined ? { first: item, more: 0 } : { first: ask.first, more: ask.more + 1 },
+      ask === undefined
+        ? { first: item, more: item.moreQuestions ?? 0 }
+        : { first: ask.first, more: ask.more + 1 + (item.moreQuestions ?? 0) },
     );
   }
   return asks;

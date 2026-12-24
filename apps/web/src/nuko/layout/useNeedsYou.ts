@@ -19,10 +19,10 @@ export interface SharedNeedsYou extends NeedsYouSummary {
   readonly items: ReadonlyArray<DeskItem<EnvironmentThreadShell>>;
 }
 
-/** Set by NukoNeedsYouScope while Conversations is on; null in Classic. */
+/** Set by NukoNeedsYouScope; null outside it. */
 export const NeedsYouContext = createContext<SharedNeedsYou | null>(null);
 
-/** The shared needs-you list; null in Classic, which keeps its own Needs you section. */
+/** The shared needs-you list. */
 export function useSharedNeedsYou(): SharedNeedsYou | null {
   return use(NeedsYouContext);
 }

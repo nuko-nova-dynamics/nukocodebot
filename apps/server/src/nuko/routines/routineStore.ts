@@ -69,6 +69,9 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_epoch", "INTEGER"],
   ["heartbeat_hash", "TEXT"],
   ["needs_owner_now", "INTEGER"],
+  ["mail_seen", "TEXT"],
+  ["event_sig", "TEXT"],
+  ["event_text", "TEXT"],
   ["due_at", "TEXT"],
 ];
 
@@ -506,6 +509,8 @@ interface OccurrenceRow {
   readonly wake_id: string | null;
   readonly checklist_parts_json: string | null;
   readonly heartbeat_hash?: string | null;
+  readonly event_sig?: string | null;
+  readonly event_text?: string | null;
   readonly due_at: string | null;
 }
 
@@ -528,6 +533,8 @@ export interface Occurrence {
   readonly checklistParts: ReadonlyArray<string> | null;
   /** Snapshot fingerprint captured at launch for heartbeat runs; committed on clean settlement. */
   readonly heartbeatHash: string | null;
+  readonly eventSig: string | null;
+  readonly eventText: string | null;
   readonly dueAt: string | null;
 }
 
@@ -550,6 +557,8 @@ const occurrenceFromRow = (row: OccurrenceRow): Occurrence => ({
       ? null
       : Option.getOrNull(decodeChecklistParts(row.checklist_parts_json)),
   heartbeatHash: row.heartbeat_hash ?? null,
+  eventSig: row.event_sig ?? null,
+  eventText: row.event_text ?? null,
   dueAt: row.due_at ?? null,
 });
 
@@ -933,6 +942,7 @@ export const settleOccurrence = (
     readonly attentionSig?: string | null;
     /** Cooldown window (ms) during which an identical attention signature does not re-wake the Bot. */
     readonly attentionDedupWindowMs?: number;
+    readonly mailSeen?: string | null;
   },
 ) =>
   sql.withTransaction(
@@ -991,7 +1001,7 @@ export const settleOccurrence = (
         UPDATE nuko_routine_runs
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
-            failure_sig = ${failureSig},
+            failure_sig = ${failureSig}, mail_seen = ${result.mailSeen ?? null},
             needs_owner_now = ${result.needsOwnerNow === true ? 1 : 0},
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
@@ -1025,13 +1035,13 @@ export const settleOccurrence = (
               ELSE last_heartbeat_hash
             END,
             last_attention_sig = CASE
-              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} IN ('nothing', 'blind') THEN NULL
               WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
                 THEN ${result.attentionSig ?? null}
               ELSE last_attention_sig
             END,
             last_attention_at = CASE
-              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} IN ('nothing', 'blind') THEN NULL
               WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
                 THEN ${result.at}
               ELSE last_attention_at
@@ -1066,8 +1076,9 @@ export const settleOccurrence = (
         state: OccurrenceState;
         result_kind: RoutineResultKind | null;
         failure_sig: string | null;
+        event_sig: string | null;
       }>`
-        SELECT occurrence_id, state, result_kind, failure_sig FROM nuko_routine_runs
+        SELECT occurrence_id, state, result_kind, failure_sig, event_sig FROM nuko_routine_runs
         WHERE task_id = ${occurrence.taskId}
           AND state IN ('launching', 'running', 'settled')
           AND COALESCE(failure_epoch, 0) = ${epoch}
@@ -1127,7 +1138,8 @@ export const settleOccurrence = (
           failureSig !== null &&
           latestSig === failureSig &&
           streak >= 2 &&
-          newest?.occurrence_id === occurrence.occurrenceId
+          newest?.occurrence_id === occurrence.occurrenceId &&
+          recent[1]?.event_sig === newest.event_sig
         ) {
           yield* sql`
             UPDATE nuko_routine_runs

@@ -103,6 +103,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     decision: Schema.optional(ProviderApprovalDecision),
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
+    /** nuko: the answer as saved in the thread, pending until the agent takes it. */
+    messageId: Schema.optional(MessageId),
     /** The answer releases a question that now waits for a message, so it stays pending. */
     releasedToMessage: Schema.optional(Schema.Literal(true)),
   }),
@@ -157,6 +159,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     key: Schema.String,
     message: Schema.String,
     continues: Schema.Boolean,
+    /** nuko: the thread itself hears it, and starts its commands again. */
+    tellsThread: Schema.optional(Schema.Literal(true)),
   }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
@@ -318,6 +322,7 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
   /** With a message id, only the steers that deliver that message. */
+  /** nuko: hand-overs of messages and answers to a running turn; a message id picks its own. */
   readonly listUnsettledSteerEffectIds: (
     threadId: ThreadId,
     messageId?: MessageId,
@@ -661,7 +666,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             FROM orchestration_v2_effect_outbox
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
-              AND effect_type = 'provider-turn.steer'
+              AND effect_type IN ('provider-turn.steer', 'runtime-request.respond') -- nuko:
               ${messageId === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') = ${messageId}`}
             ORDER BY created_at ASC, effect_id ASC
           `,

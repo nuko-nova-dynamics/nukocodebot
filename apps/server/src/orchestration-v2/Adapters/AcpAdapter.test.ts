@@ -5201,12 +5201,29 @@ describe("AcpAdapter", () => {
         yield* Deferred.await(firstStarted);
         yield* t1.steer("Also say PINEAPPLE");
         yield* Deferred.await(steerSent);
+        // nuko: the first prompt is still open, so its output does not show that the steer was read.
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "call-before-steer",
+          kind: "read",
+          title: "Read a file",
+          status: "completed",
+        });
+        yield* acp.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.nativeItemRef?.nativeId === "call-before-steer",
+        );
+        assert.deepEqual(acp.eventsOf("steer.updated"), []);
         const stop = outcome === "stopped" ? yield* Effect.forkChild(t1.interrupt()) : undefined;
         if (stop) yield* Effect.yieldNow;
         yield* Deferred.succeed(releaseSteer, undefined);
         const terminal = yield* t1.awaitTerminal();
         if (stop) yield* Fiber.join(stop);
         assert.equal(terminal.status, outcome === "stopped" ? "interrupted" : "completed");
+        assert.deepEqual(
+          acp.eventsOf("steer.updated").map((e) => e.status),
+          outcome === "stopped" ? [] : ["completed"],
+        ); // nuko:
         if (outcome === "superseded")
           assert.isTrue(
             acp.eventsOf("message.updated").some((e) => e.message.text.includes("after the steer")),
@@ -5350,6 +5367,23 @@ describe("AcpAdapter", () => {
         });
         yield* Fiber.join(injectedFiber);
         assert.include(steeredTexts.at(-1) ?? "", tag("Note D"));
+
+        // nuko: a steer the agent reads after the call returned is reported then, not before.
+        const lateSent = yield* Deferred.make<void>();
+        steerOutcomes.push({ _tag: "waitId", steerId: "steer-late-1", sent: lateSent });
+        const lateFiber = yield* t3.steer("Late steer").pipe(Effect.forkScoped);
+        yield* Deferred.await(lateSent);
+        yield* TestClock.adjust("2 seconds");
+        const messageId = yield* Fiber.join(lateFiber);
+        assert.deepEqual(acp.eventsOf("steer.updated"), []);
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "session_info_update",
+          _meta: { injectedSteerId: "steer-late-1" },
+        });
+        assert.deepInclude(yield* acp.harness.awaitEventOf("steer.updated", () => true), {
+          messageId,
+          status: "completed",
+        });
         yield* Deferred.succeed(g3.gate, END_TURN);
         yield* t3.awaitTerminal();
 

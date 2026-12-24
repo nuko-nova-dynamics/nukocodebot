@@ -44,7 +44,13 @@ import {
   type RecallBudget,
   turnRecallGeneration,
 } from "./engines.ts";
-import { carriesDates, clipMemoryText, expiryFromText, staleness } from "./hygiene.ts";
+import {
+  carriesDates,
+  clipMemoryText,
+  expiryFromText,
+  recalledWords,
+  staleness,
+} from "./hygiene.ts";
 import { compareSubjects, hasDomainSubject } from "./stateTransition.ts";
 import {
   type ActiveRecallSynthesizer,
@@ -429,6 +435,23 @@ export interface TurnRecallStats {
   readonly sessionDuplicatesChars?: number | undefined;
 }
 
+const anotherServerCanChange = (recalls: ReadonlyArray<EngineRecall>) =>
+  recalls.some(({ groups }) => groups.flat().some(({ memory }) => memory === "shared"));
+
+const isOwnersRule = (
+  store: ConstitutionStore,
+  memory: TurnRecallMatch["memory"],
+  text: string,
+  botThreadId: ThreadId | undefined,
+) => {
+  const says = recalledWords(text);
+  return (
+    (memory === "shared" && store.isAttestedSharedRule(says)) ||
+    store.isTombstonedRule(says, botThreadId) ||
+    store.isRetiredRuleCopy(says)
+  );
+};
+
 function recallSections(
   unavailable: readonly string[],
   options?: {
@@ -462,8 +485,7 @@ function recallSections(
   let budgetOverflowed = false;
 
   const excluded = ({ memory: scope, text }: TurnRecallMatch) =>
-    (scope === "shared" && store.isAttestedSharedRule(text)) ||
-    store.isTombstonedRule(text, botThreadId) ||
+    isOwnersRule(store, scope, text, botThreadId) ||
     (query !== undefined && evaluateMemoryScope(text, query).status === "out_of_scope");
   const held = (text: string, encoded: string) =>
     alreadyInjected?.has(encoded) === true || isSemanticallyAlreadyInjected(text, alreadyInjected);
@@ -663,8 +685,7 @@ export function appendRecall(
 
   for (let index = 0; index < matches.length; index += 1) {
     const match = matches[index]!;
-    if (match.memory === "shared" && store.isAttestedSharedRule(match.text)) continue;
-    if (store.isTombstonedRule(match.text, botThreadId)) continue;
+    if (isOwnersRule(store, match.memory, match.text, botThreadId)) continue;
     if (
       filterQuery !== undefined &&
       evaluateMemoryScope(match.text, filterQuery).status === "out_of_scope"
@@ -1578,7 +1599,8 @@ export function makeTurnMemory(
       cacheKey !== undefined &&
       cachedEntry?.recalls !== recalls &&
       freshRecalls.length > 0 &&
-      freshRecalls.every((entry) => !entry.down && entry.unavailable.length === 0)
+      freshRecalls.every((entry) => !entry.down && entry.unavailable.length === 0) &&
+      !anotherServerCanChange(freshRecalls)
     ) {
       let expiresAt = settledNowMs + cacheTtlMs;
       for (const recall of freshRecalls) {

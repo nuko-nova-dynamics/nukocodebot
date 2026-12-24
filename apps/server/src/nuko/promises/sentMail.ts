@@ -616,6 +616,48 @@ const act = (access: BehestAccess, taskId: string, action: ReadAction, seconds?:
     ),
   );
 
+export interface BehestMailbox {
+  readonly id: string;
+  readonly address: string;
+  readonly readable: boolean;
+  readonly status: string;
+  readonly signInRefused: boolean;
+  readonly lastSyncAt: number | null;
+  readonly connectedAt: number | null;
+}
+
+const millis = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+export const readBehestMailboxes = (access: BehestAccess) =>
+  request(access, HttpClientRequest.get(`${access.apiBase}/v1/mailboxes`)).pipe(
+    Effect.flatMap((answer) =>
+      Array.isArray(answer.mailboxes)
+        ? Effect.succeed(answer.mailboxes.map(record))
+        : Effect.fail(new BehestReadError({ message: "Behest did not list its mailboxes." })),
+    ),
+    Effect.map((all) =>
+      all.flatMap((mailbox): ReadonlyArray<BehestMailbox> =>
+        text(mailbox.id) === ""
+          ? []
+          : [
+              {
+                id: text(mailbox.id),
+                address: text(mailbox.address),
+                // A mailbox whose read policy asks would queue an approval on every read.
+                readable:
+                  mailbox.policy === undefined ||
+                  record(record(mailbox.policy).levels).read === "allow",
+                status: text(mailbox.status),
+                signInRefused: /sign-in/iu.test(text(mailbox.lastError)),
+                lastSyncAt: millis(mailbox.lastSyncAt),
+                connectedAt: millis(mailbox.connectedAt),
+              },
+            ],
+      ),
+    ),
+  );
+
 /**
  * the owner's sent mail of the last two weeks and his calendars over it, read through Behest's API.
  * Every read shares one deadline: what finished by then is kept, and the rest is a gap note.
@@ -792,21 +834,15 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
   const calendarPhase = Effect.gen(function* () {
     // Calendars are read even when mail could not be: a meeting can still settle a promise.
     const mailboxes = yield* inTime(
-      request(access, HttpClientRequest.get(`${access.apiBase}/v1/mailboxes`)).pipe(
-        Effect.map((answer) => {
-          const all = (Array.isArray(answer.mailboxes) ? answer.mailboxes : []).map(record);
-          // A mailbox whose read policy asks would queue an approval every morning; it is skipped.
-          const readable = all.filter(
-            (mailbox) =>
-              record(record(mailbox.policy).levels).read === "allow" ||
-              mailbox.policy === undefined,
-          );
+      readBehestMailboxes(access).pipe(
+        Effect.map((all) => {
+          const readable = all.filter((mailbox) => mailbox.readable);
           if (readable.length < all.length) {
             calendarNotes.push(
               `${all.length - readable.length} calendar(s) were skipped: reading them needs ${ownerWords().possessive} approval.`,
             );
           }
-          return readable.map((mailbox) => text(mailbox.id)).filter((id) => id !== "");
+          return readable.map((mailbox) => mailbox.id);
         }),
         Effect.catch((error) =>
           Effect.sync(() => {

@@ -2,12 +2,15 @@ import {
   CommandId,
   type EventId,
   isProviderNativeSubagentThread,
+  nukoIsBot,
   MessageId,
   type NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RestartCancelledBackgroundWork,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -76,6 +79,41 @@ const parentOf = (thread: OrchestrationV2AppThread) =>
     ? thread.lineage.parentThreadId
     : null;
 
+const COMMANDS_NAMED = 10;
+const COMMAND_CHARS = 1_500;
+
+export const nukoCommandsToStartAgain = (
+  projection: {
+    readonly thread: OrchestrationV2AppThread;
+    readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  },
+  work: ReadonlyArray<Work>,
+): string | undefined => {
+  const { thread } = projection;
+  const worksAlone = nukoIsBot(thread) || parentOf(thread) !== null || thread.createdBy === "agent";
+  if (!worksAlone || thread.settledOverride === "settled" || thread.archivedAt !== null)
+    return undefined;
+  const commands = work.flatMap(({ kind, id, label }) => {
+    if (kind !== "shell" || id?.startsWith(NUKO_LEFTOVER)) return [];
+    const item = projection.turnItems.find((candidate) => candidate.id === id);
+    const task = projection.providerThreads
+      .flatMap(({ pendingBackgroundTasks }) => pendingBackgroundTasks ?? [])
+      .find(({ taskId }) => taskId === id);
+    const command = item?.type === "command_execution" ? item.input : task?.command;
+    return [(command ?? task?.description ?? label).slice(0, COMMAND_CHARS)];
+  });
+  return commands.length === 0
+    ? undefined
+    : [
+        "The server restarted and stopped these background commands before they finished. Nothing starts them again by itself. Run each one whose result you still need again, as a background command:",
+        ...commands.slice(0, COMMANDS_NAMED).map((command) => `- ${command}`),
+        ...(commands.length > COMMANDS_NAMED
+          ? [`- and ${commands.length - COMMANDS_NAMED} more`]
+          : []),
+      ].join("\n");
+};
+
 export const nukoLostWorkNotice = (input: {
   readonly recordedBy: EventId;
   readonly noticeEventId: EventId;
@@ -84,6 +122,7 @@ export const nukoLostWorkNotice = (input: {
   readonly work: ReadonlyArray<Work>;
   readonly reason: string;
   readonly continues: boolean;
+  readonly startAgain?: string | undefined;
   readonly now: DateTime.Utc;
 }): {
   readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -91,6 +130,8 @@ export const nukoLostWorkNotice = (input: {
 } => {
   const threadId = input.thread.id;
   const key = input.recordedBy;
+  const wakesThread = input.continues ? undefined : input.startAgain;
+  const continues = input.continues || wakesThread !== undefined;
   const lostMoreThanLeftovers = input.work.some(({ id }) => !id?.startsWith(NUKO_LEFTOVER));
   const message = `${input.reason}\n${lostWorkList(input.work)}`;
   const notice = noticeEvent({
@@ -105,11 +146,31 @@ export const nukoLostWorkNotice = (input: {
     id: `effect:nuko-lost-work:${key}`,
     commandId: CommandId.make(`command:nuko-lost-work:${key}`),
     threadId,
-    request: { type: "nuko.lost-work", key, message, continues: input.continues },
+    request: { type: "nuko.lost-work", key, message, continues },
   } satisfies PendingOrchestrationEffectV2;
+  const tellThread =
+    wakesThread === undefined
+      ? []
+      : [
+          {
+            id: `effect:nuko-lost-work:${key}:thread`,
+            commandId: CommandId.make(`command:nuko-lost-work:${key}:thread`),
+            threadId,
+            request: {
+              type: "nuko.lost-work",
+              key: `${key}:thread`,
+              message: wakesThread,
+              continues,
+              tellsThread: true,
+            },
+          } satisfies PendingOrchestrationEffectV2,
+        ];
   return {
-    events: input.continues ? [] : [notice],
-    effects: lostMoreThanLeftovers && parentOf(input.thread) !== null ? [tellParent] : [],
+    events: continues ? [] : [notice],
+    effects: [
+      ...tellThread,
+      ...(lostMoreThanLeftovers && parentOf(input.thread) !== null ? [tellParent] : []),
+    ],
   };
 };
 
@@ -125,8 +186,41 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
   eventSink: Pick<EventSinkV2Shape, "write">,
   ids: Ids,
   threadId: ThreadId,
-  request: { readonly key: string; readonly message: string; readonly continues: boolean },
+  request: {
+    readonly key: string;
+    readonly message: string;
+    readonly continues: boolean;
+    readonly tellsThread?: true | undefined;
+  },
 ) {
+  if (request.tellsThread === true) {
+    const own = yield* threads.getThreadShell(threadId);
+    if (
+      own === null ||
+      own.deletedAt !== null ||
+      own.archivedAt !== null ||
+      own.settledOverride === "settled"
+    )
+      return;
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`command:tell-thread:nuko-lost-work:${request.key}`),
+      threadId,
+      messageId: MessageId.make(`message:nuko-lost-work:${request.key}`),
+      text: request.message,
+      attachments: [],
+      createdBy: "agent",
+      creationSource: "server",
+      notification: {
+        source: { kind: "system" },
+        outcome: "failed",
+        summary: SUMMARY,
+        detail: request.message,
+      },
+      dispatchMode: { type: "queue_after_active" },
+    });
+    return;
+  }
   const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
     runStatuses: [],
     includeLatestRun: true,

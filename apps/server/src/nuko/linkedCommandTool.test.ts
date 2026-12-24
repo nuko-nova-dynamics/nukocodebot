@@ -67,9 +67,11 @@ describe("linked command authorization", () => {
 });
 
 const started = vi.hoisted(() => [] as Array<NodeJS.ProcessEnv>);
+const commands = vi.hoisted(() => [] as Array<string>);
 vi.mock(import("./linkedCommandProcess.ts"), async (original) => ({
   ...(await original()),
-  runLinkedCommand: (_command, _cwd, _timeout, environment) => {
+  runLinkedCommand: (command, _cwd, _timeout, environment) => {
+    commands.push(command);
     started.push(environment);
     return Promise.resolve({
       exitCode: 7,
@@ -112,6 +114,21 @@ effectIt.layer(Sqlite.layer({ filename: ":memory:" }))("linked command audit", (
           exit_code: 7,
         },
       ]);
+    }),
+  );
+});
+
+effectIt.layer(Sqlite.layer({ filename: ":memory:" }))("linked command line breaks", (it) => {
+  it.effect("reach the shell as plain newlines", () =>
+    Effect.gen(function* () {
+      yield* nukoPeerRunHandler({ command: "echo a\r\necho b\recho c\necho d", cwd: "/work" }).pipe(
+        Effect.provideService(Mcp.McpInvocationContext, scope),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, { PATH: "/usr/bin" }),
+        Effect.provideService(NukoLoginPathCache, { value: { at: 0, path: "/usr/bin" } }),
+        Effect.provide(Path.layer),
+      );
+      expect(commands.at(-1)).toBe("echo a\necho b\necho c\necho d");
     }),
   );
 });
