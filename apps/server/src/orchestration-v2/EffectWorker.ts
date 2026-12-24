@@ -182,13 +182,15 @@ export const layerExecutor: Layer.Layer<
     const stopLeftoverCommands = Effect.fnUntraced(function* (
       threadId: ThreadId,
       providerTurnId: ProviderTurnId,
+      stopRequestedAt: number,
     ) {
       const { providerTurns } = yield* projectionStore.getThreadRecords(
         threadId,
         ["providerTurns"],
         { providerTurnIds: [providerTurnId] },
       );
-      if (providerTurns.some((turn) => turn.id === providerTurnId && turn.status === "completed"))
+      const endedAt = providerTurns.find((turn) => turn.id === providerTurnId)?.completedAt;
+      if (endedAt != null && DateTime.toEpochMillis(endedAt) < stopRequestedAt)
         yield* providerSessions.stopDetachedCommands(threadId);
     });
     return OrchestrationEffectExecutorV2.of({
@@ -401,7 +403,11 @@ export const layerExecutor: Layer.Layer<
                 ),
                 Effect.andThen(
                   request.subagent === undefined
-                    ? stopLeftoverCommands(effect.threadId, request.providerTurnId)
+                    ? stopLeftoverCommands(
+                        effect.threadId,
+                        request.providerTurnId,
+                        DateTime.toEpochMillis(DateTime.makeUnsafe(effect.createdAt)),
+                      )
                     : Effect.void,
                 ), // nuko:
                 Effect.mapError(

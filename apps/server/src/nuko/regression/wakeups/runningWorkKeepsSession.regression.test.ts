@@ -82,27 +82,29 @@ it.effect("#329 a command detached with & holds the session as a reported one do
 );
 
 // Regression for #329
-it.effect("#329 Stop ends a command detached with &, and each thread hears once", () =>
-  withDatabase((dbPath) => {
-    const detached = new Map<ThreadId, string>();
-    return withWorkServer({ dbPath, restarted: false, detached }, (server) =>
-      Effect.gen(function* () {
-        yield* server.startLead;
-        const { workerId, isOpen } = yield* server.delegate;
-        detached.set(workerId, "bash eval-run.sh");
-        yield* server.finishTurn(workerId);
-        yield* server.finishTurn(leadId);
-        yield* server.idleUntilListed(workerId);
-        yield* server.stop(workerId);
-        assert.isFalse(yield* isOpen);
-        for (const threadId of [workerId, leadId]) {
-          const told = yield* server.told(threadId);
-          assert.strictEqual(told.length, 1, threadId);
-          assert.include(told[0], "bash eval-run.sh");
-        }
-      }),
-    );
-  }),
+it.effect.each(["finishTurn", "failTurn"] as const)(
+  "#329 Stop ends a command detached with &, and each thread hears once: after %s",
+  (end) =>
+    withDatabase((dbPath) => {
+      const detached = new Map<ThreadId, string>();
+      return withWorkServer({ dbPath, restarted: false, detached }, (server) =>
+        Effect.gen(function* () {
+          yield* server.startLead;
+          const { workerId, isOpen } = yield* server.delegate;
+          detached.set(workerId, "bash eval-run.sh");
+          yield* server[end](workerId);
+          yield* server.finishTurn(leadId);
+          yield* server.idleUntilListed(workerId);
+          yield* server.stop(workerId);
+          assert.isFalse(yield* isOpen);
+          for (const threadId of [workerId, leadId]) {
+            const told = yield* server.told(threadId);
+            assert.strictEqual(told.length, 1, threadId);
+            assert.include(told[0], "bash eval-run.sh");
+          }
+        }),
+      );
+    }),
 );
 
 // Regression for #329
@@ -155,7 +157,7 @@ it.effect.each(["own", "shared", "server that outlives its threads"] as const)(
             commandId: server.commandId(),
             threadId: workerId,
           });
-          yield* server.drain;
+          yield* server.drainPastRefusals(process === "server that outlives its threads" ? 2 : 0);
           assert.strictEqual(yield* isOpen, process !== "own");
           assert.deepStrictEqual(yield* server.stillRuns(workerId), []);
           assert.deepStrictEqual(yield* server.listed(workerId), []);

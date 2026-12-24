@@ -2204,29 +2204,43 @@ export const layerWithOptions = (
           providerThreads.filter(
             (row) => row.providerSessionId === providerSessionId && row.appThreadId === threadId,
           ),
-          (providerThread) =>
-            Effect.filter(
+          Effect.fnUntraced(function* (providerThread) {
+            const stopped = yield* Effect.filter(
               (providerThread.pendingBackgroundTasks ?? []).filter(
-                ({ kind }) => kind === "command",
+                ({ kind }) => kind === "command" || kind === "background_task",
               ),
               ({ taskId }) =>
-                stopTask({ providerThread, taskId }).pipe(Effect.exit, Effect.map(Exit.isSuccess)),
-            ).pipe(
-              Effect.map((lostTasks): ReleasedProviderThread => ({
-                threadId,
-                providerSessionId,
-                providerThreadId: providerThread.id,
-                appThreadId: providerThread.appThreadId,
-                driver: providerThread.driver,
-                taskIds: new Set(lostTasks.map(({ taskId }) => taskId)),
-                reason: "manual_shutdown",
-                detail: input.detail,
-                note: { committed: false },
-                subagentsRun: true,
-                lostTasks,
-                lostItems: [],
-              })),
-            ),
+                stopTask({ providerThread, taskId }).pipe(
+                  Effect.retry({ times: 2, schedule: Schedule.spaced("2 seconds") }),
+                  Effect.as(true),
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("orchestration-v2.closed-thread-command-still-runs", {
+                      threadId,
+                      taskId,
+                      cause,
+                    }).pipe(Effect.as(false)),
+                  ),
+                ),
+            );
+            // An image job looks like a script here, and stopping one does nothing.
+            const lostTasks = (yield* stillRunsWork(runtime, providerThread))
+              ? stopped.filter(({ kind }) => kind === "command")
+              : stopped;
+            return {
+              threadId,
+              providerSessionId,
+              providerThreadId: providerThread.id,
+              appThreadId: providerThread.appThreadId,
+              driver: providerThread.driver,
+              taskIds: new Set(lostTasks.map(({ taskId }) => taskId)),
+              reason: "manual_shutdown",
+              detail: input.detail,
+              note: { committed: false },
+              subagentsRun: true,
+              lostTasks,
+              lostItems: [],
+            } satisfies ReleasedProviderThread;
+          }),
         ).pipe(Effect.map((rows) => rows.filter(({ lostTasks }) => lostTasks.length > 0)));
       });
 

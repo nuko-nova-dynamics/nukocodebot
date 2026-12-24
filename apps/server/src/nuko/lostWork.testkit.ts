@@ -14,10 +14,11 @@ import {
   ProviderTurnId,
   ThreadId,
 } from "@t3tools/contracts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -46,18 +47,20 @@ const NOTICE = "Background work stopped before it finished";
 interface LiveTurn {
   readonly finish: Effect.Effect<void>;
   readonly interrupt: Effect.Effect<void>;
+  readonly fail: Effect.Effect<void>;
   readonly runCommands: (commands: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
 export type ProcessKind = "own" | "shared" | "server that outlives its threads";
 
-function makeAdapter(kind: ProcessKind) {
+function makeAdapter(kind: ProcessKind, refusals: Queue.Queue<string>) {
   const capabilities: OrchestrationV2ProviderCapabilities =
     kind === "own" ? ClaudeProviderCapabilities : CodexProviderCapabilities;
   const outlivesThreads = kind === "server that outlives its threads";
   const turns = new Map<ThreadId, LiveTurn>();
   const running = new Map<ThreadId, ReadonlyArray<string>>();
   const active = new Set<ThreadId>();
+  const refused = new Set<string>();
   const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
     instanceId: providerInstanceId,
     driver,
@@ -83,7 +86,7 @@ function makeAdapter(kind: ProcessKind) {
         };
         const turnEvents = (
           input: ProviderAdapter.ProviderAdapterTurnInput,
-          status: "running" | "completed" | "interrupted",
+          status: "running" | "completed" | "interrupted" | "failed",
         ) =>
           Effect.gen(function* () {
             const at = yield* DateTime.now;
@@ -104,16 +107,30 @@ function makeAdapter(kind: ProcessKind) {
               },
             });
             if (status === "running") return;
-            yield* Queue.offer(events, {
-              type: "turn.terminal",
+            const ended = {
+              type: "turn.terminal" as const,
               driver,
               providerThreadId: input.providerThread.id,
               providerTurnId,
               runOrdinal: input.runOrdinal,
-              status,
-              failure: null,
-              threadDisposition: "reusable",
-            });
+              threadDisposition: "reusable" as const,
+            };
+            yield* Queue.offer(
+              events,
+              status === "failed"
+                ? {
+                    ...ended,
+                    status,
+                    failureItemOrdinal: 1,
+                    failure: {
+                      class: "provider_error",
+                      message: "The model failed.",
+                      code: null,
+                      retryable: false,
+                    },
+                  }
+                : { ...ended, status, failure: null },
+            );
           });
         return {
           instanceId: providerInstanceId,
@@ -124,13 +141,27 @@ function makeAdapter(kind: ProcessKind) {
           ...(outlivesThreads
             ? {
                 stopTask: ({ providerThread, taskId }) =>
-                  Effect.sync(() => {
+                  Effect.suspend(() => {
+                    if (!refused.has(taskId)) {
+                      refused.add(taskId);
+                      return Queue.offer(refusals, taskId).pipe(
+                        Effect.andThen(
+                          Effect.fail(
+                            new ProviderAdapter.ProviderAdapterProtocolError({
+                              driver,
+                              detail: "The server did not answer.",
+                            }),
+                          ),
+                        ),
+                      );
+                    }
                     const id = providerThread.appThreadId;
-                    if (id === null) return;
+                    if (id === null) return Effect.void;
                     const left = (running.get(id) ?? []).filter(
                       (name) => `task:${name}` !== taskId,
                     );
                     running.set(id, left);
+                    return Effect.void;
                   }),
               }
             : { backgroundTasksEndWithProcess: true as const }),
@@ -175,6 +206,10 @@ function makeAdapter(kind: ProcessKind) {
                 finish: Effect.suspend(() => {
                   active.delete(input.threadId);
                   return turnEvents(input, "completed");
+                }),
+                fail: Effect.suspend(() => {
+                  active.delete(input.threadId);
+                  return turnEvents(input, "failed");
                 }),
                 interrupt: Effect.suspend(() => {
                   active.delete(input.threadId);
@@ -232,7 +267,8 @@ export const withWorkServer = <A, E>(
   const database = SqlitePersistence.layerFromPath(input.dbPath).pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-  const { adapter, turns, running } = makeAdapter(input.process ?? "own");
+  const refusals = Effect.runSync(Queue.unbounded<string>());
+  const { adapter, turns, running } = makeAdapter(input.process ?? "own", refusals);
   const layer = Layer.mergeAll(
     database,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(database)),
@@ -259,7 +295,7 @@ export const withWorkServer = <A, E>(
       ),
     ),
   );
-  return makeServer(input.restarted ? "restarted" : "first", turns, running).pipe(
+  return makeServer(input.restarted ? "restarted" : "first", turns, running, refusals).pipe(
     Effect.flatMap(body),
     Effect.provide(layer),
     Effect.scoped,
@@ -271,6 +307,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
   process: string,
   turns: ReadonlyMap<ThreadId, LiveTurn>,
   running: ReadonlyMap<ThreadId, ReadonlyArray<string>>,
+  refusals: Queue.Queue<string>,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -303,7 +340,9 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
         Stream.filter(
           (stored) =>
             stored.event.type === event &&
-            (stored.event.type !== "run.updated" || stored.event.payload.status === "completed") &&
+            (stored.event.type !== "run.updated" ||
+              stored.event.payload.status === "completed" ||
+              stored.event.payload.status === "failed") &&
             (stored.event.type !== "provider-session.updated" ||
               stored.event.payload.status === "stopped"),
         ),
@@ -315,6 +354,15 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
   return {
     dispatch,
     commandId,
+    drainPastRefusals: (count: number) =>
+      Effect.gen(function* () {
+        const draining = yield* Effect.forkChild(drain);
+        for (let refusal = 0; refusal < count; refusal += 1) {
+          yield* Queue.take(refusals);
+          yield* TestClock.adjust("2 seconds");
+        }
+        yield* Fiber.join(draining);
+      }),
     idleUntilListed: (threadId: ThreadId) =>
       after(threadId, "provider-thread.updated", TestClock.adjust("10 minutes")),
     idleUntilClosed: (threadId: ThreadId) =>
@@ -344,6 +392,10 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
       after(threadId, "provider-thread.updated", turns.get(threadId)!.runCommands(running)),
     finishTurn: (threadId: ThreadId) =>
       after(threadId, "run.updated", turns.get(threadId)!.finish).pipe(
+        Effect.andThen(worker.drain()),
+      ),
+    failTurn: (threadId: ThreadId) =>
+      after(threadId, "run.updated", turns.get(threadId)!.fail).pipe(
         Effect.andThen(worker.drain()),
       ),
     startLead: Effect.gen(function* () {
