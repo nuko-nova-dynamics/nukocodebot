@@ -42,6 +42,26 @@ export const nukoResendsUnstartedBotRun = (
   !isBufferedProviderNotification(message) &&
   !recoveryOffersItAnotherWay(message);
 
+export const nukoSaysWhatFinished = (
+  message: OrchestrationV2ConversationMessage,
+): OrchestrationV2ConversationMessage | undefined => {
+  const { notification } = message;
+  if (
+    !isBufferedProviderNotification(message) ||
+    notification === undefined ||
+    notification.outcome === "updated"
+  )
+    return undefined;
+  const known = new Set(
+    [notification.summary, notification.detail, message.text].filter((part) => part?.trim()),
+  );
+  return {
+    ...message,
+    creationSource: "server",
+    text: `Your background work ended, but the server restarted before you read the result. What is known:\n${[...known].join("\n")}\nRead its output, if it left any, before you report on it.`,
+  };
+};
+
 /**
  * On a Bot thread with restart continuation enabled, queued messages that were not already held
  * before a server restart (and were not stopped by the user) stay unheld so they run automatically
@@ -69,6 +89,7 @@ export const nukoWaitsAfterRestart = (run: OrchestrationV2Run) =>
   run.status === "queued" && run.queueHeld === true && run.nukoHeldByRestart === true;
 
 export const nukoWaitsNotice = (count: number) => ({
+  nukoBotTool: true as const,
   title: count === 1 ? "A message is waiting" : `${count} messages are waiting`,
   message:
     "The server restarted before the agent confirmed reading. Your next message here or resuming the queue sends on what waits. Messages from other agents also run once a turn here completes.",

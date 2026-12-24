@@ -1,3 +1,4 @@
+import { nukoAnswerCountsNext } from "../answersOwnTurn.ts";
 import { nukoHadSafetyStop } from "../safetyStop.ts";
 import { makePostToOwner } from "../botChat/postToOwner.ts";
 import * as ReadOutcome from "../readOutcome.ts";
@@ -122,6 +123,7 @@ import {
   routinesWithWaitingEvents,
   waitingEventsMayRun,
 } from "./keptEvents.ts";
+import { isLate } from "./missedSlot.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   classifyRoutineRun,
@@ -164,6 +166,7 @@ import {
   readAwayState,
   recentOccurrences,
   recordLaunchFailure,
+  setOccurrenceDueAt,
   pruneRoutineOwners,
   recentRunThreadIds,
   resetRoutineFailures,
@@ -221,6 +224,7 @@ export type RoutineActor =
   | {
       readonly kind: "bot";
       readonly ownerMessageId?: string | undefined;
+      readonly answerCountsNext?: Effect.Effect<boolean>;
     };
 
 const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
@@ -574,12 +578,17 @@ const make = Effect.gen(function* () {
     const byUser =
       actor.kind === "user" ||
       (actor.ownerMessageId !== undefined && actor.ownerMessageId.trim() !== "");
+    const waitsForOwnTurn =
+      actor.kind === "bot" && !byUser && actor.answerCountsNext !== undefined
+        ? actor.answerCountsNext
+        : Effect.succeed(false);
     if (
       !byUser &&
       (dream || owner?.kind === "dream") &&
       request.enabled === true &&
       existing?.enabled !== true
     ) {
+      if (yield* waitsForOwnTurn) return yield* fail(nukoAnswerCountsNext(), request.id);
       return yield* fail(
         "Only the user can turn on a Bot's nightly dream routine: in a turn their own message started, or on the Routines tab.",
         request.id,
@@ -633,6 +642,8 @@ const make = Effect.gen(function* () {
     const fasterThanApproved = clockFaster || rateFaster;
     const ownerMessageId = actor.kind === "bot" ? actor.ownerMessageId : undefined;
     const asksUser = actor.kind === "bot" && ownerMessageId === undefined;
+    if (asksUser && fasterThanApproved && (yield* waitsForOwnTurn))
+      return yield* fail(nukoAnswerCountsNext(), request.id);
     const now = DateTime.formatIso(yield* DateTime.now);
     const approval: RoutineApproval | null =
       actor.kind === "user"
@@ -1878,6 +1889,10 @@ const make = Effect.gen(function* () {
       }
       let occurrence = recorded;
       if (occurrence.state === "launching") {
+        if (events.startsInProgress.has(occurrence.occurrenceId)) {
+          deferred.add(occurrence.occurrenceId);
+          continue;
+        }
         const shellOutcome =
           occurrence.threadId === null
             ? ReadOutcome.absent
@@ -1994,6 +2009,10 @@ const make = Effect.gen(function* () {
                     };
               }
             }
+          }
+          const now = yield* DateTime.now;
+          if (isLate(task.schedule.runAt, now)) {
+            yield* setOccurrenceDueAt(sql, occurrence.occurrenceId, task.schedule.runAt);
           }
           const relaunchParts =
             owner === null || owner.kind !== null || task.prompt === catchUpRoutinePrompt

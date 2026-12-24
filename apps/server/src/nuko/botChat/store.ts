@@ -308,6 +308,7 @@ const QUESTION_COLUMNS = [
   ["chief_review_until", "TEXT"],
   ["escalated_at", "TEXT"],
   ["delivered_at", "TEXT"],
+  ["own_turn", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 /**
@@ -414,6 +415,7 @@ export interface QuestionRow {
   readonly chief_review_bot_id: string | null;
   readonly chief_review_until: string | null;
   readonly escalated_at: string | null;
+  readonly own_turn: number;
 }
 
 /** True for cards marked owner-only (draft sends, RSI safety cards, and held box cards). */
@@ -845,7 +847,8 @@ export const setMailStateRow = (
 
 /**
  * Closes an open question card (or, when the owner dismisses, a failed-delivery card) without sending
- * a message to the Bot. Returns false when the card is already settled.
+ * a message to the Bot. Returns false when the card is already settled. A Send whose email Nuko
+ * handled keeps its answer, so the card still says what became of the email.
  */
 export const closeQuestionRow = (
   sql: SqlClient.SqlClient,
@@ -859,7 +862,9 @@ export const closeQuestionRow = (
   input.by === "owner"
     ? sql<{ question_id: string }>`
         UPDATE nuko_bot_questions
-        SET status = 'closed', answer_json = NULL, answered_at = ${input.at},
+        SET status = CASE WHEN mail_state IS NULL THEN 'closed' ELSE status END,
+          answer_json = CASE WHEN mail_state IS NULL THEN NULL ELSE answer_json END,
+          answered_at = CASE WHEN mail_state IS NULL THEN ${input.at} ELSE answered_at END,
           delivery = NULL, closed_by = 'owner', closed_reason = ${input.reason},
           chief_review_bot_id = NULL, chief_review_until = NULL
         WHERE question_id = ${input.questionId}
@@ -919,6 +924,20 @@ export const rearmDeliveryRow = (
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
+export const openOwnTurnRow = (
+  sql: SqlClient.SqlClient,
+  input: { readonly questionId: string; readonly at: string },
+) =>
+  sql<{ bot_thread_id: string }>`
+    UPDATE nuko_bot_questions
+    SET own_turn = 1, delivery = 'pending', delivery_attempt = delivery_attempt + 1,
+      delivery_since = ${input.at}
+    WHERE question_id = ${input.questionId} AND own_turn = 0
+      AND status IN ('answered', 'shared') AND answered_by_bot_id IS NULL
+      AND delivery IN ('pending', 'sent', 'delivered')
+    RETURNING bot_thread_id
+  `;
+
 /** Records where the card draws, for the turn that asked it; false when nothing changed. */
 export const setAnchorRow = (
   sql: SqlClient.SqlClient,
@@ -955,12 +974,16 @@ export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
     ORDER BY created_at ASC
   `;
 
-/** Per Bot, the cards that wait on the owner: open ones, and answers that did not reach the Bot. */
+/**
+ * Per Bot, the cards that wait on the owner: open ones, and answers that did not reach the Bot.
+ * `since` is the oldest open card's time; each failed answer is listed with its own.
+ */
 export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; count: number; failed: number; since: string }>`
     SELECT bot_thread_id, COUNT(*) AS count,
       SUM(CASE WHEN delivery = 'failed' THEN 1 ELSE 0 END) AS failed,
-      MIN(CASE WHEN status = 'open' THEN COALESCE(escalated_at, created_at) ELSE answered_at END) AS since
+      COALESCE(MIN(CASE WHEN status = 'open' THEN COALESCE(escalated_at, created_at) END),
+        MIN(answered_at)) AS since
     FROM nuko_bot_questions
     WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL)
       OR (status IN ('answered', 'shared') AND delivery = 'failed')
@@ -988,12 +1011,12 @@ export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
     GROUP BY bot_thread_id
   `;
 
-/** Per Bot, its newest failed-delivery card, so Needs you names and can dismiss it when no open card exists. */
-export const listNewestFailedQuestions = (sql: SqlClient.SqlClient) =>
+/** Every answer that did not reach its Bot, newest first, so Needs you lists each one. */
+export const listFailedQuestions = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; question_id: string; question: string; answered_at: string }>`
-    SELECT bot_thread_id, question_id, question, MAX(answered_at) AS answered_at
+    SELECT bot_thread_id, question_id, question, answered_at
     FROM nuko_bot_questions WHERE status IN ('answered', 'shared') AND delivery = 'failed'
-    GROUP BY bot_thread_id
+    ORDER BY answered_at DESC
   `;
 
 /** A Bot's open question cards, oldest first, for `t3_bot_memory_read`. */

@@ -26,6 +26,7 @@ import * as Sqlite from "../../../persistence/Sqlite.ts";
 import {
   bot,
   botRun,
+  endsTurn,
   MINUTE,
   other,
   provideSql,
@@ -331,6 +332,7 @@ it.effect.each([
         yield* service.onDomainEvent(sendMessage(bot, other, run));
         w.runs.set(`${other}:${run}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(other, run));
+        endsTurn(w);
         yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
       }),
