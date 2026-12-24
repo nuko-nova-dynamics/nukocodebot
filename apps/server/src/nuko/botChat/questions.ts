@@ -939,7 +939,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const newReader = readBy !== null && readBy !== question.chiefReceivedBy;
     if (newReader) yield* chat.chiefReceived(question.questionId, readBy);
     else if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
-      yield* chat.escalateToOwner(question.questionId, "time");
+      if (yield* chat.escalateToOwner(question.questionId, "time")) yield* lookSoon;
       return;
     } else if (readBy === null && question.chiefReceivedBy !== null)
       yield* chat.chiefLostNotice(question.questionId);
@@ -1027,7 +1027,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     for (const question of work.chiefReview)
       if (question.chiefReviewBotId === threadId)
         yield* quietly(reviewForChief(question), question.questionId);
-    for (const notice of (yield* chat.delivery.work).noticesNoLongerInReview)
+    for (const notice of work.noticesNoLongerInReview)
       if (notice.chiefId === threadId) yield* quietly(withdrawNotice(notice), notice.runId);
   });
 

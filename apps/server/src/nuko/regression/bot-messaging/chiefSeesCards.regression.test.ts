@@ -13,6 +13,10 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import * as NukoBotChat from "../../botChat/BotChatService.ts";
 import { nukoIsChiefQuestionWake } from "../../botChat/answerMessage.ts";
+import {
+  listNoticesNoLongerInReview,
+  type NukoQueuedChiefNotice,
+} from "../../botChat/chiefNotice.ts";
 import { makeNukoQuestionDelivery } from "../../botChat/questions.ts";
 import { nukoStopRequestedSince } from "../../botChat/stopHeld.ts";
 import {
@@ -57,7 +61,12 @@ type Cards = Effect.Success<ReturnType<typeof makeNukoQuestionDelivery>>;
 type Chat = NukoBotChat.NukoBotChat["Service"];
 const withCards = <E>(
   label: string,
-  use: (cards: Cards, chat: Chat, questionId: string) => Effect.Effect<void, E>,
+  use: (
+    cards: Cards,
+    chat: Chat,
+    questionId: string,
+    sql: SqlClient.SqlClient,
+  ) => Effect.Effect<void, E>,
   readsEarlierTurn = false,
 ) =>
   Story.perform(
@@ -90,7 +99,7 @@ const withCards = <E>(
         stopRequestedSince: nukoStopRequestedSince(sql),
       });
       const [card] = yield* sql<{ id: string }>`SELECT question_id AS id FROM nuko_bot_questions`;
-      yield* use(cards, chat, card?.id ?? "");
+      yield* use(cards, chat, card?.id ?? "", sql);
     }).pipe(Effect.provide(layerCards), Effect.scoped),
   );
 
@@ -372,7 +381,7 @@ describe("a card for a chief whose turn runs long", () => {
   it.effect.each([
     {
       how: "went on to the owner",
-      settles: [Story.advance("61 minutes"), cardIsWith("owner")],
+      settles: [Story.advance("61 minutes"), cardIsWith("owner"), cardIsWith("owner")],
     },
     {
       how: "was answered",
@@ -404,6 +413,35 @@ describe("a card for a chief whose turn runs long", () => {
         assert.isFalse(nukoIsChiefQuestionWake(waiting[0]!.userMessageId));
       }),
       chiefQueue((texts) => assert.include(texts[0], "ONE")),
+    ),
+  );
+
+  it.effect("#410 finds a leftover notice by its message, as reading every run does", () =>
+    story(
+      "by-index",
+      chiefWaitsForOwner,
+      postsCard,
+      withCards(
+        "both ways find it",
+        Effect.fnUntraced(function* (_cards, chat, questionId, sql) {
+          const byEveryRun = sql<NukoQueuedChiefNotice>`
+            SELECT run.thread_id AS "chiefId", run.run_id AS "runId"
+            FROM orchestration_v2_projection_runs AS run
+            JOIN orchestration_v2_projection_messages AS message ON message.run_id = run.run_id
+            WHERE run.status = 'queued' AND message.message_id LIKE 'nuko-chief-question:%'
+              AND NOT EXISTS (
+                SELECT 1 FROM nuko_bot_questions AS card
+                WHERE card.question_id = substr(message.message_id, length('nuko-chief-question:') + 1)
+                  AND card.status = 'open' AND card.chief_review_bot_id IS NOT NULL
+              )
+          `;
+          const byMessage = listNoticesNoLongerInReview(sql);
+          assert.deepEqual([yield* byEveryRun, yield* byMessage], [[], []]);
+          yield* chat.escalateToOwner(questionId, "time");
+          assert.lengthOf(yield* byMessage, 1);
+          assert.deepEqual(yield* byMessage, yield* byEveryRun);
+        }),
+      ),
     ),
   );
 });
