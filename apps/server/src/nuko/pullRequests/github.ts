@@ -544,7 +544,7 @@ export const parsePullRequestUrl = (url: string) => {
 
 const PROGRESS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-    state
+    state closedAt
     commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${CHECKS_PAGE}) {
       ${CHECK_FIELDS}
       checkRunCountsByState { state count }
@@ -560,7 +560,40 @@ export interface PullRequestProgress {
   readonly checks: string | null;
   /** Every check on the head commit has finished, counted across all of them by state. */
   readonly checksDone: boolean;
+  readonly cancelledAt: string | null;
+  readonly endedAt: string | null;
 }
+
+const sameCheck = (left: ReportedCheck, right: ReportedCheck) =>
+  left.name === right.name && left.run?.workflow === right.run?.workflow;
+
+const isCancelled = ({ outcome }: ReportedCheck) => outcome.toLowerCase() === "cancelled";
+
+const resultsOf = (checks: ReadonlyArray<ReportedCheck>) => {
+  const counted = newestChecks(
+    checks.filter(
+      (check) =>
+        !isCancelled(check) ||
+        !checks.some((other) => sameCheck(other, check) && !isCancelled(other)),
+    ),
+  );
+  const outcomes = counted
+    .filter((check) => !isCancelled(check))
+    .map(({ outcome }) => outcome.toLowerCase());
+  const cancelled = counted.filter(isCancelled);
+  const failed = outcomes.some((outcome) => !PASSING.has(outcome) && !WAITING.has(outcome));
+  return {
+    checksDone: counted.length > 0 && !outcomes.some((outcome) => WAITING.has(outcome)),
+    checks: failed ? "FAILURE" : "SUCCESS",
+    cancelledAt:
+      failed || cancelled.length === 0
+        ? null
+        : cancelled.reduce(
+            (latest, { completedAt = "" }) => (completedAt > latest ? completedAt : latest),
+            "1970-01-01T00:00:00Z",
+          ),
+  };
+};
 
 // Check run and commit status states that still wait for a result.
 const UNFINISHED_CHECK_STATES = new Set([
@@ -579,7 +612,12 @@ const parsePullRequestProgress = (stdout: string): PullRequestProgress => {
   const state = text(pull.state);
   if (state === "") throw new Error("missing state");
   const rollup = record(record(list(record(pull.commits).nodes)[0]).commit).statusCheckRollup;
-  if (rollup == null) return { state, checks: null, checksDone: false };
+  const endedAt = text(pull.closedAt) || null;
+  if (rollup == null) return { state, checks: null, checksDone: false, cancelledAt: null, endedAt };
+  const page = record(record(rollup).contexts);
+  const listed = readChecks(page);
+  if (record(page.pageInfo).hasNextPage === false && listed.checks.length > 0)
+    return { state, endedAt, ...resultsOf(listed.checks) };
   const checks = newestRollupState(record(rollup)) || null;
   // A failure sets the rollup while other checks still run, so count unfinished checks too.
   const contexts = record(record(rollup).contexts);
@@ -591,7 +629,13 @@ const parsePullRequestProgress = (stdout: string): PullRequestProgress => {
   const unfinished = counts
     .filter((entry) => UNFINISHED_CHECK_STATES.has(text(entry.state)))
     .reduce((sum, entry) => sum + count(entry.count), 0);
-  return { state, checks, checksDone: total > 0 && unfinished === 0 };
+  return {
+    state,
+    checks,
+    checksDone: total > 0 && unfinished === 0,
+    cancelledAt: null,
+    endedAt,
+  };
 };
 
 /** A pull request's state and check rollup in one small query, for conditions polled often. */

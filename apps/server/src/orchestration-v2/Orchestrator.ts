@@ -28,6 +28,7 @@ import {
   type NukoAnswerHistoryOptions,
 } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
+import { nukoQueuedNewsIsOver } from "../nuko/queuedNews.ts"; // nuko:
 import { nukoTakesUpdates } from "../nuko/waitingUpdate.ts"; // nuko:
 import {
   nukoPostFlushFallbackSafe,
@@ -189,6 +190,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql/SqlClient"; // nuko:
 import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
@@ -2172,6 +2174,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const path = yield* Path.Path;
   // nuko: a Bot's page save refuses a skill its home project already has.
   const nukoScanContext = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const nukoSql = yield* SqlClient; // nuko:
   const nukoEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const nukoLocalEnvironmentId = Option.isNone(nukoEnvironment)
     ? Effect.succeed<string | undefined>(undefined)
@@ -3374,7 +3377,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       while (
         storedQueuedRun !== undefined &&
         (isStalePullRequestWatchWake(projection, storedQueuedRun) ||
-          (yield* isStaleQueuedReminder(projection, storedQueuedRun)))
+          (yield* isStaleQueuedReminder(projection, storedQueuedRun)) ||
+          (yield* nukoQueuedNewsIsOver(nukoSql, storedQueuedRun, projection.messages))) // nuko:
       ) {
         yield* writeSystemEvents(
           queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
@@ -23177,6 +23181,7 @@ export const layer: Layer.Layer<
   | ProjectionStoreV2
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
+  | SqlClient // nuko:
   | TaskFolderStore.TaskFolderStore
   | ThreadForkServiceV2
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(

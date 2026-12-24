@@ -1,0 +1,34 @@
+import * as Effect from "effect/Effect";
+import type { SqlClient } from "effect/sql/SqlClient";
+
+import { parsePullRequestUrl } from "../pullRequests/github.ts";
+import { noticeFate, type NoticeFate, nukoMergedPullRequestItself } from "../wakeNews.ts";
+import type { CheckBackRecord } from "./store.ts";
+
+const WANTS_MORE_AFTER_IT =
+  /\b(?:after|once|when)\b[^.;\n]{0,40}\bmerge[ds]?\b|\bpost-merge\b|\b(?:deploy|release|publish|roll ?out|production)/iu;
+const WANTS_THE_MERGE = /\bmerge\b/iu;
+
+export const nukoWantsMoreAfterMerge = (note: string) => WANTS_MORE_AFTER_IT.test(note);
+
+export const nukoCheckBackFate = Effect.fn("Nuko.checkBackFate")(function* (
+  sql: SqlClient,
+  row: CheckBackRecord,
+): Effect.fn.Return<NoticeFate> {
+  if (row.until?.type !== "pr_checks_done" || nukoWantsMoreAfterMerge(row.note)) return "wake";
+  const pullRequest = parsePullRequestUrl(row.until.pr);
+  if (pullRequest === null) return "wake";
+  const over =
+    row.untilEnded !== null ||
+    (yield* nukoMergedPullRequestItself(
+      sql,
+      row.targetThreadId === null ? [row.botThreadId] : [row.botThreadId, row.targetThreadId],
+      {
+        repository: `${pullRequest.owner}/${pullRequest.repo}`,
+        number: Number(pullRequest.number),
+      },
+      row.createdAt,
+    ).pipe(Effect.orElseSucceed(() => false)));
+  if (!over) return "wake";
+  return noticeFate({ known: WANTS_THE_MERGE.test(row.note), canWait: true });
+});

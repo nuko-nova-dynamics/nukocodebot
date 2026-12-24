@@ -18,8 +18,8 @@ import { forkParkedFiber } from "../../serverActivation.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import { NukoRestartPause } from "../restartPause.ts";
-import { parsePullRequestUrl } from "../pullRequests/github.ts";
-import { noticeFate, nukoMergedPullRequestItself } from "../wakeNews.ts";
+import { nukoCheckBackFate, nukoWantsMoreAfterMerge } from "./ended.ts";
+import { noticeForLater } from "../wakeNews.ts";
 import { deliverNukoBotWake, deliverNukoThreadReminder } from "../wakeDelivery.ts";
 import { renderOwnerText } from "../owner.ts";
 import {
@@ -35,9 +35,11 @@ import {
   insertCheckBackIfUnderCap,
   listBotCheckBacks,
   listDueOrStartingCheckBacks,
+  listCheckBacksWaitingInQueue,
   listWaitingCheckBacks,
   MAX_SCHEDULED_CHECK_BACKS_PER_BOT,
   recordUntilCheck,
+  recordUntilEnded,
 } from "./store.ts";
 import {
   CheckBackProbes,
@@ -252,36 +254,24 @@ const make = Effect.gen(function* () {
   yield* ensureCheckBacksTable(sql);
   const lock = yield* Semaphore.make(1);
 
-  const mergedItself = Effect.fn("CheckBackService.mergedItself")(
-    function* (row: CheckBackRecord) {
-      if (row.until?.type !== "pr_checks_done") return false;
-      const pullRequest = parsePullRequestUrl(row.until.pr);
-      return (
-        pullRequest !== null &&
-        (yield* nukoMergedPullRequestItself(
-          sql,
-          row.targetThreadId === null ? [row.botThreadId] : [row.botThreadId, row.targetThreadId],
-          {
-            repository: `${pullRequest.owner}/${pullRequest.repo}`,
-            number: Number(pullRequest.number),
-          },
-          row.createdAt,
-        ))
-      );
-    },
-    Effect.orElseSucceed(() => false),
-  );
-
   const deliverOne = Effect.fn("CheckBackService.deliverOne")(function* (
     row: CheckBackRecord,
     nowIso: string,
     nowMs: number,
   ) {
-    if (noticeFate({ known: yield* mergedItself(row) }) === "never") {
-      yield* finishCheckBack(sql, row, "dropped", nowIso).pipe(Effect.ignore);
+    const text = formatCheckBackWakeText(row, nowMs);
+    const fate = yield* nukoCheckBackFate(sql, row);
+    if (fate !== "wake") {
+      if (fate === "later")
+        yield* noticeForLater(
+          sql,
+          row.targetThreadId ?? row.botThreadId,
+          `check-back:${row.checkBackId}`,
+          text,
+        );
+      yield* finishCheckBack(sql, row, "dropped", nowIso);
       return;
     }
-    const text = formatCheckBackWakeText(row, nowMs);
     const outcome =
       row.targetThreadId !== null && row.targetThreadId !== row.botThreadId
         ? yield* deliverNukoThreadReminder({
@@ -312,41 +302,67 @@ const make = Effect.gen(function* () {
     }
   });
 
-  /** Checks each waiting condition and claims a met one at once; delivery happens with due wakes. */
-  const checkConditions = Effect.fn("CheckBackService.checkConditions")(function* () {
-    const rows = yield* listWaitingCheckBacks(sql, DateTime.formatIso(yield* DateTime.now));
+  const endedMeanwhile = Effect.fn("CheckBackService.endedMeanwhile")(function* (
+    row: CheckBackRecord,
+  ) {
+    if (row.until?.type !== "pr_checks_done" || nukoWantsMoreAfterMerge(row.note)) return false;
+    const { endedAt } = yield* probes.pullRequest(row.until.pr);
+    if (endedAt === null || Date.parse(endedAt) <= Date.parse(row.createdAt)) return false;
+    yield* recordUntilEnded(sql, row, endedAt);
+    return true;
+  });
+
+  const checkCondition = Effect.fn("CheckBackService.checkCondition")(function* (
+    row: CheckBackRecord,
+    until: CheckBackUntil,
+  ) {
+    const observed = (yield* endedMeanwhile(row))
+      ? "The pull request was merged or closed first."
+      : yield* evaluateUntil(
+          until,
+          row.createdAt,
+          probes,
+          DateTime.toEpochMillis(yield* DateTime.now),
+        );
+    if (observed === null) {
+      if (row.untilError !== null) yield* recordUntilCheck(sql, row, null);
+      return;
+    }
+    // Claim with the clock read now, so a result seen before the deadline counts and one first seen
+    // after it never does.
+    yield* claimMetCheckBack(sql, row, DateTime.formatIso(yield* DateTime.now), observed);
+  });
+
+  const eachBounded = <E>(
+    rows: ReadonlyArray<CheckBackRecord>,
+    check: (row: CheckBackRecord) => Effect.Effect<unknown, E>,
+    failed: (row: CheckBackRecord, message: string) => Effect.Effect<unknown, unknown>,
+  ) =>
     // Checks run side by side and each is bounded, so one slow host cannot hold up the others.
-    yield* Effect.forEach(
+    Effect.forEach(
       rows,
       (row) =>
-        row.until === null
-          ? Effect.void
-          : evaluateUntil(row.until, row.createdAt, probes).pipe(
-              Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
-              Effect.flatMap((observed) =>
-                observed === null
-                  ? row.untilError === null
-                    ? Effect.void
-                    : recordUntilCheck(sql, row, null)
-                  : // Claim with the clock read now, so a result seen before the deadline counts
-                    // and one first seen after it never does.
-                    DateTime.now.pipe(
-                      Effect.flatMap((now) =>
-                        claimMetCheckBack(sql, row, DateTime.formatIso(now), observed),
-                      ),
-                    ),
-              ),
-              Effect.catchCause((cause) => {
-                const error = Cause.squash(cause);
-                const message = nukoClip(
-                  error instanceof Error ? error.message : String(error),
-                  300,
-                );
-                return recordUntilCheck(sql, row, message);
-              }),
-            ),
+        check(row).pipe(
+          Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
+          Effect.catchCause((cause) => {
+            const error = Cause.squash(cause);
+            return failed(
+              row,
+              nukoClip(error instanceof Error ? error.message : String(error), 300),
+            );
+          }),
+        ),
       { concurrency: CHECK_BACK_CONDITION_CONCURRENCY, discard: true },
     );
+
+  /** Checks each waiting condition and claims a met one at once; delivery happens with due wakes. */
+  const checkConditions = Effect.fn("CheckBackService.checkConditions")(function* () {
+    yield* eachBounded(
+      yield* listWaitingCheckBacks(sql, DateTime.formatIso(yield* DateTime.now)),
+      (row) => (row.until === null ? Effect.void : checkCondition(row, row.until)),
+      (row, message) => recordUntilCheck(sql, row, message),
+    );
+    yield* eachBounded(yield* listCheckBacksWaitingInQueue(sql), endedMeanwhile, () => Effect.void);
   });
 
   /** Sends due wakes, and recovers claimed ones (`starting`), including conditions just met. */

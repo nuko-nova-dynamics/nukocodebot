@@ -103,6 +103,7 @@ import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/mes
 import { hasAllOutboxSendDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import { nukoWorkerOwnerNote } from "../nuko/workerOwnerNote.ts"; // nuko:
 import { nukoWorkerHandlesPullRequestNews } from "../nuko/workerPullRequestNews.ts"; // nuko:
+import { nukoBotReadTheEnd } from "../nuko/readAnswers.ts";
 import { makeUnwatchedWorkers } from "../nuko/unwatchedWorkers.ts";
 import {
   forgetLaterNotices,
@@ -1277,7 +1278,13 @@ const make = Effect.gen(function* () {
       (yield* unwatched
         .ignores(input.botThreadId, worker, ended.runId)
         .pipe(Effect.mapError(ioError(input.botThreadId))));
-    if (noticeFate({ known: told.state === "told" || unasked }) !== "never") return "no" as const;
+    const hasReadIt =
+      input.notification.outcome === "completed" &&
+      (yield* nukoBotReadTheEnd(sql, input.botThreadId, worker.threadId, ended.runId, now).pipe(
+        Effect.mapError(ioError(input.botThreadId)),
+      ));
+    if (noticeFate({ known: told.state === "told" || unasked || hasReadIt }) !== "never")
+      return "no" as const;
     const acknowledge = told.state === "told" ? told.acknowledge : [];
     for (const { taskId, observedByRunId } of acknowledge) {
       yield* threads
