@@ -880,6 +880,22 @@ const noLongerWaiting = (threadId: ThreadId, requestId: RuntimeRequestId) =>
     `Approval ${requestId} is not pending on thread ${threadId}. It may be answered already; list again.`,
   );
 
+const LONGEST_WAIT_FOR_A_HANGING_AGENT = "20 seconds";
+
+const failUnlessAgentTookAnswer = Effect.fn("Nuko.failUnlessAgentTookAnswer")(function* (
+  commandId: CommandId,
+  threadId: ThreadId,
+) {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const taken = yield* threads
+    .awaitAnswerTaken(commandId)
+    .pipe(Effect.timeoutOption(LONGEST_WAIT_FOR_A_HANGING_AGENT));
+  if (Option.getOrElse(taken, () => false)) return;
+  return yield* failure(
+    `Your answer is saved, but the worker's agent has not taken it, so do not count on it. The approval cannot be answered again. Read thread ${threadId} to see where it stands, then tell the worker what to do with t3_thread_send.`,
+  );
+});
+
 const questionsOfEveryBot = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   return yield* store.listApprovalQuestions().pipe(Effect.mapError(unreadable));
@@ -1302,6 +1318,7 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
   const questions = yield* questionsOfEveryBot;
   const approvals: Array<Approval> = [];
   const autoApproved: Array<NonNullable<ListResult["autoApproved"]>[number]> = [];
+  const skippedWorkers: Array<{ threadId: ThreadId; reason: string }> = [];
   const random = yield* SecureRandom.SecureRandom;
   for (const workerId of workerIds) {
     const worker = yield* threads.getThreadShell(workerId).pipe(Effect.orElseSucceed(() => null));
@@ -1338,16 +1355,17 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
           ? yield* callerAnswerLimit(still!)
           : undefined;
       if (rule.kind === "allow" && limit !== undefined) {
+        const commandId = nukoBotApprovalCommandId(
+          botId,
+          yield* random.uuidV4(),
+          verdict.kind === "bot" && verdict.needsAuthority === true,
+          rules?.rules ?? [],
+          rule.rule.id,
+        );
         const accepted = yield* threads
           .dispatch({
             type: "runtime-request.respond",
-            commandId: nukoBotApprovalCommandId(
-              botId,
-              yield* random.uuidV4(),
-              verdict.kind === "bot" && verdict.needsAuthority === true,
-              rules?.rules ?? [],
-              rule.rule.id,
-            ),
+            commandId,
             threadId: worker!.id,
             requestId: request.id,
             decision: "accept",
@@ -1362,6 +1380,11 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
             ),
           );
         if (accepted) {
+          const taken = yield* Effect.result(failUnlessAgentTookAnswer(commandId, worker!.id));
+          if (taken._tag === "Failure") {
+            skippedWorkers.push({ threadId: worker!.id, reason: taken.failure.message });
+            continue;
+          }
           autoApproved.push({
             threadId: worker!.id,
             title: worker!.title,
@@ -1444,6 +1467,7 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
     );
   return {
     approvals,
+    ...(skippedWorkers.length === 0 ? {} : { skippedWorkers }),
     ...(autoApproved.length === 0
       ? {}
       : {
@@ -1561,15 +1585,16 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
         };
   // The orchestrator checks again, under the lock grouping changes take, that the worker is still
   // this Bot's and that the owner was not asked before it accepts (botChain.ts).
+  const commandId = nukoBotApprovalCommandId(
+    botId,
+    yield* random.uuidV4(),
+    verdict.kind === "bot" && verdict.needsAuthority === true,
+    rules?.rules ?? [],
+  );
   yield* threads
     .dispatch({
       type: "runtime-request.respond",
-      commandId: nukoBotApprovalCommandId(
-        botId,
-        yield* random.uuidV4(),
-        verdict.kind === "bot" && verdict.needsAuthority === true,
-        rules?.rules ?? [],
-      ),
+      commandId,
       threadId: worker.id,
       requestId: request.id,
       ...(pluginSecrets !== undefined
@@ -1596,6 +1621,7 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
       (question) => question.environmentId !== undefined || question.requestId !== request.id,
     ),
   );
+  yield* failUnlessAgentTookAnswer(commandId, worker.id);
   return { answered: true as const };
 });
 
@@ -1670,8 +1696,9 @@ export const pruneLinkedApprovalQuestions = (
     ),
   );
 
-export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")(function* (
+const peerApprovalActionLocked = Effect.fn("Nuko.handlePeerWorkerApproval")(function* (
   input: PeerParameters,
+  commandId: CommandId,
 ) {
   const worker = yield* peerWorker(yield* required(input.threadId, "threadId"));
   const pending = yield* pendingApprovals(
@@ -1790,7 +1817,7 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
   yield* threads
     .dispatch({
       type: "runtime-request.respond",
-      commandId: yield* newCommandId(),
+      commandId,
       threadId: worker.id,
       requestId,
       ...(pluginSecrets !== undefined
@@ -1815,6 +1842,15 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
   yield* question.clear.pipe(Effect.ignore);
   return { answered: true as const };
 }, linkedApprovalLock.withPermits(1));
+
+export const nukoPeerApprovalAction = Effect.fn("Nuko.peerApprovalAction")(function* (
+  input: PeerParameters,
+) {
+  const commandId = yield* newCommandId();
+  const result = yield* peerApprovalActionLocked(input, commandId);
+  if ("answered" in result) yield* failUnlessAgentTookAnswer(commandId, input.threadId!);
+  return result;
+});
 
 export const nukoPeerWorkerApprovalHandler = McpToolAccess.writesThreads(
   (input: PeerParameters) => [input.threadId],

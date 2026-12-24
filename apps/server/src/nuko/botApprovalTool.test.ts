@@ -110,6 +110,7 @@ const makeWorld = (
   const approvals = new Map<ThreadId, Array<FakeApproval>>();
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   const questionWrites = { before: Effect.void as Effect.Effect<void> };
+  const agent = { takesAnswers: true };
   const add = (id: ThreadId, fields: Partial<FakeShell>) =>
     shells.set(id, {
       id,
@@ -159,6 +160,7 @@ const makeWorld = (
             turnItems: list.flatMap((entry) => (entry.action ? [entry.action] : [])),
           } as never;
         }),
+      awaitAnswerTaken: () => Effect.sync(() => agent.takesAnswers),
       getThreadRecords: (id) =>
         Effect.succeed({
           messages:
@@ -287,6 +289,7 @@ const makeWorld = (
       Effect.provide(layer),
     );
   return {
+    agent,
     asPeer,
     watches,
     shells,
@@ -691,6 +694,26 @@ it.effect("enforces launch ownership, the credential floor, and handoff on the l
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("tells a Bot on a linked machine that its worker's agent never took the answer", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true);
+    world.pending(workerId, [command("req-test", "vp test run")], botId);
+    world.agent.takesAnswers = false;
+    const refused = yield* Effect.flip(
+      world.asPeer(
+        nukoPeerApprovalAction({
+          action: "respond",
+          threadId: workerId,
+          requestId: RuntimeRequestId.make("req-test"),
+          decision: "accept",
+        }),
+      ),
+    );
+    expect(refused.message).toContain("has not taken it");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("escalates unattested external targets and repeated denied approvals to Alex", () =>
   Effect.gen(function* () {
     const worldUnattested = makeWorld("/nonexistent", false, [
@@ -953,6 +976,21 @@ const liveWorker = (world: ReturnType<typeof makeWorld>) =>
     runtimeMode: "full-access",
     interactionMode: "default",
   });
+
+it.effect("an Allow rule approved nothing when the worker's agent never took it", () =>
+  Effect.gen(function* () {
+    const world = ruledWorld([rule("tests", "allow", "Running the test suite in its workspace")]);
+    world.pending(workerId, [command("req-rule-allow", "vp test run")], botId);
+    liveWorker(world);
+    world.agent.takesAnswers = false;
+    const model = fakeModel(() => Effect.succeed(answers({ tests: "yes" })));
+    const result = yield* world.asBot(model.provide(nukoApprovalActions.list()));
+    expect(ruleFields(result).autoApproved).toBeUndefined();
+    expect(result.skippedWorkers).toEqual([
+      { threadId: workerId, reason: expect.stringContaining("has not taken it") },
+    ]);
+  }),
+);
 
 it.effect("an Allow rule approves what the Bot could accept, and its chat says which rule", () =>
   Effect.gen(function* () {
