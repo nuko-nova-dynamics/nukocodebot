@@ -22,6 +22,7 @@ import {
   resetConstitutionStoreForTest,
   setConstitutionStoreForTest,
 } from "../../constitution/store.ts";
+import { NukoBotChat } from "../../botChat/BotChatService.ts";
 import { world } from "../../openWork/OpenWorkService.testkit.ts";
 import { OpenWork } from "../../openWork/OpenWorkService.ts";
 import type { OwnerAnswer } from "../../pullRequests/ownerAnswers.ts";
@@ -207,6 +208,29 @@ export const makeHoldWorld = () => {
     } as unknown as OrchestrationV2DomainEvent);
   }, asBot(harbor));
 
+  const tapped = new Map<string, number>();
+  const cards = {
+    delivery: {
+      find: (questionId: string) =>
+        Effect.succeed({
+          botThreadId: harbor,
+          answer: {},
+          closed: false,
+          shared: null,
+          answeredAt: tapped.has(questionId)
+            ? DateTime.formatIso(DateTime.makeUnsafe(tapped.get(questionId)!))
+            : null,
+        }),
+      openOwnTurn: () => Effect.succeed(false),
+    },
+  } as unknown as NukoBotChat["Service"];
+  const taps = (question: string, turn: string, text: string, tappedAtMs: number, atMs: number) => {
+    tapped.set(question, tappedAtMs);
+    return says("owner", harbor, turn, text, atMs, {
+      id: MessageId.make(`nuko-question-answer:${question}`),
+    });
+  };
+
   const checkWith = (
     worker: ThreadId | undefined,
     ownerMeant?: ReadonlyArray<OwnerAnswer>,
@@ -216,7 +240,11 @@ export const makeHoldWorld = () => {
       ...input,
       ...(worker === undefined ? {} : { workerThreadId: worker }),
       ...(ownerMeant === undefined ? {} : { ownerMeant }),
-    }).pipe(withGh(answers(path)).provide, asBot(harbor));
+    }).pipe(
+      withGh(answers(path)).provide,
+      asBot(harbor),
+      Effect.provideService(NukoBotChat, cards),
+    );
 
   const check = Effect.fnUntraced(function* (
     worker: ThreadId,
@@ -279,6 +307,7 @@ export const makeHoldWorld = () => {
 
   return {
     says,
+    taps,
     messages,
     check,
     checkWith,

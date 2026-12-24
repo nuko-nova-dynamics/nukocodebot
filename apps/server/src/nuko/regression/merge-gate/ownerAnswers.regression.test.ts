@@ -1,6 +1,7 @@
 import { assert, beforeEach, it } from "@effect/vitest";
 import { MessageId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -26,7 +27,11 @@ import {
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 type World = ReturnType<typeof makeHoldWorld>;
-type Needs = OpenWork | ThreadManagementService.ThreadManagementService | SqlClient.SqlClient;
+type Needs =
+  | OpenWork
+  | ThreadManagementService.ThreadManagementService
+  | SqlClient.SqlClient
+  | Scope.Scope;
 
 const ORDER = "Fix the checkout totals.";
 const REFUSAL = "Don't merge the checkout totals yet.";
@@ -36,7 +41,9 @@ const inStore = <A, E>(use: (world: World) => Effect.Effect<A, E, Needs>) =>
     const sql = yield* SqlClient.SqlClient;
     setConstitutionStoreForTest(yield* createHydratedConstitutionStore({ sql }));
     const world = makeHoldWorld();
-    return yield* world.play(use(world).pipe(Effect.provideService(SqlClient.SqlClient, sql)));
+    return yield* world.play(
+      use(world).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.scoped),
+    );
   }).pipe(Effect.ensuring(Effect.sync(resetConstitutionStoreForTest)), provideSql);
 
 const ordered = <A, E>(use: (world: World) => Effect.Effect<A, E, Needs>) =>
@@ -400,6 +407,39 @@ it.effect("d991b7afd64 an older message still in the queue is not taken for the 
       const checked = yield* world.check(checkout, undefined, read);
       assert.isTrue(checked.autoMerge, checked.reasons.join(" "));
       assert.include(checked.next, ORDER);
+    }),
+  ),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 a card's yes counts from the tap, and later words take it back", () =>
+  Effect.gen(function* () {
+    const yes = "> Merge the checkout totals?\n>\n> A. Yes, merge it\n\nA";
+    const status = (tappedAtMs: number, later?: string) =>
+      ordered((world) =>
+        Effect.gen(function* () {
+          yield* world.says("owner", harbor, "turn-3", REFUSAL, pm(5));
+          yield* world.taps("card", "turn-4", yes, tappedAtMs, pm(6));
+          if (later !== undefined) yield* world.says("owner", harbor, "turn-5", later, pm(7));
+          yield* wakes(world);
+          const read = reading({ [REFUSAL]: { means: "holds" }, [yes]: { means: "allows" } });
+          return (yield* world.check(checkout, undefined, read)).grantStatus;
+        }),
+      );
+    assert.strictEqual(yield* status(pm(5, 30)), "owner_task");
+    assert.strictEqual(yield* status(pm(4, 30)), "withheld");
+    assert.strictEqual(yield* status(pm(5, 30), "Actually, cancel that."), "withheld");
+  }),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 the owner's order to merge a pull request of no known job is enough", () =>
+  ordered((world) =>
+    Effect.gen(function* () {
+      yield* world.says("owner", harbor, "turn-3", "Yes, merge PR #88.", pm(4));
+      const checked = yield* world.checkWith(undefined);
+      assert.isTrue(checked.autoMerge, checked.reasons.join(" "));
+      assert.include(checked.next, 'It rests on this turn\'s words: "Yes, merge PR #88."');
     }),
   ),
 );
