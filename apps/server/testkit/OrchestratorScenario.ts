@@ -331,7 +331,13 @@ export function runOrchestratorV2Scenario(
         Effect.gen(function* () {
           const projection = yield* orchestrator.getThreadProjection(threadId);
           const request = findPendingRuntimeRequest(projection);
-          if (request !== undefined) {
+          // nuko: a request is stored just before its questions, and answers are filtered by them.
+          const hasItsQuestions =
+            request?.kind !== "user_input" ||
+            projection.turnItems.some(
+              (item) => item.type === "user_input_request" && item.requestId === request.id,
+            );
+          if (request !== undefined && hasItsQuestions) {
             return request;
           }
           if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
@@ -343,35 +349,6 @@ export function runOrchestratorV2Scenario(
           }
           yield* yieldToRuntime;
           return yield* waitForPendingRuntimeRequest(threadId, attemptsRemaining - 1, deadlineAt);
-        });
-
-      // nuko: answers are filtered by question id, so they must not go out before the questions exist.
-      const waitForQuestions = (
-        threadId: ThreadId,
-        requestId: OrchestrationV2RuntimeRequest["id"],
-        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
-        deadlineAt = scenarioWaitDeadline(),
-      ): Effect.Effect<
-        void,
-        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
-        never
-      > =>
-        Effect.gen(function* () {
-          const { turnItems } = yield* orchestrator.getThreadProjection(threadId);
-          if (
-            turnItems.some(
-              (item) => item.type === "user_input_request" && item.requestId === requestId,
-            )
-          )
-            return;
-          if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `await_questions:${threadId}:request=${requestId}`,
-            });
-          }
-          yield* yieldToRuntime;
-          return yield* waitForQuestions(threadId, requestId, attemptsRemaining - 1, deadlineAt);
         });
 
       const waitForThreadIdle = (
@@ -763,8 +740,6 @@ export function runOrchestratorV2Scenario(
             break;
           case "respond_to_next_runtime_request": {
             const request = yield* waitForPendingRuntimeRequest(step.threadId);
-            // nuko: a request is stored just before its questions.
-            if (request.kind === "user_input") yield* waitForQuestions(step.threadId, request.id);
             // Fixture inputs are shared across providers, so they carry every provider's question ids.
             const questionIds = new Set(
               (yield* orchestrator.getThreadProjection(step.threadId)).turnItems.flatMap((item) =>

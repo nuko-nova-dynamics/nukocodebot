@@ -9,10 +9,12 @@ describe("AudioPreview", () => {
   it("cancels the metadata request when an audio chip closes", async () => {
     const session = cdp();
     // nuko: these events come through the test server, which can be busy for seconds in a full run.
-    const { promise: requested, resolve: paused } = Promise.withResolvers<{ networkId?: string }>();
-    const { promise: cancelled, resolve: cancel } = Promise.withResolvers<string>();
+    const requested = Promise.withResolvers<string | undefined>();
+    const cancelled = Promise.withResolvers<void>();
+    const paused = vi.fn((event: { networkId?: string }) => requested.resolve(event.networkId));
+    let requestId: string | undefined;
     const failed = (event: { requestId: string; canceled?: boolean }) => {
-      if (event.canceled) cancel(event.requestId);
+      if (event.canceled && event.requestId === requestId) cancelled.resolve();
     };
     session.on("Fetch.requestPaused", paused);
     session.on("Network.loadingFailed", failed);
@@ -24,10 +26,11 @@ describe("AudioPreview", () => {
           <AudioPreview src="/pending-audio.mp3" name="pending-audio.mp3" compact />
         </StrictMode>,
       );
-      const { networkId } = await requested;
-      expect(networkId).toBeDefined();
+      requestId = await requested.promise;
+      expect(requestId).toBeDefined();
       await screen.unmount();
-      expect(await cancelled).toBe(networkId);
+      await cancelled.promise;
+      expect(paused).toHaveBeenCalledTimes(1);
     } finally {
       session.off("Fetch.requestPaused", paused);
       session.off("Network.loadingFailed", failed);
