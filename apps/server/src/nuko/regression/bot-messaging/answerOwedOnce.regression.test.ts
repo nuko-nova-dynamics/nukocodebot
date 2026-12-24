@@ -433,6 +433,70 @@ describe("a Bot that waits for another Bot's answer", () => {
     }),
   );
 
+  const waitsFromEarlier = (asks: ReadonlyArray<ReturnType<typeof fromBot>>) => {
+    const [first, second] = [RunId.make("run-first"), RunId.make("run-second")];
+    const wake = (inRun: RunId) => ({ ...continuePrompt, id: `wake-${inRun}`, runId: inRun });
+    const run = (id: RunId, earlier?: RunId) => ({
+      id,
+      status: "completed",
+      userMessageId: `wake-${id}`,
+      nukoVisibility: "private",
+      nukoAskingRuns: [nico],
+      ...(earlier === undefined ? {} : { backgroundContinuationOfRunId: earlier }),
+    });
+    return {
+      first,
+      second,
+      input: {
+        messages: [
+          ...[first, second, runId].map(wake),
+          ...asks.map((message) => ({ ...message, runId: first })),
+          ...[first, second].map((id) => answer(`Still building in ${id}.`, id, id)),
+          answer("Friday works."),
+        ],
+        runs: [run(first), run(second, first), run(runId, second)],
+      },
+    };
+  };
+
+  it.effect("#270 waits for the end of the work, and its answer then comes by itself", () =>
+    Effect.gen(function* () {
+      const { first, second, input } = waitsFromEarlier([]);
+      const turn = world({ ...input, ...working });
+      for (const run of [first, second]) yield* reply(turn.threads, run);
+      assert.lengthOf(turn.sent, 0);
+      assert.deepEqual(
+        turn.toldBot.map((note) => note.messageId),
+        [earlyNote],
+      );
+      const end = world({ ...input, toldBot: turn.toldBot });
+      yield* reply(end.threads);
+      assert.lengthOf(end.sent, 1);
+      assert.strictEqual(end.sent[0]!.threadId, chief);
+      assert.include(end.sent[0]!.text, "Friday works.");
+      assert.lengthOf(end.toldBot, 1);
+    }),
+  );
+
+  it.effect("#270 shares no text with a Bot that asks directly while work still runs", () =>
+    Effect.gen(function* () {
+      const { first, input } = waitsFromEarlier([
+        fromBot(peer, { id: "peer-asks", nukoAskingRuns: [other] }),
+      ]);
+      const turn = world({ ...input, ...working });
+      yield* reply(turn.threads, first);
+      assert.deepEqual(
+        turn.sent.map((send) => send.threadId),
+        [peer],
+      );
+      assert.notInclude(turn.sent[0]!.text, "Still building");
+      assert.sameMembers(
+        turn.toldBot.map((note) => note.messageId),
+        [earlyNote, `nuko-list-only:shared-turn-working:${other.originRunId}:${peer}` as never],
+      );
+    }),
+  );
+
   const endsAfter = (text: string) =>
     Effect.gen(function* () {
       const turn = backgroundEnds();

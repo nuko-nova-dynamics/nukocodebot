@@ -178,7 +178,7 @@ export const nukoUnsentAnswerNotice = (input: {
     threadId: input.botThreadId,
     commandId: CommandId.make(id),
     messageId: MessageId.make(id),
-    text: `${summary}: ${input.shared ? "someone else also wrote in that turn, so none of your closing text went to it" : `your text from the label for ${ownerWords().name} on did not go to it`}. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still runs, so wait for it if the answer depends on it." : ""} Otherwise do nothing.`,
+    text: `${summary}: ${input.shared ? "someone else also wrote in that turn, so none of your closing text went to it" : input.stillWorking && input.question !== undefined ? "it gets your closing text by itself only once the work of that turn has ended" : `your text from the label for ${ownerWords().name} on did not go to it`}. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still runs, so wait for it if the answer depends on it." : ""} Otherwise do nothing.`,
     attachments: [],
     createdBy: "agent" as const,
     creationSource: "server" as const,

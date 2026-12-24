@@ -180,7 +180,7 @@ type Request = {
   readonly sharedTurn?: boolean;
   readonly inherited?: boolean;
   readonly parts: string[];
-  progress?: string;
+  progress?: string | undefined;
   withheld?: true;
 };
 
@@ -494,7 +494,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const onlyNoted = chain.some(({ userMessageId }) =>
       userMessageId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX),
     );
-    if (!stillWorking && !onlyNoted)
+    if (!onlyNoted)
       for (const asking of run.nukoAskingRuns ?? []) {
         const threadId = asking.botThreadId;
         if (
@@ -741,8 +741,9 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         recipient.settledAt != null
       )
         return;
-      if (sharedTurn) yield* tellBotUnsent(asker, askingRuns, sharedTurn);
-      if (sharedTurn && (inherited || (yield* toldOfEnd(recipientId)))) return;
+      const tooEarly = inherited && stillWorking;
+      if (sharedTurn || tooEarly) yield* tellBotUnsent(asker, askingRuns, sharedTurn);
+      if (tooEarly || (sharedTurn && (inherited || (yield* toldOfEnd(recipientId))))) return;
       if (inherited && (yield* notNoted(asker, askingRuns)).length === 0) return;
       // The Bot's own workers hear from it through its own sends, and it hears them through
       // watches, so an answer pushed after each of their messages would only repeat itself.
@@ -838,7 +839,9 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
       : [];
     for (const request of [
-      ...recipients.map((asks) => (waiting.size > 0 ? { ...asks, sharedTurn, parts: [] } : asks)),
+      ...recipients.map((asks) =>
+        waiting.size > 0 ? { ...asks, sharedTurn, parts: [], progress: undefined } : asks,
+      ),
       ...owedToWaiting.map((waits) => ({
         ...waits,
         inherited: true,
