@@ -29,22 +29,18 @@ export const nukoShouldAutoResendUnstartedBotRun = (
   continueAfterRestart: boolean,
 ): boolean => continueAfterRestart && nukoIsBot(thread);
 
-const recoveryOffersItAnotherWay = (
-  run: Pick<OrchestrationV2Run, "usageLimitContinuationOfRunId">,
-  message: OrchestrationV2ConversationMessage,
-): boolean =>
+const recoveryOffersItAnotherWay = (message: OrchestrationV2ConversationMessage): boolean =>
   message.delegatedCompletion !== undefined ||
-  run.usageLimitContinuationOfRunId !== undefined ||
+  message.id.startsWith("limit-resume:") ||
   message.idleCompaction !== undefined ||
   message.id.startsWith("pre-compact-flush:");
 
 export const nukoResendsUnstartedBotRun = (
-  run: Pick<OrchestrationV2Run, "usageLimitContinuationOfRunId">,
   message: OrchestrationV2ConversationMessage | undefined,
 ): boolean =>
   message !== undefined &&
   !isBufferedProviderNotification(message) &&
-  !recoveryOffersItAnotherWay(run, message);
+  !recoveryOffersItAnotherWay(message);
 
 /**
  * On a Bot thread with restart continuation enabled, queued messages that were not already held

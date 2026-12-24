@@ -477,7 +477,6 @@ export const make = Effect.gen(function* () {
             // nuko: a Bot's saved message the provider never accepted is sent again.
             if (autoResendBotUser)
               return nukoResendsUnstartedBotRun(
-                run,
                 queuedMessages.find((message) => message.id === run.userMessageId),
               );
             if (retryableMessageIds.has(run.userMessageId)) {

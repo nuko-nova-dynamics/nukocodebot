@@ -139,7 +139,7 @@ const listed = (messages: ReadonlyArray<Message>, shownOfEach: number) =>
 export const nukoOpenOwnerMessagesNote = (messages: ReadonlyArray<Message>) =>
   messages.length === 0
     ? ""
-    : `\n\n${ownerWords().Name} still waits for an answer to:\n${listed(messages, 4_000)}\nAnswer in this turn, even if this chat says that no response was requested. Do not repeat an answer you already gave.`;
+    : `\n\n${ownerWords().Name} has no final answer from you yet to:\n${listed(messages, 4_000)}\nAnswer in this turn, even if this chat says that no response was requested. If you already answered one with send_to_user, do not repeat it.`;
 
 const SIGNAL = "nuko-owner-unanswered";
 
