@@ -14,6 +14,7 @@ import {
   type MergeGateFile,
   type MergePolicy,
   nukoIsVisualProof,
+  type MergeGateInput,
 } from "./mergeGate.ts";
 
 export class NukoGhError extends Schema.TaggedError<NukoGhError>()("NukoGhError", {
@@ -179,7 +180,8 @@ export interface PullRequestFacts {
   readonly baseSha: string;
   readonly changedFiles: number;
   readonly files: ReadonlyArray<MergeGateFile>;
-  readonly checks: ReadonlyArray<{ readonly name: string; readonly outcome: string }>;
+  readonly checks: MergeGateInput["checks"];
+  readonly baseChangedAt?: string;
   readonly repositoryHasCi: boolean | null;
   readonly defaultBranch: string;
   readonly mergeQueue: boolean | null;
@@ -198,8 +200,8 @@ const CHECKS_PAGE = 100;
 const CHECK_FIELDS = `pageInfo { hasNextPage endCursor }
         nodes {
           __typename
-          ... on CheckRun { name status conclusion }
-          ... on StatusContext { context state }
+          ... on CheckRun { name status conclusion checkSuite { createdAt } }
+          ... on StatusContext { context state createdAt }
         }`;
 
 /**
@@ -242,6 +244,12 @@ const FACTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
         checkSuites(first: 100) { nodes { checkRuns { totalCount } } }
         status { contexts { state } }
       } } }
+      timelineItems(last: 1, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
+        nodes {
+          ... on BaseRefChangedEvent { createdAt }
+          ... on AutomaticBaseChangeSucceededEvent { createdAt }
+        }
+      }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: ${CHECKS_PAGE}) {
         ${CHECK_FIELDS}
       } } } } }
@@ -249,7 +257,7 @@ const FACTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   }
 }`;
 
-type CheckFact = { readonly name: string; readonly outcome: string };
+type CheckFact = MergeGateInput["checks"][number];
 
 /** A check run's conclusion once it completed, else its status; a commit status's state. */
 const checkOutcome = (check: Record<string, unknown>) => {
@@ -265,10 +273,14 @@ const list = (value: unknown) => (Array.isArray(value) ? value.map(record) : [])
 const readChecks = (contexts: Record<string, unknown>) => {
   const page = record(contexts.pageInfo);
   return {
-    checks: list(contexts.nodes).map((check) => ({
-      name: text(check.name) || text(check.context) || "check",
-      outcome: checkOutcome(check),
-    })),
+    checks: list(contexts.nodes).map((check) => {
+      const createdAt = text(record(check.checkSuite).createdAt) || text(check.createdAt);
+      return {
+        name: text(check.name) || text(check.context) || "check",
+        outcome: checkOutcome(check),
+        ...(createdAt === "" ? {} : { createdAt }),
+      };
+    }),
     checksAfter: page.hasNextPage === true ? text(page.endCursor) || null : null,
   };
 };
@@ -335,6 +347,7 @@ export const parsePullRequestQuery = (stdout: string) => {
     record(record(list(record(pull.commits).nodes)[0]).commit).statusCheckRollup,
   );
   const { checks, checksAfter } = readChecks(record(rollup.contexts));
+  const baseChangedAt = text(list(record(pull.timelineItems).nodes)[0]?.createdAt);
   // Check runs and commit statuses on the base commit: CI outside Actions reports as these.
   const baseReports =
     baseSha === ""
@@ -356,6 +369,7 @@ export const parsePullRequestQuery = (stdout: string) => {
     changedFiles: count(pull.changedFiles),
     checks,
     checksAfter,
+    ...(baseChangedAt === "" ? {} : { baseChangedAt }),
     defaultBranch: text(record(repository.defaultBranchRef).name),
     isPrivate: typeof repository.isPrivate === "boolean" ? repository.isPrivate : null,
     mergeQueue: typeof pull.isMergeQueueEnabled === "boolean" ? pull.isMergeQueueEnabled : null,
