@@ -354,6 +354,18 @@ it("extracts the first diagnostic line in compactStepOutput and handles non-diag
   expect(focused).toContain("AssertionError: expected true to be false");
   expect(focused).toContain("more lines omitted; rerun without --compact for full output");
 
+  // nuko: the error of a failed test, not only its name.
+  const vitest = [
+    "     \u001b[31m×\u001b[39m loads the rules 12ms",
+    ...Array.from({ length: 50 }, (_, i) => `✓ pass ${i + 1}`),
+    "\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Tests 1 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m",
+    "",
+    "\u001b[41m FAIL \u001b[49m src/rules.test.ts > loads the rules",
+    "AssertionError: expected 1 to be 2",
+    ...Array.from({ length: 10 }, (_, i) => `detail ${i + 1}`),
+  ].join("\n");
+  expect(compactStepOutput(vitest, 8)).toContain("AssertionError: expected 1 to be 2");
+
   const plain = Array.from({ length: 20 }, (_, i) => `output ${i + 1}`).join("\n");
   const split = compactStepOutput(plain, 6);
   expect(split).toContain("output 1");
