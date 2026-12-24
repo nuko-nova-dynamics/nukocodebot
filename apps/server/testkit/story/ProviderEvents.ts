@@ -18,6 +18,7 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { nukoRunsNextHoweverTheTurnEnds } from "../../src/nuko/ownerRunsNext.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
@@ -1112,7 +1113,10 @@ export const ProviderEvents = {
       threadId,
       `steer ${input.status}${input.atPromptStart === true ? " at prompt start" : ""}`,
       Effect.fn("Story.Provider.steerUpdated")(function* (turn, ctx) {
-        const { turnItems, messages, runs } = yield* projectionOf(ctx.orchestrator, turn.threadId);
+        const { thread, turnItems, messages, runs } = yield* projectionOf(
+          ctx.orchestrator,
+          turn.threadId,
+        ); // nuko: the thread says whether the message is sent again
         const run = runs.find((candidate) => candidate.id === turn.runId);
         const steer = turnItems.findLast(
           (item) =>
@@ -1145,7 +1149,11 @@ export const ProviderEvents = {
           ],
           // A repeated status, or a launch notice dropped unread, changes nothing.
           ...(steer.status === input.status ||
-          (steer.type === "notification" && input.status === "cancelled")
+          (steer.type === "notification" && input.status === "cancelled") ||
+          // nuko: nor does what the owner wrote to a Bot, dropped unread
+          (steer.type === "user_message" &&
+            input.status === "cancelled" &&
+            nukoRunsNextHoweverTheTurnEnds(thread, steer))
             ? {}
             : {
                 ingested: (event: OrchestrationV2DomainEvent) =>
