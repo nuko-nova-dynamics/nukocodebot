@@ -341,7 +341,7 @@ export const ownerMessageRefuses = (text: string): boolean => {
   const answer = [...pickedOptions, replyText].join("\n").trim();
   return (
     ownerMessageWithholdsMerge(text) ||
-    NEGATIVE_CHOICE_RE.test(answer) ||
+    answer.split(/(?<=[.!?])\s+|\n+/u).some((part) => NEGATIVE_CHOICE_RE.test(part)) ||
     answer
       .split(/(?<=[.!?])\s+/u)
       .some((sentence) => ASKS_TO_WAIT_RE.test(sentence) && !PLAIN_LIFT_RE.test(sentence))

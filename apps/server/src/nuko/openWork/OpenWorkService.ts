@@ -1541,6 +1541,7 @@ const make = Effect.gen(function* () {
       title: row.title,
       pullRequestUrls: row.pull_request_urls?.split(" ") ?? [],
       startedAtMs: Date.parse(row.started_at),
+      reassigned: row.assignment_generation > 1,
       holds: () => [
         ...holdsOfGrant(parseStoredGrant(row.merge_grant_json)),
         ...(row.environment_id === HOME

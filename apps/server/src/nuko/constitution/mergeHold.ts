@@ -37,6 +37,7 @@ export interface HeldWork {
   readonly pullRequestTitle?: string | undefined;
   readonly pullRequestUrls: ReadonlyArray<string>;
   readonly startedAtMs: number;
+  readonly reassigned: boolean;
   readonly holds: () => ReadonlyArray<LineageHold>;
 }
 
@@ -86,11 +87,11 @@ const mayMean = (message: HoldMessage, work: HeldWork): boolean => {
 
 const clearlyNames = (message: HoldMessage, work: HeldWork): boolean => {
   if (mentionsPullRequest(message.names, work.pullRequestUrls)) return true;
-  const launchedForIt = work.startedAtMs >= message.atMs;
+  const launchedForIt = !work.reassigned && work.startedAtMs >= message.atMs;
   const named = wordsOf(message.names);
   const title = [...wordsOf(work.title)];
   const shared = title.filter((word) => named.has(word)).length;
-  if (launchedForIt && !message.asksToSeeFirst)
+  if ((launchedForIt || work.reassigned) && !message.asksToSeeFirst)
     return shared >= 2 && shared === title.length && !HELPER_TITLE_RE.test(work.title);
   return shared >= 2 || (shared === 1 && (launchedForIt || title.length === 1));
 };
@@ -211,6 +212,7 @@ const standingInTurn = Effect.fn("NukoMergeHold.standingInTurn")(function* (
   const meansOtherWork = (message: HoldMessage) =>
     turn.wholeTurn &&
     work !== undefined &&
+    !work.reassigned &&
     work.startedAtMs < message.atMs &&
     !COVERS_ALL_WORK_RE.test(message.sentence) &&
     wordsOf(work.title).size > 0 &&
