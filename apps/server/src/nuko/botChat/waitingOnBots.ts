@@ -22,6 +22,7 @@ const readWaitingOnBots = Effect.fn("Nuko.readWaitingOnBots")((sql: SqlClient, a
       json_extract(later.payload_json, '$.backgroundContinuationOfRunId')
     )
     WHERE earlier.status <> 'completed'
+      OR json_extract(earlier.payload_json, '$.restartCancelledBackgroundWork') IS NOT NULL
       OR json_extract(later.payload_json, '$.backgroundContinuationOfRunId') = earlier.run_id
   )`;
   const askedFromALinkedMachine = sql`EXISTS (
