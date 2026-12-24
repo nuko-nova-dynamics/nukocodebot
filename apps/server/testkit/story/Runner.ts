@@ -35,7 +35,14 @@ import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
 import { makeProviderOps, type ProviderOps } from "./ProviderOps.ts";
-import { describeStep, renderReport, StepFailed, type StepReport, StoryFailure } from "./Report.ts";
+import {
+  describeStep,
+  renderReport,
+  STALLED,
+  StepFailed,
+  type StepReport,
+  StoryFailure,
+} from "./Report.ts";
 import { emit, steerTaken, type Step, type Steps, turnStarts } from "./Step.ts"; // nuko:
 import { ProviderEvents } from "./ProviderEvents.ts";
 import * as StubAdapter from "./StubAdapter.ts";
@@ -43,11 +50,15 @@ import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
 
 /** Real time a step may take before the story fails with a report instead of hanging. */
 const STEP_TIMEOUT = "5 seconds";
+/** The same for each step a `Drive` plays: many stories may share the machine. */
+const DRIVEN_STEP_TIMEOUT = "30 seconds"; // nuko:
 /**
  * Provider events reach the server through untracked stream fibers, so idle is only trusted
  * after this many scheduler turns pass with no new work.
  */
 const QUIET_TURNS = 16;
+/** Scheduler turns without a working outbox effect before what still waits is taken as stuck. */
+const STUCK_TURNS = 100; // nuko:
 
 export interface StoryOptions extends Pick<
   ProviderReplayHarness.ProviderReplayLayerOptions,
@@ -59,6 +70,8 @@ export interface StoryOptions extends Pick<
   readonly name?: string;
   /** The story may end with unanswered provider calls and failed outbox effects. */
   readonly openEnded?: boolean; // nuko:
+  /** Where turns run, instead of a new git checkout; checkpoints need git. */
+  readonly cwd?: string; // nuko:
   readonly defaultModel?: ModelSelection;
   readonly settings?: {
     readonly backgroundCompactionEnabled?: boolean;
@@ -85,6 +98,7 @@ const run = Effect.fn("Story.run")(function* (
   {
     name,
     openEnded, // nuko:
+    cwd, // nuko:
     defaultModel,
     providers,
     settings,
@@ -115,7 +129,7 @@ const run = Effect.fn("Story.run")(function* (
     Layer.merge(
       layerDatabase,
       ProviderReplayHarness.layerWithRegistry(
-        { name: storyName },
+        { name: storyName, ...(cwd === undefined ? {} : { runtimePolicyOverride: { cwd } }) }, // nuko:
         ProviderAdapterRegistry.layerFromAdapters(
           adapters,
           continuationKeys === undefined ? undefined : { continuationKeys },
@@ -216,6 +230,35 @@ const run = Effect.fn("Story.run")(function* (
     const after = yield* eventSink.latestSequence().pipe(Effect.orDie);
     return before === after && !(yield* claimable);
   });
+  // nuko: a reaction can wait for an outbox effect that no worker has yet. The server has several
+  // workers, so a driven story starts one more; when none is due it fails and names the wait.
+  const driven = steps.some((step) => step._tag === "Drive");
+  const idleWithin = (limit: "20 millis" | "1 second") =>
+    Effect.raceFirst(
+      Effect.as(quiescence.awaitIdle, true),
+      Effect.as(TestClock.withLive(Effect.sleep(limit)), false),
+    );
+  const idleOrDue = Effect.gen(function* () {
+    if (!driven) yield* quiescence.awaitIdle;
+    for (let still = 0; !quiescence.isIdle(); still += 1) {
+      yield* Effect.yieldNow;
+      if ((yield* FiberSet.size(workers)) > quiescence.snapshot().waiting) still = 0;
+      if (still < STUCK_TURNS || (yield* idleWithin("20 millis"))) continue;
+      if (yield* claimable) return "due" as const;
+      if (yield* idleWithin("1 second")) continue;
+      if ((yield* FiberSet.size(workers)) > quiescence.snapshot().waiting) continue;
+      const open = yield* sql<{ readonly what: string }>`
+        SELECT effect_type || ' (' || status || ') on ' || thread_id ||
+          coalesce(' for ' || json_extract(payload_json, '$.messageId'), '') AS what
+        FROM orchestration_v2_effect_outbox WHERE status IN ('pending', 'running')
+        ORDER BY created_at, effect_id
+      `.pipe(Effect.orDie);
+      return yield* new StepFailed({
+        message: `${STALLED}${open.map(({ what }) => what).join(", ") || "nothing in the outbox"}`,
+      });
+    }
+    return "idle" as const;
+  });
   /** Runs due outbox effects until each finished or parked on the provider and nothing is due. */
   const settle = Effect.gen(function* () {
     for (;;) {
@@ -223,7 +266,7 @@ const run = Effect.fn("Story.run")(function* (
         return yield* new StepFailed({ message: `an outbox effect failed: ${workerFailure}` });
       }
       if (yield* claimable) yield* startWorker;
-      yield* quiescence.awaitIdle;
+      if ((yield* idleOrDue) === "due") continue; // nuko:
       if (workerFailure === undefined && (yield* quiet)) return;
     }
   });
@@ -244,6 +287,31 @@ const run = Effect.fn("Story.run")(function* (
       });
     }
     switch (step._tag) {
+      case "Drive": {
+        // nuko:
+        const play = Effect.fnUntraced(
+          function* (...played: ReadonlyArray<Steps>) {
+            for (const one of played.flat())
+              yield* Effect.raceFirst(
+                executeInner(one, index),
+                failsAfter(DRIVEN_STEP_TIMEOUT, `"${describeStep(one)}"`),
+              );
+            if (unasserted !== undefined) {
+              return yield* new StepFailed({ message: unasserted.error });
+            }
+          },
+          Effect.ensuring(
+            Effect.sync(() => {
+              unasserted = undefined;
+            }),
+          ),
+        );
+        return yield* step.drive({
+          play,
+          pending: calls.pending,
+          projection: (threadId) => projectionOf(orchestrator, resolve(threadId)),
+        });
+      }
       case "Perform": {
         // nuko:
         yield* step.effect.pipe(Effect.provideContext(runtime));
@@ -488,13 +556,14 @@ const run = Effect.fn("Story.run")(function* (
     }
   });
 
-  const watchdog = TestClock.withLive(Effect.sleep(STEP_TIMEOUT)).pipe(
-    Effect.andThen(
-      Effect.fail(
-        new StepFailed({ message: `the step did not finish within ${STEP_TIMEOUT} of real time` }),
+  const failsAfter = (limit: "5 seconds" | "30 seconds", what: string) =>
+    TestClock.withLive(Effect.sleep(limit)).pipe(
+      Effect.andThen(
+        Effect.fail(
+          new StepFailed({ message: `${what} did not finish within ${limit} of real time` }),
+        ),
       ),
-    ),
-  );
+    );
 
   const endOfStoryProblems = Effect.gen(function* () {
     const problems: Array<string> = [];
@@ -575,14 +644,15 @@ const run = Effect.fn("Story.run")(function* (
   return yield* Effect.gen(function* () {
     for (const [index, step] of steps.entries()) {
       current = index + 1;
-      yield* Effect.raceFirst(
-        execute(step, current).pipe(
-          Effect.catchDefect((defect) =>
-            Effect.fail(new StepFailed({ message: `defect: ${String(defect)}` })),
-          ),
+      const executed = execute(step, current).pipe(
+        Effect.catchDefect((defect) =>
+          Effect.fail(new StepFailed({ message: `defect: ${String(defect)}` })),
         ),
-        watchdog,
       );
+      // nuko: a `Drive` limits each step it plays instead
+      yield* step._tag === "Drive"
+        ? executed
+        : Effect.raceFirst(executed, failsAfter(STEP_TIMEOUT, "the step"));
     }
     current = undefined;
     const problems = yield* endOfStoryProblems;
