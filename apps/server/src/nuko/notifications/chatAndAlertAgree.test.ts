@@ -30,11 +30,18 @@ type TurnItemOf<T extends OrchestrationV2TurnItem["type"]> = Extract<
   OrchestrationV2TurnItem,
   { readonly type: T }
 >;
-type Shown = TurnItemOf<"user_message" | "assistant_message" | "dynamic_tool">;
-type Start = "owner" | "final only" | "private";
-type Step = "final" | "comment" | "plain" | "repeat" | "tool" | "send" | "owner" | "relay";
+type Shown = TurnItemOf<"user_message" | "assistant_message" | "dynamic_tool" | "notification">;
+type Start = "owner" | "another bot" | "continuation" | "final only" | "private" | "result joined";
+type Step = "news" | "final" | "comment" | "plain" | "repeat" | "tool" | "send" | "owner" | "relay";
 
-const STARTS: ReadonlyArray<Start> = ["owner", "final only", "private"];
+const STARTS: ReadonlyArray<Start> = [
+  "owner",
+  "another bot",
+  "continuation",
+  "final only",
+  "private",
+  "result joined",
+];
 const LABELLED: ReadonlyArray<Step> = [
   "final",
   "comment",
@@ -43,8 +50,9 @@ const LABELLED: ReadonlyArray<Step> = [
   "send",
   "owner",
   "relay",
+  "news",
 ];
-const UNLABELLED: ReadonlyArray<Step> = ["plain", "tool", "send", "owner", "relay"];
+const UNLABELLED: ReadonlyArray<Step> = ["plain", "tool", "send", "owner", "relay", "news"];
 const LONGEST_TURN = 4;
 
 const runId = RunId.make("run:1");
@@ -86,6 +94,18 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
   });
   const byOwner = { createdBy: "user", creationSource: "mobile" };
   const byServer = { createdBy: "agent", creationSource: "server" };
+  const byBot = {
+    createdBy: "agent",
+    creationSource: "mcp",
+    senderThreadId: ThreadId.make("thread:studio"),
+  };
+  const news = (ordinal: number) => ({
+    ...base(ordinal),
+    type: "notification",
+    source: { kind: "command" },
+    outcome: "completed",
+    summary: "The backup finished",
+  });
   const itemOf = (step: Step, ordinal: number) => {
     switch (step) {
       case "owner":
@@ -96,6 +116,8 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
           messageId: MessageId.make(`${NUKO_OWNER_RELAY_PREFIX}${ordinal}:studio`),
           senderThreadId: ThreadId.make("thread:studio"),
         });
+      case "news":
+        return news(ordinal);
       case "tool":
         return {
           ...base(ordinal),
@@ -121,11 +143,16 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
         return text(ordinal, `text ${ordinal}`);
     }
   };
+  const starter = start === "owner" ? byOwner : start === "another bot" ? byBot : byServer;
   return [
-    input(0, start === "owner" ? byOwner : byServer),
-    ...steps.map((step, index) => itemOf(step, index + 1)),
+    input(0, starter),
+    ...(start === "result joined" ? [news(1)] : []),
+    ...steps.map((step, index) => itemOf(step, index + 2)),
   ] as never;
 };
+
+const firstOwnerInputIn = (turnItems: ReadonlyArray<Shown>) =>
+  turnItems.find((item) => item.type === "user_message")?.id;
 
 const recordsOf = (start: Start, steps: ReadonlyArray<Step>) => {
   const turnItems = turnItemsOf(start, steps);
@@ -134,17 +161,18 @@ const recordsOf = (start: Start, steps: ReadonlyArray<Step>) => {
       ? [makeMessage(item.messageId, runId, "user", item.text, item.ordinal * 1_000, item as never)]
       : [],
   );
-  const joined =
-    start === "owner"
-      ? undefined
-      : turnItems.find((item, index) => index > 0 && item.type === "user_message")?.id;
+  const joined = {
+    owner: undefined,
+    "another bot": undefined,
+    continuation: undefined,
+    "result joined": turnItems[1]?.id,
+    "final only": firstOwnerInputIn(turnItems.slice(1)),
+    private: firstOwnerInputIn(turnItems.slice(1)),
+  }[start];
+  const staysPrivate = start === "private" && joined === undefined;
   const run = makeRun(runId, 1, messages[0]!.id, {
     nukoVisibility:
-      start === "final only"
-        ? "owner_final_only"
-        : start === "private" && joined === undefined
-          ? "private"
-          : "owner",
+      start === "final only" ? "owner_final_only" : staysPrivate ? "private" : "owner",
     ...(joined === undefined ? {} : { nukoOwnerJoinedItemId: joined }),
   });
   return { turnItems, messages, run };
@@ -174,6 +202,7 @@ const chatEntryOf = (item: Shown): NukoPeerScanEntry => {
       status: "completed",
       ...(item.phase === undefined ? {} : { phase: item.phase }),
     };
+  if (item.type === "notification") return { kind: "work", runId };
   const text = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
   return text === undefined ? { kind: "work", runId } : { kind: "sent-to-user", runId, text };
 };

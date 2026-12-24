@@ -137,14 +137,22 @@ const isFinishedText = (
   item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>,
 ): boolean => item.status === "completed" && item.streaming !== true && item.delivery !== "async";
 
-const NUKO_TOOL_CALL_TYPES = [
-  "dynamic_tool",
-  "command_execution",
-  "file_change",
-  "file_search",
-  "web_search",
-  "subagent",
-] as const;
+const isWorkInChat = (item: OrchestrationV2TurnItem): boolean => {
+  switch (item.type) {
+    case "user_message":
+    case "assistant_message":
+    case "reasoning":
+    case "todo_list":
+    case "checkpoint":
+      return false;
+    case "notification":
+      return item.source.kind !== "nuko_bot_group";
+    case "user_input_request":
+      return item.questionAnswer === undefined;
+    default:
+      return true;
+  }
+};
 
 const isSyncQuestionAnswerItem = (
   item: OrchestrationV2TurnItem,
@@ -192,8 +200,9 @@ function nukoRunHumanRepliesFromTurnItems(
     options.joinedItemId === undefined
       ? -1
       : items.findIndex((item) => item.id === options.joinedItemId);
-  let finalAnswerOnly =
-    options.finalAnswerOnly || (options.joinedItemId !== undefined && joinedAt === -1);
+  const showsFromItsStart = !options.finalAnswerOnly && options.joinedItemId === undefined;
+  let finalAnswerOnly = !showsFromItsStart;
+  let answersSomeone = false;
   const labelled = items.some(
     (item) => item.type === "assistant_message" && item.phase !== undefined,
   );
@@ -204,22 +213,26 @@ function nukoRunHumanRepliesFromTurnItems(
   let answer: ShownText | undefined;
   let answerIsCommentary = false;
   let answerBeforeJoin: ShownText | undefined;
+  let gaveLabelledAnswer = false;
   let labelledAnswer: ShownText | undefined;
   let textWithoutWorkAfter: ShownText | undefined;
   for (const [index, item] of items.entries()) {
-    const inputForOwner = index === joinedAt || isOwnerInputItem(item);
-    if (inputForOwner || item.type === "user_message") {
+    if (isWrittenByOwner(item, isBotChatReplyInput)) {
+      answered.add(textWithoutWorkAfter).add(labelledAnswer);
+      if (finalAnswerOnly) {
+        finalAnswerOnly = false;
+        answer = answerBeforeJoin = options.finalAnswerOnly ? finalAnswer : undefined;
+        answerIsCommentary = false;
+      }
+      answersSomeone = true;
+      gaveLabelledAnswer = false;
+      labelledAnswer = textWithoutWorkAfter = undefined;
+      if (isWrittenByOwner(item)) sentSinceHeWrote.clear();
+    } else if (item.type === "user_message") {
       answered.add(textWithoutWorkAfter).add(labelledAnswer);
       textWithoutWorkAfter = undefined;
-    }
-    if (index === joinedAt) {
-      finalAnswerOnly = false;
-      answer = answerBeforeJoin = finalAnswer;
-      answerIsCommentary = false;
-    }
-    if (inputForOwner) labelledAnswer = undefined;
-    if (isWrittenByOwner(item)) sentSinceHeWrote.clear();
-    if ((NUKO_TOOL_CALL_TYPES as ReadonlyArray<string>).includes(item.type)) {
+      answersSomeone ||= showsFromItsStart && isBotPeerMessage({ ...item, id: item.messageId });
+    } else if (isWorkInChat(item)) {
       const text =
         item.type === "dynamic_tool" && item.status === "completed"
           ? sentMessageFromToolItem({ toolName: item.toolName, output: item.output })
@@ -250,10 +263,13 @@ function nukoRunHumanRepliesFromTurnItems(
       if (!labelled || item.phase === "final_answer") finalAnswer = reply;
       continue;
     }
-    if (item.phase === "final_answer") labelledAnswer = reply;
-    textWithoutWorkAfter =
-      item.phase === undefined || item.phase === "final_answer" ? reply : undefined;
-    if (labelledAnswer !== undefined && labelledAnswer !== reply) continue;
+    const isLabelledAnswer = item.phase === "final_answer";
+    if (answersSomeone) {
+      if (isLabelledAnswer) labelledAnswer = reply;
+      textWithoutWorkAfter = isLabelledAnswer || item.phase === undefined ? reply : undefined;
+    }
+    if (gaveLabelledAnswer && !isLabelledAnswer) continue;
+    gaveLabelledAnswer = isLabelledAnswer;
     answer = reply;
     answerIsCommentary = item.phase === "commentary";
   }
@@ -433,13 +449,6 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
   if (!chat.shows && !chat.fromBefore) return [];
   const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
     turnItemRunId: runId,
-    turnItemTypes: [
-      "user_message",
-      "assistant_message",
-      "user_input_request",
-      "notification",
-      ...NUKO_TOOL_CALL_TYPES,
-    ],
   });
   const inputs = chat.fromBefore
     ? sortTurnItemsByOrdinal(turnItems).filter(
