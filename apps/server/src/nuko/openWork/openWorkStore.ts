@@ -572,11 +572,11 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         const rows = yield* sql<{ id: string }>`
           INSERT INTO nuko_open_work (
             id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
-            merge_grant_json, came_from_json, assignment_generation, state, round, started_at, changed_at, last_activity_at
+            merge_grant_json, came_from_json, ordered_run_id, assignment_generation, state, round, started_at, changed_at, last_activity_at
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
             ${input.runId}, ${input.title}, ${input.machine}, ${input.byOwner},
-            ${input.mergeGrantJson ?? null}, ${input.cameFromJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
+            ${input.mergeGrantJson ?? null}, ${input.cameFromJson ?? null}, ${orderedRunId}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
           RETURNING id

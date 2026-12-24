@@ -383,3 +383,23 @@ it.effect(
       }),
     ),
 );
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 an older message still in the queue is not taken for the order", () =>
+  inStore((world) =>
+    Effect.gen(function* () {
+      const older = "Any news on the menu photos?";
+      yield* world.says("owner", harbor, "turn-1", ORDER, pm(3));
+      yield* world.says("owner", harbor, "turn-held", older, pm(2, 50));
+      yield* world.whileStillRunning(
+        "turn-1",
+        world.messages(checkout, "Checkout totals", pm(3, 5)),
+      );
+      yield* wakes(world);
+      const read = reading({ [older]: { means: "otherJob" } });
+      const checked = yield* world.check(checkout, undefined, read);
+      assert.isTrue(checked.autoMerge, checked.reasons.join(" "));
+      assert.include(checked.next, ORDER);
+    }),
+  ),
+);
