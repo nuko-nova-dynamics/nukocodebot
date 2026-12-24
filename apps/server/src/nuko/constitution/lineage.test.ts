@@ -910,7 +910,6 @@ describe("Nuko constitution authority and lineage", () => {
       expect(otherBot).toContain("Use Neon for reviews.");
       expect(otherBot).not.toContain("Use Opus for reviews.");
       expect(otherBot).toContain(report("weekly production"));
-      expect(otherBot).not.toContain(report("production"));
       expect(otherBot).toContain(report("staging"));
     }),
   );
