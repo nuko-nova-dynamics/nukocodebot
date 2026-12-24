@@ -516,20 +516,31 @@ function makeInternalConstitutionStore(
       if (input.shareAdded) upsert("shared", text, "active", null);
     }
     const kept = new Set(lines(input.nextText).filter(isRuleLine).map(ruleKey));
-    const sharedButReplacedByThisBot = [...rules.values()]
-      .filter((rule) => rule.scope === "bot" && rule.botThreadId === input.botThreadId)
-      .filter((rule) => rule.status === "tombstoned" && isAttestedSharedRule(rule.text))
-      .map((rule) => rule.text)
-      .filter((text) => !kept.has(text));
-    for (const line of input.removed.filter(isRuleLine)) {
-      const text = ruleKey(line);
-      if (kept.has(text) || holdsSecret(text)) continue;
-      upsert("bot", text, "tombstoned", "Removed from preferences.md");
+    const replacedBy = (text: string) =>
+      `Replaced by rule ${ruleIdFor("bot", input.botThreadId, text)}`;
+    const earlierWordings = (text: string): ReadonlyArray<string> =>
+      [...rules.values()].flatMap((rule) =>
+        rule.status === "tombstoned" && rule.tombstoneReason === replacedBy(text)
+          ? [rule.text, ...earlierWordings(rule.text)]
+          : [],
+      );
+    const added = [...new Set(input.added.filter(isRuleLine).map(ruleKey))];
+    const removed = [...new Set(input.removed.filter(isRuleLine).map(ruleKey))].filter(
+      (text) => !kept.has(text) && !holdsSecret(text),
+    );
+    for (const text of removed) {
+      const successor =
+        removed.length === 1 && added.length === 1 ? added[0] : sameOrReworded(text, added);
+      upsert(
+        "bot",
+        text,
+        "tombstoned",
+        successor === undefined ? "Removed from preferences.md" : replacedBy(successor),
+      );
       if (!input.retireShared) continue;
-      const shared = isAttestedSharedRule(text)
-        ? text
-        : sameOrReworded(text, sharedButReplacedByThisBot);
-      if (shared !== undefined) upsert("shared", shared, "tombstoned", retiredByOwner());
+      for (const shared of [text, ...earlierWordings(text)])
+        if (isAttestedSharedRule(shared) && !kept.has(shared))
+          upsert("shared", shared, "tombstoned", retiredByOwner());
     }
 
     yield* inTransaction(
