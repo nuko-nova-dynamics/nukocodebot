@@ -51,6 +51,7 @@ import {
   type BotAvatarChoice,
   type BotCreateInput,
   type BotStartResult,
+  type BotThreadWatch,
   type BotWatch,
   type BotWatchReason,
   type BotWatchTarget,
@@ -120,6 +121,7 @@ import {
   JOIN_COMMAND_PREFIX,
   makeBotWakeBatch,
   type WakeBatch,
+  WITHDRAW_COMMAND_PREFIX,
 } from "../nuko/botWakeBatch.ts"; // nuko:
 import { nukoWaitingUpdate } from "../nuko/waitingUpdate.ts";
 import { type WorkerRun, workerRunTold } from "../nuko/workerRunTold.ts";
@@ -213,10 +215,10 @@ export class BotService extends Context.Service<
     readonly pruneInactiveLinkedWatches: (
       botThreadId: ThreadId,
     ) => Effect.Effect<boolean, BotError>;
-    readonly noteLinkedReachability: (
+    readonly changeLinkedWatch: (
       botThreadId: ThreadId,
       target: WatchTarget,
-      since: number | undefined,
+      change: (watch: BotThreadWatch) => BotThreadWatch | undefined,
     ) => Effect.Effect<void, BotError>;
     readonly linkedWatches: Effect.Effect<ReadonlyMap<ThreadId, ReadonlyArray<BotWatch>>>;
     /** False when the Bot cannot be woken now; true when the wake is delivered, now or before. */
@@ -872,6 +874,15 @@ const make = Effect.gen(function* () {
         : current;
   };
 
+  const changeWatch =
+    (target: WatchTarget, change: (watch: BotThreadWatch) => BotThreadWatch | undefined) =>
+    (current: ReadonlyArray<BotWatch>) =>
+      current.flatMap((watch) =>
+        "threadId" in watch && watchKey(watch) === watchKey(target) && watch.runId === target.runId
+          ? (change(watch) ?? [])
+          : watch,
+      );
+
   const removeWatch: BotService["Service"]["removeWatch"] = Effect.fn("BotService.removeWatch")(
     function* (botThreadId, target) {
       yield* requireBot(botThreadId);
@@ -1083,6 +1094,21 @@ const make = Effect.gen(function* () {
         yield* wakeBatch.split(batch.id);
       } else skip.add(batch.keys[0]!);
     }
+  });
+
+  const tellFailedAgain = Effect.fn("BotService.tellFailedAgain")(function* (now: number) {
+    for (const { botThreadId, batchId, heldRunId, tries } of yield* wakeBatch.toTellAgain(now))
+      yield* Effect.gen(function* () {
+        if (!(yield* wakeable(botThreadId))) return;
+        if (heldRunId !== null)
+          yield* threads.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make(`${WITHDRAW_COMMAND_PREFIX}${batchId}`),
+            threadId: botThreadId,
+            runId: heldRunId,
+          });
+        yield* wakeBatch.tellAgain(batchId, tries);
+      }).pipe(Effect.ignoreCause({ log: true }));
   });
 
   // nuko: a batch-watched worker's successful end waits for the rest of its batch. Its last end,
@@ -2105,27 +2131,12 @@ const make = Effect.gen(function* () {
     searchNotes,
     watches,
     linkedWatches: Ref.get(watchesRef),
-    noteLinkedReachability: Effect.fn("BotService.noteLinkedReachability")(function* (
+    changeLinkedWatch: Effect.fn("BotService.changeLinkedWatch")(function* (
       botThreadId,
       target,
-      since,
+      change,
     ) {
-      yield* updateWatches(botThreadId, (current) => {
-        const row = current.find(
-          (watch) =>
-            "threadId" in watch &&
-            watchKey(watch) === watchKey(target) &&
-            watch.runId === target.runId,
-        );
-        if (row === undefined || !("threadId" in row) || row.unreachableSince === since)
-          return current;
-        const { unreachableSince: _, ...rest } = row;
-        return current.map((watch) =>
-          watch === row
-            ? { ...rest, ...(since === undefined ? {} : { unreachableSince: since }) }
-            : watch,
-        );
-      });
+      yield* updateWatches(botThreadId, changeWatch(target, change));
     }, locked),
     pruneInactiveLinkedWatches: Effect.fn("BotService.pruneInactiveLinkedWatches")(function* (
       botThreadId: ThreadId,
@@ -2142,23 +2153,34 @@ const make = Effect.gen(function* () {
       return true;
     }, locked),
     wakeLinkedWorker: Effect.fn("BotService.wakeLinkedWorker")(function* (input) {
-      const current = yield* watches(input.botThreadId);
-      if (
-        !current.some(
-          (watch) =>
-            "threadId" in watch &&
-            watchKey(watch) === watchKey(input.target) &&
-            watch.runId === input.target.runId,
-        )
-      )
-        return false;
+      const watch = (yield* watches(input.botThreadId)).find(
+        (watch) =>
+          "threadId" in watch &&
+          watchKey(watch) === watchKey(input.target) &&
+          watch.runId === input.target.runId,
+      );
+      if (watch === undefined) return false;
       if (!(yield* wakeable(input.botThreadId))) {
         yield* updateWatches(input.botThreadId, withoutTargets([input.target]));
         return false;
       }
       if ((yield* deliverWorkerWake(input)) === "waiting") return false;
       if (input.ends.length > 0) {
-        yield* updateWatches(input.botThreadId, withoutTargets(input.ends));
+        const { worker } = input;
+        const endedRunId = worker?.ended?.runId;
+        const mayWorkAgain =
+          worker !== undefined &&
+          endedRunId !== undefined &&
+          watch.reason === "launched" &&
+          !(yield* unwatched
+            .has(input.botThreadId, worker)
+            .pipe(Effect.mapError(ioError(input.botThreadId))));
+        yield* updateWatches(
+          input.botThreadId,
+          mayWorkAgain
+            ? changeWatch(input.target, (current) => ({ ...current, endedRunId }))
+            : withoutTargets(input.ends),
+        );
       }
       return true;
     }, locked),
@@ -2219,6 +2241,7 @@ const make = Effect.gen(function* () {
       function* () {
         const now = yield* Clock.currentTimeMillis;
         yield* wakeBatch.overdue(now - BATCH_WATCH_HOLD_MS);
+        yield* tellFailedAgain(now);
         for (const botThreadId of yield* wakeBatch.due(now - wakeWindowMs)) {
           yield* flushWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
         }

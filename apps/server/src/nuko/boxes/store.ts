@@ -111,6 +111,14 @@ export const insertBox = (
 export const readBox = (sql: SqlClient.SqlClient, id: string) =>
   sql<BoxRow>`SELECT * FROM nuko_boxes WHERE id = ${id}`.pipe(Effect.map((rows) => rows[0]));
 
+export const isDeletedBox = (sql: SqlClient.SqlClient, environmentId: string) =>
+  sql`
+    SELECT 1 FROM nuko_boxes WHERE environment_id = ${environmentId} AND ended_at IS NOT NULL LIMIT 1
+  `.pipe(
+    Effect.map((rows) => rows.length > 0),
+    Effect.orElseSucceed(() => false),
+  );
+
 export const boxesIn = (sql: SqlClient.SqlClient, state: BoxState) =>
   sql<BoxRow>`SELECT * FROM nuko_boxes WHERE state = ${state} ORDER BY created_at`;
 
