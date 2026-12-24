@@ -610,6 +610,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return yield* chat.delivery.find(question.questionId);
   });
 
+  const isOverdue = (question: NukoStoredQuestion) =>
+    Effect.map(
+      Clock.currentTimeMillis,
+      (now) => now - Math.max(question.deliverySince, since) >= NUKO_ANSWER_DELIVERY_WAIT_MS,
+    );
+
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (asked: NukoStoredQuestion) {
     if (asked.delivery === null || asked.delivery === "delivered") return;
     let question = asked;
@@ -628,7 +634,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     }
     const live = question.delivery !== "failed";
     const now = yield* Clock.currentTimeMillis;
-    const overdue = now - Math.max(question.deliverySince, since) >= NUKO_ANSWER_DELIVERY_WAIT_MS;
+    const overdue = yield* isOverdue(question);
     const fail = chat.delivery.move(question, ["pending", "sent"], "failed");
     const thread = yield* projections.findThread(question.botThreadId);
     if (gone(thread)) return live && overdue ? yield* fail : undefined;
@@ -678,7 +684,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             ? yield* refusedForBackgroundWork(question.botThreadId, seen.run)
             : null;
         if (refused === null) return yield* fail;
-        if (refused.working || (yield* turns(question.botThreadId)).busy) return;
+        if (refused.working || (yield* turns(question.botThreadId)).busy) return "not handed over";
         if (question.startRequested || (yield* stoppedSince(question))) return yield* fail;
         yield* chat.delivery.rearm(question, question.attempt + 1, ["pending", "sent"]);
         yield* lookSoon;
@@ -947,7 +953,13 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const work = yield* chat.delivery.work;
     for (const question of work.answers) {
       if (question.botThreadId !== threadId) continue;
-      if ((yield* quietly(deliver(question), question.questionId)) === "not handed over") break;
+      const outcome = yield* Effect.exit(deliver(question));
+      if (Exit.isSuccess(outcome)) {
+        if (outcome.value === "not handed over") break;
+        continue;
+      }
+      yield* quietly(outcome, question.questionId);
+      if (question.delivery === "pending" && !(yield* isOverdue(question))) break;
     }
     for (const question of work.unplaced)
       if (question.botThreadId === threadId) yield* quietly(place(question), question.questionId);
