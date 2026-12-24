@@ -2807,9 +2807,8 @@ describe("PiAdapter", () => {
       }),
   );
 
-  // nuko: it was cancelled here, which lost it.
   piTest(
-    "leaves an unread steer to be sent again when Pi exits",
+    "does not report an unread steer as delivered when Pi exits",
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi();
       const turn = yield* beginTurn(thread, fake);
@@ -2818,10 +2817,9 @@ describe("PiAdapter", () => {
       yield* harness.awaitEventOf("steer.updated", (event) => event.status === "pending");
       yield* fake.closeStdout;
       assert.equal((yield* turn.awaitTerminal()).status, "failed");
-      assert.deepEqual(
-        // nuko:
-        [...new Set(harness.eventsOf("steer.updated").map((e) => `${e.messageId} ${e.status}`))],
-        [`${messageId} pending`],
+      assert.deepInclude(
+        yield* harness.awaitEventOf("steer.updated", (event) => event.status !== "pending"),
+        { messageId, status: "cancelled" },
       );
     }),
   );
@@ -4155,9 +4153,9 @@ describe("PiAdapter", () => {
     }),
   );
 
-  // nuko: a steer Pi may never have read stays pending, so the orchestrator sends it again.
+  // nuko: a steer Pi may never have read tells the caller to release what it reserved for it.
   piTest(
-    "reports an immediate steer as read, and a rejected or crashed one as unread",
+    "emits steer.updated for immediate, rejected, and failed-turn unread steers",
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi();
       const turn = yield* thread.startTurn("Hello pi");
@@ -4182,7 +4180,7 @@ describe("PiAdapter", () => {
       assert.deepInclude(immediateEvent, { messageId: immediateId, status: "completed" });
       assert.isUndefined(immediateEvent.unconfirmedCleanup);
 
-      // 2. nuko: Pi refused it, so it waits for a turn of its own.
+      // 2. Rejected steer emits `unconfirmedCleanup: true` so deferred reservations release.
       fake.deferNextLifecycle("prompt");
       const rejectedId = yield* turn.steer("Rejected steer");
       const rejectedReq = yield* fake.takeRequest("prompt");
@@ -4195,10 +4193,10 @@ describe("PiAdapter", () => {
       });
       assert.deepInclude(
         yield* harness.awaitEventOf("steer.updated", (e) => e.messageId === rejectedId),
-        { messageId: rejectedId, status: "pending" }, // nuko:
+        { messageId: rejectedId, status: "cancelled", unconfirmedCleanup: true }, // nuko: not read
       );
 
-      // 3. nuko: Pi exiting drops its queue.
+      // 3. Pi exiting drops its queue, so an unread steer is cancelled, which also releases it.
       fake.setStreaming(true);
       const failedId = yield* turn.steer("Unread steer before crash");
       assert.deepInclude(
@@ -4210,7 +4208,7 @@ describe("PiAdapter", () => {
       yield* fake.closeStdout;
       assert.deepInclude(
         yield* harness.awaitEventOf("steer.updated", (e) => fresh(e) && e.messageId === failedId),
-        { messageId: failedId, status: "pending" }, // nuko:
+        { messageId: failedId, status: "cancelled" },
       );
     }),
   );

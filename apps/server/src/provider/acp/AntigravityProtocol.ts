@@ -1601,15 +1601,17 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
       if (!hasCompletedPreSteerReply || !hasPendingSteers) {
         return previousReplyComplete ? "finalize_substantive_reply" : "none";
       }
+      // nuko: a tool call or request can still belong to the step before the steer.
+      if (
+        update.sessionUpdate !== "agent_message_chunk" &&
+        update.sessionUpdate !== "agent_thought_chunk"
+      )
+        return "none";
       answeringSteer = true;
       return "release_deferred";
     },
-    onPermissionRequest: ({
-      request,
-      hasPendingSteers,
-      hasCompletedPreSteerReply,
-      isKnownToolCall,
-    }) => {
+    // nuko: neither request below shows that the steer was read
+    onPermissionRequest: ({ request, isKnownToolCall }) => {
       if (
         isKnownToolCall ||
         antigravityChildToolSessionId(request.toolCall.toolCallId, request.sessionId) !== undefined
@@ -1619,17 +1621,13 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
       replyOpen = true;
       answeredSteer = false;
       awaitingOwnToolCall = false;
-      if (!hasCompletedPreSteerReply || !hasPendingSteers) return "none";
-      answeringSteer = true;
-      return "release_deferred";
+      return "none";
     },
-    onUserInputRequest: ({ hasPendingSteers, hasCompletedPreSteerReply }) => {
+    onUserInputRequest: () => {
       replyOpen = true;
       answeredSteer = false;
       awaitingOwnToolCall = false;
-      if (!hasCompletedPreSteerReply || !hasPendingSteers) return "none";
-      answeringSteer = true;
-      return "release_deferred";
+      return "none";
     },
     onReplyResumed: (answeredRequest) => {
       // Answering a background subagent's request resumes that subagent, not this reply.

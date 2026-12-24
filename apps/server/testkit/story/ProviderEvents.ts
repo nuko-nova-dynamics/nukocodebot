@@ -1168,10 +1168,14 @@ export const ProviderEvents = {
           // A repeated status, or a launch notice dropped unread, changes nothing.
           ...(steer.status === input.status ||
           (steer.type === "notification" && input.status === "cancelled") ||
-          // nuko: nor does what the owner wrote to a Bot, dropped unread
+          // nuko: nor does what a person wrote, dropped unread without their Stop
           (steer.type === "user_message" &&
             input.status === "cancelled" &&
-            nukoRunsNextHoweverTheTurnEnds(thread, steer))
+            (nukoRunsNextHoweverTheTurnEnds(thread, steer) ||
+              (steer.createdBy === "user" &&
+                !turnItems.some(
+                  (item) => item.type === "run_interrupt_request" && item.runId === steer.runId,
+                ))))
             ? {}
             : {
                 ingested: (event: OrchestrationV2DomainEvent) =>

@@ -128,6 +128,22 @@ describe("the owner's message to a running turn of an agent that confirms nothin
 });
 
 // Regression for bb4628c421c
+describe("a person's message to a running worker", () => {
+  it.effect("bb4628c421c runs next when the agent reports that it dropped it unread", () =>
+    story("worker-dropped")(
+      Story.runningTurn(worker, "Build the page"),
+      Story.when(Thread.steer(worker, "Add a footer")),
+      Story.call(Provider.steerTurn, { threadId: worker }),
+      Story.succeed(Provider.steerTurn, SteerNotReadYet),
+      Story.emit(Provider.steerUpdated(worker, { status: "cancelled" })),
+      assertShown(worker, /Add a footer/, "pending"),
+      Story.emit(Provider.turnCompleted(worker)),
+      ...assertRunsNext(worker, /Add a footer/),
+    ),
+  );
+});
+
+// Regression for bb4628c421c
 describe("a person's answer to a worker's blocking question", () => {
   it.effect("bb4628c421c reaches the worker after a restart when the agent had not taken it", () =>
     story("answer-restart")(

@@ -4012,8 +4012,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (event.type === "session.inbox.delivered") {
             yield* emit({ ...steer, status: "completed", atPromptStart: true });
           } else {
-            // nuko: never read, so it stays pending: Stop settles it with the orchestrator's
-            // unconfirmed-delivery notice, and any other end of the turn sends it again.
+            // Stop settles pending steers with the orchestrator's unconfirmed-delivery notice.
+            if (!turn.interrupted) yield* emit({ ...steer, status: "cancelled" });
             yield* endIfSettled(state, turn);
           }
         } else if (

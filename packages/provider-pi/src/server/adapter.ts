@@ -2318,10 +2318,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         }
         yield* cancelPendingPrompts(completedAt);
         const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
-        // Stop drops Pi's queue. A failed turn or process exit leaves delivery unconfirmed, so the
-        // steer stays pending and is sent again; otherwise Pi read it before settling.
-        const unread = interrupted ? "cancelled" : "pending"; // nuko:
-        const settled = interrupted || closed || failure !== null ? unread : "completed"; // nuko:
+        // Pi read an unread steer before it settled, unless Stop, a failure or its exit dropped it.
+        const settled = interrupted || closed || failure !== null ? "cancelled" : "completed"; // nuko:
         for (const messageId of turn.unreadSteers.splice(0)) {
           yield* emitSteerStatus(turn, messageId, settled); // nuko:
         }
@@ -2343,7 +2341,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             heldPrompts.splice(index, 1);
             if (pending.kind === "steer" && pending.steer !== undefined) {
               // nuko: Pi never got a held steer, however the turn ended
-              yield* emitSteerStatus(turn, pending.steer.messageId, unread, true);
+              yield* emitSteerStatus(turn, pending.steer.messageId, "cancelled", true);
             } else if (pending.kind === "turn_start") {
               droppedHeldTurnStart = true;
             }
@@ -3084,11 +3082,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 errorLength: recordString(event, "error")?.length,
               });
               if (pendingPrompt?.steer !== undefined && responseTurn !== null) {
-                // nuko: it waits and runs once this turn ends
+                // nuko: Pi refused it, so it was not read
                 yield* emitSteerStatus(
                   responseTurn,
                   pendingPrompt.steer.messageId,
-                  "pending",
+                  "cancelled",
                   true,
                 );
               }
