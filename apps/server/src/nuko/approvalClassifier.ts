@@ -28,7 +28,7 @@ export type ApprovalAction = Extract<
  */
 export type BotApprovalVerdict =
   | { readonly kind: "bot"; readonly needsAuthority?: true }
-  | { readonly kind: "owner"; readonly reason: string }
+  | { readonly kind: "owner"; readonly reason: string; readonly advice?: string }
   | { readonly kind: "person"; readonly reason: string };
 
 export interface BotApprovalFacts {
@@ -314,6 +314,9 @@ function sendsData(program: string, words: ReadonlyArray<string>) {
 const SHARED_BRANCH =
   /\*|^(?:(?:refs\/)?heads\/)?(?:main|master|trunk|develop|development|staging|production|release(?:[/-].+)?)?$/u;
 
+const FORCE_PUSH_ADVICE =
+  'Decline it and tell the worker: "Use a revert or a new branch; if only a force-push works, say why."';
+
 function rewritesSharedBranch(program: string, words: ReadonlyArray<string>) {
   const push = program === "git" ? words.indexOf("push") : -1;
   if (push === -1) return false;
@@ -498,7 +501,10 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
       )
         return ownerOnly("It can run code the server cannot check.");
       if (rewritesSharedBranch(program, words))
-        return ownerOnly("It rewrites the history of a shared branch.");
+        return {
+          ...ownerOnly("It rewrites the history of a shared branch."),
+          advice: FORCE_PUSH_ADVICE,
+        };
       // In a plain `git push <remote> <branch>`, branch names are refs, not file operands.
       const plainGitPush =
         program === "git" &&
