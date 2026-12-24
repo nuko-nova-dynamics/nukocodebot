@@ -1,3 +1,4 @@
+import { hasKeptCommand } from "../nuko/keptCommands/registry.ts"; // nuko:
 import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot, type NukoBotGroupMeta, type NukoBotTurn } from "@t3tools/contracts"; // nuko:
@@ -20762,6 +20763,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           );
         if (
+          hasKeptCommand(thread.id) || // nuko: settling would end it
           thread.settledOverride === "settled" ||
           (thread.settledOverride === "active" &&
             (command.settledAt === undefined ||

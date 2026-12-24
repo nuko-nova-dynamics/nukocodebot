@@ -36,6 +36,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { NukoKeptCommands } from "./keptCommands/service.ts";
 
 const driver = ProviderDriverKind.make("claudeAgent");
 const providerInstanceId = ProviderInstanceId.make("claude-lost-work");
@@ -59,6 +60,29 @@ interface Hooks {
     | Parameters<ProviderSessionManager.ProviderSessionManagerV2["Service"]["open"]>[0]
     | undefined;
 }
+
+export interface OwnScopes {
+  readonly output: string;
+  readonly running: Set<string>;
+  readonly stopped: Array<string>;
+}
+
+const unitOf = (taskId: string) => `t3code-command-${taskId}.scope`;
+const ownScopesFor = ({ output, running, stopped }: OwnScopes) => ({
+  moveCommandsOut: (_threadId: string, taskIds: ReadonlySet<string>) =>
+    Effect.sync(() =>
+      [...taskIds].map((taskId) => {
+        running.add(unitOf(taskId));
+        return { taskId, unit: unitOf(taskId), output };
+      }),
+    ),
+  movedCommandRuns: (unit: string) => Effect.sync(() => running.has(unit)),
+  stopMovedCommand: (unit: string) =>
+    Effect.sync(() => {
+      running.delete(unit);
+      stopped.push(unit);
+    }),
+});
 
 export type ProcessKind =
   | "own"
@@ -303,6 +327,7 @@ export const withWorkServer = <A, E>(
     readonly process?: ProcessKind;
     readonly detached?: ReadonlyMap<ThreadId, ReadonlyArray<string>>;
     readonly crashed?: ReadonlySet<ThreadId>;
+    readonly ownScopes?: OwnScopes;
   },
   body: (server: Effect.Success<ReturnType<typeof makeServer>>) => Effect.Effect<A, E>,
 ) => {
@@ -329,6 +354,7 @@ export const withWorkServer = <A, E>(
         AgentScope,
         Effect.map(AgentScope, (scope) => ({
           ...scope,
+          ...(input.ownScopes === undefined ? {} : ownScopesFor(input.ownScopes)),
           detachedCommands: (threadId: string) => {
             const id = ThreadId.make(threadId);
             const commands = (input.detached?.get(id) ?? []).map((command, index) => ({
@@ -366,6 +392,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   const sql = yield* SqlClient.SqlClient;
+  const keptCommands = yield* NukoKeptCommands;
   const drain = Effect.gen(function* () {
     while (true) {
       yield* worker.drain();
@@ -429,6 +456,12 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
   return {
     dispatch,
     commandId,
+    plannedStop: keptCommands.moveOut,
+    checkKeptCommands: keptCommands.check.pipe(Effect.andThen(drain)),
+    messagesTo: (threadId: ThreadId) =>
+      projections
+        .getThreadProjection(threadId)
+        .pipe(Effect.map(({ messages }) => messages.map(({ text }) => text))),
     drainPastRefusals: (count: number) =>
       Effect.gen(function* () {
         const draining = yield* Effect.forkChild(drain);

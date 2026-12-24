@@ -119,6 +119,11 @@ const STOPPING_POLL_ATTEMPTS = 20;
 const CLEAR_FAILED_INTERVAL = "1 second";
 const CLEAR_FAILED_ATTEMPTS = 120;
 const MAX_TRACKED_THREADS = 500;
+// nuko: a background command on its own through a server restart, see `moveCommandsOut`.
+const MOVED_COMMAND = "command";
+const MOVED_COMMAND_MAX_SECONDS = 24 * 60 * 60;
+const MOVE_ATTEMPTS = 60;
+const MOVE_INTERVAL = "20 millis";
 
 const unitName = (name: string, suffix: string) =>
   `t3code-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.${suffix}`;
@@ -743,6 +748,120 @@ export const make = Effect.gen(function* () {
     return { scope: own.path, commands: found.flat() };
   });
 
+  const parentPid = (pid: number) =>
+    fileSystem.readFileString(`/proc/${pid}/stat`).pipe(
+      Effect.map((stat) => Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1])),
+      Effect.orElseSucceed(() => undefined),
+    );
+  const pidsIn = (controlGroup: string) =>
+    readCgroupFile(controlGroup, "cgroup.procs").pipe(
+      Effect.map((text) => text.split("\n").flatMap((line) => (line === "" ? [] : [Number(line)]))),
+    );
+  const movedFrom = new Set<string>();
+
+  // nuko: the command's first process goes in as the scope starts, so what it starts next is born
+  // there. What it had already started follows, in rounds, because processes come and go.
+  const moveOut = Effect.fn("agentScope.moveOut")(function* (
+    busctl: string,
+    from: string,
+    root: number,
+  ) {
+    const unit = unitName(MOVED_COMMAND, "scope");
+    const started = yield* run(busctl, [
+      "--user",
+      "call",
+      "org.freedesktop.systemd1",
+      "/org/freedesktop/systemd1",
+      "org.freedesktop.systemd1.Manager",
+      "StartTransientUnit",
+      "ssa(sv)a(sa(sv))",
+      unit,
+      "fail",
+      "5",
+      ..."PIDs au 1".split(" "),
+      String(root),
+      ...`Slice s ${AGENT_SLICE}`.split(" "),
+      ..."CollectMode s inactive-or-failed".split(" "),
+      ..."TimeoutStopUSec t 10000000".split(" "),
+      ...`RuntimeMaxUSec t ${MOVED_COMMAND_MAX_SECONDS * 1_000_000}`.split(" "),
+      "0",
+    ]);
+    if (started._tag === "None" || started.value.code !== 0) return undefined;
+    for (let attempt = 0; attempt < MOVE_ATTEMPTS; attempt++) {
+      const at = (yield* fileSystem
+        .readFileString(`/proc/${root}/cgroup`)
+        .pipe(Effect.orElseSucceed(() => "")))
+        .trim()
+        .replace(/^0::/u, "");
+      if (at === "") return undefined;
+      if (at.endsWith(`/${unit}`)) {
+        const inside = new Set(yield* pidsIn(at));
+        const left = [];
+        for (const pid of yield* pidsIn(from)) {
+          const parent = yield* parentPid(pid);
+          if (parent !== undefined && inside.has(parent)) left.push(pid);
+        }
+        if (left.length === 0) return unit;
+        yield* Effect.forEach(left, (pid) =>
+          fileSystem
+            .writeFileString(path.join("/sys/fs/cgroup", at, "cgroup.procs"), String(pid))
+            .pipe(Effect.ignore),
+        );
+      } else yield* Effect.sleep(MOVE_INTERVAL);
+    }
+    yield* stopMovedCommand(unit);
+    return undefined;
+  });
+
+  // nuko: Claude starts each background command as its own child, writing to `tasks/<id>.output`.
+  const moveCommandsOut: NonNullable<AgentScopeShape["moveCommandsOut"]> = Effect.fn(
+    "agentScope.moveCommandsOut",
+  )(function* (threadId, taskIds) {
+    const agentPid = scopeByThread.get(threadId)?.pid;
+    const own = (yield* controlGroups)?.scopes.find((scope) => scope.threadId === threadId);
+    const busctl = yield* resolve("busctl", hostEnvironment);
+    if (agentPid === undefined || own === undefined || busctl === null) return [];
+    const moved = yield* Effect.forEach(
+      yield* pidsIn(own.path),
+      Effect.fnUntraced(function* (pid) {
+        if ((yield* parentPid(pid)) !== agentPid) return [];
+        const output = yield* fileSystem
+          .readLink(`/proc/${pid}/fd/1`)
+          .pipe(Effect.orElseSucceed(() => ""));
+        const taskId = /\/tasks\/([^/]+)\.output$/u.exec(output)?.[1];
+        if (taskId === undefined || !taskIds.has(taskId)) return [];
+        const unit = yield* moveOut(busctl, own.path, pid);
+        return unit === undefined ? [] : [{ taskId, unit, output }];
+      }),
+      { concurrency: 8 },
+    );
+    if (moved.flat().length > 0) movedFrom.add(threadId);
+    return moved.flat();
+  });
+
+  const killMovedFrom = (threadId: string) =>
+    Effect.suspend(() => (movedFrom.delete(threadId) ? kill(threadId) : Effect.void)).pipe(
+      Effect.asVoid,
+    );
+
+  const isMovedCommand = (unit: string) => unit.startsWith(`t3code-${MOVED_COMMAND}-`);
+
+  const movedCommandRuns = Effect.fn("agentScope.movedCommandRuns")(function* (unit: string) {
+    const scope = yield* systemd;
+    if (scope === undefined || !isMovedCommand(unit)) return false;
+    const state = yield* readScope(scope.systemctl, unit);
+    return (
+      state === undefined ||
+      (state.loadState === "loaded" && state.activeState === "active" && state.populated !== false)
+    );
+  });
+
+  const stopMovedCommand = Effect.fn("agentScope.stopMovedCommand")(function* (unit: string) {
+    const scope = yield* systemd;
+    if (scope === undefined || !isMovedCommand(unit)) return;
+    yield* run(scope.systemctl, ["--user", "stop", "--no-block", unit]);
+  });
+
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
     (yield* stallWatch).cleared(threadId); // nuko: a new session answers only for its own scope
     if (!scopeByThread.has(threadId)) return;
@@ -813,6 +932,10 @@ export const make = Effect.gen(function* () {
     kill,
     controlGroups,
     detachedCommands, // nuko:
+    moveCommandsOut, // nuko:
+    killMovedFrom, // nuko:
+    movedCommandRuns, // nuko:
+    stopMovedCommand, // nuko:
     clear,
   } satisfies AgentScopeShape & Required<Pick<AgentScopeShape, "memoryKillReason">>; // nuko:
 });

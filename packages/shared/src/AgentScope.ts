@@ -24,6 +24,13 @@ export interface DetachedCommands {
   readonly commands: ReadonlyArray<DetachedCommand>;
 }
 
+/** nuko: */
+export interface MovedCommand {
+  readonly taskId: string;
+  readonly unit: string;
+  readonly output: string;
+}
+
 export interface AgentScopeShape {
   /** On macOS the native monitor can only identify an agent tree by its live root PID. */
   readonly processes?: {
@@ -82,6 +89,19 @@ export interface AgentScopeShape {
    * agent itself is gone. Linux scopes only.
    */
   readonly detachedCommands?: (threadId: string) => Effect.Effect<DetachedCommands | undefined>;
+  /**
+   * nuko: gives each of these background commands a scope of its own, which outlives the agent and
+   * the server and ends with the command. Linux scopes only; one that cannot move is left out.
+   */
+  readonly moveCommandsOut?: (
+    threadId: string,
+    taskIds: ReadonlySet<string>,
+  ) => Effect.Effect<ReadonlyArray<MovedCommand>>;
+  /** nuko: SIGKILLs an agent whose commands moved out: asked to stop, it would end them first. */
+  readonly killMovedFrom?: (threadId: string) => Effect.Effect<void>;
+  /** nuko: whether a moved command still runs; true when that cannot be told. */
+  readonly movedCommandRuns?: (unit: string) => Effect.Effect<boolean>;
+  readonly stopMovedCommand?: (unit: string) => Effect.Effect<void>; // nuko:
   /**
    * Forgets the thread's scope. The session manager calls it before it opens
    * a provider session, so a scope only answers for the session that launched

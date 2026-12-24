@@ -108,6 +108,7 @@ import {
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
 import { NUKO_LEFTOVER, NUKO_LOST_WORK_REASONS, nukoLostWorkNotice } from "../nuko/lostWork.ts"; // nuko:
+import { isKeptCommand, nukoWithKeptCommands } from "../nuko/keptCommands/registry.ts"; // nuko:
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -1633,6 +1634,10 @@ export const layerWithOptions = (
                 : [];
             for (const providerThread of sessionThreads) {
               const noteLostWork = providerThread.ownerNodeId === null; // nuko: however it closed
+              // nuko: a command kept through a restart ends only when someone closes its thread.
+              const endingTasks = (providerThread.pendingBackgroundTasks ?? []).filter(
+                ({ taskId }) => input.reason === "manual_shutdown" || !isKeptCommand(taskId),
+              );
               const itemsRan =
                 input.reason === "runtime_error" ||
                 (yield* stillRunsWork(input.entry.runtime, providerThread)); // nuko:
@@ -1642,18 +1647,14 @@ export const layerWithOptions = (
                 providerThreadId: providerThread.id,
                 appThreadId: providerThread.appThreadId,
                 driver: providerThread.driver,
-                taskIds: new Set(
-                  (providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
-                ),
+                taskIds: new Set(endingTasks.map((task) => task.taskId)),
                 // nuko:
                 reason: input.reason,
                 detail: input.detail,
                 note: { committed: false },
                 lostTasks: noteLostWork
                   ? [
-                      ...(providerThread.pendingBackgroundTasks ?? []).filter(
-                        (task) => !isDetachedCommandTask(task),
-                      ),
+                      ...endingTasks.filter((task) => !isDetachedCommandTask(task)),
                       ...(providerThread.id === detachedOwner ? detached : []),
                     ]
                   : [],
@@ -1734,7 +1735,7 @@ export const layerWithOptions = (
       ) {
         if (event.type !== "provider_thread.updated" || entry.supportsMultipleProviderThreads)
           return event;
-        const { providerThread } = event;
+        const providerThread = nukoWithKeptCommands(event.providerThread);
         if (providerThread.appThreadId === null || providerThread.ownerNodeId !== null)
           return event;
         const pendingBackgroundTasks = withDetached(
@@ -1742,7 +1743,7 @@ export const layerWithOptions = (
           yield* refreshDetachedCommands(entry, providerThread.appThreadId, providerThread.id),
         );
         return pendingBackgroundTasks === undefined
-          ? event
+          ? { ...event, providerThread }
           : { ...event, providerThread: { ...providerThread, pendingBackgroundTasks } };
       });
       const syncDetachedCommands = Effect.fn("ProviderSessionManager.syncDetachedCommands")(
@@ -2590,6 +2591,10 @@ export const layerWithOptions = (
                       input.detachedThreadId,
                     );
                   }
+                  // nuko: asked to stop, the agent would end the commands that moved out.
+                  if (input.reason === "server_shutdown")
+                    for (const threadId of entry.attachedThreadIds)
+                      yield* agentScope.killMovedFrom?.(threadId) ?? Effect.void;
                   const closeExit = yield* closeScopeWithin(entry.scope, {
                     providerSessionId: input.providerSessionId,
                     reason: input.reason,
