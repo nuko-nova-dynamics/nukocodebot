@@ -163,7 +163,7 @@ it.effect("each failed turn gives the backup model its own two minutes", () => {
   );
 });
 
-it.effect("a failed turn on an older finding does not make a newer one count as untold", () => {
+it.effect("a failed turn on an older finding makes only that one count as untold", () => {
   const world = makeRoutineWorld();
   return run(
     world,
@@ -182,9 +182,14 @@ it.effect("a failed turn on an older finding does not make a newer one count as 
       yield* scheduled.runNow({ id: task.id });
       yield* endRoutineRun(world, "NEEDS ALEX NOW\nThe release is broken.");
       yield* TestClock.adjust("3 minutes");
-      const [routine] = yield* sql<{ last_heartbeat_hash: string | null }>`
-        SELECT last_heartbeat_hash FROM nuko_routines WHERE task_id = ${task.id}`;
+      const [routine] = yield* sql<{
+        last_heartbeat_hash: string | null;
+        last_attention_sig: string | null;
+      }>`
+        SELECT last_heartbeat_hash, last_attention_sig FROM nuko_routines
+        WHERE task_id = ${task.id}`;
       assert.isNotNull(routine!.last_heartbeat_hash);
+      assert.isNull(routine!.last_attention_sig);
     }),
     Effect.void,
   );
