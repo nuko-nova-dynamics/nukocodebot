@@ -352,9 +352,11 @@ it.effect(
       Effect.gen(function* () {
         const idea = ThreadId.make("worker-idea");
         const refusal = "Don't merge the menu yet.";
+        const photos = "Any news on the menu photos?";
         yield* world.says("report", harbor, "turn-3", "Time for the daily look.", pm(4));
         yield* world.messages(idea, "Own idea", pm(4, 1));
-        yield* world.says("owner", harbor, "turn-4", "Good idea, finish it.", pm(5));
+        yield* world.says("owner", harbor, "turn-4", photos, pm(5));
+        yield* world.says("owner", harbor, "turn-4", "Good idea, finish it.", pm(5) + 1);
         yield* world.messages(idea, "Own idea", pm(5, 1), true);
         yield* world.says("owner", harbor, "turn-5", refusal, pm(6));
         yield* world.messages(idea, "Own idea", pm(6, 1), true);
@@ -362,7 +364,10 @@ it.effect(
         const checked = yield* world.check(
           idea,
           undefined,
-          reading({ [refusal]: { means: "otherJob", job: menu } }),
+          reading({
+            [refusal]: { means: "otherJob", job: menu },
+            [photos]: { means: "otherJob", job: menu },
+          }),
         );
         assert.isTrue(checked.autoMerge);
         assert.match(checked.next, /It rests on this: [^"]*"Good idea, finish it\."/u);

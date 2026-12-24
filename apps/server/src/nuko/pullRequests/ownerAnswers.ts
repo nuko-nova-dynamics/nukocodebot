@@ -32,7 +32,7 @@ export interface OwnerMessagesOfJob {
   readonly messages: ReadonlyArray<OwnerMessage>;
   readonly isOtherJob: (job: string) => boolean;
   readonly isJobKnown: boolean;
-  readonly order?: OwnerMessage | undefined;
+  readonly orderedIn: ReadonlyArray<OwnerMessage>;
 }
 
 export const isRefusalOf = (
@@ -47,7 +47,7 @@ export interface OwnerDecision {
   readonly unanswered: ReadonlyArray<OwnerMessage>;
   readonly holds: ReadonlyArray<OwnerMessage>;
   readonly allows?: OwnerMessage;
-  readonly setAside: ReadonlyArray<OwnerMessage>;
+  readonly elsewhere: ReadonlyArray<OwnerMessage>;
 }
 
 export const decideByOwnerAnswers = (
@@ -59,18 +59,18 @@ export const decideByOwnerAnswers = (
   const unanswered = answers.every(({ messageId }) => known.has(messageId))
     ? messages.filter(({ id }) => !answerTo.has(id))
     : messages;
-  if (unanswered.length > 0) return { unanswered, holds: [], setAside: [] };
+  if (unanswered.length > 0) return { unanswered, holds: [], elsewhere: [] };
 
   let holds: Array<OwnerMessage> = [];
   let allows: OwnerMessage | undefined;
-  const setAside: Array<OwnerMessage> = [];
+  const elsewhere: Array<OwnerMessage> = [];
   for (const message of messages) {
     const { means, job } = answerTo.get(message.id)!;
     const refuses = ownerMessageWithholdsMerge(message.text);
     const isElsewhere =
       means === "otherJob" && (!refuses || (job !== undefined && isOtherJob(job)));
     const isAllowed = means === "allows" && ownerMessageMayAllowMerge(message.text);
-    if (isElsewhere && refuses) setAside.push(message);
+    if (isElsewhere) elsewhere.push(message);
     else if (means === "holds" || (refuses && !isAllowed)) {
       holds.push(message);
       allows = undefined;
@@ -79,7 +79,7 @@ export const decideByOwnerAnswers = (
       allows = message;
     }
   }
-  return { unanswered: [], holds, setAside, ...(allows === undefined ? {} : { allows }) };
+  return { unanswered: [], holds, elsewhere, ...(allows === undefined ? {} : { allows }) };
 };
 
 export const showOwnerMessage = ({ atMs, chat, isPrivate, text }: OwnerMessage): ShownHold =>

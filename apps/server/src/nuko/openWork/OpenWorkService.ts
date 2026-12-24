@@ -1884,17 +1884,21 @@ const make = Effect.gen(function* () {
       const orderedJobs = ours
         .filter((job) => job.by_owner === OPEN_WORK_BY_OWNER)
         .toSorted((left, right) => startOf(left) - startOf(right));
-      const orderOf = (job: (typeof jobs)[number]) => {
+      const orderedInTurn = (job: (typeof jobs)[number]) => {
         const inChat = messages.filter(({ threadId }) => threadId === job.bot_thread_id);
-        return (
+        const first =
           inChat.find(({ turnRunIds }) => turnRunIds.some((id) => id === job.ordered_run_id)) ??
-          inChat.find(({ atMs }) => atMs <= startOf(job))
-        );
+          inChat.find(({ atMs }) => atMs <= startOf(job));
+        return first === undefined
+          ? []
+          : inChat.filter(({ turnRunIds }) =>
+              turnRunIds.some((id) => first.turnRunIds.includes(id)),
+            );
       };
       return {
         messages,
         isJobKnown: starts.length > 0,
-        order: orderedJobs.map(orderOf).find((order) => order !== undefined),
+        orderedIn: orderedJobs.map(orderedInTurn).find((turn) => turn.length > 0) ?? [],
         isOtherJob: (named: string) => {
           const url = pullRequestUrlKey(named);
           return (

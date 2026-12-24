@@ -16,7 +16,12 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { NukoAskSourceHolder } from "../botChat/askSource.ts";
-import { holdsOfGrant, type LineageHold, type LineageTaskGrant } from "../constitution/lineage.ts";
+import {
+  holdsOfGrant,
+  type LineageHold,
+  type LineageTaskGrant,
+  ownerMessageWithholdsMerge,
+} from "../constitution/lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
@@ -695,7 +700,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       : launchersOnThisMachine(input.workerThreadId);
   const ofJob =
     callerId === undefined || openWork?.ownerMessagesOfJob === undefined
-      ? { messages: [], isOtherJob: () => false, isJobKnown: true }
+      ? { messages: [], isOtherJob: () => false, isJobKnown: true, orderedIn: [] }
       : yield* openWork.ownerMessagesOfJob({
           botThreadId: callerId,
           workerThreadIds: [
@@ -756,14 +761,19 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   const toFix = [...answer, ...(gate.toFix ?? [])];
   const jobUnknown = gate.autoMerge && !ofJob.isJobKnown ? [whichJob()] : [];
   const autoMerge = gate.autoMerge && answer.length === 0 && jobUnknown.length === 0;
-  const restsOn = said.allows ?? (taskGrant?.kind === "bugfix" ? undefined : ofJob.order);
-  const quotes = [
-    ...(restsOn === undefined
+  const orderedIn =
+    taskGrant?.kind === "bugfix"
       ? []
-      : [`It rests on this: ${holdReason(showOwnerMessage(restsOn))}`]),
-    ...said.setAside.map(
-      (message) => `You read this as another job's: ${holdReason(showOwnerMessage(message))}`,
-    ),
+      : ofJob.orderedIn.filter((message) => !said.elsewhere.includes(message));
+  const restsOn = said.allows === undefined ? orderedIn : [said.allows];
+  const quoted = (messages: typeof restsOn) =>
+    messages.map((message) => holdReason(showOwnerMessage(message))).join(" ");
+  const refusedElsewhere = said.elsewhere.filter(({ text }) => ownerMessageWithholdsMerge(text));
+  const quotes = [
+    ...(restsOn.length === 0 ? [] : [`It rests on this: ${quoted(restsOn)}`]),
+    ...(refusedElsewhere.length === 0
+      ? []
+      : [`You read this as another job's: ${quoted(refusedElsewhere)}`]),
   ];
   return {
     pullRequest: {
