@@ -169,9 +169,9 @@ const onlyCancelled = (checks: ReadonlyArray<CheckThen>) => {
 };
 
 const WANTS_MORE_AFTER_IT =
-  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b/iu;
+  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b|\bmerge\b[^.\n]*(?:\bthen\b|\band\b|[&+])/iu;
 const ONLY_WANTS_THE_MERGE =
-  /^\s*(?:(?:if|once|when)\b[^.;,\n]*,\s*)?merge(?:\s+(?!and\b|then\b)[^\s.;,]+){1,3}\s*\.?\s*$/iu;
+  /^\s*(?:(?:if|once|when)\b[^.;,\n]*,\s*)?merge\s+(?:it|this|#\d+|(?:the\s+)?(?:pr|pull request)(?:\s+#?\d+)?|https:\/\/github\.com\/\S+\/pull\/\d+)\s*\.?\s*$/iu;
 
 function replayWakes(
   file: string,
