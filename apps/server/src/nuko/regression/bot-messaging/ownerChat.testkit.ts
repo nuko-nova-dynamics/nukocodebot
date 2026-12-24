@@ -57,9 +57,9 @@ export type SendMode = Parameters<typeof nukoSendToBot>[0]["mode"];
 export const SEND_NOW = "steer" satisfies SendMode;
 export const QUEUE = "queue" satisfies SendMode;
 
-const home = EnvironmentId.make("env:owner-chat");
+export const home = EnvironmentId.make("env:owner-chat");
 
-const layerMcpService = OrchestratorMcpService.layer.pipe(
+export const layerMcpService = OrchestratorMcpService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
@@ -122,7 +122,7 @@ const sendToBot = Effect.fn("OwnerChat.sendToBot")(function* (
   );
 });
 
-const mac = EnvironmentId.make("env:linked-mac");
+export const mac = EnvironmentId.make("env:linked-mac");
 const linkedBot = (bot: ThreadId) => ThreadId.make(`${bot}-on-the-mac`);
 export const layerBots = BotService.layer.pipe(
   Layer.provide(

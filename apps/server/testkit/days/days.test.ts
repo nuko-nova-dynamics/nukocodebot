@@ -1,0 +1,86 @@
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+
+import { compareDays } from "./compare.ts";
+import { makeLedger } from "./owed.ts";
+import { shorten } from "./shorten.ts";
+
+const BOT = "thread:bot-1";
+const OTHER = "thread:bot-2";
+
+describe("what the owner is owed", () => {
+  it("owes him the turn he wrote in and the result of the work it launched", () => {
+    const ledger = makeLedger();
+    ledger.ownerWrote.set("OW1", BOT);
+    const his = ledger.starts("run-1", BOT, "Owner asks OW1X");
+    const work = ledger.launches(his);
+    const result = ledger.starts("run-2", BOT, `BG${work}X finished`);
+    assert.isTrue(ledger.isOwed(his.id));
+    assert.isTrue(ledger.isOwed(result.id));
+  });
+
+  it("owes him nothing for a routine, or for his words quoted in another Bot's chat", () => {
+    const ledger = makeLedger();
+    ledger.ownerWrote.set("OW1", BOT);
+    assert.isFalse(ledger.isOwed(ledger.starts("run-1", BOT, "Routine RT2X").id));
+    assert.isFalse(ledger.isOwed(ledger.starts("run-2", OTHER, "He said: OW1X").id));
+  });
+
+  it("owes him the answer another Bot gave to a question from his turn, not from a routine", () => {
+    const answered = (startsWith: string) => {
+      const ledger = makeLedger();
+      ledger.ownerWrote.set("OW1", BOT);
+      const question = ledger.asks(ledger.starts("run-1", BOT, startsWith), OTHER);
+      const answer = ledger.closes(ledger.starts("run-2", OTHER, `Question QU${question}X?`));
+      return ledger.isOwed(ledger.starts("run-3", BOT, `Closing words RE${answer}X.`).id);
+    };
+    assert.isTrue(answered("Owner asks OW1X"));
+    assert.isFalse(answered("Routine RT2X"));
+  });
+
+  it("still owes him a turn that a restart cut and the server resumed", () => {
+    const ledger = makeLedger();
+    ledger.ownerWrote.set("OW1", BOT);
+    ledger.starts("run-1", BOT, "Owner asks OW1X");
+    assert.isTrue(ledger.isOwed(ledger.starts("run-2", BOT, "Continue where you left off.").id));
+    assert.isFalse(ledger.isOwed(ledger.starts("run-3", OTHER, "Continue where you left off.").id));
+  });
+});
+
+it.effect("shortens a failing day to the steps the failure needs", () =>
+  Effect.gen(function* () {
+    const day = Array.from({ length: 32 }, (_, step) => step);
+    const shortest = yield* shorten(day, (steps) =>
+      Effect.succeed([3, 17, 30].every((step) => steps.includes(step))),
+    );
+    assert.deepStrictEqual(shortest, [3, 17, 30]);
+  }),
+);
+
+it("finds the days that fail now and did not before, and those it cannot compare", () => {
+  const hidden = { check: "HIDDEN", way: "a card" } as const;
+  const lost = { check: "LOST", way: "never reached a turn" } as const;
+  assert.deepStrictEqual(
+    compareDays(
+      [
+        { seed: 1, found: [] },
+        { seed: 2, found: [hidden] },
+        { seed: 3, found: [lost] },
+        { seed: 4, found: [], unplayed: "a step did not finish" },
+        { seed: 5, found: [] },
+      ],
+      [
+        { seed: 1, found: [hidden] },
+        { seed: 2, found: [hidden] },
+        { seed: 3, found: [] },
+        { seed: 4, found: [lost] },
+      ],
+    ),
+    {
+      compared: 3,
+      notCompared: [4, 5],
+      newlyFailing: [{ seed: 1, found: [hidden] }],
+      noLongerFailing: [3],
+    },
+  );
+});

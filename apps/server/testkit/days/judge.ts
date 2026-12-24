@@ -1,0 +1,154 @@
+import type { ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
+import * as OwnerChat from "../../src/nuko/regression/bot-messaging/ownerChat.testkit.ts";
+import { type LiveStory, Story } from "../story/Story.ts";
+import type { Day } from "./day.ts";
+import { marksOf, type Turn } from "./owed.ts";
+import { readsAbandonedSends } from "./server.ts";
+
+export interface Failure {
+  readonly check:
+    | "HIDDEN"
+    | "DOUBLED"
+    | "LOST"
+    | "TWICE"
+    | "NOT ARRIVED"
+    | "GAVE UP"
+    | "UNHEARD"
+    | "NEVER ENDS"
+    | "STALLED";
+  readonly way: string;
+  readonly detail: string;
+}
+
+export interface Note {
+  readonly about: "PARTLY SHOWN" | "SHOWN, NOT OWED";
+  readonly way: string;
+  readonly detail: string;
+}
+
+export interface Verdict {
+  readonly found: ReadonlyArray<Failure>;
+  readonly notes: ReadonlyArray<Note>;
+}
+
+const CHAT = ["server", "apps", "window"];
+
+const withoutStack = (error: string) =>
+  error
+    .split("\n")
+    .filter((line) => !/^\s*(at |$)/.test(line))
+    .join(" | ")
+    .slice(0, 300);
+
+export const judge = Effect.fnUntraced(function* (
+  story: LiveStory,
+  { arrivals, commands, disturbed, ledger, workerQuestions }: Day,
+  isBot: (thread: string) => boolean,
+) {
+  const found: Array<Failure> = [];
+  const notes: Array<Note> = [];
+  const { order } = ledger;
+
+  for (const turn of order) {
+    if (turn.reply === undefined || !isBot(turn.thread)) continue;
+    const bot = turn.thread as ThreadId;
+    const text = `Closing words RE${turn.reply}X.`;
+    let shown = "";
+    yield* story.play(
+      Story.perform(
+        "what the owner sees",
+        Effect.map(OwnerChat.shown(bot, text), (places) => {
+          shown = places;
+        }),
+      ),
+    );
+    const seenIn =
+      shown === "yes" ? CHAT : CHAT.filter((place) => shown.split(" ").includes(place));
+    const owed = ledger.isOwed(turn.id);
+    const way = `${turn.kind} | ${ledger.whyOwed(turn)}`;
+    const detail = `${bot} RE${turn.reply}, turn with ${marksOf(turn).join(" ") || "no news"}, shown: ${shown}`;
+    if (owed && seenIn.length < CHAT.length) found.push({ check: "HIDDEN", way, detail });
+    else if (owed && shown !== "yes")
+      notes.push({ about: "PARTLY SHOWN", way: `${way} | ${shown}`, detail });
+    if (!owed && seenIn.length > 0)
+      notes.push({ about: "SHOWN, NOT OWED", way: turn.kind, detail });
+    const { messages } = yield* story.projection(bot);
+    const stored = messages.filter(
+      (message) => message.role === "assistant" && message.text === text,
+    );
+    if (stored.length !== 1)
+      found.push({ check: "DOUBLED", way, detail: `${detail}, stored ${stored.length} times` });
+  }
+
+  const cameTwice = (mark: string) => !disturbed && ledger.turnsReachedBy(mark).length > 1;
+  for (const [mark, thread] of arrivals) {
+    const way = ledger.kindOfNews(mark);
+    if (ledger.turnsReachedBy(mark).length === 0)
+      found.push({ check: "NOT ARRIVED", way, detail: `${mark} to ${thread}` });
+    else if (cameTwice(mark)) found.push({ check: "TWICE", way, detail: `${mark} to ${thread}` });
+  }
+  for (const bot of new Set(commands)) {
+    const typed = commands.filter((other) => other === bot).length;
+    const ran = order.filter(
+      ({ kind, thread }) => thread === bot && kind === "owner's command",
+    ).length;
+    if (ran < typed)
+      found.push({
+        check: "LOST",
+        way: "his command never reached a turn",
+        detail: `${bot} ran ${ran} of ${typed}`,
+      });
+  }
+
+  const carriedOnBy = (turn: Turn): ReadonlyArray<Turn> => [
+    turn,
+    ...order.filter(({ continues }) => continues === turn.id).flatMap(carriedOnBy),
+  ];
+  for (const [mark, thread] of ledger.ownerWrote) {
+    const detail = `${mark} to ${thread}`;
+    const reached = ledger.turnsReachedBy(mark).flatMap(carriedOnBy);
+    if (cameTwice(mark))
+      found.push({ check: "TWICE", way: "owner's message in two turns", detail });
+    if (reached.some(({ reply }) => reply !== undefined)) continue;
+    const stoppedBy = reached.map((turn) => turn.stoppedBy).filter((by) => by !== undefined);
+    if (stoppedBy.includes("owner")) continue;
+    found.push({
+      check: "LOST",
+      way:
+        reached.length === 0
+          ? "never reached a turn"
+          : stoppedBy.length > 0
+            ? "a Bot stopped the turn that had read it"
+            : "its turn never ended with a text",
+      detail,
+    });
+  }
+
+  for (const [id, { from, heard, to }] of ledger.questions)
+    if (!heard && ledger.turnsReachedBy(`QU${id}`).length > 0)
+      found.push({
+        check: "UNHEARD",
+        way: "a Bot asked, heard no answer",
+        detail: `QU${id} by ${from} to ${to}`,
+      });
+  for (const { bot, mark, worker } of workerQuestions)
+    if (ledger.turnsReachedBy(mark).length > 0 && !ledger.workerHeard(worker, bot))
+      found.push({
+        check: "UNHEARD",
+        way: "a worker asked, heard no answer",
+        detail: `${mark} by ${worker} to ${bot}`,
+      });
+
+  yield* story.play(
+    readsAbandonedSends(({ effect_type, last_error, thread_id }) =>
+      found.push({
+        check: "GAVE UP",
+        way: effect_type,
+        detail: `${thread_id}: ${withoutStack(last_error ?? "")}`,
+      }),
+    ),
+  );
+  return { found, notes } satisfies Verdict;
+});
