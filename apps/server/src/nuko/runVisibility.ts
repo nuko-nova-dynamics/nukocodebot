@@ -161,6 +161,7 @@ export const makeNukoRunVisibility = (
       threadId: ThreadId,
       message: OrchestrationV2ConversationMessage,
       run?: OrchestrationV2Run,
+      alreadyWaiting: ReadonlyArray<NukoAskingRun> = [],
     ) {
       const outcome = message.notification?.outcome;
       const background =
@@ -183,15 +184,19 @@ export const makeNukoRunVisibility = (
         ? ("owner" as const)
         : highest(handedOn.map((source) => source.visibility));
       const closingTextGoesToSender = message.nukoAnswerBy === "reply";
+      const asks = nukoAsksSomething(threadId, message);
       const told =
-        message.nukoAnswerBy === "tool"
+        !asks || message.nukoAnswerBy === "tool"
           ? { toldToSend: nukoAsksQuestion(message) ? ("question" as const) : ("other" as const) }
           : {};
-      const senders = nukoAsksSomething(threadId, message)
-        ? askingRuns
-            .filter((asking) => asking.botThreadId !== threadId)
-            .map((asking) => ({ ...asking, ...told }))
-        : [];
+      const someoneElseWaits =
+        alreadyWaiting.length > 0 || handedOn.some((source) => source.askingRuns.length > 0);
+      const senders =
+        asks || !someoneElseWaits
+          ? askingRuns
+              .filter((asking) => asking.botThreadId !== threadId)
+              .map((asking) => ({ ...asking, ...told }))
+          : [];
       return {
         visibility: closingTextGoesToSender ? "private" : visibility,
         ownerWaits: closingTextGoesToSender && visibility !== "private",
@@ -307,7 +312,7 @@ export const makeNukoRunVisibility = (
         if (message === undefined || message.id === run.userMessageId) return undefined;
         if (message.id.startsWith(NUKO_CARD_ANSWERED_PREFIX)) return undefined;
         if (nukoAnswersThisTurn(threadId, message, yield* turnOf(threadId, run))) return undefined;
-        brought = yield* broughtBy(threadId, message);
+        brought = yield* broughtBy(threadId, message, undefined, run.nukoAskingRuns);
       }
       const askingRuns = nukoUniqueAskingRuns([
         ...(run.nukoAskingRuns ?? []),

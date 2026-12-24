@@ -89,13 +89,6 @@ export const nukoAnswersThisTurn = (
 const QUESTION_MARK = /[?？]/u;
 const NO_ANSWER = /\bno (?:answer|reply|response)(?: is| was)? (?:needed|necessary|required)\b/iu;
 
-export const nukoNeedsAnswer = (sent: {
-  readonly message: string;
-  readonly needsAnswer?: boolean | undefined;
-}) =>
-  sent.needsAnswer ??
-  (NO_ANSWER.test(sent.message) && !QUESTION_MARK.test(sent.message) ? false : undefined);
-
 type Asking = Pick<
   OrchestrationV2ConversationMessage,
   "nukoNeedsAnswer" | "nukoAskingRuns" | "text"
@@ -107,6 +100,7 @@ export const nukoAsksQuestion = (message: Asking) =>
 export const nukoAsksSomething = (selfId: ThreadId, message: Asking) =>
   nukoAsksQuestion(message) ||
   (message.nukoNeedsAnswer === undefined &&
+    !NO_ANSWER.test(message.text) &&
     message.nukoAskingRuns?.some(({ botThreadId }) => botThreadId === selfId) !== true);
 
 const SOMEONE_ELSE = "";
@@ -217,10 +211,11 @@ export const nukoUnsentAnswerNotice = (input: {
   readonly shared: boolean;
   readonly question?: RunId | undefined;
   readonly wroteNothing?: boolean;
+  readonly silentlyWaiting?: boolean;
   readonly owed?: boolean;
   readonly askedIn?: RunId | undefined;
 }) => {
-  const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${input.stillWorking ? "-working" : ""}:${input.question === undefined ? input.turnId : `${input.botThreadId}/${input.question}`}:${input.asker.key}`;
+  const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${input.stillWorking ? "-working" : input.silentlyWaiting === true ? "-silent" : ""}:${input.question === undefined ? input.turnId : `${input.botThreadId}/${input.question}`}:${input.asker.key}`;
   const where =
     input.asker.environmentId === undefined ? "" : `, environmentId ${input.asker.environmentId}`;
   const summary = "Your answer was not sent to a thread that asked you";

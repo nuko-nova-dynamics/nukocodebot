@@ -334,15 +334,10 @@ const HANDS_WORK_ON = new Set([
   "t3_workflow",
 ]);
 
-const handsWorkOn = (item: OrchestrationV2TurnItem) =>
-  item.type === "dynamic_tool" &&
-  item.status === "completed" &&
-  HANDS_WORK_ON.has(resolveT3McpToolId(item.toolName) ?? "");
-
-const saysIfItNeedsAnswer = (input: unknown) =>
-  typeof input === "object" &&
-  input !== null &&
-  typeof (input as { readonly needsAnswer?: unknown }).needsAnswer === "boolean";
+const needsAnswerIn = (input: unknown) =>
+  typeof input === "object" && input !== null
+    ? (input as { readonly needsAnswer?: unknown }).needsAnswer
+    : undefined;
 
 const plain = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -551,8 +546,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         message.nukoOwedTo !== undefined &&
         chain.some(({ userMessageId }) => userMessageId === message.id),
     );
-    if (recipients.length === 0 && owedNote === undefined && (waiting.size === 0 || !worthANote))
-      return;
+    if (senders.length === 0 && owedNote === undefined && waiting.size === 0) return;
     // What the Bot sent each thread itself; only a send that went through counts, since some
     // providers mark a refused call completed.
     const linked = yield* NukoLinkedBotReplyHolder;
@@ -583,7 +577,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     // An answer is skipped only when it sent that answer itself: an "I'm on it" earlier in the
     // turn, or a send that quotes the answer among other text, does not replace it.
     const sentToAsker = sendsIn(turnItems);
-    const sentSinceAsked = (
+    const sinceAsked = (
       asker: NukoAsker,
       items: ReadonlyArray<OrchestrationV2TurnItem> = turnItems,
     ) => {
@@ -602,8 +596,19 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           item.type === "user_message" && askedIn.has(item.messageId) ? [item.ordinal] : [],
         ),
       );
-      return sendsIn(items.filter((item) => !(item.ordinal <= lastAsked)))(asker).length > 0;
+      return items.filter((item) => !(item.ordinal <= lastAsked));
     };
+    const sentSinceAsked = (asker: NukoAsker, items = turnItems) =>
+      sendsIn(sinceAsked(asker, items))(asker).length > 0;
+    const handedOnSinceAsked = (asker: NukoAsker) =>
+      sinceAsked(asker).some(
+        (item) =>
+          item.type === "dynamic_tool" &&
+          item.status === "completed" &&
+          HANDS_WORK_ON.has(resolveT3McpToolId(item.toolName) ?? "") &&
+          compactDynamicToolOutput(item.output)?.isError !== true &&
+          needsAnswerIn(item.input) !== false,
+      );
     const endedWithMessageTo = (asker: NukoAsker) => {
       const lastCall = ownItems
         .filter((item) => (TOOL_CALLS as ReadonlyArray<string>).includes(item.type))
@@ -611,7 +616,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         .at(-1);
       return (
         lastCall?.type === "dynamic_tool" &&
-        saysIfItNeedsAnswer(lastCall.input) &&
+        typeof needsAnswerIn(lastCall.input) === "boolean" &&
         sentSinceAsked(asker, [lastCall])
       );
     };
@@ -667,12 +672,14 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       };
       const carried = askingRuns.length === 0 ? {} : { nukoAskingRuns: askingRuns };
       const byQuestion = askingRuns.length > 0 && worthANote;
+      const silentlyWaiting = waiting.has(asker.threadId) && !worthANote;
       if (sentSinceAsked(asker, byQuestion ? ownItems : turnItems)) return;
-      const open = byQuestion ? yield* notNoted(asker, askingRuns) : [];
-      if (byQuestion && open.length === 0) return;
+      const open = byQuestion || silentlyWaiting ? yield* notNoted(asker, askingRuns) : [];
+      if ((byQuestion || silentlyWaiting) && open.length === 0) return;
       const notice = nukoUnsentAnswerNotice({
         ...about,
         stillWorking,
+        silentlyWaiting,
         question: open.at(-1)?.originRunId,
       });
       const early = (byQuestion ? askingRuns.map((run) => run.originRunId) : [undefined]).map(
@@ -899,7 +906,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       askingRuns: ReadonlyArray<NukoAskingRun>,
       waitsFrom: NukoAskingRun | undefined,
     ) {
-      if (stillWorking || sentSinceAsked(asker) || turnItems.some(handsWorkOn)) return;
+      if (stillWorking || sentSinceAsked(asker) || handedOnSinceAsked(asker)) return;
       yield* sendNoAnswer(asker, askingRuns, waitsFrom?.originRunId, undefined);
     });
     const deliver = Effect.fn("Nuko.replyToSender")(function* ({
@@ -937,7 +944,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
             yield* tellNoAnswer(asker, askingRuns, inherited ? askingRuns.at(-1) : undefined);
           return;
         }
-        if (inherited ? worthANote : asks)
+        if (inherited ? worthANote || !handedOnSinceAsked(asker) : asks)
           yield* tellBotUnsent(asker, askingRuns, sharedTurn, !ownWorker);
         return;
       }
@@ -961,11 +968,14 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const failed: Array<string> = [];
     const reasons: Array<string> = [];
     const sentInRun = sendsIn(ownItems);
-    const owedToWaiting = (stillWorking ? sharedTurn : wrote)
-      ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
-      : [];
+    const owedToWaiting =
+      !stillWorking || sharedTurn
+        ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
+        : [];
     const deliveries = [
-      ...recipients.map((asks) => (waiting.size > 0 ? { ...asks, sharedTurn, parts: [] } : asks)),
+      ...senders.map((sender) =>
+        waiting.size > 0 && sender.asks ? { ...sender, sharedTurn, parts: [] } : sender,
+      ),
       ...owedToWaiting.map((waits) => ({
         ...waits,
         inherited: true,

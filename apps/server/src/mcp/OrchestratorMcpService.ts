@@ -1,7 +1,6 @@
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
-import { nukoNeedsAnswer } from "../nuko/botChat/sharedTurn.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
@@ -4467,7 +4466,7 @@ const make = Effect.gen(function* () {
               target.thread,
               {
                 includeOwnerMessage: input.includeOwnerMessage,
-                needsAnswer: nukoNeedsAnswer(input),
+                needsAnswer: input.needsAnswer,
                 inGroup: options?.nukoBotGroup !== undefined,
               },
             )), // nuko:

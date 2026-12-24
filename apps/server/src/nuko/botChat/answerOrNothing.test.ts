@@ -38,7 +38,7 @@ import {
   type Send,
   world,
 } from "./replyToSender.testkit.ts";
-import { nukoNeedsAnswer, nukoUnsentAnswerNotice } from "./sharedTurn.ts";
+import { nukoUnsentAnswerNotice } from "./sharedTurn.ts";
 
 const asker = Thread.ref("bot-guide");
 const writer = Thread.ref("bot-studio");
@@ -312,6 +312,7 @@ describe("a Bot that asked another one for the answer", () => {
       answers(writer, "Take Friday, the hall is free."),
       Story.turnStarts(asker, /Take Friday/),
       later,
+      heard(third, `${writer}'s answer to your message:\n\nTake Friday, the hall is free.`),
       heard(
         asker,
         `${writer}'s answer to your message:\n\nI will ask the hall.`,
@@ -339,6 +340,64 @@ describe("a Bot that asked another one for the answer", () => {
       turns(writer, 2),
       heard(third),
     ),
+  );
+});
+
+describe("a Bot that waits for work another Bot handed on", () => {
+  it.effect("is not forgotten when that Bot ends the work without a word", () =>
+    story(
+      "silent-after-the-third",
+      routineStarts(asker, "Plan the opening week"),
+      asks,
+      messagesBot(writer, third, "Is Friday free?", QUEUE),
+      Story.turnStarts(third, /Is Friday free/),
+      answers(writer, "I will ask the hall."),
+      Story.turnStarts(asker, /I will ask the hall/),
+      answers(asker, "Waiting for the hall."),
+      answers(third, "Friday is free."),
+      Story.turnStarts(writer, /Friday is free/),
+      Story.emit(Provider.turnCompleted(writer)),
+      Story.turnStarts(writer, /your turn ended without one/),
+      sends("Friday works.", false),
+      answers(writer, "Sent it."),
+      Story.turnStarts(asker, /Friday works/),
+      later,
+      turns(writer, 3),
+    ),
+  );
+
+  const told = (toolCall: Fake) =>
+    world({
+      messages: [
+        fromOwner,
+        fromBot(chief, { id: "message-joined", text: "Which day?", nukoAnswerBy: "tool" }),
+        answer("Filed."),
+      ],
+      toolCalls: [
+        { type: "user_message", messageId: "message-joined", ordinal: 2 },
+        {
+          toolName: "t3_thread_send",
+          input: { threadId: peer, message: "x" },
+          ordinal: 3,
+          ...toolCall,
+        },
+      ],
+    });
+  it.effect("hears that nothing came unless something can still bring it", () =>
+    Effect.gen(function* () {
+      const news = { threadId: peer, message: "x", needsAnswer: false };
+      for (const [toolCall, lines] of [
+        [{}, 0],
+        [{ ordinal: 1 }, 1],
+        [{ input: news }, 1],
+        [{ output: { isError: true } }, 1],
+      ] as const) {
+        const turn = told(toolCall);
+        yield* reply(turn.threads);
+        assert.lengthOf(turn.sent, lines);
+        assert.lengthOf(turn.toldBot, 0);
+      }
+    }),
   );
 });
 
@@ -386,6 +445,7 @@ describe("a message that needs no answer", () => {
       assert.strictEqual(yield* notes({ text: "Merge it." }), 1);
       assert.strictEqual(yield* notes({ text: "Merge it.", nukoAnswerBy: "tool" }), 0);
       assert.strictEqual(yield* notes({ ...answersMine, text: "The hall is free." }), 0);
+      assert.strictEqual(yield* notes({ text: "Merged. No answer needed." }), 0);
       assert.strictEqual(yield* notes({ ...answersMine, text: "For how many?" }), 1);
       const said = { ...answersMine, text: "I need the number of guests.", nukoNeedsAnswer: true };
       assert.strictEqual(yield* notes(said), 1);
@@ -412,15 +472,36 @@ describe("a message that needs no answer", () => {
     }),
   );
 
-  it("is one that says so in its text and asks nothing", () => {
-    const says = (message: string, needsAnswer?: boolean) =>
-      nukoNeedsAnswer({ message, needsAnswer });
-    assert.isFalse(says("Merged. No answer needed."));
-    assert.isFalse(says("FYI, no reply is necessary: it is live."));
-    assert.isUndefined(says("No answer needed on the first. Which day works?"));
-    assert.isUndefined(says("Merge it."));
-    assert.isTrue(says("No answer needed.", true));
-  });
+  it.effect("still gets the closing text it was promised, whatever it says", () =>
+    Effect.gen(function* () {
+      const nico = { botThreadId: peer, originRunId: RunId.make("run-peer") };
+      for (const [text, nukoAskingRuns] of [
+        ["The hall is free.", [theirs, mine]],
+        ["Merged. No answer needed.", [theirs]],
+      ] as const)
+        for (const waits of [[], [nico]]) {
+          const asked = { ...fromBot(chief, { text, nukoAskingRuns }), id: "message-news" };
+          const turn = world({
+            messages: [asked, answer("Merge #7 first.")],
+            runs: [
+              {
+                id: runId,
+                status: "completed",
+                userMessageId: asked.id,
+                nukoVisibility: "private",
+                nukoAskingRuns: waits,
+              },
+            ],
+          });
+          yield* reply(turn.threads);
+          assert.sameMembers(
+            turn.sent.map(({ threadId, text: got }) => `${threadId} ${got.includes("Merge #7")}`),
+            [chief, ...waits.map(({ botThreadId }) => botThreadId)].map((to) => `${to} true`),
+          );
+          assert.lengthOf(turn.toldBot, 0);
+        }
+    }),
+  );
 
   it("gives two Bots that owe the same question reminders of their own", () => {
     const about = {
@@ -442,7 +523,8 @@ describe("a message that needs no answer", () => {
       "The hall is booked.",
     );
     assert.include(text, "this thread needs no answer, and your closing text does not go to it");
-    assert.notInclude(text, "t3_thread_send");
+    assert.include(text, `t3_thread_send (threadId "${chief}", needsAnswer false`);
+    assert.notInclude(text, "someone else also wrote");
   });
 
   const onIt = (after: ReadonlyArray<Fake>) =>

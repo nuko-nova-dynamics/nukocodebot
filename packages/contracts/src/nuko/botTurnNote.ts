@@ -242,13 +242,13 @@ export function nukoRenderBotTurnNote(
     thread === undefined
       ? ""
       : message.nukoNeedsAnswer === false
-        ? "\n[T3 Code: this thread needs no answer, and your closing text does not go to it.]"
+        ? `\n[T3 Code: this thread needs no answer, and your closing text does not go to it. If it must know something, send it with t3_thread_send (${to}, needsAnswer false unless you ask something).]`
         : message.nukoOwnWorker === true
           ? `\n[T3 Code: your closing text does not reach this worker. Only ${name} can read it, and only if this turn also answers ${name}. If the worker needs an answer, send it with t3_thread_send (${to}).]`
           : message.nukoAnswerBy === undefined
             ? ""
             : message.nukoAnswerBy === "reply"
-              ? `\n[T3 Code: your closing text goes back to this thread as its answer. If you answer it with a tool instead, set needsAnswer false. Send anything for ${name} with send_to_user instead.]`
+              ? `\n[T3 Code: your closing text goes back to this thread as its answer. It does not if your last tool call messaged this thread with needsAnswer set. Send anything for ${name} with send_to_user instead.]`
               : `\n[T3 Code: someone else also wrote in this turn, so your closing text will not go to this thread. Answer it with t3_thread_send (${to}, needsAnswer false unless you ask something), with only what is meant for it.]`;
   if (turn === undefined || thread === undefined)
     return body === text && answer === "" ? undefined : `${senderNote}${answer}\n\n${body}`;
