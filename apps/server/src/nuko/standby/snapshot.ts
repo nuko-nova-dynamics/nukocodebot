@@ -144,7 +144,10 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
       chiefOwnBanks.push({ botThreadId: ThreadId.make(id), own });
     }
   }
-  const files = yield* readBotCopyFiles((yield* ServerConfig).baseDir, botThreadId);
+  const { hasPreferences, ...files } = yield* readBotCopyFiles(
+    (yield* ServerConfig).baseDir,
+    botThreadId,
+  );
   const watches = yield* (yield* BotService).watches(botThreadId);
   const grouped = yield* projection.listGroupedWorkerIds(botThreadId);
   const shells = yield* Effect.forEach([...grouped].sort(), (id) => projection.getThreadShell(id), {
@@ -180,7 +183,10 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
     },
     ...files,
     preferences: tagPreferenceLines(
-      activeConstitutionStore().readPreferenceLines(botThreadId, files.preferences || undefined),
+      activeConstitutionStore().readPreferenceLines(
+        botThreadId,
+        hasPreferences ? files.preferences : null,
+      ),
     ),
     watches: watches.map((watch) => ({
       ...watch,
