@@ -17,7 +17,7 @@ import {
   nukoMarkFoldedCardAnswerMessage,
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards"; // nuko:
-import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
+import { nukoBotActionOf, nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput"; // nuko:
 import {
   createPeerGapBuffer,
@@ -228,7 +228,12 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         continue;
       }
       const quiet = entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list";
-      if (!quiet) result.push({ kind: "work", runId: entry.entry.runId ?? item?.runId ?? null });
+      if (!quiet)
+        result.push({
+          kind: "work",
+          runId: entry.entry.runId ?? item?.runId ?? null,
+          bookkeeping: nukoIsBookkeeping(item),
+        });
       continue;
     }
     if (entry.kind === "event") {
@@ -278,7 +283,11 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         });
         continue;
       }
-      result.push({ kind: "work", runId: entry.projectedItem.item.runId ?? null });
+      result.push({
+        kind: "work",
+        runId: item.runId ?? null,
+        bookkeeping: nukoIsBookkeeping(item),
+      });
       continue;
     }
     if (entry.kind === "sent-message") {
@@ -836,7 +845,11 @@ export interface BotChatLine {
 export type BotChatEntry =
   | BotChatLine
   | { readonly role: "sent-to-user"; readonly runId: string | null; readonly text: string }
-  | { readonly role: "work"; readonly runId?: string | null | undefined };
+  | {
+      readonly role: "work";
+      readonly runId?: string | null | undefined;
+      readonly bookkeeping?: boolean;
+    };
 
 /**
  * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another
@@ -865,7 +878,7 @@ export function botChatRules(
     lines.map((line): NukoPeerScanEntry => {
       if (line.role === "sent-to-user")
         return { kind: "sent-to-user", runId: line.runId, text: line.text };
-      if (line.role === "work") return { kind: "work", runId: line.runId };
+      if (line.role === "work") return { ...line, kind: "work" };
       if (line.role === "user") {
         return {
           kind: "user",
