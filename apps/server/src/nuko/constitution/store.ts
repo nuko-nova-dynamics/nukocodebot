@@ -525,11 +525,10 @@ function makeInternalConstitutionStore(
           : [],
       );
     const added = [...new Set(input.added.filter(isRuleLine).map(ruleKey))];
-    const removed = [...new Set(input.removed.filter(isRuleLine).map(ruleKey))].filter(
-      (text) => !kept.has(text) && !holdsSecret(text),
-    );
+    const removed = [...new Set(input.removed.filter(isRuleLine).map(ruleKey))];
     const successor = removed.length === 1 && added.length === 1 ? added[0] : undefined;
     for (const text of removed) {
+      if (kept.has(text) || holdsSecret(text)) continue;
       upsert(
         "bot",
         text,
