@@ -5,6 +5,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import {
   addMemoryControlRule,
+  detectIncognitoDirective,
   isIncognitoActiveForTurn,
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
@@ -60,6 +61,27 @@ export const withholdIncognitoAnswer = Effect.fn("NukoBotChat.withholdIncognitoA
       createdAtMs: nowMs,
     },
     sql,
+  );
+});
+
+export const askedOffTheRecord = Effect.fn("NukoBotChat.askedOffTheRecord")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  askedAt: string,
+  asking: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+) {
+  const nowMs = Date.parse(askedAt);
+  const rules = (yield* loadActiveControlRulesReadOnly(sql, botThreadId, {
+    modes: ["incognito", "withhold"],
+    nowMs,
+  })).filter((rule) => rule.mode === "withhold" || rule.createdAtMs <= nowMs);
+  return (
+    isIncognitoActiveForTurn(botThreadId, "", nowMs, rules) ||
+    asking.some(
+      ({ id, text }) =>
+        detectIncognitoDirective(text) ||
+        rules.some(({ excludedMessageIds }) => excludedMessageIds.includes(id)),
+    )
   );
 });
 

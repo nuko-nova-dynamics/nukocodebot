@@ -13,10 +13,12 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { askedOffTheRecord } from "./botChat/heldCards.ts";
 import {
   nukoAnswersThisTurn,
   nukoAsksQuestion,
@@ -24,6 +26,7 @@ import {
   nukoContinues,
   nukoTurnRunIds,
 } from "./botChat/sharedTurn.ts";
+import { ownerOrderedWorkBehind } from "./constitution/carriedOrder.ts";
 import { NUKO_CARD_ANSWERED_PREFIX } from "./notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
 
@@ -157,6 +160,71 @@ export const makeNukoRunVisibility = (
         ),
       );
 
+    const fromTheAskingRunOn = Effect.fnUntraced(function* (threadId: ThreadId, askedIn: RunId) {
+      const rows = yield* sql<{ readonly runId: RunId }>`
+        WITH RECURSIVE turn(run_id, ordinal, status) AS (
+          SELECT run_id, ordinal, status FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId} AND run_id = ${askedIn}
+          UNION
+          SELECT later.run_id, later.ordinal, later.status
+          FROM turn
+          JOIN orchestration_v2_projection_runs AS later
+            ON later.thread_id = ${threadId} AND later.ordinal > turn.ordinal
+            AND turn.status <> 'completed'
+            AND turn.run_id = COALESCE(
+              json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+              json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+              json_extract(later.payload_json, '$.manualContinuationOfRunId')
+            )
+        )
+        SELECT run_id AS "runId" FROM turn
+      `;
+      return rows.map(({ runId }) => runId);
+    });
+
+    const answersCardOfOwnersWork = Effect.fnUntraced(
+      function* (threadId: ThreadId, message: OrchestrationV2ConversationMessage) {
+        const questionId = nukoQuestionAnswerQuestionId(message.id);
+        if (questionId === null) return false;
+        const [card] = yield* sql<{
+          readonly askedIn: RunId | null;
+          readonly askedAt: string;
+          readonly worker: string | null;
+        }>`
+          SELECT asked_run_id AS "askedIn", created_at AS "askedAt",
+            json_extract(source_json, '$.threadId') AS worker
+          FROM nuko_bot_questions
+          WHERE question_id = ${questionId} AND bot_thread_id = ${threadId}
+        `;
+        if (card === undefined || card.askedIn === null) return false;
+        const askedRun = yield* readRun(threadId, card.askedIn);
+        if (askedRun === undefined) return false;
+        const askedOrLater = yield* fromTheAskingRunOn(threadId, askedRun.id);
+        const { messages: asking } = yield* projections.getThreadRecords(threadId, ["messages"], {
+          messageRunIds: [...new Set([...(yield* turnOf(threadId, askedRun)), ...askedOrLater])],
+          messageRoles: ["user"],
+        });
+        if (yield* askedOffTheRecord(sql, threadId, card.askedAt, asking)) return false;
+        const turn = (yield* Effect.forEach(askedOrLater, (runId) =>
+          handedOnBy(threadId, runId),
+        )).flat();
+        return (
+          turn.some(({ visibility }) => visibility !== "private") ||
+          (yield* ownerOrderedWorkBehind(
+            sql,
+            threadId,
+            asking,
+            card.worker === null ? [] : [card.worker],
+          ))
+        );
+      },
+      Effect.catchCause((cause) =>
+        Effect.logError("Could not read whose work a card came from.", { cause }).pipe(
+          Effect.as(false),
+        ),
+      ),
+    );
+
     const broughtBy = Effect.fnUntraced(function* (
       threadId: ThreadId,
       message: OrchestrationV2ConversationMessage,
@@ -180,9 +248,10 @@ export const makeNukoRunVisibility = (
       const handedOn = (yield* Effect.forEach(sources, (source) =>
         handedOnBy(threadId, source),
       )).flat();
-      const visibility = isBotChatReplyInput(message)
-        ? ("owner" as const)
-        : highest(handedOn.map((source) => source.visibility));
+      const visibility =
+        isBotChatReplyInput(message) || (yield* answersCardOfOwnersWork(threadId, message))
+          ? ("owner" as const)
+          : highest(handedOn.map((source) => source.visibility));
       const closingTextGoesToSender = message.nukoAnswerBy === "reply";
       const asks = nukoAsksSomething(threadId, message);
       const told =
