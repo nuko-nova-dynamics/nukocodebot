@@ -83,23 +83,37 @@ export const nukoWakesOnAnswer = Effect.fnUntraced(function* <E, R>(
   )
     return false;
   if (event.threadId === null) return false;
+  return yield* approvalEnded({ ...event, threadId: event.threadId }, projectionStore, threads);
+});
+
+const approvalEnded = Effect.fnUntraced(function* <E, R>(
+  event: Pick<InputResolved, "requestId" | "kind" | "resolution" | "occurredAt"> & {
+    readonly threadId: ThreadId;
+  },
+  projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
+  threads: {
+    readonly dispatch: (command: OrchestrationV2ServerCommand) => Effect.Effect<unknown, E, R>;
+  },
+) {
   const worker = yield* projectionStore
     .findThread(event.threadId)
     .pipe(Effect.orElseSucceed(() => null));
   const botId = worker?.groupedUnderThreadId;
-  if (botId == null) return false;
+  if (worker == null || botId == null) return false;
   const isAnswered = (question: { readonly threadId: string; readonly requestId: string }) =>
     question.threadId === event.threadId && question.requestId === event.requestId;
+  const bot = yield* projectionStore.findThread(botId).pipe(Effect.orElseSucceed(() => null));
+  if (!nukoIsBot(bot)) return false;
   let asked = false;
   yield* nukoChangeApprovalQuestions(
     projectionStore.findThread(botId).pipe(
-      Effect.map((bot) => (nukoIsBot(bot) ? (bot.botConfig.approvalQuestions ?? []) : [])),
+      Effect.map((now) => (nukoIsBot(now) ? (now.botConfig.approvalQuestions ?? []) : [])),
       Effect.orElseSucceed(() => []),
     ),
     (rest) =>
       threads.dispatch({
         type: "thread.metadata.update",
-        commandId: CommandId.make(`nuko-approval-answered:${event.id}`),
+        commandId: CommandId.make(`nuko-approval-answered:${event.threadId}:${event.requestId}`),
         threadId: botId,
         nukoApprovalQuestions: rest,
       }),
@@ -109,7 +123,7 @@ export const nukoWakesOnAnswer = Effect.fnUntraced(function* <E, R>(
     },
   ).pipe(Effect.ignoreCause({ log: true }));
   // Nobody answered before it lapsed: the Bot's chat says so plainly until the owner clears it.
-  if (event.resolution === "expired" && worker !== null && (event.kind === "approval" || asked))
+  if (event.resolution === "expired" && (event.kind === "approval" || asked))
     yield* recordLapse(threads, botId, {
       threadId: event.threadId,
       requestId: event.requestId,
@@ -140,12 +154,15 @@ const recordLapse = <E, R>(
     })
     .pipe(Effect.ignoreCause({ log: true }));
 
-/** How far back startup looks for approvals its recovery expired. */
-const LAPSE_BACKFILL_MS = 15 * 60_000;
+/**
+ * How far back startup looks. Recovery ends a request when the server starts, so this only has to
+ * outlast starts that failed before the notices went out. Each notice is recorded once.
+ */
+const ENDED_BACKFILL_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * Startup recovery expires the approvals a restart cut off before the milestone stream is heard,
- * so their notices come from the projection: each Bot worker's approval that lapsed just now.
+ * so the projection says which requests of a Bot's workers ended.
  */
 export const nukoBackfillApprovalLapses = Effect.fnUntraced(function* <E, R>(
   sql: SqlClient.SqlClient,
@@ -155,35 +172,27 @@ export const nukoBackfillApprovalLapses = Effect.fnUntraced(function* <E, R>(
   },
 ) {
   const since = DateTime.formatIso(
-    DateTime.makeUnsafe((yield* Clock.currentTimeMillis) - LAPSE_BACKFILL_MS),
+    DateTime.makeUnsafe((yield* Clock.currentTimeMillis) - ENDED_BACKFILL_MS),
   );
   // The same kinds the milestone stream calls approvals (OrchestrationMilestones inputKind).
   const rows = yield* sql<{
     readonly requestId: RuntimeRequestId;
     readonly threadId: ThreadId;
-    readonly resolvedAt: string;
+    readonly kind: string;
+    readonly resolution: "expired" | "cancelled";
+    readonly occurredAt: string;
   }>`
-    SELECT runtime_request_id AS "requestId", thread_id AS "threadId", resolved_at AS "resolvedAt"
+    SELECT runtime_request_id AS "requestId", thread_id AS "threadId", kind,
+      status AS "resolution", resolved_at AS "occurredAt"
     FROM orchestration_v2_projection_runtime_requests
-    WHERE status = 'expired'
+    WHERE status IN ('expired', 'cancelled')
       AND resolved_at >= ${since}
-      AND kind IN ('command', 'file-read', 'file-change', 'permission')
+      AND kind IN ('command', 'file-read', 'file-change', 'permission', 'user_input')
   `;
-  for (const row of rows) {
-    const worker = yield* projectionStore
-      .findThread(row.threadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    const botId = worker?.groupedUnderThreadId;
-    if (worker == null || botId == null) continue;
-    const bot = yield* projectionStore.findThread(botId).pipe(Effect.orElseSucceed(() => null));
-    if (!nukoIsBot(bot)) continue;
-    if ((bot.botConfig.approvalLapses ?? []).some((lapse) => lapse.requestId === row.requestId))
-      continue;
-    yield* recordLapse(threads, botId, {
-      threadId: row.threadId,
-      requestId: row.requestId,
-      title: worker.title,
-      at: row.resolvedAt,
-    });
-  }
+  for (const row of rows)
+    yield* approvalEnded(
+      { ...row, kind: row.kind === "user_input" ? "user_input" : "approval" },
+      projectionStore,
+      threads,
+    );
 });

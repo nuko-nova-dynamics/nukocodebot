@@ -15,6 +15,7 @@ import type * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import type * as EventSink from "../../src/orchestration-v2/EventSink.ts"; // nuko:
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts"; // nuko:
+import type * as ProviderSessionManager from "../../src/orchestration-v2/ProviderSessionManager.ts"; // nuko:
 import type * as ThreadManagementService from "../../src/orchestration-v2/ThreadManagementService.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
 import { summarize } from "./Match.ts";
@@ -39,6 +40,7 @@ export type StoryServices = // nuko:
   | EventSink.EventSinkV2
   | Orchestrator.OrchestratorV2
   | ProjectionStore.ProjectionStoreV2
+  | ProviderSessionManager.ProviderSessionManagerV2
   | SqlClient.SqlClient
   | ThreadManagementService.ThreadManagementService;
 

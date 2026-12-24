@@ -1,4 +1,4 @@
-import { nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
+import { nukoIsPluginUserInput, nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
 import {
   nukoShouldAutoResendUnstartedBotRun,
   nukoShouldHoldQueuedBotRunOnRestart,
@@ -312,6 +312,7 @@ export const make = Effect.gen(function* () {
         return (
           request.kind === "user_input" &&
           request.responseCapability.type === "live" &&
+          !nukoIsPluginUserInput(request.nativeRequestRef ?? item?.nativeItemRef) && // nuko:
           item?.nodeId === request.nodeId &&
           item.questions.length > 0 &&
           item.questions.every((question) => question.question.trim().length > 0) &&
@@ -329,7 +330,12 @@ export const make = Effect.gen(function* () {
       );
       const messageRequestIds = new Set(messageRequests.map((request) => request.id));
       const messageRequestNodeIds = new Set(messageRequests.map((request) => request.nodeId));
-      const requests = pendingRequests.filter((request) => !messageRequestIds.has(request.id));
+      // Only a startup ends the requests a stop cut off, so a planned stop and a crash read the
+      // same and the lapse counts from when the server is back to tell of it.
+      const requests =
+        trigger === "startup"
+          ? pendingRequests.filter((request) => !messageRequestIds.has(request.id))
+          : [];
       // Delegated task rows, items and nodes stay open: the child settles them.
       const delegatedTaskNodeIds = new Set<string>([
         ...(projection.subagents ?? []).filter(isAppOwnedDelegation).map((subagent) => subagent.id),
@@ -750,10 +756,10 @@ export const make = Effect.gen(function* () {
           occurredAt: now,
           payload: {
             ...request,
-            status: trigger === "startup" ? "expired" : "cancelled",
+            status: "expired",
             responseCapability: {
               type: "not_resumable",
-              reason: `The server ${trigger === "startup" ? "restarted" : "shut down"} before this runtime request was resolved.`,
+              reason: "The server restarted before this runtime request was resolved.",
             },
             resolvedAt: now,
           },
@@ -1207,20 +1213,20 @@ export const make = Effect.gen(function* () {
       ).length;
       let retiredEffects: number;
       let cancelledEffectIds: ReadonlyArray<string> = [];
-      yield* nukoReconcilePluginUserInputs({
-        threadId: projection.thread.id,
-        fallbackProviderInstanceId: projection.thread.providerInstanceId,
-        pendingRequests,
-        questionItems,
-        nodes: projection.nodes,
-        closedRequests: requests,
-        events,
-        trigger,
-        now,
-        allocateEventId,
-        resolveProviderInstanceId: (item) =>
-          resolveStaleBackgroundItemProviderInstanceId(item, projection),
-      }); // nuko:
+      if (trigger === "startup")
+        yield* nukoReconcilePluginUserInputs({
+          threadId: projection.thread.id,
+          fallbackProviderInstanceId: projection.thread.providerInstanceId,
+          pendingRequests,
+          questionItems,
+          nodes: projection.nodes,
+          closedRequests: requests,
+          events,
+          now,
+          allocateEventId,
+          resolveProviderInstanceId: (item) =>
+            resolveStaleBackgroundItemProviderInstanceId(item, projection),
+        }); // nuko:
       if (events.length === 0) {
         const retiredEffectIds = yield* outbox
           .cancelUnsettled({

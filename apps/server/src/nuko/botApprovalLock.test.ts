@@ -240,8 +240,10 @@ it.effect("8. a Bot's accept is refused once Alex changed his rules after it was
 
 it.effect("10. approvals startup recovery expired leave lapse notices once", () =>
   Effect.gen(function* () {
-    const { orchestrator, projections, group } = yield* setUp;
+    const { orchestrator, projections, group, ask } = yield* setUp;
     yield* group(ada);
+    const askedSecrets = RuntimeRequestId.make("request-asked-secrets");
+    yield* ask(askedSecrets);
     const sql = yield* SqlClient.SqlClient;
     const now = DateTime.formatIso(yield* DateTime.now);
     yield* sql`
@@ -250,14 +252,15 @@ it.effect("10. approvals startup recovery expired leave lapse notices once", () 
       VALUES
         (${requestA}, ${worker}, 'node-1', 'command', 'expired', ${now}, ${now}, '{}'),
         (${requestB}, ${worker}, 'node-1', 'user_input', 'expired', ${now}, ${now}, '{}'),
+        (${askedSecrets}, ${worker}, 'node-1', 'user_input', 'expired', ${now}, ${now}, '{}'),
         ('request-mcp-form', ${worker}, 'node-1', 'mcp-elicitation', 'expired', ${now}, ${now}, '{}')
     `;
     yield* nukoBackfillApprovalLapses(sql, projections, orchestrator);
     yield* nukoBackfillApprovalLapses(sql, projections, orchestrator);
     const lapses = (yield* projections.getThread(ada)).botConfig?.approvalLapses ?? [];
     assert.deepEqual(
-      lapses.map(({ requestId }) => requestId),
-      [requestA],
+      lapses.map(({ requestId }) => requestId).toSorted(),
+      [requestA, askedSecrets].toSorted(),
     );
   }).pipe(Effect.provide(layerTest)),
 );
