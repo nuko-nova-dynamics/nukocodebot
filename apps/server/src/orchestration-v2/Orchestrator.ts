@@ -10573,7 +10573,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? yield* nukoLimitAhead({
             command,
             projection,
-            instanceId: modelSelection.instanceId,
+            modelSelection,
             workedSince: projectionStore.nukoProviderWorkedSince,
             settings: serverSettings.getSettings,
           }).pipe(mapDispatchError(command))

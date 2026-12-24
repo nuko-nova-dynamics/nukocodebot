@@ -120,6 +120,7 @@ import {
   TurnItemId,
   NodeId,
   ProjectId,
+  type ModelSelection, // nuko:
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import {
@@ -1103,9 +1104,9 @@ export interface ProjectionStoreV2Shape {
     readonly autoResume: boolean;
     readonly snooze: boolean;
   }) => Effect.Effect<ReadonlyArray<LimitRecoveryRow>, ProjectionStoreV2Error>;
-  /** nuko: whether a turn that this provider instance started after `since` completed. */
+  /** nuko: whether a turn on this model completed after `since`, in any thread. */
   readonly nukoProviderWorkedSince: (
-    instanceId: ProviderInstanceId,
+    modelSelection: ModelSelection,
     since: DateTime.Utc,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
@@ -7654,13 +7655,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     // nuko: any thread's turn counts, since threads share the provider's limit.
     const nukoProviderWorkedSince = Effect.fn("ProjectionStore.nukoProviderWorkedSince")(
-      function* (instanceId: ProviderInstanceId, since: DateTime.Utc) {
+      function* (modelSelection: ModelSelection, since: DateTime.Utc) {
         const rows = yield* sql<{ readonly worked: number }>`
           SELECT EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runs
             WHERE status = 'completed'
-              AND requested_at > ${DateTime.formatIso(since)}
-              AND provider_instance_id = ${instanceId}
+              AND completed_at > ${DateTime.formatIso(since)}
+              AND provider_instance_id = ${modelSelection.instanceId}
+              AND json_extract(payload_json, '$.modelSelection.model') = ${modelSelection.model}
           ) AS worked
         `;
         return rows[0]?.worked === 1;

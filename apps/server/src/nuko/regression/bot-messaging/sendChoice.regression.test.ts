@@ -425,23 +425,47 @@ describe("a message sent now", () => {
 
 // Regression for #296
 describe("a message for a Bot at its usage limit", () => {
+  const hitsTheLimit = [
+    Story.emit(
+      Provider.turnFailed(reader, {
+        message: "You have hit your usage limit.",
+        class: "usage_limit",
+        resetInMs: 3_600_000,
+      }),
+    ),
+    Story.advance("1 second"),
+  ];
   const assertAtLimit = (name: string, autoResumeLimitedThreads: boolean, ...steps: Nested[]) =>
     Story.make({ name, openEnded: true, settings: { autoResumeLimitedThreads } })(
-      ...all(
-        works,
-        Story.emit(
-          Provider.turnFailed(reader, {
-            message: "You have hit your usage limit.",
-            class: "usage_limit",
-            resetInMs: 3_600_000,
-          }),
-        ),
-        Story.advance("1 second"),
-        ...steps,
-      ),
+      ...all(works, hitsTheLimit, ...steps),
     );
+  const arrivesFromALinkedMachine = (
+    sent: string,
+    options: { readonly id: string; readonly nukoAutoBotReply?: true },
+  ) =>
+    Story.perform(
+      `${sent} arrives from a linked machine`,
+      Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const shell = yield* threads.getThreadShell(reader);
+        const { id, ...rest } = options;
+        yield* threads.sendToThread({
+          projectId: shell!.projectId,
+          commandId: CommandId.make(`command:${id}`),
+          threadId: reader,
+          messageId: MessageId.make(id),
+          text: sent,
+          attachments: [],
+          mode: "steer",
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...rest,
+        });
+      }),
+    );
+  const hall = Thread.ref("bot-hall");
   const refused = assertNotSent(sender, reader, text, SEND_NOW, /Nothing was sent.*usage limit/su);
-  const starts = [
+  const assertStarts = () => [
     sendsNow("started", /started a turn/u),
     Story.turnStarts(reader, /changed to Friday/),
     Story.projection(reader, ({ runs }) => assert.lengthOf(runs, 2)),
@@ -471,24 +495,7 @@ describe("a message for a Bot at its usage limit", () => {
     assertAtLimit(
       "limit-relayed",
       false,
-      Story.perform(
-        "the relayed message arrives",
-        Effect.gen(function* () {
-          const threads = yield* ThreadManagementService.ThreadManagementService;
-          const shell = yield* threads.getThreadShell(reader);
-          yield* threads.sendToThread({
-            projectId: shell!.projectId,
-            commandId: CommandId.make("command:relayed"),
-            threadId: reader,
-            messageId: MessageId.make(`${NUKO_RELAYED}one`),
-            text: "RELAYED",
-            attachments: [],
-            mode: "steer",
-            createdBy: "agent",
-            creationSource: "mcp",
-          });
-        }),
-      ),
+      arrivesFromALinkedMachine("RELAYED", { id: `${NUKO_RELAYED}one` }),
       Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "queued")),
       Story.advance("2 days"),
       Story.when(Thread.send(reader, "Are you back?")),
@@ -499,18 +506,56 @@ describe("a message for a Bot at its usage limit", () => {
   );
 
   it.effect("#296 goes out as usual once the reset has passed", () =>
-    assertAtLimit("limit-passed", false, refused, Story.advance("1 hour"), starts),
+    assertAtLimit("limit-passed", false, refused, Story.advance("1 hour"), assertStarts()),
   );
 
   it.effect("#296 goes out as usual once the provider has worked again", () =>
     assertAtLimit(
       "limit-lifted",
       false,
-      createsBots(Thread.ref("bot-hall")),
-      routineStarts(Thread.ref("bot-hall"), "Check the hall"),
-      answers(Thread.ref("bot-hall"), "Checked."),
-      starts,
+      createsBots(hall),
+      routineStarts(hall, "Check the hall"),
+      answers(hall, "Checked."),
+      assertStarts(),
     ),
+  );
+
+  it.effect("#296 goes out as usual once a turn that ran through the limit has completed", () =>
+    Story.make({ name: "limit-overlap", openEnded: true })(
+      ...all(
+        createsBots(hall),
+        routineStarts(hall, "Check the hall"),
+        works,
+        hitsTheLimit,
+        answers(hall, "Checked."),
+        assertStarts(),
+      ),
+    ),
+  );
+
+  it.effect("#296 goes out as usual once the thread is on another model", () =>
+    assertAtLimit(
+      "limit-other-model",
+      false,
+      Story.when(
+        Thread.setModel(reader, {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5-other",
+        }),
+      ),
+      assertStarts(),
+    ),
+  );
+
+  it.effect(
+    "#296 is not refused when it is an answer that a linked Bot's turn sends by itself",
+    () =>
+      assertAtLimit(
+        "limit-automatic-answer",
+        false,
+        arrivesFromALinkedMachine("ANSWER", { id: "message:answer", nukoAutoBotReply: true }),
+        Story.turnStarts(reader, /ANSWER/),
+      ),
   );
 });
 
