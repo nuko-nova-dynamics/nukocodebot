@@ -67,6 +67,7 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_epoch", "INTEGER"],
   ["heartbeat_hash", "TEXT"],
   ["needs_owner_now", "INTEGER"],
+  ["mail_seen", "TEXT"],
 ];
 
 export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(function* (
@@ -853,6 +854,7 @@ export const settleOccurrence = (
     readonly attentionSig?: string | null;
     /** Cooldown window (ms) during which an identical attention signature does not re-wake the Bot. */
     readonly attentionDedupWindowMs?: number;
+    readonly mailSeen?: string | null;
   },
 ) =>
   sql.withTransaction(
@@ -906,7 +908,7 @@ export const settleOccurrence = (
         UPDATE nuko_routine_runs
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
-            failure_sig = ${failureSig},
+            failure_sig = ${failureSig}, mail_seen = ${result.mailSeen ?? null},
             needs_owner_now = ${result.needsOwnerNow === true ? 1 : 0},
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},

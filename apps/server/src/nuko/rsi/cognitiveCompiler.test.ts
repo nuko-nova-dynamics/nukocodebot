@@ -1393,6 +1393,22 @@ describe("EXP-006 Native Cognitive Compiler v1", () => {
           params: { q: "other-topic" },
         });
 
+        const blind = yield* evaluateRoutinePreCheckRecipe(sql, {
+          botThreadId: botId,
+          taskId: taskA,
+          recipeId: sharedRecipe.id,
+          occurrenceId: "occ-a-blind",
+          executor: sharedExec,
+          runtimeParams: { q: "deploy-status" },
+        });
+        expect(blind.decision).toBe("run_llm");
+        yield* settleRoutinePreCheckSnapshot(sql, {
+          taskId: taskA,
+          occurrenceId: "occ-a-blind",
+          resultKind: "blind",
+          settledAt: nowIso,
+        });
+
         // Routine A runs and settles its baseline; Routine B MUST still miss baseline (isolated!).
         const a1 = yield* evaluateRoutinePreCheckRecipe(sql, {
           botThreadId: botId,

@@ -4266,7 +4266,7 @@ export const disablePreCheckBindingsForRecipe = Effect.fn(
 /**
  * Advances or clears a routine's scoped pre-check digest baseline ONLY after the routine
  * occurrence settles (matching heartbeat's settlement contract: advance on non-failed,
- * clear on failed, never advance before settlement).
+ * clear on failed or blind, never advance before settlement).
  */
 export const settleRoutinePreCheckSnapshot = Effect.fn("NukoRsi.settleRoutinePreCheckSnapshot")(
   function* (
@@ -4299,7 +4299,7 @@ export const settleRoutinePreCheckSnapshot = Effect.fn("NukoRsi.settleRoutinePre
     `;
     const pending = pendingRows[0];
 
-    if (input.resultKind === "failed") {
+    if (input.resultKind === "failed" || input.resultKind === "blind") {
       if (input.isLatest !== false) {
         yield* sql`
           UPDATE nuko_rsi_routine_precheck_bindings
