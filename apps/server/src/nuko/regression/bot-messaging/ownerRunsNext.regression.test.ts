@@ -13,9 +13,15 @@ import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
-import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { makeNukoBackupModel } from "../../backupModel.ts";
-import { answers, createsBots, linkedTurnEnds, messagesBot, QUEUE } from "./ownerChat.testkit.ts";
+import {
+  answers,
+  createsBots,
+  linkedTurnEnds,
+  messagesBot,
+  QUEUE,
+  stopsBot,
+} from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const other = Thread.ref("bot-studio");
@@ -69,23 +75,7 @@ const turnStops = [
   Story.emit(Provider.turnInterrupted(bot)),
   later,
 ];
-const anotherBotStops = (how: "the turn" | "the thread") =>
-  Story.perform(
-    `another Bot stops ${how}`,
-    Effect.gen(function* () {
-      const threads = yield* ThreadManagementService.ThreadManagementService;
-      const shell = yield* threads.getThreadShell(bot);
-      const stop = {
-        threadId: bot,
-        commandId: CommandId.make("command:other-bot-stops"),
-        reason: "Stopped by an agent",
-        stoppedBy: { threadId: other },
-      };
-      if (how === "the turn")
-        yield* threads.interruptThread({ ...stop, projectId: shell!.projectId });
-      else yield* threads.dispatch({ ...stop, type: "thread.stop" });
-    }),
-  );
+const anotherBotStops = (how: "the turn" | "the thread") => stopsBot(other, bot, how);
 const ownerStops = Story.when(Thread.interrupt(bot, { holdQueue: true }));
 const assertTurnOfEachMessage = (expected: Readonly<Record<string, string>>) =>
   Story.projection(bot, ({ runs, messages }) => {
