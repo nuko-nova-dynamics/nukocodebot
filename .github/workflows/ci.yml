@@ -515,7 +515,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4] # nuko: 8 upstream; each shard spends a minute on setup
     steps:
       # Depth 2 brings the base commit the change is diffed against.
       - name: Checkout
@@ -591,7 +591,7 @@ jobs:
         # nuko: NukoScript's worker runs under an address-space cap that Vite+'s file-tracing preload
         # cannot allocate in, so the tests that start one run uncached, without the preload.
         run: >-
-          vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 4
+          vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency "$(nproc)"
           --uncached apps/server/benchmarks/transferBudgetV2.integration.test.ts
           --uncached apps/server/benchmarks/wireTransferBenchmark.integration.test.ts
           --uncached apps/server/src/nuko/script/sandbox.test.ts
