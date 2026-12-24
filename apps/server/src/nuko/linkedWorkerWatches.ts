@@ -45,7 +45,7 @@ import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
 import { isManagedBox } from "./boxes/registry.ts";
-import { makeBotRelaySyncer, type RelayBotEntry } from "./botRelay.ts";
+import { makeBotRelaySyncer, nukoTellLostRelays, type RelayBotEntry } from "./botRelay.ts";
 import {
   ACTIVE_RUN_STATUSES,
   formatWorkerStallDetail,
@@ -781,6 +781,9 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         Effect.sleep(LINKED_REPLY_RETRY_EVERY).pipe(
           Effect.andThen(
             nukoRetryFailedReplies(moveSql, threads).pipe(Effect.ignoreCause({ log: true })),
+          ),
+          Effect.andThen(
+            nukoTellLostRelays(moveSql, threads).pipe(Effect.ignoreCause({ log: true })),
           ),
           Effect.andThen(replies.retryDue()),
         ),

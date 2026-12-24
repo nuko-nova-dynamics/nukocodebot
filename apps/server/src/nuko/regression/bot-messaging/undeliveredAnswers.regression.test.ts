@@ -1,6 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  OrchestratorMcpFailure,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -12,6 +18,7 @@ import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { enqueueBotRelayMessage, nukoTellLostRelays } from "../../botRelay.ts";
 import { nukoRetryFailedReplies } from "../../undeliveredAnswer.ts";
 import { LINKED_REPLY_GIVE_UP_MS, makeLinkedReplyOutbox } from "../../botChat/linkedReplyOutbox.ts";
 import { offline, refused, reply } from "../../botChat/linkedReplyOutbox.testkit.ts";
@@ -332,5 +339,159 @@ describe("a Bot whose answer cannot be delivered", () => {
         assert.equal(told, needsAnswer);
         assert.deepEqual(outbox.pending(), []);
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+const mac = EnvironmentId.make("env-mac");
+const worker = Thread.ref("worker");
+const relays = (message: string, bot = "bot-on-the-mac") =>
+  enqueueBotRelayMessage({
+    peerEnvironmentId: mac,
+    sessionId: "link-1",
+    machine: "Mac",
+    botThreadId: ThreadId.make(bot),
+    botName: "Film",
+    senderThreadId: worker,
+    senderTitle: "Build the page",
+    senderRuntimeMode: "full-access",
+    senderInteractionMode: "default",
+    message,
+    mode: "queue",
+    requestNamespace: "session:worker",
+    clientRequestId: message,
+  });
+const looksForLostRelays = Story.perform(
+  "the server looks for messages nobody picked up",
+  Effect.gen(function* () {
+    yield* nukoTellLostRelays(
+      yield* SqlClient.SqlClient,
+      yield* ThreadManagementService.ThreadManagementService,
+    );
+  }),
+);
+const assertWorkerHears = (...expected: ReadonlyArray<RegExp>) =>
+  Story.projection(worker, ({ messages }) => {
+    const told = messages.filter(({ id }) => id.startsWith("nuko-bot-relay-refused:"));
+    assert.lengthOf(told, expected.length);
+    expected.forEach((text, at) => assert.match(told[at]!.text, text));
+  });
+const assertWaiting = (count: number) =>
+  sql("the messages that wait", (sql) =>
+    Effect.map(sql`SELECT id FROM nuko_peer_bot_outbox`, (rows) => assert.lengthOf(rows, count)),
+  );
+const macIsLinked = sql(
+  "the Mac is linked",
+  (sql) => sql`
+    INSERT INTO auth_sessions (session_id, subject, scopes, method, issued_at, expires_at)
+    VALUES ('link-1', 'mac', '[]', 'bearer-access-token', '1970-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z')
+  `,
+);
+const waitsForTheMac = (name: string, ...steps: ReadonlyArray<Nested>) =>
+  Story.make({ name, openEnded: true })(
+    ...flat([
+      Story.when(Thread.create(worker, { title: "Build the page" })),
+      macIsLinked,
+      Story.perform("a message waits for the Mac", relays("Which cut is final?")),
+      looksForLostRelays,
+      assertWorkerHears(),
+      assertWaiting(1),
+      steps,
+      looksForLostRelays,
+      looksForLostRelays,
+      assertWaiting(0),
+    ]),
+  );
+
+// Regression for #326
+describe("a message for a Bot on a linked machine", () => {
+  it.effect("#326 its sender hears it once when nobody picked it up for 24 hours", () =>
+    waitsForTheMac(
+      "nobody-came",
+      Story.advance("25 hours"),
+      takesNoMessage("nuko-bot-relay-refused:"),
+      looksForLostRelays,
+      assertWaiting(1),
+      works("nuko-bot-relay-refused:"),
+      looksForLostRelays,
+      assertWorkerHears(/message may not have arrived.*24 hours.*Film.*Which cut is final/su),
+    ),
+  );
+
+  it.effect("#326 its sender hears it once when the link ends first", () =>
+    waitsForTheMac(
+      "link-ended",
+      sql(
+        "the link ends",
+        (sql) => sql`UPDATE auth_sessions SET revoked_at = '1970-01-01T00:00:01.000Z'`,
+      ),
+      Story.perform(
+        "another message is refused",
+        Effect.flip(relays("And the poster?")).pipe(
+          Effect.map(({ message }) => assert.match(message, /no longer active/u)),
+        ),
+      ),
+      assertWaiting(1),
+      looksForLostRelays,
+      assertWorkerHears(/message may not have arrived.*link.*ended.*Which cut is final/su),
+    ),
+  );
+
+  it.effect("#326 its sender hears it again when the repeated message is lost too", () =>
+    waitsForTheMac(
+      "lost-twice",
+      Story.advance("25 hours"),
+      looksForLostRelays,
+      assertWaiting(0),
+      Story.perform("the same message comes again", relays("Which cut is final?")),
+      Story.advance("25 hours"),
+      looksForLostRelays,
+      assertWorkerHears(/24 hours/u, /24 hours/u),
+    ),
+  );
+
+  it.effect("#326 stays when its sender repeats it while the notice is on its way", () =>
+    waitsForTheMac(
+      "repeated-meanwhile",
+      Story.advance("25 hours"),
+      Story.perform(
+        "the sender repeats it during the check",
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          yield* nukoTellLostRelays(sql, {
+            ...threads,
+            dispatch: (command) =>
+              relays("Which cut is final?").pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+                Effect.orDie,
+                Effect.andThen(threads.dispatch(command)),
+              ),
+          });
+        }),
+      ),
+      assertWaiting(1),
+      Story.advance("25 hours"),
+    ),
+  );
+
+  it.effect("#326 is valid again when its sender repeats it after it expired", () =>
+    waitsForTheMac(
+      "repeated",
+      Story.advance("25 hours"),
+      Story.perform(
+        "the same message comes again, now that another thread is Film",
+        relays("Which cut is final?", "new-film"),
+      ),
+      looksForLostRelays,
+      assertWorkerHears(),
+      sql("the message goes to the Bot of the second try", (sql) =>
+        Effect.map(sql`SELECT bot_thread_id FROM nuko_peer_bot_outbox`, (rows) =>
+          assert.deepEqual(rows, [{ bot_thread_id: "new-film" }]),
+        ),
+      ),
+      Story.advance("25 hours"),
+      looksForLostRelays,
+      assertWorkerHears(/24 hours/u),
+    ),
   );
 });
