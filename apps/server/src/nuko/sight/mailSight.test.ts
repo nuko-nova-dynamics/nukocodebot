@@ -124,10 +124,12 @@ const outageWorld = () => {
     id: ScheduledTaskId,
     reply: string,
     call?: unknown,
+    meanwhile: Effect.Effect<unknown, unknown> = Effect.void,
   ) {
     const { routines, scheduled } = yield* services;
     yield* TestClock.adjust("1 second");
     yield* scheduled.runNow({ id });
+    yield* Effect.orDie(meanwhile);
     const worker = world.launched.at(-1)!.threadId!;
     const run = world.finishRun(worker, "completed", reply);
     if (call !== undefined)
@@ -175,6 +177,14 @@ it.effect("tells Alex once when a sign-in is refused and once when it is back", 
       yield* restarted.pass(60);
       assert.strictEqual(test.posts().length, 2);
       assert.include(test.posts()[1]!, "I can see new mail in alex@work.example again.");
+
+      test.refuse(test.work);
+      yield* restarted.pass(10);
+      test.work.status = "connected";
+      yield* restarted.pass(5);
+      test.refuse(test.work);
+      yield* restarted.pass(10);
+      assert.strictEqual(test.posts().length, 5, "a second outage without a sync between is told");
     }),
   );
 });
@@ -361,9 +371,10 @@ it.effect("files a quiet run as blind only when a mailbox it checks could not be
       const [kept] = yield* sql<{ mail_seen: string }>`
         SELECT mail_seen FROM nuko_routine_runs WHERE task_id = ${byPrompt}
       `;
-      assert.deepStrictEqual(JSON.parse(kept!.mail_seen), [
-        { mailbox: "mbx_work-1", lastSyncAt: "2026-12-05T13:09:00.000Z" },
-      ]);
+      assert.deepStrictEqual(JSON.parse(kept!.mail_seen), {
+        prompt: "Check mbx_work-1 for new mail.",
+        mailboxes: [{ mailbox: "mbx_work-1", lastSyncAt: "2026-12-05T13:09:00.000Z" }],
+      });
 
       test.refuse(test.work);
       yield* server.pass(10);
@@ -384,6 +395,13 @@ it.effect("files a quiet run as blind only when a mailbox it checks could not be
         (yield* test.runRoutine(other, "NOTHING TO REPORT")).result.kind,
         "nothing",
       );
+      const editedMeanwhile = yield* test.runRoutine(
+        other,
+        "NOTHING TO REPORT",
+        undefined,
+        sql`UPDATE scheduled_tasks SET prompt = 'Check mbx_work-1.' WHERE task_id = ${other}`,
+      );
+      assert.strictEqual(editedMeanwhile.result.kind, "nothing");
       const loud = yield* test.runRoutine(byPrompt, "The school wrote about the account.");
       assert.deepStrictEqual(
         [loud.result.kind, loud.result.text],
@@ -432,7 +450,7 @@ it.effect("ends the brief with what its checks can see, on quiet days too", () =
         "Checks: 1 can see, 1 is blind (Work mail: alex@work.example since Dec 5, 8:09 AM ET), 1 can't be proven (Site errors).",
       );
 
-      const team = yield* test.save("Team mail", "Check the team inbox.");
+      const team = yield* test.save("Team mail", "Check mbx_home_2 and the team inbox.");
       yield* test.runRoutine(team, "NOTHING TO REPORT", { mailbox: "mbx_work-1" });
       assert.include(yield* line, "2 are blind (Team mail: ");
       yield* sql`UPDATE scheduled_tasks SET prompt = 'Check mbx_home_2.' WHERE task_id = ${team}`;

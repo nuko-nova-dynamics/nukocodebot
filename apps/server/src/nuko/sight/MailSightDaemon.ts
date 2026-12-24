@@ -42,13 +42,15 @@ export const makeMailSightLook = Effect.gen(function* () {
     );
     if ("mailboxes" in reading && reading.mailboxes.length === 0)
       return yield* forgetMailSight(sql);
-    const change = judgeMailSight(
-      yield* readMailSight(sql),
-      reading,
-      yield* Clock.currentTimeMillis,
-    );
+    const before = yield* readMailSight(sql);
+    const change = judgeMailSight(before, reading, yield* Clock.currentTimeMillis);
+    const readBefore = new Map(before.map((row) => [row.source, row.read_ms]));
     const post = (row: SightRow, event: "blind" | "back", text: string) =>
-      postToOwner(chief.id, `mail-sight:${row.source}:${row.blind_ms}:${event}`, text);
+      postToOwner(
+        chief.id,
+        `mail-sight:${row.source}:${readBefore.get(row.source) ?? 0}:${event}`,
+        text,
+      );
     for (const row of change.wentBlind) yield* post(row, "blind", wentBlindMessage(row));
     for (const row of change.cameBack) yield* post(row, "back", cameBackMessage(row));
     yield* saveMailSight(sql, change.rows);

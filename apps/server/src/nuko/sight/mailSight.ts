@@ -238,20 +238,22 @@ export const checkSight = (
   };
 };
 
-export const mailSeenJson = ({ mailboxes }: CheckSight): string | null =>
+export const mailSeenJson = ({ mailboxes }: CheckSight, prompt: string): string | null =>
   mailboxes.length === 0
     ? null
-    : JSON.stringify(
-        mailboxes.map((row) => ({
+    : JSON.stringify({
+        prompt,
+        mailboxes: mailboxes.map((row) => ({
           mailbox: row.source,
           lastSyncAt:
             row.good_ms === null ? null : DateTime.formatIso(DateTime.makeUnsafe(row.good_ms)),
         })),
-      );
+      });
 
 export const CHECKS_PREFIX = "Checks: ";
 
 const NAMES_MAX = 6;
+const LINE_MAX_CHARS = 1_200;
 const listed = (all: ReadonlyArray<string>) =>
   all.length <= NAMES_MAX
     ? all.join("; ")
@@ -265,8 +267,9 @@ export const readChecksLine = Effect.fn("NukoMailSight.checksLine")(function* (
   if (rows.length === 0) return null;
   const checks = yield* sql<{ title: string; prompt: string; mail_seen: string | null }>`
     SELECT t.title, t.prompt, (
-      SELECT mail_seen FROM nuko_routine_runs AS runs
-      WHERE runs.task_id = t.task_id AND runs.mail_seen IS NOT NULL
+      SELECT json_extract(runs.mail_seen, '$.mailboxes') FROM nuko_routine_runs AS runs
+      WHERE runs.task_id = t.task_id
+        AND json_extract(runs.mail_seen, '$.prompt') = rtrim(t.prompt, char(32, 9, 10, 13))
       ORDER BY runs.started_at DESC LIMIT 1
     ) AS mail_seen
     FROM nuko_routines AS r JOIN scheduled_tasks AS t ON t.task_id = r.task_id
@@ -282,11 +285,7 @@ export const readChecksLine = Effect.fn("NukoMailSight.checksLine")(function* (
   const blind: string[] = [];
   const unproven: string[] = [];
   for (const check of checks) {
-    const byPrompt = checkSight(rows, check.prompt, now);
-    const sight =
-      byPrompt.kind === "unproven" && byPrompt.mailboxes.length === 0
-        ? checkSight(rows, check.mail_seen ?? "", now)
-        : byPrompt;
+    const sight = checkSight(rows, `${check.prompt}\n${check.mail_seen ?? ""}`, now);
     if (sight.kind === "removed") continue;
     const title = check.title.replace(/\s+/gu, " ").trim().slice(0, 60);
     if (sight.kind === "sees") sees++;
@@ -301,5 +300,6 @@ export const readChecksLine = Effect.fn("NukoMailSight.checksLine")(function* (
       : [`${blind.length} ${blind.length === 1 ? "is" : "are"} blind (${listed(blind)})`]),
     ...(unproven.length === 0 ? [] : [`${unproven.length} can't be proven (${listed(unproven)})`]),
   ];
-  return `${CHECKS_PREFIX}${parts.join(", ")}.`;
+  const line = `${CHECKS_PREFIX}${parts.join(", ")}.`;
+  return line.length <= LINE_MAX_CHARS ? line : `${line.slice(0, LINE_MAX_CHARS - 1)}…`;
 });

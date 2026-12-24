@@ -1196,13 +1196,13 @@ const make = Effect.gen(function* () {
   );
 
   const mailSightOf = Effect.fn("RoutineService.mailSightOf")(
-    function* (occurrence: Occurrence, threadId: ThreadId, runId: RunId) {
+    function* (occurrence: Occurrence, threadId: ThreadId, runId: RunId, prompt: string) {
       const rows = yield* readMailSight(sql);
-      const task = (yield* sql<{ prompt: string }>`
-        SELECT prompt FROM scheduled_tasks
+      const scheduled = yield* sql`
+        SELECT 1 FROM scheduled_tasks
         WHERE task_id = ${occurrence.taskId} AND json_extract(schedule_json, '$.type') <> 'webhook'
-      `)[0];
-      if (rows.length === 0 || task === undefined) return null;
+      `;
+      if (rows.length === 0 || scheduled.length === 0) return null;
       const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
         turnItemRunId: runId,
         turnItemTypes: ["dynamic_tool", "command_execution"],
@@ -1215,7 +1215,7 @@ const make = Effect.gen(function* () {
             : "",
       );
       const now = DateTime.toEpochMillis(yield* DateTime.now);
-      return checkSight(rows, [task.prompt, ...calls].join("\n"), now);
+      return checkSight(rows, [prompt, ...calls].join("\n"), now);
     },
     Effect.orElseSucceed(() => null),
   );
@@ -1423,9 +1423,10 @@ const make = Effect.gen(function* () {
       }
     }
     const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
+    const launchPrompt = routinePromptFromRunText(runPromptText);
     const sight =
       !isBuiltIn && result.kind === "nothing"
-        ? yield* mailSightOf(occurrence, threadId, run.id)
+        ? yield* mailSightOf(occurrence, threadId, run.id, launchPrompt)
         : null;
     if (sight?.kind === "blind") {
       result = {
@@ -1505,7 +1506,7 @@ const make = Effect.gen(function* () {
                   : `Routine ${title} needs attention`,
           listOnly: text !== null && (heartbeat === "listOnly" || owner?.kind === "dream"),
           needsOwnerNow,
-          mailSeen: sight === null ? null : mailSeenJson(sight),
+          mailSeen: sight === null ? null : mailSeenJson(sight, launchPrompt),
           dream: owner?.kind === "dream",
           failureSig,
           autoPauseAt: !isBuiltIn && owner !== null ? ROUTINE_AUTO_PAUSE_FAILURES : null,
