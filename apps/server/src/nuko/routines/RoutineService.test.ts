@@ -419,13 +419,17 @@ it.effect(
   },
 );
 
-const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) {
+const inbox = Effect.fn(function* (
+  webhookEveryMs?: number,
+  replayKey?: string,
+  prompt = "Answer this message:\n{{body.text}}",
+) {
   const { routines, scheduled } = yield* services;
   const { task } = yield* routines.save(
     {
       botThreadId: botId,
       title: "Inbox",
-      prompt: "Answer this message:\n{{body.text}}",
+      prompt,
       schedule: {
         type: "webhook",
         ...(replayKey === undefined ? {} : { dedupe: { replayKey } }),
@@ -436,7 +440,7 @@ const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) 
   );
   return {
     task,
-    receive: (text: string) => {
+    receive: (text: string, relayDeliveryId?: string, query = "") => {
       const bodyText = JSON.stringify({ text });
       return scheduled
         .triggerWebhook({
@@ -444,10 +448,11 @@ const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) 
           token: task.webhook?.path.split("/").at(-1) ?? "",
           method: "POST",
           path: `/api/hooks/${task.id}`,
-          query: "",
+          query,
           headers: { "content-type": "application/json" },
           body: new TextEncoder().encode(bodyText),
           bodyText,
+          ...(relayDeliveryId === undefined ? {} : { relayDeliveryId }),
         })
         .pipe(Effect.andThen(TestClock.adjust("1 second")));
     },
@@ -547,6 +552,73 @@ it.effect("a sender's retry of an event that waits is a duplicate", () => {
   ).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
 
+it.effect.each(["completed", "failed"] as const)(
+  "two events whose runs end in the same words are both told, the same event once: %s",
+  (outcome) => {
+    const world = makeRoutineWorld();
+    return onServer(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const { receive } = yield* inbox();
+        const told = Effect.fnUntraced(function* (event: string, query?: string) {
+          const before = world.sent.length;
+          yield* receive(event, undefined, query);
+          const threadId = world.launched.at(-1)!.threadId!;
+          const ended = world.finishRun(threadId, outcome, "A deploy failed.");
+          yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome });
+          yield* TestClock.adjust("1 minute");
+          return world.sent.slice(before).map((wake) => wake.text);
+        });
+        const first = yield* told("shop build 41");
+        assert.lengthOf(first, 1);
+        assert.match(first[0]!, /shop build 41$/mu);
+        const second = yield* told("blog build 7");
+        assert.lengthOf(second, 1);
+        assert.include(second[0], "blog build 7");
+        assert.notInclude(second[0]!, "shop build 41");
+        assert.lengthOf(yield* told("blog build 7"), 0);
+        const [byQuery] = yield* told("blog build 7", `project=docs&${"x".repeat(400)}`);
+        assert.include(byQuery, "?project=docs");
+        assert.include(byQuery, "blog build 7");
+        if (outcome === "failed") return;
+        const [masked] = yield* told('{"password":"hunter22","build":9}');
+        assert.include(masked, "build:9");
+        assert.notInclude(masked!, "hunter22");
+        const log = "x".repeat(70_000);
+        assert.lengthOf(yield* told(`${log}1`), 1);
+        assert.lengthOf(yield* told(`${log}2`), 1);
+        assert.lengthOf(world.launched, 7);
+      }),
+    ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect.each(["body.password", "headers.x-hmac", "body.sessionCookie"])(
+  "a wake shows no field of an event whose prompt uses a credential: %s",
+  (credential) => {
+    const world = makeRoutineWorld();
+    return onServer(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const { receive } = yield* inbox(
+          undefined,
+          undefined,
+          `Log in: {{body.text}} {{${credential}}}`,
+        );
+        yield* receive("opaque-value", undefined, "project=docs");
+        const threadId = world.launched[0]!.threadId!;
+        const ended = world.finishRun(threadId, "completed", "The login failed.");
+        yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
+        yield* TestClock.adjust("1 minute");
+        assert.include(world.sent.at(-1)!.text, "?project=docs");
+        assert.notInclude(world.sent.at(-1)!.text, "opaque-value");
+      }),
+    ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
 it.effect("a launch the server gave up on leaves its event to one later run", () => {
   const world = makeRoutineWorld();
   return Effect.gen(function* () {
@@ -609,6 +681,23 @@ it.effect("a server stop during a launch loses neither its event nor the one beh
     assert.lengthOf(texts.split("message two"), 2);
     assert.lengthOf(yield* sql`SELECT * FROM nuko_routine_kept_events`, 0);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("the relay's retry runs when the first try could not read the routine's Bot", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox();
+      world.failNextBotProjectionRead();
+      yield* receive("message one", "relay-1");
+      assert.lengthOf(world.launched, 0);
+      yield* receive("message one", "relay-1");
+      yield* TestClock.adjust("20 minutes");
+      assert.lengthOf(world.launched, 1);
+      assert.include(textOf(world, 0), "message one");
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
 
 it.effect("an event whose run could not start is tried again until it does", () => {

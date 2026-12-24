@@ -583,6 +583,27 @@ describe("turnMemory hygiene", () => {
       }),
   );
 
+  it.effect("a repeated wake sees what another server changed in shared memory", () =>
+    Effect.gen(function* () {
+      let shared = ["Keep website replies to three lines."];
+      const engine: MemoryEngine = {
+        name: "graphiti",
+        recall: () =>
+          Effect.succeed({
+            groups: [shared.map((text) => ({ engine: "graphiti", memory: "shared", text }))],
+            unavailable: [],
+            down: false,
+          }),
+      };
+      const turnMemory = makeTurnMemory({}, { engines: [engine] });
+      const text = "Worker finished build";
+      const wake = (id: string) => turnMemory(threadId, wakeMessage(id, text), [], "Prompt");
+      expect(yield* wake("w-1")).toContain("three lines");
+      shared = [];
+      expect(yield* wake("w-2")).not.toContain("three lines");
+    }),
+  );
+
   it.effect(
     "keeps separate undoable save expiries isolated and rolls back failed SQLite writes",
     () =>

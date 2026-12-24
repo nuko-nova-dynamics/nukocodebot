@@ -291,42 +291,60 @@ export function parseArgs(argv: ReadonlyArray<string>): {
   return { report, postStatus, guardBase, pr };
 }
 
-function runVitest(root: string, files: ReadonlyArray<string>): SuiteSummary {
+async function runFile(root: string, file: string, reportPath: string): Promise<number | null> {
+  const started = performance.now();
+  // From the repo root, the root vite.config.ts hands each file to its package's project.
+  const child = NodeChildProcess.spawn(
+    "vp",
+    [
+      "test",
+      "run",
+      "--reporter=default",
+      "--reporter=json",
+      `--outputFile.json=${reportPath}`,
+      file,
+    ],
+    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const output: Array<Buffer> = [];
+  child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
+  child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
+  const exitCode = await new Promise<number | null>((resolve) => {
+    child.once("error", (error) => {
+      output.push(Buffer.from(`vp failed to start: ${error.message}\n`));
+      resolve(null);
+    });
+    child.once("close", resolve);
+  });
+  const seconds = ((performance.now() - started) / 1000).toFixed(1);
+  console.log(`${Buffer.concat(output).toString()}\n${file}: exit ${exitCode}, ${seconds}s`);
+  return exitCode;
+}
+
+async function runVitest(root: string, files: ReadonlyArray<string>): Promise<SuiteSummary> {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-regression-"));
-  const reportPath = NodePath.join(dir, "report.json");
-  try {
-    // From the repo root, the root vite.config.ts hands each file to its package's project.
-    const result = NodeChildProcess.spawnSync(
-      "vp",
-      [
-        "test",
-        "run",
-        "--reporter=default",
-        "--reporter=json",
-        `--outputFile.json=${reportPath}`,
-        ...files,
-      ],
-      { cwd: root, stdio: "inherit" },
-    );
-    if (result.error)
-      return {
-        ...emptySummary(`vp failed to start: ${result.error.message}`),
-        files: files.length,
-      };
-    if (!NodeFS.existsSync(reportPath)) {
-      return {
-        ...emptySummary(`Vitest wrote no report (exit ${result.status})`),
-        files: files.length,
-      };
+  const queue = [...files.entries()];
+  const testResults: Array<VitestReport["testResults"][number]> = [];
+  let failedExit: number | null = 0;
+  const work = async () => {
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+      const reportPath = NodePath.join(dir, `${next[0]}.json`);
+      const exitCode = await runFile(root, next[1], reportPath);
+      if (exitCode !== 0) failedExit = exitCode;
+      if (!NodeFS.existsSync(reportPath)) continue;
+      const report = JSON.parse(NodeFS.readFileSync(reportPath, "utf8")) as VitestReport;
+      testResults.push(...report.testResults);
     }
-    const report = JSON.parse(NodeFS.readFileSync(reportPath, "utf8")) as VitestReport;
-    return summarize(report, { root, files: files.length, exitCode: result.status });
+  };
+  try {
+    await Promise.all(Array.from({ length: NodeOS.availableParallelism() }, work));
+    return summarize({ testResults }, { root, files: files.length, exitCode: failedExit });
   } finally {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-export function main(argv: ReadonlyArray<string>, root: string): boolean {
+export async function main(argv: ReadonlyArray<string>, root: string): Promise<boolean> {
   const args = parseArgs(argv);
   // Checked before and after the run, so a status always vouches for the tree that was tested.
   const before = args.postStatus ? postStatusMismatch(root, args.postStatus) : undefined;
@@ -339,7 +357,7 @@ export function main(argv: ReadonlyArray<string>, root: string): boolean {
   const tested =
     files.length === 0
       ? emptySummary("No tracked *.regression.test.ts files; an empty suite counts as a failure.")
-      : runVitest(root, files);
+      : await runVitest(root, files);
   // With CI off the merge gate reads only this status, so it also carries the deletion guard:
   // a passing suite with a regression test deleted, skipped or renamed away is still a failure.
   let summary = tested;
@@ -430,7 +448,7 @@ export function main(argv: ReadonlyArray<string>, root: string): boolean {
 if (import.meta.main) {
   try {
     const root = NodePath.resolve(import.meta.dirname, "../..");
-    process.exitCode = main(process.argv.slice(2), root) ? 0 : 1;
+    process.exitCode = (await main(process.argv.slice(2), root)) ? 0 : 1;
   } catch (error) {
     console.error(
       `nuko/regression-suite: ${error instanceof Error ? error.message : String(error)}`,

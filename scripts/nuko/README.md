@@ -16,6 +16,8 @@ node "$HOME/.nuko/current/apps/server/dist/bin.mjs" pair --base-dir "$HOME/.nuko
 
 ### Building on another machine
 
+The scheduled update and both app publishers take the newest commit on Nuko main whose required checks passed (`requiredStatuses` in `.github/nuko-merge.json`), ahead of what is installed. They read the results with `gh`, so each of these hosts needs `gh` signed in. When nothing newer passed, or GitHub can't be read, they do nothing, say why in the log, and look again on the next run. A tap on Update and `update.sh --commit <id>` install the commit they name.
+
 A host that runs Bots should not build Nuko: the build takes 4 to 9 GB of memory for a few minutes. Set `NUKO_BUILD_HOSTS` to SSH destinations, in order (for example `NUKO_BUILD_HOSTS=builder1 builder2`), and the update asks them for the build instead of making it:
 
 - The update sends `remote-build.sh` (with `runtime.sh` and `build-manifest.ts`) to the first host over `ssh -o BatchMode=yes`. The host fetches the commit from this host's `origin` URL, installs and builds it once in `~/.cache/nuko-builds/<commit>` (kept for every machine that asks, newest three and anything used in two days), and prints the hash of its manifest: every file's SHA-256 and executable bit and every symlink's target.

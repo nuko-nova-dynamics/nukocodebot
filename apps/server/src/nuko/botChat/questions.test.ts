@@ -297,6 +297,58 @@ it.effect("a Stop while a refused answer waits leaves it for Send again", () =>
   }).pipe(Effect.provide(chatLayer())),
 );
 
+it.effect("an answer given while a refused one waits for background work goes after it", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const { world, delivery: make, sent } = refusedWorld(chat);
+    const delivery = yield* make;
+    const answered = Effect.fnUntraced(function* (text: string) {
+      const questionId = yield* ask(chat, text);
+      yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+      yield* delivery.reconcile;
+      yield* TestClock.adjust(1);
+      return questionId;
+    });
+    const first = yield* answered("Deploy it?");
+    const second = yield* answered("Tidy the labels?");
+    world.working = false;
+    yield* delivery.reconcile;
+    yield* delivery.reconcile;
+    assert.deepStrictEqual(sent(), [
+      nukoQuestionAnswerMessageId(first, 0),
+      nukoQuestionAnswerMessageId(first, 1),
+      nukoQuestionAnswerMessageId(second, 0),
+    ]);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("a yes that waits for its own turn does not hold back a later no", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const { delivery: make, sent } = refusedWorld(chat);
+    const delivery = yield* make;
+    const yes = yield* ask(chat, "Deploy it?");
+    yield* delivery.answer({
+      threadId: botId,
+      questionId: yes,
+      answer: { option: 0 },
+      client: "web",
+    });
+    yield* chat.delivery.openOwnTurn(yes);
+    yield* delivery.reconcile;
+    yield* TestClock.adjust(1);
+    const no = yield* ask(chat, "Go on with it?");
+    yield* delivery.answerAsBot({
+      threadId: botId,
+      questionId: no,
+      answer: { option: 1 },
+      answeredBy: { botThreadId: ThreadId.make("bot-chief"), name: "Chief" },
+    });
+    yield* delivery.reconcile;
+    assert.include(sent(), nukoQuestionAnswerMessageId(no, 0));
+  }).pipe(Effect.provide(chatLayer())),
+);
+
 // The web client showed every card twice: the stored result is the raw MCP result, not the
 // compacted copy clients read, so the server missed the card and drew it above the composer too.
 it.effect("a card whose stored tool result exists stays in the chat, and moves up on rewind", () =>

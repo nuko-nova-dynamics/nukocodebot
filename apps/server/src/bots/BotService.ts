@@ -121,6 +121,7 @@ import {
   JOIN_COMMAND_PREFIX,
   makeBotWakeBatch,
   type WakeBatch,
+  WITHDRAW_COMMAND_PREFIX,
 } from "../nuko/botWakeBatch.ts"; // nuko:
 import { nukoWaitingUpdate } from "../nuko/waitingUpdate.ts";
 import { type WorkerRun, workerRunTold } from "../nuko/workerRunTold.ts";
@@ -286,13 +287,8 @@ export class BotService extends Context.Service<
   }
 >()("t3/bots/BotService") {}
 
-const escapeId = (threadId: ThreadId) =>
-  threadId.replace(
-    /[^A-Za-z0-9_-]/gu,
-    (char) => `~${char.codePointAt(0)!.toString(16).padStart(2, "0")}`,
-  );
-
-export const memoryFolderName = (threadId: ThreadId) => `thread-${escapeId(threadId)}`; // nuko:
+import { memoryFolderName } from "../nuko/memoryFolder.ts"; // nuko:
+export { memoryFolderName };
 const NOTE_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 
 const WatchesFile = Schema.fromJsonString(
@@ -1093,6 +1089,21 @@ const make = Effect.gen(function* () {
         yield* wakeBatch.split(batch.id);
       } else skip.add(batch.keys[0]!);
     }
+  });
+
+  const tellFailedAgain = Effect.fn("BotService.tellFailedAgain")(function* (now: number) {
+    for (const { botThreadId, batchId, heldRunId, tries } of yield* wakeBatch.toTellAgain(now))
+      yield* Effect.gen(function* () {
+        if (!(yield* wakeable(botThreadId))) return;
+        if (heldRunId !== null)
+          yield* threads.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make(`${WITHDRAW_COMMAND_PREFIX}${batchId}`),
+            threadId: botThreadId,
+            runId: heldRunId,
+          });
+        yield* wakeBatch.tellAgain(batchId, tries);
+      }).pipe(Effect.ignoreCause({ log: true }));
   });
 
   // nuko: a batch-watched worker's successful end waits for the rest of its batch. Its last end,
@@ -2225,6 +2236,7 @@ const make = Effect.gen(function* () {
       function* () {
         const now = yield* Clock.currentTimeMillis;
         yield* wakeBatch.overdue(now - BATCH_WATCH_HOLD_MS);
+        yield* tellFailedAgain(now);
         for (const botThreadId of yield* wakeBatch.due(now - wakeWindowMs)) {
           yield* flushWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
         }

@@ -283,6 +283,7 @@ function scrollViewportOf(element: HTMLElement | null): HTMLElement | null {
  */
 export function NukoBotRoster(props: {
   roster: NukoRoster<Bot>;
+  whole?: NukoRoster<Bot>;
   canEdit: boolean;
   render: NukoRosterRender;
   /** Rows after the list (standby copies, New Bot). */
@@ -293,7 +294,7 @@ export function NukoBotRoster(props: {
   speaking?: ReadonlySet<string>;
 }) {
   const gt = useGT();
-  const { roster, canEdit, teams, speaking = NOBODY } = props;
+  const { roster, whole = roster, canEdit, teams, speaking = NOBODY } = props;
   const tiles = teams === undefined;
   const asking = (entries: ReadonlyArray<Entry>) =>
     entries.filter((entry) => speaking.has(entry.key));
@@ -310,16 +311,16 @@ export function NukoBotRoster(props: {
   const activeCanReorderRef = useRef(false);
 
   const containers = new Map<string, ReadonlyArray<Entry>>([
-    [PINNED, roster.pinned],
-    ...roster.sections.map((section) => [sectionContainer(section.id), section.entries] as const),
-    [UNASSIGNED, roster.unassigned],
+    [PINNED, whole.pinned],
+    ...whole.sections.map((section) => [sectionContainer(section.id), section.entries] as const),
+    [UNASSIGNED, whole.unassigned],
   ]);
   const containerOf = new Map<string, string>();
   for (const [container, entries] of containers) {
     for (const entry of entries) containerOf.set(entry.key, container);
   }
   const entryOf = (key: string) =>
-    [...containers.values(), roster.hidden].flat().find((entry) => entry.key === key);
+    [...containers.values(), whole.hidden].flat().find((entry) => entry.key === key);
   const teamEntries: ReadonlyArray<NukoTeamEntry<Bot>> =
     teams === undefined
       ? []
@@ -512,7 +513,7 @@ export function NukoBotRoster(props: {
     const from = containerOf.get(key);
     if (entry === undefined || from === undefined) return;
     if (to === PINNED) {
-      const row = roster.pinned.filter((item) => item.depth === 0);
+      const row = whole.pinned.filter((item) => item.depth === 0);
       const pinned = row.map((item) => item.key).filter((k) => k !== key);
       const ordered = [...pinned.slice(0, index), key, ...pinned.slice(index)];
       const keysById = new Map<string, string | null>(

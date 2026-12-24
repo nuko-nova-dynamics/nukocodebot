@@ -23,6 +23,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 import { nukoHolderOf } from "../nuko/heldReports.ts"; // nuko:
 import { nukoChatOwnedSources } from "../nuko/nukoChatRunIds.ts";
+import { nukoWithholdPrivateWake } from "../nuko/privateTurn.ts"; // nuko:
 import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -329,6 +330,7 @@ export const layer = Layer.effectDiscard(
             threadId: request.threadId,
             ordinal: projection.messages.length + 1,
           }));
+        yield* nukoWithholdPrivateWake(sql, projection.thread, messageId, sources); // nuko:
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
         const nukoHolder = yield* nukoHolderOf(sql, request); // nuko:
         const dispatch = threads

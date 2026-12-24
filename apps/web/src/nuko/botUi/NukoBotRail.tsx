@@ -133,11 +133,11 @@ export function NukoBotRail() {
   const routeThreadId = useParams({ strict: false, select: (params) => params.threadId });
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const botGroups = groupBots(shells);
-  const { lead, arranged: roster, order } = useBotList(botGroups.bots);
   const conversations = useNukoConversations();
   const asks = useBotAsks();
+  const { leading, arranged: roster, order } = useBotList(botGroups.bots, asks);
   const lost = useLostMachines();
-  const someoneAsks = conversations && asks.size > 0;
+  const someoneAsks = asks.size > 0;
   if (isMobile) return null;
   if (open) return <CollapseHandle onCollapse={() => setOpen(false)} />;
   const hasStopped = (bot: EnvironmentThreadShell) =>
@@ -151,7 +151,7 @@ export function NukoBotRail() {
     ...(conversations ? roster.hidden.filter(speaks) : []),
   ];
   const pinned = [
-    ...(lead === null ? [] : [{ bot: lead, key: botKeyOf(lead), depth: 0 }]),
+    ...leading.map((bot) => ({ bot, key: botKeyOf(bot), depth: 0 })),
     ...roster.pinned,
   ];
   const openBot = (bot: EnvironmentThreadShell) =>

@@ -3819,7 +3819,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     isBot,
   ); // nuko:
   const botFoldedQuestionIds = useBotFoldedQuestionIds(props.environmentId, props.threadId, isBot);
-  const nukoAsksInChat = useNukoLayout().layout === "conversations"; // nuko:
+  const nukoBotsFirst = useNukoLayout().layout === "conversations"; // nuko:
   const botFeedInput: BotFeedInput | null =
     bot === null || threadShell === null
       ? null
@@ -3830,7 +3830,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           chatRunIds: botChatRunIds,
           finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds, // nuko:
           foldedQuestionIds: botFoldedQuestionIds,
-          asksInChat: nukoAsksInChat, // nuko:
+          asksInChat: true, // nuko:
           developerView: props.botDeveloperView === true,
           awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,
           greeting:
@@ -4011,7 +4011,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [androidButtonSize, androidIconSize],
   );
   const screenColor = theme["--color-screen"];
-  const userBubbleColor = nukoTintedBubble(bot, theme, nukoAsksInChat); // nuko: the Bot's color in its chat
+  const userBubbleColor = nukoTintedBubble(bot, theme, nukoBotsFirst); // nuko: the Bot's color in its chat
   const openSkillInstructions = (path: string) => {
     void Haptics.selectionAsync();
     navigation.navigate("ThreadFile", {
@@ -4644,7 +4644,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       </MarkdownImageAvailableWidthContext>
     ) : null;
   };
-  const markdownStyles = nukoBubbleMarkdown(bot, useMarkdownStyles(), theme, nukoAsksInChat); // nuko:
+  const markdownStyles = nukoBubbleMarkdown(bot, useMarkdownStyles(), theme, nukoBotsFirst); // nuko:
   const renderReasoning: RenderReasoning = (text, options) => (
     <AssistantMarkdownContent
       markdown={text}
@@ -5634,7 +5634,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           {nukoRenderFeedEntry(info, {
             // nuko: a Bot's chat as a messaging app
             nukoFeed,
-            nukoAsksInChat,
+            nukoAsksInChat: bot !== null,
             m,
             bot,
             onOpenPeerChat: bot === null ? undefined : onOpenPeerChat,
@@ -5755,7 +5755,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             maintainScrollAtEnd={
               jumpReady || props.sendingWithKeyboard
                 ? false
-                : nukoAsksInChat // nuko: what a Bot asks is the footer, and stays in view as it grows
+                : bot !== null // nuko: what a Bot asks is the footer, and stays in view as it grows
                   ? NUKO_FOLLOW_ASKS
                   : THREAD_FEED_MAINTAIN_SCROLL_AT_END
             }
