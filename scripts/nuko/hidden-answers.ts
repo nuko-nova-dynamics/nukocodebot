@@ -213,8 +213,11 @@ export function hiddenAnswers(
             [turn],
             (run) => {
               const from = cameFrom(run, lookUp);
-              const notices = linksOf(run).unsent.filter((notice) => notice.endsWith(`:${by}`));
-              return [...from, ...notices.map((notice) => notice.slice(0, -by.length - 1))];
+              const named = linksOf(run)
+                .unsent.filter((notice) => notice.endsWith(`:${by}`))
+                .map((notice) => notice.slice(0, -by.length - 1));
+              for (const turn of named) if (linksOf(turn).thread === by) asking.add(turn);
+              return [...from, ...named.filter((turn) => linksOf(turn).thread !== by)];
             },
             (run) => {
               for (const question of linksOf(run).questions)

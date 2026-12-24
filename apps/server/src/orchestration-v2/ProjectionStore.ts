@@ -927,13 +927,6 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     options: ProjectionTimelinePageOptions,
   ) => Effect.Effect<ProjectionTimelinePage, ProjectionStoreV2Error>;
-  /** nuko: the texts a Bot's earlier turns sent an asker by themselves, about one of these runs. */
-  readonly nukoAutomaticReplies: (input: {
-    readonly botThreadId: ThreadId;
-    readonly askerThreadId: ThreadId;
-    readonly askingRunIds: ReadonlyArray<RunId>;
-    readonly exceptRunId: RunId;
-  }) => Effect.Effect<ReadonlyArray<string>, ProjectionStoreV2Error>;
   readonly getMessageCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Bytes of tool output a transcript export is sure to hold, or 0 when it can fit in `limit`. */
   readonly getTranscriptByteFloor: (
@@ -9996,28 +9989,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(controlReadError(threadId)),
       );
 
-    // nuko: such a reply names the asker's runs that wait for it.
-    const nukoAutomaticReplies: ProjectionStoreV2Shape["nukoAutomaticReplies"] = (input) =>
-      sql<{ readonly text: string }>`
-        SELECT json_extract(message.payload_json, '$.text') AS text
-        FROM orchestration_v2_projection_messages AS message
-        WHERE message.thread_id = ${input.askerThreadId}
-          AND message.created_at >= (
-            SELECT MIN(requested_at) FROM orchestration_v2_projection_runs
-            WHERE run_id IN ${sql.in(input.askingRunIds)}
-          )
-          AND message.message_id LIKE 'nuko-bot-reply:%'
-          AND message.message_id NOT LIKE ${`nuko-bot-reply:%${input.exceptRunId}:${input.askerThreadId}`}
-          AND json_extract(message.payload_json, '$.senderThreadId') = ${input.botThreadId}
-          AND EXISTS (
-            SELECT 1 FROM json_each(message.payload_json, '$.nukoAskingRuns') AS asking
-            WHERE json_extract(asking.value, '$.originRunId') IN ${sql.in(input.askingRunIds)}
-          )
-      `.pipe(
-        Effect.map((rows) => rows.map(({ text }) => text)),
-        Effect.mapError(controlReadError(input.askerThreadId)),
-      );
-
     const getMessageCount: ProjectionStoreV2Shape["getMessageCount"] = (threadId) =>
       sql<{
         count: number;
@@ -15125,7 +15096,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRunProviderRecords: readOnReader(getRunProviderRecords),
       getRunCardRecords: readOnReader(getRunCardRecords),
       isNodeStored: readOnReader(isNodeStored),
-      nukoAutomaticReplies: readOnReader(nukoAutomaticReplies), // nuko:
       getMessageCount: readOnReader(getMessageCount),
       getTranscriptByteFloor: readOnReader(getTranscriptByteFloor),
       getSubagentCount: readOnReader(getSubagentCount),

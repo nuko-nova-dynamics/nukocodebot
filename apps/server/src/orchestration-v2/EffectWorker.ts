@@ -792,12 +792,7 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           case "nuko.bot-reply": // nuko:
-            return nukoDeliverBotReply(
-              threads,
-              effect.threadId,
-              effect.request.runId,
-              projectionStore.nukoAutomaticReplies,
-            ).pipe(
+            return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId).pipe(
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({

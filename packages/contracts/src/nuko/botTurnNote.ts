@@ -66,6 +66,7 @@ export const nukoRunVisibilityFields = {
   nukoOwnerJoinedItemId: Schema.optional(TurnItemId),
   nukoOwnerWaits: Schema.optional(Schema.Literal(true)),
   nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
+  nukoMixedWork: Schema.optional(Schema.Literal(true)),
 };
 
 export const nukoBotTurnFields = {
