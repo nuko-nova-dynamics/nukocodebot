@@ -116,6 +116,12 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
           expect(compactText).toContain("Forgotten memory tombstones");
           expect(compactText).toContain("legacy-vps-01");
 
+          for (const other of [
+            "Production API deploys to legacy-vps-01 on port 8443 West.",
+            "Never assume production API deploys to legacy-vps-01 on port 8443.",
+          ]) {
+            expect(yield* clearForgetTombstonesForClaim(botId, other, undefined, sql)).toBe(0);
+          }
           // Explicit re-save clears the tombstone.
           const cleared = yield* clearForgetTombstonesForClaim(
             botId,

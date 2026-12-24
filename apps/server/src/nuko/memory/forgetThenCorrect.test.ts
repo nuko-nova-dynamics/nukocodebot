@@ -15,9 +15,11 @@ const RIGHT = [
   { right: "The staging deploy server is Osprey." },
   { right: "The staging deploy server is Falcon." },
 ];
-const RIGHT_NAMING_WRONG = {
-  right: "The staging deploy server is Osprey (was Falcon and Osprey).",
-};
+const RIGHT_REPEATING_WRONG = [
+  { right: "The staging deploy server is Osprey (was Falcon and Osprey)." },
+  { right: "The staging deploy server is Falcon and Osprey West." },
+  { right: "It is not true that the staging deploy server is Falcon and Osprey." },
+];
 
 afterEach(() => {
   clearRecentRecallsForTest();
@@ -67,7 +69,7 @@ it.live.each(RIGHT)("a forgotten line stays forgotten after '$right' is saved", 
   }),
 );
 
-it.live.each([...RIGHT, RIGHT_NAMING_WRONG])(
+it.live.each([...RIGHT, ...RIGHT_REPEATING_WRONG])(
   "a Bot that forgot the wrong shared line gets '$right'",
   ({ right }) =>
     Effect.gen(function* () {

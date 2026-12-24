@@ -731,20 +731,28 @@ export const isClaimHiddenFromRecall = (
 // Whole tokens with operators kept, so "3000" is not "30001" and "< 500 ms" is not "> 500 ms".
 // List markers go only at the start of a line. Paired bold marks are formatting; inline code
 // keeps its text as written (so a glob's "**" stays) and loses only its backticks.
-const claimTokens = (text: string): ReadonlyArray<string> => {
+const LINE_END = "\u0001";
+const claimWords = (text: string) => {
   const code: Array<string> = [];
   const prose = text
     .split("\n")
     .map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, ""))
-    .join(" ")
+    .join(` ${LINE_END} `)
     .replace(/`([^`]*)`/gu, (_span, inner: string) => `\u0000${code.push(inner) - 1}\u0000`)
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/gu, "$1")
     .replace(/`/gu, "")
     .replace(/\u0000(\d+)\u0000/gu, (_slot, index: string) => code[Number(index)] ?? "");
-  return exactClaimKey(prose)
-    .split(" ")
-    .map((token) => token.replace(/^[("'“”‘’[]+|[.,;:!?)"'“”‘’\]]+$/gu, ""))
-    .filter((token) => token !== "");
+  const tokens: Array<string> = [];
+  const clauseEnds = new Set<number>();
+  for (const word of exactClaimKey(prose).split(" ")) {
+    if (word === LINE_END || /^[([\-–—]/u.test(word)) clauseEnds.add(tokens.length - 1);
+    const token = word.replace(/^[("'“”‘’[]+|[.,;:!?)"'“”‘’\]]+$/gu, "");
+    if (token === "" || token === LINE_END) continue;
+    tokens.push(token);
+    if (/[.,;:!?)\]]["'“”‘’)\]]*$/u.test(word)) clauseEnds.add(tokens.length - 1);
+  }
+  clauseEnds.add(tokens.length - 1);
+  return { tokens, clauseEnds };
 };
 
 const containsRun = (tokens: ReadonlyArray<string>, run: ReadonlyArray<string>): boolean => {
@@ -753,6 +761,23 @@ const containsRun = (tokens: ReadonlyArray<string>, run: ReadonlyArray<string>):
   }
   return false;
 };
+
+const NEGATION = /^(?:not|no|never|without|nor|cannot|nunca|jamás|\p{L}+n't)$/u;
+
+const statesSentence = (
+  { tokens, clauseEnds }: ReturnType<typeof claimWords>,
+  sentence: ReadonlyArray<string>,
+): boolean =>
+  [...clauseEnds].some((end) => {
+    const start = end - sentence.length + 1;
+    if (start < 0 || !sentence.every((token, offset) => tokens[start + offset] === token)) {
+      return false;
+    }
+    for (let before = start - 1; before >= 0 && !clauseEnds.has(before); before -= 1) {
+      if (NEGATION.test(tokens[before]!)) return false;
+    }
+    return true;
+  });
 
 const symbolTokens = (tokens: ReadonlyArray<string>): string =>
   tokens
@@ -767,7 +792,8 @@ const readOnce = <A>(read: (text: string) => A) => {
     return last.value;
   };
 };
-const tokensOf = readOnce(claimTokens);
+const wordsOf = readOnce(claimWords);
+const tokensOf = (text: string) => wordsOf(text).tokens;
 const symbolsOf = readOnce((text) => symbolTokens(tokensOf(text)));
 const factsOf = readOnce((text) => factWords(stripMemoryEnvelope(stripRecallMetaSuffix(text))));
 const scopeOf = readOnce((text) => normalizeMemoryScope(parseScopedMemory(text).scope));
@@ -778,6 +804,7 @@ const readClaims = new WeakMap<
     readonly tokens: ReadonlyArray<string>;
     readonly symbols: string;
     readonly facts: ReadonlyArray<string>;
+    readonly isSentence: boolean;
   }
 >();
 const claimOf = (rule: MemoryControlRule) => {
@@ -786,8 +813,12 @@ const claimOf = (rule: MemoryControlRule) => {
   const kept = rule.rawClaim || rule.normalizedClaim;
   const mayEndInsideAWord = kept.length >= CLAIM_LIMIT;
   const text = mayEndInsideAWord ? kept.replace(/\s\S*$/u, "") : kept;
-  const tokens = claimTokens(text);
-  const claim = { tokens, symbols: symbolTokens(tokens), facts: factsOf(text) };
+  const { tokens } = claimWords(text);
+  const isSentence =
+    !mayEndInsideAWord &&
+    tokens.length >= 4 &&
+    /[.!?]$/u.test(stripMemoryEnvelope(stripRecallMetaSuffix(text)));
+  const claim = { tokens, symbols: symbolTokens(tokens), facts: factsOf(text), isSentence };
   readClaims.set(rule, claim);
   return claim;
 };
@@ -797,12 +828,13 @@ const claimOf = (rule: MemoryControlRule) => {
  * be the right fact ("the server is Osprey (was Falcon)"), so it neither counts nor is hidden.
  */
 function statesClaim(rule: MemoryControlRule, candidateText: string): boolean {
-  const { tokens: claim, symbols, facts } = claimOf(rule);
+  const { tokens: claim, symbols, facts, isSentence } = claimOf(rule);
   const candidate = tokensOf(candidateText);
   if (claim.length === 0) return false;
+  if (isSentence && statesSentence(wordsOf(candidateText), claim)) return true;
   // A forgotten word such as "alarm" is too short to hide every line that has it.
   const longEnough = rule.normalizedClaim.length >= 10 || claim.length === candidate.length;
-  if (longEnough && containsRun(candidate, claim)) return true;
+  if (!isSentence && longEnough && containsRun(candidate, claim)) return true;
   return (
     facts.length > 0 &&
     symbols === symbolsOf(candidateText) &&
