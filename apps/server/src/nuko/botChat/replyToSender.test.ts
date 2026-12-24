@@ -222,6 +222,43 @@ describe("Bot reply delivery gaps", () => {
     },
   );
 
+  it.effect('reminds a Bot that resumed after an "on it" to send its answer itself', () => {
+    const asked = fromBot(chief, {
+      nukoAskingRuns: [{ botThreadId: chief, originRunId: RunId.make("run-nico-1") }],
+    });
+    const other = fromBot(peer, { id: MessageId.make("ask-peer") });
+    const { threads, sent, toldBot } = world({
+      messages: [asked, other, continuePrompt, answer("Refused.", "message-final", continued)],
+      runs: [
+        { id: runId, status: "interrupted", userMessageId: ask },
+        {
+          id: continued,
+          status: "completed",
+          userMessageId: continuePrompt.id,
+          restartContinuationOfRunId: runId,
+        },
+      ],
+      toolCalls: [
+        { type: "user_message", messageId: asked.id, ordinal: 0 },
+        { type: "user_message", messageId: other.id, ordinal: 1 },
+        {
+          toolName: "t3_thread_send",
+          input: { threadId: chief, message: "On it." },
+          ordinal: 2,
+        },
+        { type: "assistant_message", messageId: "message-final", runId: continued, ordinal: 9 },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads, continued);
+      assert.deepStrictEqual(
+        sent.map((send) => send.threadId),
+        [peer],
+      );
+      assert.isTrue(toldBot.some((note) => note.text.includes(`(threadId ${chief})`)));
+    });
+  });
+
   it.effect("#66 orders same-time answer segments by turn item ordinal", () => {
     const second = answer("Second.", "message-a");
     const first = answer("First.", "message-z");

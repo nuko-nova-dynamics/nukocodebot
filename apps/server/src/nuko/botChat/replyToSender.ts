@@ -742,10 +742,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))
         return;
       const onlySaysTheTurnEnded = reply === undefined && !stillWorking;
-      if (onlySaysTheTurnEnded && messagedSinceAsked(asker)) return;
+      const needsNoNotice = onlySaysTheTurnEnded && messagedSinceAsked(asker);
       const answered = textFor(asker, reply, progress);
       if (asker.environmentId !== undefined) {
         if (shared) yield* tellBotUnsent(asker);
+        if (needsNoNotice) return;
         return yield* deliverLinked(asker, answered, withheld);
       }
       const recipientId = asker.threadId;
@@ -767,6 +768,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       // watches, so an answer pushed after each of their messages would only repeat itself.
       if (!nukoIsBot(recipient) && recipient.groupedUnderThreadId === bot.id) return;
       if (withheld) yield* tellBotUnsent(asker, askingRuns);
+      if (needsNoNotice) return;
       // Installed iPhone apps show the answer live by this prefix. The owner can join the turn that
       // asked between two tries, so a sent answer is looked for under both ids.
       const relayed =
