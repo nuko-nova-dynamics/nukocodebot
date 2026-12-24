@@ -808,6 +808,7 @@ export function withMessageSenderNote(
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+    readonly nukoOwnWorker?: true | undefined; // nuko: the reading Bot launched the sender
     readonly nukoAnswerBy?: "reply" | "tool" | undefined; // nuko:
   },
   text: string,
@@ -4202,6 +4203,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     text: Schema.String,
+    nukoNotification: Schema.optional(OrchestrationV2Notification), // nuko: only the server extends its own waiting notice
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
   }),

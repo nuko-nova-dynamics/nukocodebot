@@ -5,6 +5,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  withMessageSenderNote,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -19,6 +20,7 @@ import {
   makeBotRelaySyncer,
   nukoPeerBotRelayAction,
 } from "./botRelay.ts";
+import { NukoLinkedBotReplyHolder } from "./botChat/linkedReply.ts";
 import { nukoLinkedWorkerOrigin } from "./botTurnNote.ts";
 import {
   home,
@@ -39,6 +41,58 @@ import {
 } from "./botRelay.testkit.ts";
 
 describe("one-way peer Bot relay", () => {
+  it.effect("tells the Bot how to answer its own worker, also over a one-way link", () =>
+    Effect.gen(function* () {
+      const read: Array<string> = [];
+      const deliver = (senderThreadId: ThreadId) =>
+        deliverRelayedBotMessage(
+          {
+            homeEnvironmentId: home,
+            bots: { isBot: () => Effect.succeed(true) },
+            threads: {
+              getThreadShell: () =>
+                Effect.succeed({
+                  ...liveThreadShell(nicoId),
+                  botConfig: { enabled: true as const, muteChildren: true },
+                }),
+              getThreadRecords: () =>
+                Effect.succeed({ runs: [], messages: [], turnItems: [] } as never),
+              sendToThread: (input) => {
+                read.push(withMessageSenderNote(input, input.text));
+                return Effect.succeed({} as never);
+              },
+            },
+          },
+          { environmentId: buildBox, label: "build-box", access: "full-access" },
+          new Set([workerId, unwatchedWorkerId]),
+          {
+            id: `msg-${senderThreadId}`,
+            botThreadId: nicoId,
+            botName: "Nico",
+            senderThreadId,
+            senderTitle: "Worker",
+            senderRuntimeMode: "full-access",
+            senderInteractionMode: "default",
+            message: "Which box?",
+            mode: "auto",
+            createdAt: 1_700_000_000_000,
+          },
+        );
+      const holder = yield* NukoLinkedBotReplyHolder;
+      holder.ownsLinkedWorker = (_bot, environmentId, threadId) =>
+        Effect.succeed(environmentId === buildBox && threadId === workerId);
+      yield* Effect.andThen(deliver(workerId), deliver(unwatchedWorkerId)).pipe(
+        Effect.ensuring(Effect.sync(() => delete holder.ownsLinkedWorker)),
+      );
+      assert.lengthOf(read, 2);
+      assert.include(
+        read[0],
+        `send it with t3_thread_send (threadId "${workerId}", environmentId "${buildBox}").]`,
+      );
+      assert.notInclude(read[1], "closing text");
+    }),
+  );
+
   it.effect(
     "enforces home-side sender authorization, non-Bot target protection, and peer session isolation",
     () =>
