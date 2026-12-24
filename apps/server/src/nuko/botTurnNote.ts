@@ -630,7 +630,7 @@ const nukoIsAttestedOwnerBotMessage = (
  * notice or a system notification without peer-authored reply content). Peer Bot reply bodies
  * (`nuko-bot-reply:...`), MCP messages, guest messages, and group messages never qualify.
  */
-const isServerNoticeMessage = (
+export const isServerNoticeMessage = (
   message: Pick<
     OrchestrationV2ConversationMessage,
     | "id"

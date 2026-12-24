@@ -108,7 +108,7 @@ interface SendOptions {
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly createdBy?: "user" | "agent";
-  readonly creationSource?: "web" | "mcp" | "provider" | "server";
+  readonly creationSource?: "web" | "mobile" | "mcp" | "provider" | "server"; // nuko:
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly deliveryIntent?: "auto" | "steer" | "restart";
