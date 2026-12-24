@@ -408,6 +408,27 @@ it.effect("3. accepts only what the server classifies, and hands the rest to Ale
   }),
 );
 
+it.effect(
+  "never accepts a forced push to a shared branch, and is told what to answer the worker",
+  () =>
+    Effect.gen(function* () {
+      const world = makeWorld();
+      world.pending(workerId, [command("req-push", "git push --force origin main")], botId);
+      const listed = yield* world.asBot(nukoApprovalActions.list());
+      expect(listed.approvals[0]).toMatchObject({
+        decisions: ["decline"],
+        onlyOwner: expect.stringContaining("Use a revert or a new branch"),
+      });
+      const refused = yield* Effect.flip(
+        respond(world, { requestId: "req-push", decision: "accept" }),
+      );
+      expect(refused.code).toBe("capability_denied");
+      expect(questionsOf(world)[0]?.question).toContain("rewrites the history of a shared branch");
+      expect(questionsOf(world)[0]?.question).not.toContain("Decline it");
+      expect(world.dispatched.some((sent) => sent.type === "runtime-request.respond")).toBe(false);
+    }),
+);
+
 it.effect("4. once it asks Alex, the request is his: the Bot may decline, never accept", () =>
   Effect.gen(function* () {
     const world = makeWorld();
