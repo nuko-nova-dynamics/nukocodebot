@@ -862,6 +862,77 @@ it.effect("an Ask-first rule beats an Allow rule: the approval is Alex's", () =>
   }),
 );
 
+it.effect("puts an accept only Alex may give on his list for a linked worker too", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const remote = EnvironmentId.make("env-remote");
+    const accept = (world: ReturnType<typeof makeWorld>, requestId: string) =>
+      world
+        .asBot(
+          nukoApprovalActions.respond({
+            action: "respond",
+            environmentId: remote,
+            threadId: workerId,
+            requestId: RuntimeRequestId.make(requestId),
+            decision: "accept",
+          }),
+        )
+        .pipe(
+          Effect.provide(
+            Layer.mock(PeerForwarding)({
+              call: (_scope, _tool, _environment, params) =>
+                world.asPeer(nukoPeerApprovalAction(params as never)) as never,
+            }),
+          ),
+        );
+    const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true);
+    world.pending(
+      workerId,
+      [
+        command("secret", "cat /code/other/.env"),
+        command("app", "Allow this app?", { kind: "mcp-elicitation" }),
+        command("tests", "vp test run"),
+        command("push", "vp test run --push"),
+      ],
+      botId,
+    );
+    world.watches.set(botId, [
+      {
+        threadId: workerId,
+        environmentId: remote,
+        reason: "launched",
+        addedAt: DateTime.formatIso(at),
+      },
+    ]);
+    expect((yield* Effect.flip(accept(world, "secret"))).code).toBe("capability_denied");
+    expect(questionsOf(world)).toMatchObject([
+      {
+        environmentId: remote,
+        threadId: workerId,
+        requestId: "secret",
+        question: expect.stringMatching(
+          /^Fix flaky tests wants to run `cat \/code\/other\/\.env`\..* Allow it\? Yes \/ No$/u,
+        ),
+      },
+    ]);
+    expect((yield* Effect.flip(accept(world, "secret"))).code).toBe("capability_denied");
+    yield* Effect.flip(accept(world, "app"));
+    expect(yield* accept(world, "tests")).toEqual({ answered: true });
+    expect(questionsOf(world).map((question) => question.requestId)).toEqual(["secret"]);
+
+    const bot = world.shells.get(botId)!;
+    bot.botConfig = {
+      ...bot.botConfig!,
+      approvalRules: [rule("push", "ask", "Anything that pushes")],
+    };
+    const model = fakeModel(() => Effect.succeed(answers({ push: "yes" })));
+    expect((yield* Effect.flip(model.provide(accept(world, "push")))).code).toBe(
+      "capability_denied",
+    );
+    expect(questionsOf(world).map((question) => question.requestId)).toEqual(["secret", "push"]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("a failed, slow or unreadable rule check asks Alex instead of approving", () =>
   Effect.gen(function* () {
     for (const [index, answer] of [

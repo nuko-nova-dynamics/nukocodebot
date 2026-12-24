@@ -850,6 +850,30 @@ const changeQuestions = (
 ) =>
   nukoChangeApprovalQuestions(openQuestions(botId), (next) => saveQuestions(botId, next), change);
 
+const handToOwner = Effect.fn("Nuko.handApprovalToOwner")(function* (
+  botId: ThreadId,
+  approval: Pick<Approval, "environmentId" | "threadId" | "requestId" | "title"> & {
+    readonly action?: string | undefined;
+  },
+  reason: string,
+) {
+  const { environmentId, threadId, requestId, title } = approval;
+  const action = approval.action?.split("\n")[0]?.trim();
+  const question: NukoApprovalQuestion = {
+    ...(environmentId === undefined ? {} : { environmentId }),
+    threadId,
+    requestId,
+    question: clip(
+      `${title} wants to ${action ? `run \`${action}\`` : "do something"}. ${reason} Allow it? Yes / No`,
+      NUKO_APPROVAL_QUESTION_MAX_CHARS - 20,
+    ),
+    askedAt: DateTime.formatIso(yield* DateTime.now),
+  };
+  return yield* changeQuestions(botId, (open) =>
+    isOpen(open, requestId) ? open : withQuestion(open, question),
+  );
+});
+
 const firstTask = Effect.fn("Nuko.approvalTask")(function* (worker: OrchestrationV2ThreadShell) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const { messages } = yield* threads
@@ -999,6 +1023,22 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
       );
   };
   const send = (threadId: ThreadId) => sendWith(threadId, input);
+  const handRefusedToOwner = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    const listed = yield* sendWith(threadId, { action: "list", environmentId, threadId });
+    if (!("approvals" in listed)) return;
+    const refused = listed.approvals
+      .map(withOwnerKeys)
+      .find((approval) => approval.requestId === requestId);
+    if (refused?.askedOwner === undefined) return;
+    yield* handToOwner(
+      botId,
+      { ...refused, environmentId },
+      refused.onlyOwner ?? refused.askedOwner,
+    );
+  });
   const evaluateLinkedRule = (currentRules: ApprovalRules, approval: Approval) => {
     if (approval.action !== undefined && /\u2026 \(\d+ more characters\)$/u.test(approval.action)) {
       return Effect.succeed({
@@ -1081,6 +1121,7 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
         ) {
           const rule = yield* evaluateLinkedRule(rules, matched);
           if (rule.kind === "ask") {
+            yield* handToOwner(botId, { ...matched, environmentId }, rule.reason);
             return yield* failure(rule.reason, "capability_denied");
           }
         }
@@ -1100,7 +1141,13 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
       const result = yield* sendWith(input.threadId!, input, {
         approvalProjectIds: approvalProjects(latestConfig, environmentId),
         botProjectIds: ownedProjects(latestConfig, environmentId),
-      });
+      }).pipe(
+        Effect.tapError((error) =>
+          error.code === "capability_denied"
+            ? handRefusedToOwner(input.threadId!, requestId).pipe(Effect.ignore({ log: true }))
+            : Effect.void,
+        ),
+      );
       yield* changeQuestions(botId, (open) =>
         open.filter(
           (question) =>
@@ -1295,18 +1342,15 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
       }
       // An Ask-first rule hands it to the owner at once, with the rule as the reason.
       if (pluginSecrets === undefined && rule.kind === "ask" && asked === undefined) {
-        const what = item?.prompt?.split("\n")[0]?.trim();
-        const question = {
-          threadId: worker!.id,
-          requestId: request.id,
-          question: clip(
-            `${worker!.title} wants to ${what ? `run \`${what}\`` : "do something"}. ${rule.reason} Allow it? Yes / No`,
-            NUKO_APPROVAL_QUESTION_MAX_CHARS - 20,
-          ),
-          askedAt: DateTime.formatIso(yield* DateTime.now),
-        };
-        questions = yield* changeQuestions(botId, (open) =>
-          isOpen(open, request.id) ? open : withQuestion(open, question),
+        questions = yield* handToOwner(
+          botId,
+          {
+            threadId: worker!.id,
+            requestId: request.id,
+            title: worker!.title,
+            action: item?.prompt,
+          },
+          rule.reason,
         );
         asked = questions.find(
           (open) =>
@@ -1443,20 +1487,15 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
         "capability_denied",
       );
     }
-    const action = item?.prompt?.split("\n")[0]?.trim();
-    const askedAt = DateTime.formatIso(yield* DateTime.now);
-    const after = yield* changeQuestions(botId, (open) =>
-      isOpen(open, request.id)
-        ? open
-        : withQuestion(open, {
-            threadId: worker.id,
-            requestId: request.id,
-            question: clip(
-              `${worker.title} wants to ${action ? `run \`${action}\`` : "do something"}. ${verdict.reason} Allow it? Yes / No`,
-              NUKO_APPROVAL_QUESTION_MAX_CHARS - 20,
-            ),
-            askedAt,
-          }),
+    const after = yield* handToOwner(
+      botId,
+      {
+        threadId: worker.id,
+        requestId: request.id,
+        title: worker.title,
+        action: item?.prompt,
+      },
+      verdict.reason,
     );
     return yield* failure(
       isOpen(after, request.id)

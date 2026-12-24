@@ -264,6 +264,9 @@ it("leaves a worker's approval to its Bot's chat, unless the worker is on anothe
   expect(asks(null)).toBe(true);
   expect(asks(shell("near", { under: "scout" }))).toBe(true);
   expect(asks(shell("far", { environment: MAC, under: "scout" }))).toBe(false);
+  const thread = scopeThreadRef(MAC, ThreadId.make("far"));
+  const unreached = item(scout, "approval", "2026-11-01T14:00:00.000Z");
+  expect(deskChatShowsItem({ ...unreached, work: { id: "w", title: "Far", thread } })).toBe(false);
 });
 
 describe("buildMovingNow", () => {

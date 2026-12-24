@@ -501,7 +501,11 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     return attempted.has(taken.item) ? ("attempted" as const) : ("queued" as const);
   });
 
-  const enqueue = Effect.fn("NukoMemory.outbox")(function* (key: K, items: ReadonlyArray<T>) {
+  const enqueue = Effect.fn("NukoMemory.outbox")(function* (
+    key: K,
+    items: ReadonlyArray<T>,
+    ifDropped: "lost" | "learned again" = "learned again",
+  ) {
     if (store === undefined && shared !== undefined) yield* attach(shared);
     const outbox = outboxFor(key);
     // Queued and evicted with no yield between, so a send never takes an item being evicted.
@@ -509,7 +513,11 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
       if (accepted.has(item.id) || outbox.entries.some((entry) => entry.item.id === item.id)) {
         continue;
       }
-      outbox.entries.push({ item, seq: nextSeq++, saved: false });
+      const protectedItems = [...outboxes.values()]
+        .flatMap(({ entries }) => entries)
+        .filter((entry) => entry.durable === true).length;
+      const durable = ifDropped === "lost" && protectedItems < totalLimit;
+      outbox.entries.push({ item, seq: nextSeq++, saved: false, ...(durable ? { durable } : {}) });
     }
     yield* sync(evict(key));
     if (!outbox.holding) yield* drain(key, outbox);
