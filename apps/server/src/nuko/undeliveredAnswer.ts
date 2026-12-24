@@ -6,11 +6,10 @@ import type { SqlClient } from "effect/sql/SqlClient";
 
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 import type { NukoLinkedBotReply } from "./botChat/linkedReply.ts";
-import { nukoWaitsInPausedQueue } from "./pausedQueue.ts";
 
 type Threads = Pick<
   ThreadManagementServiceShape,
-  "getThreadShell" | "getThreadRecords" | "sendToThread"
+  "getThreadShell" | "getThreadRecords" | "dispatch"
 >;
 
 const SUMMARY = "Your answer may not have arrived";
@@ -24,11 +23,11 @@ const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
     const { runs } = yield* threads.getThreadRecords(botThreadId, ["runs"], {
       runStatuses: ["queued"],
     });
-    const noticeWouldUndoAStop = runs.some(nukoWaitsInPausedQueue);
+    const noticeWouldUndoAStop = runs.some(({ queueHeld }) => queueHeld === true);
     if (noticeWouldUndoAStop) return false;
     const id = `${NOTICE}${key}`;
-    yield* threads.sendToThread({
-      projectId: bot.projectId,
+    yield* threads.dispatch({
+      type: "message.dispatch",
       commandId: CommandId.make(id),
       threadId: botThreadId,
       messageId: MessageId.make(id),
@@ -37,7 +36,7 @@ const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
       createdBy: "agent",
       creationSource: "server",
       notification: { source: { kind: "system" }, outcome: "updated", summary: SUMMARY },
-      mode: "queue",
+      dispatchMode: { type: "queue_after_active" },
     });
     return true;
   },

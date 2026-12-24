@@ -95,9 +95,12 @@ describe("a Bot whose answer cannot be delivered", () => {
     ),
   );
 
-  it.effect("#320 hears it only after its own stopped queue goes on", () =>
+  it.effect.each([
+    { hold: "Stop", marks: "{}" },
+    { hold: "a restart", marks: '{"nukoHeldByRestart":true}' },
+  ])("#320 hears it only after its own queue goes on, held by $hold", ({ hold, marks }) =>
     asksAndHears(
-      "stopped",
+      hold,
       takesNoMessage("nuko-bot-reply:"),
       answers(reader, "Friday works."),
       triesAll,
@@ -108,6 +111,13 @@ describe("a Bot whose answer cannot be delivered", () => {
       Story.succeed(Provider.interruptTurn),
       Story.emit(Provider.turnInterrupted(reader)),
       Story.advance("1 second"),
+      sql(
+        `the message is held by ${hold}`,
+        (sql) => sql`
+          UPDATE orchestration_v2_projection_runs
+          SET payload_json = json_patch(payload_json, ${marks}) WHERE status = 'queued'
+        `,
+      ),
       looksForLostAnswers,
       Story.advance("1 second"),
       assertHears(),
