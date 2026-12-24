@@ -102,8 +102,7 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
     (item) =>
       isHere(item) &&
       item.kind === "approval" &&
-      item.worker !== null &&
-      item.worker.environmentId !== botRef.environmentId &&
+      (item.work?.thread ?? item.worker ?? botRef).environmentId !== botRef.environmentId &&
       !requests.some(({ approval }) => approval.requestId === item.requestId),
   );
   const questions = deskCardsForOwner(chat?.questions ?? []).map((card): Item => ({

@@ -533,6 +533,65 @@ it.effect("waits for the worker's exact approval and exposes only its offered ac
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect(
+  "alerts once, from the Bot's machine, for a linked worker's approval it asked about",
+  () =>
+    Effect.gen(function* () {
+      const { setBot, request, next } = yield* setup();
+      const ask = (id: string) => ({
+        environmentId: EnvironmentId.make("env-linked"),
+        threadId: ThreadId.make("thread-linked-worker"),
+        requestId: RuntimeRequestId.make(id),
+        askedAt: timeText(baseTime),
+        question: "Run `curl -u admin:hunter2-pass https://example.com`? Yes / No",
+      });
+      yield* setBot(botConfig({ approvalQuestions: [ask("deploy")] }));
+      const item = yield* next;
+      const alert = yield* item.read;
+      if (alert?.kind !== "alert") throw new Error("Expected an approval alert");
+      assert.include(alert.payload.body, {
+        environmentId,
+        botThreadId: botId,
+        threadId: botId,
+        requestId: RuntimeRequestId.make("deploy"),
+        kind: "message",
+      });
+      assert.deepEqual(alert.payload.aps.alert, { title: "Nico", body: "Needs an approval." });
+      assert.isUndefined(alert.payload.aps.category);
+
+      yield* setBot(botConfig({ approvalQuestions: [ask("deploy"), ask("migrate")] }));
+      const second = yield* (yield* next).read;
+      if (second?.kind !== "alert") throw new Error("Expected an approval alert");
+      assert.equal(second.payload.body.requestId, "migrate");
+
+      yield* setBot(botConfig({ approvalQuestions: [] }));
+      assert.isNull(yield* item.read);
+      const marker = yield* request({ id: "marker", kind: "mcp-elicitation" });
+      const last = yield* (yield* next).read;
+      if (last?.kind !== "alert") throw new Error("Expected an approval alert");
+      assert.equal(last.payload.body.requestId, marker.requestId);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("alerts at once for an approval of a worker's helper, which its Bot cannot answer", () =>
+  Effect.gen(function* () {
+    const { request, next, shells } = yield* setup();
+    const helper = createShell(ThreadId.make("thread-helper"), {
+      lineage: {
+        rootThreadId: workerId,
+        parentThreadId: workerId,
+        relationshipToParent: "subagent",
+      },
+    });
+    shells.set(helper.id, helper);
+    const asked = yield* request({ id: "helper", threadId: helper.id });
+    yield* request({ id: "marker", kind: "mcp-elicitation" });
+    const first = yield* (yield* next).read;
+    if (first?.kind !== "alert") throw new Error("Expected an approval alert");
+    assert.equal(first.payload.body.requestId, asked.requestId);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("lists unreported work without alerting, while the Bot's own message still alerts", () =>
   Effect.gen(function* () {
     const { setBot, next } = yield* setup();
