@@ -32,6 +32,7 @@ import {
   verifyPeerLineageBundleHeader,
   verifyPeerTaskGrantHeader,
 } from "./lineage.ts";
+import { nukoTakesBack } from "../takesBack.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 
 type LaunchCaller =
@@ -93,7 +94,16 @@ export const nukoCardGrantFor = Effect.fn("NukoConstitution.cardGrantFor")(
     const run = yield* nukoCallerRunFor(threads, botThreadId);
     const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
     if (turn === undefined) return undefined;
-    const naming = turn.cardAnswers.filter(({ text }) => namesPullRequest(text, pullRequestUrl));
+    const naming = turn.cardAnswers.filter(
+      (answer) =>
+        namesPullRequest(answer.text, pullRequestUrl) &&
+        !turn.ownerWords.some(
+          (said) =>
+            said.id !== answer.id &&
+            DateTime.toEpochMillis(said.createdAt) >= DateTime.toEpochMillis(answer.createdAt) &&
+            nukoTakesBack(said),
+        ),
+    );
     if (naming.length > 0) return grantFrom(botThreadId, turn.runId, naming);
     if (turn.cardAnswers.some(({ text }) => mayMean(text)))
       yield* nukoOpenAnswersOwnTurn(threads, botThreadId, run);

@@ -1054,6 +1054,15 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       answer: input.answer,
       source: input.client === "ios" || input.client === "android" ? "mobile" : "web",
     });
+    const question = yield* chat.delivery
+      .find(input.questionId)
+      .pipe(Effect.orElseSucceed(() => null));
+    const goesAtOnce =
+      question !== null &&
+      question.mailState === null &&
+      question.sourceState === null &&
+      parseRsiCardSourceKey(question.sourceKey) === null;
+    if (goesAtOnce) yield* quietly(deliver(question), question.questionId);
     yield* lookSoon;
     return recorded;
   });

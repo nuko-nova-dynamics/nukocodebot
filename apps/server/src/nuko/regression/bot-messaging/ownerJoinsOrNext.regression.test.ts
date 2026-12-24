@@ -16,9 +16,11 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { nukoNeedsOwnersTurn } from "../../answersOwnTurn.ts";
 import { nukoIsQuestionAnswerMessage } from "../../botChat/answerMessage.ts";
+import { nukoSubjectKey } from "../../botChat/askSource.ts";
 import * as NukoBotChat from "../../botChat/BotChatService.ts";
 import { makeNukoQuestionDelivery } from "../../botChat/questions.ts";
 import { nukoStopRequestedSince } from "../../botChat/stopHeld.ts";
+import { nukoAttestedTurn, nukoBotTurnOwnerMessage, nukoCallerRunFor } from "../../botTurnNote.ts";
 import { nukoCallerTurn } from "../../callerTurn.ts";
 import {
   nukoCardGrantFor,
@@ -241,7 +243,7 @@ describe("what the owner sends to a busy Bot", () => {
         yield* act({ chat, delivery });
       }).pipe(Effect.provide(layerCards), Effect.scoped),
     );
-  const ownerAnswers = (question: string) =>
+  const ownerAnswers = (question: string, option = 0, subject?: string) =>
     withCards("the owner answers the Bot's card", ({ chat, delivery }) =>
       Effect.gen(function* () {
         const { questionId } = yield* chat.ask({
@@ -249,14 +251,14 @@ describe("what the owner sends to a busy Bot", () => {
           question,
           options: [{ label: "Yes" }, { label: "No" }],
           runId: null,
+          ...(subject === undefined ? {} : { subject: nukoSubjectKey(subject)! }),
         });
         yield* delivery.answer({
           threadId: bot,
           questionId,
-          answer: { option: 0 },
+          answer: { option },
           client: "ios",
         });
-        yield* delivery.reconcile;
       }),
     );
   const ownerAnswersACard = ownerAnswers("Merge it?");
@@ -502,8 +504,11 @@ describe("what the owner sends to a busy Bot", () => {
       joinsWithTheMerge,
       needsTheOwnersTurn(countsNext),
       ownerSends(words),
+      later,
+      assertMerge({ [mine]: merge }),
       joins(new RegExp(words)),
       later,
+      assertMerge({ [mine]: merge }),
       answers(bot, "One done."),
       starts(/already read this answer/),
       later,
@@ -523,6 +528,54 @@ describe("what the owner sends to a busy Bot", () => {
       later,
       assertMerge({ [mine]: "held" }),
     ),
+  );
+
+  // Regression for #404
+  it.effect.each([
+    { name: "a No about something else leaves", subject: theirs, byOwner: true },
+    { name: "a No about the same or an unknown thing cancels", subject: undefined, byOwner: false },
+  ])("#404 $name the yes in the answer's own turn", ({ name, subject, byOwner }) =>
+    story(
+      name,
+      botWorks,
+      ownerAnswers("Create the Bot?", 0, mine),
+      joins(/Create the Bot/),
+      later,
+      needsTheOwnersTurn(countsNext),
+      ownerAnswers("Go on with it?", 1, subject),
+      joins(/Go on with it/),
+      later,
+      answers(bot, "One done."),
+      starts(/already read this answer/),
+      later,
+      assertByOwner(byOwner),
+    ),
+  );
+
+  // Regression for #404
+  it.effect(
+    "#404 is no instruction for mail or a worker in the owner's turn with others in it",
+    () =>
+      story(
+        "card-in-a-shared-turn",
+        ownerWorks,
+        messagesBot(other, bot, "ONE", "steer"),
+        joins(/ONE/),
+        later,
+        ownerAnswersACard,
+        later,
+        withCards("the owner's words are what they typed", () =>
+          Effect.gen(function* () {
+            const threads = yield* ThreadManagementService.ThreadManagementService;
+            const run = (yield* nukoCallerRunFor(threads, bot))!;
+            const said = yield* nukoBotTurnOwnerMessage(threads, bot, run.id, run.enteredAt);
+            assert.equal(said?.text, "Check the deploy");
+            const turn = yield* nukoAttestedTurn(threads, bot, run);
+            assert.lengthOf(turn!.steers, 1);
+            assert.isEmpty(turn!.approvingSteers);
+          }),
+        ),
+      ),
   );
 
   // Regression for #404

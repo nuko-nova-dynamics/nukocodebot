@@ -309,8 +309,7 @@ const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
           behestAgentId(upstreamUrl.origin, signIn),
         )
       : undefined;
-  if (instruction === undefined && body !== undefined && callsATool(body))
-    yield* nukoOpenAnswersOwnTurn(threads, threadId, run);
+  if (body !== undefined && callsATool(body)) yield* nukoOpenAnswersOwnTurn(threads, threadId, run);
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(request.headers)) {
     if (!DROPPED_REQUEST_HEADERS.has(name) && value !== undefined) headers[name] = value;
