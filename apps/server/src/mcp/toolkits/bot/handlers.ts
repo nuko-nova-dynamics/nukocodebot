@@ -119,7 +119,7 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
         ...(want("notes") && files !== undefined ? { notes: files.notes } : {}),
         ...(want("watches") ? { watches: yield* bots.watches(threadId) } : {}),
         ...(want("bots") ? { bots: yield* bots.otherBots(threadId) } : {}),
-        ...(yield* nukoMemoryReadChain(threadId, bots, threads, selected, files?.preferences)), // nuko:
+        ...(yield* nukoMemoryReadChain(threadId, bots, threads, selected)), // nuko:
         ...(want("openQuestions") ? yield* nukoReadOpenQuestions(threadId, bots, threads) : {}), // nuko: open question cards for t3_bot_question_close and chief t3_bot_question_answer
       };
     }),

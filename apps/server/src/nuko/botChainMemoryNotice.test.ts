@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import type * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { nukoMemoryReadChain, nukoNewBotNote } from "./botChain.ts";
+import { nukoMemoryReadChain } from "./botChain.ts";
 
 // This machine may have a memory engine in its env; the test needs one without.
 vi.mock("./memory/config.ts", async (importOriginal) => {
@@ -42,38 +42,4 @@ it.effect("says shared memory is off on a notes-only memory read", () =>
     assert.match(read.sharedMemory ?? "", /^Off on this machine.*t3_bot_note_write/u);
     assert.isUndefined(read.name);
   }).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope)),
-);
-
-it.effect("tells a Bot without instructions what is left to do, and nobody else", () =>
-  Effect.gen(function* () {
-    const note = (
-      preferences: string,
-      reader: ThreadId | undefined,
-      botConfig: Record<string, unknown> = {},
-    ) =>
-      nukoNewBotNote(threadId, preferences, {
-        getThreadShell: () =>
-          Effect.succeed({
-            id: threadId,
-            title: "Bot",
-            lineage: { parentThreadId: null },
-            botConfig: { enabled: true, muteChildren: false, ...botConfig },
-          } as never),
-      }).pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          ...scope,
-          thread: reader === undefined ? undefined : ({ threadId: reader } as never),
-        }),
-        Effect.map(({ newBot }: { readonly newBot?: string }) => newBot),
-      );
-    const fresh = yield* note("\n", threadId);
-    assert.include(fresh, "t3_bot_avatar_set");
-    assert.include(fresh, "what to call you");
-    const picked = yield* note("", threadId, { named: true, avatarPicked: true });
-    assert.include(picked, "t3_bot_preferences_append");
-    assert.notInclude(picked, "t3_bot_avatar_set");
-    assert.notInclude(picked, "what to call you");
-    assert.isUndefined(yield* note("Look after acme/web.", threadId));
-    assert.isUndefined(yield* note("", ThreadId.make("thread:heartbeat-run")));
-  }),
 );
