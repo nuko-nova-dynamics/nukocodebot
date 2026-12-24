@@ -30,12 +30,12 @@ it("lists as open only unsettled top-level threads, from the box's own database"
     const db = new NodeSqlite.DatabaseSync(NodePath.join(home, ".nuko/userdata/statev2.sqlite"));
     db.exec(`
       CREATE TABLE orchestration_v2_projection_threads (thread_id, updated_at, archived_at,
-        deleted_at, active_provider_thread_id, payload_json);
+        deleted_at, active_provider_thread_id, payload_json, created_at);
       CREATE TABLE orchestration_v2_projection_runs (thread_id, status);
       CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id, payload_json);
     `);
     const add = db.prepare(
-      "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'then', ?, NULL, NULL, ?)",
+      "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'then', ?, NULL, NULL, ?, 'then')",
     );
     const lineage = { relationshipToParent: null };
     const threads: Record<string, object> = {

@@ -22,6 +22,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import { transportFailure } from "../../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
   boxSnapshot,
@@ -193,6 +194,7 @@ const harness = Effect.fn(function* (
   instabox: InstaboxClientShape,
   options: {
     readonly launchFails?: boolean;
+    readonly repliesLost?: number;
     readonly runId?: RunId;
     readonly spendStopUsd?: number;
     readonly maxLiveBoxes?: number;
@@ -232,8 +234,10 @@ const harness = Effect.fn(function* (
       forwarded.push({ tool: tool.name, params });
       if (options.launchFails === true)
         return Effect.fail(
-          new OrchestratorMcpFailure({ code: "orchestration_error", message: "no provider" }),
+          new OrchestratorMcpFailure({ code: "provider_unavailable", message: "no provider" }),
         );
+      if (forwarded.length <= (options.repliesLost ?? 0))
+        return Effect.fail(transportFailure.replyLost);
       return Effect.succeed({
         threadId: ThreadId.make("box-thread"),
         link: "t3-thread://box-thread",
@@ -1340,25 +1344,23 @@ it.effect("a git check that does not finish keeps the box, until the box is gone
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect(
-  "a launch whose answer was lost keeps a box with unsaved work instead of deleting it",
-  () =>
-    Effect.gen(function* () {
-      const instabox = fakeInstabox();
-      const { controller, sql, wakes } = yield* harness(
-        gitAnswering(instabox, () => dirtyCheck),
-        { launchFails: true },
-      );
-      yield* controller.launch(request());
-      assert.notInclude(instabox.ops(), "remove");
-      const row = yield* readBox(sql, "box-req-1");
-      assert.equal(row?.state, "failed");
-      assert.isNull(row?.ended_at ?? null);
-      assert.include(row?.last_error ?? "", "kept: deleting it would lose");
-      expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:failed"]);
-      assert.include(wakes[0]?.text ?? "", 'failed at step "launch"');
-      managedBoxes.clear();
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+it.effect("a failed launch keeps a box with unsaved work instead of deleting it", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, wakes } = yield* harness(
+      gitAnswering(instabox, () => dirtyCheck),
+      { launchFails: true },
+    );
+    yield* controller.launch(request());
+    assert.notInclude(instabox.ops(), "remove");
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.state, "failed");
+    assert.isNull(row?.ended_at ?? null);
+    assert.include(row?.last_error ?? "", "kept: deleting it would lose");
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:failed"]);
+    assert.include(wakes[0]?.text ?? "", 'failed at step "launch"');
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("a cut-short box is kept while a thread runs there or starts as it closes", () =>
@@ -1396,6 +1398,147 @@ it.effect("a cut-short box is kept while a thread runs there or starts as it clo
       "changed while it was being closed",
     );
     expect(wakes).toHaveLength(1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const listingThreads = (
+  instabox: ReturnType<typeof fakeInstabox>,
+  threads: () => string | null,
+): InstaboxClientShape => ({
+  ...instabox.client,
+  ssh: fakeSsh((id, command, timeoutMs) => {
+    if (command !== boxThreadsCommand)
+      return instabox.client.ssh(id, loginShell(command), timeoutMs);
+    const listed = threads();
+    return listed === null
+      ? Effect.fail(new InstaboxError({ op: "ssh", message: "connection refused" }))
+      : Effect.succeed({ exitCode: 0, stdout: `${listed}@@THREADSDONE\n` });
+  }),
+});
+
+const startedThere = "mcp:launch:started-there";
+const idleThread = `@@THREAD\t${startedThere}\t2026-12-24T00:00:00.000Z\t0\t1\n`;
+
+it.effect(
+  "a launch whose reply is lost is asked again under its id and told once, as running",
+  () =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      const { controller, forwarded, wakes } = yield* harness(instabox.client, { repliesLost: 2 });
+      const launching = yield* controller.launch(request()).pipe(Effect.forkChild);
+      yield* TestClock.adjust("15 seconds");
+      yield* Fiber.join(launching);
+      expect(forwarded.map((call) => call.params.clientRequestId)).toEqual(
+        Array(3).fill("nuko-box:box-req-1"),
+      );
+      expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:ready"]);
+      assert.notInclude(instabox.ops(), "remove");
+      managedBoxes.clear();
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["the reply never comes", "Nuko restarts first"] as const)(
+  "a thread that started is told and kept with its answer when %s",
+  (lost) =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      const client = listingThreads(instabox, () => idleThread);
+      const first = yield* harness(client, { repliesLost: 99 });
+      const launching = yield* first.controller.launch(request()).pipe(Effect.forkChild);
+      yield* TestClock.adjust(lost === "Nuko restarts first" ? "1 second" : "2 minutes");
+      yield* Fiber.interrupt(launching);
+      managedBoxes.clear();
+      const next = yield* harness(client);
+      yield* next.controller.restore();
+      yield* next.controller.sweep();
+      yield* TestClock.adjust("40 minutes");
+      yield* next.controller.retryCleanups();
+      const wakes = [...first.wakes, ...next.wakes];
+      expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:ready"]);
+      assert.include(wakes[0]?.text ?? "", `threadId "${startedThere}"`);
+      expect(yield* readBox(next.sql, "box-req-1")).toMatchObject({
+        state: "ready",
+        thread_id: startedThere,
+      });
+      assert.isTrue(isManagedBox(boxEnv));
+      assert.notInclude(instabox.ops(), "remove");
+      managedBoxes.clear();
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a launch the box never took is reported once, and its box deleted", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, wakes } = yield* harness(instabox.client, { repliesLost: 99 });
+    const launching = yield* controller.launch(request()).pipe(Effect.forkChild);
+    yield* TestClock.adjust("2 minutes");
+    yield* Fiber.join(launching);
+    yield* controller.retryCleanups();
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:failed"]);
+    assert.include(wakes[0]?.text ?? "", "did not confirm the start in 5 tries");
+    assert.include(instabox.ops(), "remove");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "while the box cannot say whether the thread started, it is neither failed nor gone",
+  () =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      let threads: string | null = null;
+      const { controller, wakes } = yield* harness(
+        listingThreads(instabox, () => threads),
+        { repliesLost: 99 },
+      );
+      const launching = yield* controller.launch(request()).pipe(Effect.forkChild);
+      yield* TestClock.adjust("2 minutes");
+      yield* Fiber.join(launching);
+      expect(wakes.map((wake) => wake.outcome)).toEqual(["unknown"]);
+      threads = idleThread;
+      yield* TestClock.adjust("30 minutes");
+      yield* controller.retryCleanups();
+      expect(wakes.map((wake) => wake.key)).toEqual([
+        "nuko-box:box-req-1:unknown",
+        "nuko-box:box-req-1:ready",
+      ]);
+      assert.notInclude(instabox.ops(), "remove");
+      managedBoxes.clear();
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a thread that appears while its box is being closed keeps the box, open again", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, wakes } = yield* harness(
+      listingThreads(instabox, () => (instabox.ops().includes("close") ? idleThread : "")),
+      { repliesLost: 99 },
+    );
+    const launching = yield* controller.launch(request()).pipe(Effect.forkChild);
+    yield* TestClock.adjust("2 minutes");
+    yield* Fiber.join(launching);
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:ready"]);
+    expect(instabox.ops().slice(-2)).toEqual(["close", "open"]);
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a box task a restart left unrecorded goes on as a thread its parent hears of", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, wakes } = yield* harness(listingThreads(instabox, () => idleThread));
+    yield* cutShortDelegate(instabox, sql);
+    yield* updateBox(sql, "cut", { environment_id: boxEnv, box_url: "https://box.example" });
+    yield* controller.sweep();
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:ready"]);
+    assert.include(wakes[0]?.text ?? "", startedThere);
+    expect(yield* readBox(sql, "cut")).toMatchObject({
+      state: "ready",
+      kind: "launch",
+      parent_thread_id: null,
+      thread_id: startedThere,
+    });
+    assert.notInclude(instabox.ops(), "remove");
+    managedBoxes.clear();
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

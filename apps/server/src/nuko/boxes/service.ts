@@ -421,7 +421,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       readonly threadId: Parameters<typeof threads.getThreadShell>[0];
       readonly key: string;
       readonly text: string;
-      readonly outcome: "completed" | "failed";
+      readonly outcome: "completed" | "failed" | "unknown";
     }) {
       const summary = nukoClip(input.text.split("\n")[0] ?? "", 200);
       const notification = {
@@ -439,7 +439,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
             notification,
             ends: [],
             urgent: true,
-            needsYou: input.outcome !== "completed",
+            needsYou: input.outcome === "failed",
           })
           .pipe(Effect.orElseSucceed(() => false));
         if (woke) return true;

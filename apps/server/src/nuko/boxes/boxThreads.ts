@@ -34,6 +34,7 @@ const rows = db.prepare(\`
       AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1) AS open
   FROM orchestration_v2_projection_threads t
   WHERE t.deleted_at IS NULL
+  ORDER BY t.created_at
 \`).all();
 for (const row of rows) console.log(["@@THREAD", row.id, row.updated, row.busy ? 1 : 0, row.open ? 1 : 0].join("\\t"));
 console.log("@@THREADS" + "DONE");
@@ -42,7 +43,7 @@ console.log("@@THREADS" + "DONE");
 /** The command: the script goes as base64 to `node -`, so no shell quoting touches it. */
 export const boxThreadsCommand = `echo ${btoa(SCRIPT)} | base64 -d | node -`;
 
-/** The threads the command listed, or null when it did not finish. */
+/** The threads the command listed, oldest first, or null when it did not finish. */
 export const parseBoxThreads = (stdout: string): ReadonlyArray<BoxThreadState> | null => {
   const lines = stdout.split("\n").map((line) => line.trim());
   if (!lines.includes("@@THREADSDONE")) return null;
@@ -72,6 +73,9 @@ export const threadsUnchanged = (
   const seen = new Map(before.map((thread) => [thread.threadId, thread.updatedAt]));
   return after.every((thread) => seen.get(thread.threadId) === thread.updatedAt);
 };
+
+export const launchedThread = (threads: ReadonlyArray<BoxThreadState>) =>
+  threads.find((thread) => thread.threadId.startsWith("mcp:launch:"))?.threadId;
 
 export const sharedBox = (threads: ReadonlyArray<BoxThreadState>, ownThreadId: string | null) =>
   threads.some((thread) => thread.open && thread.threadId !== ownThreadId);
@@ -111,14 +115,15 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
     churnArchived: boolean,
     ownThreadId: string | null,
   ) {
+    let threads: ReadonlyArray<BoxThreadState> | null = null;
     const keep = (reason: string, git: BoxGitState | null = null) =>
-      ({ _tag: "keep", reason, lost: git !== null, git }) as const;
+      ({ _tag: "keep", reason, lost: git !== null, git, threads }) as const;
     if (checkpointed && !(yield* onBox(boxId, closeBoxCommand, "@@CLOSED")))
       return keep("the box could not be closed to new work");
     // Git alone cannot see running work: a run or background work on any thread there, side
     // chats included, keeps the box, as does a list that did not finish.
     const listed = yield* threadsOn(boxId);
-    const threads = listed._tag === "Success" ? parseBoxThreads(listed.success.stdout) : null;
+    threads = listed._tag === "Success" ? parseBoxThreads(listed.success.stdout) : null;
     if (threads === null) return keep(`its threads could not be listed (${ended(listed)})`);
     if (threads.some((thread) => thread.busy)) return keep("a thread there is still running");
     const mayBeShared = !checkpointed && ownThreadId !== null;
@@ -142,7 +147,7 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
       if (now === null) return keep(`its threads could not be listed (${ended(again)})`);
       return sharedBox(now, ownThreadId) ? keep("another thread there is still open") : first;
     }
-    if (checkpointed) return { _tag: "remove", reopen: Effect.void, git: first } as const;
+    if (checkpointed) return { _tag: "remove", reopen: Effect.void, git: first, threads } as const;
     const reopen = onBox(boxId, openBoxCommand, "@@OPENED").pipe(
       Effect.flatMap((opened) =>
         opened ? Effect.void : Effect.logWarning("Could not open a Nuko box again.", { boxId }),
@@ -155,8 +160,9 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
       return keep("the box could not be closed to new work");
     }
     const relisted = yield* threadsOn(boxId);
-    const after = relisted._tag === "Success" ? parseBoxThreads(relisted.success.stdout) : null;
-    if (after === null || !threadsUnchanged(threads, after)) {
+    const before = threads;
+    threads = relisted._tag === "Success" ? parseBoxThreads(relisted.success.stdout) : null;
+    if (threads === null || !threadsUnchanged(before, threads)) {
       yield* reopen;
       return keep("a thread there changed while it was being closed");
     }
@@ -165,12 +171,13 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
       yield* reopen;
       return last;
     }
-    return { _tag: "remove", reopen, git: last } as const;
+    return { _tag: "remove", reopen, git: last, threads } as const;
   });
 
   /**
    * `churnArchived`: the caller writes the returned git state to an archive before removal.
    * `ownThreadId`: the ledger's thread; any other open one keeps the box.
+   * `threads`: what runs or ran there, or null when the box did not say.
    */
   return Effect.fn("Nuko.boxSettle")(function* (
     requestId: string,
