@@ -531,7 +531,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
       happened: `It waits for ${bot.machine} to pick it up. What becomes of it there does not come back here.`,
       bot: bot.name,
       environmentId: bot.environmentId,
-      note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link. ${choice === "steer" ? "Then it joins a running turn or starts one, or comes after a turn that waits on the user." : "Then it gets a turn of its own."}`,
+      note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link. ${choice === "steer" ? "Then it joins a running turn or starts one, or comes after a turn that waits on the user." : "Then it runs after the turn there, together with what other threads queued by then."}`,
     };
   }
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
