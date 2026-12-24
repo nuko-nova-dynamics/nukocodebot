@@ -17,7 +17,12 @@ import * as Option from "effect/Option";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoAttestedTurn, nukoCallerRunFor, nukoOpenAnswersOwnTurn } from "../botTurnNote.ts";
+import {
+  nukoAnswersFor,
+  nukoAttestedTurn,
+  nukoCallerRunFor,
+  nukoOpenAnswersOwnTurn,
+} from "../botTurnNote.ts";
 import {
   deriveTaskGrantFromOwnerTurn,
   isPeerLineageTool,
@@ -93,13 +98,13 @@ export const nukoCardGrantFor = Effect.fn("NukoConstitution.cardGrantFor")(
     if (threads === undefined) return undefined;
     const run = yield* nukoCallerRunFor(threads, botThreadId);
     const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
-    if (turn === undefined) return undefined;
+    if (run === null || turn === undefined) return undefined;
     const naming = turn.cardAnswers.filter(
       (answer) => namesPullRequest(answer.text, pullRequestUrl) && !nukoTakesBack(answer),
     );
     if (naming.length > 0) return grantFrom(botThreadId, turn.runId, naming);
     const countsNext =
-      turn.cardAnswers.some(({ text }) => mayMean(text)) &&
+      (yield* nukoAnswersFor(threads, botThreadId, run)).some(({ text }) => mayMean(text)) &&
       (yield* nukoOpenAnswersOwnTurn(threads, botThreadId, run));
     return countsNext ? ("counts next" as const) : undefined;
   },

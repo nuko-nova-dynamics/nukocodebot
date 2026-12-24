@@ -684,6 +684,63 @@ describe("what the owner sends to a busy Bot", () => {
   );
 
   // Regression for #404
+  it.effect.each([
+    {
+      turn: "the server started",
+      before: [linkedTurnEnds(bot, "BOT_DONE"), starts(/BOT_DONE/), later],
+    },
+    { turn: "a Bot started", before: botWorks },
+    {
+      turn: "a restart cut",
+      before: [botWorks],
+      cut: [
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+        Story.turnStarts(bot),
+        Story.turnStarts(other),
+        later,
+      ],
+    },
+  ])("#404 opens its own turn later when it joined a turn that $turn", ({ turn, before, cut }) =>
+    story(
+      `card-later-${turn}`,
+      before,
+      cut ?? [],
+      ownerAnswers("Merge #7?"),
+      joins(/Merge #7/),
+      later,
+      twoWaits,
+      Story.turnReached(bot, /TWO/),
+      later,
+      withCards("the merge check in the later turn", () =>
+        Effect.gen(function* () {
+          assert.equal(
+            yield* nukoCardGrantFor(bot, mine, (text) => text.includes("#7")),
+            "counts next",
+          );
+        }),
+      ),
+    ),
+  );
+
+  // Regression for #404
+  it.effect("#404 stays counted when a restart cut the owner's own turn", () =>
+    story(
+      "card-counted-and-cut",
+      ownerWorks,
+      answerJoins,
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.turnStarts(bot),
+      Story.turnStarts(other),
+      later,
+      twoWaits,
+      Story.turnReached(bot, /TWO/),
+      later,
+      assertQuoted(false),
+      assertCard("delivered", 1),
+    ),
+  );
+
+  // Regression for #404
   it.effect("#404 does not come back from the owner's own turn, where it counted already", () =>
     story(
       "card-counted-already",

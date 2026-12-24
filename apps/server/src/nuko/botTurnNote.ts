@@ -1087,6 +1087,36 @@ export const nukoCallerRunFor = Effect.fn("Nuko.callerRunFor")(function* (
   return runId == null ? null : { id: runId, enteredAt: yield* Clock.currentTimeMillis };
 });
 
+const wasAllTheOwners = Effect.fn("Nuko.wasAllTheOwners")(function* (
+  threads: BotTurnThreads,
+  threadId: ThreadId,
+  endedRunId: RunId,
+) {
+  let next: RunId | undefined = endedRunId;
+  for (let hops = 0; next !== undefined && hops <= MAX_ATTESTED_CONTINUATION_HOPS; hops += 1) {
+    const runId: RunId = next;
+    const records = yield* threads.getThreadRecords(threadId, ["runs", "messages"], {
+      runIds: [runId],
+      messageRunIds: [runId],
+      messageRoles: ["user"],
+    });
+    const run = records.runs.find((candidate) => candidate.id === runId);
+    if (run === undefined) return false;
+    const written = records.messages.filter((message) => message.runId === runId);
+    const opener = written.find((message) => message.id === run.userMessageId);
+    next = trustedContinuationSourceRunId(run, opener);
+    const byOthers = written.some(
+      (message) =>
+        !nukoIsOwnerMessage(message) &&
+        !isServerNoticeMessage(message) &&
+        !(next !== undefined && message.id === opener?.id),
+    );
+    if (byOthers) return false;
+    if (next === undefined) return opener !== undefined && nukoIsOwnerMessage(opener);
+  }
+  return false;
+});
+
 const latestJoinedAnswer = Effect.fn("Nuko.latestJoinedAnswer")(function* (
   threads: BotTurnThreads,
   threadId: ThreadId,
@@ -1115,33 +1145,29 @@ const latestJoinedAnswer = Effect.fn("Nuko.latestJoinedAnswer")(function* (
     before(latest, call.enteredAt - NUKO_OWNER_CARRY_WINDOW_MS)
   )
     return [];
-  const { runs, messages, turnItems } = yield* threads.getThreadRecords(
-    threadId,
-    ["runs", "messages", "turnItems"],
-    {
-      runIds: [latest.runId],
-      messageRunIds: [latest.runId],
-      messageRoles: ["user"],
-      turnItemRunId: latest.runId,
-      turnItemTypes: ["user_message"],
-    },
-  );
-  const run = runs.find((candidate) => candidate.id === latest.runId);
-  const written = messages.filter((message) => message.runId === latest.runId);
-  const isContinuation =
-    (run?.restartContinuationOfRunId ??
-      run?.usageLimitContinuationOfRunId ??
-      run?.manualContinuationOfRunId) !== undefined;
+  const { runs, turnItems } = yield* threads.getThreadRecords(threadId, ["runs", "turnItems"], {
+    runIds: [latest.runId],
+    turnItemRunId: latest.runId,
+    turnItemTypes: ["user_message"],
+  });
   const joined =
-    run !== undefined &&
-    run.userMessageId !== latest.id &&
-    !isContinuation &&
-    !written.every((message) => nukoIsOwnerMessage(message) || isServerNoticeMessage(message)) &&
+    runs.some((run) => run.id === latest.runId && run.userMessageId !== latest.id) &&
     turnItems.some(
       (item) =>
         item.type === "user_message" && item.messageId === latest.id && item.status === "completed",
-    );
+    ) &&
+    !(yield* wasAllTheOwners(threads, threadId, latest.runId));
   return joined ? [latest] : [];
+});
+
+export const nukoAnswersFor = Effect.fn("Nuko.answersFor")(function* (
+  threads: BotTurnThreads,
+  botThreadId: ThreadId,
+  run: { readonly id: RunId; readonly enteredAt: number },
+) {
+  const turn = yield* nukoAttestedTurn(threads, botThreadId, run);
+  if (turn === undefined || turn.byOwner) return [];
+  return turn.someByOwner ? turn.cardAnswers : yield* latestJoinedAnswer(threads, botThreadId, run);
 });
 
 export const nukoOpenAnswersOwnTurn = Effect.fn("Nuko.openAnswersOwnTurn")(
@@ -1154,11 +1180,7 @@ export const nukoOpenAnswersOwnTurn = Effect.fn("Nuko.openAnswersOwnTurn")(
     if (Option.isNone(chat)) return false;
     const run = callerRun === undefined ? yield* nukoCallerRunFor(threads, botThreadId) : callerRun;
     if (run === null) return false;
-    const turn = yield* nukoAttestedTurn(threads, botThreadId, run);
-    if (turn === undefined || turn.byOwner) return false;
-    const answers = turn.someByOwner
-      ? turn.cardAnswers
-      : yield* latestJoinedAnswer(threads, botThreadId, run);
+    const answers = yield* nukoAnswersFor(threads, botThreadId, run);
     const opened = yield* Effect.forEach(answers, (answer) => {
       const questionId = nukoQuestionAnswerQuestionId(answer.id);
       return questionId === null
