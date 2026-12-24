@@ -421,6 +421,173 @@ it.effect("a different question about an answered pull request still reaches Ale
   }).pipe(Effect.scoped),
 );
 
+const offline = {
+  question: "PR #12 takes the shop offline for an hour tonight. OK?",
+  options: [{ label: "Go ahead" }, { label: "Not tonight" }],
+  subject: pull,
+};
+const theirsIsDifferent = { ...offline, overrideAlreadyHandled: true };
+const showsOpenQuestion = (result: { readonly next: string }) => {
+  assert.include(result.next, `That card asks ${JSON.stringify(asksToMerge.question)}.`);
+  assert.include(result.next, "overrideAlreadyHandled: true");
+};
+const cardsAlexSees = (chat: Chat) =>
+  Stream.runHead(chat.questionsWaiting).pipe(
+    Effect.map((head) =>
+      Option.getOrThrow(head).map((entry) => [entry.threadId, entry.newest?.question]),
+    ),
+  );
+
+it.effect("another Bot's different question about an item with an open card reaches Alex", () =>
+  Effect.gen(function* () {
+    const chat = yield* chatOnServer;
+    const first = cardOf(
+      yield* asBot(home, acme, chat)(nukoBotAskAction({ ...asksToMerge, subject: pull })),
+    );
+    const askToo = asBot(home, acmeWeb, chat);
+    const refused = yield* askToo(nukoBotAskAction(offline));
+    assert.isUndefined("nukoChat" in refused ? refused.nukoChat : undefined);
+    showsOpenQuestion(refused);
+
+    const second = cardOf(yield* askToo(nukoBotAskAction(theirsIsDifferent)));
+    assert.sameDeepMembers(yield* cardsAlexSees(chat), [
+      [acme, asksToMerge.question],
+      [acmeWeb, offline.question],
+    ]);
+
+    const onServer = deliveryOn(chat);
+    const delivery = yield* onServer.make;
+    yield* delivery.answer({
+      threadId: acme,
+      questionId: first,
+      answer: { option: 0 },
+      client: "web",
+    });
+    yield* delivery.reconcile;
+    assert.deepStrictEqual(
+      onServer.sent.map((message) => message.threadId),
+      [acme],
+    );
+    yield* delivery.answer({
+      threadId: acmeWeb,
+      questionId: second,
+      answer: { option: 1 },
+      client: "web",
+    });
+    yield* delivery.reconcile;
+    assert.deepStrictEqual(
+      onServer.sent.map((message) => message.threadId),
+      [acme, acmeWeb],
+    );
+    assert.include(onServer.sent[0]!.text, "> A. Yes");
+    assert.include(onServer.sent[1]!.text, "> B. Not tonight");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a Bot that asks both the open question and another one hears both answers", () =>
+  Effect.gen(function* () {
+    const chat = yield* chatOnServer;
+    const merge = { ...asksToMerge, subject: pull };
+    const first = cardOf(yield* asBot(home, acme, chat)(nukoBotAskAction(merge)));
+    const askToo = asBot(home, acmeWeb, chat);
+    for (const again of [offline, merge, { ...merge, overrideAlreadyHandled: true }]) {
+      const refused = yield* askToo(nukoBotAskAction(again));
+      assert.strictEqual("sharedCard" in refused ? refused.sharedCard?.questionId : "", first);
+    }
+    cardOf(yield* askToo(nukoBotAskAction(theirsIsDifferent)));
+    assert.lengthOf(yield* chat.openQuestions(acmeWeb), 1);
+
+    const onServer = deliveryOn(chat);
+    const delivery = yield* onServer.make;
+    yield* delivery.answer({
+      threadId: acme,
+      questionId: first,
+      answer: { option: 0 },
+      client: "web",
+    });
+    yield* delivery.reconcile;
+    assert.deepStrictEqual(
+      onServer.sent.map((message) => message.threadId),
+      [acme, acmeWeb],
+    );
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a Bot's own second question about an item with its open card reaches Alex", () =>
+  Effect.gen(function* () {
+    const chat = yield* chatOnServer;
+    const ask = asBot(home, acme, chat);
+    const first = cardOf(yield* ask(nukoBotAskAction({ ...asksToMerge, subject: pull })));
+    showsOpenQuestion(yield* ask(nukoBotAskAction(offline)));
+    const second = cardOf(yield* ask(nukoBotAskAction(theirsIsDifferent)));
+    assert.sameMembers(
+      (yield* chat.openQuestions(acme)).map((card) => card.questionId),
+      [first, second],
+    );
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a different question about an item with a card on a linked machine reaches Alex", () =>
+  Effect.gen(function* () {
+    const onHome = yield* chatOnServer;
+    const onLaptop = yield* chatOnServer;
+    const toLaptop = linkedPort(homeServer, {
+      environmentId: laptop,
+      label: "laptop",
+      chat: onLaptop,
+    });
+    const toHome = linkedPort(boxLink, { environmentId: home, label: "box-1", chat: onHome });
+    const first = cardOf(
+      yield* asBot(
+        laptop,
+        acme,
+        onLaptop,
+        toHome,
+      )(nukoBotAskAction({ ...asksToMerge, subject: pull })),
+    );
+    const askToo = asBot(home, acmeWeb, onHome, toLaptop);
+    const refused = yield* askToo(nukoBotAskAction(offline));
+    assert.isUndefined("nukoChat" in refused ? refused.nukoChat : undefined);
+    showsOpenQuestion(refused);
+    const second = cardOf(yield* askToo(nukoBotAskAction(theirsIsDifferent)));
+
+    const homeDelivery = deliveryOn(onHome, toLaptop);
+    const laptopDelivery = deliveryOn(onLaptop, toHome);
+    const homeLooks = yield* homeDelivery.make;
+    const laptopLooks = yield* laptopDelivery.make;
+    const bothLook = Effect.forEach([homeLooks, laptopLooks], (looks) =>
+      looks.followLinkedShared.pipe(Effect.andThen(looks.reconcile)),
+    );
+    yield* bothLook;
+    assert.deepStrictEqual(yield* cardsAlexSees(onLaptop), [[acme, asksToMerge.question]]);
+    assert.deepStrictEqual(yield* cardsAlexSees(onHome), [[acmeWeb, offline.question]]);
+
+    yield* laptopLooks.answer({
+      threadId: acme,
+      questionId: first,
+      answer: { option: 0 },
+      client: "web",
+    });
+    yield* homeLooks.answer({
+      threadId: acmeWeb,
+      questionId: second,
+      answer: { option: 1 },
+      client: "web",
+    });
+    yield* bothLook;
+    yield* bothLook;
+    assert.deepStrictEqual(
+      laptopDelivery.sent.map((message) => message.threadId),
+      [acme],
+    );
+    assert.deepStrictEqual(
+      homeDelivery.sent.map((message) => message.threadId),
+      [acmeWeb],
+    );
+    assert.include(homeDelivery.sent[0]!.text, "> B. Not tonight");
+  }).pipe(Effect.scoped),
+);
+
 it.effect("a card about several pull requests, or a mail, keeps the subject its Bot gave", () =>
   Effect.gen(function* () {
     const chat = yield* chatOnServer;
