@@ -284,7 +284,7 @@ export const nukoSensitiveArea = (path: string): Area | null => {
 };
 
 const MONEY_OR_GIVING = "money or giving";
-const PASSING = new Set(["success", "neutral", "skipped"]);
+export const PASSING = new Set(["success", "neutral", "skipped"]);
 // A link or an absolute path to an image or video, not a sentence about one.
 const MEDIA_PATH = /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i;
 const ATTACHMENT_PATH =
@@ -387,7 +387,14 @@ const UI_FILE = /\.(tsx|jsx|mdx|css|scss|sass|less|html|vue|svelte|swift|kt|stor
 const TEST_UI_FILE = /(?:\.(?:test|spec)|(?:Test|Tests))\.(?:[cm]?[jt]sx?|swift|kt)$/u;
 const isUiFile = (path: string): boolean => UI_FILE.test(path) && !TEST_UI_FILE.test(path);
 
-const WAITING = new Set(["pending", "expected", "queued", "in_progress", "waiting", "requested"]);
+export const WAITING = new Set([
+  "pending",
+  "expected",
+  "queued",
+  "in_progress",
+  "waiting",
+  "requested",
+]);
 
 /** A required status on the head: success only when every check or status by that name succeeded. */
 const requiredStatusState = (
