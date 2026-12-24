@@ -608,7 +608,7 @@
   "apps/server/src/nuko/routines/RoutineService.testkit.ts": 5,
   "apps/server/src/nuko/routines/RoutineService.ts": 22,
   "apps/server/src/nuko/routines/routineStore.ts": 35,
-  "apps/server/src/nuko/routines/routineTasks.ts": 46,
+  "apps/server/src/nuko/routines/routineTasks.ts": 44,
   "apps/server/src/nuko/routines/RoutineTestkit.ts": 16,
   "apps/server/src/nuko/routines/routineTriggers.ts": 5,
   "apps/server/src/nuko/routines/routineWakes.ts": 4,
