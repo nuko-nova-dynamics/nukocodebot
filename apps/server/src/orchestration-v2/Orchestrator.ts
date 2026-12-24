@@ -21358,6 +21358,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
             cause._tag === "OrchestratorNewerMessageError" || // nuko:
+            (command.type === "message.dispatch" && command.nukoAutoBotReply === true) || // nuko:
             (command.type === "thread.auto-settle" &&
               command.strictAutoSettle === true &&
               cause._tag === "OrchestratorDispatchError") // nuko:
