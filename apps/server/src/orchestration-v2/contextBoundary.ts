@@ -6,7 +6,6 @@ import type {
   ScheduledTaskId,
 } from "@t3tools/contracts";
 
-import { nukoLastReadOrdinal } from "../nuko/heldReports.ts"; // nuko:
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 
 type Prompt = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
@@ -123,8 +122,7 @@ export function providerThreadsRetiredByCompaction(
   for (const providerThread of roots) {
     // Imported, forked, and turn-0-rewound roots hold native history; pending reservations do not.
     const lastRunOrdinal =
-      nukoLastReadOrdinal(projection.runs, providerThread) ?? // nuko:
-      (providerThread.nativeThreadRef === null ? null : 0);
+      providerThread.lastRunOrdinal ?? (providerThread.nativeThreadRef === null ? null : 0);
     if (lastRunOrdinal === null) continue;
     for (const [compactedId, ordinal] of compactedAt) {
       if (compactedId !== providerThread.id && ordinal > lastRunOrdinal) {

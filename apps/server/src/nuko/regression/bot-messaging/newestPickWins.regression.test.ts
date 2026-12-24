@@ -1,19 +1,10 @@
-import {
-  ChatImageAttachment,
-  CommandId,
-  EventId,
-  MessageId,
-  ProviderInstanceId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { ChatImageAttachment, CommandId, MessageId, ProviderInstanceId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
-import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { backgroundWorkReports, createsBots } from "./ownerChat.testkit.ts";
 
@@ -413,28 +404,7 @@ describe("a report of background work", () => {
       resetInMs: 3_600_000,
     }),
   );
-  const assertWaits = Story.projection(bot, ({ runs }) =>
-    assert.equal(runs.filter(({ status }) => status === "queued").length, 1),
-  );
-  it.effect.each<{ readonly where: string; readonly steps: Nested; readonly thread: string }>([
-    { where: "the thread moved on and rests", steps: [moves, ends], thread: "newest" },
-    { where: "the thread is still there", steps: [], thread: "test-model" },
-  ])("#316 waits for the reset when $where", ({ where, steps, thread }) =>
-    story(
-      where,
-      hitsItsLimit,
-      later,
-      steps,
-      reports,
-      later,
-      assertWaits,
-      Story.advance("61 minutes"),
-      collects,
-      assertRunsOn("test-model", thread),
-    ),
-  );
-
-  it.effect("#316 lets the messages behind it go first while that agent is at its limit", () =>
+  it.effect("#316 keeps no message of the owner waiting while that agent is at its limit", () =>
     story(
       "limited",
       hitsItsLimit,
@@ -445,10 +415,10 @@ describe("a report of background work", () => {
       ends,
       Story.turnStarts(bot, /And the menu/, { model: "newest" }),
       ends,
-      Story.projection(bot, ({ runs }) => assert.equal(runs.at(-2)?.status, "queued")),
-      Story.advance("61 minutes"),
-      collects,
-      assertRunsOn("test-model", "newest"),
+      later,
+      Story.when(Thread.send(bot, "Now the prices")),
+      Story.turnStarts(bot, /Now the prices/, { model: "newest" }),
+      assertRunsOn("newest"),
     ),
   );
 
@@ -608,85 +578,52 @@ describe("a report of background work", () => {
     ]),
   );
 
-  it.effect("#316 lets such a switch wait for the reset, and the chat says until when", () =>
-    twoAccounts("two-accounts-limited", (setBusy) => [
+  it.effect("#316 pauses the queue in sight when such a report is at its limit", () =>
+    twoAccounts("two-accounts-limited", () => [
       hitsItsLimit,
       later,
-      Story.projection(bot, ({ runs, turnItems }) => {
+      Story.projection(bot, ({ runs }) =>
         assert.deepEqual(
-          runs.slice(1).map((run) => [run.status, run.queueHeld === true]),
+          runs.slice(1).map((run) => [run.status, run.queueHeld]),
           [
-            ["queued", false],
-            ["queued", false],
+            ["queued", true],
+            ["queued", true],
           ],
-        );
-        const lines = turnItems.flatMap((item) =>
-          item.type === "system_notice" && item.title === "Your message is waiting"
-            ? [item.message]
-            : [],
-        );
-        assert.lengthOf(lines, 1);
-        assert.match(lines[0]!, /usage limit until .*your message right after it/su);
-      }),
-      Story.advance("61 minutes"),
-      switchesAccount(setBusy),
+        ),
+      ),
     ]),
   );
 
-  const compacts = Story.perform(
-    "the new agent compacts its history",
-    Effect.gen(function* () {
-      const { getThreadProjection } = yield* Orchestrator.OrchestratorV2;
-      const { runs, turnItems } = yield* getThreadProjection(bot);
-      const run = runs.at(-1)!;
-      const prompt = turnItems.findLast(({ runId }) => runId === run.id)!;
-      const { id: _id, ...rest } = prompt;
-      yield* (yield* EventSink.EventSinkV2).write({
-        events: [
-          {
-            id: EventId.make("event:compaction"),
-            type: "turn-item.updated",
-            threadId: bot,
-            runId: run.id,
-            occurredAt: yield* DateTime.now,
-            payload: {
-              ...rest,
-              id: TurnItemId.make("compaction"),
-              type: "compaction",
-              providerThreadId: run.providerThreadId,
-              driver: "claudeAgent",
-              status: "completed",
-            },
-          },
-        ],
-      } as never);
-    }),
-  );
-  it.effect.each<{ readonly what: string; readonly steps: Nested; readonly sameSession: boolean }>([
-    { what: "keeps its session", steps: [], sameSession: true },
-    { what: "gets a new one after a compaction", steps: [compacts], sameSession: false },
-  ])(
-    "#316 when the thread returns after a report, the agent hears what it missed and $what",
-    ({ what, steps, sameSession }) =>
-      story(
-        what,
-        ends,
-        moves,
-        steps,
-        ends,
-        reports,
-        collects,
-        ends,
-        later,
-        Story.when(Thread.send(bot, "Back again", model("test-model"))),
-        switchesProvider,
-        Story.turnStarts(bot, /Back again/, { model: "test-model" }),
-        Story.projection(bot, ({ runs, contextHandoffs }) => {
-          assert.equal(runs.at(-1)?.providerThreadId === runs[0]?.providerThreadId, sameSession);
-          const handoff = contextHandoffs.find(({ id }) => id === runs.at(-1)?.contextHandoffId);
-          assert.include(JSON.stringify(handoff), "And the footer");
-        }),
+  it.effect("#316 waits like any message when its own session is still in the old folder", () =>
+    twoAccounts("moved-folder", () => [
+      Story.perform(
+        "the home folder has changed since that turn began",
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            CREATE TRIGGER keeps_the_old_folder
+            AFTER UPDATE ON orchestration_v2_projection_runs
+            WHEN json_extract(NEW.payload_json, '$.nukoExecutionCwd') <> '/old'
+            BEGIN
+              UPDATE orchestration_v2_projection_runs
+              SET payload_json = json_set(payload_json, '$.nukoExecutionCwd', '/old')
+              WHERE rowid = NEW.rowid;
+            END
+          `,
+        ),
       ),
+      ends,
+      later,
+      Story.projection(bot, ({ runs }) =>
+        assert.deepEqual(
+          runs.slice(1).map((run) => [run.status, run.nukoWorkspaceHeld]),
+          [
+            ["queued", true],
+            ["queued", true],
+          ],
+        ),
+      ),
+    ]),
   );
 
   it.effect("#316 leaves a Bot on its backup", () =>
