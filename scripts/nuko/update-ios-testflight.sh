@@ -165,11 +165,13 @@ verifier="$HOME/.nuko/maintenance/acceptance.ts"
 if [[ ! -f "$verifier" ]]; then verifier="$state/verifier/acceptance.ts"; fi
 if [[ $branch == main ]]; then
   after=""
-  if [[ -f $record ]]; then after=$(cut -d + -f 1 "$record"); fi
-  if [[ $commit == "$after" ]]; then
-    after="$commit^1"
-  elif [[ -n $after ]] && ! git -C "$repo" merge-base --is-ancestor "$after" "$commit" 2>/dev/null; then
-    after=""
+  if [[ -f $record ]]; then
+    # The uploaded build can come from another branch: never publish older main than it holds.
+    after=$(git -C "$repo" merge-base "$(cut -d + -f 1 "$record")" "$commit") || {
+      echo 'Could not compare the uploaded build with Nuko main.' >&2
+      exit 1
+    }
+    if [[ $commit == "$after" ]]; then after="$commit^1"; fi
   fi
   reason="$state/newest-passed.log"
   status=0
