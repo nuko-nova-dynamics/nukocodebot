@@ -1303,21 +1303,25 @@ export const tellAgain = (
 ) =>
   sql.withTransaction(
     Effect.gen(function* () {
-      const [run] = yield* sql<{ task_id: string; started_at: string; settled_at: string | null }>`
+      const [run] = yield* sql<{ task_id: string; started_at: string }>`
         UPDATE nuko_routine_runs SET wake_state = 'dropped'
         WHERE occurrence_id = ${wake.occurrenceId} AND wake_state = 'sent' AND handled_at IS NULL
           AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${wake.wakeId}
-        RETURNING task_id, started_at, settled_at
+        RETURNING task_id, started_at
       `;
       if (run === undefined) return;
-      const [routine] = yield* sql`
+      const [newerWasTold] = yield* sql`
+        SELECT 1 FROM nuko_routine_runs
+        WHERE task_id = ${run.task_id} AND started_at > ${run.started_at}
+          AND state = 'settled' AND wake_state <> 'none'
+        LIMIT 1
+      `;
+      if (newerWasTold !== undefined) return;
+      yield* sql`
         UPDATE nuko_routines
         SET last_heartbeat_hash = NULL, last_attention_sig = NULL, last_attention_at = NULL
         WHERE task_id = ${run.task_id}
-          AND (last_attention_at = ${run.settled_at} OR last_result_started_at = ${run.started_at})
-        RETURNING task_id
       `;
-      if (routine === undefined) return;
       yield* settleRoutinePreCheckSnapshot(sql, {
         taskId: run.task_id,
         occurrenceId: wake.occurrenceId,

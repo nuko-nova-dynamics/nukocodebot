@@ -163,6 +163,33 @@ it.effect("each failed turn gives the backup model its own two minutes", () => {
   );
 });
 
+it.effect("a failed turn on an older finding does not make a newer one count as untold", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const { task } = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: task.id });
+      yield* endRoutineRun(world, FINDING);
+      startTurnOnWake(world);
+      yield* endBotTurn(world, "failed");
+      yield* TestClock.adjust("1 minute");
+      yield* scheduled.runNow({ id: task.id });
+      yield* endRoutineRun(world, "NEEDS ALEX NOW\nThe release is broken.");
+      yield* TestClock.adjust("3 minutes");
+      const [routine] = yield* sql<{ last_heartbeat_hash: string | null }>`
+        SELECT last_heartbeat_hash FROM nuko_routines WHERE task_id = ${task.id}`;
+      assert.isNotNull(routine!.last_heartbeat_hash);
+    }),
+    Effect.void,
+  );
+});
+
 it.effect("a finding the Bot could not deal with is not hidden by an unchanged pre-check", () => {
   const world = makeRoutineWorld();
   return run(
