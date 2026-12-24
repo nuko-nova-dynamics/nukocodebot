@@ -21980,6 +21980,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.logWarning("Could not say that a paused queue holds a message", { cause }),
     ),
   );
+  // nuko: the notices a server stop cut off
   const nukoSayPausedBefore = Effect.fn("Orchestrator.nukoSayPausedBefore")(function* (
     threadId: ThreadId,
   ) {

@@ -8,7 +8,7 @@ type Threads = Pick<ThreadManagementServiceShape, "getThreadShell" | "sendToThre
 
 const SUMMARY = "Your answer was not delivered";
 
-export const nukoTellUndelivered = Effect.fn("Nuko.tellUndelivered")(function* (
+const nukoTellUndelivered = Effect.fn("Nuko.tellUndelivered")(function* (
   threads: Threads,
   botThreadId: ThreadId,
   key: string,
