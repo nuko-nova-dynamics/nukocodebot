@@ -42,6 +42,11 @@ env:
 jobs:
   lint:
     name: lint
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
     # A draft cannot merge; ready_for_review starts its run.
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
@@ -91,13 +96,35 @@ jobs:
           git fetch -q --depth=1 --filter=blob:none https://github.com/pingdotgg/t3code.git main:refs/upstream/main
           node scripts/nuko/upstream-guard.ts --base "$BASE_REF" --upstream refs/upstream/main
 
+      # ci.yml does not run again when a PR moves to another base, so its tests count only when it
+      # started on this commit after the last move. Without that proof, lint runs them itself.
+      - name: Find out whether ci.yml tests this change
+        id: ci-tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          flag=
+          if started="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA" \
+              --jq '[.workflow_runs[].created_at] | max // ""')" &&
+            moves="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/events?per_page=100" \
+              --jq '.[] | select(.event == "base_ref_changed" or .event == "automatic_base_change_succeeded") | .created_at')"
+          then
+            moved="$(sort <<< "$moves" | tail -n 1)"
+            if [[ -n "$started" && "$started" > "$moved" ]]; then flag=--skip-ci-tests; fi
+          fi
+          echo "ci.yml started: ${started:-unknown}, base last changed: ${moved:-never or unknown}, flag: ${flag:-none}"
+          echo "flag=$flag" >> "$GITHUB_OUTPUT"
+
       # ci.yml tests every package it says a change affects, and its `Check` fails with them. The
       # tests of any other package, or of none, run here.
       - name: Format, lint, type check and the tests ci.yml leaves out
         env:
+          CI_TESTS_FLAG: ${{ steps.ci-tests.outputs.flag }}
           NUKO_PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: origin/${{ github.base_ref }}
-        run: vp run check:changed "$BASE_REF" --compact --skip-ci-tests
+        run: vp run check:changed "$BASE_REF" --compact $CI_TESTS_FLAG
 
   regression-suite:
     name: nuko/regression-suite

@@ -44,9 +44,20 @@ describe("tests left to ci.yml", () => {
     expect(leftToCi(["package.json"], unowned)).toEqual([]);
   });
 
+  it("keeps marketing's tests, whose own config runs fewer files", () => {
+    const tests = ["apps/marketing/src/lib/platform.test.ts", "apps/marketing/src/a.story.ts"];
+    expect(leftToCi(["package.json"], tests)).toEqual([]);
+  });
+
   it("keeps the tests of a package without a test script", () => {
-    const untested = { name: "@t3tools/new", dir: "packages/new", hasTest: false };
-    const { outputs } = decide(null, packages, true);
-    expect(runsInCiTestJobs([untested], outputs)("packages/new/src/a.test.ts")).toBe(false);
+    const untested = { name: "@t3tools/new", dir: "packages/new", hasTest: false, deps: [] };
+    const workspace = [...packages, untested];
+    const { outputs } = decide(null, workspace, true);
+    const file = "packages/new/src/a.test.ts";
+    expect(runsInCiTestJobs(workspace, outputs)(file)).toBe(false);
+    const listed = { ...outputs, test_packages: untested.name };
+    expect(runsInCiTestJobs(workspace, listed)(file)).toBe(false);
+    const tested = [...packages, { ...untested, hasTest: true }];
+    expect(runsInCiTestJobs(tested, listed)(file)).toBe(true);
   });
 });

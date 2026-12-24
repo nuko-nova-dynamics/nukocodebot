@@ -11,6 +11,8 @@ interface CiTestOutputs {
   readonly test_server: boolean;
 }
 
+const TESTED_IN_LINT = new Set(["@t3tools/monorepo", "@t3tools/marketing"]);
+
 export const runsInCiTestJobs = (
   packages: ReadonlyArray<WorkspacePackage>,
   outputs: CiTestOutputs,
@@ -19,7 +21,7 @@ export const runsInCiTestJobs = (
   const jobRuns = ({ name, hasTest }: WorkspacePackage) => {
     if (name === "t3") return outputs.test_server;
     if (name === "@t3tools/web") return outputs.test_web;
-    if (name === "@t3tools/monorepo") return false;
+    if (TESTED_IN_LINT.has(name)) return false;
     return hasTest && outputs.test && (listed.size === 0 || listed.has(name));
   };
   return (file: string) => {
