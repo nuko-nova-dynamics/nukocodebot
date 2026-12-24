@@ -189,11 +189,12 @@ export const decisionOnCard = (
     {
       question: card.question,
       labels: card.options.map(({ label }) => label),
-      picked: pickedOf(card),
+      picked: pickedOf(card).map(({ label }) => label),
       typed: typedOf(card),
       withheld: mergeWithheld,
     },
-    { pullRequest, isSubject: card.sourceKey === subjectKeyOf(pullRequest) },
+    pullRequest,
+    card.sourceKey === subjectKeyOf(pullRequest),
   );
   return read === undefined ? undefined : { ...read, allowedBaseBranches };
 };
@@ -221,6 +222,33 @@ const repositoriesWith = Effect.fn("NukoPullRequestYes.repositoriesWith")(functi
   ]);
 });
 
+const askedAboutIt = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  atMs: number,
+  pullRequest: PullRequestId,
+) {
+  const at = DateTime.formatIso(DateTime.makeUnsafe(atMs));
+  const since = DateTime.formatIso(DateTime.makeUnsafe(atMs - DAY_MS));
+  const number = `${pullRequest.number}`;
+  const rows = yield* sql`
+    SELECT 1 FROM nuko_bot_questions
+    WHERE bot_thread_id = ${botThreadId} AND created_at < ${at}
+      AND (source_key = ${subjectKeyOf(pullRequest)} OR instr(question, ${number}) > 0)
+    UNION ALL
+    SELECT 1 FROM orchestration_v2_projection_messages
+    WHERE thread_id = ${botThreadId} AND created_at < ${at} AND created_at > ${since}
+      AND instr(payload_json, ${number}) > 0
+    UNION ALL
+    SELECT 1 FROM orchestration_v2_projection_turn_items
+    WHERE type = 'dynamic_tool' AND instr(payload_json, ${number}) > 0
+      AND run_id IN (SELECT run_id FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${botThreadId} AND created_at < ${at} AND created_at > ${since})
+    LIMIT 1
+  `;
+  return rows.length > 0;
+});
+
 export const askedBefore = Effect.fn("NukoPullRequestYes.askedBefore")(function* <E>(
   sql: SqlClient.SqlClient,
   threads: ContinuationRecordsReader<E>,
@@ -231,24 +259,6 @@ export const askedBefore = Effect.fn("NukoPullRequestYes.askedBefore")(function*
   const at = DateTime.formatIso(DateTime.makeUnsafe(atMs));
   const since = DateTime.formatIso(DateTime.makeUnsafe(atMs - DAY_MS));
   const subject = pullRequest === undefined ? null : subjectKeyOf(pullRequest);
-  if (pullRequest !== undefined) {
-    const number = pullRequest.number;
-    const named = yield* sql`
-      SELECT 1 FROM nuko_bot_questions
-      WHERE bot_thread_id = ${botThreadId} AND created_at < ${at} AND (source_key = ${subject} OR instr(question, ${`${number}`}) > 0)
-      UNION ALL
-      SELECT 1 FROM orchestration_v2_projection_messages
-      WHERE thread_id = ${botThreadId} AND created_at < ${at} AND created_at > ${since}
-        AND instr(payload_json, ${`${number}`}) > 0
-      UNION ALL
-      SELECT 1 FROM orchestration_v2_projection_turn_items
-      WHERE type = 'dynamic_tool' AND instr(payload_json, ${`${number}`}) > 0
-        AND run_id IN (SELECT run_id FROM orchestration_v2_projection_messages
-          WHERE thread_id = ${botThreadId} AND created_at < ${at} AND created_at > ${since})
-      LIMIT 1
-    `;
-    if (named.length === 0) return [];
-  }
   const recent = yield* sql<{ readonly run_id: string; readonly owners: string | null }>`
     SELECT run_id, MAX(CASE WHEN role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'
       THEN created_at END) AS owners
@@ -383,6 +393,7 @@ export const latestDecisionOn = Effect.fn("NukoPullRequestYes.latestDecision")(f
               "\n",
             ),
             OWNER_ONLY_EFFECTS,
+            pullRequest,
           ),
           allowedBaseBranches: read.allowedBaseBranches,
           shown: yield* shown,
@@ -404,13 +415,15 @@ export const latestDecisionOn = Effect.fn("NukoPullRequestYes.latestDecision")(f
         const first = readTypedAnswer(text, [], pullRequest);
         if (nukoIsQuestionAnswerMessage(message.id)) return first === "hold" ? first : undefined;
         if (first === "stop") {
-          const answered = yield* askedBefore(sql, threads, message.threadId, atMs);
+          const answered = yield* askedBefore(sql, threads, message.threadId, atMs, pullRequest);
           const aboutSomethingElse =
-            answered.length > 0 && !answered.some(({ text }) => asksAbout(text, pullRequest));
+            answered.length > 0 && !answered.some((asked) => asksAbout(asked, pullRequest));
           return aboutSomethingElse ? undefined : "hold";
         }
         const before =
-          first === undefined && isClearYes(text)
+          first === undefined &&
+          isClearYes(text) &&
+          (yield* askedAboutIt(sql, message.threadId, atMs, pullRequest))
             ? yield* askedBefore(sql, threads, message.threadId, atMs, pullRequest)
             : [];
         const read = first ?? readTypedAnswer(text, before, pullRequest);
@@ -425,6 +438,7 @@ export const latestDecisionOn = Effect.fn("NukoPullRequestYes.latestDecision")(f
           effects: effectsNamedIn(
             [...before.map((asked) => asked.text), ownWords(text)].join("\n"),
             OWNER_ONLY_EFFECTS,
+            pullRequest,
           ),
           allowedBaseBranches: evaluateSingleOwnerMessage(ownWords(text)).allowedBaseBranches,
           shown: yield* shown,

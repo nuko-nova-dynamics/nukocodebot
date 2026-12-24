@@ -43,17 +43,33 @@ interface Hunk {
   readonly grows: number;
   readonly lines: string;
 }
-const hunksOf = (patch: string): ReadonlyArray<Hunk> =>
-  [
-    ...patch.matchAll(
-      /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@.*(?:\n|$)((?:(?!@@ -).*(?:\n|$))*)/gmu,
-    ),
-  ].map(([, at, before, after, lines]) => ({
-    at: Number(at),
-    lengthBefore: Number(before ?? 1),
-    grows: Number(after ?? 1) - Number(before ?? 1),
-    lines: lines!.trimEnd(),
-  }));
+const hunksOf = (patch: string): ReadonlyArray<Hunk> | undefined => {
+  const hunks: Array<Hunk> = [];
+  const lines = patch.split("\n");
+  while (lines.length > 0) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/u.exec(lines.shift()!);
+    if (header === null) return undefined;
+    const lengthBefore = Number(header[2] ?? 1);
+    const lengthAfter = Number(header[3] ?? 1);
+    const body: Array<string> = [];
+    while (lines.length > 0 && !lines[0]!.startsWith("@@ -")) body.push(lines.shift()!);
+    const starting = (...marks: ReadonlyArray<string>) =>
+      body.filter((line) => marks.includes(line.charAt(0))).length;
+    if (
+      starting(" ", "-") !== lengthBefore ||
+      starting(" ", "+") !== lengthAfter ||
+      starting(" ", "-", "+", "\\") !== body.length
+    )
+      return undefined;
+    hunks.push({
+      at: Number(header[1]),
+      lengthBefore,
+      grows: lengthAfter - lengthBefore,
+      lines: body.join("\n"),
+    });
+  }
+  return hunks;
+};
 
 const movedBy = (hunk: Hunk, base: ReadonlyArray<Hunk>) =>
   base
@@ -77,11 +93,12 @@ const sameChange = (then: Changed, now: Changed, inBase: ReadonlyArray<Changed>)
   if (touched.length > 1 || touched[0]!.status !== "modified" || patches.includes(undefined))
     return false;
   const [before, after, base] = patches.map((patch) => hunksOf(patch!));
+  if (before === undefined || after === undefined || base === undefined) return false;
   return (
-    before!.length === after!.length &&
-    before!.every(
+    before.length === after.length &&
+    before.every(
       (hunk, index) =>
-        after![index]!.lines === hunk.lines && after![index]!.at === hunk.at + movedBy(hunk, base!),
+        after[index]!.lines === hunk.lines && after[index]!.at === hunk.at + movedBy(hunk, base),
     )
   );
 };

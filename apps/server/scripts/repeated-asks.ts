@@ -65,7 +65,7 @@ const count = Effect.gen(function* () {
           `https://${row.source_key.slice("subject:".length).replace("#", "/pull/")}`,
         )
       : null;
-    const named = pullRequestsAskedIn(row.question);
+    const named = pullRequestsAskedIn(row.question) ?? [];
     const asked = [...(subject !== null && named.length === 0 ? [subject] : []), ...named];
     if (asked.length === 0) continue;
     cards += 1;
@@ -77,7 +77,7 @@ const count = Effect.gen(function* () {
         .filter(
           (card) =>
             card.sourceKey === `subject:github.com/${repository}#${number}` ||
-            pullRequestsAskedIn(card.question).some(
+            (pullRequestsAskedIn(card.question) ?? []).some(
               (one) =>
                 one.number === number &&
                 (one.repository === null || repository === null || one.repository === repository),

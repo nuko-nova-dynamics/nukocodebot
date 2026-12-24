@@ -58,9 +58,10 @@ interface Push {
   readonly at: number;
   readonly patch: string;
 }
-const RULE_ADDED = "@@ -100,2 +100,3 @@\n line\n+rule";
+const RULE_ADDED = "@@ -100,2 +100,3 @@\n line\n+rule\n line";
 const MOVED_BY_39 = RULE_ADDED.replace("-100,2 +100,3", "-139,2 +139,3");
-const BASE_ADDED_39 = "@@ -10,1 +10,40 @@\n+other";
+const RULE_AND_MORE = `${MOVED_BY_39.replace("+139,3", "+139,4")}\n+more`;
+const BASE_ADDED_39 = `@@ -10,1 +10,40 @@\n line${"\n+other".repeat(39)}`;
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const github = (
   pushes: ReadonlyArray<Push> = [{ sha: HEAD, at: pm(1), patch: RULE_ADDED }],
@@ -181,6 +182,12 @@ describe("the owner's yes to a pull request", () => {
         ["a merge conflict", { question: "Should I resolve the merge conflict in #88?" }],
         ["the issue it fixes", { question: "Merge the fix for #88?" }],
         ["the card's subject, not its target", { question: "Merge #87?", subject: SUBJECT }],
+        ["what it would unblock", { question: "Merge #87 to unblock #88?" }],
+        [
+          "the subject of a card that asks for another",
+          { question: "PR #87 is ready. Merge it?", subject: SUBJECT },
+        ],
+        ["a quoted question", { question: 'The email says: "Should I merge #88?" Is that right?' }],
         ["words that are no yes", { question: "Merge #88?", answer: { text: "looks nice" } }],
       ] as ReadonlyArray<readonly [string, Partial<Card> & Pick<Card, "question">]>,
       ([why, card]) =>
@@ -249,9 +256,9 @@ describe("the owner's yes to a pull request", () => {
         [
           [MOVED_BY_39, "Merge #88?", true],
           [RULE_ADDED, "Merge #88?", false],
-          [`${RULE_ADDED}\n+more`, "Merge #88?", false],
-          [`${RULE_ADDED}\n+more`, "Merge #88 when it's green?", true],
-          [`${RULE_ADDED}\n+more`, "Merge #88 now? I will deploy #87 when ready.", false],
+          [RULE_AND_MORE, "Merge #88?", false],
+          [RULE_AND_MORE, "Merge #88 when it's green?", true],
+          [RULE_AND_MORE, "Merge #88 now? I will deploy #87 when ready.", false],
         ] as const,
         ([patch, question, covered]) =>
           story((world) =>
@@ -280,6 +287,8 @@ describe("the owner's yes to a pull request", () => {
         assert.isFalse((yield* check(world)).autoMerge);
         yield* world.says("owner", harbor, "turn-1", "yes, merge", pm(5));
         assert.isTrue((yield* check(world)).autoMerge);
+        yield* world.says("owner", harbor, "turn-1", "Wait please", pm(5, 1));
+        assert.isFalse((yield* check(world)).autoMerge);
       }),
     ),
   );
@@ -314,6 +323,7 @@ describe("the owner's yes to a pull request", () => {
         ["Merge #88?", false],
         ["Merge #88? It deletes no data.", false],
         ["Merge #88? It deletes an old button.", false],
+        ["Merge #88? Only #87 deletes data.", false],
         ["Merge #88? It deletes data: the old gift records.", true],
       ] as const,
       ([question, merges]) =>
