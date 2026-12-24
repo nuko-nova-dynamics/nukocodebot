@@ -346,7 +346,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   const see = Effect.fn("Nuko.questionDelivery.see")(function* (question: NukoStoredQuestion) {
     const threadId = question.botThreadId;
     const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
-    const message = (yield* projections.getMessagesById(threadId, [messageId])).get(messageId);
+    const read = projections
+      .getMessagesById(threadId, [messageId])
+      .pipe(Effect.map((messages) => messages.get(messageId)));
+    const message = yield* read;
     if (message === undefined) return { kind: "missing" } satisfies Seen;
     const run =
       message.runId === null ? undefined : yield* projections.getRun(threadId, message.runId);
@@ -365,7 +368,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
     }
     if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
-    return yield* seeRun(threadId, run);
+    const seen = yield* seeRun(threadId, run);
+    const movedOn = (yield* read)?.runId !== run.id;
+    return movedOn ? ({ kind: "starting" } satisfies Seen) : seen;
   });
 
   const seeRun = Effect.fnUntraced(function* (threadId: ThreadId, run: OrchestrationV2Run) {
