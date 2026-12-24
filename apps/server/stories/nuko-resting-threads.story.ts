@@ -366,6 +366,24 @@ describe("Regressions: automatic turns on finished threads", () => {
     },
   );
 
+  it.effect("a failed automatic turn stays in view when the next one succeeds", () => {
+    const story = Story.make({ name: "resting-failure-overlap" });
+    const worker = Thread.ref("resting-failure-overlap");
+    const { rememberNow, listed } = storyClock();
+    return story(
+      ...finishedWorker(worker),
+      rememberNow,
+      Story.advance("1 minute"),
+      Story.when(Thread.queue(worker, "First command finished", commandEnded())),
+      ...turnStarts(worker),
+      Story.when(Thread.queue(worker, "Second command finished", commandEnded())),
+      Story.emit(Provider.turnFailed(worker, { message: "The provider failed" })),
+      ...turnStarts(worker),
+      Story.emit(Provider.turnCompleted(worker)),
+      ...listed(worker, { ...BACK_ON_TOP, unread: true }),
+    );
+  });
+
   it.effect.each([{ from: "finished" as const }, { from: "settled" as const }])(
     "a $from thread comes back when its automatic turn asks a question",
     ({ from }) => {

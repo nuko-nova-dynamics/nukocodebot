@@ -88,11 +88,21 @@ export const nukoRestingSince = Effect.fn("Nuko.restingSince")(
 );
 
 export const nukoShellRestingSince = (
-  { status, nukoRestingSince: since }: Pick<OrchestrationV2Run, "status" | "nukoRestingSince">,
-  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  { nukoRestingSince: since }: Pick<OrchestrationV2Run, "nukoRestingSince">,
+  {
+    messages,
+    runs,
+  }: {
+    readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+    readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "status" | "completedAt">>;
+  },
 ) =>
   since === undefined ||
-  status === "failed" ||
+  runs.some(
+    (run) =>
+      run.status === "failed" &&
+      (run.completedAt === null || DateTime.isGreaterThan(run.completedAt, since)),
+  ) ||
   messages.some(
     (message) =>
       message.role === "user" &&
@@ -106,7 +116,12 @@ export const nukoShellRestingSince = (
 export const nukoRestingSinceColumn = (sql: SqlClient, alias: string) => {
   const run = sql.literal(alias);
   const since = sql`json_extract(${run}.payload_json, '$.nukoRestingSince')`;
-  return sql`CASE WHEN ${since} IS NOT NULL AND ${run}.status <> 'failed'
+  return sql`CASE WHEN ${since} IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_runs failure
+      WHERE failure.thread_id = ${run}.thread_id AND failure.status = 'failed'
+        AND (failure.completed_at IS NULL OR failure.completed_at > ${since})
+    )
     AND NOT EXISTS (
       SELECT 1 FROM orchestration_v2_projection_messages asked
       WHERE asked.thread_id = ${run}.thread_id AND asked.role = 'user'

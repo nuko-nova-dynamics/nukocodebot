@@ -2712,8 +2712,7 @@ export function threadShellFromProjection(
     latestRunBackgroundWake:
       latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
     latestRunQuiet: latestRun != null && isQuietRunForShell(latestRun, projection),
-    latestRunRestingSince:
-      latestRun == null ? null : nukoShellRestingSince(latestRun, projection.messages), // nuko:
+    latestRunRestingSince: latestRun == null ? null : nukoShellRestingSince(latestRun, projection), // nuko:
     activeRunId: activeRun?.id ?? null,
     blockedOnThreadWait: deriveBlockedOnThreadWait({ activeRun, turnItems: projection.turnItems }),
     // Every run, silent and held ones too, as ThreadHandoff.start checks them.
