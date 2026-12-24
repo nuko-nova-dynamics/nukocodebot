@@ -49,6 +49,7 @@ import {
   cheaper,
   run,
   services,
+  signInNeeded,
   routineOf,
   catchUpCycleAfterSkip,
 } from "./RoutineService.testkit.ts";
@@ -967,8 +968,116 @@ it.effect("keeps the catch-up cycle open when a restart cuts its agent after a s
       status: "failed",
       notices: 1,
     });
+    assert.deepStrictEqual(yield* catchUpCycleAfterSkip("continuation never started"), {
+      status: "failed",
+      notices: 1,
+    });
   }),
 );
+
+const cutByRestart = Effect.fn(function* (world: ReturnType<typeof makeRoutineWorld>) {
+  const { routines, scheduled } = yield* services;
+  const { task } = yield* routines.save(
+    { botThreadId: botId, title: "CI", prompt: "Check CI." },
+    { kind: "user" },
+  );
+  yield* scheduled.runNow({ id: task.id });
+  const worker = world.launched.at(-1)!.threadId!;
+  const cut = world.finishRun(worker, "interrupted", null);
+  const lastResult = routineOf(task.id).pipe(Effect.map((routine) => routine.lastResult));
+  return { routines, worker, cut, lastResult };
+});
+
+it.effect.each(["while the server runs", "after a restart"] as const)(
+  "a routine run whose continuation cannot start ends as failed, with the reason, %s",
+  (when) => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, worker, cut, lastResult } = yield* cutByRestart(world);
+        const failed = world.failContinuationStart(worker, cut, signInNeeded);
+        if (when === "after a restart") yield* routines.reconcile();
+        else {
+          yield* world.domainEventsStarted;
+          yield* world.deliverDomainEvent({
+            type: "run.updated",
+            threadId: worker,
+            payload: { ...failed, completedAt: yield* DateTime.now },
+          } as never);
+        }
+        const result = yield* lastResult;
+        assert.strictEqual(result?.kind, "failed");
+        assert.strictEqual(result?.text, signInNeeded.message);
+        assert.lengthOf(world.sent, 1);
+        yield* routines.reconcile();
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: failed.id,
+          outcome: "failed",
+        });
+        assert.deepStrictEqual(yield* lastResult, result);
+        assert.lengthOf(world.sent, 1);
+      }),
+      when === "after a restart" ? Effect.never : Effect.void,
+    );
+  },
+);
+
+it.effect(
+  "a routine run waits out a continuation's retry, a restart in its backoff included",
+  () => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, worker, cut, lastResult } = yield* cutByRestart(world);
+        const failed = world.failContinuationStart(worker, cut, {
+          class: "provider_error",
+          message: "Provider timed out.",
+        });
+        yield* routines.handleRunSettled({ threadId: worker, runId: failed.id, outcome: "failed" });
+        assert.isNull(yield* lastResult, "the retry is not written yet");
+        const retry = world.holdRestart(failed.id);
+        yield* TestClock.adjust("1 minute");
+        yield* routines.reconcile();
+        assert.isNull(yield* lastResult, "the retry waits in its backoff");
+        const retried = world.startReportRun(worker, { kind: "system" });
+        retried.restartContinuationOfRunId = failed.id;
+        retry();
+        yield* TestClock.adjust("1 minute");
+        assert.isNull(yield* lastResult, "the retry runs");
+        world.finishRun(worker, "completed", "CI on main is red.");
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: retried.id,
+          outcome: "completed",
+        });
+        assert.strictEqual((yield* lastResult)?.text, "CI on main is red.");
+      }),
+    );
+  },
+);
+
+it.effect("a routine run ends as failed when its continuation's retry is never written", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, worker, cut, lastResult } = yield* cutByRestart(world);
+      const failed = world.failContinuationStart(worker, cut, {
+        class: "provider_error",
+        message: "Provider timed out.",
+      });
+      failed.completedAt = yield* DateTime.now;
+      yield* routines.reconcile();
+      assert.isNull(yield* lastResult);
+      yield* TestClock.adjust("3 minutes");
+      yield* routines.reconcile();
+      assert.strictEqual((yield* lastResult)?.text, "Provider timed out.");
+    }),
+  );
+});
 
 it.effect(
   "follows its Bot's model unless overridden, enforces Bot permissions, and preserves rate",
