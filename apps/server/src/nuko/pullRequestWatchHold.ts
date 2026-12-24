@@ -12,7 +12,7 @@ import type {
   PullRequestWatchReport,
 } from "../orchestration-v2/pullRequestWatch.ts";
 
-export const PULL_REQUEST_PASS_HOLD_LIMIT_MS = 15 * 60_000;
+const PULL_REQUEST_PASS_HOLD_LIMIT_MS = 15 * 60_000;
 
 type PassNews = Extract<PullRequestWatchChange, { readonly kind: "checks-passed" }>;
 
@@ -69,35 +69,37 @@ export const holdPassUntilAllFinished = (
   const reviewRuns = reviewedSha !== null && reviewedSha === headSha;
   const othersRun = reviewRuns || checks.some((check) => check.status === "pending");
 
+  const next = { ...report.next, nukoReviewRunningOn: reviewedSha, nukoHeldPass: null };
   const sameHead = watch.headSha === null || watch.headSha === headSha;
-  const stillTold = report.next.passed || report.next.passedChecks.length > 0;
-  const heldBefore = sameHead && stillTold ? (watch.nukoHeldPass ?? undefined) : undefined;
-  const freshPass = report.changes.find(isPassNews);
-  const passedBeforeWatching =
-    watch.awaitingBaseline !== undefined && report.next.passed && reviewRuns
-      ? { count: checks.length, required: false }
-      : undefined;
-  const pass = freshPass ?? heldBefore ?? passedBeforeWatching;
+  const heldBefore = sameHead ? (watch.nukoHeldPass ?? undefined) : undefined;
+  if (heldBefore !== undefined && !report.next.passed)
+    return { ...report, next: { ...next, passedChecks: [], owedChecks: [] } };
 
-  const next = { ...report.next, nukoReviewRunningOn: reviewedSha };
-  if (pass === undefined) return { ...report, next: { ...next, nukoHeldPass: null } };
+  const reviewJustSeen = reviewRuns && watch.nukoReviewRunningOn !== headSha;
+  const startedWhileOthersRun = watch.awaitingBaseline !== undefined && othersRun;
+  const requiredCount = checks.filter((check) => check.required === true).length;
+  const passedUntold =
+    report.next.passed && (reviewJustSeen || startedWhileOthersRun)
+      ? { count: requiredCount || checks.length, required: requiredCount > 0 }
+      : undefined;
+  const freshPass = report.changes.find(isPassNews);
+  const pass = freshPass ?? heldBefore ?? passedUntold;
+  if (pass === undefined) return { ...report, next };
 
   const since = heldBefore?.since ?? DateTime.formatIso(DateTime.makeUnsafe(now));
   const { count, required } = pass;
-  const mayWait = now - Date.parse(since) < PULL_REQUEST_PASS_HOLD_LIMIT_MS;
-  if (!report.next.passed || (othersRun && mayWait)) {
+  if (othersRun && now - Date.parse(since) < PULL_REQUEST_PASS_HOLD_LIMIT_MS)
     return {
       ...report,
       changes: report.changes.filter((change) => !isPassNews(change)),
       next: { ...next, checksPending: true, nukoHeldPass: { since, count, required } },
     };
-  }
   return {
     ...report,
     changes:
       freshPass === undefined
         ? [...report.changes, { kind: "checks-passed", count, required }]
         : report.changes,
-    next: { ...next, nukoHeldPass: null },
+    next,
   };
 };

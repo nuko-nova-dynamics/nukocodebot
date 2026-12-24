@@ -168,6 +168,33 @@ describe("one wake for a watched pull request", () => {
     assert.isTrue(pullRequest.isDue(16));
     assert.deepEqual(pullRequest.read(16, checks), ["checks-passed"]);
     assert.deepEqual(pullRequest.read(18, checks), []);
+    const finished = [required("success"), optional("success")];
+    assert.deepEqual(pullRequest.read(40, finished, [codexReview("completed")]), ["checks-passed"]);
+  });
+
+  it("also stops waiting when the watch began while an optional check already ran", () => {
+    const pullRequest = watcher(watching({ awaitingBaseline: "all" }));
+    const checks = [required("success"), optional("pending")];
+    assert.deepEqual(pullRequest.read(1, checks), []);
+    assert.deepEqual(pullRequest.read(16, checks), ["checks-passed"]);
+  });
+
+  it("waits for a review that a failed comments read hid at first", () => {
+    const pullRequest = watcher(watching({ awaitingBaseline: "all" }));
+    const green = [required("success"), optional("success")];
+    assert.deepEqual(pullRequest.read(1, green, null), []);
+    assert.deepEqual(pullRequest.read(3, green, [codexReview("running")]), []);
+    assert.deepEqual(pullRequest.read(6, green, [codexReview("completed")]), ["checks-passed"]);
+  });
+
+  it("does not report a held pass while a required check runs again", () => {
+    const pullRequest = watcher();
+    pullRequest.read(1, [required("success"), optional("pending")]);
+    assert.deepEqual(pullRequest.read(3, [required("pending"), optional("pending")]), []);
+    assert.deepEqual(pullRequest.read(30, [required("pending"), optional("success")]), []);
+    assert.deepEqual(pullRequest.read(32, [required("success"), optional("success")]), [
+      "checks-passed",
+    ]);
   });
 
   it("forgets the held pass when a push replaces the commit", () => {
