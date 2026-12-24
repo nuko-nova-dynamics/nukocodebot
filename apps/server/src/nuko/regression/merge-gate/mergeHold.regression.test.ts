@@ -245,30 +245,14 @@ it.effect("#281 a later hold about other work does not replace an earlier one", 
 it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () =>
   story((world) =>
     Effect.gen(function* () {
-      const yes = "The menu design looks great, ship it.";
+      const yes = "The menu design looks great. Ship it.";
       const early = yield* world.says("owner", studio, "studio-1", yes, pm(4, 30));
       yield* world.says("owner", harbor, "turn-2", MENU_FIRST, pm(4, 45));
       const tied = yield* world.says("owner", studio, "studio-2", yes, pm(4, 45));
       yield* world.messages(menu, "Cafe menu design", pm(4, 47));
       const fromBot = yield* world.says("bot", studio, "studio-3", yes, pm(6));
-      const wait = yield* world.says(
-        "owner",
-        studio,
-        "studio-4",
-        "Looks good, but hold off for now.",
-        pm(6, 1),
-      );
-      const cannot = "Looks good. We can't lift the hold yet.";
-      const refusals = yield* Effect.forEach(
-        ["The menu design looks good. No, leave it open.", "Leave\nit open.", "Not\nyet"],
-        (words, index) =>
-          world.says("owner", studio, `studio-no-${index}`, words, pm(6, 4 + index)),
-      );
-      const notYet = yield* world.says("owner", studio, "studio-7", cannot, pm(6, 3));
-      const card = "> Merge the menu design?\n>\n> B. Please wait\n\nB";
-      const waitCard = yield* world.says("owner", studio, "studio-5", card, pm(6, 2));
-      const lifts = "The menu design looks great. Lift the hold and merge it.";
-      const approved = yield* world.says("owner", studio, "studio-6", lifts, pm(6, 30));
+      const unclear = yield* world.says("owner", studio, "studio-4", "Looks good.", pm(6, 1));
+      const approved = yield* world.says("owner", studio, "studio-5", yes, pm(6, 30));
       yield* world.endTurn;
       const lift = (messageId: typeof approved, by = chief, path?: string) =>
         world.check(menu, {
@@ -280,10 +264,7 @@ it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () 
         [early, "does not lift it"],
         [tied, "does not lift it"],
         [fromBot, "Alex did not write the message"],
-        [wait, "asks to wait"],
-        [waitCard, "asks to wait"],
-        [notYet, "asks to wait"],
-        ...refusals.map((messageId) => [messageId, "asks to wait"] as const),
+        [unclear, "is not a clear yes on its own"],
       ] as const) {
         const refused = yield* lift(messageId);
         assert.strictEqual(refused.grantStatus, "withheld", why);

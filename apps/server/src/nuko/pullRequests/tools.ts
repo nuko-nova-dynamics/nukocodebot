@@ -20,7 +20,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import {
   holdsOfGrant,
   type LineageTaskGrant,
-  ownerMessageRefuses,
+  ownerMessageClearlyApproves,
 } from "../constitution/lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import type { StandingHold } from "../constitution/mergeHold.ts";
@@ -99,7 +99,7 @@ const MergeCheckParameters = Schema.Struct({
     }),
   ).annotate({
     description:
-      "Chief of staff only, to lift a hold: {{owner's}} own message that approves this same work, written after the hold in any Bot's chat (messageId from t3_thread_read). Never a Bot's message.",
+      "Chief of staff only, to lift a hold: {{owner's}} own message that approves this same work, written after the hold in any Bot's chat (messageId from t3_thread_read). Its last sentence must be a clear yes, such as 'Ship it.' Never a Bot's message.",
   }),
   bugFix: Schema.optional(
     Schema.Struct({
@@ -314,9 +314,11 @@ const readOwnerApproval = Effect.fn("Nuko.readOwnerApproval")(function* (
           "{{Owner}} did not write the message ownerApproval points to, so the hold stays.",
         ),
       };
-    if (ownerMessageRefuses(message.text))
+    if (!ownerMessageClearlyApproves(message.text))
       return {
-        refused: "The message ownerApproval points to asks to wait or says no, so the hold stays.",
+        refused: renderOwnerText(
+          "The message ownerApproval points to is not a clear yes on its own: its last sentence must be one, such as 'Ship it.', and nothing in it may say no or wait. The hold stays. Ask {{owner}} one Yes / No question about this merge.",
+        ),
       };
     return { atMs: DateTime.toEpochMillis(message.createdAt) };
   }).pipe(Effect.catchCause(() => Effect.succeed(unread)));
@@ -693,7 +695,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
         )
       : gate.toFix !== undefined
         ? fixFirst()
-        : `${waitsForOwner()}${taskGrant?.kind === "withheld" ? approvedElsewhere() : ""}`,
+        : `${waitsForOwner()}${taskGrant?.kind === "withheld" && approval === undefined ? approvedElsewhere() : ""}`,
   };
 });
 

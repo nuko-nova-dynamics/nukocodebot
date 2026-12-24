@@ -26,6 +26,7 @@ import {
 import {
   botAuthorityHeader,
   deriveTaskGrantFromOwnerTurn,
+  ownerMessageClearlyApproves,
   ownerMessageWithholdsMerge,
   type LineageBundlePayload,
   MAX_PEER_BUNDLE_HEADER_CHARS,
@@ -1678,4 +1679,40 @@ it("reads a 1 MB message on one line before the test times out", () => {
     const message = `x${words.repeat(Math.ceil(1_000_000 / words.length))}x`;
     expect(ownerMessageWithholdsMerge(message), words).toBe(false);
   }
+});
+
+it("counts a message as approval only when it ends in a clear yes", () => {
+  const approvals = [
+    "Ship it.",
+    "Yes, merge it",
+    "Approved!",
+    "ok ship it now",
+    "I love the menu design. Go ahead.",
+    "The menu design looks great. Lift the hold and merge it.",
+    "> Merge it?\n>\n> A. Yes, merge it\n\nA",
+  ];
+  const refusals = [
+    "Looks good.",
+    "Thanks!",
+    "Is the menu design ready?",
+    "Looks good, but no.",
+    "Looks good. For the merge, no.",
+    "Looks good. No, leave it open.",
+    "Looks good. Leave\nit open.",
+    "Leave\nit open.",
+    "Not\nyet",
+    "Hold off for now. Ship it.",
+    "Not this one. Ship it.",
+    "Ship it. Actually no.",
+    "Ship it after QA passes.",
+    "If it looks good, ship it.",
+    "I would not ship it.",
+    "We can\u2019t lift the hold yet.",
+    "Lift the hold tomorrow morning",
+    "Lift the hold\nonce QA passes",
+    "> Merge it?\n>\n> B. Please wait\n\nB",
+    "> Merge it?\n>\n> A. Yes, merge it\n\nA\nActually no.",
+  ];
+  expect(approvals.filter((text) => !ownerMessageClearlyApproves(text))).toEqual([]);
+  expect(refusals.filter(ownerMessageClearlyApproves)).toEqual([]);
 });
