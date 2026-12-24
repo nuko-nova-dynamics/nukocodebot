@@ -32,7 +32,8 @@ export function askWay(item: Item): AskWay {
   const place = (own: AskWay): AskWay => (thread === null ? own : { kind: "thread", thread });
   switch (item.kind) {
     case "approval":
-      return thread === null ? OWN_CONTROLS : { kind: "answer" };
+      if (worker === null && item.approval === undefined) return place(OWN_CONTROLS);
+      return { kind: "answer" };
     case "question":
       return item.questionId === undefined ? place(OWN_CONTROLS) : { kind: "answer" };
     case "proposal":

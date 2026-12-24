@@ -121,6 +121,7 @@ import {
 } from "../voice/check.ts";
 import { nukoReadVoice } from "../voice/store.ts";
 import { isRenderedForKnownOwner, renderOwnerText } from "../owner.ts";
+import { watcherReadsEventsAgain } from "./acceptedEvents.ts";
 import {
   decideOccurrence,
   isRunForWaitingEvents,
@@ -129,7 +130,6 @@ import {
   takenEventsText,
   recordRunEvents,
   takeWaitingEvents,
-  watcherReadsEventsAgain,
 } from "./keptEvents.ts";
 
 /** Upstream fires a webhook run with command `scheduled-task:<task>:webhook:<delivery>`. */

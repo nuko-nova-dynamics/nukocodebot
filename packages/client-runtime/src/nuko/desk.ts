@@ -34,8 +34,6 @@ const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
  */
 export type DeskItem<T> = Omit<NukoNeedsYouItem<T>, "kind"> & {
   readonly kind: NukoNeedsYouItem<T>["kind"] | "work" | "proposal";
-  /** For `work`: the thread that waits. */
-  readonly work?: { readonly id: string; readonly title: string; readonly thread: ScopedThreadRef };
   /** The Bot's question card as its chat draws it: options, draft, multiple choice. */
   readonly card?: NukoBotQuestion;
   /** For `proposal`: the change to its instructions. */
@@ -345,7 +343,11 @@ export function deskConfirmationsNextChange<T extends EnvironmentThreadShell>(
 
 export function deskChatShowsItem<T extends EnvironmentThreadShell>(item: DeskItem<T>): boolean {
   const { bot, kind, worker } = item;
-  if (kind === "approval") return worker === null || worker.environmentId === bot.environmentId;
+  if (kind === "approval")
+    return (
+      (worker?.environmentId ?? item.work?.thread.environmentId ?? bot.environmentId) ===
+      bot.environmentId
+    );
   return (
     kind === "message" ||
     item.questionId !== undefined ||

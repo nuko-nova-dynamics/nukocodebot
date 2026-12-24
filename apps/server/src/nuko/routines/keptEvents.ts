@@ -7,6 +7,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { nukoClip } from "../botChat/clip.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { attentionSignature } from "./checklist.ts";
+import { ACCEPTED } from "./acceptedEvents.ts";
 import type { RoutineOwnerRow } from "./routineStore.ts";
 import {
   activeOccurrences,
@@ -44,12 +45,6 @@ const waitingEvents = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) => sql
   ORDER BY received_at, rowid
 `;
 
-export const watcherReadsEventsAgain = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
-  sql`SELECT 1 FROM nuko_watchers WHERE task_id = ${taskId}`.pipe(
-    Effect.map((rows) => rows.length > 0),
-    Effect.orElseSucceed(() => false),
-  );
-
 export const keepEvent = Effect.fn("RoutineKeptEvents.keep")(function* (
   sql: SqlClient.SqlClient,
   event: {
@@ -63,7 +58,7 @@ export const keepEvent = Effect.fn("RoutineKeptEvents.keep")(function* (
     sql`
       INSERT INTO nuko_routine_kept_events (occurrence_id, task_id, text, received_at)
       VALUES (${event.occurrenceId}, ${event.taskId}, ${event.text}, ${event.receivedAt})
-      ON CONFLICT (occurrence_id) DO NOTHING
+      ON CONFLICT (occurrence_id) DO UPDATE SET run_id = NULL WHERE run_id = ${ACCEPTED}
     `.pipe(
       Effect.andThen(
         insertOccurrence(sql, {
@@ -187,7 +182,7 @@ export const takenEventsText = Effect.fn("RoutineKeptEvents.text")(function* (
 export const forgetHandledEvents = (sql: SqlClient.SqlClient) => sql`
   DELETE FROM nuko_routine_kept_events
   WHERE task_id NOT IN (SELECT task_id FROM scheduled_tasks WHERE json_extract(schedule_json, '$.type') = 'webhook')
-    OR (NOT ${neverReachedAWorker(sql)}
+    OR (run_id != ${ACCEPTED} AND NOT ${neverReachedAWorker(sql)}
       AND run_id NOT IN (SELECT occurrence_id FROM nuko_routine_runs WHERE state = 'launching'))
 `;
 
