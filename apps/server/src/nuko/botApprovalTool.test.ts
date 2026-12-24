@@ -110,7 +110,7 @@ const makeWorld = (
   const approvals = new Map<ThreadId, Array<FakeApproval>>();
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   const questionWrites = { before: Effect.void as Effect.Effect<void> };
-  const agent = { takesAnswers: true };
+  const agent = { takesAnswer: Effect.succeed(true) as Effect.Effect<boolean> };
   const add = (id: ThreadId, fields: Partial<FakeShell>) =>
     shells.set(id, {
       id,
@@ -160,7 +160,7 @@ const makeWorld = (
             turnItems: list.flatMap((entry) => (entry.action ? [entry.action] : [])),
           } as never;
         }),
-      awaitAnswerTaken: () => Effect.sync(() => agent.takesAnswers),
+      awaitAnswerTaken: () => Effect.suspend(() => agent.takesAnswer),
       getThreadRecords: (id) =>
         Effect.succeed({
           messages:
@@ -699,7 +699,7 @@ it.effect("tells a Bot on a linked machine that its worker's agent never took th
     const fs = yield* FileSystem.FileSystem;
     const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true);
     world.pending(workerId, [command("req-test", "vp test run")], botId);
-    world.agent.takesAnswers = false;
+    world.agent.takesAnswer = Effect.succeed(false);
     const refused = yield* Effect.flip(
       world.asPeer(
         nukoPeerApprovalAction({
@@ -977,19 +977,32 @@ const liveWorker = (world: ReturnType<typeof makeWorld>) =>
     interactionMode: "default",
   });
 
-it.effect("an Allow rule approved nothing when the worker's agent never took it", () =>
-  Effect.gen(function* () {
-    const world = ruledWorld([rule("tests", "allow", "Running the test suite in its workspace")]);
-    world.pending(workerId, [command("req-rule-allow", "vp test run")], botId);
-    liveWorker(world);
-    world.agent.takesAnswers = false;
-    const model = fakeModel(() => Effect.succeed(answers({ tests: "yes" })));
-    const result = yield* world.asBot(model.provide(nukoApprovalActions.list()));
-    expect(ruleFields(result).autoApproved).toBeUndefined();
-    expect(result.skippedWorkers).toEqual([
-      { threadId: workerId, reason: expect.stringContaining("has not taken it") },
-    ]);
-  }),
+it.effect(
+  "an Allow rule approved nothing its agents never took, and one hanging agent holds none",
+  () =>
+    Effect.gen(function* () {
+      const world = ruledWorld([rule("tests", "allow", "Running the test suite in its workspace")]);
+      world.pending(
+        workerId,
+        [command("req-first", "vp test run"), command("req-second", "vp test run src")],
+        botId,
+      );
+      liveWorker(world);
+      world.agent.takesAnswer = Effect.never;
+      const model = fakeModel(() => Effect.succeed(answers({ tests: "yes" })));
+      const listing = yield* world
+        .asBot(model.provide(nukoApprovalActions.list()))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("20 seconds");
+      const result = yield* Fiber.join(listing);
+      expect(ruleFields(result).autoApproved).toBeUndefined();
+      expect(result.skippedWorkers).toEqual(
+        Array.from({ length: 2 }, () => ({
+          threadId: workerId,
+          reason: expect.stringContaining("has not taken it"),
+        })),
+      );
+    }),
 );
 
 it.effect("an Allow rule approves what the Bot could accept, and its chat says which rule", () =>

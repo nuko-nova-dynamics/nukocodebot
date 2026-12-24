@@ -1317,8 +1317,9 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
   const rules = yield* rulesFor(botId);
   const questions = yield* questionsOfEveryBot;
   const approvals: Array<Approval> = [];
-  const autoApproved: Array<NonNullable<ListResult["autoApproved"]>[number]> = [];
-  const skippedWorkers: Array<{ threadId: ThreadId; reason: string }> = [];
+  const acceptedByRule: Array<
+    NonNullable<ListResult["autoApproved"]>[number] & { readonly commandId: CommandId }
+  > = [];
   const random = yield* SecureRandom.SecureRandom;
   for (const workerId of workerIds) {
     const worker = yield* threads.getThreadShell(workerId).pipe(Effect.orElseSucceed(() => null));
@@ -1380,12 +1381,8 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
             ),
           );
         if (accepted) {
-          const taken = yield* Effect.result(failUnlessAgentTookAnswer(commandId, worker!.id));
-          if (taken._tag === "Failure") {
-            skippedWorkers.push({ threadId: worker!.id, reason: taken.failure.message });
-            continue;
-          }
-          autoApproved.push({
+          acceptedByRule.push({
+            commandId,
             threadId: worker!.id,
             title: worker!.title,
             requestId: request.id,
@@ -1445,6 +1442,15 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
       });
     }
   }
+  const [autoApproved, undelivered] = yield* Effect.partition(
+    acceptedByRule,
+    ({ commandId, ...approval }) =>
+      failUnlessAgentTookAnswer(commandId, approval.threadId).pipe(
+        Effect.as(approval),
+        Effect.mapError(({ message }) => ({ threadId: approval.threadId, reason: message })),
+      ),
+    { concurrency: "unbounded" },
+  );
   // An open question keeps its request the owner's, also once the worker left this Bot, so only an
   // ended request closes it. The wake closes it as it tells the Bot; this clears what a wake missed.
   const missedBefore = (yield* DateTime.now).pipe(DateTime.subtractDuration("1 minute"));
@@ -1467,7 +1473,7 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
     );
   return {
     approvals,
-    ...(skippedWorkers.length === 0 ? {} : { skippedWorkers }),
+    ...(undelivered.length === 0 ? {} : { skippedWorkers: undelivered }),
     ...(autoApproved.length === 0
       ? {}
       : {
