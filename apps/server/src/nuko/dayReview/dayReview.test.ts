@@ -1456,8 +1456,9 @@ describe("day review stage", () => {
   );
 
   const botChat = ThreadId.make("thread:linked-bot");
-  const ownerSaid = (text: string) => ({
+  const ownerSaid = (text: string, updatedAt = IN_WINDOW) => ({
     ...peerItem("item:owner", text),
+    updatedAt,
     type: "user_message" as const,
     createdBy: "user" as const,
     creationSource: "web" as const,
@@ -1484,6 +1485,7 @@ describe("day review stage", () => {
 
   it.effect.each([
     { chat: "holds the private words on an older page", shown: false },
+    { chat: "holds a private turn that the brief rewords", shown: false },
     { chat: "cannot be read", shown: false },
     { chat: "stops before its older page", shown: false },
     { chat: "holds nothing private", shown: true },
@@ -1502,11 +1504,14 @@ describe("day review stage", () => {
             if (before === undefined) return Effect.succeed(peerPage([ownerSaid("Thanks!")], 40));
             return Effect.succeed(
               peerPage([
-                ownerSaid(
-                  chat === "holds nothing private"
-                    ? "What is on for today?"
-                    : "Keep this private: book the zebrafish tank for Mira on Friday.",
-                ),
+                chat === "holds nothing private"
+                  ? ownerSaid("What is on for today?")
+                  : chat === "holds a private turn that the brief rewords"
+                    ? ownerSaid("Keep this private: Mira needs the aquarium.")
+                    : ownerSaid(
+                        "Keep this private: book the zebrafish tank for Mira on Friday.",
+                        "2026-12-06T12:00:00.000Z",
+                      ),
               ]),
             );
           }),
