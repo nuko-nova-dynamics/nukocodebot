@@ -22,6 +22,9 @@ const TRAILING_BRACKET_STATUS =
   /^(.*?)\s*(?:\[|\()\s*(done|blocked|skipped|completed?|clear|clean|none|n\/a|ok|checked|handled|resolved)\s*(?:\]|\))\s*[.!]?$/iu;
 const NON_TERMINAL_PREFIX =
   /^(?:\[|\()?(?:pending|todo|to\s+do|open|in\s+progress|waiting|not\s+done|not\s+checked|haven'?t\s+checked|didn'?t\s+check|still\s+need|will\s+check|incomplete|remaining|tbd)(?:\]|\))?(?=$|[\s:.,;—–(-])/iu;
+const BLOCKED_ANSWER =
+  /^(?:[[(]\s*blocked\s*[\])]|blocked\b[\]) \t]*(?:\n|$|[:.,;—–(-]|(?:by|because|on|until|waiting)\b))(?![\s:—–-]*(?:none|nothing|0|n\/a)\b)/iu;
+const LABEL_END = /[:|—–[(]|\s-\s/u;
 const FIRST_SENTENCE_BREAK = /[.!?](?:\s+|$)/u;
 const NOTHING_TO_REPORT_LINE = /^NOTHING TO REPORT$/u;
 const WEBHOOK_TRAILER =
@@ -344,6 +347,19 @@ export function openRoutineParts(
   return parts
     .map((text, index) => ({ number: index + 1, text: shorten(text) }))
     .filter((part) => !closed.has(part.number));
+}
+
+export function reportsBlockedPart(reply: string): boolean {
+  const lines = stripCodeFences(reply)
+    .map(stripInlineFormatting)
+    .filter((line) => line !== "");
+  return lines.some((line, index) => {
+    const answer = NUMBERED_PREFIX.exec(line)?.[2] ?? line;
+    const labelEnd = STATUS_AT_START.test(answer) ? null : LABEL_END.exec(answer);
+    const status =
+      labelEnd === null ? answer : answer.slice(labelEnd.index + labelEnd[0].length).trim();
+    return BLOCKED_ANSWER.test(`${status}\n${lines[index + 1] ?? ""}`);
+  });
 }
 
 /**
