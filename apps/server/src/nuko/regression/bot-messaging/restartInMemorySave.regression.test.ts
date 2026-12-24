@@ -51,6 +51,12 @@ const restarts = [
   Story.reconcile("startup", { abortInFlightCalls: true }),
   Story.advance("5 seconds"),
 ];
+const sentButNotTaken = (text: string) => [
+  Story.when(Thread.steer(bot, text)),
+  Story.call(Provider.steerTurn, { threadId: bot }),
+  Story.succeed(Provider.steerTurn),
+  Story.emit(Provider.steerUpdated(bot, { status: "pending" })),
+];
 const resumesForTheOwner = Story.turnStarts(
   bot,
   /memory save is over: do not continue or repeat it.*Which plan is cheaper\?/su,
@@ -86,18 +92,20 @@ describe("a restart that cuts a turn that saves memory", () => {
     ),
   );
 
-  it.effect("714d9dde32 still answers him once when the server restarts again before the answer", () =>
-    story("save-joined-twice")(
-      ...savesMemory,
-      ...ownerJoins(bot, QUESTION),
-      ...restarts,
-      ...resumesForTheOwner,
-      ...restarts,
-      ...resumesForTheOwner,
-      ...answers(bot, ANSWER),
-      assertOwnerSees(bot, ANSWER),
-      ...ended(ANSWER),
-    ),
+  it.effect(
+    "714d9dde32 still answers him once when the server restarts again before the answer",
+    () =>
+      story("save-joined-twice")(
+        ...savesMemory,
+        ...ownerJoins(bot, QUESTION),
+        ...restarts,
+        ...resumesForTheOwner,
+        ...restarts,
+        ...resumesForTheOwner,
+        ...answers(bot, ANSWER),
+        assertOwnerSees(bot, ANSWER),
+        ...ended(ANSWER),
+      ),
   );
 
   it.effect.each([
@@ -128,7 +136,9 @@ describe("a restart that cuts a turn that saves memory", () => {
       ...restarts,
       ...Story.turnStarts(bot, /background work was cancelled before it finished/),
       ...answers(bot, "Built again."),
-      ...ended("It is building.", "Built again."),
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(textsIn(projection), [EARLIER, "It is building.", "Built again."]),
+      ),
     ),
   );
 
@@ -146,13 +156,26 @@ describe("a restart that cuts a turn that saves memory", () => {
     ),
   );
 
+  it.effect("714d9dde32 answers each message once when the turn had taken only the first", () =>
+    story("save-one-taken")(
+      ...savesMemory,
+      ...ownerJoins(bot, QUESTION),
+      ...sentButNotTaken("When does it renew?"),
+      ...restarts,
+      ...Story.turnStarts(bot, /memory save is over(?!.*renew).*Which plan is cheaper\?/su),
+      ...answers(bot, ANSWER),
+      ...Story.turnStarts(bot, /^(?!.*memory save).*When does it renew\?/su),
+      ...answers(bot, "In May."),
+      assertOwnerSees(bot, ANSWER),
+      assertOwnerSees(bot, "In May."),
+      ...ended(ANSWER, "In May."),
+    ),
+  );
+
   it.effect("714d9dde32 runs a message by itself when the turn had not taken it yet", () =>
     story("save-not-taken")(
       ...savesMemory,
-      Story.when(Thread.steer(bot, QUESTION)),
-      Story.call(Provider.steerTurn, { threadId: bot }),
-      Story.succeed(Provider.steerTurn),
-      Story.emit(Provider.steerUpdated(bot, { status: "pending" })),
+      ...sentButNotTaken(QUESTION),
       ...restarts,
       ...Story.turnStarts(bot, /^(?!.*memory save).*Which plan is cheaper\?/su),
       ...answers(bot, ANSWER),
