@@ -444,6 +444,33 @@ it.effect.each(["the switch to the backup", "a check that confirms the outage"] 
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("keeps a backup picked by hand after a restart, when the main provider is back", () =>
+  Effect.gen(function* () {
+    const signIn = { signedIn: false };
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-picked-then-restart",
+      backup,
+    );
+    const startServer = makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry(signIn)),
+    );
+    const before = yield* startServer;
+    yield* send;
+    const failed = yield* end("failed");
+    yield* joined(before.onRunSettled(settled(threadId, failed.id, "failed")));
+    yield* end("completed");
+    assert.deepEqual((yield* state).onBackup?.main, main);
+    yield* picks(threadId, backup);
+
+    const after = yield* startServer;
+    signIn.signedIn = true;
+    yield* send;
+    const next = yield* end("completed");
+    yield* joined(after.onRunSettled(settled(threadId, next.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, backup);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("leaves a newer switch to the backup alone when it clears an older one", () =>
   Effect.gen(function* () {
     const { orchestrator, projections, threadId, send, end, state } = yield* setup(
