@@ -134,6 +134,7 @@ export type NukoPeerScanEntry =
       readonly kind: "sent-to-user";
       readonly runId: string | null;
       readonly text: string;
+      readonly listOnly: boolean;
     }
   | {
       readonly kind: "work";
@@ -677,6 +678,9 @@ export function nukoExtractPeerChat(
       noteWork(entry.runId);
     } else if (entry.kind === "group-passive") {
       continue;
+    } else if (entry.kind === "sent-to-user" && entry.listOnly) {
+      const lastText = lastTextByRun.get(entry.runId ?? "");
+      if (lastText !== undefined) lastText.thenNoted = true;
     } else if (entry.kind === "sent-to-user") {
       if (entry.runId !== null) {
         const sent = sentTextsByRun.get(entry.runId) ?? new Set();

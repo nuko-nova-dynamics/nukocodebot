@@ -42,6 +42,7 @@ import type {
   NukoPushEventDelivery,
 } from "../push/events.ts";
 import {
+  nukoAlertTextOf,
   nukoLoadRunHumanReplies,
   nukoMessaged,
   nukoMessagedKind,
@@ -860,7 +861,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
         );
       const derived = nukoMessagedKind(
         effectiveStartedBy,
-        nukoStoredPreview(lastReply.text),
+        nukoStoredPreview(nukoAlertTextOf(lastReply)),
         false,
         ownerJoined,
       );
