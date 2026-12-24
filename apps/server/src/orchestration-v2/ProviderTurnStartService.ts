@@ -2134,13 +2134,15 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
-      const nukoCollectedReport =
+      const nukoMayHaveMissedWork =
         !compactionMessageIds().has(run.userMessageId) &&
         projection.runs.some(
-          ({ nukoHolder }) => nukoHolder?.providerThreadId === run.providerThreadId,
+          ({ nukoHolder, manualContinuationOfRunId }) =>
+            nukoHolder?.providerThreadId === run.providerThreadId ||
+            manualContinuationOfRunId !== undefined,
         ); // nuko:
       const turnContext = [
-        nukoCollectedReport
+        nukoMayHaveMissedWork
           ? nukoOtherAgentNote((yield* fullTurnRecords).runs, run, compactionMessageIds())
           : "", // nuko:
         !compactionMessageIds().has(run.userMessageId) &&

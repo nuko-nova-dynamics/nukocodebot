@@ -547,24 +547,39 @@ describe("a report of background work", () => {
       ),
   );
 
-  it.effect("#316 the returning agent hears it with the first message after a command", () =>
-    story(
-      "returned-with-a-command",
-      ends,
-      moves,
-      ends,
-      reports,
-      collects,
-      ends,
-      later,
-      Story.when(Thread.send(bot, "/status", model("test-model"))),
-      Story.turnStarts(bot, /^\/status$/),
-      ends,
-      later,
-      Story.when(Thread.send(bot, "Back again")),
-      Story.turnStarts(bot, /another agent worked in this thread.*Back again/su),
-      assertRunsOn("test-model"),
-    ),
+  const status = Story.turnStarts(bot, /^\/status$/);
+  it.effect.each<{ readonly command: string; readonly steps: Nested }>([
+    { command: "a command", steps: [status] },
+    {
+      command: "a command that was resumed",
+      steps: [
+        Story.call(Provider.startTurn, { threadId: bot, text: /^\/status$/ }),
+        Story.when(Thread.interrupt(bot)),
+        later,
+        Story.when(Thread.continue(bot)),
+        status,
+      ],
+    },
+  ])(
+    "#316 the returning agent hears it with the first message after $command",
+    ({ command, steps }) =>
+      story(
+        command,
+        ends,
+        moves,
+        ends,
+        reports,
+        collects,
+        ends,
+        later,
+        Story.when(Thread.send(bot, "/status", model("test-model"))),
+        steps,
+        ends,
+        later,
+        Story.when(Thread.send(bot, "Back again")),
+        Story.turnStarts(bot, /another agent worked in this thread.*Back again/su),
+        assertRunsOn("test-model"),
+      ),
   );
 
   it.effect("#316 goes to the session that did the work, not to a fresh one", () =>

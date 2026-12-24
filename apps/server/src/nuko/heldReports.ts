@@ -57,8 +57,11 @@ export const nukoOtherAgentNote = (
   const reports = own.filter(({ nukoHolder, startedAt }) => nukoHolder && startedAt !== null);
   const lastRead = latestExecutedRun(
     own.filter(
-      ({ status, nukoHolder, userMessageId }) =>
-        status === "completed" && nukoHolder === undefined && !commandMessageIds.has(userMessageId),
+      ({ status, nukoHolder, userMessageId, manualContinuationOfRunId }) =>
+        status === "completed" &&
+        nukoHolder === undefined &&
+        manualContinuationOfRunId === undefined &&
+        !commandMessageIds.has(userMessageId),
     ),
   );
   const missed = runs.some(
