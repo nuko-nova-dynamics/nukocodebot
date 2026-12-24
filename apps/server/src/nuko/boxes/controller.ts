@@ -981,7 +981,7 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
       if (row.box_id === null || listed.has(row.box_id)) continue;
       if (row.environment_id !== null && row.kind !== "nested")
         managedBoxes.delete(row.environment_id);
-      yield* updateBox(sql, row.id, { state: "deleted", ended_at: iso(nowMs) });
+      if (row.ended_at === null) yield* updateBox(sql, row.id, { ended_at: iso(nowMs) });
     }
     const notGone = new Set<string>();
     for (const row of creatingBefore) {

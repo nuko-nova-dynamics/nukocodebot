@@ -131,17 +131,4 @@ export const updateBox = (
       | "ended_at"
     >
   >,
-) =>
-  readBox(sql, id).pipe(
-    Effect.flatMap((row) => {
-      if (row === undefined) return Effect.void;
-      const next = { ...row, ...fields };
-      return sql`
-        UPDATE nuko_boxes SET box_id = ${next.box_id}, environment_id = ${next.environment_id},
-          box_url = ${next.box_url}, thread_id = ${next.thread_id}, state = ${next.state},
-          step = ${next.step}, last_error = ${next.last_error}, ready_at = ${next.ready_at},
-          ended_at = ${next.ended_at}
-        WHERE id = ${id}
-      `.pipe(Effect.asVoid);
-    }),
-  );
+) => sql`UPDATE nuko_boxes SET ${sql.update(fields)} WHERE id = ${id}`.pipe(Effect.asVoid);
