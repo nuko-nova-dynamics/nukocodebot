@@ -337,7 +337,10 @@ export const backgroundWorkReports = (
           .flat()
           .map((text) => messages.find((message) => message.text === text)!.runId!);
         const started = yield* orchestrator.streamDomainEvents.pipe(
-          Stream.filter((event) => event.type === "run.created" && event.threadId === bot),
+          Stream.filter(
+            (event) =>
+              event.type === "message.updated" && event.payload.notification?.summary === summary,
+          ),
           Stream.take(1),
           Stream.runDrain,
           Effect.forkScoped({ startImmediately: true }),

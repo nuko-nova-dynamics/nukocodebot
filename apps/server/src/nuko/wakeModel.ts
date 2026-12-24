@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts";
 import type { ProviderContinuationRequest } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 
 import { isBufferedProviderNotification } from "../orchestration-v2/NotificationMailbox.ts";
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
@@ -47,13 +48,14 @@ export const nukoFreesHolder = (
 ) => {
   let known = false;
   return Effect.fnUntraced(
-    function* (run: Pick<OrchestrationV2Run, "status">) {
-      if (known || request.nukoLetGo === undefined || run.status === "queued") return;
-      const { messages } = yield* threads.getThreadRecords(request.threadId, ["messages"], {
-        messageIds: [messageId],
-      });
-      known = true;
-      if (messages[0]?.creationSource === "server") yield* request.nukoLetGo();
+    function* (run?: Pick<OrchestrationV2Run, "status">) {
+      if (known || request.nukoLetGo === undefined) return;
+      const { messages } = yield* threads
+        .getThreadRecords(request.threadId, ["messages"], { messageIds: [messageId] })
+        .pipe(Effect.retry({ schedule: Schedule.exponential("100 millis"), times: 5 }));
+      const becameText = messages[0]?.creationSource === "server";
+      known = becameText || (run !== undefined && run.status !== "queued");
+      if (becameText) yield* request.nukoLetGo();
     },
     Effect.ignore({ log: true }),
   );

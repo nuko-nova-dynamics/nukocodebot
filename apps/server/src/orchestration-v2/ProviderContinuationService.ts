@@ -89,13 +89,15 @@ export const layer = Layer.effectDiscard(
       messageId: MessageId,
       dispatched: Orchestrator.OrchestratorV2DispatchResult,
     ) {
+      // nuko: it can be text already, also without a run; forked, as the caller may hold a lock
+      const nukoFreeHolder = nukoFreesHolder(threads, request, messageId);
+      yield* Effect.forkScoped(nukoFreeHolder());
       const created = dispatched.storedEvents.flatMap(({ event }) =>
         event.type === "run.created" && event.payload.userMessageId === messageId
           ? [event.payload]
           : [],
       )[0];
       if (created === undefined) return;
-      const nukoFreeHolder = nukoFreesHolder(threads, request, messageId); // nuko:
       const onRunEndedWithoutStarting = request.onRunEndedWithoutStarting;
       // It queues when the run before it has not closed yet. A held run waits for the user.
       const isOnItsWay = (run: OrchestrationV2Run) =>

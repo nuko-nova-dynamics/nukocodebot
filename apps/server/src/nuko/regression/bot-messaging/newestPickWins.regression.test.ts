@@ -1,6 +1,7 @@
 import { ChatImageAttachment, CommandId, MessageId, ProviderInstanceId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
@@ -457,6 +458,37 @@ describe("a report of background work", () => {
       ends,
       Story.turnStarts(bot, /BUILD_DONE.*moved to another model/su, { model: "test-model" }),
       assertRunsOn("test-model"),
+      assertReleased,
+    );
+  });
+
+  it.effect("#309 is let go as well when the text joins a running turn with a goal", () => {
+    const { wakes, assertReleased } = held();
+    return story(
+      "joins-a-goal",
+      ends,
+      later,
+      Story.when(Thread.send(bot, "And the footer", model("newest", "claudeAgent"))),
+      switchesProvider,
+      Story.turnStarts(bot, /And the footer/, { model: "newest" }),
+      Story.perform(
+        "the turn has an active goal",
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            UPDATE orchestration_v2_projection_provider_threads
+            SET payload_json = json_set(payload_json, '$.goal', json(${JSON.stringify({
+              objective: "Finish the page",
+              status: "active",
+            })}))
+            WHERE provider_instance_id = 'claudeAgent'
+          `,
+        ),
+      ),
+      wakes,
+      Story.call(Provider.steerTurn, { threadId: bot }),
+      Story.succeed(Provider.steerTurn),
+      assertRunsOn("newest"),
       assertReleased,
     );
   });
