@@ -69,7 +69,7 @@ it.effect(
       const allowed = yield* check(false);
       assert.isTrue(allowed.autoMerge);
       assert.strictEqual(allowed.grantStatus, "owner_task");
-      assert.include(allowed.next, "tell Alex in plain words what changed");
+      assert.include(allowed.next, "tell Alex afterwards in plain words what changed");
     }),
 );
 

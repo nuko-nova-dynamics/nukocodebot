@@ -650,7 +650,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
               : ""
           } Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.${
             gate.orderedGiving === true
-              ? " It touches giving or money code, so once it is live tell {{owner}} in plain words what changed."
+              ? " It touches giving or money code, so tell {{owner}} afterwards in plain words what changed."
               : ""
           }`,
         )
