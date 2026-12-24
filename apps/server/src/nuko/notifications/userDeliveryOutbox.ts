@@ -19,6 +19,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import {
+  sentListOnlyFromToolItem,
   sentMessageFromToolItem,
   sentPushedFromToolItem,
   sentUrgentFromToolItem,
@@ -686,6 +687,7 @@ export const makeNukoUserDeliveryProcessor = (deps: {
         return;
       }
       const urgent = sentUrgentFromToolItem({ toolName: item.toolName, output: item.output });
+      const listOnly = sentListOnlyFromToolItem({ toolName: item.toolName, output: item.output });
       const { effectiveStartedBy, ownerJoined } = yield* ownerJoinedBeforeSend(
         projections,
         row,
@@ -696,6 +698,7 @@ export const makeNukoUserDeliveryProcessor = (deps: {
         nukoStoredPreview(text),
         urgent,
         ownerJoined,
+        listOnly,
       );
       yield* dispatchMessagedIfNotOlder(thread, row.deliveryId, row.occurredAt, messaged);
       yield* dispatchChatLineIfNewer(thread, row.deliveryId, row.occurredAt, text);
@@ -896,6 +899,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
       if (item === undefined || item.type !== "dynamic_tool" || text === undefined) return null;
       if (sentPushedFromToolItem({ toolName: item.toolName, output: item.output })) return null;
       const urgent = sentUrgentFromToolItem({ toolName: item.toolName, output: item.output });
+      const listOnly = sentListOnlyFromToolItem({ toolName: item.toolName, output: item.output });
       const { effectiveStartedBy, ownerJoined } = yield* ownerJoinedBeforeSend(
         projections,
         row,
@@ -906,6 +910,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
         nukoStoredPreview(text),
         urgent,
         ownerJoined,
+        listOnly,
       );
       const effectiveConfig = {
         ...thread.botConfig,
