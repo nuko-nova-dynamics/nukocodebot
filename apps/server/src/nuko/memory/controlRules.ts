@@ -748,15 +748,17 @@ const claimWords = (text: string) => {
     .replace(/\u0000(\d+)\u0000/gu, (_slot, index: string) => code[Number(index)] ?? "");
   const tokens: Array<string> = [];
   const sentenceEnds = new Set<number>();
+  const introEnds = new Set<number>();
   for (const word of exactClaimKey(prose).split(" ")) {
     if (word === LINE_END) sentenceEnds.add(tokens.length - 1);
     const token = word.replace(/^[("'“”‘’[]+|[.,;:!?)"'“”‘’\]]+$/gu, "");
     if (token === "" || token === LINE_END) continue;
     tokens.push(token);
     if (/[.;!?]["'“”‘’)\]]*$/u.test(word)) sentenceEnds.add(tokens.length - 1);
+    if (/[,:]$/u.test(word)) introEnds.add(tokens.length - 1);
   }
   sentenceEnds.add(tokens.length - 1);
-  return { tokens, sentenceEnds };
+  return { tokens, sentenceEnds, introEnds };
 };
 
 const containsRun = (tokens: ReadonlyArray<string>, run: ReadonlyArray<string>): boolean => {
@@ -767,13 +769,13 @@ const containsRun = (tokens: ReadonlyArray<string>, run: ReadonlyArray<string>):
 };
 
 const hasSentence = (
-  { tokens, sentenceEnds }: ReturnType<typeof claimWords>,
+  { tokens, sentenceEnds, introEnds }: ReturnType<typeof claimWords>,
   sentence: ReadonlyArray<string>,
 ): boolean =>
   [...sentenceEnds].some((end) => {
     const start = end - sentence.length + 1;
-    const opensSentence = start === 0 || sentenceEnds.has(start - 1);
-    return opensSentence && sentence.every((token, offset) => tokens[start + offset] === token);
+    const isOpening = start === 0 || sentenceEnds.has(start - 1) || introEnds.has(start - 1);
+    return isOpening && sentence.every((token, offset) => tokens[start + offset] === token);
   });
 
 const symbolTokens = (tokens: ReadonlyArray<string>): string =>
@@ -822,7 +824,8 @@ const claimOf = (rule: MemoryControlRule) => {
 
 /**
  * A forgotten sentence is stated by a line that has it as a whole sentence: "the server is Osprey
- * (was Falcon)" and "the server is Falcon West" are other facts. A name or topic counts anywhere.
+ * (was Falcon)" and "the server is Falcon West" are other facts, "For Gmail, use Falcon" is not.
+ * A name or topic counts anywhere.
  */
 function statesClaim(rule: MemoryControlRule, candidateText: string, match: ClaimMatch): boolean {
   const { tokens: claim, symbols, facts, isSentence } = claimOf(rule);
