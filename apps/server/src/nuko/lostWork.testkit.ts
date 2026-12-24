@@ -51,7 +51,11 @@ interface LiveTurn {
   readonly runCommands: (commands: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
-export type ProcessKind = "own" | "shared" | "server that outlives its threads";
+export type ProcessKind =
+  | "own"
+  | "shared"
+  | "shared and stuck"
+  | "server that outlives its threads";
 
 function makeAdapter(kind: ProcessKind, refusals: Queue.Queue<string>) {
   const capabilities: OrchestrationV2ProviderCapabilities =
@@ -169,9 +173,17 @@ function makeAdapter(kind: ProcessKind, refusals: Queue.Queue<string>) {
           hasPendingBackgroundWorkForThread: ({ appThreadId }) =>
             Effect.sync(() => appThreadId !== null && isRunning(appThreadId)),
           unloadThread: ({ providerThread }) =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
+              if (kind === "shared and stuck")
+                return Effect.fail(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver,
+                    detail: "The thread did not unload.",
+                  }),
+                );
               if (providerThread.appThreadId !== null && !outlivesThreads)
                 running.delete(providerThread.appThreadId);
+              return Effect.void;
             }),
           ensureThread: (threadInput) =>
             Effect.gen(function* () {
@@ -261,6 +273,7 @@ export const withWorkServer = <A, E>(
     readonly restarted: boolean;
     readonly process?: ProcessKind;
     readonly detached?: ReadonlyMap<ThreadId, string>;
+    readonly crashed?: ReadonlySet<ThreadId>;
   },
   body: (server: Effect.Success<ReturnType<typeof makeServer>>) => Effect.Effect<A, E>,
 ) => {
@@ -288,8 +301,13 @@ export const withWorkServer = <A, E>(
         Effect.map(AgentScope, (scope) => ({
           ...scope,
           detachedCommands: (threadId: string) => {
-            const command = input.detached?.get(ThreadId.make(threadId));
-            return Effect.succeed(command === undefined ? [] : [{ pid: 4242, command }]);
+            const id = ThreadId.make(threadId);
+            const command = input.detached?.get(id);
+            return Effect.succeed(
+              input.crashed?.has(id) === true
+                ? undefined
+                : { scope: id, commands: command === undefined ? [] : [{ pid: 4242, command }] },
+            );
           },
         })),
       ),

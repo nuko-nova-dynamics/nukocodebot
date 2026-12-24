@@ -342,13 +342,17 @@ describe("AgentScope service", () => {
           [detached, outside, "bash eval-run.sh"],
           [childOfDetached, detached, "python3 eval.py"],
         ]);
-        expect(yield* scope.detachedCommands!("worker")).toEqual([
-          { pid: detached, command: "bash eval-run.sh" },
-        ]);
-        expect(yield* scope.detachedCommands!("another thread")).toEqual([]);
+        const listed = () =>
+          Effect.map(scope.detachedCommands!("worker"), (found) => found?.commands);
+        expect(yield* listed()).toEqual([{ pid: detached, command: "bash eval-run.sh" }]);
+        expect(yield* scope.detachedCommands!("another thread")).toBeUndefined();
 
         runs(own);
-        expect(yield* scope.detachedCommands!("worker")).toEqual([]);
+        expect(yield* listed()).toEqual([]);
+
+        // The agent died, so what it left is ending with it.
+        runs([[detached, outside, "bash eval-run.sh"]]);
+        expect(yield* listed()).toBeUndefined();
       }),
     ),
   );

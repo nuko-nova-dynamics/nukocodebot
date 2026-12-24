@@ -108,6 +108,54 @@ it.effect.each(["finishTurn", "failTurn"] as const)(
 );
 
 // Regression for #329
+it.effect("#329 a crash of the agent takes its detached command, and each thread hears once", () =>
+  withDatabase((dbPath) => {
+    const detached = new Map<ThreadId, string>();
+    const crashed = new Set<ThreadId>();
+    return withWorkServer({ dbPath, restarted: false, detached, crashed }, (server) =>
+      Effect.gen(function* () {
+        yield* server.startLead;
+        const { workerId } = yield* server.delegate;
+        detached.set(workerId, "bash eval-run.sh");
+        yield* server.finishTurn(workerId);
+        yield* server.finishTurn(leadId);
+        yield* server.idleUntilListed(workerId);
+        crashed.add(workerId);
+        yield* server.idleUntilClosed(workerId);
+        yield* server.drain;
+        for (const threadId of [workerId, leadId]) {
+          const told = yield* server.told(threadId);
+          assert.strictEqual(told.length, 1, threadId);
+          assert.include(told[0], "bash eval-run.sh");
+        }
+        assert.deepStrictEqual(yield* server.listed(workerId), []);
+      }),
+    );
+  }),
+);
+
+// Regression for #329
+it.effect("#329 a shared thread that does not unload keeps its commands listed, not lost", () =>
+  withDatabase((dbPath) =>
+    withWorkServer({ dbPath, restarted: false, process: "shared and stuck" }, (server) =>
+      Effect.gen(function* () {
+        const { workerId } = yield* workerLeavesRunning(server, ["run evals"]);
+        yield* server.dispatch({
+          type: "thread.settle",
+          commandId: server.commandId(),
+          threadId: workerId,
+        });
+        yield* server.drain;
+        assert.deepStrictEqual(yield* server.stillRuns(workerId), ["run evals"]);
+        assert.deepStrictEqual(yield* server.listed(workerId), ["run evals"]);
+        for (const threadId of [workerId, leadId])
+          assert.deepStrictEqual(yield* server.told(threadId), []);
+      }),
+    ),
+  ),
+);
+
+// Regression for #329
 it.effect("#329 a lead that was stopped hears without its held queue starting", () =>
   withDatabase((dbPath) =>
     withWorkServer({ dbPath, restarted: false }, (server) =>

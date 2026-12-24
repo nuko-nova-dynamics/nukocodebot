@@ -681,9 +681,9 @@ export const make = Effect.gen(function* () {
     "agentScope.detachedCommands",
   )(function* (threadId) {
     const agentPid = scopeByThread.get(threadId)?.pid;
-    if (agentPid === undefined) return [];
+    if (agentPid === undefined) return undefined;
     const own = (yield* controlGroups)?.scopes.find((scope) => scope.threadId === threadId);
-    if (own === undefined) return [];
+    if (own === undefined) return undefined;
     const read = (file: string) =>
       fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
     const pids = new Set(
@@ -691,6 +691,8 @@ export const make = Effect.gen(function* () {
         .split("\n")
         .flatMap((line) => (line === "" ? [] : [Number(line)])),
     );
+    // Whatever is left is about to be stopped with the scope.
+    if (!pids.has(agentPid)) return undefined;
     const found = yield* Effect.forEach(
       [...pids].filter((pid) => pid !== agentPid),
       Effect.fnUntraced(function* (pid) {
@@ -701,7 +703,7 @@ export const make = Effect.gen(function* () {
         return command === "" ? [] : [{ pid, command }];
       }),
     );
-    return found.flat();
+    return { scope: own.path, commands: found.flat() };
   });
 
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {

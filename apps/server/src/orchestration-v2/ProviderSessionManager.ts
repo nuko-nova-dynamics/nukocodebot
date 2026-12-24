@@ -463,7 +463,14 @@ interface LiveSessionEntry {
   readonly idleThreadUnloads: ReadonlyMap<ProviderThreadId, IdleThreadUnload>;
   /** The machine's address each thread's connection was opened from, to notice that it is dead. */
   readonly internetAddressByThread: Map<ThreadId, string | undefined>;
+  /** nuko: each thread's detached commands as last seen, and the agent process they belong to. */
+  readonly detachedCommands: Map<ThreadId, SeenDetachedCommands>;
 }
+
+interface SeenDetachedCommands {
+  readonly scope: string;
+  readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+} // nuko:
 
 interface IdleThreadUnload {
   readonly threadId: ThreadId;
@@ -669,11 +676,11 @@ export const layerWithOptions = (
               .hasAgentServerForThreads(threadIds)
               .pipe(Effect.catchCause(() => Effect.succeed(false)));
       const detachedCommandsOf = (threadId: ThreadId) =>
-        agentScope.detachedCommands?.(threadId) ?? Effect.succeed([]); // nuko:
+        agentScope.detachedCommands?.(threadId) ?? Effect.undefined; // nuko:
       const hasUnreportedWorkFor = Effect.fn("ProviderSessionManager.hasUnreportedWorkFor")(
         function* (threadIds: ReadonlySet<ThreadId>) {
           for (const threadId of threadIds) {
-            if ((yield* detachedCommandsOf(threadId)).length > 0) return true;
+            if (((yield* detachedCommandsOf(threadId))?.commands.length ?? 0) > 0) return true;
           }
           return yield* hasListeningAgentServerFor(threadIds);
         },
@@ -1507,6 +1514,17 @@ export const layerWithOptions = (
         }
       });
 
+      /** nuko: what a closing agent process takes with it, once. */
+      const takeDetachedCommands = Effect.fnUntraced(function* (
+        entry: LiveSessionEntry,
+        threadId: ThreadId,
+      ) {
+        const live = yield* detachedCommandsOf(threadId);
+        const seen = entry.detachedCommands.get(threadId)?.tasks ?? [];
+        entry.detachedCommands.delete(threadId);
+        return live === undefined ? seen : live.commands.map(detachedCommandTask);
+      });
+
       // Read the session's provider threads as soon as it leaves the live map, before a
       // replacement reports its own tasks. Keep OpenCode's background work: its background
       // subagents share a server and can outlive the session.
@@ -1534,9 +1552,10 @@ export const layerWithOptions = (
             const sessionThreads = projection.providerThreads.filter(
               (providerThread) => providerThread.providerSessionId === providerSessionId,
             );
-            // nuko: the list can be older than the last command to start or end, unless the process
-            // is gone and took them with it.
-            const detached = (yield* detachedCommandsOf(threadId)).map(detachedCommandTask);
+            // nuko: the list can be older than the last command to start or end, so look again.
+            const detached = input.entry.supportsMultipleProviderThreads
+              ? []
+              : yield* takeDetachedCommands(input.entry, threadId);
             const detachedOwner =
               sessionThreads.findLast(
                 ({ appThreadId, ownerNodeId }) => appThreadId === threadId && ownerNodeId === null,
@@ -1570,9 +1589,7 @@ export const layerWithOptions = (
                 lostTasks: noteLostWork
                   ? [
                       ...(providerThread.pendingBackgroundTasks ?? []).filter(
-                        (task) =>
-                          !isDetachedCommandTask(task) ||
-                          (input.reason === "runtime_error" && detached.length === 0),
+                        (task) => !isDetachedCommandTask(task),
                       ),
                       ...(providerThread.id === detachedOwner ? detached : []),
                     ]
@@ -1600,18 +1617,54 @@ export const layerWithOptions = (
             ),
           ),
       );
-      /** nuko: a thread's list always shows the commands a shell left running, and only while they run. */
-      const listsDetachedCommands = Effect.fnUntraced(function* (
+      /**
+       * nuko: a thread's list always shows the commands a shell left running, and only while they
+       * run. One that is gone while its agent lives has ended; one whose agent is gone was lost.
+       */
+      const refreshDetachedCommands = Effect.fnUntraced(function* (
+        entry: LiveSessionEntry,
         threadId: ThreadId,
-        tasks: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
+        providerThreadId: ProviderThreadId,
       ) {
-        const detached = (yield* detachedCommandsOf(threadId)).map(detachedCommandTask);
+        // New activity interrupts the idle check, which must not forget commands it did not record.
+        const live = yield* detachedCommandsOf(threadId);
+        const before = entry.detachedCommands.get(threadId);
+        const tasks = (live?.commands ?? []).map(detachedCommandTask);
+        if (live === undefined) entry.detachedCommands.delete(threadId);
+        else entry.detachedCommands.set(threadId, { scope: live.scope, tasks });
+        if (before !== undefined && before.tasks.length > 0 && before.scope !== live?.scope)
+          yield* recordCrashedCommands(entry, threadId, providerThreadId, before.tasks);
+        return tasks;
+      }, Effect.uninterruptible);
+      const recordCrashedCommands = Effect.fnUntraced(function* (
+        entry: LiveSessionEntry,
+        threadId: ThreadId,
+        providerThreadId: ProviderThreadId,
+        lostTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+      ) {
+        const { providerSessionId } = entry.runtime;
+        const write = writeReleasedWorkNote({
+          threadId,
+          providerSessionId,
+          providerThreadId,
+          lostTasks: [...lostTasks],
+          lostItems: [],
+          reason: "runtime_error",
+          detail: undefined,
+        });
+        if (Exit.isFailure(yield* Effect.exit(write)))
+          yield* retryReleaseRecords(providerSessionId, write);
+      });
+      const withDetached = (
+        tasks: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
+        detached: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+      ) => {
         const listed = (tasks ?? []).filter(isDetachedCommandTask);
         return listed.length === detached.length &&
           detached.every(({ taskId }) => listed.some((task) => task.taskId === taskId))
           ? undefined
           : [...(tasks ?? []).filter((task) => !isDetachedCommandTask(task)), ...detached];
-      });
+      };
       const withDetachedCommands = Effect.fnUntraced(function* (
         entry: LiveSessionEntry,
         event: ProviderAdapter.ProviderAdapterEvent,
@@ -1621,9 +1674,9 @@ export const layerWithOptions = (
         const { providerThread } = event;
         if (providerThread.appThreadId === null || providerThread.ownerNodeId !== null)
           return event;
-        const pendingBackgroundTasks = yield* listsDetachedCommands(
-          providerThread.appThreadId,
+        const pendingBackgroundTasks = withDetached(
           providerThread.pendingBackgroundTasks,
+          yield* refreshDetachedCommands(entry, providerThread.appThreadId, providerThread.id),
         );
         return pendingBackgroundTasks === undefined
           ? event
@@ -1644,9 +1697,9 @@ export const layerWithOptions = (
                 row.ownerNodeId === null,
             );
             if (providerThread === undefined) continue;
-            const pendingBackgroundTasks = yield* listsDetachedCommands(
-              threadId,
+            const pendingBackgroundTasks = withDetached(
               providerThread.pendingBackgroundTasks,
+              yield* refreshDetachedCommands(entry, threadId, providerThread.id),
             );
             if (pendingBackgroundTasks === undefined) continue;
             const now = yield* DateTime.now;
@@ -3178,8 +3231,9 @@ export const layerWithOptions = (
         /** Unloading kills background terminals, so a handoff keeps a busy child loaded. */
         readonly keepWithPendingWork: boolean;
       }) {
+        const stillLoaded = new Set<ProviderThreadId>(); // nuko:
         const unloadThread = input.unloadThread;
-        if (unloadThread === undefined) return;
+        if (unloadThread === undefined) return stillLoaded;
         const key = sessionKey(input.providerSessionId);
         for (const providerThread of input.providerThreads) {
           if (providerThread.nativeThreadRef === null) continue;
@@ -3223,18 +3277,20 @@ export const layerWithOptions = (
                       }).pipe(Effect.andThen(unload(false)))
                     : Effect.fail(cause),
                 ),
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("orchestration-v2.driver-session.detach-unload-failed", {
-                    providerSessionId: input.providerSessionId,
-                    threadId: ownerThreadId,
-                    providerThreadId: providerThread.id,
-                    cause,
-                  }),
+                Effect.catchCause(
+                  (cause) =>
+                    Effect.logWarning("orchestration-v2.driver-session.detach-unload-failed", {
+                      providerSessionId: input.providerSessionId,
+                      threadId: ownerThreadId,
+                      providerThreadId: providerThread.id,
+                      cause,
+                    }).pipe(Effect.andThen(Effect.sync(() => stillLoaded.add(providerThread.id)))), // nuko:
                 ),
               );
             }),
           );
         }
+        return stillLoaded; // nuko:
       });
 
       const unloadIdleThread = Effect.fn("ProviderSessionManager.unloadIdleThread")(
@@ -4069,15 +4125,18 @@ export const layerWithOptions = (
             }
             // A query process can exit under a live session, after the run's last event.
             if (nativeEvent.type === "background_work.lost") {
-              return writeReleasedWorkNote({
-                threadId: nativeEvent.threadId,
-                providerSessionId: entry.runtime.providerSessionId,
-                providerThreadId: nativeEvent.providerThreadId,
-                lostTasks: [...nativeEvent.tasks],
-                lostItems: [],
-                reason: "runtime_error", // nuko:
-                detail: undefined,
-              }).pipe(
+              return takeDetachedCommands(entry, nativeEvent.threadId).pipe(
+                Effect.flatMap((detached) =>
+                  writeReleasedWorkNote({
+                    threadId: nativeEvent.threadId,
+                    providerSessionId: entry.runtime.providerSessionId,
+                    providerThreadId: nativeEvent.providerThreadId,
+                    lostTasks: [...nativeEvent.tasks, ...detached], // nuko: one notice for both
+                    lostItems: [],
+                    reason: "runtime_error", // nuko:
+                    detail: undefined,
+                  }),
+                ),
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterEventStreamError({
@@ -4636,6 +4695,7 @@ export const layerWithOptions = (
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),
                 internetAddressByThread: new Map(),
+                detachedCommands: new Map(), // nuko:
               };
               // Publish the entry and its generation in one step, so an interruption cannot leave a
               // live replacement whose release still looks stale.
@@ -4711,7 +4771,7 @@ export const layerWithOptions = (
           ), // nuko:
         stopDetachedCommands: Effect.fn("ProviderSessionManager.stopDetachedCommands")(
           function* (threadId) {
-            if ((yield* detachedCommandsOf(threadId)).length === 0) return;
+            if (((yield* detachedCommandsOf(threadId))?.commands.length ?? 0) === 0) return;
             const entry = [...(yield* Ref.get(sessions)).values()].find(
               (live) =>
                 !live.supportsMultipleProviderThreads && live.attachedThreadIds.has(threadId),
@@ -5049,7 +5109,7 @@ export const layerWithOptions = (
                         appThreadId === null || !detached.attachedThreadIds.has(appThreadId),
                     );
               const unloadedAt = yield* DateTime.now;
-              yield* unloadUnattachedProviderThreads({
+              const stillLoaded = yield* unloadUnattachedProviderThreads({
                 providerSessionId: input.providerSessionId,
                 threadId: input.threadId,
                 runtime: detached.runtime,
@@ -5060,7 +5120,10 @@ export const layerWithOptions = (
                 keepWithPendingWork: handoff !== undefined,
               });
               const recordUnloaded = writeReleasedBackgroundWorkEvents(
-                [...unloaded, ...stopped],
+                [
+                  ...unloaded.filter(({ providerThreadId }) => !stillLoaded.has(providerThreadId)),
+                  ...stopped,
+                ],
                 unloadedAt,
               );
               if (Exit.isFailure(yield* Effect.exit(recordUnloaded)))
