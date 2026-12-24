@@ -1421,11 +1421,15 @@ const make = Effect.gen(function* () {
       ownerNews = yield* heartbeatNeedsOwner(sql, projections, {
         botThreadId: owner.botThreadId,
         taskId: occurrence.taskId,
+        occurrenceId: occurrence.occurrenceId,
         startedAt: occurrence.startedAt,
         checkedAt: settledAt,
       });
       if (ownerNews !== null && ownerNews.length > 0 && result.kind === "nothing")
-        result = { kind: "attention", text: "The heartbeat itself found nothing new." };
+        result = {
+          kind: "attention",
+          text: result.text || "The heartbeat itself found nothing new.",
+        };
     }
     const needsOwnerNow = owner?.kind === "heartbeat" ? (ownerNews?.length ?? 0) > 0 : marked;
     const heartbeat =

@@ -1319,6 +1319,7 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   const ownerNews = yield* heartbeatNeedsOwner(input.sql, input.projections, {
     botThreadId: input.botThreadId,
     taskId: input.taskId,
+    occurrenceId: null,
     startedAt: now,
     checkedAt: now,
   });

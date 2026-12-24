@@ -441,13 +441,26 @@ it.effect("a heartbeat needs Alex now once for a Bot that waits on him with no o
       );
       yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
       yield* TestClock.adjust("2 minutes");
-      yield* runOnce(world, heartbeat.task.id, "The model is not available.", "failed");
+      const launch = yield* runOnce(
+        world,
+        heartbeat.task.id,
+        "The model is not available.",
+        "failed",
+      );
       const urgent = world.sent.at(-1)!;
       assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
       assert.include(urgent.text, "Alex needs to hear this now");
       assert.include(urgent.text, '"Ana" waits for his answer, and no open card shows it.');
       const [listed] = (yield* routines.list()).routines;
       assert.isTrue(listed!.recentRuns?.[0]?.needsOwnerNow);
+
+      const threadId = launch.threadId!;
+      const told = world.sent.length;
+      const report = world.startReportRun(threadId, "delegated");
+      world.finishRun(threadId, "completed", "NOTHING TO REPORT");
+      yield* TestClock.adjust("2 minutes");
+      yield* routines.handleRunSettled({ threadId, runId: report.id, outcome: "completed" });
+      assert.lengthOf(world.sent, told);
 
       yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
       yield* TestClock.adjust("1 second");
@@ -557,10 +570,11 @@ it.effect("a heartbeat needs Alex now for work he asked for that failed", () => 
         });
       }
       yield* TestClock.adjust("2 minutes");
-      yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
+      yield* runOnce(world, heartbeat.task.id, "The backup ran.\nNOTHING TO REPORT");
       const urgent = world.sent.at(-1)!;
       assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
       assert.include(urgent.text, '"deploy", which he asked for, failed.');
+      assert.include(urgent.text, "The backup ran.");
       assert.notInclude(urgent.text, "tidy-up");
     }),
   );

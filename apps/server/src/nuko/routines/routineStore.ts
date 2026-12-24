@@ -1002,7 +1002,10 @@ export const settleOccurrence = (
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
             failure_sig = ${failureSig},
-            needs_owner_now = ${result.needsOwnerNow === null ? null : result.needsOwnerNow === true ? 1 : 0},
+            needs_owner_now = CASE
+              WHEN ${result.needsOwnerNow === null ? 1 : 0} = 1 THEN NULL
+              WHEN state = 'settled' AND needs_owner_now = 1 THEN 1
+              ELSE ${result.needsOwnerNow === true ? 1 : 0} END,
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
             handled_at = NULL,
