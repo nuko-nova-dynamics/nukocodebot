@@ -5,6 +5,7 @@ import {
   type EnvironmentId,
   type NukoBotCandidate,
   nukoIsBot,
+  type OrchestrationV2ConversationMessage,
   OrchestratorMcpFailure,
   type RunId,
   type ThreadId,
@@ -16,7 +17,7 @@ import * as Option from "effect/Option";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoAttestedTurn, nukoCallerRunFor } from "../botTurnNote.ts";
+import { nukoAttestedTurn, nukoCallerRunFor, nukoOpenAnswersOwnTurn } from "../botTurnNote.ts";
 import {
   deriveTaskGrantFromOwnerTurn,
   isPeerLineageTool,
@@ -47,6 +48,59 @@ export interface PeerLaunchBindingExpectation {
 
 const orchestrationError = (message: string) => () =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message });
+
+const grantFrom = (
+  botThreadId: ThreadId,
+  runId: RunId,
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+) => {
+  const latest = messages.at(-1);
+  if (latest === undefined) return undefined;
+  const grant = deriveTaskGrantFromOwnerTurn({
+    byOwner: true,
+    originBotThreadId: botThreadId,
+    originRunId: runId,
+    grantedAtMs: DateTime.toEpochMillis(latest.createdAt),
+    ownerMessages: messages.map((message) => message.text),
+  });
+  return grant === undefined
+    ? undefined
+    : { grant, ownerText: messages.map((message) => message.text).join("\n") };
+};
+
+const PULL_REQUEST_LINK = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/iu;
+
+const namesPullRequest = (text: string, pullRequestUrl: string) => {
+  const [, repository, number] = PULL_REQUEST_LINK.exec(pullRequestUrl) ?? [];
+  if (repository === undefined || number === undefined) return false;
+  const name = repository.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(
+    `(?:github\\.com/${name}/pull/|(?<![\\w./-])${name}#)${number}(?!\\d)`,
+    "iu",
+  ).test(text);
+};
+
+export const nukoCardGrantFor = Effect.fn("NukoConstitution.cardGrantFor")(
+  function* (
+    botThreadId: ThreadId,
+    pullRequestUrl: string,
+    mayMean: (ownerText: string) => boolean,
+  ) {
+    const threads = Option.getOrUndefined(
+      yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+    );
+    if (threads === undefined) return undefined;
+    const run = yield* nukoCallerRunFor(threads, botThreadId);
+    const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
+    if (turn === undefined) return undefined;
+    const naming = turn.cardAnswers.filter(({ text }) => namesPullRequest(text, pullRequestUrl));
+    if (naming.length > 0) return grantFrom(botThreadId, turn.runId, naming);
+    if (turn.cardAnswers.some(({ text }) => mayMean(text)))
+      yield* nukoOpenAnswersOwnTurn(threads, botThreadId, run);
+    return undefined;
+  },
+  Effect.catchCause(() => Effect.undefined),
+);
 
 /**
  * Derives a server-attested task merge grant for a Bot's active turn when the owner's own message(s)
@@ -81,36 +135,11 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
     if (callerRun === null) return undefined;
     const turn = yield* nukoAttestedTurn(threads, botThreadId, callerRun);
     if (turn === undefined) return undefined;
+    const held = grantFrom(botThreadId, turn.runId, turn.ownerWords);
+    if (held?.grant.mergeWithheld === true) return held;
     if (turn.byOwner && turn.starter !== undefined) {
       const ownerMsgs = [turn.starter, ...turn.steers];
-      const latestOwner = ownerMsgs.at(-1)!;
-      const grantedAtMs = DateTime.toEpochMillis(latestOwner.createdAt);
-      const grant = deriveTaskGrantFromOwnerTurn({
-        byOwner: true,
-        originBotThreadId: botThreadId,
-        originRunId: turn.runId,
-        grantedAtMs,
-        ownerMessages: ownerMsgs.map((msg) => msg.text),
-      });
-      return grant === undefined
-        ? undefined
-        : { grant, ownerText: ownerMsgs.map((msg) => msg.text).join("\n") };
-    }
-    // In a non-the owner-started turn (e.g. a CI/watch wake), an attested the owner steer never mints new
-    // approval, but an explicit veto ("don't merge") must take effect immediately.
-    const ownerMsgs = [...(turn.starter === undefined ? [] : [turn.starter]), ...turn.steers];
-    const latest = ownerMsgs.at(-1);
-    if (latest !== undefined) {
-      const vetoGrant = deriveTaskGrantFromOwnerTurn({
-        byOwner: true,
-        originBotThreadId: botThreadId,
-        originRunId: turn.runId,
-        grantedAtMs: DateTime.toEpochMillis(latest.createdAt),
-        ownerMessages: ownerMsgs.map((msg) => msg.text),
-      });
-      if (vetoGrant?.mergeWithheld === true) {
-        return { grant: vetoGrant, ownerText: ownerMsgs.map((msg) => msg.text).join("\n") };
-      }
+      return grantFrom(botThreadId, turn.runId, ownerMsgs);
     }
     return undefined;
   },
@@ -136,7 +165,9 @@ export const nukoLaunchTaskGrant = Effect.fn("NukoConstitution.launchTaskGrant")
         : yield* nukoCallerRunFor(threads, botThreadId);
     const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
     if (turn === undefined || turn.byOwner || turn.messages.length === 0) return undefined;
-    return yield* activeConstitutionStore().orderBehind(botThreadId, turn.messages);
+    const order = yield* activeConstitutionStore().orderBehind(botThreadId, turn.messages);
+    if (order === undefined) yield* nukoOpenAnswersOwnTurn(threads, botThreadId, run);
+    return order;
   },
   Effect.catchCause(() => Effect.undefined),
 );

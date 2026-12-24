@@ -71,7 +71,7 @@ import {
 } from "./BotChatService.ts";
 import type { QuestionMailRecord, QuestionMailState } from "./store.ts";
 import { NukoDraftMail, type NukoDraftMailPort, type NukoMailStep } from "../behest/draftMail.ts";
-import { ownerWords } from "../owner.ts";
+import { ownerWords, renderOwnerText } from "../owner.ts";
 import { parseRsiCardSourceKey, type RsiCardKind } from "../rsi/approvalCards.ts";
 import { RsiService } from "../rsi/RsiService.ts";
 
@@ -281,6 +281,11 @@ function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
   }
 }
 
+const nukoOwnTurnNote = () =>
+  renderOwnerText(
+    "you already read this answer in the turn before. It counts as {{owner's}} own message now, so do what a tool refused or held then, after checking that it is not done yet and that {{owner}} wrote nothing against it since. If you started a worker because of this answer, send it one short follow-up, so its work counts as {{owner's}} order. Do not ask {{owner}} again, and do not repeat what you already told {{them}}.",
+  );
+
 type Projections = Pick<
   ProjectionStore.ProjectionStoreV2["Service"],
   | "findThread"
@@ -387,7 +392,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     busy: boolean,
   ) {
     const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
-    const baseNote = extraNote ?? nukoSourceNote(question);
+    const baseNote = question.ownTurn ? nukoOwnTurnNote() : (extraNote ?? nukoSourceNote(question));
     const note =
       question.answeredBy === null
         ? baseNote
@@ -424,7 +429,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           }),
     };
     const queue = dispatch({ ...message, explicitQueue: true });
-    if (!busy) return yield* queue;
+    if (!busy || question.ownTurn) return yield* queue;
     const deliveryIntent = question.answeredBy === null ? "auto" : "steer";
     return yield* dispatch({ ...message, deliveryIntent }).pipe(
       Effect.catchTags({ OrchestratorSteerBlockedByQuestionError: () => queue }),
@@ -629,7 +634,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (question.answer === null) return yield* fail;
       let rsiNote: string | undefined;
       const rsiCard = parseRsiCardSourceKey(question.sourceKey);
-      if (question.answeredBy === null && rsiCard !== null && deps.rsiApproval !== undefined) {
+      if (
+        question.answeredBy === null &&
+        !question.ownTurn &&
+        rsiCard !== null &&
+        deps.rsiApproval !== undefined
+      ) {
         rsiNote = yield* deps
           .rsiApproval({
             kind: rsiCard.kind,
@@ -1234,6 +1244,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           question.botThreadId,
           ...(question.chiefReviewBotId === null ? [] : [question.chiefReviewBotId]),
         ]);
+        return lookSoon;
+      }),
+    );
+    yield* Effect.forkScoped(
+      Stream.runForEach(chat.ownTurns, (question) => {
+        watched = new Set([...watched, question.botThreadId]);
         return lookSoon;
       }),
     );

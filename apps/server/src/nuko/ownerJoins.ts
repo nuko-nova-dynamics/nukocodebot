@@ -50,15 +50,10 @@ export const nukoOwnerPosition = (
   return positions.length === 0 ? undefined : Math.min(...positions);
 };
 
-export const nukoHoldsCardAnswer = ({ messages }: Pick<Projection, "messages">, runId: string) =>
-  messages.some(
-    (message) =>
-      message.runId === runId &&
-      nukoIsQuestionAnswerMessage(message.id) &&
-      nukoIsOwnerMessage(message),
-  );
-
-export const nukoApprovalCountsIn = ({ runs, messages }: Projection, runId: string) => {
+export const nukoApprovalCountsIn = (
+  { runs, messages }: Pick<Projection, "runs" | "messages">,
+  runId: string,
+) => {
   const written = messages.filter((message) => message.runId === runId && message.role === "user");
   const opener = runs.find((run) => run.id === runId)?.userMessageId;
   return (
@@ -67,20 +62,48 @@ export const nukoApprovalCountsIn = ({ runs, messages }: Projection, runId: stri
   );
 };
 
+export const nukoHoldsCardAnswer = (
+  projection: Pick<Projection, "runs" | "messages">,
+  runId: string,
+) =>
+  projection.messages.some(
+    (message) =>
+      message.runId === runId &&
+      nukoIsQuestionAnswerMessage(message.id) &&
+      nukoIsOwnerMessage(message),
+  ) && nukoApprovalCountsIn(projection, runId);
+
+export const nukoOwnersWaiting = <
+  Run extends Pick<
+    Projection["runs"][number],
+    "status" | "queueHeld" | "explicitQueue" | "nukoWaitsFor" | "userMessageId"
+  >,
+>(
+  runs: ReadonlyArray<Run>,
+  messages: ReadonlyMap<string, Parameters<typeof nukoIsOwnerMessage>[0]>,
+) =>
+  runs.filter((run) => {
+    const message = messages.get(run.userMessageId);
+    return (
+      run.status === "queued" &&
+      run.queueHeld !== true &&
+      run.explicitQueue !== true &&
+      run.nukoWaitsFor !== undefined &&
+      message !== undefined &&
+      nukoIsOwnerMessage(message)
+    );
+  });
+
 export const nukoOwnerMode = (
   projection: Projection & Thread,
   message: Pick<Dispatch, "deliveryIntent" | "text" | "attachments" | "modelSelection"> &
-    Parameters<typeof nukoIsOwnerMessage>[0] & { readonly messageId?: string },
+    Parameters<typeof nukoIsOwnerMessage>[0],
   mode: Dispatch["dispatchMode"],
 ): Dispatch["dispatchMode"] => {
   const active = projection.runs.findLast(isActiveRun);
   if (message.deliveryIntent !== "auto" || active === undefined) return mode;
   if (!nukoIsOwnerMessage(message))
     return nukoHoldsCardAnswer(projection, active.id) ? { type: "queue_after_active" } : mode;
-  if (message.messageId !== undefined && nukoIsQuestionAnswerMessage(message.messageId))
-    return mode.type === "steer_active" && nukoApprovalCountsIn(projection, active.id)
-      ? mode
-      : { type: "queue_after_active" };
   const mayBeOlderThanTheTurn = message.creationSource === "mobile";
   const { modelSelection } = message;
   if (

@@ -17,7 +17,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as ServerSettings from "../../serverSettings.ts";
 import { NukoAskSourceHolder } from "../botChat/askSource.ts";
 import { holdsOfGrant, type LineageHold } from "../constitution/lineage.ts";
-import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
+import { nukoCardGrantFor, nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
@@ -294,7 +294,11 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   if (callerId === undefined) return undefined;
 
   // 1. Active Bot turn started by the owner: an explicit hold always wins immediately.
-  const activeDerived = yield* nukoDeriveBotTurnTaskGrant(callerId);
+  const activeDerived =
+    (yield* nukoDeriveBotTurnTaskGrant(callerId)) ??
+    (yield* nukoCardGrantFor(callerId, input.pullRequestUrl, (ownerText) =>
+      ownerTurnMatchesPullRequest(ownerText, input.pullRequestUrl),
+    ));
   const activeTurnGrant = activeDerived?.grant;
 
   // 2. Canonical PR binding (and OpenWork lookup) checked FIRST so an unrelated workerThreadId

@@ -308,6 +308,7 @@ const QUESTION_COLUMNS = [
   ["chief_review_until", "TEXT"],
   ["escalated_at", "TEXT"],
   ["delivered_at", "TEXT"],
+  ["own_turn", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 /**
@@ -414,6 +415,7 @@ export interface QuestionRow {
   readonly chief_review_bot_id: string | null;
   readonly chief_review_until: string | null;
   readonly escalated_at: string | null;
+  readonly own_turn: number;
 }
 
 /** True for cards marked owner-only (draft sends, RSI safety cards, and held box cards). */
@@ -918,6 +920,20 @@ export const rearmDeliveryRow = (
       AND ${sql.in("delivery", input.from ?? ["failed"])}
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
+
+export const openOwnTurnRow = (
+  sql: SqlClient.SqlClient,
+  input: { readonly questionId: string; readonly at: string },
+) =>
+  sql<{ bot_thread_id: string }>`
+    UPDATE nuko_bot_questions
+    SET own_turn = 1, delivery = 'pending', delivery_attempt = delivery_attempt + 1,
+      delivery_since = ${input.at}
+    WHERE question_id = ${input.questionId} AND own_turn = 0
+      AND status IN ('answered', 'shared') AND answered_by_bot_id IS NULL
+      AND delivery IN ('pending', 'sent', 'delivered')
+    RETURNING bot_thread_id
+  `;
 
 /** Records where the card draws, for the turn that asked it; false when nothing changed. */
 export const setAnchorRow = (
