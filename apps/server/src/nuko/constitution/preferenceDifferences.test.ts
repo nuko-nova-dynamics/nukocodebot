@@ -56,17 +56,19 @@ it.effect("tells the chief once a day which Bots differ, with counts and no rule
     );
     yield* bot("Kitchen", "- Send the menu at noon.\n", null);
     yield* bot("New", undefined, "- Feed the fish.\n- Use the blue template.\n");
+    yield* bot("Locked", "", null);
     yield* reportPreferenceDifferences(sql, NOW);
     yield* reportPreferenceDifferences(sql, NOW + DAY_MS / 2);
     const [message, ...more] = yield* told;
     assert.lengthOf(more, 0);
-    assert.include(message!.text, "3 Bots' instructions differ from what Alex approved.");
+    assert.include(message!.text, "4 Bots' instructions differ from what Alex approved.");
     assert.include(
       message!.text,
       "- Garden: 3 lines saved by the Bot, not approved; 2 lines approved, no longer in its file; 1 line retired for all Bots, still in its file.",
     );
     assert.include(message!.text, "- New: 1 line retired for all Bots, still in its file.");
     assert.include(message!.text, "- Kitchen: its file could not be read");
+    assert.include(message!.text, "- Locked: its file could not be read");
     assert.notMatch(
       message!.text,
       /Water|Prune|Dig|dig|fish|soil|template|menu|Chief:|Unrecorded/u,

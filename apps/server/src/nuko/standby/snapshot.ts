@@ -179,7 +179,9 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
       reports: nukoDirectReports(thread, bots).map(identity),
     },
     ...files,
-    preferences: tagPreferenceLines(activeConstitutionStore().readPreferenceLines(botThreadId)),
+    preferences: tagPreferenceLines(
+      activeConstitutionStore().readPreferenceLines(botThreadId, files.preferences || undefined),
+    ),
     watches: watches.map((watch) => ({
       ...watch,
       environmentId: watch.environmentId ?? homeEnvironmentId,

@@ -89,7 +89,7 @@ export const standbyReplyPrompt = (
     ...(memoryUnavailable
       ? ["Memory could not be fully read. Say so if that matters to your answer."]
       : []),
-    `Your copied instructions: ${JSON.stringify(copy.preferences.slice(0, 16_000))}`,
+    `Your copied instructions: ${JSON.stringify(copy.preferences)}`,
     `Reference data: ${JSON.stringify(context)}`,
     `${owner.Name}’s current message: ${JSON.stringify(text)}`,
   ].join("\n\n");

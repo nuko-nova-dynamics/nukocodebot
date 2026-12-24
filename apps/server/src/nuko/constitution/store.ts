@@ -107,7 +107,10 @@ export interface ConstitutionStore {
   readonly pinUnrecordedPreferences: (
     botThreadId: ThreadId,
   ) => Effect.Effect<void, SqlError.SqlError>;
-  readonly readPreferenceLines: (botThreadId: ThreadId) => ReadonlyArray<PreferenceLine>;
+  readonly readPreferenceLines: (
+    botThreadId: ThreadId,
+    file?: string | null,
+  ) => ReadonlyArray<PreferenceLine>;
   readonly readAttestedPreferences: (botThreadId: ThreadId) => string;
   readonly comparePreferences: (botThreadId: ThreadId) => PreferenceDifference;
   readonly listActiveSharedRules: () => ReadonlyArray<LineageRuleEntry>;
@@ -369,7 +372,8 @@ function makeInternalConstitutionStore(
       );
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-      return missing && !attestedPreferences.has(botThreadId) ? "" : null;
+      const approved = attestedPreferences.get(botThreadId) ?? "";
+      return missing && approved.trim() === "" ? "" : null;
     }
   };
 
@@ -396,9 +400,12 @@ function makeInternalConstitutionStore(
     return false;
   };
 
-  const readPreferenceLines = (botThreadId: ThreadId): ReadonlyArray<PreferenceLine> => {
+  const readPreferenceLines = (
+    botThreadId: ThreadId,
+    file = readDiskPreferences(botThreadId),
+  ): ReadonlyArray<PreferenceLine> => {
     const attested = attestedPreferences.get(botThreadId);
-    const current = readDiskPreferences(botThreadId) ?? attested ?? "";
+    const current = file ?? attested ?? "";
     const approved =
       attested === undefined ? undefined : new Set(preferenceTextLines(attested).map(ruleKey));
     return preferenceTextLines(current)
@@ -426,9 +433,9 @@ function makeInternalConstitutionStore(
       ...new Set(preferenceTextLines(text).filter(carriesText).map(ruleKey)),
     ];
     const file = readDiskPreferences(botThreadId);
-    const attested = attestedPreferences.get(botThreadId) ?? file ?? "";
+    if (file === null) return { botSaved: 0, gone: 0, retired: 0, unreadable: true };
+    const attested = attestedPreferences.get(botThreadId) ?? file;
     const approved = keys(attested).filter((rule) => !isTombstonedRule(rule));
-    if (file === null) return { botSaved: 0, gone: 0, retired: 0, unreadable: approved.length > 0 };
     const current = keys(file);
     const live = current.filter((rule) => !isTombstonedRule(rule));
     return {

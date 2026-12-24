@@ -53,10 +53,12 @@ it("tells the stand-in which copied lines are Alex's and which the Bot saved", (
   const preferences = tagPreferenceLines([
     { text: "- Send the menu at noon.", byOwner: true },
     { text: "- Buy soil.", byOwner: false },
+    { text: `- Label ${"seed ".repeat(4_000)}trays.`, byOwner: true },
   ]);
   const prompt = standbyReplyPrompt({ ...copy(), preferences }, [], "hi", [], false);
   restore();
   assert.include(prompt, "- [Alex] Send the menu at noon.\\n- [Bot-saved] Buy soil.");
+  assert.include(prompt, "seed trays.");
   assert.include(prompt, "one tagged [Bot-saved] you saved without his approval");
   assert.notInclude(prompt, "Owner's copied instructions");
 });
