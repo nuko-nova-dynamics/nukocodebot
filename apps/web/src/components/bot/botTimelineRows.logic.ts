@@ -18,7 +18,7 @@ import {
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoBotActionOf, nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent"; // nuko:
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput"; // nuko:
+import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput"; // nuko:
 import {
   createPeerGapBuffer,
   nukoAnsweredCard,
@@ -291,7 +291,12 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
       continue;
     }
     if (entry.kind === "sent-message") {
-      result.push({ kind: "sent-to-user", runId: entry.runId, text: entry.text });
+      result.push({
+        kind: "sent-to-user",
+        runId: entry.runId,
+        text: entry.text,
+        listOnly: entry.listOnly === true,
+      });
       continue;
     }
     const workRunId = entry.kind === "html-render" || entry.kind === "mcp-app" ? entry.runId : null;
@@ -396,7 +401,12 @@ export function deriveBotPeerConversationsFromItems(
           createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
         });
       } else if (sentText !== undefined) {
-        entries.push({ kind: "sent-to-user", runId: item.runId, text: sentText });
+        entries.push({
+          kind: "sent-to-user",
+          runId: item.runId,
+          text: sentText,
+          listOnly: item.type === "dynamic_tool" && sentListOnlyFromToolItem(item),
+        });
       } else if (
         item.type !== "reasoning" &&
         item.type !== "todo_list" &&
@@ -504,7 +514,8 @@ export function deriveBotTimelineRows(
         ];
       }
       if (entry.kind === "sent-message") {
-        return [{ role: "sent-to-user", runId: entry.runId, text: entry.text }];
+        const { runId, text, listOnly = false } = entry;
+        return [{ role: "sent-to-user", runId, text, listOnly }];
       }
       const quiet =
         entry.kind === "work" &&
@@ -844,7 +855,12 @@ export interface BotChatLine {
 /** A message, or anything else the Bot did except thinking and plan updates. */
 export type BotChatEntry =
   | BotChatLine
-  | { readonly role: "sent-to-user"; readonly runId: string | null; readonly text: string }
+  | {
+      readonly role: "sent-to-user";
+      readonly runId: string | null;
+      readonly text: string;
+      readonly listOnly: boolean;
+    }
   | {
       readonly role: "work";
       readonly runId?: string | null | undefined;
@@ -876,8 +892,7 @@ export function botChatRules(
   }
   const classified = nukoExtractPeerChat(
     lines.map((line): NukoPeerScanEntry => {
-      if (line.role === "sent-to-user")
-        return { kind: "sent-to-user", runId: line.runId, text: line.text };
+      if (line.role === "sent-to-user") return { ...line, kind: "sent-to-user" };
       if (line.role === "work") return { ...line, kind: "work" };
       if (line.role === "user") {
         return {
