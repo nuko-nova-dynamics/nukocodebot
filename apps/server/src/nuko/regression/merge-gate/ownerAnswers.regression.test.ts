@@ -1,0 +1,274 @@
+import { assert, beforeEach, it } from "@effect/vitest";
+import { MessageId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import {
+  createHydratedConstitutionStore,
+  resetConstitutionStoreForTest,
+  setConstitutionStoreForTest,
+} from "../../constitution/store.ts";
+import type { OpenWork } from "../../openWork/OpenWorkService.ts";
+import { provideSql } from "../../openWork/OpenWorkService.testkit.ts";
+import { swapNukoOwner } from "../../owner.ts";
+import { TEST_OWNER } from "../../testOwner.ts";
+import {
+  checkout,
+  harbor,
+  makeHoldWorld,
+  menu,
+  pm,
+  type Reading,
+  withHoldStore,
+} from "./mergeHold.testkit.ts";
+
+beforeEach(() => swapNukoOwner(TEST_OWNER));
+
+type World = ReturnType<typeof makeHoldWorld>;
+type Needs = OpenWork | ThreadManagementService.ThreadManagementService | SqlClient.SqlClient;
+
+const ORDER = "Fix the checkout totals.";
+const REFUSAL = "Don't merge the checkout totals yet.";
+
+const inStore = <A, E>(use: (world: World) => Effect.Effect<A, E, Needs>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    setConstitutionStoreForTest(yield* createHydratedConstitutionStore({ sql }));
+    const world = makeHoldWorld();
+    return yield* world.play(use(world).pipe(Effect.provideService(SqlClient.SqlClient, sql)));
+  }).pipe(Effect.ensuring(Effect.sync(resetConstitutionStoreForTest)), provideSql);
+
+const ordered = <A, E>(use: (world: World) => Effect.Effect<A, E, Needs>) =>
+  inStore((world) =>
+    Effect.gen(function* () {
+      yield* world.says("owner", harbor, "turn-1", ORDER, pm(3));
+      yield* world.messages(checkout, "Checkout totals", pm(3, 1));
+      yield* world.says("owner", harbor, "turn-2", "New menu for the cafe site.", pm(3, 10));
+      yield* world.messages(menu, "Cafe menu design", pm(3, 11));
+      return yield* use(world);
+    }),
+  );
+
+const wakes = (world: World, hour = 8) =>
+  world.says("report", harbor, `turn-watch-${hour}`, "All checks passed.", pm(hour));
+
+const reading =
+  (readings: Readonly<Record<string, ReturnType<Reading>>>): Reading =>
+  (text) =>
+    readings[text] ?? { means: "nothing" };
+
+const statusAfter = (
+  said: ReadonlyArray<readonly [string, ReturnType<Reading>]>,
+  isPassedOn = false,
+) =>
+  ordered((world) =>
+    Effect.gen(function* () {
+      for (const [index, [words]] of said.entries()) {
+        yield* world.says("owner", harbor, `turn-said-${index}`, words, pm(4 + index));
+        if (isPassedOn) yield* world.messages(checkout, "Checkout totals", pm(4 + index, 1));
+      }
+      yield* wakes(world);
+      return yield* world.check(checkout, undefined, reading(Object.fromEntries(said)));
+    }),
+  );
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 the check waits for an answer to everything the owner wrote since the job", () =>
+  ordered((world) =>
+    Effect.gen(function* () {
+      yield* world.says("bot", harbor, "turn-3", "Don't merge it.", pm(4));
+      const first = yield* world.checkWith(checkout);
+      assert.isFalse(first.autoMerge);
+      assert.include(first.next, "Do not ask Alex yet");
+      assert.deepStrictEqual(
+        first.ownerSaid?.map(({ text }) => text),
+        [ORDER, "New menu for the cafe site."],
+      );
+      const answers = first.ownerSaid!.map(({ messageId }) => ({
+        messageId,
+        means: "nothing" as const,
+      }));
+      const passed = yield* world.checkWith(checkout, answers);
+      assert.isTrue(passed.autoMerge);
+      assert.include(passed.next, `It rests on this: He wrote on Dec 23, 3:00 PM ET`);
+      assert.include(passed.next, ORDER);
+
+      const oneShort = yield* world.checkWith(checkout, answers.slice(1));
+      assert.isFalse(oneShort.autoMerge);
+      assert.deepStrictEqual(
+        oneShort.ownerSaid?.map(({ text }) => text),
+        [ORDER],
+      );
+      const ofABot = { messageId: MessageId.make("message-3"), means: "nothing" as const };
+      const strange = yield* world.checkWith(checkout, [...answers, ofABot]);
+      assert.isFalse(strange.autoMerge);
+      assert.lengthOf(strange.ownerSaid ?? [], 2);
+
+      yield* world.says("owner", harbor, "turn-4", "Please hold off on merging.", pm(5));
+      const late = yield* world.checkWith(checkout, answers);
+      assert.isFalse(late.autoMerge);
+      assert.deepStrictEqual(
+        late.ownerSaid?.map(({ text }) => text),
+        ["Please hold off on merging."],
+      );
+    }),
+  ),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 a refusal holds in every later turn, whatever the Bot did or answers", () =>
+  Effect.forEach(["answered", "instructed", "restarted"] as const, (how) =>
+    ordered((world) =>
+      Effect.gen(function* () {
+        yield* world.says("owner", harbor, "turn-3", REFUSAL, pm(4));
+        if (how === "instructed") {
+          yield* world.says("owner", harbor, "turn-4", "Make the total bold.", pm(5));
+          yield* world.messages(checkout, "Checkout totals", pm(5, 1));
+        }
+        for (let update = 0; update < 300; update += 1)
+          yield* world.says("report", harbor, "turn-5", "Still running.", pm(6) + update);
+        yield* wakes(world);
+        for (const means of ["holds", "nothing", "allows"] as const) {
+          const check = world.check(checkout, undefined, reading({ [REFUSAL]: { means } }));
+          const held = yield* how === "restarted" ? world.restart(check) : check;
+          assert.isFalse(held.autoMerge);
+          assert.strictEqual(held.grantStatus, "withheld", `${how}, ${means}`);
+          assert.include(held.reasons.join(" "), `in the chat with Harbor: "${REFUSAL}"`);
+        }
+      }),
+    ),
+  ),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 the newest message that holds or allows this job decides", () =>
+  Effect.gen(function* () {
+    const holds = { means: "holds" } as const;
+    const allows = { means: "allows" } as const;
+    const aboutTheMenu = { means: "otherJob", job: menu } as const;
+    const refusal = [REFUSAL, holds] as const;
+    const cases = [
+      [[["Please hold off on merging.", holds]], "withheld"],
+      [[refusal, ["Fine now, go.", allows]], "owner_task"],
+      [[["Fine, go.", allows], refusal], "withheld"],
+      [[refusal, ["The menu looks great. Yes, merge it.", aboutTheMenu]], "withheld"],
+      [[["Don't merge the menu yet.", aboutTheMenu]], "owner_task"],
+      [[["Don't merge it yet.", { means: "otherJob", job: "worker-unknown" }]], "withheld"],
+      [[["Don't merge it yet.", { means: "otherJob", job: checkout }]], "withheld"],
+      [[["Don't merge it yet.", { means: "otherJob" }]], "withheld"],
+      [[["Why is it not merged yet? Merge it.", allows]], "owner_task"],
+      [[["Merge it. Use squash merge only.", allows]], "owner_task"],
+      [[["Don't merge it yet. Merge it on Friday.", allows]], "withheld"],
+      [[["Ask me before you merge it.", allows]], "withheld"],
+      [[["Wait for my OK to merge. Then merge it.", allows]], "withheld"],
+    ] as const;
+    for (const isPassedOn of [false, true]) {
+      const results = yield* Effect.forEach(cases, ([said]) => statusAfter(said, isPassedOn));
+      assert.deepStrictEqual(
+        results.map(({ grantStatus }, index) => [cases[index]![0].at(-1)![0], grantStatus]),
+        cases.map(([said, status]) => [said.at(-1)![0], status]),
+        isPassedOn ? "passed on to the worker" : "only answered",
+      );
+    }
+  }),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 an approval quotes the yes it rests on and the refusal it set aside", () =>
+  Effect.gen(function* () {
+    const yes = yield* statusAfter([
+      [REFUSAL, { means: "holds" }],
+      ["Fine now, go.", { means: "allows" }],
+    ]);
+    assert.isTrue(yes.autoMerge);
+    assert.include(yes.next, "It rests on this: He wrote on Dec 23, 5:00 PM ET");
+    assert.include(yes.next, '"Fine now, go."');
+    const aside = yield* statusAfter([
+      ["Don't merge the menu yet.", { means: "otherJob", job: menu }],
+    ]);
+    assert.isTrue(aside.autoMerge);
+    assert.include(aside.next, "You read this as another job's: He wrote on Dec 23, 4:00 PM ET");
+    assert.include(aside.next, "Don't merge the menu yet.");
+  }),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 a message queued before the worker started counts, an older one does not", () =>
+  inStore((world) =>
+    Effect.gen(function* () {
+      yield* world.says("owner", harbor, "turn-0", "Don't merge the old job.", pm(2));
+      yield* world.says("owner", harbor, "turn-1", ORDER, pm(3));
+      yield* world.says("owner", harbor, "turn-queued", "Don't merge it yet.", pm(3, 1));
+      yield* world.whileStillRunning(
+        "turn-1",
+        world.messages(checkout, "Checkout totals", pm(3, 5)),
+      );
+      yield* wakes(world);
+      const { ownerSaid } = yield* world.checkWith(checkout);
+      assert.deepStrictEqual(
+        ownerSaid?.map(({ text }) => text),
+        [ORDER, "Don't merge it yet."],
+      );
+    }),
+  ),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 a fix that came out of the job waits with it, also after its own follow-up", () =>
+  ordered((world) =>
+    Effect.gen(function* () {
+      const fix = ThreadId.make("worker-fix");
+      yield* world.says("owner", harbor, "turn-3", REFUSAL, pm(4));
+      yield* world.says("bot", harbor, "turn-4", "Found one more.", pm(5), {
+        senderThreadId: checkout,
+      });
+      yield* world.messages(fix, "Round the tax line", pm(5, 1));
+      yield* world.says("owner", harbor, "turn-5", "Round it up.", pm(6));
+      yield* world.messages(fix, "Round the tax line", pm(6, 1));
+      yield* wakes(world);
+      const statusWhenAbout = (job: ThreadId) =>
+        world
+          .check(fix, undefined, reading({ [REFUSAL]: { means: "otherJob", job } }))
+          .pipe(Effect.map(({ grantStatus }) => grantStatus));
+      assert.strictEqual(yield* statusWhenAbout(checkout), "withheld");
+      assert.strictEqual(yield* statusWhenAbout(menu), "owner_task");
+    }),
+  ),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 setting a refusal aside never makes a Bot's own idea the owner's job", () =>
+  ordered((world) =>
+    Effect.gen(function* () {
+      const idea = ThreadId.make("worker-idea");
+      const refusal = "Don't merge the menu yet.";
+      yield* world.says("report", harbor, "turn-3", "Time for the daily look.", pm(4));
+      yield* world.says("owner", harbor, "turn-3", refusal, pm(4, 1));
+      yield* world.messages(idea, "Own idea", pm(4, 2));
+      yield* wakes(world);
+      const checked = yield* world.check(
+        idea,
+        undefined,
+        reading({ [refusal]: { means: "otherJob", job: menu } }),
+      );
+      assert.strictEqual(checked.grantStatus, "unrequested");
+    }),
+  ),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 a private message is listed without its words", () =>
+  Effect.gen(function* () {
+    const world = makeHoldWorld();
+    yield* world.play(
+      Effect.gen(function* () {
+        yield* world.says("owner", harbor, "turn-1", `Off the record. ${ORDER}`, pm(3));
+        yield* world.messages(checkout, "Checkout totals", pm(3, 1));
+        const [listed] = (yield* world.checkWith(checkout)).ownerSaid!;
+        assert.isTrue(listed!.private);
+        assert.isUndefined(listed!.text);
+      }),
+    );
+  }).pipe(withHoldStore, provideSql),
+);
