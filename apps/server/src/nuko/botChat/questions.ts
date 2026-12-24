@@ -64,6 +64,7 @@ import {
   nukoAnswerTaken,
   nukoIsSteer,
   nukoRunPromptFate,
+  nukoRunPromptTaker,
 } from "./answerTaken.ts";
 import { nukoStopRequestedSince } from "./stopHeld.ts";
 import {
@@ -839,7 +840,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     if (message === undefined) return undefined;
     const initialRun =
       message.runId === null ? undefined : yield* projections.getRun(chiefId, message.runId);
-    if (initialRun === undefined) return { read: false, run: undefined };
+    if (initialRun === undefined) return { readBy: undefined, run: undefined };
     const joinedATurn = initialRun.status !== "queued" && initialRun.userMessageId !== wakeId;
     const { turnItems } = joinedATurn
       ? yield* projections.getThreadRecords(chiefId, ["turnItems"], {
@@ -850,16 +851,16 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const joined = turnItems.find(
       (item) => item.id === derive.userTurnItem({ messageId: wakeId }),
     )?.status;
-    if (joined === "pending") return { read: false, run: undefined };
-    const tookIt = (carrier: OrchestrationV2Run) =>
+    if (joined === "pending") return { readBy: undefined, run: undefined };
+    const readerOf = (carrier: OrchestrationV2Run) =>
       joinedATurn
-        ? Effect.succeed(joined === "completed")
-        : nukoAnswerTaken(projections, chiefId, undefined, carrier);
+        ? Effect.succeed(joined === "completed" ? initialRun.id : undefined)
+        : nukoRunPromptTaker(projections, chiefId, carrier).pipe(Effect.map((turn) => turn?.id));
     let run: OrchestrationV2Run = initialRun;
-    let read = yield* tookIt(initialRun);
+    let readBy: string | undefined = yield* readerOf(initialRun);
     const seen = new Set<RunId>([run.id]);
     while (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
-      if (yield* deps.continuationPending(run.id)) return { read, run: undefined };
+      if (yield* deps.continuationPending(run.id)) return { readBy, run: undefined };
       const currentId = run.id;
       const { runs: threadRuns } = yield* projections.getThreadRecords(chiefId, ["runs"]);
       const direct = threadRuns
@@ -875,9 +876,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (next === undefined || seen.has(next.id)) break;
       seen.add(next.id);
       run = next;
-      read = read || (yield* tookIt(run));
+      readBy ??= yield* readerOf(run);
     }
-    return { read, run };
+    return { readBy, run };
   });
 
   const reviewForChief = Effect.fn("Nuko.questionDelivery.reviewForChief")(function* (
@@ -901,18 +902,19 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     }
     const wakeId = nukoChiefQuestionWakeMessageId(question.questionId);
     const notice = yield* followNotice(chiefId, wakeId);
-    const read = notice?.read === true;
+    const readBy = notice?.readBy ?? null;
     const untilMs = question.chiefReviewUntil === null ? 0 : Date.parse(question.chiefReviewUntil);
-    const deadlineMs = read
-      ? untilMs
-      : Math.max(untilMs, Date.parse(question.createdAt) + NUKO_CHIEF_REVIEW_UNREAD_MS);
+    const deadlineMs =
+      readBy !== null
+        ? untilMs
+        : Math.max(untilMs, Date.parse(question.createdAt) + NUKO_CHIEF_REVIEW_UNREAD_MS);
     const now = yield* Clock.currentTimeMillis;
-    const firstRead = read && question.chiefReceivedAt === null;
-    if (firstRead) yield* chat.chiefReceived(question.questionId);
+    const newReader = readBy !== null && readBy !== question.chiefReceivedBy;
+    if (newReader) yield* chat.chiefReceived(question.questionId, readBy);
     else if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
       yield* chat.escalateToOwner(question.questionId, "time");
       return;
-    } else if (!read && question.chiefReceivedAt !== null)
+    } else if (readBy === null && question.chiefReceivedBy !== null)
       yield* chat.chiefLostNotice(question.questionId);
     if (notice === undefined) {
       const botName = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");

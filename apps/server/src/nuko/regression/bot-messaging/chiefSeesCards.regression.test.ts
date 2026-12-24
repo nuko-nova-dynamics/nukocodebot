@@ -191,6 +191,25 @@ describe("a card for a chief whose turn runs long", () => {
     ),
   );
 
+  it.effect("#410 starts the 15 minutes again when another turn turns out to be the reader", () =>
+    story(
+      "other-reader",
+      answers(chief, "Done."),
+      postsCard,
+      Story.turnStarts(chief, notice),
+      cardIsWith("chief"),
+      Story.advance("14 minutes"),
+      Story.emit(Provider.turnInterrupted(chief, { promptDropped: true })),
+      Story.when(Thread.continue(chief)),
+      Story.turnStarts(chief, notice),
+      Story.advance("50 minutes"),
+      cardIsWith("chief"),
+      Story.advance("16 minutes"),
+      cardIsWith("owner"),
+      Story.projection(chief, ({ runs }) => assert.lengthOf(runs, 3)),
+    ),
+  );
+
   it.effect("#410 counts a resumed turn that read it and was cut off in its turn", () =>
     story(
       "resumed-twice",

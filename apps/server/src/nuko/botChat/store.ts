@@ -308,7 +308,7 @@ const QUESTION_COLUMNS = [
   ["chief_review_until", "TEXT"],
   ["escalated_at", "TEXT"],
   ["delivered_at", "TEXT"],
-  ["chief_received_at", "TEXT"],
+  ["chief_received_by", "TEXT"],
   ["escalated_by", "TEXT"],
 ] as const;
 
@@ -416,7 +416,7 @@ export interface QuestionRow {
   readonly chief_review_bot_id: string | null;
   readonly chief_review_until: string | null;
   readonly escalated_at: string | null;
-  readonly chief_received_at: string | null;
+  readonly chief_received_by: string | null;
   readonly escalated_by: QuestionEscalatedBy | null;
 }
 
@@ -599,18 +599,18 @@ export const clearAnnounceRow = (
 export const markChiefReceivedRow = (
   sql: SqlClient.SqlClient,
   questionId: string,
-  at: string,
+  by: string,
   until: string,
 ) =>
   sql`
-    UPDATE nuko_bot_questions SET chief_received_at = ${at}, chief_review_until = ${until}
+    UPDATE nuko_bot_questions SET chief_received_by = ${by}, chief_review_until = ${until}
     WHERE question_id = ${questionId} AND status = 'open'
-      AND chief_review_bot_id IS NOT NULL AND chief_received_at IS NULL
+      AND chief_review_bot_id IS NOT NULL
   `.pipe(Effect.asVoid);
 
 export const clearChiefReceivedRow = (sql: SqlClient.SqlClient, questionId: string) =>
   sql`
-    UPDATE nuko_bot_questions SET chief_received_at = NULL
+    UPDATE nuko_bot_questions SET chief_received_by = NULL
     WHERE question_id = ${questionId} AND status = 'open'
   `.pipe(Effect.asVoid);
 

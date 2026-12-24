@@ -206,7 +206,7 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly chiefReviewBotId: ThreadId | null;
   readonly chiefReviewUntil: string | null;
   readonly escalatedAt: string | null;
-  readonly chiefReceivedAt: string | null;
+  readonly chiefReceivedBy: string | null;
   readonly escalatedBy: QuestionEscalatedBy | null;
 }
 
@@ -302,7 +302,10 @@ export class NukoBotChat extends Context.Service<
       questionId: string,
       by?: QuestionEscalatedBy,
     ) => Effect.Effect<boolean, NukoBotChatError>;
-    readonly chiefReceived: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
+    readonly chiefReceived: (
+      questionId: string,
+      by: string,
+    ) => Effect.Effect<void, NukoBotChatError>;
     readonly chiefLostNotice: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
     readonly findQuestion: (
       questionId: string,
@@ -923,7 +926,7 @@ const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
     row.chief_review_bot_id === null ? null : ThreadId.make(row.chief_review_bot_id),
   chiefReviewUntil: row.chief_review_until,
   escalatedAt: row.escalated_at,
-  chiefReceivedAt: row.chief_received_at,
+  chiefReceivedBy: row.chief_received_by,
   escalatedBy: row.escalated_by,
 });
 
@@ -1457,15 +1460,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     return true;
   });
 
-  const chiefReceived = Effect.fn("NukoBotChat.chiefReceived")(function* (questionId: string) {
-    const receivedAt = yield* DateTime.now;
-    const until = DateTime.add(receivedAt, { milliseconds: NUKO_CHIEF_REVIEW_STALL_MS });
-    yield* markChiefReceivedRow(
-      sql,
-      questionId,
-      DateTime.formatIso(receivedAt),
-      DateTime.formatIso(until),
-    ).pipe(Effect.mapError(unreadable));
+  const chiefReceived = Effect.fn("NukoBotChat.chiefReceived")(function* (
+    questionId: string,
+    by: string,
+  ) {
+    const until = DateTime.add(yield* DateTime.now, { milliseconds: NUKO_CHIEF_REVIEW_STALL_MS });
+    yield* markChiefReceivedRow(sql, questionId, by, DateTime.formatIso(until)).pipe(
+      Effect.mapError(unreadable),
+    );
   });
 
   const chiefLostNotice = (questionId: string) =>
