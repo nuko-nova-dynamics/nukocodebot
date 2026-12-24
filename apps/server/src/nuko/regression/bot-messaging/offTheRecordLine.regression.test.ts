@@ -47,10 +47,6 @@ const chatFromTopToBottom = ({ turnItems }: OrchestrationV2ThreadProjection) =>
             ? [item.message]
             : [],
     );
-const shows = (expected: ReadonlyArray<string>) =>
-  Story.projection(bot, (projection) =>
-    assert.deepEqual(chatFromTopToBottom(projection), expected),
-  );
 const line = (until: string, words: string) =>
   `Off the record until ${until}. No new memories from here. You wrote "${words}".`;
 
@@ -68,15 +64,17 @@ describe("the chat says when a message turns saving off", () => {
       ...answers,
       starts(ORDINARY),
       ...answers,
-      shows([
-        ORDINARY,
-        "The blue one.",
-        ASKS,
-        line("6:00 PM", "Off the record"),
-        "The blue one.",
-        ORDINARY,
-        "The blue one.",
-      ]),
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(chatFromTopToBottom(projection), [
+          ORDINARY,
+          "The blue one.",
+          ASKS,
+          line("6:00 PM", "Off the record"),
+          "The blue one.",
+          ORDINARY,
+          "The blue one.",
+        ]),
+      ),
     ),
   );
 
@@ -85,7 +83,13 @@ describe("the chat says when a message turns saving off", () => {
       ...createsBot,
       starts(ORDINARY),
       joins(JOINS),
-      shows([ORDINARY, JOINS, line("6:00 PM", "do not log this")]),
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(chatFromTopToBottom(projection), [
+          ORDINARY,
+          JOINS,
+          line("6:00 PM", "do not log this"),
+        ]),
+      ),
     ),
   );
 
@@ -101,7 +105,14 @@ describe("the chat says when a message turns saving off", () => {
       Story.succeed(Provider.steerTurn),
       Story.emit(Provider.assistantMessage(bot, "Still looking.")),
       Story.emit(Provider.steerUpdated(bot, { status: "completed", atPromptStart: true })),
-      shows([ORDINARY, "Still looking.", JOINS, line("6:00 PM", "do not log this")]),
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(chatFromTopToBottom(projection), [
+          ORDINARY,
+          "Still looking.",
+          JOINS,
+          line("6:00 PM", "do not log this"),
+        ]),
+      ),
     ),
   );
 
@@ -112,13 +123,15 @@ describe("the chat says when a message turns saving off", () => {
       ...answers,
       Story.advance("20 minutes"),
       starts(JOINS),
-      shows([
-        ASKS,
-        line("6:00 PM", "Off the record"),
-        "The blue one.",
-        JOINS,
-        line("6:20 PM", "do not log this"),
-      ]),
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(chatFromTopToBottom(projection), [
+          ASKS,
+          line("6:00 PM", "Off the record"),
+          "The blue one.",
+          JOINS,
+          line("6:20 PM", "do not log this"),
+        ]),
+      ),
     ),
   );
 
@@ -145,13 +158,13 @@ describe("the chat says when a message turns saving off", () => {
       Story.when(Thread.create(bot, { title: "Worker" })),
       starts(ORDINARY),
       joins(JOINS),
-      shows([ORDINARY, JOINS]),
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(chatFromTopToBottom(projection), [ORDINARY, JOINS]),
+      ),
     ),
   );
-});
 
-describe("a line that cannot be written", () => {
-  it.effect("6c1cce9906 stops neither the turn nor the hour", () =>
+  it.effect("6c1cce9906 a line that cannot be written stops neither the turn nor the hour", () =>
     story("off-the-record-unwritable")(
       ...createsBot,
       Story.perform(
@@ -170,7 +183,9 @@ describe("a line that cannot be written", () => {
         ),
       ),
       ...answers,
-      shows([ASKS, "The blue one."]),
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(chatFromTopToBottom(projection), [ASKS, "The blue one."]),
+      ),
     ),
   );
 });
