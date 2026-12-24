@@ -295,7 +295,7 @@ const picked = { instanceId: claude, model: "claude-haiku-5-5" } satisfies Model
 const picks = (threadId: ThreadId, modelSelection: ModelSelection) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    yield* orchestrator.dispatch({
+    return yield* orchestrator.dispatch({
       type: "thread.model-selection.set",
       commandId: CommandId.make(`owner-picks:${threadId}:${modelSelection.model}`),
       threadId,
@@ -349,6 +349,41 @@ it.effect("keeps the model the owner picks while the Bot is on its backup", () =
     assert.deepEqual((yield* state).modelSelection, picked);
     assert.isUndefined((yield* state).onBackup);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([{ first: picked }, { first: backup }])(
+  "keeps the backup when the owner picks it by hand, after $first.model",
+  ({ first }) =>
+    Effect.gen(function* () {
+      const signIn = { signedIn: false };
+      const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+        `thread:backup-picked-itself-${first.model}`,
+        backup,
+      );
+      const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+        Effect.provide(registry(signIn)),
+      );
+      const ownerPicks = (modelSelection: ModelSelection) =>
+        picks(threadId, modelSelection).pipe(
+          Effect.flatMap(({ storedEvents }) =>
+            Effect.forEach(storedEvents, ({ event }) => joined(backupModel.onDomainEvent(event))),
+          ),
+        );
+      yield* send;
+      const failed = yield* end("failed");
+      yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+      yield* end("completed");
+      assert.deepEqual((yield* state).onBackup?.main, main);
+
+      yield* ownerPicks(first);
+      if (first !== backup) yield* ownerPicks(backup);
+      yield* send;
+      signIn.signedIn = true;
+      const next = yield* end("completed");
+      yield* joined(backupModel.onRunSettled(settled(threadId, next.id, "completed")));
+      assert.deepEqual((yield* state).modelSelection, backup);
+      assert.isUndefined((yield* state).onBackup);
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("returns to the owner's pick when that model fails too, not to the one before it", () =>

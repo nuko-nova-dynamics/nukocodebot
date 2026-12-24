@@ -11,6 +11,7 @@ import {
   nukoProviderTrouble,
   resolveProjectProviderInstanceEnabled,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type ServerProvider,
@@ -413,25 +414,41 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     );
   };
 
+  const keepHandPick = Effect.fn("Nuko.keepHandPick")(
+    function* (picked: OrchestrationV2AppThread, key: string) {
+      if (!nukoIsBot<NukoChainConfig>(picked) || picked.botConfig.onBackup === undefined) return;
+      const thread = yield* projections.findThread(picked.id);
+      if (
+        nukoIsBot<NukoChainConfig>(thread) &&
+        thread.botConfig.onBackup?.since === picked.botConfig.onBackup.since
+      )
+        yield* setOnBackup(picked.id, `picked:${key}`, undefined);
+    },
+    Effect.ignoreCause({ log: true }),
+    Effect.as(undefined),
+  );
+
   // A turn whose provider failed before it started, such as a session that could not open, never
   // settles as a milestone, so its failure is read from the run itself.
 
   const onDomainEvent = (event: OrchestrationV2DomainEvent) =>
-    event.type !== "run.updated" ||
-    event.payload.status !== "failed" ||
-    event.payload.startedAt !== null ||
-    event.payload.completedAt === null
-      ? Effect.undefined
-      : retryOnBackup(event.threadId, event.payload.id).pipe(
-          backupSteps.withPermits(1),
-          Effect.catchCause((cause) =>
-            Effect.logInfo("A Bot's backup model step did not apply.", {
-              threadId: event.threadId,
-              cause,
-            }),
-          ),
-          Effect.forkDetach,
-        );
+    event.type === "thread.model-selection-updated" || event.type === "thread.provider-switched"
+      ? keepHandPick(event.payload, event.id)
+      : event.type !== "run.updated" ||
+          event.payload.status !== "failed" ||
+          event.payload.startedAt !== null ||
+          event.payload.completedAt === null
+        ? Effect.undefined
+        : retryOnBackup(event.threadId, event.payload.id).pipe(
+            backupSteps.withPermits(1),
+            Effect.catchCause((cause) =>
+              Effect.logInfo("A Bot's backup model step did not apply.", {
+                threadId: event.threadId,
+                cause,
+              }),
+            ),
+            Effect.forkDetach,
+          );
 
   /** Bots on their backup go back as soon as a provider check shows their main model can answer. */
   const follow = Option.match(registry, {
