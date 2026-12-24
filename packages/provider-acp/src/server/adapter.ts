@@ -10317,8 +10317,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         // Re-applying the thread's mode would undo a deliberate exit, such as leaving plan mode once
         // the plan was approved. Report it instead, so picking the old mode again is a real change.
-        // Likewise a model the agent kept after declining the pick, so it is not proposed again.
-        const reportAgentSelectionChanges = Effect.fnUntraced(function* (threadId: ThreadId) {
+        // nuko: The thread keeps its picked model, so the next turn asks for it again.
+        const noticedModelChanges = new Map<string, string>(); // nuko:
+        const reportAgentSelectionChanges = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          const { threadId } = context.input; // nuko:
           const selection = yield* Ref.get(activeSelection);
           if (selection === null) return;
           // Only a model the agent offers was proposed; unadvertised "default"/"auto" stay agent-controlled.
@@ -10335,6 +10337,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             )
               ? { from: selection.model, to: modelOption.currentValue }
               : undefined;
+          // nuko: tell the owner once until the agent takes the pick or moves to another model.
+          const noticed = modelChange && `${modelChange.from}\n${modelChange.to}`;
+          if (noticed === undefined) noticedModelChanges.delete(context.nativeThreadId);
+          else if (noticedModelChanges.get(context.nativeThreadId) !== noticed) {
+            noticedModelChanges.set(context.nativeThreadId, noticed);
+            const nameOf = (model: string) =>
+              flattenSelectChoices(modelOption?.options ?? []).find(({ value }) => value === model)
+                ?.name ?? model;
+            yield* emitNotice(context, {
+              severity: "warning",
+              title: `The agent uses ${nameOf(modelChange!.to)}, not ${nameOf(modelChange!.from)}`,
+              description: `You picked ${nameOf(modelChange!.from)}, and this thread keeps that pick. Nuko asks the agent for it again with your next message. If you want ${nameOf(modelChange!.to)}, pick it in the model menu.`,
+            });
+          }
           const configured = yield* Ref.get(configuredModes);
           const live = yield* readModes;
           const changes: Array<{ id: string; from: string; to: string }> = [];
@@ -10481,7 +10497,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               },
             });
           }
-          yield* reportAgentSelectionChanges(context.input.threadId);
+          yield* reportAgentSelectionChanges(context); // nuko:
           const executedModel =
             flavor.executedModel === undefined
               ? undefined
