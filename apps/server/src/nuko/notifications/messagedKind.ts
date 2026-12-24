@@ -27,6 +27,7 @@ export const NUKO_MAINTENANCE_MESSAGE_PREFIX = "nuko-maintenance:";
 
 /** Starts the id of a wake whose turn's message only goes on the owner's list, such as a heartbeat's. */
 export const NUKO_LIST_ONLY_MESSAGE_PREFIX = "nuko-list-only:";
+export const NUKO_CARD_ANSWERED_PREFIX = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}card-answered:`;
 
 const DREAM_WAKE_PREFIX = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:dream:`;
 
