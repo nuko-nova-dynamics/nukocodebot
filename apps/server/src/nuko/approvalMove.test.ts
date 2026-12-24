@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   MilestoneId,
   type OrchestrationV2ServerCommand,
   ProjectId,
@@ -160,6 +161,35 @@ it.effect("the Bot a worker moves to still declines, and accepts what nobody ask
     botAnswers(bea, requestId, "decline", /^taken$/),
     workerReceives(requestId, "decline"),
   ),
+);
+
+it.effect(
+  "a question about a linked machine's request says nothing of a local one with its ids",
+  () =>
+    Story.make({ name: "approval-linked-same-ids", openEnded: true })(
+      ...createsBots(ada),
+      ...Story.runningTurn(worker, "Release the build"),
+      Story.emit(Provider.approvalRequest(worker, { id: requestId })),
+      movesTo(ada),
+      changes("Ada asks about the linked worker", ada, {
+        nukoApprovalQuestions: [
+          {
+            environmentId: EnvironmentId.make("env:linked-mac"),
+            threadId: worker,
+            requestId,
+            question: "Release it over there? Yes / No",
+            askedAt: "2026-12-24T10:00:00Z",
+          },
+        ],
+      }),
+      botAnswers(ada, requestId, "accept", /^taken$/),
+      workerReceives(requestId, "accept"),
+      botsHear("the local approval ends", "resolved"),
+      Story.projection(ada, ({ messages, thread }) => {
+        assert.lengthOf(messages, 0);
+        assert.lengthOf(thread.botConfig?.approvalQuestions ?? [], 1);
+      }),
+    ),
 );
 
 it.effect.each([

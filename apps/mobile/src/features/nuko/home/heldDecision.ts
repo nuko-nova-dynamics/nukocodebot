@@ -20,6 +20,7 @@ export function heldRequest(
   item: Omit<Item, "kind"> & { readonly kind: string },
 ): HeldRequest | null {
   if (item.kind !== "approval") return null;
+  if (item.worker === null && item.approval === undefined && item.work !== undefined) return null;
   const waiting = item.worker ?? item.bot;
   const requestId =
     item.approval?.requestId ?? item.requestId ?? waiting.source.pendingRuntimeRequest?.id;
@@ -43,10 +44,18 @@ export function holdDecision(item: Item): HeldDecision {
 
 export function heldApproval<Approval extends { readonly requestId: RuntimeRequestId }>(
   held: HeldRequest,
-  pending: { readonly approvals: ReadonlyArray<Approval> } | null | undefined,
-): Approval | "loading" | "gone" {
+  pending:
+    | {
+        readonly approvals: ReadonlyArray<Approval>;
+        readonly userInputs: ReadonlyArray<{ readonly requestId: RuntimeRequestId }>;
+      }
+    | null
+    | undefined,
+): Approval | "loading" | "prompt" | "gone" {
   if (pending == null) return "loading";
-  return pending.approvals.find((approval) => approval.requestId === held.requestId) ?? "gone";
+  const isHeld = (request: { readonly requestId: RuntimeRequestId }) =>
+    request.requestId === held.requestId;
+  return pending.approvals.find(isHeld) ?? (pending.userInputs.some(isHeld) ? "prompt" : "gone");
 }
 
 const answersInPlace = (held: HeldDecision) =>

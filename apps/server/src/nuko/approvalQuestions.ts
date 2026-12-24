@@ -1,4 +1,4 @@
-import type { NukoApprovalQuestion, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import type { NukoApprovalQuestion } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -7,10 +7,12 @@ import * as Semaphore from "effect/Semaphore";
 // lets an approval that ends read the questions only after an ask being saved.
 const lock = Semaphore.makeUnsafe(1);
 
-export const nukoAsksAbout =
-  (request: { readonly threadId: ThreadId; readonly requestId: RuntimeRequestId }) =>
-  (question: { readonly threadId: ThreadId; readonly requestId: RuntimeRequestId }) =>
-    question.threadId === request.threadId && question.requestId === request.requestId;
+type AskedRequest = Pick<NukoApprovalQuestion, "environmentId" | "threadId" | "requestId">;
+
+export const nukoAsksAbout = (request: AskedRequest) => (question: AskedRequest) =>
+  question.environmentId === request.environmentId &&
+  question.threadId === request.threadId &&
+  question.requestId === request.requestId;
 
 export const nukoReadApprovalQuestions = lock.withPermits(1);
 

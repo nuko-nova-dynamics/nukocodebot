@@ -252,10 +252,12 @@ export const makeOrchestration = () => {
       listApprovalQuestions: () =>
         Effect.succeed(
           [...threads.values()].flatMap((thread) =>
-            (thread.botConfig?.approvalQuestions ?? []).map((asked) => ({
-              ...asked,
-              botId: thread.id,
-            })),
+            (thread.botConfig?.approvalQuestions ?? [])
+              .filter((asked) => asked.environmentId === undefined)
+              .map((asked) => ({
+                ...asked,
+                botId: thread.id,
+              })),
           ),
         ),
       listBots: () =>

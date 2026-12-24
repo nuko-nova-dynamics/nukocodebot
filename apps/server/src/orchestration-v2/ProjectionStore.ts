@@ -948,8 +948,9 @@ export interface ProjectionStoreV2Shape {
     ProjectionStoreV2Error
   >;
   /**
-   * nuko: Every approval question the Bots keep open, with the Bot that asked. A question belongs to
-   * its request, so it is found whoever leads the worker now, and a deleted Bot's still counts.
+   * nuko: Every open question about an approval on this server, with the Bot that asked. A question
+   * belongs to its request, so it is found whoever leads the worker now, and a deleted Bot's still
+   * counts. Questions about linked machines' workers are left out.
    */
   readonly listApprovalQuestions: () => Effect.Effect<
     ReadonlyArray<{
@@ -10190,7 +10191,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           json_extract(asked.value, '$.question') AS "question"
         FROM orchestration_v2_projection_threads AS bot,
           json_each(bot.payload_json, '$.botConfig.approvalQuestions') AS asked
-        WHERE json_extract(bot.payload_json, '$.botConfig') IS NOT NULL`.pipe(
+        WHERE json_extract(bot.payload_json, '$.botConfig') IS NOT NULL
+          AND json_extract(asked.value, '$.environmentId') IS NULL`.pipe(
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       ),
     );
