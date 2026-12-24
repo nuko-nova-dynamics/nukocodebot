@@ -380,11 +380,18 @@ describe("RSI Continuous Knowledge Engine", () => {
           originClass: "external_untrusted",
         });
         expect(earlier?.entry.sourceType).toBe("experience");
-        const owner = yield* mirrorStructuredFactToKnowledge(sql, {
-          ...note,
-          isOwnerCorrection: true,
-          evidenceRef: "owner-correction:1",
-        });
+        const ownerSays = (claim: string, evidence: string) =>
+          recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "Reports",
+            claim,
+            sourceType: "owner",
+            originClass: "owner",
+            evidence: [evidence],
+            confidence: 0.92,
+          });
+        const owner = yield* ownerSays(note.text, "owner-correction:1");
         expect(owner?.entry.sourceType).toBe("owner");
         expect(owner?.entry.evidence).toEqual(["owner-correction:1"]);
         const copy = yield* mirrorStructuredFactToKnowledge(sql, {
@@ -425,11 +432,7 @@ describe("RSI Continuous Knowledge Engine", () => {
         });
         expect(labeled.action).toBe("minority_retained");
         expect(yield* status()).toEqual(first);
-        const correction = yield* mirrorStructuredFactToKnowledge(sql, {
-          ...old,
-          isOwnerCorrection: true,
-          evidenceRef: "owner-correction:2",
-        });
+        const correction = yield* ownerSays(old.text, "owner-correction:2");
         expect(correction?.action).toBe("contradicted_prior");
         expect(correction?.entry.claim).toBe(old.text);
       }),
