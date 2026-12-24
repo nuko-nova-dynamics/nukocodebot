@@ -5,7 +5,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
-import { answers, createsBots, linkedTurnEnds, messagesBot, QUEUE } from "./ownerChat.testkit.ts";
+import {
+  answers,
+  createsBots,
+  linkedTurnEnds,
+  messagesBot,
+  ownerStarts,
+  QUEUE,
+  workflowEnds,
+} from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const other = Thread.ref("bot-studio");
@@ -96,15 +104,22 @@ describe("watch updates that arrive while a Bot works", () => {
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
           yield* sql`
-            UPDATE nuko_bot_wakes SET sent_at = NULL, batch_id = wake_key
+            UPDATE nuko_bot_wakes SET sent_at = NULL, batch_id = wake_key, join_to = batch_id
             WHERE wake_key LIKE '%run:TWO%'
+          `;
+          yield* sql`
+            INSERT INTO nuko_bot_wakes (wake_key, bot_thread_id, text, notification_json, queued_at)
+            SELECT 'older', bot_thread_id, 'OLDER completed', notification_json, -1
+            FROM nuko_bot_wakes WHERE wake_key LIKE '%run:ONE%'
           `;
         }),
       ),
       ends("THREE"),
-      assertOneWaits("ONE completed", "TWO completed", "THREE completed"),
       Story.projection(bot, (projection) => {
-        const [update] = waiting(projection);
+        const [update, ...more] = waiting(projection);
+        assert.lengthOf(more, 0);
+        for (const text of ["OLDER completed", "ONE completed", "THREE completed"])
+          assert.include(update!.text, text);
         assert.lengthOf(update!.text.split("TWO completed"), 2);
         assert.deepInclude(update!.notification, { detail: update!.text });
       }),
@@ -126,6 +141,62 @@ describe("watch updates that arrive while a Bot works", () => {
           texts.filter((text) => text.includes("How is the deploy?") && !text.includes("ONE")),
           1,
         );
+        assert.lengthOf(
+          texts.filter((text) => /ONE completed.*TWO completed/su.test(text)),
+          1,
+        );
+      }),
+    ),
+  );
+
+  it.effect("#300 stay out of a waiting turn whose answer the owner sees", () =>
+    story(
+      "owner-work",
+      answers(bot, "On it."),
+      ownerStarts(bot, "And the menu"),
+      workflowEnds(bot, "On it.", "deploy"),
+      ends("ONE"),
+      Story.projection(bot, (projection) => {
+        const [owners, update, ...more] = waiting(projection);
+        assert.lengthOf(more, 0);
+        assert.notInclude(owners!.text, "ONE completed");
+        assert.include(update!.text, "ONE completed");
+      }),
+    ),
+  );
+
+  it.effect("#300 put a finished worker's question first", () =>
+    story(
+      "question",
+      ends("ONE"),
+      ends("ASKS", { asks: true }),
+      ends("TWO"),
+      assertOneWaits("The first one failed or needs you.", "ASKS", "ONE", "TWO"),
+    ),
+  );
+
+  it.effect("#300 say so when all of them failed", () =>
+    story(
+      "all-failed",
+      ends("ONE", { outcome: "failed" }),
+      ends("TWO", { outcome: "failed" }),
+      assertOneWaits("All of them failed or need you.", "ONE failed", "TWO failed"),
+    ),
+  );
+
+  it.effect("#300 start a new message when the joined one would pass 100,000 characters", () =>
+    story(
+      "limit",
+      ends("ONE", { text: "ONE" }),
+      ends("LONG", { text: "x".repeat(99_997) }),
+      ends("TWO"),
+      ends("THREE"),
+      Story.projection(bot, (projection) => {
+        const [one, long, rest, ...more] = waiting(projection).map(({ text }) => text);
+        assert.lengthOf(more, 0);
+        assert.equal(one, "ONE");
+        assert.lengthOf(long!, 99_997);
+        assert.match(rest!, /TWO completed.*THREE completed/su);
       }),
     ),
   );

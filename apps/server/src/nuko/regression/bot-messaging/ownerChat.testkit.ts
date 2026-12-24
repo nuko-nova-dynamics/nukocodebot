@@ -141,9 +141,13 @@ export const linkedTurnEnds = (
   thread = linkedBot(bot),
   {
     outcome = "completed",
+    text = `Watch update. ${there} ${outcome}.`,
+    asks = false,
     seen = (threads) => threads,
   }: {
     readonly outcome?: "completed" | "failed";
+    readonly text?: string;
+    readonly asks?: boolean;
     readonly seen?: (threads: Threads) => Threads;
   } = {},
 ): Steps =>
@@ -153,9 +157,10 @@ export const linkedTurnEnds = (
       bots.wakeLinkedLaunch({
         botThreadId: bot,
         key: `["${mac}","${thread}","${bot}","run:${there}"]`,
-        text: `Watch update. ${there} ${outcome}.`,
+        text,
         notification: { source: { kind: "system" }, outcome, summary: there },
         ends: [],
+        urgent: asks,
         worker: {
           environmentId: mac,
           threadId: thread,

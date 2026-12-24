@@ -27,7 +27,7 @@ import {
   type NukoAnswerHistoryOptions,
 } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
-import { nukoIsUpdate } from "../nuko/waitingUpdate.ts"; // nuko:
+import { nukoTakesUpdates } from "../nuko/waitingUpdate.ts"; // nuko:
 import {
   nukoPostFlushFallbackSafe,
   nukoShouldDropMaintenanceDispatch,
@@ -16256,7 +16256,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Queued run ${queuedRun.id} has no user message.`,
       });
     }
-    const nukoExtends = command.nukoNotification !== undefined && nukoIsUpdate(queuedMessage); // nuko:
+    const nukoExtends =
+      command.nukoNotification !== undefined && nukoTakesUpdates(queuedRun, queuedMessage); // nuko:
     if (
       queuedMessage.delegatedCompletion !== undefined ||
       (queuedMessage.notification !== undefined && !nukoExtends)

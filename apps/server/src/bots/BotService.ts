@@ -133,6 +133,7 @@ export interface BotWake {
   readonly legacyKey?: string;
   /** Sent at once with whatever waits for the Bot, instead of after the batch window. */
   readonly urgent?: boolean;
+  readonly needsYou?: boolean;
   /**
    * When `urgent` is true, whether to also release unrelated held `watchBatch` groups on this Bot.
    * Defaults to true; set false for worker-scoped alerts (e.g. stall or verifyEffect mismatch) so
@@ -902,36 +903,37 @@ const make = Effect.gen(function* () {
     return thread !== null && thread.archivedAt === null;
   });
 
+  const joinCommandId = (batchId: string) => CommandId.make(`bot-wake-join:${batchId}`);
+
+  const settleJoin = Effect.fn("BotService.settleJoin")(function* (batchId: string) {
+    const joined = yield* threads.hasAcceptedReceipt(joinCommandId(batchId));
+    yield* joined
+      ? wakeBatch.joined(batchId, yield* Clock.currentTimeMillis)
+      : wakeBatch.joins(batchId, null);
+    return joined;
+  });
+
   const joinWaitingUpdate = Effect.fn("BotService.joinWaitingUpdate")(function* (
     botThreadId: ThreadId,
     batch: WakeBatch,
   ) {
-    const commandId = CommandId.make(`bot-wake-join:${batch.id}`);
     const waiting = yield* nukoWaitingUpdate(threads, botThreadId);
     yield* wakeBatch.forgetSentExcept(botThreadId, waiting?.batchId);
-    const joined = yield* threads.hasAcceptedReceipt(commandId);
-    if (waiting === undefined || (!joined && batch.alone === true)) return joined;
-    const now = yield* Clock.currentTimeMillis;
-    if (!joined) {
-      const extended = yield* wakeBatch.extended(waiting.batchId, batch.id);
-      if (extended === undefined) return false;
-      const accepted = yield* threads
-        .dispatch({
-          type: "queued-run.edit",
-          commandId,
-          threadId: botThreadId,
-          runId: waiting.runId,
-          text: extended.text,
-          nukoNotification: extended.notification,
-        })
-        .pipe(
-          Effect.as(true),
-          Effect.catchTags({ OrchestratorCommandRejectedError: () => Effect.succeed(false) }),
-        );
-      if (!accepted) return false;
-    }
-    yield* wakeBatch.joined(batch.id, waiting.batchId, now);
-    return true;
+    if (waiting === undefined || batch.alone === true) return false;
+    const extended = yield* wakeBatch.extended(waiting.batchId, batch.id);
+    if (extended === undefined) return false;
+    yield* wakeBatch.joins(batch.id, waiting.batchId);
+    yield* threads
+      .dispatch({
+        type: "queued-run.edit",
+        commandId: joinCommandId(batch.id),
+        threadId: botThreadId,
+        runId: waiting.runId,
+        text: extended.text,
+        nukoNotification: extended.notification,
+      })
+      .pipe(Effect.catchTags({ OrchestratorCommandRejectedError: () => Effect.void }));
+    return yield* settleJoin(batch.id);
   });
 
   const deliverWake = Effect.fn("BotService.deliverWake")(function* (
@@ -1000,6 +1002,7 @@ const make = Effect.gen(function* () {
   // back the wakes behind it.
   const flushWakes = Effect.fn("BotService.flushWakes")(function* (botThreadId: ThreadId) {
     const skip = new Set<string>();
+    for (const batchId of yield* wakeBatch.openJoins(botThreadId)) yield* settleJoin(batchId);
     while (true) {
       const batch = yield* wakeBatch.next(botThreadId, yield* newId, skip);
       if (batch === undefined) return;
@@ -1093,7 +1096,7 @@ const make = Effect.gen(function* () {
             input.botThreadId,
             {
               ...input,
-              needsYou: input.urgent === true && input.notification.outcome !== "completed",
+              needsYou: input.needsYou ?? input.urgent === true,
             },
             now,
             hold,

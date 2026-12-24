@@ -45,7 +45,8 @@ export const ensureBotWakeBatch = (sql: SqlClient) =>
       is_terminal INTEGER NOT NULL DEFAULT 0,
       supersedable INTEGER NOT NULL DEFAULT 0,
       origin_run_id TEXT,
-      needs_you INTEGER NOT NULL DEFAULT 0
+      needs_you INTEGER NOT NULL DEFAULT 0,
+      join_to TEXT
     )
   `.pipe(
     // A table from an earlier build of this change lacks the later columns.
@@ -62,6 +63,7 @@ export const ensureBotWakeBatch = (sql: SqlClient) =>
           ["supersedable", "INTEGER NOT NULL DEFAULT 0"],
           ["origin_run_id", "TEXT"],
           ["needs_you", "INTEGER NOT NULL DEFAULT 0"],
+          ["join_to", "TEXT"],
         ] as const,
         ([name, type]) =>
           present.has(name)
@@ -131,9 +133,13 @@ function combineWakes(arrived: ReadonlyArray<QueuedWake>, id: string): WakeBatch
   const urgent = arrived.filter((wake) => wake.needsYou === true);
   const wakes = [...urgent, ...arrived.filter((wake) => wake.needsYou !== true)];
   const order =
-    urgent.length === 0 || urgent.length === wakes.length
+    urgent.length === 0
       ? ""
-      : ` The first ${urgent.length === 1 ? "one" : urgent.length} failed or needs you.`;
+      : urgent.length === wakes.length
+        ? " All of them failed or need you."
+        : urgent.length === 1
+          ? " The first one failed or needs you."
+          : ` The first ${urgent.length} failed or need you.`;
   const text = [
     `${wakes.length} updates arrived together. Handle them in this one turn.${order}`,
     ...wakes.map((wake) => wake.text),
@@ -494,14 +500,23 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
       ORDER BY queued_at ASC, rowid ASC
     `;
     const waits = rows.filter((row) => row.batch_id === waitingId);
-    const chars = rows.reduce((sum, row) => sum + row.text.length, 0);
-    if (waits.length === 0 || waits.some((row) => row.text === "") || chars > BATCH_MAX_CHARS)
-      return undefined;
-    return combineWakes(filterSupersededRows(rows).map(queued), waitingId);
+    if (waits.length === 0 || waits.some((row) => row.text === "")) return undefined;
+    const extended = combineWakes(filterSupersededRows(rows).map(queued), waitingId);
+    return extended.text.length > BATCH_MAX_CHARS ? undefined : extended;
   }),
-  joined: (batchId: string, waitingId: string, at: number) =>
+  joins: (batchId: string, waitingId: string | null) =>
+    sql`UPDATE nuko_bot_wakes SET join_to = ${waitingId} WHERE batch_id = ${batchId}`.pipe(
+      Effect.asVoid,
+    ),
+  openJoins: (botThreadId: ThreadId) =>
+    sql<{ batch_id: string }>`
+      SELECT DISTINCT batch_id FROM nuko_bot_wakes
+      WHERE bot_thread_id = ${botThreadId} AND sent_at IS NULL AND join_to IS NOT NULL
+    `.pipe(Effect.map((rows) => rows.map((row) => row.batch_id))),
+  joined: (batchId: string, at: number) =>
     sql`
-      UPDATE nuko_bot_wakes SET sent_at = ${at}, batch_id = ${waitingId} WHERE batch_id = ${batchId}
+      UPDATE nuko_bot_wakes SET sent_at = ${at}, batch_id = join_to, join_to = NULL
+      WHERE batch_id = ${batchId} AND join_to IS NOT NULL
     `.pipe(Effect.asVoid),
   /** A batch the thread refused goes out again one wake at a time. */
   split: (batchId: string) =>
