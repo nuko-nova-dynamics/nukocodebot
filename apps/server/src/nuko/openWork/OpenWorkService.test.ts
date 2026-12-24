@@ -573,11 +573,11 @@ it.effect("keeps a worker's local launch out of the task queue and fences a late
         );
         yield* service.onDomainEvent(sent("run:thread:local:ordinal:3", "follow-up"));
         yield* claims.follow(worker, "", child, "run:thread:local:ordinal:2");
-        yield* claims.finish(original, true);
+        yield* claims.finish(original, "completed");
         const current = (yield* claims.pending)[0]!;
         assert.strictEqual(current.run_id, "run:thread:local:ordinal:3");
         assert.isFalse(yield* claims.current(original));
-        yield* claims.finish(current, true);
+        yield* claims.finish(current, "completed");
         assert.lengthOf(yield* claims.pending, 0);
       }),
     );

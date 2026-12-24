@@ -239,7 +239,6 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
         .open(
           pending.botThreadId,
           pending.environmentId,
-          pending.linkedAt,
           id,
           null,
           pending.params.title,
@@ -263,7 +262,6 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
           .open(
             pending.botThreadId,
             pending.environmentId,
-            pending.linkedAt,
             result.threadId,
             result.runId,
             pending.params.title,

@@ -813,7 +813,6 @@ const make = Effect.gen(function* () {
             yield* claims.open(
               sender,
               HOME,
-              null,
               message.threadId,
               message.runId,
               "Worker",

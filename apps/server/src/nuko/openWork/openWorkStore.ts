@@ -35,7 +35,6 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["block_kind", "TEXT"],
   ["block_reason", "TEXT"],
   ["task_result", "TEXT"],
-  ["launch_linked_at", "TEXT"],
   ["launch_owner_run", "TEXT"],
 ];
 
@@ -120,7 +119,7 @@ export type OpenWorkTaskState =
   | "completed"
   | "failed"
   | "canceled";
-export type OpenWorkRowState = OpenWorkLegacyRowState | OpenWorkTaskState;
+export type OpenWorkRowState = OpenWorkLegacyRowState | OpenWorkTaskState | "unlinked";
 
 const OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS = 900;
 export const OPEN_WORK_TASK_LEASE_MIN_SECONDS = 30;
@@ -1833,10 +1832,10 @@ export type OpenWorkStore = ReturnType<typeof makeOpenWorkStore>;
 
 /**
  * Server-held launch claims use the real run as their fence. A launch is already executing,
- * so task_body stays NULL. Expiry calls for reconciliation, never a second execution.
+ * so task_body stays NULL and no lease runs. `unlinked`: the machine has no link now, the launcher
+ * was told and no longer waits; a new link resumes the claim.
  */
 export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
-  const deadline = (now: number) => isoAt(now + OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS * 1000);
   return {
     clearReservation: (key: string) =>
       sql`DELETE FROM nuko_open_work WHERE id LIKE 'launch:%' AND run_id IS NULL AND thread_id = ${key}`.pipe(
@@ -1845,7 +1844,6 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
     open: Effect.fn("OpenWork.claimLaunch")(function* (
       ownerId: string,
       environmentId: string,
-      linkedAt: string | null,
       threadId: string,
       runId: string | null,
       title: string,
@@ -1858,10 +1856,10 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
         INSERT INTO nuko_open_work (
           id, bot_thread_id, environment_id, thread_id, run_id, title, state,
           started_at, changed_at, last_activity_at, task_owner, claim_epoch,
-          claimed_by, claimed_machine, lease_until, launch_linked_at, launch_owner_run
+          claimed_by, claimed_machine, launch_owner_run
         ) VALUES (
           ${id}, ${ownerId}, ${environmentId}, ${threadId}, ${runId}, ${title}, 'claimed',
-          ${at}, ${at}, ${at}, ${ownerId}, 1, ${ownerId}, ${environmentId}, ${deadline(now)}, ${linkedAt}, ${ownerRun}
+          ${at}, ${at}, ${at}, ${ownerId}, 1, ${ownerId}, ${environmentId}, ${ownerRun}
         ) ON CONFLICT DO NOTHING
       `;
     }),
@@ -1878,7 +1876,7 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
       const ordinal = /:ordinal:(\d+)$/u.exec(runId)?.[1];
       const prefix = ordinal === undefined ? null : runId.slice(0, -ordinal.length);
       yield* sql`UPDATE nuko_open_work SET launch_owner_run = ${ownerRun}, run_id = ${runId}, claim_epoch = claim_epoch + 1,
-        state = 'claimed', ended_at = NULL, claimed_by = ${ownerId}, lease_until = ${deadline(now)}, changed_at = ${isoAt(now)}
+        state = 'claimed', ended_at = NULL, claimed_by = ${ownerId}, changed_at = ${isoAt(now)}
         WHERE bot_thread_id = ${ownerId} AND environment_id = ${environmentId}
           AND thread_id = ${threadId} AND id LIKE 'launch:%' AND run_id IS NOT ${runId}
           AND (${prefix} IS NULL OR run_id IS NULL OR substr(run_id, 1, length(${prefix})) <> ${prefix}
@@ -1886,23 +1884,23 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
     }),
     current: (claim: OpenWorkRow) =>
       sql`SELECT 1 FROM nuko_open_work
-      WHERE id = ${claim.id} AND state = 'claimed' AND claim_epoch = ${claim.claim_epoch}
+      WHERE id = ${claim.id} AND state = ${claim.state} AND claim_epoch = ${claim.claim_epoch}
         AND run_id = ${claim.run_id}`.pipe(Effect.map((rows) => rows.length > 0)),
-    pending: sql<
-      OpenWorkRow & { launch_linked_at: string | null; launch_owner_run: string | null }
-    >`
-      SELECT * FROM nuko_open_work WHERE state = 'claimed' AND id LIKE 'launch:%'
+    pending: sql<OpenWorkRow & { launch_owner_run: string | null }>`
+      SELECT * FROM nuko_open_work WHERE state IN ('claimed', 'unlinked') AND id LIKE 'launch:%'
     `,
-    finish: Effect.fn("OpenWork.finishLaunch")(function* (claim: OpenWorkRow, done: boolean) {
-      const now = yield* Clock.currentTimeMillis;
-      const at = isoAt(now);
+    finish: Effect.fn("OpenWork.finishLaunch")(function* (
+      claim: OpenWorkRow,
+      state: "claimed" | "unlinked" | "completed",
+    ) {
+      const at = isoAt(yield* Clock.currentTimeMillis);
+      const done = state === "completed";
       yield* sql`UPDATE nuko_open_work SET
-        state = ${done ? "completed" : "claimed"}, changed_at = ${at},
+        state = ${state}, changed_at = ${at},
         ended_at = ${done ? at : null}, last_read_at = ${at},
-        claimed_by = ${done ? null : claim.claimed_by}, lease_until = ${done ? null : deadline(now)}
-        WHERE id = ${claim.id} AND state = 'claimed' AND claim_epoch = ${claim.claim_epoch}
+        claimed_by = ${done ? null : claim.claimed_by}
+        WHERE id = ${claim.id} AND state = ${claim.state} AND claim_epoch = ${claim.claim_epoch}
           AND run_id = ${claim.run_id}`;
     }),
-    expired: isLeaseLapsed,
   };
 };

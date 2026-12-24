@@ -500,7 +500,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
         ) {
           const claims = workerLaunchClaims(sql);
           const pending = yield* Effect.gen(function* () {
-            yield* claims.open(launcher, "", null, shell.id, first.runId!, shell.title);
+            yield* claims.open(launcher, "", shell.id, first.runId!, shell.title);
             return yield* sql`SELECT 1 FROM nuko_open_work WHERE thread_id = ${shell.id}
               AND environment_id = '' AND id LIKE 'launch:%' AND state = 'claimed' LIMIT 1`;
           }).pipe(Effect.option);

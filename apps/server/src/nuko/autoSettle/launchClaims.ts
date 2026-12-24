@@ -6,7 +6,6 @@ import {
   ThreadId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -40,7 +39,7 @@ export const deliverLaunchNotice = (
   link?: string,
   ownerRun?: string | null,
 ) => {
-  const key = `${environmentId ?? "here"}:${threadId}:${runId}`;
+  const key = `${environmentId ?? "here"}:${threadId}:${runId}${status === "unlinked" ? ":unlinked" : ""}`;
   const where = environmentId === undefined ? "" : ` environmentId ${environmentId}`;
   return threads.dispatch({
     type: "message.dispatch",
@@ -50,7 +49,9 @@ export const deliverLaunchNotice = (
     text:
       status === "unreachable"
         ? `Could not confirm the outcome of ${link ?? threadId}. Check it with t3_thread_read threadId ${threadId}${where}.`
-        : `The thread you launched, ${link ?? threadId}, ended: ${status}. Read it with t3_thread_read threadId ${threadId}${where}.`,
+        : status === "unlinked"
+          ? `This machine's link to environmentId ${environmentId} is gone or expired, so the outcome of ${link ?? threadId} is unknown. If that machine is linked again, you hear the result.`
+          : `The thread you launched, ${link ?? threadId}, ended: ${status}. Read it with t3_thread_read threadId ${threadId}${where}.`,
     notification: {
       source: { kind: "system", launchedThreadId: threadId },
       threads: [{ threadId, ...(environmentId === undefined ? {} : { environmentId }) }],
@@ -99,7 +100,7 @@ export const deliverLaunchClaims = Effect.fn("LaunchClaims.deliver")(function* (
                 timeoutMs: 1,
                 untilDelegatedWorkSettled: true,
               });
-              if (result.timedOut) return yield* store.finish(claim, false);
+              if (result.timedOut) return yield* store.finish(claim, "claimed");
               if (!(yield* store.current(claim))) return;
               yield* deliverLaunchNotice(
                 threads,
@@ -115,12 +116,13 @@ export const deliverLaunchClaims = Effect.fn("LaunchClaims.deliver")(function* (
           } else {
             const environmentId = EnvironmentId.make(claim.environment_id);
             const link = yield* links.get(environmentId);
-            // A newly paired machine cannot answer for an earlier pairing.
-            const sameLink =
+            // Any live link to that machine serves, also a later one, as for a Bot's linked workers.
+            // No answer is not an end: only the machine can say that the work is gone.
+            const linked =
               Option.isSome(link) &&
-              DateTime.formatIso(link.value.linkedAt) === claim.launch_linked_at &&
               DateTime.isGreaterThan(link.value.expiresAt, yield* DateTime.now);
-            const result = sameLink
+            if (!linked && claim.state === "unlinked") return;
+            const result = linked
               ? yield* forwarding
                   .waitForThread(scopeFor(owner), environmentId, {
                     threadId,
@@ -130,36 +132,31 @@ export const deliverLaunchClaims = Effect.fn("LaunchClaims.deliver")(function* (
                   })
                   .pipe(
                     Effect.timeout("8 seconds"),
-                    Effect.catch((error) =>
-                      Effect.gen(function* () {
-                        if (
-                          ("code" in error &&
-                            (error.code === "thread_not_found" ||
-                              error.code === "run_not_found")) ||
-                          store.expired(claim, yield* Clock.currentTimeMillis)
-                        )
-                          return null;
-                        return yield* error;
-                      }),
+                    Effect.catchIf(
+                      (error) =>
+                        "code" in error &&
+                        (error.code === "thread_not_found" || error.code === "run_not_found"),
+                      () => Effect.succeed(null),
                     ),
                   )
               : null;
-            if (result?.timedOut) return yield* store.finish(claim, false);
+            if (result?.timedOut) return yield* store.finish(claim, "claimed");
             if (!(yield* store.current(claim))) return;
             yield* deliverLaunchNotice(
               threads,
               owner.id,
               threadId,
               runId,
-              result?.resultRun?.status ?? result?.status ?? "unreachable",
+              linked ? (result?.resultRun?.status ?? result?.status ?? "unreachable") : "unlinked",
               environmentId,
               undefined,
               claim.launch_owner_run,
             );
+            if (!linked) return yield* store.finish(claim, "unlinked");
           }
         }
         // A crash after queueing replays the same message. A follow-up advances the epoch.
-        yield* store.finish(claim, true);
+        yield* store.finish(claim, "completed");
       }).pipe(
         Effect.timeout("10 seconds"),
         Effect.catchCause((cause) =>
