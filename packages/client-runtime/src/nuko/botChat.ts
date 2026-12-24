@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
+import type { EnvironmentPresentation } from "../connection/presentation.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type * as Persistence from "../platform/persistence.ts";
 import {
@@ -112,6 +113,10 @@ export function createBotChatEnvironmentAtoms<R, E>(
     proposalsWaiting: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:nuko:bot-chat:proposals-waiting",
       tag: NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting,
+    }),
+    waitingOnBots: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:waiting-on-bots",
+      tag: NUKO_BOT_CHAT_WS_METHODS.waitingOnBots,
     }),
     undoMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:undo-memory",
@@ -286,4 +291,24 @@ export function createNukoDesktopPresenceReporter(input: {
       { reportFailure: false },
     );
   };
+}
+
+export function createWaitingOnBotsAtom(
+  environmentsAtom: Atom.Atom<
+    ReadonlyMap<EnvironmentId, Pick<EnvironmentPresentation, "connection">>
+  >,
+  { waitingOnBots }: Pick<ReturnType<typeof createBotChatEnvironmentAtoms>, "waitingOnBots">,
+) {
+  return Atom.family((threadId: ThreadId) =>
+    Atom.make((get) =>
+      [...get(environmentsAtom)].flatMap(([environmentId, { connection }]) =>
+        connection.phase === "connected"
+          ? AsyncResult.getOrElse(
+              get(waitingOnBots({ environmentId, input: { threadId } })),
+              () => [],
+            )
+          : [],
+      ),
+    ),
+  );
 }
