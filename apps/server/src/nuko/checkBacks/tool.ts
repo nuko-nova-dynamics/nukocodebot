@@ -10,7 +10,11 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { nukoCallerTurn } from "../callerTurn.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import * as CheckBackService from "./CheckBackService.ts";
-import { CHECK_BACK_MAX_DELAY_MS, type CheckBackRecord } from "./store.ts";
+import {
+  CHECK_BACK_MAX_DELAY_MS,
+  CHECK_BACK_NOTE_MAX_CHARS,
+  type CheckBackRecord,
+} from "./store.ts";
 import { CheckBackUntil } from "./until.ts";
 
 const MAX_DELAY_MINUTES = Math.floor(CHECK_BACK_MAX_DELAY_MS / 60_000);
@@ -47,7 +51,7 @@ const Parameters = Schema.Struct({
     }),
   ),
   note: Schema.optional(
-    nukoToolText(500, {
+    nukoToolText(CHECK_BACK_NOTE_MAX_CHARS, {
       description: "schedule: brief note reminding yourself what to check when you wake.",
     }),
   ),
