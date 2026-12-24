@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest"; // nuko:
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -697,6 +697,9 @@ const measureReconnectPastSilentLan = Effect.fn("routingBenchmark.reconnectPastS
     return silentLanMs;
   },
 );
+
+// oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- nuko: CPU-bound, nine benchmarks in one test take about 5 s on GitHub, not a hidden wait.
+vi.setConfig({ testTimeout: 30_000 });
 
 describe("client multi-route failover, anti-flapping & connection hygiene benchmark", () => {
   it.effect("measures routing failover, anti-flapping, resume, and disposal ceilings", () =>

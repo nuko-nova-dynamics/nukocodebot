@@ -39,6 +39,31 @@ describe("Bot reply delivery gaps", () => {
     });
   });
 
+  it.effect("sends nobody what the Bot writes in a note turn, also once resumed", () => {
+    const note = MessageId.make("nuko-list-only:shared-turn:run-health-0:bot-nico");
+    const { threads, sent, toldBot } = world({
+      messages: [
+        { ...continuePrompt, id: note, runId, text: "Your answer was not sent" },
+        continuePrompt,
+        answer("Leaving it at that.", "message-final", continued),
+      ],
+      runs: [
+        { id: runId, status: "interrupted", userMessageId: note },
+        {
+          id: continued,
+          status: "completed",
+          userMessageId: continuePrompt.id,
+          restartContinuationOfRunId: runId,
+          nukoAskingRuns: [{ botThreadId: chief, originRunId: RunId.make("run-nico-1") }],
+        },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads, continued);
+      assert.deepStrictEqual([...sent, ...toldBot], []);
+    });
+  });
+
   it.effect("#66 includes commentary progress in the still-working note", () => {
     const progress = answer("I've started a subagent to check the watch.", "message-progress");
     const { threads, sent } = world({
