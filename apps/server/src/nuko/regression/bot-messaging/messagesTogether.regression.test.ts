@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { NukoBotTurn, OrchestrationV2ThreadProjection } from "@t3tools/contracts";
-import { RunId, ThreadId } from "@t3tools/contracts";
+import { ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -30,6 +30,7 @@ const busy = (restartsInTheTurn: boolean, name: string, ...steps: ReadonlyArray<
         reportsSteerAcceptance: true,
         capabilities: { turns: { supportsSteeringByInterruptRestart: restartsInTheTurn } },
       },
+      claude: { driver: "claudeAgent" },
     },
   })(
     ...flat([
@@ -480,28 +481,67 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       ),
   );
 
-  it.effect("1a8901abe is not sent again when the owner restarts a turn that was never marked", () =>
+  it.effect(
+    "1a8901abe is not sent again when the owner restarts a turn that was never marked",
+    () =>
+      busy(
+        true,
+        "restarted-after",
+        threeUpdates,
+        finishes,
+        starts(allThree),
+        Story.perform(
+          "the server could never save that the Bot read them",
+          Effect.flatMap(SqlClient.SqlClient, (sql) =>
+            Effect.forEach([neverMarked, missed], (change) => sql.unsafe(change), {
+              discard: true,
+            }),
+          ),
+        ),
+        Story.when(Thread.restart(bot, "Do the header first")),
+        Story.turnInterrupts(bot),
+        starts(without("check failed|is green", "Do the header first")),
+        answers(bot, "Header done."),
+        Story.advance("1 hour"),
+        assertTurns({
+          "The change is open": "completed",
+          "Its browser check failed, I run it again": "completed",
+          "The change is green": "completed",
+        }),
+      ),
+  );
+
+  it.effect("1a8901abe reaches the Bot once when the owner changes provider while it waits", () =>
     busy(
       true,
-      "restarted-after",
+      "restarted-elsewhere",
       threeUpdates,
       finishes,
-      starts(allThree),
-      Story.perform(
-        "the server could never save that the Bot read them",
-        Effect.flatMap(SqlClient.SqlClient, (sql) =>
-          Effect.forEach([neverMarked, missed], (change) => sql.unsafe(change), { discard: true }),
-        ),
+      Story.call(Provider.startTurn, { threadId: bot, text: allThree }),
+      Story.fail(Provider.startTurn, Provider.startError("The agent did not start")),
+      later,
+      Story.when(Thread.send(bot, "Look at the header")),
+      starts(without("check failed|is green", "Look at the header")),
+      Story.when(
+        Thread.restart(bot, "Do the header first", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claude"),
+            model: "claude-sonnet-4-6",
+          },
+        }),
       ),
-      Story.when(Thread.restart(bot, "Do the header first")),
       Story.turnInterrupts(bot),
-      starts(without("check failed|is green", "Do the header first")),
+      Story.call(Provider.unloadThread, { threadId: bot }),
+      Story.succeed(Provider.unloadThread),
+      starts(without("check failed|is green", "Look at the header.*Do the header first")),
       answers(bot, "Header done."),
-      Story.advance("1 hour"),
+      later,
+      Story.when(Thread.resumeQueue(bot)),
+      starts(/^(?!.*(?:check failed.*check failed|is green.*is green)).*check failed.*is green/su),
       assertTurns({
-        "The change is open": "completed",
-        "Its browser check failed, I run it again": "completed",
-        "The change is green": "completed",
+        "Do the header first": "completed",
+        "Its browser check failed, I run it again": "running",
+        "The change is green": "running",
       }),
     ),
   );
