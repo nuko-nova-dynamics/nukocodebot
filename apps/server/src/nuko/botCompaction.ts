@@ -493,6 +493,10 @@ const isPostFlushFallbackSafe = (records: IdleCompactionRecords, nowMs: number) 
   }
   const latestMessage = messages.find((candidate) => candidate.id === latestRun.userMessageId);
   if (latestMessage === undefined || !isServerPreCompactionFlushMessage(latestMessage)) return null;
+  const ownerWaits =
+    latestRun.status !== "completed" &&
+    messages.some((message) => message.runId === latestRun.id && nukoIsOwnerMessage(message));
+  if (ownerWaits) return null;
   if (
     runtimeRequests.some((request) => request.status === "pending") ||
     contextTransfers.some(
