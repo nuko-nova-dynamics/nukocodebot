@@ -83,7 +83,10 @@ export const threadsWithOverdueNotices = Effect.fn("Nuko.threadsWithOverdueNotic
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
     DELETE FROM nuko_later_notices
-    WHERE NOT ${untold(sql)} AND noted_at < ${now - KEEP_TOLD_MS}
+    WHERE noted_at < ${now - KEEP_TOLD_MS} AND EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_runs AS told
+      WHERE told.run_id = told_run_id AND told.status = 'completed'
+    )
   `;
   return yield* sql<{ readonly threadId: ThreadId; readonly oldest: number }>`
     SELECT thread_id AS threadId, min(noted_at) AS oldest FROM nuko_later_notices AS notice

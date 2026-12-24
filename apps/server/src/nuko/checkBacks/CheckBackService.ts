@@ -254,7 +254,7 @@ const make = Effect.gen(function* () {
 
   const mergedItself = Effect.fn("CheckBackService.mergedItself")(
     function* (row: CheckBackRecord) {
-      if (row.until?.type !== "pr_checks_done" && row.until?.type !== "pr_merged") return false;
+      if (row.until?.type !== "pr_checks_done") return false;
       const pullRequest = parsePullRequestUrl(row.until.pr);
       return (
         pullRequest !== null &&

@@ -16,20 +16,15 @@ const RUNS = "orchestration_v2_projection_runs";
 const MESSAGES = "orchestration_v2_projection_messages";
 const ITEMS = "orchestration_v2_projection_turn_items";
 
-export type Fate = "wake" | "later" | "never";
-export type Did =
-  | "changed something"
-  | "sent a message"
-  | "only bookkeeping"
-  | "only read"
-  | "nothing";
+type Fate = "wake" | "later" | "never";
+type Did = "changed something" | "sent a message" | "only bookkeeping" | "only read" | "nothing";
 
-export interface ReplayedPart {
+interface ReplayedPart {
   readonly kind: string;
   readonly fate: Fate;
   readonly because?: string;
 }
-export interface ReplayedWake {
+interface ReplayedWake {
   readonly at: string;
   readonly toBot: boolean;
   readonly parts: ReadonlyArray<ReplayedPart>;
@@ -82,7 +77,7 @@ const didOf = (
 const LATER_WAIT_MINUTES = 30;
 const BASE_MOVED = new Set(["merge conflict", "rebase required"]);
 
-export function replayWakes(file: string, from: string, to: string): ReadonlyArray<ReplayedWake> {
+function replayWakes(file: string, from: string, to: string): ReadonlyArray<ReplayedWake> {
   const db = new NodeSqlite.DatabaseSync(file, { readOnly: true });
   try {
     const query = <Row>(sql: string) => {
@@ -394,7 +389,7 @@ const count = (values: ReadonlyArray<string>) => {
   return [...counts].toSorted((left, right) => right[1] - left[1]);
 };
 
-export function report(wakes: ReadonlyArray<ReplayedWake>): string {
+function report(wakes: ReadonlyArray<ReplayedWake>): string {
   const lines: Array<string> = [];
   const useful = (wake: ReplayedWake) =>
     wake.did === "changed something" || wake.did === "sent a message";

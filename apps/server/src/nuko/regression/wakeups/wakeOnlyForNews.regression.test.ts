@@ -360,11 +360,11 @@ it.effect("#190 a notice that waits is read once, and starts a turn when none co
     assert.strictEqual(yield* wakesAfter(LATER_NOTICE_WAIT_MS - MINUTE), 0);
     assert.strictEqual(yield* wakesAfter(MINUTE), 1);
     assert.include(yield* nextTurnReads(leading.id), "ONE waits");
-    yield* addRun("run:next", leading.id, "completed");
-    assert.strictEqual(yield* wakesAfter(LATER_NOTICE_WAIT_MS * 2), 1);
+    yield* addRun("run:next", leading.id, "running");
+    assert.strictEqual(yield* wakesAfter(LATER_NOTICE_WAIT_MS * 100), 1);
 
     yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'failed' WHERE run_id = 'run:next'`;
-    assert.strictEqual(yield* wakesAfter(LATER_NOTICE_WAIT_MS * 100), 2);
+    assert.strictEqual(yield* wakesAfter(LATER_NOTICE_WAIT_MS), 2);
     assert.strictEqual(yield* wakesAfter(MINUTE), 2);
   }).pipe(provideBots(orchestration));
 });
