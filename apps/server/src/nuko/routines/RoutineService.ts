@@ -1,3 +1,4 @@
+import { nukoAnswerCountsNext } from "../answersOwnTurn.ts";
 import { nukoHadSafetyStop } from "../safetyStop.ts";
 import { makePostToOwner } from "../botChat/postToOwner.ts";
 import * as ReadOutcome from "../readOutcome.ts";
@@ -220,6 +221,7 @@ export type RoutineActor =
   | {
       readonly kind: "bot";
       readonly ownerMessageId?: string | undefined;
+      readonly answerCountsNext?: Effect.Effect<boolean>;
     };
 
 const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
@@ -568,12 +570,17 @@ const make = Effect.gen(function* () {
     const byUser =
       actor.kind === "user" ||
       (actor.ownerMessageId !== undefined && actor.ownerMessageId.trim() !== "");
+    const waitsForOwnTurn =
+      actor.kind === "bot" && !byUser && actor.answerCountsNext !== undefined
+        ? actor.answerCountsNext
+        : Effect.succeed(false);
     if (
       !byUser &&
       (dream || owner?.kind === "dream") &&
       request.enabled === true &&
       existing?.enabled !== true
     ) {
+      if (yield* waitsForOwnTurn) return yield* fail(nukoAnswerCountsNext(), request.id);
       return yield* fail(
         "Only the user can turn on a Bot's nightly dream routine: in a turn their own message started, or on the Routines tab.",
         request.id,
@@ -627,6 +634,8 @@ const make = Effect.gen(function* () {
     const fasterThanApproved = clockFaster || rateFaster;
     const ownerMessageId = actor.kind === "bot" ? actor.ownerMessageId : undefined;
     const asksUser = actor.kind === "bot" && ownerMessageId === undefined;
+    if (asksUser && fasterThanApproved && (yield* waitsForOwnTurn))
+      return yield* fail(nukoAnswerCountsNext(), request.id);
     const now = DateTime.formatIso(yield* DateTime.now);
     const approval: RoutineApproval | null =
       actor.kind === "user"

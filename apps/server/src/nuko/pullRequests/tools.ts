@@ -17,7 +17,8 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as ServerSettings from "../../serverSettings.ts";
 import { NukoAskSourceHolder } from "../botChat/askSource.ts";
 import { holdsOfGrant, type LineageHold } from "../constitution/lineage.ts";
-import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
+import { nukoAnswerCountsNext } from "../answersOwnTurn.ts";
+import { nukoCardGrantFor, nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
@@ -280,6 +281,11 @@ const isCallerChief = Effect.fn("Nuko.isMergeCheckCallerChief")(function* (
 
 const MAX_LEAD_HOPS = 4;
 
+const cardGrantFor = (callerId: ThreadId, pullRequestUrl: string) =>
+  nukoCardGrantFor(callerId, pullRequestUrl, (ownerText) =>
+    ownerTurnMatchesPullRequest(ownerText, pullRequestUrl),
+  );
+
 const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (input: {
   readonly pullRequestUrl: string;
   readonly workerThreadId?: ThreadId | undefined;
@@ -294,7 +300,10 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   if (callerId === undefined) return undefined;
 
   // 1. Active Bot turn started by the owner: an explicit hold always wins immediately.
-  const activeDerived = yield* nukoDeriveBotTurnTaskGrant(callerId);
+  const fromTurn = yield* nukoDeriveBotTurnTaskGrant(callerId);
+  const fromCard =
+    fromTurn === undefined ? yield* cardGrantFor(callerId, input.pullRequestUrl) : undefined;
+  const activeDerived = fromTurn ?? (fromCard === "counts next" ? undefined : fromCard);
   const activeTurnGrant = activeDerived?.grant;
 
   // 2. Canonical PR binding (and OpenWork lookup) checked FIRST so an unrelated workerThreadId
@@ -642,6 +651,11 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     ownerOnlyEffects: input.ownerOnlyEffects,
     ...(taskGrant === undefined ? {} : { taskGrant }),
   });
+  const answerCountsNext =
+    callerId !== undefined &&
+    !gate.autoMerge &&
+    taskGrant?.kind !== "withheld" &&
+    (yield* cardGrantFor(callerId, facts.url || input.pullRequestUrl)) === "counts next";
   return {
     pullRequest: {
       url: facts.url || input.pullRequestUrl,
@@ -676,7 +690,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
         )
       : gate.toFix !== undefined
         ? fixFirst()
-        : waitsForOwner(),
+        : answerCountsNext
+          ? nukoAnswerCountsNext()
+          : waitsForOwner(),
   };
 });
 

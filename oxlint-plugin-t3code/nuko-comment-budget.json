@@ -349,7 +349,7 @@
   "apps/server/src/nuko/constitution/preAction.test.ts": 30,
   "apps/server/src/nuko/constitution/preAction.testkit.ts": 1,
   "apps/server/src/nuko/constitution/preAction.ts": 25,
-  "apps/server/src/nuko/constitution/propagate.ts": 11,
+  "apps/server/src/nuko/constitution/propagate.ts": 10,
   "apps/server/src/nuko/constitution/store.ts": 28,
   "apps/server/src/nuko/constitution/turnObservations.ts": 4,
   "apps/server/src/nuko/constitution/verifyEffect.ts": 5,
