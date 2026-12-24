@@ -540,7 +540,10 @@ export function nukoExtractPeerChat(
   const commentaryIds = new Set<string>();
   const answeredBeforeJoinByRun = new Map<string, string>();
   const sentTextsByRun = new Map<string, Set<string>>();
-  const lastTextByRun = new Map<string, { id: string; length: number; thenNoted: boolean }>();
+  const lastTextByRun = new Map<
+    string,
+    { id: string; length: number; thenNoted: boolean; fullerIds: ReadonlyArray<string> }
+  >();
   const finalAnswerOnly = (runId: string) => options.finalAnswerOnlyRunIds?.has(runId) === true;
   const wasPrivate = (runId: string) =>
     options.finalAnswerOnlyRunIds?.has(nukoPrivateUntilJoined(runId)) === true;
@@ -626,6 +629,7 @@ export function nukoExtractPeerChat(
         const peerKey = peerKeyByEntryId.get(entry.id);
         const answeredFinal = lastHumanFinalAnswerByRun.get(runId);
         if (answeredFinal !== undefined) humanAnsweredReplyIds.add(answeredFinal);
+        for (const id of lastTextByRun.get(runId)?.fullerIds ?? []) humanAnsweredReplyIds.add(id);
         if (isBotChatReplyInput({ ...entry, id: entry.messageId })) {
           if (finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
             const answerId = wasPrivate(runId) ? undefined : settledFinalAnswerId(runId);
@@ -703,8 +707,9 @@ export function nukoExtractPeerChat(
           if (owner.kind === "human" && entry.streaming !== true) {
             const before = lastTextByRun.get(runId);
             const { length } = entry.text;
-            if (before?.thenNoted && before.length > length) humanAnsweredReplyIds.add(before.id);
-            lastTextByRun.set(runId, { id: entry.id, length, thenNoted: false });
+            const fullerIds =
+              before?.thenNoted && before.length > length ? [...before.fullerIds, before.id] : [];
+            lastTextByRun.set(runId, { id: entry.id, length, thenNoted: false, fullerIds });
           }
         }
       }
@@ -756,6 +761,7 @@ export function nukoExtractPeerChat(
       const answerId = settledFinalAnswerId(runId);
       if (answerId !== undefined) humanFinalReplyIds.add(answerId);
     } else if (owner.kind === "human" || owner.kind === "setup") {
+      for (const id of lastTextByRun.get(runId)?.fullerIds ?? []) humanFinalReplyIds.add(id);
       const finalId = lastHumanCandidateByRun.get(runId);
       if (finalId !== undefined && !peerReplyPeerById.has(finalId)) {
         humanFinalReplyIds.add(finalId);

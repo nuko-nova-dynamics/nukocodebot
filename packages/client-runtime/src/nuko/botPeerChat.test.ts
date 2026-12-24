@@ -834,6 +834,12 @@ describe("nukoExtractPeerChat", () => {
       );
       expect(shown(answer, note, closing)).toEqual(["answer", "closing"]);
       expect(shown(answer, note, tool, closing)).toEqual(["closing"]);
+      expect(shown(answer, note, says("next"), tool, closing)).toEqual(["closing"]);
+      expect(shown(answer, note, closing, steer, says("later"))).toEqual([
+        "closing",
+        "answer",
+        "later",
+      ]);
       const first = says("first", "final_answer");
       expect(shown(first, answer, note, says("done"))).toEqual(["first"]);
       expect(shown(answer, note, longer)).toEqual(["longer"]);
