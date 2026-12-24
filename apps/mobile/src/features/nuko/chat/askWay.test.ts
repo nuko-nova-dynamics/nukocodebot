@@ -42,6 +42,7 @@ it("answers a routine on its card, and opens work on another computer where it r
   expect(askWay(item("routine", { routine }))).toEqual({ kind: "answer" });
   const work = { id: "w", title: "Far away", thread };
   expect(askWay(item("work", { work }))).toEqual(thereabouts);
+  expect(askWay(item("approval", { work }))).toEqual(thereabouts);
 });
 
 it("names the request a routine's buttons wait on, so going to it wakes them", () => {
