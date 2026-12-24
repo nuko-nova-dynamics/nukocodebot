@@ -1,0 +1,5 @@
+name: Other
+on: pull_request
+permissions: { contents: read }
+jobs:
+  refused: { runs-on: nuko-box, steps: [{ run: "echo THIS MUST NOT RUN" }] }
