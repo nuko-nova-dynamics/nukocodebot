@@ -7896,8 +7896,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             acpRootSessionUpdateIngestsOutput(notification)
           ) {
             yield* emitProviderRetry(context, "completed");
-            // nuko: a tool call can still belong to the step before the steer.
-            if (update.sessionUpdate !== "tool_call") yield* settleSentPromptSteers(context, false);
+            // nuko: anything but new text or thinking can still belong to the step before the steer.
+            if (/^agent_(message|thought)/u.test(update.sessionUpdate))
+              yield* settleSentPromptSteers(context, false);
           }
           yield* applySteerBoundaryUpdate(context, notification);
           if (
