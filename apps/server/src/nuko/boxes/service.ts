@@ -84,6 +84,7 @@ import { ensureUsageTables, OBSERVE_EVERY_MS } from "./usage.ts";
 import { BoxReaderCall } from "./wake.ts";
 import { boxSpendWatcherEnabled, observeLedger, observeOrg } from "./watcher.ts";
 import { ownerWords } from "../owner.ts";
+import { workerLaunchClaims } from "../openWork/openWorkStore.ts";
 
 type LaunchParams = Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>;
 const ProjectCreate = ProjectToolkit.tools.t3_project_create;
@@ -567,6 +568,19 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         callAsServer(environmentId, ProjectCreate, project),
       answersAs: answersAs(httpClient),
       wake,
+      followEnd: Effect.fn("Nuko.boxFollowEnd")(function* (input) {
+        if (Option.isSome(bots) && (yield* bots.value.isBot(input.callerThreadId))) return;
+        const link = yield* links.get(input.environmentId);
+        if (Option.isSome(link))
+          yield* workerLaunchClaims(sql).open(
+            input.callerThreadId,
+            input.environmentId,
+            DateTime.formatIso(link.value.linkedAt),
+            input.threadId,
+            input.runId,
+            input.title,
+          );
+      }, Effect.orDie),
       fork,
       limits,
       snapshot: boxSnapshot(process.env),

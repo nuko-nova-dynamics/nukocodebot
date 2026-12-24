@@ -31,7 +31,7 @@ it("lists as open only unsettled top-level threads, from the box's own database"
     db.exec(`
       CREATE TABLE orchestration_v2_projection_threads (thread_id, updated_at, archived_at,
         deleted_at, active_provider_thread_id, payload_json, created_at);
-      CREATE TABLE orchestration_v2_projection_runs (thread_id, status);
+      CREATE TABLE orchestration_v2_projection_runs (thread_id, status, run_id, ordinal);
       CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id, payload_json);
     `);
     const add = db.prepare(
@@ -49,6 +49,8 @@ it("lists as open only unsettled top-level threads, from the box's own database"
     };
     for (const [id, payload] of Object.entries(threads)) add.run(id, null, JSON.stringify(payload));
     add.run("archived", "then", JSON.stringify({ lineage }));
+    db.exec(`INSERT INTO orchestration_v2_projection_runs VALUES
+      ('own', 'completed', 'second-run', 2), ('own', 'failed', 'first-run', 1)`);
     db.close();
     const listed = parseBoxThreads(
       NodeChildProcess.spawnSync("bash", ["-c", boxThreadsCommand], {
@@ -57,6 +59,7 @@ it("lists as open only unsettled top-level threads, from the box's own database"
       }).stdout,
     )!;
     assert.lengthOf(listed, 8);
+    assert.equal(listed.find((thread) => thread.threadId === "own")?.firstRunId, "first-run");
     const open = listed.filter((thread) => thread.open).map((thread) => thread.threadId);
     assert.sameMembers(open, ["second", "forked"]);
     assert.isTrue(sharedBox(listed, "own"));

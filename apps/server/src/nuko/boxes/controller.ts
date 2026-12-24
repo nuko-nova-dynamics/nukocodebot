@@ -36,6 +36,7 @@ import { managedBoxes } from "./registry.ts";
 import { boxesIn, type BoxKind, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
 import { type BoxLifetimeRow, ensureLifetimeTables } from "./lifetimeStore.ts";
 import { launchedThread, makeBoxSettle } from "./boxThreads.ts";
+import type { BoxThreadState } from "./lifetime.ts";
 import { formatLaunchedAs } from "../constitution/preAction.ts";
 import { ensureUsageTables, recordObservation, todaySpendUsd } from "./usage.ts";
 
@@ -172,6 +173,13 @@ export interface BoxControllerDeps {
     readonly text: string;
     readonly outcome: "completed" | "failed" | "unknown";
   }) => Effect.Effect<void>;
+  readonly followEnd: (input: {
+    readonly callerThreadId: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly threadId: string;
+    readonly runId: string;
+    readonly title: string;
+  }) => Effect.Effect<void>;
   /** Runs provisioning past the call that started it. */
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<void>;
   readonly limits: Effect.Effect<BoxLimits, OrchestratorMcpFailure>;
@@ -215,6 +223,7 @@ const failAt = (step: string, detail: string) => Effect.fail(new BoxStepFailed({
 
 const isStepFailed = Schema.is(BoxStepFailed);
 
+const UNKNOWN_START = "unknown: ";
 const START_STEPS = new Set(["launch", "delegate"]);
 const WORK_STEPS = new Set(["launch", "delegate", "attach", "attached", "running"]);
 
@@ -439,6 +448,9 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     return { problems, close };
   });
 
+  const unknownStart = (row: BoxRow) =>
+    `Nuko does not know yet whether the thread on box ${row.box_name} started: the box does not answer. The box is kept, Nuko looks again every half hour, and this thread is woken with the thread's link or the failure. Do not start the work again. Request ${row.id}.`;
+
   const failureOf = (row: BoxRow) =>
     `Box ${row.kind === "launch" ? "launch" : "task"} failed at step "${row.step}": ${row.last_error ?? "no detail"}`;
 
@@ -476,12 +488,28 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
 
   const settle = makeBoxSettle(instabox);
 
-  const keepStarted = Effect.fn("Nuko.boxKeepStarted")(function* (row: BoxRow, threadId: string) {
+  const keepStarted = Effect.fn("Nuko.boxKeepStarted")(function* (
+    row: BoxRow,
+    thread: BoxThreadState,
+  ) {
     const recorded = row.thread_id !== null;
+    if (
+      !recorded &&
+      row.kind === "delegate" &&
+      row.environment_id !== null &&
+      thread.firstRunId !== undefined
+    )
+      yield* deps.followEnd({
+        callerThreadId: row.caller_thread_id as ThreadId,
+        environmentId: row.environment_id as EnvironmentId,
+        threadId: thread.threadId,
+        runId: thread.firstRunId,
+        title: row.box_name,
+      });
     const started = {
       state: "ready",
       step: recorded ? "running" : "launch",
-      thread_id: threadId,
+      thread_id: row.thread_id ?? thread.threadId,
       last_error: null,
       ready_at: iso(yield* Clock.currentTimeMillis),
       ...(recorded ? {} : { kind: "launch" as const, parent_thread_id: null }),
@@ -493,9 +521,13 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
   });
 
   const cleanUpUnlessUnsaved = Effect.fn("Nuko.boxCleanUpUnlessUnsaved")(function* (
-    row: BoxRow,
+    stored: BoxRow,
     retry: boolean,
   ) {
+    const unknown = stored.last_error?.startsWith(UNKNOWN_START) === true;
+    const row = unknown
+      ? { ...stored, last_error: stored.last_error!.slice(UNKNOWN_START.length) }
+      : stored;
     const told = row.last_error?.startsWith("kept: ") === true;
     const readerRetells = retry && row.kind === "nested";
     const located = yield* locate(row);
@@ -507,7 +539,7 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     const startedThread = asked ? launchedThread(settled?.threads ?? []) : undefined;
     if (startedThread !== undefined) {
       if (settled?._tag === "remove") yield* settled.reopen;
-      return yield* keepStarted(row, row.thread_id ?? startedThread);
+      return yield* keepStarted(row, startedThread);
     }
     if (boxId !== null && settled?._tag === "keep") {
       const gone =
@@ -522,8 +554,9 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
             threadId: row.caller_thread_id as ThreadId,
             key: `nuko-box:${row.id}:unknown`,
             outcome: "unknown",
-            text: `Nuko does not know yet whether the thread on box ${row.box_name} started: the box does not answer. The box is kept, Nuko looks again every half hour, and this thread is woken with the thread's link or the failure. Do not start the work again. Request ${row.id}.`,
+            text: unknownStart(row),
           });
+        yield* updateBox(sql, row.id, { last_error: `${UNKNOWN_START}${row.last_error}` });
         return;
       }
       if (!gone) {
@@ -541,6 +574,7 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
         return;
       }
     }
+    if (unknown) yield* updateBox(sql, row.id, { last_error: row.last_error });
     const { problems, close } = yield* cleanUp(row, located);
     if (settled?._tag === "remove" && problems.length > 0) yield* settled.reopen;
     if (!told && !readerRetells) yield* wakeFailure(row, problems);
@@ -996,7 +1030,9 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
           : `Making box ${row.box_name}. This thread is woken with the new thread's link, or the error, when it is ready (about 1 to 3 minutes). Do not launch it again.`
         : row.state === "ready"
           ? `Box ${row.box_name} is ready on environment ${row.environment_id}.`
-          : `Box ${row.box_name} ${row.state}: ${row.last_error ?? "no detail"}.`,
+          : row.last_error?.startsWith(UNKNOWN_START) === true
+            ? unknownStart(row)
+            : `Box ${row.box_name} ${row.state}: ${row.last_error ?? "no detail"}.`,
   });
 
   const admit = Effect.fn("Nuko.boxAdmit")(function* (input: {

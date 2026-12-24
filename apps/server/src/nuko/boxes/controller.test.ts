@@ -214,6 +214,7 @@ const harness = Effect.fn(function* (
   const prepared: Array<{ readonly tool: string; readonly params: Record<string, unknown> }> = [];
   const identified: Array<Record<string, unknown>> = [];
   const delivered: Array<Record<string, unknown>> = [];
+  const followed: Array<Record<string, unknown>> = [];
   const attached: Array<{
     readonly parentEnvironmentId: string;
     readonly input: Record<string, unknown>;
@@ -266,6 +267,7 @@ const harness = Effect.fn(function* (
     registerProject,
     answersAs: () => Effect.succeed(boxEnv),
     wake: (input) => (options.wake ?? ((land) => land))(Effect.sync(() => void wakes.push(input))),
+    followEnd: (input) => Effect.sync(() => void followed.push(input)),
     // Inline, so a test sees provisioning finish before launch answers.
     fork: options.fork ?? ((effect) => effect),
     limits:
@@ -306,6 +308,7 @@ const harness = Effect.fn(function* (
     unlinks,
     identified,
     delivered,
+    followed,
     attached,
   };
 });
@@ -1417,7 +1420,7 @@ const listingThreads = (
 });
 
 const startedThere = "mcp:launch:started-there";
-const idleThread = `@@THREAD\t${startedThere}\t2026-12-24T00:00:00.000Z\t0\t1\n`;
+const idleThread = `@@THREAD\t${startedThere}\t2026-12-24T00:00:00.000Z\t0\t1\tfirst-run\n`;
 
 it.effect(
   "a launch whose reply is lost is asked again under its id and told once, as running",
@@ -1494,6 +1497,9 @@ it.effect(
       yield* TestClock.adjust("2 minutes");
       yield* Fiber.join(launching);
       expect(wakes.map((wake) => wake.outcome)).toEqual(["unknown"]);
+      const again = yield* controller.launch(request());
+      assert.include(again.message, "Do not start the work again");
+      assert.notInclude(again.message, "failed");
       threads = idleThread;
       yield* TestClock.adjust("30 minutes");
       yield* controller.retryCleanups();
@@ -1525,12 +1531,17 @@ it.effect("a thread that appears while its box is being closed keeps the box, op
 it.effect("a box task a restart left unrecorded goes on as a thread its parent hears of", () =>
   Effect.gen(function* () {
     const instabox = fakeInstabox();
-    const { controller, sql, wakes } = yield* harness(listingThreads(instabox, () => idleThread));
+    const { controller, sql, wakes, followed } = yield* harness(
+      listingThreads(instabox, () => idleThread),
+    );
     yield* cutShortDelegate(instabox, sql);
     yield* updateBox(sql, "cut", { environment_id: boxEnv, box_url: "https://box.example" });
     yield* controller.sweep();
     expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:ready"]);
     assert.include(wakes[0]?.text ?? "", startedThere);
+    expect(followed).toMatchObject([
+      { callerThreadId: caller, environmentId: boxEnv, threadId: startedThere, runId: "first-run" },
+    ]);
     expect(yield* readBox(sql, "cut")).toMatchObject({
       state: "ready",
       kind: "launch",
@@ -1755,6 +1766,7 @@ it.effect("link failures are retried, then the box is deleted", () =>
       registerProject: () => Effect.die("not reached"),
       answersAs: () => Effect.succeed(boxEnv),
       wake: () => Effect.void,
+      followEnd: () => Effect.void,
       fork: (effect) => effect,
       limits: Effect.succeed({ spendStopUsd: 5, maxLiveBoxes: MAX_LIVE_BOXES }),
       identify: () => Effect.void,

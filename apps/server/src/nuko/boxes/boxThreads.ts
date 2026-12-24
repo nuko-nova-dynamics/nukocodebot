@@ -31,12 +31,14 @@ const rows = db.prepare(\`
       AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
       AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
       AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
-      AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1) AS open
+      AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1) AS open,
+    (SELECT r.run_id FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id
+      ORDER BY r.ordinal LIMIT 1) AS run
   FROM orchestration_v2_projection_threads t
   WHERE t.deleted_at IS NULL
   ORDER BY t.created_at
 \`).all();
-for (const row of rows) console.log(["@@THREAD", row.id, row.updated, row.busy ? 1 : 0, row.open ? 1 : 0].join("\\t"));
+for (const row of rows) console.log(["@@THREAD", row.id, row.updated, row.busy ? 1 : 0, row.open ? 1 : 0, row.run ?? ""].join("\\t"));
 console.log("@@THREADS" + "DONE");
 `;
 
@@ -48,9 +50,17 @@ export const parseBoxThreads = (stdout: string): ReadonlyArray<BoxThreadState> |
   const lines = stdout.split("\n").map((line) => line.trim());
   if (!lines.includes("@@THREADSDONE")) return null;
   return lines.flatMap((line) => {
-    const [tag, threadId, updatedAt, busy, open] = line.split("\t");
+    const [tag, threadId, updatedAt, busy, open, firstRunId] = line.split("\t");
     return tag === "@@THREAD" && threadId !== undefined && updatedAt !== undefined
-      ? [{ threadId, updatedAt, busy: busy === "1", open: open === "1" }]
+      ? [
+          {
+            threadId,
+            updatedAt,
+            busy: busy === "1",
+            open: open === "1",
+            ...(firstRunId ? { firstRunId } : {}),
+          },
+        ]
       : [];
   });
 };
@@ -75,7 +85,7 @@ export const threadsUnchanged = (
 };
 
 export const launchedThread = (threads: ReadonlyArray<BoxThreadState>) =>
-  threads.find((thread) => thread.threadId.startsWith("mcp:launch:"))?.threadId;
+  threads.find((thread) => thread.threadId.startsWith("mcp:launch:"));
 
 export const sharedBox = (threads: ReadonlyArray<BoxThreadState>, ownThreadId: string | null) =>
   threads.some((thread) => thread.open && thread.threadId !== ownThreadId);
