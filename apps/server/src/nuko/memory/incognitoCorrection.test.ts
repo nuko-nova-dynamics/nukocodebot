@@ -16,9 +16,10 @@ import {
   attachMemoryControlStore,
   resetMemoryControlStoreForTest,
 } from "./controlRules.ts";
-import { clearRecentRecallsForTest, reconcileOwnerMemoryCorrection } from "./corrections.ts";
+import { saveOwnerCorrection } from "./corrections.ts";
 import { mirrorStructuredFactToKnowledge } from "./modalityRouter.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
+import { resetMemoryProvenanceForTest } from "./provenance.ts";
 import { TEST_KNOWN_MACHINES, TEST_SERVICE_ACCOUNTS_BODY } from "./serviceAccounts.testkit.ts";
 import {
   nukoBeginDeferredSteerCommit,
@@ -52,8 +53,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearRecentRecallsForTest();
   resetMemoryControlStoreForTest();
+  resetMemoryProvenanceForTest();
 });
 
 it.live.each([
@@ -92,18 +93,12 @@ it.effect("attaches the owner's confirmation even if the engine already has the 
       text,
       evidenceRef: "bot-note",
     });
-    const result = yield* reconcileOwnerMemoryCorrection({
+    yield* saveOwnerCorrection({
       botThreadId: botId,
-      messageText: "Use Meadow instead of Arctic for the reports.",
+      messageText: "Use Meadow instead of Arctic.",
       messageId: "confirmed",
-      memory: {
-        recall: () => Effect.succeed({ matches: [{ engine: "graphiti", memory: "own", text }] }),
-        remember: () => Effect.die("already saved"),
-        forget: () => Effect.die("the note agrees"),
-        share: () => Effect.die("private"),
-      },
+      memory: { remember: () => Effect.void },
     });
-    expect(result.saved).toEqual([]);
     const rows =
       yield* db`SELECT origin_class, evidence_json FROM nuko_rsi_knowledge WHERE bot_thread_id=${botId} AND status='active'`;
     expect(rows).toEqual([

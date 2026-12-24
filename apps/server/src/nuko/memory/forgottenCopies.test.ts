@@ -17,7 +17,6 @@ import {
   upsertLiveEvalCase,
 } from "../rsi/store.ts";
 import * as BotMemory from "./BotMemory.ts";
-import { reconcileOwnerMemoryCorrection } from "./corrections.ts";
 import type { MemoryEngine } from "./engines.ts";
 import { nearDuplicate } from "./hygiene.ts";
 import {
@@ -560,47 +559,6 @@ it.effect("writes each forget rule once, also when it reports kept copies", () =
       ]);
       const rules = listActiveControlRules(botId, { modes: ["forget"] });
       expect(rules.map(({ reason }) => reason.length)).toEqual([400, 400]);
-    }),
-  ),
-);
-
-it.effect("marks an owner's correction as handled when only the copies could not be deleted", () =>
-  withStores(({ sql, held, memory }) =>
-    Effect.gen(function* () {
-      const wrong = "Run cua.getState() before browser actions and select the ops@ Chrome profile.";
-      held.push(wrong);
-      yield* addCase(sql, botId, "line", recallCase("browser", wrong));
-      yield* sql.unsafe(
-        "CREATE TRIGGER refuse BEFORE DELETE ON nuko_rsi_live_eval_cases BEGIN SELECT RAISE(ABORT, 'refused'); END",
-      );
-      let recalls = 0;
-      const correct = reconcileOwnerMemoryCorrection({
-        botThreadId: botId,
-        messageText:
-          "ops@ Chrome is only for Google, YouTube and Gmail on the laptop; for Clerk use Ardia.",
-        messageId: "forgotten-copies-correction",
-        mappings: [],
-        memory: {
-          recall: () =>
-            Effect.sync(() => {
-              recalls += 1;
-              return {
-                matches: held.map(
-                  (text) => ({ engine: "hindsight", memory: "own", text }) as const,
-                ),
-              };
-            }),
-          forget: memory.forget,
-          remember: () => Effect.void,
-          share: () => Effect.void,
-        },
-      });
-
-      expect((yield* correct).retired).toEqual([wrong]);
-      expect(yield* caseIds(sql)).toEqual(["line"]);
-      const handled = recalls;
-      expect((yield* correct).applied).toBe(false);
-      expect(recalls).toBe(handled);
     }),
   ),
 );
