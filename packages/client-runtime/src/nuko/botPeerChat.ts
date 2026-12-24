@@ -536,10 +536,9 @@ export function nukoExtractPeerChat(
   >();
   const lastHumanCandidateByRun = new Map<string, string>();
   const gaveFinalAnswerRunIds = new Set<string>();
-  const maybeProgressIds = new Set<string>();
+  const commentaryIds = new Set<string>();
   const answeredBeforeJoinByRun = new Map<string, string>();
   const sentTextsByRun = new Map<string, Set<string>>();
-  const sentSinceInputRunIds = new Set<string>();
   const finalAnswerOnly = (runId: string) => options.finalAnswerOnlyRunIds?.has(runId) === true;
   const wasPrivate = (runId: string) =>
     options.finalAnswerOnlyRunIds?.has(nukoPrivateUntilJoined(runId)) === true;
@@ -578,13 +577,6 @@ export function nukoExtractPeerChat(
     return settled ? candidate.id : undefined;
   };
 
-  const dropProgressNote = (runId: string) => {
-    if (!maybeProgressIds.has(lastHumanCandidateByRun.get(runId) ?? "")) return;
-    const answered = answeredBeforeJoinByRun.get(runId);
-    if (answered === undefined) lastHumanCandidateByRun.delete(runId);
-    else lastHumanCandidateByRun.set(runId, answered);
-  };
-
   const noteWork = (runId: string | null | undefined) => {
     if (runId == null) {
       pendingAnswerByRun.clear();
@@ -597,7 +589,11 @@ export function nukoExtractPeerChat(
       return;
     }
     pendingAnswerByRun.delete(runId);
-    if (sentSinceInputRunIds.has(runId)) dropProgressNote(runId);
+    if (sentTextsByRun.has(runId) && commentaryIds.has(lastHumanCandidateByRun.get(runId) ?? "")) {
+      const answered = answeredBeforeJoinByRun.get(runId);
+      if (answered === undefined) lastHumanCandidateByRun.delete(runId);
+      else lastHumanCandidateByRun.set(runId, answered);
+    }
     const finalAnswer = finalAnswerByRun.get(runId);
     if (finalAnswer !== undefined) {
       finalAnswerByRun.set(runId, { ...finalAnswer, followedByWork: true });
@@ -631,14 +627,12 @@ export function nukoExtractPeerChat(
             else {
               lastHumanCandidateByRun.set(runId, answerId);
               answeredBeforeJoinByRun.set(runId, answerId);
-              maybeProgressIds.delete(answerId);
             }
           }
           humanJoinedRunIds.add(runId);
           ownerByRun.set(runId, { kind: "human" });
           lastHumanFinalAnswerByRun.delete(runId);
           gaveFinalAnswerRunIds.delete(runId);
-          sentSinceInputRunIds.delete(runId);
           if (isBotChatMessage(entry)) sentTextsByRun.delete(runId);
         } else if (peerKey !== undefined) {
           // Another Bot's message never takes a run of the human's chat over: its sender gets an
@@ -679,7 +673,6 @@ export function nukoExtractPeerChat(
       if (entry.runId !== null) {
         const sent = sentTextsByRun.get(entry.runId) ?? new Set();
         sentTextsByRun.set(entry.runId, sent.add(plainText(entry.text)));
-        sentSinceInputRunIds.add(entry.runId);
       }
       noteWork(entry.runId);
     } else if (entry.kind === "work") {
@@ -691,17 +684,14 @@ export function nukoExtractPeerChat(
       const eligible = isEligibleAnswer(entry);
       const showsToOwner =
         owner.kind === "human" || owner.kind === "setup" || finalAnswerOnly(runId);
-      if (showsToOwner && sentTextsByRun.get(runId)?.has(plainText(entry.text))) {
-        dropProgressNote(runId);
-        continue;
-      }
+      if (showsToOwner && sentTextsByRun.get(runId)?.has(plainText(entry.text))) continue;
       if (eligible && finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
         finalAnswerByRun.set(runId, { id: entry.id, phase: entry.phase, followedByWork: false });
       }
       if (owner.kind === "human" || owner.kind === "setup") {
         const isFinal = eligible && entry.phase === "final_answer";
         if (isFinal) gaveFinalAnswerRunIds.add(runId);
-        else maybeProgressIds.add(entry.id);
+        else if (entry.phase === "commentary") commentaryIds.add(entry.id);
         if (isFinal || !gaveFinalAnswerRunIds.has(runId))
           lastHumanCandidateByRun.set(runId, entry.id);
       }
