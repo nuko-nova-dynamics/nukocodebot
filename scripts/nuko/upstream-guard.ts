@@ -184,6 +184,12 @@ export const patchesByHeader = (diff: string) =>
       }, []),
   );
 
+export const patchOf = (
+  patches: ReadonlyMap<string, string>,
+  path: string,
+  readAlone: () => string,
+) => patches.get(`diff --git a/${path} b/${path}`) ?? readAlone();
+
 const git = (args: ReadonlyArray<string>) => {
   const result = NodeChildProcess.spawnSync("git", ["-c", "core.quotePath=false", ...args], {
     encoding: "utf8",
@@ -230,8 +236,9 @@ function main(argv: ReadonlyArray<string>) {
         const patch =
           status === "D"
             ? ""
-            : (patches.get(`diff --git a/${entry} b/${entry}`) ??
-              git(["diff", "-U3", "--no-renames", mergeBase, "HEAD", "--", entry]));
+            : patchOf(patches, entry, () =>
+                git(["diff", "-U3", "--no-renames", mergeBase, "HEAD", "--", entry]),
+              );
         files.push({ status, path: entry, patch });
       }
       return files;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { type ChangedFile, findViolations, patchesByHeader } from "./upstream-guard.ts";
+import { type ChangedFile, findViolations, patchesByHeader, patchOf } from "./upstream-guard.ts";
 
 const UPSTREAM_FILE = "apps/server/src/environmentTheme.ts";
 const upstream = new Set([
@@ -198,10 +198,11 @@ describe("upstream guard", () => {
     const changed = ["[id].ts", "d.ts"].map((path): ChangedFile => ({
       status: "A",
       path,
-      patch: patches.get(`diff --git a/${path} b/${path}`) ?? "",
+      patch: patchOf(patches, path, () => expect.unreachable(`read ${path} on its own`)),
     }));
     expect(findViolations(changed, upstream, "")).toEqual([
       { kind: "table", file: "d.ts", line: 1 },
     ]);
+    expect(patchOf(patches, 'a "b".ts', () => "read on its own")).toBe("read on its own");
   });
 });
