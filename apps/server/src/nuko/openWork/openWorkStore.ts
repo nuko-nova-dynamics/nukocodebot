@@ -524,7 +524,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
         by_owner = COALESCE(${byOwner}, by_owner),
-        job_by_owner = COALESCE(${byOwner}, job_by_owner)
+        job_by_owner = CASE WHEN job_by_owner IS NULL THEN NULL
+          ELSE COALESCE(${byOwner}, job_by_owner) END
       WHERE id = ${existing.id} AND round = ${existing.round}
         AND merge_grant_json IS ${existing.merge_grant_json}
       RETURNING id
