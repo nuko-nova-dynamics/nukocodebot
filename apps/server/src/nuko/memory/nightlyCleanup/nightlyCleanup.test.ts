@@ -698,19 +698,14 @@ describe("nightly memory cleanup", () => {
   });
 
   it.effect("a Bot lists its removals and puts one back, but never another Bot's", () => {
-    const text = "The Vercel release freeze is on (until 2026-12-05)";
+    const text = "[Scope: account=acme] The Vercel release freeze is on (until 2026-12-05)";
+    const claim = "The Vercel release freeze is on";
     const stored = [own("h1", text, NOW - 8 * DAY)];
     const world = makeWorld(stored);
     return Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const removals = (bot: ThreadId, undo?: string) =>
-        memoryRemovals({
-          sql,
-          memory: world.memory,
-          botThreadId: bot,
-          undo,
-          guardSharedWrite: Effect.die("not a shared line"),
-        });
+        memoryRemovals({ sql, memory: world.memory, botThreadId: bot, undo });
       yield* TestClock.setTime(NOW);
       yield* run(world.memory);
       const [line] = (yield* removals(nico.id)).lines;
@@ -722,7 +717,14 @@ describe("nightly memory cleanup", () => {
       assert.strictEqual(refused.code, "invalid_request");
       assert.strictEqual(stored[0]!.state, "invalidated");
 
-      yield* recordForgetTombstone({ botThreadId: nico.id, claim: text, reason: "Wrong." }, sql);
+      const forget = (account: string) =>
+        recordForgetTombstone(
+          { botThreadId: nico.id, claim, scope: { account }, reason: "Wrong." },
+          sql,
+        );
+      yield* forget("globex");
+      assert.lengthOf((yield* removals(nico.id)).lines, 1);
+      yield* forget("acme");
       assert.deepStrictEqual((yield* removals(nico.id)).lines, []);
       assert.strictEqual((yield* removals(nico.id, line!.id).pipe(Effect.flip)).code, refused.code);
       assert.strictEqual(stored[0]!.state, "invalidated");

@@ -16,12 +16,11 @@ const refuse = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 export const memoryRemovals = Effect.fn("NightlyCleanup.removals")(
-  function* <R>(input: {
+  function* (input: {
     readonly sql: SqlClient.SqlClient;
     readonly memory: BotMemory["Service"];
     readonly botThreadId: ThreadId;
     readonly undo: string | undefined;
-    readonly guardSharedWrite: Effect.Effect<void, OrchestratorMcpFailure, R>;
   }) {
     yield* ensureCleanupTables(input.sql);
     const nowMs = yield* Clock.currentTimeMillis;
@@ -31,15 +30,12 @@ export const memoryRemovals = Effect.fn("NightlyCleanup.removals")(
     });
     const recent = Effect.map(listRecentCleanupEntries(input.sql, input.botThreadId), (entries) =>
       entries.filter(
-        ({ text }) =>
-          !hidden.some((rule) => isClaimSuppressedByControlRules([rule], text, rule.scope, nowMs)),
+        ({ text }) => !isClaimSuppressedByControlRules(hidden, text, undefined, nowMs),
       ),
     );
     if (input.undo !== undefined) {
-      const entry = (yield* recent).find(({ id }) => id === input.undo);
-      if (entry === undefined)
+      if (!(yield* recent).some(({ id }) => id === input.undo))
         return yield* refuse("No removed line has that id. Call this without `undo` for the list.");
-      if (entry.memory === "shared") yield* input.guardSharedWrite;
       const result = yield* undoCleanupRemoval({
         sql: input.sql,
         memory: input.memory,

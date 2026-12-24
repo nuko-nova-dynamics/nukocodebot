@@ -714,6 +714,24 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
         unavailable: [expect.stringContaining("were not deleted because the text is too general")],
       });
       resetRecallPromotionStoreForTest();
+
+      yield* addMemoryControlRule({
+        botThreadId: threadId,
+        mode: "incognito",
+        claim: "",
+        reason: "Private turn.",
+        createdBy: "owner",
+      });
+      const removals = (args: { undo?: string }) =>
+        server
+          .callTool({ name: "t3_bot_memory_removals", arguments: args })
+          .pipe(
+            Effect.provideService(McpSchema.McpServerClient, client),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          );
+      expect((yield* removals({})).structuredContent).toEqual({ lines: [], notListed: 0 });
+      expect(JSON.stringify(yield* removals({ undo: "mc_1" }))).toContain("Incognito is on");
+      resetMemoryControlStoreForTest();
     }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
   }),
 );

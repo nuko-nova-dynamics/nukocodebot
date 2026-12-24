@@ -154,15 +154,17 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
   t3_bot_memory_removals: McpToolAccess.actsAsCaller(({ undo }) =>
     Effect.gen(function* () {
       const botThreadId = yield* caller;
+      if (undo !== undefined) {
+        yield* refuseWhileIncognito(botThreadId);
+        if (yield* nukoIsDreamWakeTurn(botThreadId))
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "A nightly dream can list removed lines but not put them back.",
+          });
+      }
       const sql = yield* SqlClient.SqlClient;
       const memory = yield* BotMemory.BotMemory;
-      return yield* memoryRemovals({
-        sql,
-        memory,
-        botThreadId,
-        undo,
-        guardSharedWrite: nukoGuardDreamSharedWrite(botThreadId),
-      });
+      return yield* memoryRemovals({ sql, memory, botThreadId, undo });
     }),
   ),
 });
