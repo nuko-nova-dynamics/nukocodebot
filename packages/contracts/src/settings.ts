@@ -1716,6 +1716,11 @@ export const ServerSettings = Schema.Struct({
    */
   nukoBugFixAutoMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /**
+   * nuko: the server watches whether each mailbox in Behest can be seen, tells the owner when one
+   * can't, and files a quiet check of it as "Couldn't see".
+   */
+  nukoSight: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
    * nuko: the name of the Bot secret (1Password, NUKO_SECRETS_VAULT) that holds a Sidetone webhook
    * URL wired to an on-call group. When set, a Bot's urgent `send_to_user` also pages that group.
    */
@@ -2493,6 +2498,7 @@ export const ServerSettingsPatch = Schema.Struct({
   // nuko: worker box launch limits, patched from owner settings.
   nukoBoxMaxLive: Schema.optionalKey(NukoBoxMaxLive),
   nukoBoxDailySpendStopUsd: Schema.optionalKey(NukoBoxDailySpendStopUsd),
+  nukoSight: Schema.optionalKey(Schema.Boolean),
   nukoUrgentSidetoneSecret: Schema.optionalKey(TrimmedString),
   nukoBugFixAutoMerge: Schema.optionalKey(Schema.Boolean), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
