@@ -6,23 +6,24 @@ import { formatOwnerTime } from "../dayReview/time.ts";
 import { ownerWords } from "../owner.ts";
 import { DISMISSED_CARD_NOTICE, noticeForLater } from "../wakeNews.ts";
 import { nukoClip } from "./clip.ts";
-import type { QuestionRow } from "./store.ts";
+import type { QuestionMailState, QuestionRow } from "./store.ts";
 
-const mailText = (state: QuestionRow["mail_state"]) =>
-  state === null
-    ? ""
-    : state === "sent"
-      ? " Its email went out: do not send it again."
-      : state === "failed"
-        ? " Its email did not go out."
-        : " Its email may have gone out: check before you send anything.";
+const MAY_HAVE_GONE = " Its email may have gone out: check before you send anything.";
+const MAIL_TEXT: Record<QuestionMailState, string> = {
+  pending: MAY_HAVE_GONE,
+  sending: MAY_HAVE_GONE,
+  unsure: MAY_HAVE_GONE,
+  sent: " Its email went out: do not send it again.",
+  held: " Its email waits for approval in Behest, which then sends it: do not send it again.",
+  failed: " Its email did not go out.",
+};
 
 const dismissalText = (card: QuestionRow, dismissedAt: string) => {
   const owner = ownerWords();
   const what =
     card.status === "open"
       ? "without answering it. That is neither a yes nor a no."
-      : `after ${owner.their} answer to it did not reach you. Do not guess the answer.${mailText(card.mail_state)}`;
+      : `after ${owner.their} answer to it did not reach you. Do not guess the answer.${card.mail_state === null ? "" : MAIL_TEXT[card.mail_state]}`;
   return `${owner.Name} dismissed the card ${JSON.stringify(nukoClip(card.question, 300))} (questionId ${card.question_id}) on ${formatOwnerTime(dismissedAt)} ${what} Do not put the same question on a new card, reworded or under another subject, unless ${owner.they} ${owner.verb("asks", "ask")} for it or something new changes the decision.`;
 };
 
