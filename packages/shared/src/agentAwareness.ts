@@ -135,6 +135,7 @@ export interface ProjectThreadAwarenessV2Input {
     | "latestRunBackgroundWake"
     | "latestRunCompletedAt"
     | "latestRunQuiet"
+    | "latestRunRestingSince" // nuko:
     | "latestRunStopRequested"
     | "modelSelection"
     | "pendingBackgroundTasks"
@@ -181,6 +182,14 @@ export function projectThreadAwarenessV2(
     return null;
   }
   if (thread.botConfig != null && botTurnIsPrivate(thread, phase)) return null;
+  // nuko: an automatic turn on a thread at rest is no news until it fails or asks something.
+  if (
+    thread.latestRunRestingSince != null &&
+    (phase === "starting" || phase === "running" || phase === "completed") &&
+    !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
+  ) {
+    return null;
+  }
   // Like a local subagent's, a linked environment's task outcome reaches the user through its parent.
   if (thread.delegatedFrom != null && (phase === "completed" || phase === "failed")) {
     return null;

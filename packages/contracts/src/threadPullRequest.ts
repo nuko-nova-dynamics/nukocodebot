@@ -129,6 +129,14 @@ export const ThreadPullRequestWatch = Schema.Struct({
   pushedAt: Schema.optional(IsoDateTime),
   /** How long the watch holds its thread. Absent means until every check finished. */
   until: Schema.optional(Schema.Literal("merged")),
+  /** nuko: the commit a Codex review was still running on at the last read. */
+  nukoReviewRunningOn: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  /** nuko: passed checks the agent is told of once everything else on the head has finished. */
+  nukoHeldPass: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({ since: IsoDateTime, count: NonNegativeInt, required: Schema.Boolean }),
+    ),
+  ),
   /** Set on an ended watch when Stop cleared it, so the next turn is told once. */
   stoppedAt: Schema.optional(IsoDateTime),
 });
