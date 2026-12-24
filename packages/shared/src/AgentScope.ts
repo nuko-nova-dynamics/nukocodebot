@@ -92,10 +92,13 @@ export interface AgentScopeShape {
   /**
    * nuko: gives each of these background commands a scope of its own, which outlives the agent and
    * the server and ends with the command. Linux scopes only; one that cannot move is left out.
+   * `beforeMove` records where one goes, so a crash in between loses nothing; it moves only if
+   * that succeeds.
    */
   readonly moveCommandsOut?: (
     threadId: string,
     taskIds: ReadonlySet<string>,
+    beforeMove: (command: MovedCommand) => Effect.Effect<boolean>,
   ) => Effect.Effect<ReadonlyArray<MovedCommand>>;
   /** nuko: SIGKILLs an agent whose commands moved out: asked to stop, it would end them first. */
   readonly killMovedFrom?: (threadId: string) => Effect.Effect<void>;

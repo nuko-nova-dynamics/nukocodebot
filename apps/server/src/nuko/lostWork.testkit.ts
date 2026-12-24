@@ -15,7 +15,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { AgentScope } from "@t3tools/shared/AgentScope";
+import { AgentScope, type MovedCommand } from "@t3tools/shared/AgentScope";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -65,22 +65,35 @@ export interface OwnScopes {
   readonly output: string;
   readonly running: Set<string>;
   readonly stopped: Array<string>;
+  crashesWhileMoving?: boolean;
+  refusesStops?: number;
 }
 
 const unitOf = (taskId: string) => `t3code-command-${taskId}.scope`;
-const ownScopesFor = ({ output, running, stopped }: OwnScopes) => ({
-  moveCommandsOut: (_threadId: string, taskIds: ReadonlySet<string>) =>
-    Effect.sync(() =>
-      [...taskIds].map((taskId) => {
-        running.add(unitOf(taskId));
-        return { taskId, unit: unitOf(taskId), output };
-      }),
-    ),
-  movedCommandRuns: (unit: string) => Effect.sync(() => running.has(unit)),
+const ownScopesFor = (scopes: OwnScopes) => ({
+  moveCommandsOut: (
+    _threadId: string,
+    taskIds: ReadonlySet<string>,
+    beforeMove: (command: MovedCommand) => Effect.Effect<boolean>,
+  ) =>
+    Effect.forEach([...taskIds], (taskId) => {
+      const command = { taskId, unit: unitOf(taskId), output: scopes.output };
+      return beforeMove(command).pipe(
+        Effect.andThen(Effect.sync(() => void scopes.running.add(command.unit))),
+        Effect.andThen(
+          Effect.suspend(() =>
+            scopes.crashesWhileMoving === true
+              ? Effect.die("the server was killed")
+              : Effect.succeed(command),
+          ),
+        ),
+      );
+    }),
+  movedCommandRuns: (unit: string) => Effect.sync(() => scopes.running.has(unit)),
   stopMovedCommand: (unit: string) =>
     Effect.sync(() => {
-      running.delete(unit);
-      stopped.push(unit);
+      scopes.stopped.push(unit);
+      if (scopes.stopped.length > (scopes.refusesStops ?? 0)) scopes.running.delete(unit);
     }),
 });
 

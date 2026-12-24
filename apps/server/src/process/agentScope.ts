@@ -765,8 +765,8 @@ export const make = Effect.gen(function* () {
     busctl: string,
     from: string,
     root: number,
+    unit: string,
   ) {
-    const unit = unitName(MOVED_COMMAND, "scope");
     const started = yield* run(busctl, [
       "--user",
       "call",
@@ -786,14 +786,14 @@ export const make = Effect.gen(function* () {
       ...`RuntimeMaxUSec t ${MOVED_COMMAND_MAX_SECONDS * 1_000_000}`.split(" "),
       "0",
     ]);
-    if (started._tag === "None" || started.value.code !== 0) return undefined;
+    if (started._tag === "None" || started.value.code !== 0) return false;
     for (let attempt = 0; attempt < MOVE_ATTEMPTS; attempt++) {
       const at = (yield* fileSystem
         .readFileString(`/proc/${root}/cgroup`)
         .pipe(Effect.orElseSucceed(() => "")))
         .trim()
         .replace(/^0::/u, "");
-      if (at === "") return undefined;
+      if (at === "") return false;
       if (at.endsWith(`/${unit}`)) {
         const inside = new Set(yield* pidsIn(at));
         const left = [];
@@ -801,7 +801,7 @@ export const make = Effect.gen(function* () {
           const parent = yield* parentPid(pid);
           if (parent !== undefined && inside.has(parent)) left.push(pid);
         }
-        if (left.length === 0) return unit;
+        if (left.length === 0) return true;
         yield* Effect.forEach(left, (pid) =>
           fileSystem
             .writeFileString(path.join("/sys/fs/cgroup", at, "cgroup.procs"), String(pid))
@@ -810,13 +810,13 @@ export const make = Effect.gen(function* () {
       } else yield* Effect.sleep(MOVE_INTERVAL);
     }
     yield* stopMovedCommand(unit);
-    return undefined;
+    return false;
   });
 
   // nuko: Claude starts each background command as its own child, writing to `tasks/<id>.output`.
   const moveCommandsOut: NonNullable<AgentScopeShape["moveCommandsOut"]> = Effect.fn(
     "agentScope.moveCommandsOut",
-  )(function* (threadId, taskIds) {
+  )(function* (threadId, taskIds, beforeMove) {
     const agentPid = scopeByThread.get(threadId)?.pid;
     const own = (yield* controlGroups)?.scopes.find((scope) => scope.threadId === threadId);
     const busctl = yield* resolve("busctl", hostEnvironment);
@@ -830,8 +830,9 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.orElseSucceed(() => ""));
         const taskId = /\/tasks\/([^/]+)\.output$/u.exec(output)?.[1];
         if (taskId === undefined || !taskIds.has(taskId)) return [];
-        const unit = yield* moveOut(busctl, own.path, pid);
-        return unit === undefined ? [] : [{ taskId, unit, output }];
+        const command = { taskId, unit: unitName(MOVED_COMMAND, "scope"), output };
+        if (!(yield* beforeMove(command))) return [];
+        return (yield* moveOut(busctl, own.path, pid, command.unit)) ? [command] : [];
       }),
       { concurrency: 8 },
     );

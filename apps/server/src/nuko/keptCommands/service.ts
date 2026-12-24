@@ -22,6 +22,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { type KeptCommand, keptCommands, keptLabel, startedKeptCommand } from "./registry.ts";
 
 const CHECK_EVERY = "5 seconds";
+const UNLIST_ATTEMPTS = 5;
 const OUTPUT_SHOWN_CHARS = 3_000;
 const OUTPUT_READ_BYTES = 16_384;
 
@@ -38,6 +39,7 @@ interface Row {
   readonly provider_thread_id: string;
   readonly task_json: string;
   readonly output: string;
+  readonly state: "moving" | "kept" | "stopping";
 }
 
 export class NukoKeptCommands extends Context.Service<
@@ -59,10 +61,11 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const fileSystem = yield* FileSystem.FileSystem;
 
-  const forget = Effect.fnUntraced(function* (unit: string) {
-    yield* sql`DELETE FROM nuko_kept_commands WHERE unit = ${unit}`;
-    keptCommands.remove(unit);
-  });
+  const forget = (unit: string) =>
+    sql`DELETE FROM nuko_kept_commands WHERE unit = ${unit}`.pipe(Effect.asVoid);
+  const setState = (unit: string, state: Row["state"]) =>
+    sql`UPDATE nuko_kept_commands SET state = ${state} WHERE unit = ${unit}`.pipe(Effect.asVoid);
+  const stillRuns = (unit: string) => agentScope.movedCommandRuns?.(unit) ?? Effect.succeed(false);
 
   const load = Effect.gen(function* () {
     yield* sql`
@@ -71,18 +74,28 @@ const make = Effect.gen(function* () {
         thread_id TEXT NOT NULL,
         provider_thread_id TEXT NOT NULL,
         task_json TEXT NOT NULL,
-        output TEXT NOT NULL
+        output TEXT NOT NULL,
+        state TEXT NOT NULL
       )
     `;
     keptCommands.clear();
-    for (const row of yield* sql<Row>`SELECT * FROM nuko_kept_commands ORDER BY rowid`)
+    for (const row of yield* sql<Row>`SELECT * FROM nuko_kept_commands ORDER BY rowid`) {
+      if (row.state === "moving") {
+        if (!(yield* stillRuns(row.unit))) {
+          yield* forget(row.unit);
+          continue;
+        }
+        yield* setState(row.unit, "kept");
+      }
       keptCommands.add({
         unit: row.unit,
         threadId: ThreadId.make(row.thread_id),
         providerThreadId: ProviderThreadId.make(row.provider_thread_id),
         task: yield* decodeTask(row.task_json),
         output: row.output,
+        ...(row.state === "stopping" ? { stopping: true as const } : {}),
       });
+    }
   }).pipe(Effect.ignoreCause({ log: true }));
 
   const moveOutOfThread = Effect.fnUntraced(
@@ -95,20 +108,40 @@ const make = Effect.gen(function* () {
       const known = new Set(keptCommands.all().map(({ task }) => task.taskId));
       const wanted = new Set(tasks.flatMap(({ taskId }) => (known.has(taskId) ? [] : [taskId])));
       if (wanted.size === 0 || agentScope.moveCommandsOut === undefined) return;
-      for (const moved of yield* agentScope.moveCommandsOut(row.thread_id, wanted)) {
-        const kept: KeptCommand = {
-          unit: moved.unit,
-          threadId: ThreadId.make(row.thread_id),
-          providerThreadId: ProviderThreadId.make(row.provider_thread_id),
-          task: tasks.find(({ taskId }) => taskId === moved.taskId)!,
-          output: moved.output,
-        };
-        yield* sql`
-          INSERT INTO nuko_kept_commands (unit, thread_id, provider_thread_id, task_json, output)
-          VALUES (${kept.unit}, ${kept.threadId}, ${kept.providerThreadId},
-            ${yield* encodeTask(kept.task)}, ${kept.output})
-        `;
+      const recorded = new Map<string, KeptCommand>();
+      const moved = yield* agentScope.moveCommandsOut(row.thread_id, wanted, (command) =>
+        Effect.gen(function* () {
+          const kept: KeptCommand = {
+            unit: command.unit,
+            threadId: ThreadId.make(row.thread_id),
+            providerThreadId: ProviderThreadId.make(row.provider_thread_id),
+            task: tasks.find(({ taskId }) => taskId === command.taskId)!,
+            output: command.output,
+          };
+          yield* sql`
+            INSERT INTO nuko_kept_commands
+              (unit, thread_id, provider_thread_id, task_json, output, state)
+            VALUES (${kept.unit}, ${kept.threadId}, ${kept.providerThreadId},
+              ${yield* encodeTask(kept.task)}, ${kept.output}, 'moving')
+          `;
+          recorded.set(kept.unit, kept);
+          return true;
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("A background command could not be kept.", { cause }).pipe(
+              Effect.as(false),
+            ),
+          ),
+        ),
+      );
+      const units = new Set(moved.map(({ unit }) => unit));
+      for (const [unit, kept] of recorded) {
+        if (!units.has(unit)) {
+          yield* forget(unit);
+          continue;
+        }
         keptCommands.add(kept);
+        yield* setState(unit, "kept");
       }
     },
     Effect.ignoreCause({ log: true }),
@@ -166,49 +199,71 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const close = Effect.fnUntraced(function* (kept: KeptCommand) {
-    const { providerThreads, turnItems } = yield* projections.getThreadRecords(
-      kept.threadId,
-      ["providerThreads", "turnItems"],
-      {
-        turnItemTypes: ["command_execution"],
-        turnItemStatuses: ["pending", "running", "waiting"],
-      },
-    );
-    const now = yield* DateTime.now;
+  const unlist = Effect.fnUntraced(function* (kept: KeptCommand) {
     const { threadId } = kept;
-    const events = [];
-    const listed = providerThreads.find(({ id }) => id === kept.providerThreadId);
-    if (listed !== undefined)
-      events.push({
-        id: yield* ids.allocate.event({ threadId }),
-        type: "provider-thread.updated" as const,
+    for (let attempt = 0; attempt < UNLIST_ATTEMPTS; attempt++) {
+      const { providerThreads } = yield* projections.getThreadRecords(
         threadId,
-        driver: listed.driver,
-        providerInstanceId: listed.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          ...listed,
-          pendingBackgroundTasks: (listed.pendingBackgroundTasks ?? []).filter(
-            ({ taskId }) => taskId !== kept.task.taskId,
-          ),
-          updatedAt: now,
+        ["providerThreads"],
+        {
+          providerThreadIds: [kept.providerThreadId],
         },
+      );
+      const listed = providerThreads.find(({ id }) => id === kept.providerThreadId);
+      const tasks = listed?.pendingBackgroundTasks ?? [];
+      const left = tasks.filter(({ taskId }) => taskId !== kept.task.taskId);
+      if (listed === undefined || left.length === tasks.length) return;
+      const now = yield* DateTime.now;
+      const { committed } = yield* eventSink.writeIfProviderThreadUnchanged({
+        expected: listed,
+        events: [
+          {
+            id: yield* ids.allocate.event({ threadId }),
+            type: "provider-thread.updated",
+            threadId,
+            driver: listed.driver,
+            providerInstanceId: listed.providerInstanceId,
+            occurredAt: now,
+            payload: { ...listed, pendingBackgroundTasks: left, updatedAt: now },
+          },
+        ],
       });
+      if (committed) return;
+    }
+    return yield* Effect.die("A kept command could not be taken off its thread's list.");
+  });
+
+  const endItems = Effect.fnUntraced(function* (kept: KeptCommand) {
+    const { threadId } = kept;
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: ["command_execution"],
+      turnItemStatuses: ["pending", "running", "waiting"],
+    });
+    const now = yield* DateTime.now;
     for (const item of turnItems)
       if (startedKeptCommand(item, kept))
-        events.push({
-          id: yield* ids.allocate.event({ threadId }),
-          type: "turn-item.updated" as const,
-          threadId,
-          ...(item.runId === null ? {} : { runId: item.runId }),
-          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-          occurredAt: now,
-          payload: { ...item, status: "completed" as const, completedAt: now, updatedAt: now },
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* ids.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              threadId,
+              ...(item.runId === null ? {} : { runId: item.runId }),
+              ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+              occurredAt: now,
+              payload: { ...item, status: "completed", completedAt: now, updatedAt: now },
+            },
+          ],
         });
-    yield* forget(kept.unit);
-    if (events.length > 0) yield* eventSink.write({ events });
   });
+
+  const close = (kept: KeptCommand) =>
+    Effect.sync(() => keptCommands.remove(kept.unit)).pipe(
+      Effect.andThen(endItems(kept)),
+      Effect.andThen(unlist(kept)),
+      Effect.andThen(forget(kept.unit)),
+      Effect.onError(() => Effect.sync(() => keptCommands.add(kept))),
+    );
 
   const wasStopped = Effect.fnUntraced(function* (kept: KeptCommand) {
     const shell = yield* projections.getThreadShell(kept.threadId);
@@ -231,12 +286,16 @@ const make = Effect.gen(function* () {
 
   const checkOne = Effect.fnUntraced(
     function* (kept: KeptCommand) {
-      if (yield* wasStopped(kept)) {
+      if (kept.stopping === true || (yield* wasStopped(kept))) {
+        if (kept.stopping !== true) {
+          yield* setState(kept.unit, "stopping");
+          keptCommands.add({ ...kept, stopping: true });
+        }
         yield* agentScope.stopMovedCommand?.(kept.unit) ?? Effect.void;
-        return yield* close(kept);
-      }
-      if ((yield* agentScope.movedCommandRuns?.(kept.unit) ?? Effect.succeed(false)) === true)
+        if (!(yield* stillRuns(kept.unit))) yield* close({ ...kept, stopping: true });
         return;
+      }
+      if (yield* stillRuns(kept.unit)) return;
       yield* tell(kept);
       yield* close(kept);
     },
@@ -244,7 +303,7 @@ const make = Effect.gen(function* () {
   );
 
   const check = Effect.suspend(() =>
-    Effect.forEach(keptCommands.all(), checkOne, { concurrency: 4, discard: true }),
+    Effect.forEach(keptCommands.all(), checkOne, { discard: true }),
   );
 
   yield* load;

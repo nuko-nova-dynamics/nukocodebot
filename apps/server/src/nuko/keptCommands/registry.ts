@@ -12,12 +12,14 @@ export interface KeptCommand {
   readonly providerThreadId: ProviderThreadId;
   readonly task: OrchestrationV2PendingBackgroundTask;
   readonly output: string;
+  readonly stopping?: true;
 }
 
 const commands = new Map<string, KeptCommand>();
 
 export const keptCommands = {
   all: (): ReadonlyArray<KeptCommand> => [...commands.values()],
+  running: () => [...commands.values()].filter(({ stopping }) => stopping !== true),
   add: (command: KeptCommand) => void commands.set(command.unit, command),
   remove: (unit: string) => void commands.delete(unit),
   clear: () => commands.clear(),
@@ -25,14 +27,14 @@ export const keptCommands = {
 
 const keptTasks = (providerThreadId: ProviderThreadId) =>
   keptCommands
-    .all()
+    .running()
     .flatMap((kept) => (kept.providerThreadId === providerThreadId ? [kept.task] : []));
 
 export const isKeptCommand = (taskId: string) =>
   keptCommands.all().some(({ task }) => task.taskId === taskId);
 
 export const hasKeptCommand = (threadId: ThreadId) =>
-  keptCommands.all().some((kept) => kept.threadId === threadId);
+  keptCommands.running().some((kept) => kept.threadId === threadId);
 
 export const startedKeptCommand = (
   item: Pick<OrchestrationV2TurnItem, "id" | "type" | "nativeItemRef">,
@@ -84,7 +86,7 @@ export const keptLabel = ({ task }: Pick<KeptCommand, "task">) =>
   (task.command ?? task.description ?? task.taskId).replace(/\s+/gu, " ").slice(0, 300);
 
 export const nukoKeptCommandsNote = (threadId: ThreadId) => {
-  const kept = keptCommands.all().filter((command) => command.threadId === threadId);
+  const kept = keptCommands.running().filter((command) => command.threadId === threadId);
   return kept.length === 0
     ? ""
     : [
