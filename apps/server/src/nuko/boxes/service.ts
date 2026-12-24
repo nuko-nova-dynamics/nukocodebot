@@ -417,7 +417,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
      * A Bot hears it through its linked-launch wake (the Bot watch mechanism, batched and kept
      * once per key); any other thread gets the same system notification queued as a message.
      */
-    const wake = Effect.fn("Nuko.boxWake")(function* (input: {
+    const tellCaller = Effect.fn("Nuko.boxWake")(function* (input: {
       readonly threadId: Parameters<typeof threads.getThreadShell>[0];
       readonly key: string;
       readonly text: string;
@@ -442,13 +442,13 @@ export const nukoBoxesLayer = Layer.effectDiscard(
             needsYou: input.outcome !== "completed",
           })
           .pipe(Effect.orElseSucceed(() => false));
-        if (woke) return;
+        if (woke) return true;
       }
       const shell = yield* threads
         .getThreadShell(input.threadId)
         .pipe(Effect.orElseSucceed(() => null));
-      if (shell === null || shell.deletedAt !== null) return;
-      yield* threads
+      if (shell === null || shell.deletedAt !== null) return true;
+      return yield* threads
         .sendToThread({
           projectId: shell.projectId,
           commandId: CommandId.make(input.key),
@@ -462,17 +462,21 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           creationSource: "server",
         })
         .pipe(
+          Effect.as(true),
           // A notice starts its run with a notification item, which this read-back skips: it
           // was accepted (as in maintenanceStatus.ts).
-          Effect.catchTags({ ThreadManagementDurableRunProjectionError: () => Effect.void }),
+          Effect.catchTags({
+            ThreadManagementDurableRunProjectionError: () => Effect.succeed(true),
+          }),
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not tell a thread how its box launch ended.", {
               threadId: input.threadId,
               cause,
-            }),
+            }).pipe(Effect.as(false)),
           ),
         );
     });
+    const wake = (input: Parameters<typeof tellCaller>[0]) => tellCaller(input).pipe(Effect.asVoid);
 
     const fork = (effect: Effect.Effect<void>) =>
       effect.pipe(Effect.forkIn(layerScope), Effect.asVoid);
@@ -789,7 +793,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
             Effect.asVoid,
           );
       }),
-      wake,
+      wake: tellCaller,
       fork: (effect) => effect.pipe(Effect.forkIn(layerScope), Effect.asVoid),
     });
     yield* lifetime.init;

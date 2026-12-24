@@ -72,7 +72,13 @@ const world = () => {
     /** Runs when the delete closes the box to clients. */
     onClose: () => {},
     onGitCheck: () => {},
-    items: [{ text: "hello" }] as Array<{ text: string; type?: string; itemId?: string }>,
+    wakesFail: false,
+    items: [{ text: "hello" }] as Array<{
+      text: string;
+      type?: string;
+      itemId?: string;
+      status?: string;
+    }>,
     closeFails: false,
     openFails: false,
     closed: false,
@@ -220,7 +226,11 @@ const world = () => {
       }),
     needsOwnerAnswer: () => Effect.sync(() => state.answer),
     closeNeedsOwner: (input) => Effect.sync(() => void closedCards.push(input.questionId)),
-    wake: (input) => Effect.sync(() => void wakes.push(input)),
+    wake: (input) =>
+      Effect.sync(() => {
+        if (!state.wakesFail) wakes.push(input);
+        return !state.wakesFail;
+      }),
     fork: (effect) => effect,
   });
   return { state, calls, archives, cards, wakes, closedCards, deps };
@@ -1985,14 +1995,11 @@ it.effect("reading the thread of a deleted box names the saved copy with its fin
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect.each(["unread", "read"] as const)(
+it.effect.each(["unread", "still being written when read", "read"] as const)(
   "a deleted box's caller gets the final answer in a wake only when no Bot read it: %s",
   (answer) =>
     Effect.gen(function* () {
-      const { lifetime, state, wakes } = yield* setup();
-      yield* lifetime.watchTick();
-      state.running = false;
-      state.items = [{ itemId: "item-1", type: "assistant_message", text: "Still on it." }];
+      const { lifetime, state, wakes, sql } = yield* setup();
       const read = () =>
         lifetime.noteForwarded(
           "box-env",
@@ -2000,18 +2007,26 @@ it.effect.each(["unread", "read"] as const)(
           { threadId: "box-thread" },
           { items: state.items, hasMore: false },
         );
+      const message = { type: "assistant_message", status: "completed" };
+      state.items = [{ ...message, itemId: "item-1", text: "Still on it." }];
+      yield* lifetime.watchTick();
       yield* read();
-      state.items.push({ itemId: "item-2", type: "assistant_message", text: "Merged and live." });
+      state.items.push({ ...message, itemId: "item-2", status: "running", text: "Merged" });
+      if (answer === "still being written when read") yield* read();
+      state.items[1] = { ...message, itemId: "item-2", text: "Merged and live." };
       if (answer === "read") yield* read();
+      state.running = false;
       state.settled = true;
+      state.wakesFail = true;
       yield* lifetime.watchTick();
       yield* lifetime.watchTick();
+      assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+      state.wakesFail = false;
       yield* lifetime.watchTick();
-      const told = wakes.filter((wake) => wake.key === "nuko-box:row-1:answer");
-      assert.lengthOf(told, answer === "read" ? 0 : 1);
-      if (answer === "unread") {
-        assert.include(told[0]!.text, "Merged and live.");
-        assert.include(told[0]!.text, "/base/boxes/archive/nuko-box-1/thread.json");
-      }
+      yield* lifetime.watchTick();
+      assert.lengthOf(wakes, answer === "read" ? 0 : 1);
+      if (answer === "read") return;
+      assert.include(wakes[0]!.text, "Merged and live.");
+      assert.include(wakes[0]!.text, "/base/boxes/archive/nuko-box-1/thread.json");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
