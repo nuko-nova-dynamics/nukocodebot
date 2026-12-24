@@ -381,7 +381,7 @@ describe("a card for a chief whose turn runs long", () => {
   it.effect.each([
     {
       how: "went on to the owner",
-      settles: [Story.advance("61 minutes"), cardIsWith("owner"), cardIsWith("owner")],
+      settles: [Story.advance("61 minutes"), cardIsWith("owner")],
     },
     {
       how: "was answered",
