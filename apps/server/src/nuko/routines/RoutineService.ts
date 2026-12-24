@@ -1430,7 +1430,6 @@ const make = Effect.gen(function* () {
         botThreadId: owner.botThreadId,
         taskId: occurrence.taskId,
         occurrenceId: occurrence.occurrenceId,
-        startedAt: occurrence.startedAt,
         checkedAt: settledAt,
       });
       if (ownerNews !== null && ownerNews.length > 0 && result.kind === "nothing")

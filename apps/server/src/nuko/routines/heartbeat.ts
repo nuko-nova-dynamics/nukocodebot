@@ -1320,7 +1320,6 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
     botThreadId: input.botThreadId,
     taskId: input.taskId,
     occurrenceId: null,
-    startedAt: now,
     checkedAt: now,
   });
   const nothingForOwner = ownerNews?.length === 0;

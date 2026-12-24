@@ -556,6 +556,7 @@ it.effect("a heartbeat needs Alex now for work he asked for that failed", () => 
       );
       yield* ensureOpenWorkTable(sql);
       yield* ensureBotChatTables(sql);
+      const earlier = yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
       const store = makeOpenWorkStore(sql);
       const at = DateTime.formatIso(yield* DateTime.now);
       for (const [id, byOwner] of [
@@ -576,6 +577,13 @@ it.effect("a heartbeat needs Alex now for work he asked for that failed", () => 
       assert.include(urgent.text, '"deploy", which he asked for, failed.');
       assert.include(urgent.text, "The backup ran.");
       assert.notInclude(urgent.text, "tidy-up");
+
+      const threadId = earlier.threadId!;
+      const report = world.startReportRun(threadId, "delegated");
+      world.finishRun(threadId, "completed", "NOTHING TO REPORT");
+      yield* TestClock.adjust("2 minutes");
+      yield* routines.handleRunSettled({ threadId, runId: report.id, outcome: "completed" });
+      assert.strictEqual(world.sent.at(-1), urgent);
     }),
   );
 });
