@@ -5,7 +5,8 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoClip } from "../../botChat/clip.ts";
 import type { BotMemory } from "../BotMemory.ts";
-import { isClaimSuppressedByControlRules, listActiveControlRules } from "../controlRules.ts";
+import { isClaimHiddenFromRecall, listActiveControlRules } from "../controlRules.ts";
+import { evaluateMemoryScope } from "../scope.ts";
 import { undoCleanupRemoval } from "./stage.ts";
 import { ensureCleanupTables, listRecentCleanupEntries } from "./store.ts";
 
@@ -29,9 +30,11 @@ export const memoryRemovals = Effect.fn("NightlyCleanup.removals")(
       nowMs,
     });
     const recent = Effect.map(listRecentCleanupEntries(input.sql, input.botThreadId), (entries) =>
-      entries.filter(
-        ({ text }) => !isClaimSuppressedByControlRules(hidden, text, undefined, nowMs),
-      ),
+      entries.filter(({ text }) => {
+        const inferred = evaluateMemoryScope(text, "");
+        const scope = inferred.status === "unscoped" ? undefined : inferred.scope;
+        return !isClaimHiddenFromRecall(hidden, text, scope, nowMs);
+      }),
     );
     if (input.undo !== undefined) {
       if (!(yield* recent).some(({ id }) => id === input.undo))

@@ -698,7 +698,8 @@ describe("nightly memory cleanup", () => {
   });
 
   it.effect("a Bot lists its removals and puts one back, but never another Bot's", () => {
-    const text = "[Scope: account=acme] The Vercel release freeze is on (until 2026-12-05)";
+    const text =
+      "[Scope: service=vercel; account=acme] The Vercel release freeze is on (until 2026-12-05)";
     const claim = "The Vercel release freeze is on";
     const stored = [own("h1", text, NOW - 8 * DAY)];
     const world = makeWorld(stored);
