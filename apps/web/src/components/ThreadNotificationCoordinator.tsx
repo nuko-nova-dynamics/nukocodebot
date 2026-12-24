@@ -462,6 +462,7 @@ export function startThreadNotifications(
         quiet:
           state.raw.latestRunStopRequested === true ||
           state.raw.latestRunQuiet === true ||
+          state.thread.restingSince != null || // nuko:
           !inProjectScope(environmentId, state.thread) ||
           (state.raw.groupedUnderThreadId != null &&
             mutingBotIds.has(state.raw.groupedUnderThreadId)) ||

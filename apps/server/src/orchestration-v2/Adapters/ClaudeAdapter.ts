@@ -7957,6 +7957,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         );
         // Outlives the roster entry, so an unmatched wait can tell a late call from a made-up id.
         const listedBackgroundTaskIds = yield* Ref.make(new Set<string>());
+        // nuko: outlives the roster entry too, so a wake can tell whether the agent waited for its work.
+        const nukoAwaitedTaskIds = new Set<string>();
         // Roster entries carry only Claude's task id; the timeline item is keyed by the tool call.
         const toolUseIdsByTaskId = yield* Ref.make(new Map<string, string>());
         const backgroundTaskLaunchByTaskId = yield* Ref.make(
@@ -9160,6 +9162,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               },
             );
             if (startedWait) {
+              nukoAwaitedTaskIds.add(task.taskId); // nuko:
               yield* addTaskIdsToNativeThreadSet(
                 awaitedBackgroundTasksByNativeThread,
                 nativeThreadId,
@@ -13437,6 +13440,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             detail: buffered?.detail ?? null,
             ...(notification === null ? {} : { notification }),
             ...continuationAttribution,
+            // nuko: a subagent always holds the thread, so only commands can end unawaited.
+            ...(!monitorEvent &&
+            reports.size > 0 &&
+            [...reports].every(
+              ([taskId, { report }]) =>
+                report.kind === "command" && !nukoAwaitedTaskIds.has(taskId),
+            )
+              ? { nukoUnawaitedWork: true as const }
+              : {}),
             clearIfCurrent: retire,
             onRunEndedWithoutStarting: retire,
           });
@@ -20286,6 +20298,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ? { matched, unmatchedKind: "never_listed" as const }
                   : { matched };
               }
+              for (const taskId of matched) {
+                if (awaited) nukoAwaitedTaskIds.add(taskId);
+                else nukoAwaitedTaskIds.delete(taskId);
+              } // nuko:
               if (awaited) {
                 yield* addTaskIdsToNativeThreadSet(
                   awaitedBackgroundTasksByNativeThread,

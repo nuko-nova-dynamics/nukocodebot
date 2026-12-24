@@ -9,6 +9,7 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ThreadShell,
   type PullRequestSummary,
+  RunId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -678,9 +679,13 @@ describe("worktreeUsedByOtherThread", () => {
     const used = (
       others: ReadonlyArray<SettlementShell>,
       archivedThreads: ReadonlyArray<SettlementShell> = [],
+      working: ReadonlyArray<ThreadId> = [],
     ) =>
       ThreadSettlementService.worktreeUsedByOtherThread(settling, {
-        threads: [shell(), ...others],
+        threads: [shell({ id: settling }), ...others].map((thread) => ({
+          ...thread,
+          activeRunId: working.includes(thread.id) ? RunId.make(`run:${thread.id}`) : null,
+        })),
         archivedThreads,
       });
 
@@ -689,5 +694,9 @@ describe("worktreeUsedByOtherThread", () => {
     expect(used([childOf(settling)])).toBe(false);
     const archivedParent = sibling("archived-parent", { archivedAt: at(-1) });
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
+    // An automatic turn works in a worktree whose threads are all settled.
+    const settled = sibling("settled", { settledOverride: "settled" });
+    expect(used([settled], [], [settling])).toBe(true);
+    expect(used([settled], [], [settled.id])).toBe(true);
   });
 });
