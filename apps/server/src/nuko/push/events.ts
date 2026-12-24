@@ -136,6 +136,12 @@ type Candidate =
     }
   | { readonly type: "card"; readonly threadId: ThreadId; readonly requestId: RuntimeRequestId }
   | {
+      readonly type: "linkedApproval";
+      readonly threadId: ThreadId;
+      readonly requestId: RuntimeRequestId;
+      readonly at: string;
+    }
+  | {
       readonly type: "routine";
       readonly threadId: ThreadId;
       readonly taskId: ScheduledTaskId;
@@ -252,6 +258,15 @@ function eventCandidates(
       }
       for (const asked of config.approvalQuestions ?? []) {
         if (!isRecent(Date.parse(asked.askedAt), startedAt, now)) continue;
+        if (asked.environmentId !== undefined) {
+          candidates.push({
+            type: "linkedApproval",
+            threadId: event.threadId,
+            requestId: asked.requestId,
+            at: asked.askedAt,
+          });
+          continue;
+        }
         candidates.push({
           type: "request",
           threadId: asked.threadId,
@@ -425,6 +440,23 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         text: thread.botConfig.messagePreview,
       };
     }
+    if (candidate.type === "linkedApproval") {
+      if (!isActiveBot(thread) || !isRecent(Date.parse(candidate.at), startedAt, now)) return null;
+      const asked = thread.botConfig.approvalQuestions?.some(
+        (question) =>
+          question.environmentId !== undefined &&
+          question.requestId === candidate.requestId &&
+          question.askedAt === candidate.at,
+      );
+      if (asked !== true) return null;
+      return {
+        bot: thread,
+        threadId: thread.id,
+        kind: "approval",
+        routeKind: "message",
+        requestId: candidate.requestId,
+      };
+    }
     if (candidate.type === "openWork") {
       if (!isActiveBot(thread) || !isRecent(Date.parse(candidate.at), startedAt, now)) return null;
       const item = thread.botConfig.openWork?.find(
@@ -562,15 +594,15 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       kind: "approval",
       text: item.prompt ?? item.reason,
       ...(canApprove ? { canApprove: true } : {}),
-      ...(parent.id === bot.id
-        ? {}
-        : {
+      ...(thread.groupedUnderThreadId === bot.id
+        ? {
             surfacesAt: nukoApprovalSurfacesAt({
               asked: asked !== undefined,
               forPerson: nukoApprovalIsForPerson(request.kind, item),
               createdAt,
             }),
-          }),
+          }
+        : {}),
     };
   });
 

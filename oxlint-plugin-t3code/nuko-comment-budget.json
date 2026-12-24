@@ -787,7 +787,7 @@
   "apps/web/src/nuko/boxes/boxMenu.ts": 6,
   "apps/web/src/nuko/desk/BotHomePage.tsx": 0,
   "packages/client-runtime/src/nuko/desk.test.ts": 17,
-  "packages/client-runtime/src/nuko/desk.ts": 51,
+  "packages/client-runtime/src/nuko/desk.ts": 50,
   "apps/web/src/nuko/desk/DeskCard.tsx": 32,
   "apps/web/src/nuko/desk/deskDecisions.ts": 8,
   "apps/web/src/nuko/desk/deskParts.tsx": 5,
