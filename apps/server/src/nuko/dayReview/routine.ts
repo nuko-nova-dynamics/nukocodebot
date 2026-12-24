@@ -143,6 +143,17 @@ const peerLinkedReader = (input: {
           ...(from === "start" ? { afterPosition: -1 } : {}),
         })
         .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
+    readChat: (environmentId, threadId, beforePosition) =>
+      input.forwarding
+        .call(scope, OrchestratorToolkit.tools.t3_thread_read, EnvironmentId.make(environmentId), {
+          threadId: ThreadId.make(threadId),
+          view: "messages",
+          limit: 100,
+          runLimit: 1,
+          maxCharsPerItem: 20_000,
+          ...(beforePosition === undefined ? {} : { beforePosition }),
+        })
+        .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
   };
 };
 

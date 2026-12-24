@@ -16,6 +16,7 @@ import {
   TurnItemId,
   type ModelSelection,
   type OrchestratorMcpThreadListItem,
+  type OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { makeLazyProviderTextGeneration } from "@t3tools/provider-core/server/lazyAdapter";
@@ -1126,7 +1127,7 @@ const peerItem = (id: string, text: string, textTruncated = false) => ({
 });
 
 const peerPage = (
-  items: ReadonlyArray<ReturnType<typeof peerItem>>,
+  items: OrchestratorMcpThreadReadResult["items"],
   earlierPosition: number | null = null,
 ) => ({
   thread: {
@@ -1157,6 +1158,7 @@ const linkedTo = (readThread: LinkedReader["readThread"], label = "Peer"): Linke
       total: 1,
     }),
   readThread,
+  readChat: () => Effect.die("no Bot chat here"),
 });
 
 const layerServerTextGeneration = (instance: ProviderInstance) =>
@@ -1416,6 +1418,102 @@ describe("day review stage", () => {
       for (const text of ["zebrafish", peerThread.title])
         assert.notInclude(prompts.join("\n"), text);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  const promptsWith = (linked: LinkedReader) =>
+    Effect.gen(function* () {
+      yield* seedDay(yield* SqlClient.SqlClient);
+      const prompts: Array<string> = [];
+      yield* computeDayReview(
+        baseInput(yield* SqlClient.SqlClient, {
+          generate: ({ prompt }) =>
+            Effect.sync(() => {
+              prompts.push(prompt);
+              return { findings: [] };
+            }),
+          linked,
+        }),
+        null,
+      );
+      assert.isNotEmpty(prompts);
+      return prompts.join("\n");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+  it.effect("hides a thread an older machine read only forward, and shows an empty one", () =>
+    Effect.gen(function* () {
+      const { earlierPosition: _, ...firstPage } = peerPage([
+        peerItem("item:1", "The zebrafish brief."),
+      ]);
+      const partly = yield* promptsWith(
+        linkedTo(() => Effect.succeed({ ...firstPage, hasMore: true })),
+      );
+      assert.notInclude(partly, "zebrafish");
+      assert.notInclude(partly, peerThread.title);
+
+      const empty = yield* promptsWith(linkedTo(() => Effect.succeed({ ...firstPage, items: [] })));
+      assert.include(empty, peerThread.title);
+    }),
+  );
+
+  const botChat = ThreadId.make("thread:linked-bot");
+  const ownerSaid = (text: string) => ({
+    ...peerItem("item:owner", text),
+    type: "user_message" as const,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+  });
+  const briefed = peerPage([
+    {
+      ...peerItem("item:brief", "Book the zebrafish tank for Mira on Friday."),
+      type: "user_message" as const,
+    },
+    peerItem("item:report", "The tank is booked."),
+  ]);
+  const linkedBot = (readChat: LinkedReader["readChat"]): LinkedReader => ({
+    ...linkedTo(() => Effect.succeed(briefed)),
+    listThreads: () =>
+      Effect.succeed({
+        currentThreadId: null,
+        projectId: null,
+        threads: [peerThread, { ...peerThread, threadId: botChat, title: "Scout", nukoBot: true }],
+        nextCursor: null,
+        total: 2,
+      }),
+    readChat,
+  });
+
+  it.effect.each([
+    { chat: "holds the private words on an older page", shown: false },
+    { chat: "cannot be read", shown: false },
+    { chat: "stops before its older page", shown: false },
+    { chat: "holds nothing private", shown: true },
+  ] as const)(
+    "a linked worker's thread, when its Bot's chat $chat: shown $shown",
+    ({ chat, shown }) =>
+      Effect.gen(function* () {
+        const prompts = yield* promptsWith(
+          linkedBot((_environmentId, threadId, before) => {
+            assert.strictEqual(threadId, botChat);
+            if (
+              chat === "cannot be read" ||
+              (chat === "stops before its older page" && before === 40)
+            )
+              return Effect.fail({ message: "the peer went away" });
+            if (before === undefined) return Effect.succeed(peerPage([ownerSaid("Thanks!")], 40));
+            return Effect.succeed(
+              peerPage([
+                ownerSaid(
+                  chat === "holds nothing private"
+                    ? "What is on for today?"
+                    : "Keep this private: book the zebrafish tank for Mira on Friday.",
+                ),
+              ]),
+            );
+          }),
+        );
+        assert.strictEqual(prompts.includes("zebrafish"), shown);
+        assert.notInclude(prompts, "Keep this private");
+      }),
   );
 
   it.effect("delivers an earlier night's undelivered findings once, with its own", () =>
@@ -2160,6 +2258,7 @@ describe("day review stage", () => {
                 return { threads: [], nextCursor: null } as never;
               }),
             readThread: () => Effect.die("never read"),
+            readChat: () => Effect.die("never read"),
           },
         }),
         null,
