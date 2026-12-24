@@ -1086,7 +1086,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
         : [];
     const unanswered = [
-      ...senders.filter(({ asks }) => asks),
+      ...senders.filter(({ asks }) => asks).map((sender) => ({ ...sender, parts: [] })),
       ...[...waiting.values()].filter(({ toldToSend }) => toldToSend !== "other"),
     ];
     const answered = [

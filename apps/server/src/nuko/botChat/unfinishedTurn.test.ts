@@ -216,7 +216,8 @@ describe("a Bot whose question is in a turn that does not complete", () => {
           output: { threadId: asker, messageId: "sent" },
         }),
       ),
-      fails,
+      Story.emit(Provider.assistantMessage(writer, "On it.")),
+      Story.emit(Provider.turnFailed(writer, { message: "Broken", class: "provider_error" })),
       later,
       heard(
         "On it.",
