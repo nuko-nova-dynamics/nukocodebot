@@ -1,6 +1,6 @@
 import { promisesCheckBack, receivedLaunchCheck } from "../nuko/autoSettle/tier0.ts"; // nuko:
 import type { NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
-import type { NukoAskingRun } from "@t3tools/contracts"; // nuko:
+import type { NukoAskingRun, NukoOwedTo } from "@t3tools/contracts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoWithoutServerOnlyFields } from "../nuko/promises/toolFree.ts"; // nuko:
@@ -203,6 +203,8 @@ export interface ThreadManagementSendInput {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoAnswerBy?: "reply" | "tool"; // nuko: whether a closing text reaches the sender
   readonly nukoOwnWorker?: true; // nuko: the target Bot launched the sender
+  readonly nukoNoAnswer?: true; // nuko: the sender needs no answer
+  readonly nukoOwedTo?: NukoOwedTo; // nuko: who still waits for the answer this note asks for
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>; // nuko: whose question this answers or asks
   readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly linkedSender?: OrchestrationV2LinkedSender;

@@ -193,16 +193,28 @@ export const nukoUnsentAnswerNotice = (input: {
   readonly stillWorking: boolean;
   readonly shared: boolean;
   readonly question?: RunId | undefined;
+  /** The turn ended without a word for the asker. */
+  readonly wroteNothing?: boolean;
+  /** The asker got nothing at all, so it hears so if this note brings nothing either. */
+  readonly owed?: boolean;
+  readonly askedIn?: RunId | undefined;
 }) => {
   const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${input.stillWorking ? "-working" : ""}:${input.question ?? input.turnId}:${input.asker.key}`;
   const where =
     input.asker.environmentId === undefined ? "" : `, environmentId ${input.asker.environmentId}`;
   const summary = "Your answer was not sent to a thread that asked you";
+  const why = input.wroteNothing
+    ? "your turn ended without one"
+    : input.shared
+      ? "someone else also wrote in that turn, so none of your closing text went to it"
+      : input.question !== undefined
+        ? "you were already told to answer it yourself, so your closing text did not go to it"
+        : `your text from the label for ${ownerWords().name} on did not go to it`;
   return {
     threadId: input.botThreadId,
     commandId: CommandId.make(id),
     messageId: MessageId.make(id),
-    text: `${summary}: ${input.shared ? "someone else also wrote in that turn, so none of your closing text went to it" : input.question !== undefined ? "you were already told to answer it yourself, so your closing text did not go to it" : `your text from the label for ${ownerWords().name} on did not go to it`}. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still runs, so wait for it if the answer depends on it." : ""} Otherwise do nothing.`,
+    text: `${summary}: ${why}. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}, needsAnswer false unless you ask something), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still runs, so wait for it if the answer depends on it." : ""} Otherwise do nothing.`,
     attachments: [],
     createdBy: "agent" as const,
     creationSource: "server" as const,
@@ -212,5 +224,16 @@ export const nukoUnsentAnswerNotice = (input: {
       summary,
     },
     mode: "queue" as const,
+    ...(input.owed === true
+      ? {
+          nukoOwedTo: {
+            threadId: input.asker.threadId,
+            ...(input.asker.environmentId === undefined
+              ? {}
+              : { environmentId: input.asker.environmentId }),
+            ...(input.askedIn === undefined ? {} : { askedIn: input.askedIn }),
+          },
+        }
+      : {}),
   };
 };

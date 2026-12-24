@@ -680,6 +680,10 @@ export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadRe
 export const NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION =
   "Bots only, to your worker: true adds the owner's verified words, to relay an approval, wait, limit or changed plan: the message that started this turn, or in a wake, their card answer within 30 minutes if still their latest message. Else quote them.";
 
+/** nuko: t3_thread_send and t3_bot_message's `needsAnswer`. */
+export const NUKO_NEEDS_ANSWER_DESCRIPTION =
+  "To a Bot: false when you need nothing back, as for an answer, thanks or news. Then its closing text does not come back to you. Leave it out to ask something.";
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -705,6 +709,9 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   nukoAutoBotReply: Schema.optional(Schema.Boolean),
   includeOwnerMessage: Schema.optional(
     Schema.Boolean.annotate({ description: NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION }),
+  ), // nuko:
+  needsAnswer: Schema.optional(
+    Schema.Boolean.annotate({ description: NUKO_NEEDS_ANSWER_DESCRIPTION }),
   ), // nuko:
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
