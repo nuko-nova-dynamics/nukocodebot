@@ -348,7 +348,7 @@ import {
   nukoStillOnBackup,
 } from "../nuko/backupContinuation.ts"; // nuko:
 import { nukoFollowsModel, nukoPickTime, nukoThreadAfter } from "../nuko/modelPick.ts"; // nuko:
-import { nukoMovedWake } from "../nuko/wakeModel.ts"; // nuko:
+import { nukoMovedWake, nukoWakeFor } from "../nuko/wakeModel.ts"; // nuko:
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -9495,6 +9495,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    command = nukoWakeFor(projection.thread, command); // nuko:
     // nuko: Stand-ins only receive messages through the standby service.
     if (projection.thread.botConfig?.standbyOf !== undefined) {
       return yield* new OrchestratorCommandRejectedError({

@@ -3,6 +3,7 @@ import {
   type MessageId,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
+  type ProviderInstanceId, // nuko:
   type RunId,
   type ThreadId,
   type TurnItemId,
@@ -22,7 +23,7 @@ import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 import { nukoChatOwnedSources } from "../nuko/nukoChatRunIds.ts";
-import { nukoThreadLeft, nukoWakeAsText } from "../nuko/wakeModel.ts"; // nuko:
+import { nukoWakeHolder } from "../nuko/wakeModel.ts"; // nuko:
 import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -88,6 +89,7 @@ export const layer = Layer.effectDiscard(
       request: ProviderContinuationRequests.ProviderContinuationRequest,
       messageId: MessageId,
       dispatched: Orchestrator.OrchestratorV2DispatchResult,
+      nukoHeldBy?: ProviderInstanceId, // nuko:
     ) {
       const created = dispatched.storedEvents.flatMap(({ event }) =>
         event.type === "run.created" && event.payload.userMessageId === messageId
@@ -95,6 +97,15 @@ export const layer = Layer.effectDiscard(
           : [],
       )[0];
       if (created === undefined) return;
+      // nuko: once it went to another provider as text, the old one lets its output go
+      let nukoHolds = nukoHeldBy !== undefined;
+      const nukoLetGo = (run: OrchestrationV2Run) =>
+        Effect.suspend(() => {
+          if (!nukoHolds || run.providerInstanceId === nukoHeldBy) return Effect.void;
+          nukoHolds = false;
+          return request.nukoLetGo?.() ?? Effect.void;
+        });
+      yield* Effect.forkScoped(nukoLetGo(created)); // nuko: the caller may hold the adapter's lock
       const onRunEndedWithoutStarting = request.onRunEndedWithoutStarting;
       // It queues when the run before it has not closed yet. A held run waits for the user.
       const isOnItsWay = (run: OrchestrationV2Run) =>
@@ -121,12 +132,7 @@ export const layer = Layer.effectDiscard(
             changed?.();
             return latest;
           }),
-          // nuko: the wake went to another provider as text, so the old one lets its output go
-          Stream.tap((run) =>
-            run.providerInstanceId === created.providerInstanceId
-              ? Effect.void
-              : clearWake(request),
-          ),
+          Stream.tap(nukoLetGo), // nuko:
           Stream.filter((run) =>
             onRunEndedWithoutStarting === undefined
               ? !isOnItsWay(run)
@@ -336,15 +342,15 @@ export const layer = Layer.effectDiscard(
             ordinal: projection.messages.length + 1,
           }));
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
-        const nukoMoved = yield* nukoThreadLeft(threads, request); // nuko:
-        const text = request.detail ?? CONTINUATION_MESSAGE_TEXT;
+        const nukoHolder = yield* nukoWakeHolder(threads, request); // nuko:
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
             commandId,
             threadId: request.threadId,
             messageId,
-            text: nukoMoved ? nukoWakeAsText(text) : text, // nuko:
+            text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
+            ...nukoHolder, // nuko:
             notification: request.notification ?? {
               source: { kind: "background_task" },
               outcome: "updated",
@@ -364,10 +370,13 @@ export const layer = Layer.effectDiscard(
             dispatchMode: { type: "queue_after_active" },
             createdBy: "agent",
             // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
-            creationSource:
-              request.delivery === "message_text" || nukoMoved ? "server" : "provider", // nuko:
+            creationSource: request.delivery === "message_text" ? "server" : "provider",
           })
-          .pipe(Effect.tap((dispatched) => followRun(request, messageId, dispatched)));
+          .pipe(
+            Effect.tap(
+              (dispatched) => followRun(request, messageId, dispatched, nukoHolder.nukoHeldBy), // nuko:
+            ),
+          );
         yield* (request.dispatchIfCurrent ?? Effect.asSome)(dispatch).pipe(
           // Catch after dispatchIfCurrent so adapters see raw failures first; clearIfCurrent is idempotent and covers others.
           Effect.catchTags({
@@ -380,7 +389,6 @@ export const layer = Layer.effectDiscard(
               }).pipe(Effect.andThen(request.clearIfCurrent?.() ?? Effect.void)),
           }),
         );
-        if (nukoMoved) yield* clearWake(request); // nuko:
       },
     );
 

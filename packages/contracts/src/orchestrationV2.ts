@@ -4070,6 +4070,8 @@ export const OrchestrationV2Command = Schema.Union([
     requireOwnerBotThreadId: Schema.optional(ThreadId),
     /** nuko: only the server sets it: this moves the Bot onto its backup model. */
     nukoOntoBackup: Schema.optional(NukoOntoBackup),
+    /** nuko: only the server sets it: the provider whose session holds this wake's output. */
+    nukoHeldBy: Schema.optional(ProviderInstanceId),
     /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
     nukoAutoBotReply: Schema.optional(Schema.Boolean),
     commandId: CommandId,

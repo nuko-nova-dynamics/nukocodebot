@@ -13450,6 +13450,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? { nukoUnawaitedWork: true as const }
               : {}),
             clearIfCurrent: retire,
+            nukoLetGo: retire, // nuko:
             onRunEndedWithoutStarting: retire,
           });
         });

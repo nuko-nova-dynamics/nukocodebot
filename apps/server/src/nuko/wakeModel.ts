@@ -1,4 +1,5 @@
 import type {
+  OrchestrationV2Command,
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
@@ -9,7 +10,7 @@ import * as Effect from "effect/Effect";
 import { isBufferedProviderNotification } from "../orchestration-v2/NotificationMailbox.ts";
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 
-export const nukoWakeAsText = (text: string) =>
+const nukoWakeAsText = (text: string) =>
   `${text}\n\nThis finished after the thread moved to another model, so its full output may have stayed with the agent that started it. Check the result, or run it again if you still need it.`;
 
 export const nukoMovedWake = (
@@ -28,14 +29,24 @@ export const nukoMovedWake = (
       };
 };
 
-export const nukoThreadLeft = Effect.fn("Nuko.threadLeft")(function* (
+type Dispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
+
+export const nukoWakeFor = (
+  { modelSelection }: OrchestrationV2ThreadProjection["thread"],
+  command: Dispatch,
+): Dispatch =>
+  command.nukoHeldBy === undefined || command.nukoHeldBy === modelSelection.instanceId
+    ? command
+    : { ...command, creationSource: "server", text: nukoWakeAsText(command.text) };
+
+export const nukoWakeHolder = Effect.fn("Nuko.wakeHolder")(function* (
   threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
   request: Pick<ProviderContinuationRequest, "threadId" | "providerThreadId" | "delivery">,
 ) {
-  if (request.delivery === "message_text") return false;
-  const { thread, providerThreads } = yield* threads.getThreadRecords(request.threadId, [
+  if (request.delivery === "message_text") return { nukoHeldBy: undefined };
+  const { providerThreads } = yield* threads.getThreadRecords(request.threadId, [
     "providerThreads",
   ]);
   const holder = providerThreads.find(({ id }) => id === request.providerThreadId);
-  return holder !== undefined && holder.providerInstanceId !== thread.modelSelection.instanceId;
+  return { nukoHeldBy: holder?.providerInstanceId };
 });
