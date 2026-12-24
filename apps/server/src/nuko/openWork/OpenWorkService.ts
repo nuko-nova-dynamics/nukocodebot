@@ -799,9 +799,8 @@ const make = Effect.gen(function* () {
       derivedGrant !== undefined &&
       !isOnlyAHold &&
       !(derivedGrant.mergeWithheld && input.launched === true && cameFromJson === undefined);
-    const onlyPassesOnAHold = kind === "followUp" && derivedGrant?.mergeWithheld === true;
     const byOwner =
-      (origin === "owner" || isOrdered) && !onlyPassesOnAHold
+      origin === "owner" || isOrdered
         ? OPEN_WORK_BY_OWNER
         : origin === "other"
           ? OPEN_WORK_NOT_OWNER
@@ -827,6 +826,7 @@ const make = Effect.gen(function* () {
         byOwner,
         mergeGrantJson: kind === "assignment" ? assignmentGrantJson : undefined,
         cameFromJson,
+        onlyPassesOnAHold: derivedGrant?.mergeWithheld === true,
         ...(reconcileGrant === undefined ? {} : { reconcileGrant }),
         at: iso(now),
       },
@@ -1878,17 +1878,23 @@ const make = Effect.gen(function* () {
         ...origins.flatMap(({ threadIds }) => threadIds),
       ]);
       const messages = chats.flat().toSorted((left, right) => left.atMs - right.atMs);
-      const orders = ours.flatMap((job) => parseStoredGrant(job.merge_grant_json) ?? []);
+      const startOf = (job: (typeof jobs)[number]) =>
+        cameFrom(job.came_from_json)?.startedAtMs ?? ms(job.started_at);
+      const orderedJobs = ours
+        .filter((job) => job.by_owner === OPEN_WORK_BY_OWNER)
+        .toSorted((left, right) => startOf(left) - startOf(right));
+      const orderOf = (job: (typeof jobs)[number]) => {
+        const grant = parseStoredGrant(job.merge_grant_json);
+        const inChat = messages.filter(({ threadId }) => threadId === job.bot_thread_id);
+        return (
+          inChat.find(({ atMs }) => atMs <= startOf(job)) ??
+          inChat.find(({ turnRunIds }) => turnRunIds.some((id) => id === grant?.originRunId))
+        );
+      };
       return {
         messages,
         isJobKnown: starts.length > 0,
-        order: messages.find(({ threadId, turnRunIds }) =>
-          orders.some(
-            (order) =>
-              order.originBotThreadId === threadId &&
-              turnRunIds.some((id) => id === order.originRunId),
-          ),
-        ),
+        order: orderedJobs.map(orderOf).find((order) => order !== undefined),
         isOtherJob: (named: string) => {
           const url = pullRequestUrlKey(named);
           return (

@@ -40,20 +40,21 @@ const holdingMessages = (messages: ReadonlyArray<Message>) => {
   return holding.toReversed();
 };
 
+const upTo = (hold: LineageHold, messages: ReadonlyArray<Message>) =>
+  messages.filter((message) => sentAt(message) <= hold.grantedAtMs);
+
 const readHoldTurn = Effect.fn("NukoMergeHold.readTurn")(function* (
   threads: Threads,
   hold: LineageHold,
 ) {
   const said = (messages: ReadonlyArray<Message>) =>
-    messages
-      .filter((message) => nukoIsOwnerMessage(message) && sentAt(message) <= hold.grantedAtMs)
-      .toSorted((left, right) => sentAt(left) - sentAt(right));
+    messages.filter(nukoIsOwnerMessage).toSorted((left, right) => sentAt(left) - sentAt(right));
   const turn = yield* threads.getThreadRecords(hold.originBotThreadId, ["messages"], {
     messageRunIds: [RunId.make(hold.originRunId)],
     messageRoles: ["user"],
   });
   const own = said(turn.messages);
-  if (holdingMessages(own).length > 0) return own;
+  if (holdingMessages(upTo(hold, own)).length > 0) return own;
   const recent = said(
     (yield* threads.getThreadRecords(hold.originBotThreadId, ["messages"], {
       messageRoles: ["user"],
@@ -83,7 +84,7 @@ export const privateMessagesOf = Effect.fn("NukoMergeHold.privateMessagesOf")(
 const explainHold = Effect.fn("NukoMergeHold.explainHold")(
   function* (threads: Threads, sql: SqlClient.SqlClient, hold: LineageHold) {
     const said = yield* readHoldTurn(threads, hold);
-    const holding = holdingMessages(said);
+    const holding = holdingMessages(upTo(hold, said));
     if (said.some(yield* privateMessagesOf(sql, hold.originBotThreadId)))
       return [{ atMs: holding[0]?.atMs ?? hold.grantedAtMs, private: true as const }];
     const shell = yield* threads.getThreadShell(hold.originBotThreadId);

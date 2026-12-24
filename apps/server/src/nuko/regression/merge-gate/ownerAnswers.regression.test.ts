@@ -186,14 +186,14 @@ it.effect("d991b7afd64 an approval quotes the yes it rests on and the refusal it
     assert.isTrue(yes.autoMerge);
     assert.include(yes.next, "It rests on this: He wrote on Dec 23, 5:00 PM ET");
     assert.include(yes.next, '"Fine now, go."');
-    const aside = yield* statusAfter([
-      ["Don't merge the menu yet.", { means: "otherJob", job: menu }],
-    ]);
+    const aside = yield* statusAfter(
+      [["Don't merge the menu yet.", { means: "otherJob", job: menu }]],
+      true,
+    );
     assert.isTrue(aside.autoMerge);
     assert.include(aside.next, "You read this as another job's: He wrote on Dec 23, 4:00 PM ET");
     assert.include(aside.next, "Don't merge the menu yet.");
-    const menuOrder = yield* ordered((world) => world.check(menu));
-    assert.include(menuOrder.next, '"New menu for the cafe site."');
+    assert.include(aside.next, `in the chat with Harbor: "${ORDER}" You read this`);
   }),
 );
 
@@ -250,19 +250,24 @@ it.effect("d991b7afd64 setting a refusal aside never makes a Bot's own idea the 
   ordered((world) =>
     Effect.gen(function* () {
       const idea = ThreadId.make("worker-idea");
+      const steered = ThreadId.make("worker-steered");
       const refusal = "Don't merge the menu yet.";
       yield* world.says("report", harbor, "turn-3", "Time for the daily look.", pm(4));
       yield* world.says("owner", harbor, "turn-3", refusal, pm(4, 1));
       yield* world.messages(idea, "Own idea", pm(4, 2));
-      yield* world.says("owner", harbor, "turn-4", refusal, pm(5));
-      yield* world.messages(idea, "Own idea", pm(5, 1));
+      yield* world.says("report", harbor, "turn-4", "Time for the weekly look.", pm(5));
+      yield* world.messages(steered, "Another idea", pm(5, 1));
+      yield* world.says("owner", harbor, "turn-5", refusal, pm(6));
+      yield* world.messages(idea, "Own idea", pm(6, 1));
+      yield* world.messages(steered, "Another idea", pm(6, 2), true);
       yield* wakes(world);
-      const checked = yield* world.check(
-        idea,
-        undefined,
-        reading({ [refusal]: { means: "otherJob", job: menu } }),
-      );
-      assert.strictEqual(checked.grantStatus, "unrequested");
+      const read = reading({ [refusal]: { means: "otherJob", job: menu } });
+      for (const worker of [idea, steered])
+        assert.strictEqual(
+          (yield* world.check(worker, undefined, read)).grantStatus,
+          "unrequested",
+          worker,
+        );
     }),
   ),
 );
@@ -320,6 +325,21 @@ it.effect("d991b7afd64 a pull request of an unknown job never merges on standing
       const checked = yield* world.checkWith(undefined);
       assert.isFalse(checked.autoMerge);
       assert.include(checked.reasons.join(" "), "check again with its workerThreadId");
+    }),
+  ),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 a private steer hides the stored refusal of its turn", () =>
+  ordered((world) =>
+    Effect.gen(function* () {
+      yield* world.says("owner", harbor, "turn-3", REFUSAL, pm(4));
+      yield* world.messages(checkout, "Checkout totals", pm(4, 1));
+      yield* world.says("owner", harbor, "turn-3", "Off the record, I am ill.", pm(4, 2));
+      yield* wakes(world);
+      const checked = yield* world.checkWith(checkout);
+      assert.strictEqual(checked.grantStatus, "withheld");
+      assert.notInclude(JSON.stringify(checked), REFUSAL);
     }),
   ),
 );

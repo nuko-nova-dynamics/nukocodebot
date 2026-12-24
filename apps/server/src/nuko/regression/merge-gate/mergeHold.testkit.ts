@@ -69,6 +69,7 @@ export const makeHoldWorld = () => {
   const said: Array<Said> = [];
   const ended = new Map<RunId, DateTime.Utc>();
   const continues = new Map<RunId, RunId>();
+  const workerRun = new Map<ThreadId, RunId>();
   const endOf = (threadId: ThreadId, id: RunId) => {
     const last = said.findLastIndex(({ runId }) => runId === id);
     const next = said.slice(last + 1).find((one) => one.threadId === threadId);
@@ -158,6 +159,7 @@ export const makeHoldWorld = () => {
     worker: ThreadId,
     title: string,
     atMs: number,
+    whileItRuns = false,
   ) {
     yield* TestClock.setTime(atMs);
     const service = yield* OpenWork;
@@ -174,9 +176,10 @@ export const makeHoldWorld = () => {
     } else {
       yield* nukoReconcileLocalWorkerTaskGrant(worker);
     }
-    const runId = RunId.make(`run-${worker}-${atMs}`);
+    const runId = (whileItRuns && workerRun.get(worker)) || RunId.make(`run-${worker}-${atMs}`);
+    workerRun.set(worker, runId);
     openWork.runs.set(`${worker}:${runId}`, {
-      ordinal: launching ? 1 : 2,
+      ordinal: launching || whileItRuns ? 1 : 2,
       status: "running",
     });
     const startedIn = bot.activeRunId === null ? null : continues.get(bot.activeRunId);

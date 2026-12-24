@@ -539,6 +539,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly title: string;
       readonly machine: string | null;
       readonly byOwner: OpenWorkOrigin;
+      readonly onlyPassesOnAHold?: boolean | undefined;
       readonly mergeGrantJson?: string | null | undefined;
       readonly cameFromJson?: string | null | undefined;
       /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
@@ -549,6 +550,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     },
     kind: "assignment" | "followUp",
   ) {
+    const makesItTheOwners =
+      input.byOwner === OPEN_WORK_BY_OWNER && input.onlyPassesOnAHold !== true;
     // A write that lost a race reads the row again, so it decides on what is there now.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const existing = yield* byKey(input.botThreadId, input.environmentId, input.threadId);
@@ -575,7 +578,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
+            const byOwner = makesItTheOwners ? input.byOwner : null;
             if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
             continue;
           }
@@ -588,7 +591,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
+            const byOwner = makesItTheOwners ? input.byOwner : null;
             if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
             continue;
           }
@@ -596,8 +599,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         return false;
       }
       // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
-      const byOwner =
-        kind === "assignment" || input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
+      const byOwner = kind === "assignment" || makesItTheOwners ? input.byOwner : null;
       const mergeGrantJson =
         kind === "assignment"
           ? (input.mergeGrantJson ?? null)
@@ -733,11 +735,19 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       `,
     jobsOfBots: (botThreadIds: ReadonlyArray<string>) =>
       sql<
-        Pick<OpenWorkRow, "thread_id" | "started_at" | "merge_grant_json" | "came_from_json"> & {
+        Pick<
+          OpenWorkRow,
+          | "bot_thread_id"
+          | "thread_id"
+          | "started_at"
+          | "by_owner"
+          | "merge_grant_json"
+          | "came_from_json"
+        > & {
           readonly url: string | null;
         }
       >`
-        SELECT w.thread_id, w.started_at, w.merge_grant_json, w.came_from_json,
+        SELECT w.bot_thread_id, w.thread_id, w.started_at, w.by_owner, w.merge_grant_json, w.came_from_json,
           lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) AS url
         FROM nuko_open_work w
         LEFT JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id
