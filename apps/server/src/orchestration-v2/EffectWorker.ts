@@ -437,6 +437,10 @@ export const layerExecutor: Layer.Layer<
                   Effect.gen(function* () {
                     if (effect.request.type !== "provider-turn.steer") return;
                     const messageId = effect.request.messageId;
+                    // nuko: without a read receipt, this is the proof that the agent took it
+                    yield* (
+                      threads.nukoHandedOver?.(effect.threadId, messageId, true) ?? Effect.void
+                    );
                     const projection = yield* threads.getThreadRecords(
                       effect.threadId,
                       ["messages"],
@@ -459,6 +463,18 @@ export const layerExecutor: Layer.Layer<
                       (!error.turnCompleted && !error.steerDeclined) ||
                       effect.request.type !== "provider-turn.steer"
                     ) {
+                      // nuko: on a Bot it goes back in line, first, and is not offered to this turn again
+                      if (
+                        effect.request.type === "provider-turn.steer" &&
+                        (yield* (
+                          threads.nukoHandedOver?.(
+                            effect.threadId,
+                            effect.request.messageId,
+                            false,
+                          ) ?? Effect.succeed(false)
+                        ))
+                      )
+                        return;
                       return yield* error;
                     }
                     const projection = yield* threads.getThreadRecords(

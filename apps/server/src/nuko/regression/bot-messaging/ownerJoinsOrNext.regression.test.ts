@@ -16,7 +16,14 @@ import * as NukoBotChat from "../../botChat/BotChatService.ts";
 import { makeNukoQuestionDelivery } from "../../botChat/questions.ts";
 import { nukoStopRequestedSince } from "../../botChat/stopHeld.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../../constitution/propagate.ts";
-import { answers, createsBots, linkedTurnEnds, messagesBot, QUEUE } from "./ownerChat.testkit.ts";
+import {
+  answers,
+  backgroundWorkReports,
+  createsBots,
+  linkedTurnEnds,
+  messagesBot,
+  QUEUE,
+} from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const other = Thread.ref("bot-studio");
@@ -186,18 +193,18 @@ describe("what the owner sends to a busy Bot", () => {
     ),
   );
 
-  it.effect("#335 keeps its place in the queue when the owner put it there", () =>
+  it.effect("#335 runs before every Bot's message when the owner put it in the queue", () =>
     story(
       "queued-by-hand",
       ownerWorks,
       twoFromTheOther,
       ownerQueues("Later the poster"),
       answers(bot, "Checked."),
+      starts(/Later the poster/),
+      answers(bot, "Poster done."),
       starts(/ONE/),
       answers(bot, "One done."),
       starts(/TWO/),
-      answers(bot, "Two done."),
-      starts(/Later the poster/),
       assertDone("completed", "completed", "completed", "running"),
     ),
   );
@@ -265,7 +272,27 @@ describe("what the owner sends to a busy Bot", () => {
     ),
   );
 
-  it.effect("#335 is the next turn as a card answer when a Bot wrote into the running one", () =>
+  it.effect("#335 keeps a Bot's message out of the turn, but not the end of its own work", () =>
+    story(
+      "card-keeps-out",
+      ownerSends("Check the deploy"),
+      Story.call(Provider.startTurn, { threadId: bot, text: /Check the deploy/ }),
+      messagesBot(other, bot, "TWO", "steer"),
+      later,
+      ownerAnswersACard,
+      oneRuns,
+      joins(answered),
+      later,
+      backgroundWorkReports(bot, "Check the deploy", "BUILD_DONE", "completed", "message_text"),
+      joins(/BUILD_DONE/),
+      assertApproved,
+      answers(bot, "Merged."),
+      starts(/TWO/),
+      assertDone("completed", "running"),
+    ),
+  );
+
+  it.effect("#335 joins as a card answer when a Bot wrote into the running one", () =>
     story(
       "card-next",
       messagesBot(other, bot, "ONE", QUEUE),
@@ -273,12 +300,10 @@ describe("what the owner sends to a busy Bot", () => {
       messagesBot(other, bot, "TWO", QUEUE),
       later,
       ownerAnswersACard,
-      answers(bot, "One done."),
-      starts(answered),
-      assertApproved,
+      joins(answered),
       answers(bot, "Merged."),
       starts(/TWO/),
-      assertDone("completed", "completed", "running"),
+      assertDone("completed", "running", "queued"),
     ),
   );
 });

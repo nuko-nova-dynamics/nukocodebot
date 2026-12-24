@@ -2304,7 +2304,12 @@ export const layer: Layer.Layer<
             (source.status === "failed" ||
               source.status === "interrupted" ||
               (source.status === "cancelled" && droppedAttemptIds.has(source.activeAttemptId))) &&
-            !deliveredAttemptIds.has(source.activeAttemptId),
+            !deliveredAttemptIds.has(source.activeAttemptId) &&
+            // nuko: a prompt that went back in line is sent again itself, so nothing was missed.
+            !projection.messages.some(
+              (sent) =>
+                sent.id === source.userMessageId && sent.runId !== null && sent.runId !== source.id,
+            ),
         );
         const missedRunIds = new Set(missedRuns.map((source) => source.id));
         return {

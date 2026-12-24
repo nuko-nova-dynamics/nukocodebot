@@ -1,0 +1,1458 @@
+namespace core.wakes.tests
+
+// The world around the core: the source that tells news, the Bot's queue and turns, the owner,
+// crashes and time. It feeds `core.wakes.step`, carries its actions out one at a time, and builds
+// the state again from its own tables before every call, as the server does. The rules it checks
+// are written out here once more, without the core's helpers.
+
+/// What the outside does wrong, or a wrong rule put between the core and the world.
+@derive(Copy, Eq, Show)
+pub enum Bug {
+    Clean
+    ReportHidesEnd
+    SentIsTold
+    SameName
+    CapDropsRest
+    EndHidesOtherRun
+    ReplyHidesReply
+    CompactTakes
+    PassesOwner
+    SourceTellsOnce
+    BatchNeverEnds
+    IgnoresStop
+    StopHoldsAll
+    NewestFirst
+    NoCap
+    NoPatience
+    ForgetsTold
+    HandedIsTold
+    KeepsEmptyTurn
+    StateLies
+    ReportHandedOver
+    ReportUnseen
+    NoFailures
+    AsksArchived
+    AsksTwice
+    OtherTakesAll
+    Backwards
+    UrgentLast
+    LeavesSome
+    FirstAlways
+    ContinuedIsCut
+    StopIsForgotten
+}
+
+/// How often each thing may still happen.
+@derive(Copy, Eq, Hash)
+pub struct Left {
+    pub crash: u8 = 0
+    pub refuse: u8 = 0
+    pub fail: u8 = 0
+    pub stop: u8 = 0
+    pub owner: u8 = 0
+    pub other: u8 = 0
+    pub compact: u8 = 0
+    pub again: u8 = 0
+    pub learn: u8 = 0
+    pub archive: u8 = 0
+    pub move_: u8 = 0
+    pub remake: u8 = 0
+    pub report: u8 = 0
+    pub go_on: u8 = 0
+    pub halt: u8 = 0
+}
+
+/// A list of news in order, 4 bits a piece: the number of the news plus 1.
+@derive(Copy, Eq, Hash)
+pub struct List { pub bits: u64 }
+
+/// An action on its way to the tables. A crash loses it.
+@derive(Copy, Eq, Hash)
+pub struct Pending {
+    pub kind: core.wakes.Do
+    pub rows: List
+    pub name: u8
+    pub alone: bool
+}
+
+/// The message in which worker 1 says how its first run ended.
+@derive(Copy, Eq, Hash)
+pub enum Paper { None, Queued, Read, Told, Lost }
+
+/// A wake message in the queue: none, one for all news, or one for the row it names.
+@derive(Copy, Eq, Hash)
+pub enum Msg { None, News, Alone { row: u8 } }
+
+/// Sets of news are bit masks. `kinds` holds 5 bits a piece, `ages` 3 bits, `fails` 2 bits (3 means
+/// 3 or more). `halted`: the last turn with this news was stopped. `old`: the wake message that the
+/// owner's Stop holds in the queue. `resume`: the turn that another run will continue.
+@derive(Copy, Eq, Hash)
+pub struct World {
+    pub kinds: u64
+    pub ages: u64
+    pub fails: u32
+    pub saved: u16
+    pub known: u16
+    pub learnt: u16
+    pub held: u16
+    pub done: u16
+    pub cut: u16
+    pub halted: u16
+    pub live: List
+    pub turn: u8
+    pub resume: u8
+    pub owner: bool
+    pub other: bool
+    pub asked: Msg
+    pub old: Msg
+    pub tries: u8
+    pub stopped: bool
+    pub gone: bool
+    pub moved: bool
+    pub fired: u8
+    pub report: Paper
+    pub waiting: u8
+    pub first: Pending
+    pub second: Pending
+    pub third: Pending
+    pub left: Left
+    pub bad: u8
+}
+
+@derive(Copy, Eq)
+pub enum Act {
+    Tell
+    TellAgain { i: u8 }
+    BotReads { i: u8 }
+    Look
+    CarryOut
+    Refuse
+    Crash
+    StartOwner
+    StartOther
+    StartWake
+    StartOld
+    StartCompact
+    End
+    Fail
+    Breaks
+    GoesOn
+    GivesUp
+    Halt
+    Stop
+    OwnerWrites
+    OwnerReturns
+    OtherWrites
+    Age { i: u8 }
+    WorkerReports
+    MakeAgain
+    Archive
+    Unarchive
+    Move
+}
+
+/// `says` and `asks`: what worker 1's report says. `poison`: kinds of news whose turn always fails.
+@derive(Copy)
+pub struct M {
+    pub n: u8
+    pub kinds: u32
+    pub left: Left
+    pub bug: Bug = .Clean
+    pub says: core.wakes.What = .Completed
+    pub asks: bool = false
+    pub poison: u32 = 0
+    pub time: bool = true
+}
+
+const T_OWNER: u8 = 1
+const T_OTHER: u8 = 2
+const T_NEWS: u8 = 3
+const T_ALONE: u8 = 4
+const T_COMPACT: u8 = 5
+
+const RULES: [str; 20] = [
+    "", "told twice", "dropped, though nothing else said it", "message over the size", "a wake turn began before the owner's message",
+    "a turn for news that the owner's Stop holds", "a compaction took news", "a later end was told before an earlier one",
+    "an empty wake turn", "asked for a turn too early", "the actions do not make the state that step returned", "refused a possible event",
+    "a prompt that was made again for the same turn says something else", "asked an archived Bot", "asked while a wake message waits",
+    "news that goes alone had company, or the wrong turn", "what needs the Bot rode on another Bot's turn",
+    "what needs the Bot came after what can wait", "news that fits was left behind", "news was not in the order it came",
+]
+const TWICE: u8 = 1
+const LOST: u8 = 2
+const SIZE: u8 = 3
+const OWNER: u8 = 4
+const STOPPED: u8 = 5
+const COMPACT: u8 = 6
+const ORDER: u8 = 7
+const EMPTY: u8 = 8
+const EARLY: u8 = 9
+const STATE: u8 = 10
+const REFUSED: u8 = 11
+const REMADE: u8 = 12
+const GONE: u8 = 13
+const DOUBLE: u8 = 14
+const ALONE: u8 = 15
+const OTHERS: u8 = 16
+const URGENT: u8 = 17
+const BEHIND: u8 = 18
+const CAME: u8 = 19
+
+fn bit(i: u8) -> u16 { 1u16 << i }
+fn has(mask: u16, i: u8) -> bool { mask & bit(i) != 0 }
+fn count(mask: u16) -> u8 {
+    let n: u8 = 0
+    for i: u8 in 0..16 { if has(mask, i) { n += 1 } }
+    n
+}
+
+fn empty() -> List { List { bits: 0 } }
+fn size(l: List) -> u8 {
+    let n: u8 = 0
+    while n < 16 && (l.bits >> (n * 4)) & 15 != 0 { n += 1 }
+    n
+}
+fn at(l: List, p: u8) -> u8 { (((l.bits >> (p * 4)) & 15) - 1).to_u8() }
+fn add(mut l: List, i: u8) { l.bits |= (i.to_u64() + 1) << (size(l) * 4) }
+fn mask(l: List) -> u16 {
+    let out: u16 = 0
+    for p: u8 in 0..size(l) { out |= bit(at(l, p)) }
+    out
+}
+
+/// Workers 1 and 2 are one batch.
+pub fn wake_of(kind: u64) -> core.wakes.Wake {
+    let w = core.wakes.Wake { what: .News, asks: false, worker: 0, run: 0, chars: 10_000, alone: false, known: false }
+    match kind {
+        0 => { w.what = .Progress; w.worker = 1; w.run = 1 }
+        1 => { w.what = .Completed; w.worker = 1; w.run = 1; w.chars = 60_000 }
+        2 => { w.what = .Failed; w.worker = 1; w.run = 1; w.chars = 60_000 }
+        3 => { w.what = .Completed; w.worker = 1; w.run = 2; w.asks = true }
+        4 => { w.what = .Completed; w.worker = 2; w.run = 1; w.chars = 50_000 }
+        5 => { w.what = .Quiet }
+        6 => { w.chars = 50_000 }
+        7 => { w.alone = true }
+        8 => { w.what = .Progress; w.worker = 1; w.run = 1; w.asks = true }
+        9 => { w.what = .Completed; w.worker = 1; w.run = 1; w.known = true }
+        10 => { w.what = .Stopped; w.worker = 1; w.run = 2; w.chars = 50_000 }
+        11 => { w.chars = 120_000 }
+        12 => { w.what = .Question; w.worker = 2; w.run = 1 }
+        13 => { w.what = .Progress; w.worker = 1; w.run = 2 }
+        14 => { w.what = .Failed; w.worker = 2; w.run = 2 }
+        15 => { w.what = .Completed; w.worker = 1; w.run = 3; w.chars = 40_000 }
+        16 => { w.what = .Stalled; w.worker = 1; w.run = 1 }
+        17 => { w.what = .Completed; w.worker = 1; w.run = 1; w.asks = true }
+        18 => { w.what = .Failed; w.worker = 1; w.run = 1; w.known = true }
+        _ => { w.alone = true; w.asks = true }
+    }
+    w
+}
+const KINDS: u64 = 20
+const ALL: u32 = 0xfffff
+
+fn kind(w: World, i: u8) -> u64 { w.kinds >> (i * 5) & 31 }
+fn wake(w: World, i: u8) -> core.wakes.Wake { wake_of(kind(w, i)) }
+fn among(set: u32, kind: u64) -> bool { set >> kind.to_u32() & 1 != 0 }
+fn fails(w: World, i: u8) -> u32 { w.fails >> (i * 2) & 3 }
+fn waits(w: World, i: u8) -> bool { has(w.saved, i) && !has(w.known | mask(w.live) | w.done, i) }
+
+const AGES: [u32; 7] = [0, 15, 120, 240, 480, 540, 1800]
+const PAUSES: [u32; 4] = [0, 120, 240, 480]
+fn age(w: World, i: u8) -> u64 { w.ages >> (i * 3) & 7 }
+fn age_s(w: World, i: u8) -> u32 { AGES[age(w, i)] }
+
+fn urgent(a: core.wakes.Wake) -> bool { a.asks || a.what is .Stalled | .Failed | .Stopped | .Question }
+fn ends(a: core.wakes.Wake) -> bool { a.what is .Completed | .Failed | .Stopped }
+
+/// The Bot misses nothing of `b` when it reads `a`: `a` is the end of the very run that `b` is
+/// about, and `b` is that same end, or progress or a stall that asked nothing. What a worker said
+/// in one run is in no text about another run, and no reply repeats an earlier reply.
+fn says_all(a: core.wakes.Wake, b: core.wakes.Wake) -> bool {
+    if a.worker == 0 || a.worker != b.worker || a.run != b.run { return false }
+    match b.what {
+        .Progress | .Stalled => ends(a) && !b.asks
+        .Completed | .Failed | .Stopped => a.what == b.what && (a.asks || !b.asks)
+        .Question | .News | .Quiet => false
+    }
+}
+
+/// `worker` works now: the newest run the first `seen` news speak of has not ended.
+fn works(m: M, w: World, worker: u32, seen: u8) -> bool {
+    if m.bug == .BatchNeverEnds { return true }
+    let newest: u32 = 0
+    let over = false
+    for i: u8 in 0..seen {
+        let a = wake(w, i)
+        if a.worker != worker || a.run < newest { continue }
+        if a.run > newest { over = false }
+        newest = a.run
+        if ends(a) { over = true }
+    }
+    !over
+}
+
+/// How long news waits before it may start a turn, by the text of the rule: a question or a stall
+/// not at all, a finished worker for its batch, quiet news half an hour, the rest 15 seconds; and
+/// after a failed try at least the pause.
+fn wait_s(w: World, i: u8) -> u32 {
+    let a = wake(w, i)
+    let clean = M { n: 0, kinds: 0, left: .{} }
+    let s: u32 = 15
+    if a.asks || a.what is .Question | .Stalled { s = 0 } else if a.what == .Quiet { s = 1800 }
+        else if a.what == .Completed && !w.moved && works(clean, w, 3 - a.worker, count(w.saved)) { s = 540 }
+    let pause = if has(w.halted, i) { 1800 } else { PAUSES[fails(w, i)] }
+    if pause > s { pause } else { s }
+}
+fn due(w: World, i: u8) -> bool { !has(w.held, i) && age_s(w, i) >= wait_s(w, i) }
+
+/// Worker 1's report says all that this news says.
+fn same_end(m: M, a: core.wakes.Wake) -> bool { a.worker == 1 && a.run == 1 && a.what == m.says && (m.asks || !a.asks) }
+
+/// The same end is on its way to the Bot in worker 1's own message, and not for too long.
+fn on_its_way(m: M, w: World, i: u8) -> bool {
+    same_end(m, wake(w, i)) && (w.report == .Read || (w.report == .Queued && age_s(w, i) < 120 && !wake(w, i).asks))
+}
+/// It waits, and the Bot does not have it in worker 1's report.
+fn owed(m: M, w: World, i: u8) -> bool { waits(w, i) && !on_its_way(m, w, i) && !(same_end(m, wake(w, i)) && w.report == .Told) }
+fn lonely(w: World, i: u8) -> bool { wake(w, i).alone || fails(w, i) >= 2 }
+
+fn waits_for(w: World) -> bool { w.asked != .None || (w.old != .None && !w.stopped) }
+
+fn read(m: M, w: World, seen: u8) -> core.wakes.State {
+    let rows: Vec<core.wakes.Row> = []
+    for i: u8 in 0..count(w.saved) {
+        let a = wake(w, i)
+        a.known = has(w.known, i)
+        let told: core.wakes.Told = if has(mask(w.live), i) { .Live } else if has(w.done, i) { .Completed } else if has(w.halted, i) { .Stopped } else if has(w.cut, i) { .Cut } else { .No }
+        if m.bug == .SentIsTold && told == .Cut { told = .Completed }
+        if m.bug == .ForgetsTold && told == .Completed { told = .No }
+        if m.bug == .HandedIsTold && told == .Live { told = .Completed }
+        if m.bug == .ContinuedIsCut && told == .Live && w.resume != 0 { told = .Cut }
+        if m.bug == .StopIsForgotten && told == .Stopped { told = .Cut }
+        let age_s = if m.bug == .NoPatience { 1800 } else { age_s(w, i) }
+        let held = (has(w.held, i) || (m.bug == .StopHoldsAll && w.stopped)) && m.bug != .IgnoresStop
+        rows.push(core.wakes.Row { wake: a, told, held, failed: if m.bug == .NoFailures { 0 } else { fails(w, i) }, age_s })
+    }
+    // Worker 3 always works, in a batch of its own.
+    let members: Vec<core.wakes.Member> = [core.wakes.Member { worker: 3, batch: 2, runs: true }]
+    if !w.moved {
+        members.push(core.wakes.Member { worker: 1, batch: 1, runs: works(m, w, 1, seen) })
+        members.push(core.wakes.Member { worker: 2, batch: 1, runs: works(m, w, 2, seen) })
+    }
+    let reports: Vec<core.wakes.Report> = []
+    if w.report != .None {
+        let told: core.wakes.Told = match w.report { .Read => .Live, .Told => .Completed, .Lost => .Cut, _ => .No }
+        if m.bug == .ReportHandedOver && told == .Live { told = .Completed }
+        if m.bug == .ReportUnseen { told = .Cut }
+        let says = if m.bug == .ReportHidesEnd && w.report == .Told { core.wakes.What.Failed } else { m.says }
+        reports.push(core.wakes.Report { worker: 1, run: 1, says, asks: m.asks, told })
+    }
+    core.wakes.State {
+        rows, members, reports, owner_waits: w.owner && m.bug != .PassesOwner, asked: waits_for(w) && m.bug != .AsksTwice,
+        tries: w.tries.to_u32(), gone: w.gone && m.bug != .AsksArchived,
+    }
+}
+
+fn nothing() -> Pending { Pending { kind: .Refused, rows: empty(), name: 0, alone: false } }
+
+fn pending(m: M, w: World, a: core.wakes.Action) -> Pending {
+    let p = Pending { kind: a.kind, rows: empty(), name: a.name.to_u8(), alone: a.alone }
+    for i in a.rows { add(mut p.rows, i.to_u8()) }
+    if m.bug == .SameName && a.kind == .Ask { p.name = at(p.rows, 0) }
+    if m.bug == .FirstAlways && a.kind == .Ask {
+        for i: u8 in 0..m.n { if owed(m, w, i) && due(w, i) { p.rows = empty(); add(mut p.rows, i); p.alone = lonely(w, i); break } }
+    }
+    if a.kind != .Take { return p }
+    if m.bug == .NoCap { for i: u8 in 0..m.n { if waits(w, i) && !has(mask(p.rows), i) && !lonely(w, i) { add(mut p.rows, i) } } }
+    if m.bug == .OtherTakesAll && w.turn == T_OTHER { for i: u8 in 0..m.n { if waits(w, i) && !has(mask(p.rows), i) && !lonely(w, i) { add(mut p.rows, i) } } }
+    if m.bug == .LeavesSome { p.rows.bits &= 15 }
+    if m.bug == .Backwards {
+        let turned = empty()
+        for k: u8 in 0..size(p.rows) { add(mut turned, at(p.rows, size(p.rows) - 1 - k)) }
+        p.rows = turned
+    }
+    if m.bug == .UrgentLast {
+        let turned = empty()
+        for last in [false, true] { for k: u8 in 0..size(p.rows) { if urgent(wake(w, at(p.rows, k))) == last { add(mut turned, at(p.rows, k)) } } }
+        p.rows = turned
+    }
+    if m.bug == .NewestFirst {
+        let newest = empty()
+        for k: u8 in 0..size(p.rows) {
+            let a = wake(w, at(p.rows, k))
+            let older = false
+            for i: u8 in 0..m.n { if has(mask(p.rows), i) && a.worker != 0 && wake(w, i).worker == a.worker && wake(w, i).run > a.run { older = true } }
+            if !older { add(mut newest, at(p.rows, k)) }
+        }
+        p.rows = newest
+    }
+    p
+}
+
+fn blame(mut w: World, rule: u8) { if w.bad == 0 { w.bad = rule } }
+
+/// The Bot got this news from somewhere else: by its own reading, or in worker 1's report.
+fn has_it(m: M, w: World, i: u8) -> bool {
+    let a = wake(w, i)
+    (!urgent(a) && has(w.known, i) && (a.known || has(w.learnt, i))) || (same_end(m, a) && w.report == .Told)
+}
+
+fn drop(m: M, mut w: World, i: u8) {
+    w.known |= bit(i)
+    let said = has_it(m, w, i)
+    for j: u8 in 0..m.n { if j != i && has(w.saved, j) && says_all(wake(w, j), wake(w, i)) { said = true } }
+    if !said { blame(mut w, LOST) }
+}
+
+fn try_failed(mut w: World, i: u8) {
+    if fails(w, i) < 3 { w.fails += 1u32 << (i * 2) }
+    w.ages &= ~(7u64 << (i * 3))
+}
+
+/// What a turn takes, against every rule about it. `w.turn` is the turn that starts now.
+fn judge(m: M, mut w: World, rows: List, named: Msg) {
+    let ours = w.turn is 3 | 4
+    let taken = mask(rows)
+    if taken == 0 { if ours { return } } else if w.turn == T_COMPACT { blame(mut w, COMPACT) }
+    if w.turn == T_COMPACT { return }
+    let chars: u32 = 0
+    let rest: u32 = 0
+    let all_held = true
+    for i: u8 in 0..m.n {
+        let a = wake(w, i)
+        if !has(w.held, i) && (has(taken, i) || (w.turn == T_NEWS && owed(m, w, i) && !lonely(w, i))) { all_held = false }
+        if has(taken, i) {
+            chars += a.chars
+            if same_end(m, a) && w.report is .Read | .Told { blame(mut w, TWICE) }
+            if lonely(w, i) != (w.turn == T_ALONE) || (w.turn == T_ALONE && (size(rows) != 1 || named != Msg.Alone { row: i })) { blame(mut w, ALONE) }
+            if w.turn == T_OTHER && urgent(a) { blame(mut w, OTHERS) }
+        }
+        if !owed(m, w, i) || has(taken, i) || lonely(w, i) || w.turn == T_ALONE { continue }
+        // This news stays behind.
+        let kept = false
+        for j: u8 in 0..m.n {
+            let b = wake(w, j)
+            let kin = a.worker != 0 && a.worker == b.worker
+            if has(taken, j) && kin && a.run < b.run { blame(mut w, ORDER) }
+            if kin && urgent(b) && owed(m, w, j) && !lonely(w, j) { kept = true }
+            if has(taken, j) && w.turn != T_OTHER && urgent(a) && !urgent(b) {
+                let goes_before = false
+                for k: u8 in 0..m.n {
+                    let c = wake(w, k)
+                    if urgent(c) && c.worker != 0 && c.worker == b.worker && c.run > b.run && owed(m, w, k) { goes_before = true }
+                }
+                if !goes_before { blame(mut w, URGENT) }
+            }
+        }
+        if w.turn != T_OTHER || !(kept || urgent(a)) { rest += a.chars }
+    }
+    if chars > 100_000 && size(rows) > 1 { blame(mut w, SIZE) }
+    if rest > 0 && chars + rest <= 100_000 { blame(mut w, BEHIND) }
+    if ours && all_held { blame(mut w, STOPPED) }
+    for p: u8 in 0..size(rows) {
+        let a = wake(w, at(rows, p))
+        for q: u8 in p + 1..size(rows) {
+            let b = wake(w, at(rows, q))
+            if a.worker != 0 && a.worker == b.worker && a.run > b.run { blame(mut w, ORDER) }
+            // Older news may go before its turn only to be read before newer news about its worker.
+            let pulled = false
+            for r: u8 in p + 1..size(rows) {
+                let c = wake(w, at(rows, r))
+                if a.worker != 0 && c.worker == a.worker && c.run > a.run && (urgent(c) || at(rows, r) < at(rows, p)) { pulled = true }
+            }
+            for i: u8 in 0..m.n {
+                let c = wake(w, i)
+                if waits(w, i) && !has(taken, i) && a.worker != 0 && c.worker == a.worker && c.run > a.run { pulled = true }
+            }
+            if !pulled && !urgent(a) && urgent(b) { blame(mut w, URGENT) }
+            if !pulled && urgent(a) == urgent(b) && at(rows, p) > at(rows, q) { blame(mut w, CAME) }
+        }
+    }
+}
+
+/// Carries one action out. `yes`: the thread takes the wake message.
+fn carry(m: M, mut w: World, p: Pending, yes: bool) {
+    match p.kind {
+        .Save => {
+            let i = at(p.rows, 0)
+            w.saved |= bit(i)
+            for j: u8 in 0..i {
+                let a = wake(w, i)
+                let b = wake(w, j)
+                if !waits(w, j) || a.worker == 0 || a.worker != b.worker || a.run <= b.run { continue }
+                if m.bug == .EndHidesOtherRun && ends(a) && ends(b) { drop(m, mut w, j) }
+                if m.bug == .ReplyHidesReply && a.what == .Progress && b.what == .Progress { drop(m, mut w, j) }
+            }
+        }
+        .Forget => { for k: u8 in 0..size(p.rows) { drop(m, mut w, at(p.rows, k)) } }
+        .Ask => {
+            let i = at(p.rows, 0)
+            // A name used before gets its first answer again and makes no new message.
+            if p.name < w.tries { try_failed(mut w, i); return }
+            w.tries = p.name + 1
+            if !yes { try_failed(mut w, i); return }
+            w.asked = if p.alone { Msg.Alone { row: i } } else { Msg.News }
+        }
+        .Take => {
+            if w.live.bits != 0 && w.live != p.rows { blame(mut w, REMADE) }
+            w.live = p.rows
+            w.cut &= ~mask(p.rows)
+            w.halted &= ~mask(p.rows)
+            if m.bug == .CapDropsRest { for i: u8 in 0..m.n { if waits(w, i) { drop(m, mut w, i) } } }
+        }
+        .Cancel => { w.turn = 0 }
+        .Yield | .Refused => blame(mut w, REFUSED)
+    }
+}
+
+fn next(mut w: World) -> Pending {
+    let p = w.first
+    w.first = w.second
+    w.second = w.third
+    w.third = nothing()
+    w.waiting -= 1
+    p
+}
+
+/// Asks the core and queues what it says. False when it says the turn may not start.
+fn ask(m: M, mut w: World, given: core.wakes.Event, seen: u8) -> bool {
+    let e = given
+    if m.bug == .CompactTakes && e.turn == .Compact { e.turn = .Owner }
+    let out = core.wakes.step(read(m, w, seen), e)
+    if out.actions.len() > 0 && out.actions[0].kind == .Yield { return false }
+    for i in 0..out.actions.len() {
+        if m.bug == .KeepsEmptyTurn && out.actions[i].kind == .Cancel { continue }
+        let p = pending(m, w, out.actions[i])
+        if p.kind == .Ask {
+            let now = w
+            now.saved |= if seen > count(w.saved) { bit(seen - 1) } else { 0 }
+            let lead = at(p.rows, 0)
+            if w.gone { blame(mut w, GONE) }
+            if waits_for(w) { blame(mut w, DOUBLE) }
+            if has(w.held, lead) { blame(mut w, STOPPED) }
+            // A core that forgets what it told asks too early as well; its own rule should name it.
+            if m.bug != .ForgetsTold && (!owed(m, now, lead) || !due(now, lead)) { blame(mut w, EARLY) }
+        }
+        if w.waiting == 0 { w.first = p } else if w.waiting == 1 { w.second = p } else { w.third = p }
+        w.waiting += 1
+    }
+    if m.bug == .StateLies { out.state.tries += 1 }
+    if m.bug is .Clean | .StateLies {
+        let after = w
+        while after.waiting > 0 {
+            let p = next(mut after)
+            carry(m, mut after, p, true)
+        }
+        if after.bad == 0 && read(m, after, seen) != out.state { blame(mut w, STATE) }
+    }
+    true
+}
+
+fn event(kind: core.wakes.Kind, turn: core.wakes.Turn) -> core.wakes.Event {
+    core.wakes.Event { kind, row: 0, wake: wake_of(6), turn }
+}
+
+/// Forgets what makes no difference any more, so that equal worlds are one state.
+fn tidy(m: M, mut w: World) {
+    if w.waiting > 0 { return }
+    for i: u8 in 0..m.n {
+        if waits(w, i) || has(mask(w.live), i) { continue }
+        w.ages &= ~(7u64 << (i * 3))
+        w.fails &= ~(3u32 << (i * 2))
+        w.held &= ~bit(i)
+        w.halted &= ~bit(i)
+    }
+    // Only "used before" counts for a number, and no message is on its way.
+    if m.bug != .SameName { w.tries = 0 }
+}
+
+/// The turn ends without an answer, and no run will continue it. `stopped`: somebody ended it.
+fn cut_turn(mut w: World, stopped: bool) {
+    let live = mask(w.live)
+    for i: u8 in 0..12 {
+        if !has(live, i) { continue }
+        if stopped { w.ages &= ~(7u64 << (i * 3)) } else { try_failed(mut w, i) }
+    }
+    if stopped { w.halted |= live } else { w.cut |= live }
+    w.live = empty()
+    w.turn = 0
+    w.resume = 0
+    if w.report == .Read { w.report = .Lost }
+}
+
+fn about(m: M, mut w: World, kind: core.wakes.Kind, i: u8) -> bool {
+    let e = event(kind, .Other)
+    e.row = i.to_u32()
+    e.wake = wake(w, i)
+    let n = count(w.saved)
+    ask(m, mut w, e, if kind == .News && i == n { n + 1 } else { n })
+}
+
+/// Turn `turn` starts, or makes its prompt again. `named`: the wake message that starts it.
+fn starts(m: M, mut w: World, turn: u8, named: Msg, again: bool) -> bool {
+    w.turn = turn
+    let e = event(.TurnStarts, match turn { 1 => .Owner, 2 => .Other, 3 => .News, 4 => .Alone, _ => .Compact })
+    if named is .Alone { row } { e.row = row.to_u32() }
+    if !ask(m, mut w, e, count(w.saved)) { return false }
+    if again { return true }
+    if turn is 3 | 4 && w.owner { blame(mut w, OWNER) }
+    let rows = if w.waiting > 0 && w.first.kind == .Take { w.first.rows } else { empty() }
+    judge(m, mut w, rows, named)
+    true
+}
+
+fn turn_for(msg: Msg) -> u8 { if msg == .News { T_NEWS } else { T_ALONE } }
+
+fn poisoned(m: M, w: World) -> bool {
+    for i: u8 in 0..m.n { if has(mask(w.live), i) && among(m.poison, kind(w, i)) { return true } }
+    false
+}
+
+/// The next age that changes anything for this news.
+fn older(m: M, w: World, i: u8) -> Option<u64> {
+    let a = wake(w, i)
+    for k: u64 in age(w, i) + 1..7 {
+        let s = AGES[k]
+        let short = !(a.asks || a.what is .Question | .Stalled | .Quiet)
+        if (s == 15 && short) || (s == 540 && a.what == .Completed && !a.asks) || (s == 1800 && (a.what == .Quiet || has(w.halted, i))) || (s == 120 && same_end(m, a)) ||
+            (s == PAUSES[fails(w, i)] && a.what != .Quiet) { return .Some(k) }
+    }
+    .None
+}
+
+/// Whether the outside or the server may do this now, without asking the core.
+fn may(m: M, w: World, act: Act) -> bool {
+    let free = w.waiting == 0
+    // A turn that starts holds the lock until its news is noted.
+    let open = free || w.turn == 0
+    let idle = free && w.turn == 0 && w.resume == 0 && !w.gone
+    match act {
+        .Tell => free && count(w.saved) < m.n && !(m.bug == .SourceTellsOnce && w.fired > count(w.saved))
+        .TellAgain { i } => free && w.left.again > 0 && has(w.saved, i)
+        .BotReads { i } => free && w.left.learn > 0 && has(w.saved, i)
+        .Look => free
+        .CarryOut => !free
+        .Refuse => !free && w.left.refuse > 0 && w.first.kind == .Ask
+        .Crash => w.left.crash > 0
+        .StartOwner => idle && w.owner
+        .StartOther => idle && w.other
+        .StartWake => idle && w.asked != .None
+        .StartOld => idle && w.old != .None && !w.stopped
+        .StartCompact => idle && w.left.compact > 0
+        .End => free && w.turn != 0 && !poisoned(m, w)
+        .Fail => free && w.turn != 0 && (w.left.fail > 0 || poisoned(m, w))
+        .Breaks => free && w.left.go_on > 0 && w.turn != 0 && w.turn != T_COMPACT
+        .GoesOn => free && w.resume != 0
+        .GivesUp => free && w.resume != 0
+        .Halt => free && w.left.halt > 0 && w.turn != 0
+        .Stop => open && w.left.stop > 0 && !w.stopped
+        .OwnerWrites => w.left.owner > 0 && !w.owner && !w.gone && !w.stopped
+        .OwnerReturns => w.stopped && !w.gone
+        .OtherWrites => w.left.other > 0 && !w.other && !w.gone
+        .Age { i } => waits(w, i) && older(m, w, i).is_some()
+        .WorkerReports => w.left.report > 0 && !w.gone && w.report is .None | .Lost
+        .MakeAgain => free && w.left.remake > 0 && w.turn != 0 && w.turn != T_COMPACT
+        .Archive => open && w.left.archive > 0 && !w.gone
+        .Unarchive => w.gone
+        .Move => w.left.move_ > 0 && !w.moved
+    }
+}
+
+/// Does what `may` allows. `.None`: the core has nothing to do, or does not let the turn start.
+pub fn go(m: M, was: World, act: Act) -> Option<World> {
+    let w = was
+    let ok = true
+    match act {
+        .Tell => {
+            let i = count(w.saved)
+            if m.bug == .SourceTellsOnce { w.fired = i + 1 }
+            ok = about(m, mut w, .News, i)
+        }
+        .TellAgain { i } => { w.left.again -= 1; ok = about(m, mut w, .News, i) }
+        .BotReads { i } => {
+            w.left.learn -= 1
+            w.learnt |= bit(i)
+            ok = about(m, mut w, .Learned, i)
+        }
+        .Look => { ok = ask(m, mut w, event(.Look, .Other), count(w.saved)) && w.waiting > 0 }
+        .CarryOut => {
+            let p = next(mut w)
+            carry(m, mut w, p, true)
+        }
+        .Refuse => {
+            w.left.refuse -= 1
+            let p = next(mut w)
+            carry(m, mut w, p, false)
+        }
+        .Crash => {
+            w.left.crash -= 1
+            w.first = nothing()
+            w.second = nothing()
+            w.third = nothing()
+            w.waiting = 0
+            if w.resume == 0 { cut_turn(mut w, false) }
+        }
+        .StartOwner => { w.owner = false; ok = starts(m, mut w, T_OWNER, .None, false) }
+        .StartOther => {
+            w.other = false
+            if w.report == .Queued { w.report = .Read }
+            ok = starts(m, mut w, T_OTHER, .None, false)
+        }
+        .StartWake => {
+            let named = w.asked
+            w.asked = .None
+            ok = starts(m, mut w, turn_for(named), named, false)
+        }
+        .StartOld => {
+            let named = w.old
+            w.old = .None
+            ok = starts(m, mut w, turn_for(named), named, false)
+        }
+        .StartCompact => { w.left.compact -= 1; ok = starts(m, mut w, T_COMPACT, .None, false) }
+        .End => {
+            let live = mask(w.live)
+            if w.turn is 3 | 4 && live == 0 { blame(mut w, EMPTY) }
+            if w.done & live != 0 { blame(mut w, TWICE) }
+            if w.report == .Read { w.report = .Told }
+            w.done |= live
+            w.live = empty()
+            w.turn = 0
+        }
+        .Fail => {
+            if !poisoned(m, w) { w.left.fail -= 1 }
+            cut_turn(mut w, false)
+        }
+        .Breaks => {
+            w.left.go_on -= 1
+            w.resume = w.turn
+            w.turn = 0
+        }
+        .GoesOn => {
+            let turn = w.resume
+            w.resume = 0
+            let again = w.live.bits != 0
+            if !starts(m, mut w, turn, .None, again) || (again && w.first.kind != .Take) { blame(mut w, REMADE) }
+        }
+        .GivesUp => cut_turn(mut w, false)
+        .Halt => { w.left.halt -= 1; cut_turn(mut w, true) }
+        .Stop => {
+            w.left.stop -= 1
+            cut_turn(mut w, true)
+            w.stopped = true
+            for i: u8 in 0..m.n { if waits(w, i) { w.held |= bit(i) } }
+            if w.asked != .None { w.old = w.asked; w.asked = .None }
+        }
+        .OwnerWrites => { w.left.owner -= 1; w.owner = true }
+        .OwnerReturns => { w.owner = true; w.stopped = false; w.held = 0 }
+        .OtherWrites => { w.left.other -= 1; w.other = true }
+        .Age { i } => { if older(m, w, i) is .Some(k) { w.ages = (w.ages & ~(7u64 << (i * 3))) | k << (i * 3) } }
+        .WorkerReports => { w.left.report -= 1; w.report = .Queued; w.other = true }
+        .MakeAgain => {
+            w.left.remake -= 1
+            let turn = w.turn
+            if !starts(m, mut w, turn, .None, true) || (w.live.bits != 0 && w.first.kind != .Take) { blame(mut w, REMADE) }
+        }
+        .Archive => {
+            w.left.archive -= 1
+            cut_turn(mut w, false)
+            w.gone = true
+        }
+        .Unarchive => { w.gone = false }
+        .Move => { w.left.move_ -= 1; w.moved = true }
+    }
+    tidy(m, mut w)
+    if ok { .Some(w) } else { .None }
+}
+
+const PLAIN: [Act; 25] = [
+    .Tell, .CarryOut, .Refuse, .Crash, .StartOwner, .StartOther, .StartWake, .StartOld, .StartCompact, .End, .Fail, .Breaks, .GoesOn, .GivesUp, .Halt, .Stop,
+    .OwnerWrites, .OwnerReturns, .OtherWrites, .Archive, .Unarchive, .Move, .MakeAgain, .WorkerReports, .Look,
+]
+
+pub fn all_acts(m: M, w: World, mut out: Vec<Act>) {
+    for a in PLAIN {
+        if !may(m, w, a) { continue }
+        if a is .Look | .StartWake | .StartOld && go(m, w, a).is_none() { continue }
+        out.push(a)
+    }
+    for i: u8 in 0..m.n {
+        if may(m, w, .TellAgain { i }) { out.push(.TellAgain { i }) }
+        if may(m, w, .BotReads { i }) { out.push(.BotReads { i }) }
+        if may(m, w, .Age { i }) { out.push(.Age { i }) }
+    }
+}
+
+pub fn fresh(m: M, kinds: u64) -> World {
+    World {
+        kinds, ages: 0, fails: 0, saved: 0, known: 0, learnt: 0, held: 0, done: 0, cut: 0, halted: 0, live: empty(), turn: 0, resume: 0, owner: false,
+        other: false, asked: .None, old: .None, tries: 0, stopped: false, gone: false, moved: false, fired: 0,
+        report: .None, waiting: 0, first: nothing(), second: nothing(), third: nothing(), left: m.left, bad: 0,
+    }
+}
+
+/// Some news is due, no wake message waits, and yet the regular pass sends none.
+fn sleeps(m: M, w: World) -> bool {
+    if w.waiting > 0 || w.gone || waits_for(w) { return false }
+    let some = false
+    for i: u8 in 0..m.n { if owed(m, w, i) && due(w, i) { some = true } }
+    some && go(m, w, .Look).is_none()
+}
+
+/// The Bot read what this news says: in a completed turn, by itself, in worker 1's report, or in
+/// other news that says all of it.
+fn is_told(m: M, w: World, i: u8) -> bool {
+    if has(w.done, i) || has_it(m, w, i) { return true }
+    for j: u8 in 0..m.n {
+        if j != i && has(w.saved, j) && says_all(wake(w, j), wake(w, i)) && (has(w.done, j) || has_it(m, w, j)) { return true }
+    }
+    false
+}
+
+impl verify.Named<Act> for M {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Tell => "news comes", .TellAgain { i } => "news ${i + 1} comes again", .BotReads { i } => "the Bot reads ${i + 1} itself",
+            .Look => "regular pass", .CarryOut => "server carries it out", .Refuse => "the thread refuses the message", .Crash => "server crashes",
+            .StartOwner => "the owner's turn starts", .StartOther => "another message's turn starts", .StartWake => "a wake turn starts",
+            .StartOld => "the wake message from before the Stop starts", .StartCompact => "a compaction starts", .End => "the turn completes",
+            .Fail => "the turn fails", .Breaks => "the turn breaks off and will be continued", .GoesOn => "another run continues the turn",
+            .GivesUp => "nothing continues the turn", .Halt => "another Bot stops the turn", .Stop => "the owner stops the Bot", .OwnerWrites => "the owner writes",
+            .OwnerReturns => "the owner writes again after a Stop", .OtherWrites => "another Bot writes", .Age { i } => "time passes for ${i + 1}",
+            .WorkerReports => "worker 1 sends its report", .MakeAgain => "the running turn makes its prompt again",
+            .Archive => "the Bot is archived", .Unarchive => "the Bot comes back", .Move => "the Bot takes the batch apart",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for M {
+    fn init(m: Self, mut out: Vec<World>) {
+        let total: u64 = 1
+        for _ in 0..m.n { total *= KINDS }
+        for story in 0..total {
+            let rest = story
+            let kinds: u64 = 0
+            let used = true
+            for i: u8 in 0..m.n {
+                if !among(m.kinds, rest % KINDS) { used = false }
+                kinds |= (rest % KINDS) << (i * 5)
+                rest /= KINDS
+            }
+            if used { out.push(fresh(m, kinds)) }
+        }
+    }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) { if w.bad == 0 { all_acts(m, w, mut out) } }
+    fn step(m: Self, w: World, a: Act) -> Option<World> { go(m, w, a) }
+    fn check(m: Self, w: World, mut bad: Vec<verify.FailureId>) {
+        if w.bad != 0 { bad.push(verify.FailureId.invariant("wakes", .Custom(RULES[w.bad].clone()))) }
+        if sleeps(m, w) { bad.push(verify.FailureId.invariant("wakes", .Custom(SLEEPS))) }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Pred { IsTold { i: u8 } }
+
+@derive(Copy, Eq)
+pub enum Law { Source, Server, Starts, Ends, Owner, Back, Time { i: u8 } }
+
+impl verify.Temporal<World, Act, Pred, Law> for M {
+    fn law(m: Self, a: Act) -> Option<Law> {
+        match a {
+            .Tell => .Some(.Source)
+            .Look | .CarryOut => .Some(.Server)
+            .StartOwner | .StartOther | .StartWake | .StartOld | .GoesOn => .Some(.Starts)
+            .End => .Some(.Ends)
+            .Fail if m.poison != 0 => .Some(.Ends)
+            .Age { i } => .Some(.Time { i })
+            .OwnerReturns => .Some(.Owner)
+            .Unarchive => .Some(.Back)
+            _ => .None
+        }
+    }
+    fn law_bit(_m: Self, law: Law) -> u8 {
+        match law { .Source => 0, .Server => 1, .Starts => 2, .Ends => 3, .Owner => 4, .Back => 5, .Time { i } => 6 + i }
+    }
+    fn holds(m: Self, p: Pred, w: World) -> bool {
+        match p {
+            .IsTold { i } => {
+                let a = wake(w, i)
+                is_told(m, w, i) || among(m.poison, kind(w, i)) || (!m.time && !(a.asks || a.what is .Question | .Stalled))
+            }
+        }
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for i: u8 in 0..m.n {
+            props.push(verify.Property.Eventually(Pred.IsTold { i }))
+            if m.time { fair.push(verify.Fairness.Weak { law: Law.Time { i } }) }
+        }
+        for law in [Law.Server, .Starts, .Ends, .Owner, .Back] { fair.push(verify.Fairness.Weak { law }) }
+        // The source tells again and again, so it meets a moment when the Bot's lock is free.
+        fair.push(verify.Fairness.Strong { law: Law.Source })
+    }
+}
+
+/// One line for a verdict: the counts of a proof, or the broken rule and the steps that break it.
+pub fn say(m: M, p: verify.Proof<Act>) -> str {
+    match p {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED states=${states} edges=${edges} depth=${depth}",
+        .Violated { id, witness, .. } => {
+            let out = "VIOLATED ${id.kind.text()}:"
+            let steps: Vec<Act> = []
+            let round: Vec<Act> = []
+            match witness {
+                .Trace { steps: t, .. } => { steps = t.clone() }
+                .Lasso { stem, cycle, .. } => { steps = stem.clone(); round = cycle.clone() }
+                _ => {}
+            }
+            for i in 0..steps.len() { out.push(" ${i + 1}) ${verify.Named.action_name(m, steps[i])}") }
+            if round.len() > 0 { out.push(" then forever:") }
+            for i in 0..round.len() { out.push(" ${verify.Named.action_name(m, round[i])}") }
+            out
+        }
+        .Bounded { states, .. } => "BOUNDED states=${states}",
+        .Unknown { detail, .. } => "UNKNOWN ${detail}",
+        _ => "OTHER",
+    }
+}
+
+/// How many states of the space show each thing the proofs are about.
+fn reached(m: M, space: verify.Space<World, Act, verify.Exact<M, World>>) -> [u64; 25] {
+    let n: [u64; 25] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for s in 0..space.states_len() {
+        let .Some(w) = space.get_cloned(s) else { continue }
+        let left = false
+        let covered = false
+        let late = false
+        let batch = false
+        let rested = false
+        let fresh_goes = false
+        let ripe = false
+        let stopped_goes = false
+        let rides_held = false
+        for i: u8 in 0..m.n {
+            let a = wake(w, i)
+            if waits(w, i) { left = true }
+            if has(w.known, i) && !has_it(m, w, i) { covered = true }
+            if waits(w, i) && a.what == .Completed && !a.asks && age(w, i) == 1 && !due(w, i) && w.turn == 0 { batch = true }
+            if waits(w, i) && fails(w, i) == 3 { rested = true }
+            if has(w.done, i) { fresh_goes = true }
+            if waits(w, i) && !has(w.held, i) && w.stopped { ripe = true }
+            if w.stopped && w.turn == T_NEWS && has(mask(w.live), i) { if has(w.held, i) { rides_held = true } else { stopped_goes = true } }
+            for j: u8 in 0..i { if has(w.saved, i) && a.worker != 0 && a.worker == wake(w, j).worker && a.run < wake(w, j).run && has(w.done, j) { late = true } }
+            if same_end(m, a) && has(w.known, i) && w.report == .Told { n[14] += 1 }
+            if same_end(m, a) && has(w.done, i) && w.report == .Lost { n[15] += 1 }
+            if same_end(m, a) && has(w.done, i) && w.report == .Queued { n[16] += 1 }
+        }
+        if w.turn == T_OWNER && w.live.bits != 0 { n[0] += 1 }
+        if w.turn == T_NEWS && w.owner { n[1] += 1 }
+        if w.asked != .None && w.owner && w.turn == 0 { n[2] += 1 }
+        if w.left.refuse < m.left.refuse && w.done != 0 { n[3] += 1 }
+        if w.cut != 0 { n[4] += 1 }
+        if w.left.crash < m.left.crash && w.done != 0 { n[5] += 1 }
+        if size(w.live) > 1 { n[6] += 1 }
+        if covered { n[7] += 1 }
+        if late { n[8] += 1 }
+        if w.held != 0 { n[9] += 1 }
+        if w.turn == T_COMPACT && left { n[10] += 1 }
+        if w.turn == T_ALONE && w.live.bits != 0 { n[11] += 1 }
+        if w.live.bits != 0 && left { n[12] += 1 }
+        if batch { n[13] += 1 }
+        if w.turn != 0 && w.turn != T_ALONE && w.turn != T_NEWS && w.asked != .None { n[17] += 1 }
+        if rested && fresh_goes { n[18] += 1 }
+        if ripe && stopped_goes { n[19] += 1 }
+        if stopped_goes { n[19] += 1 }
+        if stopped_goes && rides_held { n[20] += 1 }
+        if w.turn == T_OTHER && w.live.bits != 0 { n[21] += 1 }
+        if w.resume != 0 && w.live.bits != 0 { n[22] += 1 }
+        if w.resume == 0 && w.left.go_on < m.left.go_on && w.live.bits != 0 && w.turn != 0 { n[23] += 1 }
+        if w.halted & ~w.held != 0 { n[24] += 1 }
+    }
+    n
+}
+
+const SHOWS: [str; 25] = [
+    "news rides on the owner's turn", "the owner writes while a wake turn runs", "the owner writes before a queued wake turn starts",
+    "news told after a refused message", "news waits again after its turn was cut", "news told after a crash",
+    "two pieces of news in one message", "news dropped because an end says it", "an older end comes after a newer one was told",
+    "news waits after the owner's Stop", "news waits during a compaction", "news has its turn alone", "news stays behind a turn that runs",
+    "a finished worker waits for its batch", "an end dropped because a completed turn read the worker's report",
+    "an end told after the turn that read the report was cut", "an end told before its report comes again",
+    "a wake message waits behind a running turn", "news told next to news whose turn always fails",
+    "news that came after the owner's Stop has its turn", "held news rides on the turn of news that came after the Stop",
+    "news rides on another Bot's turn", "news waits in a turn that will be continued", "news in a turn after another one was continued",
+    "news waits after somebody else stopped its turn",
+]
+
+fn prove(name: str, m: M, needs_: [u8]) needs { std.test.Asserts } {
+    let sp = verify.spec<M, World, Act>(m)
+    let r = sp.try_explore(.{ name: name.clone(), max_states: .Some(12_000_000) })
+    dbg("${name} | safety | ${say(m, r.verdict)}")
+    r.verdict.assert_proved()
+    let live = sp.try_liveness(r.space, .{ name: name.clone() })
+    dbg("${name} | liveness | ${say(m, live)}")
+    live.assert_proved()
+    let n = reached(m, r.space)
+    for i in needs_ {
+        dbg("${name} | reached | ${SHOWS[i]}: ${n[i]} states")
+        assert n[i] > 0
+    }
+}
+
+fn kinds(list: [u8]) -> u32 {
+    let out: u32 = 0
+    for k in list { out |= 1u32 << k }
+    out
+}
+
+// Every order of the news below, with everything that may happen between any two steps.
+
+test "proof 1: a crash, a refused send and a failed turn, two of all 20 kinds" {
+    prove("faults", M { n: 2, kinds: ALL, left: .{ crash: 1, refuse: 1, fail: 1 } }, [3, 4, 5, 6, 7, 11])
+}
+
+test "proof 2: news that comes twice, the Bot reads for itself, a crash, two of all 20 kinds" {
+    prove("again", M { n: 2, kinds: ALL, left: .{ crash: 1, again: 1, learn: 1 } }, [5, 6, 7, 11])
+}
+
+test "proof 3: the owner writes and stops, another Bot writes, a crash" {
+    prove("people", M { n: 2, kinds: kinds([2, 5, 7, 8, 13]), left: .{ crash: 1, stop: 1, owner: 1, other: 1 } }, [0, 1, 2, 5, 9, 17, 19, 20, 21])
+}
+
+test "proof 4: three of 10 kinds in every order, a crash" {
+    prove("orders", M { n: 3, kinds: kinds([0, 1, 2, 3, 4, 7, 10, 13, 16, 17]), left: .{ crash: 1 } }, [5, 6, 7, 8, 11, 12, 13])
+}
+
+test "proof 5: a batch, its workers go on, it is taken apart, the Bot reads for itself" {
+    prove("batch", M { n: 3, kinds: kinds([1, 2, 4, 10, 13]), left: .{ move_: 1, learn: 1, again: 1 } }, [8, 12, 13])
+}
+
+test "proof 6: the Bot is archived and comes back" {
+    prove("archive", M { n: 2, kinds: ALL, left: .{ crash: 1, archive: 1, owner: 1 } }, [0, 4, 5])
+}
+
+test "proof 7: a question and a stall are told without waiting for any time to pass" {
+    prove("urgent", M { n: 3, kinds: kinds([0, 1, 5, 7, 12, 16, 19]), left: .{ crash: 1, owner: 1 }, time: false }, [0, 2, 5, 12])
+}
+
+test "proof 8: four of four kinds in every order, more than one message can carry" {
+    prove("size", M { n: 4, kinds: kinds([1, 3, 10, 11]), left: .{ owner: 1 } }, [0, 6, 8, 12, 13])
+}
+
+test "proof 9: a worker's own final report, read, cut and sent again, next to its end" {
+    prove("report", M { n: 2, kinds: kinds([0, 1, 2, 3, 9, 10, 17, 18]), left: .{ crash: 1, fail: 1, owner: 1, report: 2 } }, [0, 4, 14, 15, 16, 21])
+}
+
+test "proof 10: a delegated result that says the worker failed" {
+    prove("result", M { n: 2, kinds: kinds([0, 1, 2, 10, 18]), left: .{ crash: 1, fail: 1, stop: 1, report: 1 }, says: .Failed }, [4, 9, 14, 15])
+}
+
+test "proof 11: a report that asks what the end asks" {
+    prove("asking", M { n: 2, kinds: kinds([1, 2, 3, 17]), left: .{ crash: 1, fail: 1, owner: 1, report: 1 }, asks: true }, [0, 14, 15])
+}
+
+test "proof 12: news whose turn always fails holds nothing back, alone or in company" {
+    prove("poison", M { n: 3, kinds: kinds([2, 6, 7, 19]), left: .{ owner: 1 }, poison: kinds([6, 7, 19]) }, [0, 4, 11, 18])
+}
+
+test "proof 13: two failed turns and two refused messages" {
+    prove("failures", M { n: 2, kinds: kinds([1, 2, 3, 5, 6, 7, 10]), left: .{ crash: 1, refuse: 2, fail: 2 } }, [3, 4, 11])
+}
+
+test "proof 14: a prompt that is made twice, while the owner stops and writes" {
+    prove("remade", M { n: 3, kinds: kinds([1, 5, 10, 12]), left: .{ stop: 1, owner: 1, remake: 1 } }, [0, 6, 9, 19])
+}
+
+test "proof 15: a prompt that is made twice and cut off by the size" {
+    prove("cut", M { n: 4, kinds: kinds([0, 1, 8, 10]), left: .{ owner: 1, remake: 1 } }, [0, 6, 8, 12])
+}
+
+test "proof 16: the Bot compacts, before and after the owner's Stop" {
+    prove("compaction", M { n: 2, kinds: kinds([2, 5, 6, 7, 8, 13]), left: .{ crash: 1, stop: 1, compact: 2 } }, [5, 9, 10, 19])
+}
+
+test "proof 17: turns that another run continues, or nothing continues" {
+    prove("continued", M { n: 2, kinds: kinds([0, 1, 2, 7, 12]), left: .{ crash: 1, go_on: 2, owner: 1, report: 1 } }, [0, 4, 14, 15, 21, 22, 23])
+}
+
+test "proof 18: another Bot or the owner stops a turn" {
+    prove("halted", M { n: 2, kinds: kinds([2, 5, 7, 12]), left: .{ go_on: 1, halt: 1, stop: 1, owner: 1 } }, [0, 4, 9, 22, 24])
+}
+
+/// Proves the small world with the core as it is, then shows that the planted bug breaks it.
+fn catches(bug: Bug, n: u8, list: [u8], left: Left, rule: u8) needs { std.test.Asserts } {
+    caught(bug, M { n, kinds: kinds(list), left }, rule)
+}
+
+fn caught(bug: Bug, given: M, rule: u8) needs { std.test.Asserts } {
+    let m = given
+    assert verdict(m) is .Proved { .. }
+    m.bug = bug
+    let p = verdict(m)
+    dbg("planted ${bug} | ${say(m, p)}")
+    let kind: verify.FailureKind = if rule == LIVE { .Liveness } else if rule == ASLEEP { .Custom(SLEEPS) } else { .Custom(RULES[rule].clone()) }
+    verify.breaks("${bug}", p, kind: .Some(kind)).assert_caught()
+}
+
+const LIVE: u8 = 100
+const ASLEEP: u8 = 101
+const SLEEPS: str = "news is due and nobody asks for a turn"
+
+fn verdict(m: M) -> verify.Proof<Act> {
+    let sp = verify.spec<M, World, Act>(m)
+    let r = sp.try_explore(.{ name: "planted", max_states: .Some(2_000_000) })
+    if r.verdict is .Proved { .. } { sp.try_liveness(r.space, .{ name: "planted" }) } else { r.verdict }
+}
+
+test "planted: a worker's last message hides its failure" { catches(.ReportHidesEnd, 1, [2], .{ report: 1 }, LOST) }
+test "planted: a report counts as read before its turn completed" { catches(.ReportHandedOver, 1, [1], .{ report: 1, crash: 1 }, LOST) }
+test "planted: an end is told while its report is read" { catches(.ReportUnseen, 2, [1, 13], .{ report: 1 }, TWICE) }
+test "planted: news in a turn that failed counts as told" { catches(.SentIsTold, 1, [2], .{ fail: 1 }, ASLEEP) }
+test "planted: a refused message is sent again under its old name" { catches(.SameName, 1, [6], .{ refuse: 1 }, LIVE) }
+test "planted: news past the size counts as told" { catches(.CapDropsRest, 2, [2, 6, 11], .{}, LOST) }
+test "planted: a later end hides an earlier failed run" { catches(.EndHidesOtherRun, 2, [2, 3], .{}, LOST) }
+test "planted: a later reply hides an earlier one" { catches(.ReplyHidesReply, 2, [0, 13], .{}, LOST) }
+test "planted: a compaction takes the news" { catches(.CompactTakes, 1, [6], .{ compact: 1 }, COMPACT) }
+test "planted: a wake turn passes the owner" { catches(.PassesOwner, 1, [6], .{ owner: 1 }, OWNER) }
+test "planted: the source tells its news once" { catches(.SourceTellsOnce, 1, [12], .{ crash: 1 }, LIVE) }
+test "planted: a batch waits for a worker that has ended" { catches(.BatchNeverEnds, 2, [1, 4], .{}, ASLEEP) }
+test "planted: news from before the owner's Stop starts a turn" { catches(.IgnoresStop, 1, [6], .{ stop: 1 }, STOPPED) }
+test "planted: the owner's Stop holds back what comes later" { catches(.StopHoldsAll, 1, [2], .{ stop: 1 }, ASLEEP) }
+test "planted: a worker's newest end goes first" { catches(.NewestFirst, 2, [1, 3], .{}, ORDER) }
+test "planted: a message says its news backwards" { catches(.Backwards, 2, [0, 6], .{ owner: 1 }, CAME) }
+test "planted: a message says last what needs the Bot" { catches(.UrgentLast, 2, [6, 12], .{ owner: 1 }, URGENT) }
+test "planted: a turn takes only its first news" { catches(.LeavesSome, 2, [0, 6], .{}, BEHIND) }
+test "planted: a message has no size limit" { catches(.NoCap, 2, [2, 6], .{}, SIZE) }
+test "planted: nothing waits for company" { catches(.NoPatience, 1, [5], .{}, EARLY) }
+test "planted: nobody counts how often news failed" { caught(.NoFailures, M { n: 2, kinds: kinds([2, 7]), left: .{}, poison: kinds([7]) }, EARLY) }
+test "planted: the first row is asked for again and again" { caught(.FirstAlways, M { n: 2, kinds: kinds([2, 7]), left: .{}, poison: kinds([7]) }, LIVE) }
+test "planted: an archived Bot is asked" { catches(.AsksArchived, 1, [6], .{ archive: 1 }, GONE) }
+test "planted: a second wake message is sent" { catches(.AsksTwice, 1, [6], .{}, DOUBLE) }
+test "planted: a worker's failure rides on another Bot's turn" { catches(.OtherTakesAll, 2, [2, 6], .{ other: 1 }, OTHERS) }
+test "planted: a restart forgets what was told" { catches(.ForgetsTold, 1, [12], .{}, TWICE) }
+test "planted: news handed to a turn counts as told at once" { catches(.HandedIsTold, 1, [6], .{ remake: 1 }, REMADE) }
+test "planted: a turn that will be continued counts as cut" { catches(.ContinuedIsCut, 1, [12], .{ go_on: 1 }, EARLY) }
+test "planted: news of a stopped turn comes back at once" { catches(.StopIsForgotten, 1, [6], .{ halt: 1 }, EARLY) }
+test "planted: a wake turn with nothing to say still runs" { catches(.KeepsEmptyTurn, 1, [6], .{ owner: 1 }, EMPTY) }
+test "planted: the returned state is not what the actions make" { catches(.StateLies, 1, [6], .{}, STATE) }
+
+/// One long random history of 12 pieces of news, then only what is sure to happen, until all is told.
+fn history(bug: Bug, mut t: std.Tape) -> bool {
+    let m = M { n: 12, kinds: ALL, left: .{}, bug, asks: t.bool() }
+    let story: u64 = 0
+    for i: u64 in 0..12 { story |= t.pick(KINDS) << (i * 5) }
+    m.left = Left {
+        crash: t.pick(4).to_u8(), refuse: t.pick(4).to_u8(), fail: t.pick(6).to_u8(), stop: t.pick(3).to_u8(), owner: t.pick(4).to_u8(),
+        other: t.pick(4).to_u8(), compact: t.pick(3).to_u8(), again: t.pick(4).to_u8(), learn: t.pick(4).to_u8(),
+        archive: t.pick(2).to_u8(), move_: t.pick(2).to_u8(), remake: t.pick(3).to_u8(), report: t.pick(3).to_u8(), go_on: t.pick(3).to_u8(), halt: t.pick(2).to_u8(),
+    }
+    let w = fresh(m, story)
+    let wild = t.pick(300)
+    for at: u64 in 0..3000 {
+        let acts: Vec<Act> = []
+        all_acts(m, w, mut acts)
+        if at >= wild { acts.retain { a => verify.Temporal.law(m, a).is_some() } }
+        if acts.len() == 0 { break }
+        let .Some(then) = go(m, w, acts[t.pick(acts.len())]) else { return false }
+        w = then
+        if w.bad != 0 || sleeps(m, w) { return false }
+    }
+    for i: u8 in 0..12 { if !is_told(m, w, i) { return false } }
+    true
+}
+
+test "random: 12 pieces of news in long histories are each told once" {
+    let p = verify.check(.{ name: "random", seed: 20261224, trials: 20000 }) { mut t => history(.Clean, mut t) }
+    if p is .Sampled { accepted, .. } { dbg("random | ${accepted} histories of 12 pieces of news passed") }
+    p.assert_ok()
+}
+
+test "random: long histories catch a planted bug too" {
+    let p = verify.check(.{ name: "random-planted", seed: 7, trials: 300, shrink_replays: 32 }) { mut t => history(.NewestFirst, mut t) }
+    verify.breaks("NewestFirst", p, .{}).assert_caught()
+}
+
+// What the model leaves out: the exact numbers, and rows that an older server saved.
+
+fn news(what: core.wakes.What, worker: u32, run: u32, chars: u32) -> core.wakes.Wake {
+    core.wakes.Wake { what, asks: false, worker, run, chars, alone: false, known: false }
+}
+fn row(w: core.wakes.Wake, age_s: u32, failed: u32) -> core.wakes.Row { core.wakes.Row { wake: w, told: .No, held: false, failed, age_s } }
+fn bot(rows: Vec<core.wakes.Row>) -> core.wakes.State {
+    core.wakes.State { rows: rows.clone(), members: [], reports: [], owner_waits: false, asked: false, tries: 0, gone: false }
+}
+fn asks_now(s: core.wakes.State) -> bool {
+    for a in core.wakes.step(s, event(.Look, .Other)).actions { if a.kind == .Ask { return true } }
+    false
+}
+fn takes(s: core.wakes.State) -> Vec<u32> { core.wakes.step(s, event(.TurnStarts, .Owner)).actions[0].rows.clone() }
+
+// TABLE.md, row by row. The numbers are the rows of that table; what each line expects is written
+// from its words.
+
+fn tell(w: core.wakes.Wake, i: u32) -> core.wakes.Event { core.wakes.Event { kind: .News, row: i, wake: w, turn: .Other } }
+fn learn(i: u32) -> core.wakes.Event { core.wakes.Event { kind: .Learned, row: i, wake: wake_of(6), turn: .Other } }
+fn start(turn: core.wakes.Turn, i: u32) -> core.wakes.Event { core.wakes.Event { kind: .TurnStarts, row: i, wake: wake_of(6), turn } }
+fn look() -> core.wakes.Event { event(.Look, .Other) }
+fn does(kind: core.wakes.Do, rows: Vec<u32>) -> core.wakes.Action { core.wakes.Action { kind, rows: rows.clone(), name: 0, alone: false } }
+fn sends(i: u32, name: u32, alone: bool) -> core.wakes.Action { core.wakes.Action { kind: .Ask, rows: [i], name, alone } }
+fn asking(w: core.wakes.Wake) -> core.wakes.Wake { let a = w; a.asks = true; a }
+fn alone(w: core.wakes.Wake) -> core.wakes.Wake { let a = w; a.alone = true; a }
+fn known(w: core.wakes.Wake) -> core.wakes.Wake { let a = w; a.known = true; a }
+fn told(r: core.wakes.Row, by: core.wakes.Told) -> core.wakes.Row { let a = r; a.told = by; a }
+fn held(r: core.wakes.Row) -> core.wakes.Row { let a = r; a.held = true; a }
+fn reports(given: core.wakes.State, says: core.wakes.What, told: core.wakes.Told) -> core.wakes.State {
+    let s = given.clone()
+    s.reports.push(core.wakes.Report { worker: 1, run: 1, says, asks: false, told })
+    s
+}
+fn batch(given: core.wakes.State, other_runs: bool) -> core.wakes.State {
+    let s = given.clone()
+    s.members = [core.wakes.Member { worker: 1, batch: 1, runs: false }, core.wakes.Member { worker: 2, batch: 1, runs: other_runs }]
+    s
+}
+
+/// One line of the table: this event in this state gives these actions. After it `s` has these
+/// rows, a wake message waits exactly if one waited or was sent, and nothing else has changed.
+fn line(name: str, s: core.wakes.State, e: core.wakes.Event, wanted: Vec<core.wakes.Action>, rows: Vec<core.wakes.Row>) needs { std.test.Asserts } {
+    let after = s.clone()
+    after.rows = rows.clone()
+    for a in wanted { if a.kind == .Ask { after.asked = true; after.tries += 1 } }
+    let out = core.wakes.step(s, e)
+    if out.actions != wanted || out.state != after { dbg("row ${name}: ${std.json.encode(out)}") }
+    assert out.actions == wanted
+    assert out.state == after
+}
+
+test "TABLE.md, row by row: news comes" {
+    let progress = news(.Progress, 1, 1, 10)
+    let done = news(.Completed, 1, 1, 10)
+    let failed = news(.Failed, 1, 1, 10)
+    let stalled = news(.Stalled, 1, 1, 10)
+    line("1", bot([]), tell(failed, 0), [does(.Save, [0])], [row(failed, 0, 0)])
+    line("1 a question", bot([]), tell(asking(progress), 0), [does(.Save, [0]), sends(0, 0, false)], [row(asking(progress), 0, 0)])
+    line("2", bot([row(failed, 3, 0)]), tell(failed, 0), [], [row(failed, 3, 0)])
+    line("3", reports(bot([]), .Completed, .Completed), tell(done, 0), [does(.Save, [0]), does(.Forget, [0])], [row(known(done), 0, 0)])
+    line("3 a question the report leaves out", reports(bot([]), .Completed, .Completed), tell(asking(done), 0), [does(.Save, [0]), sends(0, 0, false)], [row(asking(done), 0, 0)])
+    line("3a", reports(bot([row(done, 9000, 0)]), .Completed, .Live), look(), [], [row(done, 9000, 0)])
+    line("3a its turn was cut", reports(bot([row(done, 15, 0)]), .Completed, .Cut), look(), [sends(0, 0, false)], [row(done, 15, 0)])
+    line("3a its turn was stopped", reports(bot([row(done, 15, 0)]), .Completed, .Stopped), look(), [sends(0, 0, false)], [row(done, 15, 0)])
+    line("3b", reports(bot([row(done, 119, 0)]), .Completed, .No), look(), [], [row(done, 119, 0)])
+    line("3b long enough", reports(bot([row(done, 120, 0)]), .Completed, .No), look(), [sends(0, 0, false)], [row(done, 120, 0)])
+    let both = reports(bot([row(asking(done), 0, 0)]), .Completed, .No)
+    both.reports[0].asks = true
+    line("3b a question", both, look(), [sends(0, 0, false)], [row(asking(done), 0, 0)])
+    line("4", reports(bot([]), .Completed, .Completed), tell(failed, 0), [does(.Save, [0])], [row(failed, 0, 0)])
+    line("4 known before", bot([]), tell(known(failed), 0), [does(.Save, [0])], [row(failed, 0, 0)])
+    line("5 an end, then its progress", bot([row(done, 3, 0)]), tell(progress, 1), [does(.Save, [1]), does(.Forget, [1])], [row(done, 3, 0), row(known(progress), 0, 0)])
+    line("5 progress and a stall, then the end", bot([row(progress, 3, 0), row(stalled, 0, 1)]), tell(done, 2), [does(.Save, [2]), does(.Forget, [0, 1])],
+        [row(known(progress), 3, 0), row(known(stalled), 0, 1), row(done, 0, 0)])
+    line("5 the same end again, told already", bot([told(row(failed, 3, 0), .Completed)]), tell(failed, 1), [does(.Save, [1]), does(.Forget, [1])],
+        [told(row(failed, 3, 0), .Completed), row(known(failed), 0, 0)])
+    line("5 the same end, now with a question", bot([row(done, 3, 0)]), tell(asking(done), 1), [does(.Save, [1]), does(.Forget, [0]), sends(1, 0, false)],
+        [row(known(done), 3, 0), row(asking(done), 0, 0)])
+    let later = news(.Progress, 1, 2, 10)
+    line("6 a later reply", bot([row(progress, 3, 0)]), tell(later, 1), [does(.Save, [1])], [row(progress, 3, 0), row(later, 0, 0)])
+    line("6 a second reply in one run", bot([row(progress, 3, 0)]), tell(progress, 1), [does(.Save, [1])], [row(progress, 3, 0), row(progress, 0, 0)])
+    for w in [progress, failed, stalled] {
+        let s = bot([row(w, 3, 0)])
+        s.asked = true
+        line("6 the end of a later run", s, tell(news(.Completed, 1, 2, 10), 1), [does(.Save, [1])], [row(w, 3, 0), row(news(.Completed, 1, 2, 10), 0, 0)])
+    }
+    line("6 another outcome", bot([row(done, 3, 0)]), tell(failed, 1), [does(.Save, [1])], [row(done, 3, 0), row(failed, 0, 0)])
+    line("6 another worker", bot([row(done, 3, 0)]), tell(news(.Progress, 2, 1, 10), 1), [does(.Save, [1])], [row(done, 3, 0), row(news(.Progress, 2, 1, 10), 0, 0)])
+    line("6 a reply that asks", bot([row(asking(done), 3, 0)]), tell(asking(progress), 1), [does(.Save, [1]), sends(0, 0, false)],
+        [row(asking(done), 3, 0), row(asking(progress), 0, 0)])
+    line("10 known when it comes", bot([]), tell(known(done), 0), [does(.Save, [0]), does(.Forget, [0])], [row(known(done), 0, 0)])
+    line("10", bot([row(done, 3, 0)]), learn(0), [does(.Forget, [0])], [row(known(done), 3, 0)])
+    for w in [failed, stalled, asking(done), news(.Stopped, 1, 1, 10), news(.Question, 1, 1, 10)] {
+        let s = bot([row(w, 3, 0)])
+        s.asked = true
+        line("10 it needs the Bot", s, learn(0), [], [row(w, 3, 0)])
+    }
+    line("10 told already", bot([told(row(done, 3, 0), .Completed)]), learn(0), [], [told(row(done, 3, 0), .Completed)])
+    line("28", bot([]), learn(0), [does(.Refused, [])], [])
+    line("28 news", bot([]), tell(done, 1), [does(.Refused, [])], [])
+}
+
+test "TABLE.md, row by row: when to ask for a turn" {
+    let done = news(.Completed, 1, 1, 10)
+    let failed = news(.Failed, 1, 1, 10)
+    let other = news(.News, 0, 0, 10)
+    let question = news(.Question, 2, 1, 10)
+    line("7", batch(bot([row(done, 539, 0)]), true), look(), [], [row(done, 539, 0)])
+    line("7 long enough", batch(bot([row(done, 540, 0)]), true), look(), [sends(0, 0, false)], [row(done, 540, 0)])
+    line("7 a failure does not wait", batch(bot([row(failed, 15, 0)]), true), look(), [sends(0, 0, false)], [row(failed, 15, 0)])
+    line("8", batch(bot([row(done, 15, 0)]), false), look(), [sends(0, 0, false)], [row(done, 15, 0)])
+    let itself = batch(bot([row(done, 15, 0)]), false)
+    itself.members[0].runs = true
+    line("8 it works again itself", itself, look(), [sends(0, 0, false)], [row(done, 15, 0)])
+    let strangers = batch(bot([row(done, 15, 0)]), true)
+    strangers.members[1].batch = 2
+    line("8 a worker of another batch works", strangers, look(), [sends(0, 0, false)], [row(done, 15, 0)])
+    let asked = bot([row(question, 0, 0)])
+    asked.asked = true
+    line("11 a wake message waits", asked, look(), [], [row(question, 0, 0)])
+    let gone = bot([row(question, 0, 0)])
+    gone.gone = true
+    line("11 archived", gone, look(), [], [row(question, 0, 0)])
+    let owner = bot([row(question, 0, 0)])
+    owner.owner_waits = true
+    line("11 the owner's message waits", owner, look(), [sends(0, 0, false)], [row(question, 0, 0)])
+    let again = bot([row(other, 15, 0)])
+    again.tries = 4
+    line("12", again, look(), [sends(0, 4, false)], [row(other, 15, 0)])
+    line("12a", bot([row(question, 0, 0)]), look(), [sends(0, 0, false)], [row(question, 0, 0)])
+    line("12a a stall", bot([row(news(.Stalled, 1, 1, 10), 0, 0)]), look(), [sends(0, 0, false)], [row(news(.Stalled, 1, 1, 10), 0, 0)])
+    line("12b", bot([row(failed, 14, 0)]), look(), [], [row(failed, 14, 0)])
+    line("12c", bot([row(news(.Quiet, 0, 0, 10), 1799, 0)]), look(), [], [row(news(.Quiet, 0, 0, 10), 1799, 0)])
+    line("12c long enough", bot([row(news(.Quiet, 0, 0, 10), 1800, 0)]), look(), [sends(0, 0, false)], [row(news(.Quiet, 0, 0, 10), 1800, 0)])
+    line("12d what needs the Bot", bot([row(other, 15, 0), row(failed, 15, 0)]), look(), [sends(1, 0, false)], [row(other, 15, 0), row(failed, 15, 0)])
+    line("12d what failed least", bot([row(failed, 900, 2), row(alone(other), 900, 1), row(other, 900, 0)]), look(), [sends(2, 0, false)],
+        [row(failed, 900, 2), row(alone(other), 900, 1), row(other, 900, 0)])
+    line("12d the first of equals", bot([row(other, 15, 0), row(other, 90, 0)]), look(), [sends(0, 0, false)], [row(other, 15, 0), row(other, 90, 0)])
+    line("13 and 23a", bot([row(question, 119, 1)]), look(), [], [row(question, 119, 1)])
+    line("13 and 23a, the pause is over", bot([told(row(question, 120, 1), .Cut)]), look(), [sends(0, 0, false)], [told(row(question, 120, 1), .Cut)])
+    line("23a, failed twice", bot([row(question, 240, 2)]), look(), [sends(0, 0, true)], [row(question, 240, 2)])
+    line("23", bot([told(row(question, 1799, 0), .Stopped)]), look(), [], [told(row(question, 1799, 0), .Stopped)])
+    line("23 long enough", bot([told(row(question, 1800, 0), .Stopped)]), look(), [sends(0, 0, false)], [told(row(question, 1800, 0), .Stopped)])
+    line("23b", bot([told(row(question, 9000, 1), .Live)]), look(), [], [told(row(question, 9000, 1), .Live)])
+    line("22", bot([told(row(question, 900, 0), .Completed)]), look(), [], [told(row(question, 900, 0), .Completed)])
+    line("25", bot([row(alone(other), 15, 0)]), look(), [sends(0, 0, true)], [row(alone(other), 15, 0)])
+    line("26", bot([held(row(question, 900, 0))]), look(), [], [held(row(question, 900, 0))])
+    line("26 news that comes after the Stop", bot([held(row(question, 900, 0)), row(failed, 15, 0)]), look(), [sends(1, 0, false)],
+        [held(row(question, 900, 0)), row(failed, 15, 0)])
+}
+
+/// A turn that starts and takes these rows, and nothing else changes.
+fn takes_only(name: str, s: core.wakes.State, e: core.wakes.Event, taken: Vec<u32>) needs { std.test.Asserts } {
+    let rows = s.rows.clone()
+    for i in taken { rows[i].told = .Live }
+    line(name, s, e, if taken.len() == 0 { [] } else { [does(.Take, taken)] }, rows)
+}
+
+test "TABLE.md, row by row: a turn starts" {
+    let done = news(.Completed, 1, 1, 10)
+    let failed = news(.Failed, 1, 2, 10)
+    let other = news(.News, 0, 0, 10)
+    let question = news(.Question, 2, 1, 10)
+    takes_only("9", bot([row(news(.Completed, 1, 2, 10), 0, 0), row(done, 0, 0)]), start(.News, 0), [1, 0])
+    let mixed = bot([row(other, 0, 0), row(alone(other), 0, 0), row(failed, 0, 1), row(other, 0, 2), held(row(question, 0, 0)), row(done, 0, 0)])
+    takes_only("14", mixed, start(.Owner, 0), [5, 2, 4, 0])
+    takes_only("14a", mixed, start(.Other, 0), [0])
+    takes_only("14a the rest about that worker", bot([row(failed, 0, 0), row(news(.Completed, 1, 3, 10), 0, 0)]), start(.Other, 0), [])
+    takes_only("14a a workflow's question, next to other news", bot([row(asking(other), 0, 0), row(other, 0, 0)]), start(.Other, 0), [1])
+    takes_only("14a another worker", bot([row(failed, 0, 0), row(news(.Completed, 2, 3, 10), 0, 0)]), start(.Other, 0), [1])
+    for w in [failed, question, news(.Stopped, 1, 1, 10), news(.Stalled, 1, 1, 10), asking(done)] { takes_only("14a", bot([row(w, 0, 0)]), start(.Other, 0), []) }
+    let late = bot([row(done, 900, 0), row(failed, 0, 0)])
+    takes_only("14, one report of the end waits and one is read", reports(reports(late, .Completed, .No), .Completed, .Live), start(.Owner, 0), [1])
+    takes_only("14, one report of the end is read and one waits", reports(reports(late, .Completed, .Live), .Completed, .No), start(.Owner, 0), [1])
+    takes_only("14, a report of the end waits", reports(bot([row(done, 0, 0), row(failed, 0, 0)]), .Completed, .No), start(.Owner, 0), [1])
+    takes_only("15", mixed, start(.News, 0), [5, 2, 4, 0])
+    let long = bot([row(news(.News, 0, 0, 60_000), 0, 0), row(news(.News, 0, 0, 40_001), 0, 0), row(other, 0, 0)])
+    takes_only("16", long, start(.News, 0), [0])
+    let waits = bot([row(failed, 0, 0)])
+    waits.owner_waits = true
+    line("18", waits, start(.News, 0), [does(.Yield, [])], [row(failed, 0, 0)])
+    line("18 alone", waits, start(.Alone, 0), [does(.Yield, [])], [row(failed, 0, 0)])
+    line("19", bot([told(row(failed, 0, 0), .Completed)]), start(.News, 0), [does(.Cancel, [])], [told(row(failed, 0, 0), .Completed)])
+    line("19 only what the Stop holds", bot([held(row(failed, 0, 0))]), start(.News, 0), [does(.Cancel, [])], [held(row(failed, 0, 0))])
+    line("19 alone, held", bot([held(row(alone(other), 0, 0))]), start(.Alone, 0), [does(.Cancel, [])], [held(row(alone(other), 0, 0))])
+    line("20", bot([row(failed, 900, 0)]), start(.Compact, 0), [], [row(failed, 900, 0)])
+    let running = bot([told(row(other, 0, 0), .Live), row(failed, 0, 0), told(row(question, 0, 0), .Live)])
+    running.owner_waits = true
+    takes_only("21", running, start(.News, 0), [2, 0])
+    takes_only("23, on any turn before that", bot([told(row(other, 0, 0), .Stopped)]), start(.Owner, 0), [0])
+    takes_only("25", bot([row(alone(other), 0, 0), row(alone(other), 0, 0), row(failed, 0, 0)]), start(.Alone, 1), [1])
+    line("25 a row that does not go alone", bot([row(failed, 0, 0)]), start(.Alone, 0), [does(.Cancel, [])], [row(failed, 0, 0)])
+    takes_only("23a, failed twice", bot([row(failed, 0, 0), row(other, 0, 2)]), start(.Alone, 1), [1])
+    takes_only("26", bot([held(row(question, 0, 0)), row(failed, 0, 0)]), start(.News, 0), [0, 1])
+}
+
+/// The only row of `s` starts a turn at that second and not one second before.
+fn starts_at(given: core.wakes.State, second: u32) -> bool {
+    let s = given.clone()
+    s.rows[0].age_s = second
+    let now = asks_now(s)
+    if second == 0 { return now }
+    s.rows[0].age_s = second - 1
+    now && !asks_now(s)
+}
+
+test "each wait and each pause ends at its second" {
+    let failed = news(.Failed, 1, 1, 10)
+    let done = news(.Completed, 1, 1, 10)
+    let question = news(.Question, 1, 1, 10)
+    assert starts_at(bot([row(question, 0, 0)]), 0)
+    assert starts_at(bot([row(news(.Stalled, 1, 1, 10), 0, 0)]), 0)
+    assert starts_at(bot([row(failed, 0, 0)]), 15)
+    assert starts_at(bot([row(news(.Quiet, 0, 0, 10), 0, 0)]), 1800)
+    let batch = bot([row(done, 0, 0)])
+    batch.members = [core.wakes.Member { worker: 1, batch: 1, runs: true }, core.wakes.Member { worker: 2, batch: 1, runs: true }]
+    assert starts_at(batch, 540)
+    let reported = bot([row(done, 0, 0)])
+    reported.reports = [core.wakes.Report { worker: 1, run: 1, says: .Completed, asks: false, told: .No }]
+    assert starts_at(reported, 120)
+    for (times, second) in [(1u32, 120u32), (2, 240), (3, 480), (4, 960), (5, 1920), (6, 3840), (7, 7680), (8, 14_400), (std.u32.MAX, 14_400)] {
+        assert starts_at(bot([row(question, 0, times)]), second)
+    }
+}
+
+test "a message is full at 100,000 characters, and longer news still goes, alone" {
+    assert takes(bot([row(news(.News, 0, 0, 60_000), 0, 0), row(news(.News, 0, 0, 40_000), 0, 0)])) == [0, 1]
+    assert takes(bot([row(news(.News, 0, 0, 60_000), 0, 0), row(news(.News, 0, 0, 40_001), 0, 0)])) == [0]
+    assert takes(bot([row(news(.News, 0, 0, 200_000), 0, 0), row(news(.News, 0, 0, 1), 0, 0)])) == [0]
+}
+
+test "a prompt says first what needs the Bot, and a worker's runs in their order, also when it is made again" {
+    let s = bot([
+        row(news(.News, 0, 0, 10), 0, 0), row(news(.Stopped, 1, 7, 10), 0, 0), row(news(.Completed, 1, 6, 10), 0, 0), row(news(.Question, 2, 1, 10), 0, 0),
+        row(news(.News, 0, 0, 10), 0, 0),
+    ])
+    let first = core.wakes.step(s, event(.TurnStarts, .Owner))
+    assert first.actions[0].rows == [2, 1, 3, 0, 4]
+    assert core.wakes.step(first.state, event(.TurnStarts, .Owner)).actions[0].rows == [2, 1, 3, 0, 4]
+}
+
+test "of two rows with the same end that an older server saved, the first stays" {
+    let end = news(.Failed, 1, 5, 10)
+    let out = core.wakes.step(bot([row(end, 0, 0), row(end, 0, 0)]), event(.Look, .Other))
+    assert out.actions.len() == 1 && out.actions[0].kind == .Forget && out.actions[0].rows == [1]
+    assert !out.state.rows[0].wake.known
+}
+
+test "ends that name no worker never hide each other" {
+    let end = news(.Completed, 0, 0, 10)
+    assert core.wakes.step(bot([row(end, 0, 0), row(end, 0, 0)]), event(.Look, .Other)).actions.len() == 0
+}
+
+test "an event that does not fit is refused, not a crash" {
+    let e = event(.Learned, .Other)
+    e.row = 3
+    assert core.wakes.step(bot([]), e).actions[0].kind == .Refused
+    e.row = 0
+    assert core.wakes.step(bot([]), e).actions[0].kind == .Refused
+    e.kind = .News
+    e.row = 3
+    assert core.wakes.step(bot([]), e).actions[0].kind == .Refused
+    let alone = event(.TurnStarts, .Alone)
+    alone.row = std.u32.MAX
+    assert core.wakes.step(bot([]), alone).actions[0].kind == .Cancel
+}
+
+test "the largest numbers do not overflow" {
+    let big = std.u32.MAX
+    let s = bot([row(news(.Question, 2, 1, big), big, 0), row(news(.Question, 2, 1, big), big, 0)])
+    s.tries = big
+    assert core.wakes.step(s, event(.Look, .Other)).state.tries == big
+    assert takes(s) == [0]
+}
+
+test "the JSON that TypeScript reads and writes" {
+    let e = event(.News, .Other)
+    e.wake = wake_of(12)
+    let out = core.wakes.step(bot([]), e)
+    let text = std.json.encode(out)
+    dbg("json | event | ${std.json.encode(e)}")
+    dbg("json | step | ${text}")
+    assert out.actions.len() == 2 && out.actions[0].kind == .Save && out.actions[1].kind == .Ask
+    assert std.json.decode<core.wakes.Step>(text)? == out
+}

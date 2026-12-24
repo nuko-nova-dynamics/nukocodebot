@@ -13,6 +13,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderTurnId,
   type ServerProvider,
   type ServerSettings,
   ThreadId,
@@ -161,6 +162,7 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
       failureClass: "provider_error" | "transport_error" = "provider_error",
       runId?: string,
       code: string | null = null,
+      wasTaken = true,
     ) =>
       Effect.gen(function* () {
         const runs = (yield* orchestrator.getThreadProjection(threadId)).runs;
@@ -175,6 +177,27 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
               occurredAt: now,
               payload: { ...run, status, completedAt: now },
             },
+            ...(wasTaken && run.providerThreadId !== null && run.rootNodeId !== null
+              ? [
+                  {
+                    id: EventId.make(`turn:${run.id}`),
+                    type: "provider-turn.updated" as const,
+                    threadId,
+                    occurredAt: now,
+                    payload: {
+                      id: ProviderTurnId.make(`turn:${run.id}`),
+                      providerThreadId: run.providerThreadId,
+                      nodeId: run.rootNodeId,
+                      runAttemptId: run.activeAttemptId,
+                      nativeTurnRef: null,
+                      ordinal: run.ordinal,
+                      status,
+                      startedAt: now,
+                      completedAt: now,
+                    },
+                  },
+                ]
+              : []),
             ...(status === "failed"
               ? [
                   {
@@ -237,7 +260,7 @@ it.effect(
         Effect.provide(registry(signIn)),
       );
       yield* send;
-      const failed = yield* end("failed");
+      const failed = yield* end("failed", "provider_error", undefined, null, false);
       // Pre-start domain event failure also triggers backup failover once.
       const failedRun = (yield* state).runs.find((run) => run.id === failed.id)!;
       yield* joined(
@@ -251,7 +274,7 @@ it.effect(
       const retried = yield* state;
       const retry = retried.runs.at(-1)!;
       assert.lengthOf(retried.runs, 2);
-      assert.equal(retry.manualContinuationOfRunId, failed.id);
+      assert.equal(retry.userMessageId, failed.userMessageId);
       const continuation = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
         (message) => message.id === retry.userMessageId,
       );
@@ -770,7 +793,7 @@ it.effect("moves the queue on once the backup's turn finishes", () =>
     const queueHeld = state.pipe(
       Effect.map(({ runs }) => runs.find((run) => run.userMessageId === queuedId)?.queueHeld),
     );
-    assert.isTrue(yield* queueHeld);
+    assert.notStrictEqual(yield* queueHeld, true);
     const retry = (yield* state).runs.find((run) => run.manualContinuationOfRunId === failed.id)!;
     yield* end("completed", "provider_error", retry.id);
     yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
@@ -778,15 +801,9 @@ it.effect("moves the queue on once the backup's turn finishes", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("keeps a message Alex held when a card's answer continues on the backup", () =>
+it.effect("sends on what Alex held, oldest first, once he answers a card", () =>
   Effect.gen(function* () {
-    const { orchestrator, projections, threadId, end, state } = yield* setup(
-      "thread:backup-card",
-      backup,
-    );
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
-      Effect.provide(registry({ signedIn: false })),
-    );
+    const { orchestrator, threadId, end, state } = yield* setup("thread:held-card", undefined);
     yield* orchestrator.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`wake:${threadId}`),
@@ -838,15 +855,9 @@ it.effect("keeps a message Alex held when a card's answer continues on the backu
       createdBy: "user",
       creationSource: "web",
     });
-    const answer = (yield* state).runs.find((run) => run.userMessageId === answerId)!;
-    const failed = yield* end("failed", "provider_error", answer.id);
-    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
-    const retry = (yield* state).runs.find((run) => run.manualContinuationOfRunId === failed.id)!;
-    yield* end("completed", "provider_error", retry.id);
-    yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
     const heldNow = (yield* state).runs.find((run) => run.userMessageId === heldId)!;
-    assert.strictEqual(heldNow.status, "queued");
-    assert.isTrue(heldNow.queueHeld);
+    assert.notStrictEqual(heldNow.queueHeld, true);
+    assert.notStrictEqual(heldNow.status, "queued");
   }).pipe(Effect.provide(layerTest)),
 );
 

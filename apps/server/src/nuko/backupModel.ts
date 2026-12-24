@@ -181,6 +181,7 @@ type Projections = Pick<
 export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
   projections: Projections,
   dispatch: Dispatch,
+  decided?: (threadId: ThreadId, runId: OrchestrationV2Run["id"]) => Effect.Effect<void>,
 ) {
   const registry = yield* Effect.serviceOption(ProviderRegistry);
   const settings = yield* Effect.serviceOption(ServerSettingsService);
@@ -206,7 +207,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       nukoOnBackupSince: since,
     });
 
-  const retryOnBackup = Effect.fn("Nuko.retryOnBackup")(function* (
+  const tryBackup = Effect.fn("Nuko.retryOnBackup")(function* (
     threadId: ThreadId,
     runId: OrchestrationV2Run["id"],
   ) {
@@ -288,6 +289,8 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       trouble,
     });
   });
+  const retryOnBackup = (threadId: ThreadId, runId: OrchestrationV2Run["id"]) =>
+    tryBackup(threadId, runId).pipe(Effect.ensuring(decided?.(threadId, runId) ?? Effect.void));
 
   /** Takes a Bot on its backup back to its main model when that can answer; true if it did. */
   const returnToMain = Effect.fn("Nuko.returnToMain")(function* (

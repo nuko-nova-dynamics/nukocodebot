@@ -14,7 +14,6 @@ import { nukoSendChoice } from "../../sendChoice.ts";
 import { NUKO_RELAYED } from "../../usageLimitSend.ts";
 import {
   answers,
-  assertGroupPostRefused,
   assertNotSent,
   assertSent,
   backgroundWorkReports,
@@ -123,14 +122,14 @@ describe("a message sent now", () => {
   it.effect.each([
     ["question", Provider.userInputRequest(reader, { id: "request:which-day" })],
     ["approval", Provider.approvalRequest(reader, { id: "request:may-i" })],
-  ] as const)("#276 is refused while the Bot waits for the owner's %s", ([what, waits]) =>
+  ] as const)("#276 waits while the Bot waits for the owner's %s, and says so", ([what, waits]) =>
     story(
       what,
       works,
       Story.emit(waits),
-      assertNotSent(sender, reader, text, SEND_NOW, /Nothing was sent/u),
-      Story.projection(reader, ({ messages }) =>
-        assert.isFalse(messages.some((message) => message.text.includes(text))),
+      sendsNow("queued", /waits on their answer/u),
+      Story.projection(reader, ({ runs }) =>
+        assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "owner" }),
       ),
     ),
   );
@@ -200,7 +199,7 @@ describe("a message sent now", () => {
     ),
   );
 
-  it.effect("#276 comes after the turn that a restart cut, and says so", () =>
+  it.effect("#276 joins the turn that a restart cut once it goes on, and says so", () =>
     Story.make({
       name: "resuming",
       openEnded: true,
@@ -223,9 +222,11 @@ describe("a message sent now", () => {
         sendsNow("queued", /restart cut/u),
         Story.advance("1 minute"),
         Story.turnStarts(reader, /Continue where you left off/),
+        isRead,
         answers(reader, "Built."),
-        Story.turnStarts(reader, /changed to Friday/),
-        Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "running")),
+        Story.projection(reader, ({ runs }) =>
+          assert.isFalse(runs.some((run) => run.status === "queued")),
+        ),
       ),
     ),
   );
@@ -249,13 +250,15 @@ describe("a message sent now", () => {
     ),
   );
 
-  it.effect("#276 from a group is refused while the Bot waits for the owner's approval", () =>
+  it.effect("#276 from a group waits while the Bot waits for the owner's approval", () =>
     story(
       "group-approval",
       works,
       Story.emit(Provider.approvalRequest(reader, { id: "request:may-i" })),
-      assertGroupPostRefused(sender, reader, /Nothing was sent/u),
-      Story.projection(reader, ({ runs }) => assert.lengthOf(runs, 1)),
+      postsToGroup(sender, reader, "Who is in?", SEND_NOW),
+      Story.projection(reader, ({ runs }) =>
+        assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "owner" }),
+      ),
     ),
   );
 
@@ -464,7 +467,10 @@ describe("a message for a Bot at its usage limit", () => {
       }),
     );
   const hall = Thread.ref("bot-hall");
-  const refused = assertNotSent(sender, reader, text, SEND_NOW, /Nothing was sent.*usage limit/su);
+  const waitsForTheReset = [
+    sendsNow("queued", /runs once the limit resets/u),
+    Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "queued")),
+  ];
   const assertStarts = () => [
     sendsNow("started", /started a turn/u),
     Story.turnStarts(reader, /changed to Friday/),
@@ -480,33 +486,29 @@ describe("a message for a Bot at its usage limit", () => {
     ),
   );
 
-  it.effect("#296 is refused when nothing would start the Bot again", () =>
-    assertAtLimit(
-      "limit-stays",
-      false,
-      refused,
-      Story.projection(reader, ({ messages }) =>
-        assert.isFalse(messages.some((message) => message.text.includes(text))),
-      ),
-    ),
+  it.effect("#296 waits for the reset, and says so, when the thread does not go on by itself", () =>
+    assertAtLimit("limit-stays", false, waitsForTheReset),
   );
 
-  it.effect("#296 waits when a linked machine relayed it, since its sender cannot be told", () =>
+  it.effect("#296 runs at the reset when a linked machine relayed it", () =>
     assertAtLimit(
       "limit-relayed",
       false,
       arrivesFromALinkedMachine("RELAYED", { id: `${NUKO_RELAYED}one` }),
       Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "queued")),
-      Story.advance("2 days"),
-      Story.when(Thread.send(reader, "Are you back?")),
-      Story.turnStarts(reader, /Are you back/),
-      answers(reader, "Yes."),
+      Story.advance("2 hours"),
       Story.turnStarts(reader, /RELAYED/),
     ),
   );
 
-  it.effect("#296 goes out as usual once the reset has passed", () =>
-    assertAtLimit("limit-passed", false, refused, Story.advance("1 hour"), assertStarts()),
+  it.effect("#296 goes out by itself once the reset has passed", () =>
+    assertAtLimit(
+      "limit-passed",
+      false,
+      waitsForTheReset,
+      Story.advance("1 hour"),
+      Story.turnStarts(reader, /changed to Friday/),
+    ),
   );
 
   it.effect("#296 goes out as usual once the provider has worked again", () =>
@@ -548,12 +550,13 @@ describe("a message for a Bot at its usage limit", () => {
   );
 
   it.effect(
-    "#296 is not refused when it is an answer that a linked Bot's turn sends by itself",
+    "#296 runs at the reset when it is an answer that a linked Bot's turn sends by itself",
     () =>
       assertAtLimit(
         "limit-automatic-answer",
         false,
         arrivesFromALinkedMachine("ANSWER", { id: "message:answer", nukoAutoBotReply: true }),
+        Story.advance("2 hours"),
         Story.turnStarts(reader, /ANSWER/),
       ),
   );

@@ -1,0 +1,358 @@
+namespace core.wakes
+
+/// How long news waits for company before it starts a turn of its own, in seconds.
+pub const SOON_S: u32 = 15
+/// How long a finished worker waits for the rest of its batch.
+pub const BATCH_S: u32 = 540
+/// How long news that can wait stays for the next turn before it starts one.
+pub const LATER_S: u32 = 1800
+/// How long an end waits for a message in the queue that says the same.
+pub const REPORT_S: u32 = 120
+/// The pause after the first failed try with a row. It doubles with each one, up to the longest.
+pub const PAUSE_S: u32 = 120
+pub const LONGEST_PAUSE_S: u32 = 14_400
+/// How long news of a turn that somebody stopped waits at least, before it starts one.
+pub const STOPPED_S: u32 = 1800
+/// After this many failed tries a row goes alone, so that it cannot break the turn of other news.
+pub const SHARED_TRIES: u32 = 2
+/// How many characters of news one turn takes. A single longer one still goes, alone.
+pub const TURN_CHARS: u32 = 100_000
+
+/// What a piece of news is. `Completed`, `Failed` and `Stopped` end a worker's run. `Stalled`: the
+/// server noticed that a run does nothing.
+@derive(std.Json, Copy, Eq, Hash, Show)
+pub enum What { Progress, Stalled, Completed, Failed, Stopped, Question, News, Quiet }
+
+/// The turn that carried a text, as the run table says it. A turn that a later run continues, or
+/// will continue, is `Live`; only the end of its last run counts. `Stopped`: by a person or a Bot.
+@derive(std.Json, Copy, Eq, Hash, Show)
+pub enum Told { No, Live, Completed, Cut, Stopped }
+
+/// Whose message starts the turn. `News` and `Alone` are our own wake message.
+@derive(std.Json, Copy, Eq, Hash, Show)
+pub enum Turn { Owner, Other, News, Alone, Compact }
+
+/// `worker` and `run` are 0 when the news is about no worker. `run` counts up per worker. `asks`:
+/// its text asks the Bot something. `alone`: only a turn of its own can carry it, as a report
+/// another session holds. `known`: the Bot has it already by its own reading or doing.
+@derive(std.Json, Copy, Eq, Hash, Show)
+@std.Json(deny_unknown_fields: true)
+pub struct Wake {
+    pub what: What
+    pub asks: bool
+    pub worker: u32
+    pub run: u32
+    pub chars: u32
+    pub alone: bool
+    pub known: bool
+}
+
+/// One saved piece of news. `wake.known` on a row means it is dropped for good. `held`: it was
+/// saved before the owner's last Stop, and the owner has written nothing since. `failed`: how many
+/// turns that carried it were `Cut`, and how many wake messages sent for it were refused. `age_s`:
+/// the time since it was saved or since the last turn or message for it ended so, whichever is later.
+@derive(std.Json, Copy, Eq, Hash, Show)
+@std.Json(deny_unknown_fields: true)
+pub struct Row {
+    pub wake: Wake
+    pub told: Told
+    pub held: bool
+    pub failed: u32
+    pub age_s: u32
+}
+
+/// A worker of a batch watch, and whether it works now.
+@derive(std.Json, Copy, Eq, Hash, Show)
+@std.Json(deny_unknown_fields: true)
+pub struct Member {
+    pub worker: u32
+    pub batch: u32
+    pub runs: bool
+}
+
+/// A message that says how a worker's run ended: one the worker marked as the final report of
+/// that run (`says` is `Completed`), or a delegated result. `told`: the run that carried it.
+@derive(std.Json, Copy, Eq, Hash, Show)
+@std.Json(deny_unknown_fields: true)
+pub struct Report {
+    pub worker: u32
+    pub run: u32
+    pub says: What
+    pub asks: bool
+    pub told: Told
+}
+
+/// `rows` in the order they were saved. `owner_waits`: a message of the owner is in the queue.
+/// `asked`: a wake message is in the queue and will start by itself. Neither counts the message
+/// that starts now. `tries`: how many wake messages were ever sent, refused ones too. `gone`:
+/// archived or deleted.
+@derive(std.Json, Eq, Hash)
+@std.Json(deny_unknown_fields: true)
+pub struct State {
+    pub rows: Vec<Row>
+    pub members: Vec<Member>
+    pub reports: Vec<Report>
+    pub owner_waits: bool
+    pub asked: bool
+    pub tries: u32
+    pub gone: bool
+}
+
+/// `News`: `wake` arrived; `row` is its row when its key is saved already, else `rows.len()`.
+/// `Learned`: the Bot has `row` already. `TurnStarts`: `turn` starts now and its prompt is made;
+/// for `Alone`, `row` is the row its wake message names. `Look`: a fact changed, or the regular pass.
+@derive(std.Json, Copy, Eq, Hash, Show)
+pub enum Kind { News, Learned, TurnStarts, Look }
+
+@derive(std.Json, Copy, Eq, Hash, Show)
+@std.Json(deny_unknown_fields: true)
+pub struct Event {
+    pub kind: Kind
+    pub row: u32
+    pub wake: Wake
+    pub turn: Turn
+}
+
+/// `Save`: write the news as a row. `Forget`: mark `rows` as known. `Ask`: send the wake message
+/// numbered `name`; it names the one row in `rows`, and its turn takes only that row if `alone`.
+/// `Take`: note this turn on `rows` and put their texts in its prompt, in that order. `Cancel`: the
+/// wake message has nothing left to say. `Yield`: this turn may not start now. `Refused`: the event
+/// does not fit the state.
+@derive(std.Json, Copy, Eq, Hash, Show)
+pub enum Do { Save, Forget, Ask, Take, Cancel, Yield, Refused }
+
+@derive(std.Json, Eq, Hash)
+pub struct Action {
+    pub kind: Do
+    pub rows: Vec<u32>
+    pub name: u32
+    pub alone: bool
+}
+
+@derive(std.Json, Eq, Hash)
+pub struct Step {
+    pub state: State
+    pub actions: Vec<Action>
+}
+
+priv fn act(kind: Do, move rows: Vec<u32>) -> Action { Action { kind, rows, name: 0, alone: false } }
+
+priv fn is_end(w: Wake) -> bool { w.what is .Completed | .Failed | .Stopped }
+
+/// News the Bot reads first. Its own reading never drops it, and it never rides on another Bot's
+/// turn, whose answer goes to that Bot and not to the owner.
+priv fn needs_bot(w: Wake) -> bool { w.asks || w.what is .Stalled | .Failed | .Stopped | .Question }
+
+/// Whether `end` says everything `w` said: only the end of the same run does.
+priv fn covers(end: Wake, w: Wake) -> bool {
+    if w.worker == 0 || end.worker != w.worker || end.run != w.run || !is_end(end) { return false }
+    if is_end(w) { return end.what == w.what && (end.asks || !w.asks) }
+    w.what is .Progress | .Stalled && !w.asks
+}
+
+/// Of two rows that say the same, the one saved first stays.
+priv fn covered(s: State, i: u64) -> bool {
+    let w = s.rows[i].wake
+    for j in 0..s.rows.len() {
+        let other = s.rows[j].wake
+        if j != i && covers(other, w) && (j < i || !covers(w, other)) { return true }
+    }
+    false
+}
+
+/// A row waits until a turn that carried it completed. A turn that was cut or stopped told nothing.
+priv fn waits(r: Row) -> bool { !r.wake.known && r.told is .No | .Cut | .Stopped }
+
+/// What became of a report that says everything this news says.
+priv enum Said { No, Queued, Reading, Yes }
+
+priv fn said(s: State, w: Wake) -> Said {
+    let best = Said.No
+    for r in s.reports {
+        if r.worker != w.worker || r.run != w.run || r.says != w.what || (w.asks && !r.asks) { continue }
+        match r.told {
+            .Completed => return .Yes
+            .Live => { best = .Reading }
+            .No => { if best is .No { best = .Queued } }
+            .Cut | .Stopped => {}
+        }
+    }
+    best
+}
+
+/// Whether a turn may carry this row now. While a report of the same end is on its way to the
+/// Bot, the row stays back, a question excepted; a report nobody has read soon enough counts for
+/// nothing.
+priv fn open(s: State, r: Row) -> bool {
+    waits(r) && (match said(s, r.wake) {
+        .No => true
+        .Queued => r.wake.asks || r.age_s >= REPORT_S
+        .Reading | .Yes => false
+    })
+}
+
+priv fn goes_alone(r: Row) -> bool { r.wake.alone || r.failed >= SHARED_TRIES }
+
+priv fn batch_runs(s: State, worker: u32) -> bool {
+    for m in s.members {
+        if m.worker != worker { continue }
+        for other in s.members {
+            if other.batch == m.batch && other.worker != worker && other.runs { return true }
+        }
+    }
+    false
+}
+
+priv fn pause_s(failed: u32) -> u32 {
+    if failed == 0 { return 0 }
+    let pause = PAUSE_S
+    for _ in 1..failed {
+        if pause >= LONGEST_PAUSE_S { break }
+        pause *= 2
+    }
+    if pause > LONGEST_PAUSE_S { LONGEST_PAUSE_S } else { pause }
+}
+
+/// Whether this row starts a turn now.
+priv fn due(s: State, r: Row) -> bool {
+    let patience: u32 = if r.wake.asks { 0 } else {
+        match r.wake.what {
+            .Question | .Stalled => 0
+            .Quiet => LATER_S
+            .Completed if batch_runs(s, r.wake.worker) => BATCH_S
+            _ => SOON_S
+        }
+    }
+    open(s, r) && !r.held && r.age_s >= patience && r.age_s >= pause_s(r.failed) && (r.told != .Stopped || r.age_s >= STOPPED_S)
+}
+
+/// `pool` in the order the Bot reads it: what needs it first, then as it came. News about one
+/// worker never overtakes older news about that worker, also when the size cuts the list off. The
+/// rows before such a cut, ordered again, keep their order.
+priv fn in_order(s: State, pool: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for first in [true, false] {
+        for i in pool {
+            if needs_bot(s.rows[i].wake) != first { continue }
+            while !out.contains(i) {
+                let oldest = i
+                for j in pool {
+                    let w = s.rows[j].wake
+                    let o = s.rows[oldest].wake
+                    if w.worker != o.worker || out.contains(j) { continue }
+                    if w.run < o.run || (w.run == o.run && needs_bot(w) && !needs_bot(o)) { oldest = j }
+                }
+                out.push(oldest)
+            }
+        }
+    }
+    out
+}
+
+/// Drops what the Bot has by now, then asks for a turn when a row is due. The row that failed
+/// least goes first, so that one whose turn always fails holds nothing back.
+priv fn look(move s: State, move actions: Vec<Action>, move dropped: Vec<u32>) -> Step {
+    for i in 0..s.rows.len() {
+        if waits(s.rows[i]) && (said(s, s.rows[i].wake) is .Yes || covered(s, i)) {
+            s.rows[i].wake.known = true
+            dropped.push(i.to_u32())
+        }
+    }
+    if dropped.len() > 0 { actions.push(act(.Forget, dropped)) }
+    if s.asked || s.gone { return Step { state: s, actions } }
+    let next: Option<u32> = .None
+    for first in [true, false] {
+        for i in 0..s.rows.len() {
+            let r = s.rows[i]
+            if needs_bot(r.wake) != first || !due(s, r) { continue }
+            if next is .Some(best) { if r.failed >= s.rows[best].failed { continue } }
+            next = .Some(i.to_u32())
+        }
+    }
+    if next is .Some(i) {
+        let a = act(.Ask, [i])
+        a.name = s.tries
+        a.alone = goes_alone(s.rows[i])
+        actions.push(a)
+        s.asked = true
+        s.tries = s.tries.saturating_add(1)
+    }
+    Step { state: s, actions }
+}
+
+priv fn refused(move s: State) -> Step { Step { state: s, actions: [act(.Refused, [])] } }
+
+priv fn news(move s: State, e: Event) -> Step {
+    let n = s.rows.len()
+    if e.row > n { return refused(s) }
+    if e.row < n { return look(s, [], []) }
+    let w = e.wake
+    w.known = w.known && !needs_bot(w)
+    s.rows.push(Row { wake: w, told: .No, held: false, failed: 0, age_s: 0 })
+    look(s, [act(.Save, [e.row])], if w.known { [e.row] } else { [] })
+}
+
+priv fn learned(move s: State, e: Event) -> Step {
+    if e.row >= s.rows.len() { return refused(s) }
+    let r = s.rows[e.row]
+    if !waits(r) || needs_bot(r.wake) { return look(s, [], []) }
+    s.rows[e.row].wake.known = true
+    look(s, [], [e.row])
+}
+
+/// The rows this new turn may carry, in the order they were saved.
+priv fn rides(s: State, e: Event) -> Vec<u32> {
+    let pool: Vec<u32> = []
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
+        if !open(s, r) || goes_alone(r) != (e.turn == .Alone) { continue }
+        if e.turn != .Alone || i.to_u32() == e.row { pool.push(i.to_u32()) }
+    }
+    if e.turn != .Other { return pool }
+    // What needs the Bot waits for a turn of its own, and so does the rest about that worker.
+    let out: Vec<u32> = []
+    for i in pool {
+        let w = s.rows[i].wake
+        let stays = needs_bot(w)
+        for j in pool { if w.worker != 0 && s.rows[j].wake.worker == w.worker && needs_bot(s.rows[j].wake) { stays = true } }
+        if !stays { out.push(i) }
+    }
+    out
+}
+
+priv fn starts(move s: State, e: Event) -> Step {
+    if e.turn == .Compact { return Step { state: s, actions: [] } }
+    // A prompt that is made again for the same turn says the same, in the same order.
+    let pool: Vec<u32> = []
+    for i in 0..s.rows.len() { if s.rows[i].told == .Live { pool.push(i.to_u32()) } }
+    if pool.len() == 0 {
+        let ours = e.turn is .News | .Alone
+        if ours && s.owner_waits { return Step { state: s, actions: [act(.Yield, [])] } }
+        pool = rides(s, e)
+        let wanted = false
+        for i in pool { if !s.rows[i].held { wanted = true } }
+        if ours && !wanted { return Step { state: s, actions: [act(.Cancel, [])] } }
+    }
+    let take: Vec<u32> = []
+    let used: u32 = 0
+    for i in in_order(s, pool) {
+        used = used.saturating_add(s.rows[i].wake.chars)
+        if take.len() > 0 && used > TURN_CHARS { break }
+        take.push(i)
+    }
+    if take.len() == 0 { return Step { state: s, actions: [] } }
+    for i in take { s.rows[i].told = .Live }
+    Step { state: s, actions: [act(.Take, take)] }
+}
+
+/// The caller rebuilds `s` from its tables before every call and holds the Bot's lock until the
+/// actions are carried out, in order.
+pub fn step(s: State, e: Event) -> Step {
+    let next = s.clone()
+    match e.kind {
+        .News => news(next, e)
+        .Learned => learned(next, e)
+        .TurnStarts => starts(next, e)
+        .Look => look(next, [], [])
+    }
+}

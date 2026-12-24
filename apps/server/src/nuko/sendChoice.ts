@@ -236,8 +236,9 @@ const WAITS = {
   resuming: "A restart cut the current turn. That turn goes on first, then this runs.",
   limit: "The agent is at its usage limit. This runs once the limit resets.",
   owner:
-    "The running turn is the user's or waits on their answer. This runs after it, in the order of the queue.",
-  other: "The running turn is about something else, so this gets a turn of its own after it.",
+    "The running turn is the user's or waits on their answer. This waits in line, and the agent reads it as soon as it can take it.",
+  other:
+    "The running turn is about something else. This waits in line, and the agent reads it as soon as it can take it.",
   turn: "The agent takes no messages in this turn. This runs after it.",
 } as const satisfies Record<NonNullable<OrchestrationV2Run["nukoWaitsFor"]>, string>;
 

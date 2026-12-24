@@ -1,0 +1,2474 @@
+namespace core.work
+
+// The outside world for the three machines of work.blood: Bot turns, the owner, workers, the clock,
+// crashes. Every decision is the shipped `card_step`, `job_step` or `routine_step`.
+
+// ---- Shared by the three models -------------------------------------------------------------
+
+/// One message in a Bot's thread. A second send under the same name changes nothing. `Resting`: it
+/// goes with the Bot's next turn and starts none.
+@derive(Copy, Eq, Hash, Show)
+pub enum Msg { None, Queued, Resting, InTurn, Taken, Dead }
+
+fn seen_of(m: Msg) -> Seen {
+    match m { .None => .Missing, .Queued | .Resting | .InTurn => .Waiting, .Taken => .Taken, .Dead => .Dead }
+}
+
+/// How often the outside may misbehave. The proof covers every order of these.
+@derive(Copy, Eq, Hash)
+pub struct Trouble { fails: u8, stops: u8, crashes: u8, doubles: u8 }
+
+const TRIES: u64 = 5
+
+fn result_line<A: Show>(p: verify.Proof<A>) -> str {
+    match p {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED states=$states edges=$edges depth=$depth",
+        .Proved { .. } => "PROVED",
+        .Bounded { states, .. } => "BOUNDED states=$states",
+        .Sampled { accepted, .. } => "SAMPLED histories=$accepted",
+        .Unknown { detail, .. } => "UNKNOWN $detail",
+        .Violated { id, detail, witness, .. } => {
+            let out = "VIOLATED ${id.text()}: "
+            match witness {
+                .Trace { steps, .. } => { for a in steps { out.push("$a; ") } }
+                .Lasso { stem, cycle, .. } => {
+                    for a in stem { out.push("$a; ") }
+                    out.push("| forever: ")
+                    for a in cycle { out.push("$a; ") }
+                }
+                _ => { out.push(detail) }
+            }
+            out
+        }
+    }
+}
+
+fn bad_if(mut bad: Vec<verify.FailureId>, yes: bool, what: str) {
+    if yes { bad.push(verify.FailureId.invariant("work", .Custom(what.clone()))) }
+}
+
+@derive(Copy, Eq)
+pub struct Law { bit: u8 }
+
+// ---- Cards ----------------------------------------------------------------------------------
+
+const CARDS: u64 = 4
+const BOTS: u64 = 2
+
+@derive(Copy, Eq, Hash)
+pub struct Thread { turn: bool, held: bool, gone: bool }
+
+@derive(Copy, Eq, Hash)
+pub struct CardLook { card: u32, ear: u32, look: Look }
+
+@derive(Eq, Hash)
+pub struct CardWorld {
+    core: Cards
+    bots: [Thread; 2]
+    /// By card, ear and attempt.
+    msgs: [Msg; 40]
+    /// Read by the server and not applied yet.
+    flight: Option<CardLook>
+    /// Written down by the server and not carried out yet.
+    todo: Option<CardDo>
+    /// A slow or doubled fact and a doubled send, which may arrive at any later time.
+    late_look: Option<CardLook>
+    late_do: Option<CardDo>
+    shown: [u8; 4]
+    picks: [u8; 4]
+    insisted: bool
+    lost_ask: bool
+    lost_answer: bool
+    twice: bool
+    chief_late: bool
+    /// Notices that the ending does not arrive which reached the owner, by card and ear.
+    late_shown: [bool; 8]
+    asks: u8
+    answers: u8
+    ends: u8
+    trouble: Trouble
+}
+
+@derive(Copy, Eq, Show)
+pub enum CardAct {
+    Ask { bot: u8, ask: u8, insists: bool }
+    Stands { card: u8 }
+    GivesWay { card: u8 }
+    ChiefDone { card: u8 }
+    Answer { card: u8, by: By, pick: u8 }
+    Close { card: u8, by: By }
+    Read { card: u8, ear: u8 }
+    Apply { again: bool }
+    Carry { again: bool }
+    ApplyLate, CarryLate
+    /// The fact was read and is slow: others are applied before it.
+    Slow
+    Crash
+    TurnStart { bot: u8 }
+    /// A turn that something else started.
+    OtherTurn { bot: u8 }
+    TurnEnd { bot: u8 }
+    TurnFail { bot: u8 }
+    Stop { bot: u8 }
+    Write { bot: u8 }
+    Delete { bot: u8 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CardBug {
+    Clean, SubjectHeldForAsker, SecondCard, SecondAnswerCounts, SentIsHeard, NewNameEachSend, LateLookCounts,
+    ClosingIsSilent, ChiefAnswersLate, ShownTwice, SameWordsHeld, LateOnce, ClosingWakes,
+}
+
+@derive(Copy)
+pub struct CardM { bug: CardBug, chief: bool, check: bool, deletes: bool, asks: u8, answers: u8, ends: u8, trouble: Trouble }
+
+fn slot(card: u32, ear: u32, attempt: u32) -> u64 {
+    card.to_u64() * 2 * TRIES + ear.to_u64() * TRIES + attempt.to_u64()
+}
+
+/// The shipped step, or one planted mistake around it.
+fn cards_with(bug: CardBug, s: Cards, e: CardEvent) -> CardStep {
+    let r = card_step(s, e)
+    match bug {
+        .SubjectHeldForAsker => {
+            // Today: BotChatService.ts calls any answered card about the item "already answered".
+            if e is .Ask { bot, item, .. } {
+                for i in 0..s.cards.len() {
+                    if s.cards[i].item != item || s.cards[i].place != .Answered { continue }
+                    for ear in s.cards[i].ears {
+                        if ear.bot == bot && ear.heard { return CardStep { state: s.clone(), actions: [.Heard { card: i.to_u32() }] } }
+                    }
+                }
+            }
+        }
+        .SecondCard => {
+            if e is .Ask { bot, item, ask, insists, .. } && r.actions[0] is .Joined { .. } {
+                let c = s.clone()
+                let n = c.cards.len().to_u32()
+                c.cards.push(Card { item, ask, place: .Owner, by: .Nobody, pick: 0, chief: false, ears: [Ear { bot, heard: false, tries: 0 }] })
+                return CardStep { state: c, actions: [if insists { .Nothing } else { .Show { card: n } }] }
+            }
+        }
+        .SecondAnswerCounts => {
+            if e is .Answer { card, pick, .. } && r.actions[0] is .Already { .. } && s.cards[card.to_u64()].place == .Answered {
+                r.state.cards[card.to_u64()].pick = pick
+                r.actions = [.Accepted { card }]
+            }
+        }
+        .SentIsHeard => {
+            // Today: workerRunTold.ts takes a sent message for a heard one.
+            if r.actions[0] is .Tell { card, ear, .. } { r.state.cards[card.to_u64()].ears[ear.to_u64()].heard = true }
+        }
+        .NewNameEachSend => {
+            if r.actions[0] is .Tell { card, ear, .. } && s.cards[card.to_u64()].ears[ear.to_u64()].tries < 2 {
+                r.state.cards[card.to_u64()].ears[ear.to_u64()].tries += 1
+            }
+        }
+        .LateLookCounts => {
+            if e is .LookAt { card, ear, look } && look.seen == .Dead {
+                let now = s.cards[card.to_u64()].ears[ear.to_u64()]
+                if !now.heard && look.attempt != now.tries && now.tries < 3 {
+                    r.state.cards[card.to_u64()].ears[ear.to_u64()].tries = now.tries + 1
+                }
+            }
+        }
+        .ClosingIsSilent => {
+            // Today: questions.ts ends the wait of the other Bots without a word.
+            if e is .Close { card, .. } {
+                for i in 0..r.state.cards[card.to_u64()].ears.len() { r.state.cards[card.to_u64()].ears[i].heard = true }
+            }
+        }
+        .ChiefAnswersLate => {
+            if e is .Answer { card, by, pick } && by == .Chief && s.cards[card.to_u64()].place == .Owner {
+                return card_step(s, .Answer { card, by: .Owner, pick })
+            }
+        }
+        .SameWordsHeld => {
+            if e is .Ask { bot, item, ask, .. } && r.actions[0] is .Show { .. } {
+                for i in 0..s.cards.len() {
+                    let c = s.cards.view_of()[i].clone()
+                    if c.item != item || c.ask != ask || c.place != .Answered { continue }
+                    for ear in c.ears { if ear.bot == bot && ear.heard { return CardStep { state: s.clone(), actions: [.Heard { card: i.to_u32() }] } } }
+                }
+            }
+        }
+        .LateOnce => {
+            if e is .LookAt { card, ear, .. } && r.actions[0] is .Late { .. } && s.cards[card.to_u64()].ears[ear.to_u64()].tries >= 3 { r.actions = [.Nothing] }
+        }
+        .ClosingWakes => {
+            if r.actions[0] is .Tell { card, ear, attempt, way: how } && how == .Later { r.actions = [.Tell { card, ear, attempt, way: .Next }] }
+        }
+        .ShownTwice => {
+            if e is .ChiefDone { card } && r.actions[0] is .Refused && s.cards[card.to_u64()].place == .Owner {
+                r.actions = [.Show { card }]
+            }
+        }
+        .Clean => {}
+    }
+    r
+}
+
+fn card_feed(m: CardM, mut w: CardWorld, e: CardEvent) -> CardDo {
+    let r = cards_with(m.bug, w.core, e)
+    w.core = r.state.clone()
+    let act = r.actions[0]
+    // Shown and accepted are written with the state, so no crash comes between.
+    if act is .Show { card } && w.shown[card.to_u64()] < 2 { w.shown[card.to_u64()] += 1 }
+    act
+}
+
+fn card_send(mut w: CardWorld, act: CardDo) {
+    if act is .Tell { card, ear, attempt, way: how } {
+        let i = slot(card, ear, attempt)
+        let b = w.core.cards[card.to_u64()].ears[ear.to_u64()].bot.to_u64()
+        if w.msgs[i] == .None && !w.bots[b].gone {
+            w.msgs[i] = if how == .Later { .Resting } else if how == .Join && w.bots[b].turn { .InTurn } else { .Queued }
+        }
+    }
+    if act is .Late { card, ear } { w.late_shown[card.to_u64() * 2 + ear.to_u64()] = true }
+}
+
+fn card_heard(w: CardWorld, card: u64, ear: u64) -> u8 {
+    let n: u8 = 0
+    for t in 0..TRIES { if w.msgs[(card * 2 + ear) * TRIES + t] == .Taken { n += 1 } }
+    n
+}
+
+fn bot_msgs(mut w: CardWorld, bot: u8, from: Msg, to: Msg) -> bool {
+    let any = false
+    for c in 0..w.core.cards.len() {
+        for e in 0..w.core.cards[c].ears.len() {
+            if w.core.cards[c].ears[e].bot != bot.to_u32() { continue }
+            for t in 0..TRIES {
+                let i = (c * 2 + e) * TRIES + t
+                if w.msgs[i] == from {
+                    w.msgs[i] = to
+                    any = true
+                }
+            }
+        }
+    }
+    any
+}
+
+fn has_msg(w: CardWorld, bot: u64, at: Msg) -> bool {
+    let copy = w.clone()
+    bot_msgs(mut copy, bot.to_u8(), at, at)
+}
+
+fn judge_ask(mut w: CardWorld, bot: u32, ask: u32, insists: bool, before: u64, act: CardDo) {
+    // A Bot that insists gets a card with these very words, or a new one.
+    if insists && act is .Open { card } && w.core.cards[card.to_u64()].ask != ask { w.lost_ask = true }
+    if insists && act is .Joined { card } && w.core.cards[card.to_u64()].ask != ask { w.lost_ask = true }
+    let good = match act {
+        .Heard { card } => {
+            let c = card.to_u64()
+            let had = false
+            for e in 0..w.core.cards[c].ears.len() {
+                if w.core.cards[c].ears[e].bot == bot && card_heard(w, c, e) > 0 { had = true }
+            }
+            had && w.core.cards[c].ask == ask && !insists
+        }
+        .Open { card } => w.core.cards[card.to_u64()].place != .Closed && w.core.cards[card.to_u64()].place != .Answered
+        .Joined { card } => {
+            let c = card.to_u64()
+            let waits = false
+            for e in 0..w.core.cards[c].ears.len() {
+                if w.core.cards[c].ears[e].bot == bot && !w.core.cards[c].ears[e].heard { waits = true }
+            }
+            waits
+        }
+        .Show { .. } | .Review { .. } | .Check { .. } => w.core.cards.len() == before + 1
+        _ => false
+    }
+    if !good { w.lost_ask = true }
+}
+
+impl verify.Model<CardWorld, CardAct> for CardM {
+    fn init(m: Self, mut out: Vec<CardWorld>) {
+        let idle = Thread { turn: false, held: false, gone: false }
+        out.push(CardWorld { core: Cards { cards: [] }, bots: [idle, idle], msgs: [Msg.None; 40], flight: .None, todo: .None, late_look: .None, late_do: .None,
+            shown: [0, 0, 0, 0], picks: [0, 0, 0, 0], insisted: false, lost_ask: false, lost_answer: false, twice: false,
+            chief_late: false, late_shown: [false; 8], asks: m.asks, answers: m.answers, ends: m.ends, trouble: m.trouble })
+    }
+
+    fn actions(m: Self, w: CardWorld, mut out: Vec<CardAct>) {
+        let n = w.core.cards.len()
+        if w.asks > 0 && n < CARDS {
+            for b: u8 in 0..2 {
+                if w.bots[b.to_u64()].gone { continue }
+                for q: u8 in 1..3 {
+                    out.push(.Ask { bot: b, ask: q, insists: false })
+                    out.push(.Ask { bot: b, ask: q, insists: true })
+                }
+            }
+        }
+        for c in 0..n {
+            let k = c.to_u8()
+            let card = w.core.cards.view_of()[c].clone()
+            if card.place == .Checking { out.push(.Stands { card: k }) }
+            if m.check && card.open() && card.place != .Elsewhere { out.push(.GivesWay { card: k }) }
+            if card.chief { out.push(.ChiefDone { card: k }) }
+            if w.answers > 0 {
+                out.push(.Answer { card: k, by: .Owner, pick: 1 })
+                out.push(.Answer { card: k, by: .Owner, pick: 2 })
+                if m.chief { out.push(.Answer { card: k, by: .Chief, pick: 2 }) }
+            }
+            if w.ends > 0 {
+                out.push(.Close { card: k, by: .Owner })
+                out.push(.Close { card: k, by: .Bot })
+                out.push(.Close { card: k, by: .Expired })
+            }
+            if w.flight.is_none() && w.todo.is_none() && !card.open() {
+                for e in 0..card.ears.len() {
+                    if !card.ears[e].heard { out.push(.Read { card: k, ear: e.to_u8() }) }
+                }
+            }
+        }
+        if w.flight.is_some() && w.todo.is_none() {
+            out.push(.Apply { again: false })
+            if w.trouble.doubles > 0 {
+                out.push(.Apply { again: true })
+                if w.late_look.is_none() { out.push(.Slow) }
+            }
+        }
+        if w.todo.is_some() {
+            out.push(.Carry { again: false })
+            if w.trouble.doubles > 0 { out.push(.Carry { again: true }) }
+        }
+        if w.late_look.is_some() { out.push(.ApplyLate) }
+        if w.late_do.is_some() { out.push(.CarryLate) }
+        if w.trouble.crashes > 0 && (w.flight.is_some() || w.todo.is_some()) { out.push(.Crash) }
+        for b in 0..BOTS {
+            let k = b.to_u8()
+            let t = w.bots[b]
+            if t.gone { continue }
+            if !t.turn && !t.held {
+                if has_msg(w, b, .Queued) { out.push(.TurnStart { bot: k }) }
+                else if has_msg(w, b, .Resting) { out.push(.OtherTurn { bot: k }) }
+            }
+            if t.turn {
+                out.push(.TurnEnd { bot: k })
+                if w.trouble.fails > 0 { out.push(.TurnFail { bot: k }) }
+                if w.trouble.stops > 0 { out.push(.Stop { bot: k }) }
+            }
+            if t.held { out.push(.Write { bot: k }) }
+            if m.deletes && b == 1 { out.push(.Delete { bot: k }) }
+        }
+    }
+
+    fn step(m: Self, w0: CardWorld, a: CardAct) -> Option<CardWorld> {
+        let w = w0.clone()
+        match a {
+            .Ask { bot, ask, insists } => {
+                w.asks -= 1
+                if insists { w.insisted = true }
+                let before = w.core.cards.len()
+                let act = card_feed(m, mut w, .Ask { bot: bot.to_u32(), item: 1, ask: ask.to_u32(), insists, chief: m.chief, check: m.check })
+                judge_ask(mut w, bot.to_u32(), ask.to_u32(), insists, before, act)
+            }
+            .Stands { card } => { let _ = card_feed(m, mut w, .Stands { card: card.to_u32() }) }
+            .GivesWay { card } => { let _ = card_feed(m, mut w, .GivesWay { card: card.to_u32() }) }
+            .ChiefDone { card } => {
+                let _ = card_feed(m, mut w, .ChiefDone { card: card.to_u32() })
+            }
+            .Answer { card, by, pick } => {
+                w.answers -= 1
+                let c = card.to_u64()
+                let was = w.core.cards[c].place
+                let act = card_feed(m, mut w, .Answer { card: card.to_u32(), by, pick: pick.to_u32() })
+                if act is .Accepted { .. } {
+                    if w.picks[c] != 0 && w.picks[c] != pick { w.twice = true }
+                    if by == .Chief && was == .Owner { w.chief_late = true }
+                    w.picks[c] = pick
+                } else if by == .Owner && was != .Answered && was != .Closed {
+                    w.lost_answer = true
+                }
+            }
+            .Close { card, by } => {
+                w.ends -= 1
+                let _ = card_feed(m, mut w, .Close { card: card.to_u32(), by })
+            }
+            .Read { card, ear } => {
+                let e = w.core.cards[card.to_u64()].ears[ear.to_u64()]
+                let t = w.bots[e.bot.to_u64()]
+                // Bot 0 takes messages into a running turn, Bot 1 does not.
+                let bot: BotNow = if t.gone { .Gone } else if !t.turn { .Idle } else if e.bot == 0 { .Takes } else { .Busy }
+                let at = slot(card.to_u32(), ear.to_u32(), e.tries)
+                w.flight = .Some(CardLook { card: card.to_u32(), ear: ear.to_u32(),
+                    look: Look { attempt: e.tries, seen: seen_of(w.msgs[at]), bot, held: t.held, waited: true } })
+            }
+            .Apply { again } => {
+                let .Some(f) = w.flight else { return .None }
+                if again {
+                    w.trouble.doubles -= 1
+                    w.late_look = .Some(f)
+                }
+                w.flight = .None
+                let act = card_feed(m, mut w, .LookAt { card: f.card, ear: f.ear, look: f.look })
+                if act is .Tell { .. } || act is .Late { .. } { w.todo = .Some(act) }
+            }
+            .Slow => {
+                w.trouble.doubles -= 1
+                w.late_look = w.flight
+                w.flight = .None
+            }
+            .ApplyLate => {
+                let .Some(f) = w.late_look else { return .None }
+                w.late_look = .None
+                let act = card_feed(m, mut w, .LookAt { card: f.card, ear: f.ear, look: f.look })
+                card_send(mut w, act)
+            }
+            .Carry { again } => {
+                let .Some(act) = w.todo else { return .None }
+                if again {
+                    w.trouble.doubles -= 1
+                    w.late_do = .Some(act)
+                }
+                w.todo = .None
+                card_send(mut w, act)
+            }
+            .CarryLate => {
+                let .Some(act) = w.late_do else { return .None }
+                w.late_do = .None
+                card_send(mut w, act)
+            }
+            .Crash => {
+                // Rows, messages and turns survive (a cut turn is continued). What the server held does not.
+                w.trouble.crashes -= 1
+                w.flight = .None
+                w.todo = .None
+            }
+            .TurnStart { bot } | .OtherTurn { bot } => {
+                w.bots[bot.to_u64()].turn = true
+                let _ = bot_msgs(mut w, bot, .Queued, .InTurn)
+                let _ = bot_msgs(mut w, bot, .Resting, .InTurn)
+            }
+            .TurnEnd { bot } => {
+                w.bots[bot.to_u64()].turn = false
+                let _ = bot_msgs(mut w, bot, .InTurn, .Taken)
+            }
+            .TurnFail { bot } => {
+                w.trouble.fails -= 1
+                w.bots[bot.to_u64()].turn = false
+                let _ = bot_msgs(mut w, bot, .InTurn, .Dead)
+            }
+            .Stop { bot } => {
+                w.trouble.stops -= 1
+                w.bots[bot.to_u64()].turn = false
+                w.bots[bot.to_u64()].held = true
+                let _ = bot_msgs(mut w, bot, .InTurn, .Dead)
+            }
+            .Write { bot } => { w.bots[bot.to_u64()].held = false }
+            .Delete { bot } => { w.bots[bot.to_u64()] = Thread { turn: false, held: false, gone: true } }
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: CardWorld, mut bad: Vec<verify.FailureId>) {
+        bad_if(mut bad, w.lost_ask, "a question was dropped")
+        bad_if(mut bad, w.lost_answer, "the owner's answer was dropped")
+        bad_if(mut bad, w.twice, "a second answer counted")
+        bad_if(mut bad, w.chief_late, "the chief answered the owner's card")
+        for c in 0..w.core.cards.len() {
+            let card = w.core.cards.view_of()[c].clone()
+            bad_if(mut bad, w.shown[c] > 1, "a card was shown twice")
+            bad_if(mut bad, card.place == .Owner && w.shown[c] != 1, "an open card was not shown")
+            bad_if(mut bad, card.place == .Answered && card.pick != w.picks[c].to_u32(), "the recorded answer changed")
+            for d in c + 1..w.core.cards.len() {
+                let other = w.core.cards.view_of()[d].clone()
+                if card.open() && other.open() {
+                    bad_if(mut bad, card.ask == other.ask || !w.insisted, "two open cards for one question")
+                }
+            }
+            for e in 0..card.ears.len() {
+                let n = card_heard(w, c, e)
+                let knows = (e == 0 && card.by == .Bot) || w.bots[card.ears[e].bot.to_u64()].gone
+                bad_if(mut bad, n > 1, "an ending was heard twice")
+                for t in 0..TRIES { bad_if(mut bad, card.place == .Closed && w.msgs[(c * 2 + e) * TRIES + t] == .Queued, "a closing woke the Bot") }
+                bad_if(mut bad, card.ears[e].heard && n == 0 && !knows, "noted as heard, never heard")
+            }
+        }
+    }
+}
+
+impl verify.Named<CardAct> for CardM { fn action_name(_m: Self, a: CardAct) -> str { "$a" } }
+
+@derive(Copy, Eq)
+pub enum CardPred { Ended { card: u8, ear: u8 }, Settled { card: u8, ear: u8 }, WithChief { card: u8 }, PastChief { card: u8 }, Failing { card: u8, ear: u8 }, OwnerKnows { card: u8, ear: u8 }, Checked { card: u8 }, PastCheck { card: u8 } }
+
+impl verify.Temporal<CardWorld, CardAct, CardPred, Law> for CardM {
+    fn holds(m: Self, p: CardPred, w: CardWorld) -> bool {
+        let n = w.core.cards.len()
+        match p {
+            .Ended { card, ear } => {
+                let c = card.to_u64()
+                c < n && !w.core.cards.view_of()[c].clone().open() && ear.to_u64() < w.core.cards[c].ears.len()
+            }
+            .Settled { card, ear } => {
+                let c = card.to_u64()
+                if c >= n || ear.to_u64() >= w.core.cards[c].ears.len() { return false }
+                let e = w.core.cards[c].ears[ear.to_u64()]
+                let t = w.bots[e.bot.to_u64()]
+                card_heard(w, c, ear.to_u64()) > 0 || t.gone || t.held || (ear == 0 && w.core.cards[c].by == .Bot)
+            }
+            .Failing { card, ear } => {
+                let c = card.to_u64()
+                if c >= n || ear.to_u64() >= w.core.cards[c].ears.len() { return false }
+                // A crash may lose one notice, so one more failure says it again.
+                w.core.cards[c].ears[ear.to_u64()].tries >= 3 + m.trouble.crashes.to_u32()
+            }
+            .OwnerKnows { card, ear } => {
+                let c = card.to_u64()
+                if c >= n || ear.to_u64() >= w.core.cards[c].ears.len() { return false }
+                let t = w.bots[w.core.cards[c].ears[ear.to_u64()].bot.to_u64()]
+                w.late_shown[c * 2 + ear.to_u64()] || t.gone
+            }
+            .WithChief { card } => card.to_u64() < n && w.core.cards[card.to_u64()].place == .Chief
+            .PastChief { card } => card.to_u64() < n && w.core.cards[card.to_u64()].place != .Chief
+            .Checked { card } => card.to_u64() < n && w.core.cards[card.to_u64()].place == .Checking
+            .PastCheck { card } => card.to_u64() < n && w.core.cards[card.to_u64()].place != .Checking
+        }
+    }
+    fn law(_m: Self, a: CardAct) -> Option<Law> {
+        match a {
+            .Read { card, ear } => .Some(Law { bit: card * 2 + ear })
+            .Apply { again } if !again => .Some(Law { bit: 8 })
+            .Carry { again } if !again => .Some(Law { bit: 9 })
+            .TurnStart { bot } => .Some(Law { bit: 10 + bot })
+            .TurnEnd { bot } => .Some(Law { bit: 12 + bot })
+            .ChiefDone { card } => .Some(Law { bit: 14 + card })
+            .Stands { card } => .Some(Law { bit: 18 + card })
+            .OtherTurn { bot } => .Some(Law { bit: 22 + bot })
+            _ => .None
+        }
+    }
+    fn law_bit(_m: Self, l: Law) -> u8 { l.bit }
+    fn properties(_m: Self, mut props: Vec<verify.Property<CardPred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for card: u8 in 0..4 {
+            for ear: u8 in 0..2 {
+                props.push(.LeadsTo { trigger: CardPred.Ended { card, ear }, response: CardPred.Settled { card, ear } })
+                props.push(.LeadsTo { trigger: CardPred.Failing { card, ear }, response: CardPred.OwnerKnows { card, ear } })
+                // One loop visits every row, so a row that can be read again and again is read.
+                fair.push(.Strong { law: Law { bit: card * 2 + ear } })
+            }
+            props.push(.LeadsTo { trigger: CardPred.WithChief { card }, response: CardPred.PastChief { card } })
+            props.push(.LeadsTo { trigger: CardPred.Checked { card }, response: CardPred.PastCheck { card } })
+        }
+        for bit: u8 in 8..24 { fair.push(.Weak { law: Law { bit } }) }
+    }
+}
+
+const ONE_EACH: Trouble = Trouble { fails: 1, stops: 0, crashes: 1, doubles: 1 }
+const WITH_STOP: Trouble = Trouble { fails: 1, stops: 1, crashes: 1, doubles: 0 }
+
+fn card_m(bug: CardBug) -> CardM {
+    CardM { bug, chief: false, check: false, deletes: false, asks: 2, answers: 2, ends: 0, trouble: ONE_EACH }
+}
+
+fn prove_cards(name: str, m: CardM) needs { std.test.Asserts } {
+    let sp = verify.spec<CardM, CardWorld, CardAct>(m)
+    let r = sp.try_explore(.{ name: name.clone(), max_states: .Some(6_000_000) })
+    dbg("$name: ${result_line(r.verdict)}")
+    r.verdict.assert_proved()
+    let live = sp.try_liveness(r.space, .{ name: name.clone() })
+    dbg("$name in the end: ${result_line(live)}")
+    live.assert_proved()
+}
+
+test "cards 1: two asks, two answers, a failed turn, a crash, a double" { prove_cards("cards answers", card_m(.Clean)) }
+test "cards 2: the owner's Stop holds an answer until the owner writes" {
+    prove_cards("cards stop", CardM { asks: 1, answers: 1, trouble: WITH_STOP, ..card_m(.Clean) })
+}
+test "cards 3: closed, dismissed, expired" {
+    prove_cards("cards endings", CardM { answers: 1, ends: 1, trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..card_m(.Clean) })
+}
+test "cards 4: the chief reviews first" {
+    prove_cards("cards chief", CardM { chief: true, trouble: Trouble { fails: 1, stops: 0, crashes: 0, doubles: 0 }, ..card_m(.Clean) })
+}
+test "cards 5: linked machines are asked first, a Bot is deleted" {
+    prove_cards("cards linked", CardM { check: true, deletes: true, answers: 1, trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..card_m(.Clean) })
+}
+test "cards 6: three questions about one item" {
+    prove_cards("cards three", CardM { asks: 3, answers: 2, trouble: Trouble { fails: 0, stops: 0, crashes: 0, doubles: 0 }, ..card_m(.Clean) })
+}
+test "cards 7: four failed turns and a crash" { prove_cards("cards late", failing(.Clean)) }
+
+fn failing(bug: CardBug) -> CardM {
+    CardM { asks: 1, answers: 1, trouble: Trouble { fails: 4, stops: 0, crashes: 1, doubles: 0 }, ..card_m(bug) }
+}
+
+fn card_break(m: CardM, kind: verify.FailureKind) needs { std.test.Asserts } {
+    let sp = verify.spec<CardM, CardWorld, CardAct>(m)
+    let r = sp.try_explore(.{ name: "bug", max_states: .Some(3_000_000) })
+    let v = r.verdict.clone()
+    if v is .Proved { .. } { v = sp.try_liveness(r.space, .{ name: "bug" }) }
+    dbg("planted ${m.bug}: ${result_line(v)}")
+    verify.breaks("${m.bug}", v, kind: .Some(kind.clone())).assert_caught()
+}
+
+test "planted in cards: an answered item is held against its asker" { card_break(card_m(.SubjectHeldForAsker), .Custom("a question was dropped")) }
+test "planted in cards: a second card for the same question" { card_break(card_m(.SecondCard), .Custom("two open cards for one question")) }
+test "planted in cards: a second answer counts" { card_break(card_m(.SecondAnswerCounts), .Custom("a second answer counted")) }
+test "planted in cards: sent is taken for heard" { card_break(card_m(.SentIsHeard), .Custom("noted as heard, never heard")) }
+test "planted in cards: a new name on every send" { card_break(card_m(.NewNameEachSend), .Custom("an ending was heard twice")) }
+test "planted in cards: a late look counts for a later attempt" {
+    card_break(CardM { asks: 1, answers: 1, ..card_m(.LateLookCounts) }, .Custom("an ending was heard twice"))
+}
+test "planted in cards: a closing is silent" { card_break(CardM { answers: 0, ends: 1, ..card_m(.ClosingIsSilent) }, .Custom("noted as heard, never heard")) }
+test "planted in cards: the chief answers after the owner has the card" { card_break(CardM { chief: true, ..card_m(.ChiefAnswersLate) }, .Custom("the chief answered the owner's card")) }
+test "planted in cards: a late chief shows the card again" { card_break(CardM { chief: true, ..card_m(.ShownTwice) }, .Custom("a card was shown twice")) }
+test "planted in cards: the same words cannot be asked again" { card_break(card_m(.SameWordsHeld), .Custom("a question was dropped")) }
+test "planted in cards: the owner is told of a late answer once, crash or not" { card_break(failing(.LateOnce), .Liveness) }
+test "planted in cards: a closing wakes the Bot" { card_break(CardM { answers: 0, ends: 1, ..card_m(.ClosingWakes) }, .Custom("a closing woke the Bot")) }
+
+// ---- Open work ------------------------------------------------------------------------------
+
+@derive(Copy, Eq, Hash)
+pub struct Mail { id: u32, attempt: u32, what: What, run: u32, at: Msg }
+
+/// What the worker really does.
+@derive(Copy, Eq, Hash, Show)
+pub enum Truth { None, Works, Asks, Rests }
+
+fn is_end(w: What) -> bool {
+    match w { .Completed | .Failed | .Stopped | .NotStarted | .Gone => true, _ => false }
+}
+
+@derive(Eq, Hash)
+pub struct JobWorld {
+    core: Job
+    truth: Truth
+    /// How the worker's turns ended, first to last.
+    turns: Vec<What>
+    questions: u8
+    /// A fact the server read and has not applied yet.
+    wire: Option<JobEvent>
+    todo: Option<JobDo>
+    /// A slow or doubled fact and a doubled send, which may arrive at any later time.
+    late_wire: Option<JobEvent>
+    late_do: Option<JobDo>
+    mail: Vec<Mail>
+    turn: bool
+    held: bool
+    /// How often a finished Bot turn had each end; bit 0 of `excused` says run 1 needs no telling.
+    heard: [u8; 4]
+    excused: u8
+    reminders_heard: u8
+    /// The thread was deleted while it worked, or its launch was given up.
+    vanished: bool
+    vanish_heard: u8
+    vanishes: u8
+    /// How often a finished Bot turn had each question, and the message that carries it.
+    questions_heard: [u8; 3]
+    question_news: [u32; 3]
+    /// Something from the Bot reached the owner since the newest end that is written down.
+    told_owner: bool
+    /// The owner sees that the Bot did nothing about it.
+    overdue_shown: bool
+    after_report: bool
+    launches: u8
+    shut: bool
+    /// The newest turn the server knew of, and the one that was open for it when the job was closed.
+    seen_turn: u32
+    shut_turn: u32
+    /// The worker's machine never answers again.
+    dead: bool
+    deaths: u8
+    reopened: bool
+    told_twice: bool
+    asks: u8
+    marks: u8
+    closes: u8
+    quiets: u8
+    trouble: Trouble
+}
+
+@derive(Copy, Eq, Show)
+pub enum JobAct {
+    WorkerEnds { how: What }
+    WorkerStarts
+    WorkerAsks
+    /// Its thread is deleted, or the launch is given up after a day.
+    WorkerVanishes
+    AskSettled
+    /// The server compares the row with the worker and reads one difference.
+    Read { what: Fact }
+    ReadNews { at: u8 }
+    ReadSweep { since: Since }
+    Apply { again: bool }
+    Carry { again: bool }
+    ApplyLate, CarryLate
+    /// The fact was read and is slow: others are applied before it.
+    Slow
+    Crash
+    TurnStart, TurnEnd, TurnFail, Stop, Write
+    MachineDies
+    /// The Bot's words reach the owner.
+    TellOwner
+    MarkIt { run: u8, reached: bool }
+    CloseIt
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fact { Next, Latest, Old, Held, Works, Asks, Settled, Reached, Quiet, Active, Unreachable, Dead, Back, Vanished }
+
+@derive(Copy, Eq, Show)
+pub enum JobBug {
+    Clean, FirstEndOnly, SentIsTold, SkipsATurn, OfflineEndsIt, RemindsAfterReport, ClosesUntold, QuestionOnce,
+    AnyMarkCounts, MarkIsTold, SlowQuestionOpens, WorkOpensClosed, AwayIsForgotten, HeldTurnEnds, StallAgain,
+}
+
+@derive(Copy)
+pub struct JobM { bug: JobBug, asked: bool, turns: u8, asks: u8, marks: u8, closes: u8, quiets: u8, vanishes: u8, deaths: u8, trouble: Trouble }
+
+fn job_with(bug: JobBug, s: Job, e: JobEvent) -> JobStep {
+    let r = job_step(s, e)
+    match bug {
+        .FirstEndOnly => {
+            // Today: BotService.ts drops a linked worker's watch with its first end.
+            if e is .Ends { run, .. } && run > 1 { return JobStep { state: s.clone(), actions: [.Nothing] } }
+        }
+        .SentIsTold => {
+            // Today: workerRunTold.ts, the same for a worker's end.
+            if r.actions[0] is .Tell { news, .. } { r.state = job_step(s, .LookAt { news, look: Look { attempt: 0, seen: .Taken, bot: .Idle, held: false, waited: true } }).state.clone() }
+        }
+        .SkipsATurn => {
+            if r.actions[0] is .Behind { run } {
+                let t = s.clone()
+                t.run = run
+                return job_step(t, e)
+            }
+        }
+        .OfflineEndsIt => {
+            // Today: linkedWorkerWatches.ts ends the row and its watch after a day.
+            if e is .Unreachable && s.life == .Working {
+                r.state.life = .Closed
+                r.state.news = []
+            }
+        }
+        .RemindsAfterReport => {
+            if e is .Sweep { since } && since != .Fresh && s.life == .Ended && s.report == .Told && !s.reminded {
+                r.state.reminded = true
+                r.state.news.push(News { id: s.next, what: .Remind, run: s.run, tries: 0 })
+                r.state.next = s.next + 1
+            }
+        }
+        .ClosesUntold => {
+            // Today: OpenWorkService.ts closes it after an hour, heard or not.
+            if e is .Sweep { since } && since == .Hour && s.life == .Ended && !s.asked {
+                r.state.life = .Closed
+                r.state.news = []
+            }
+        }
+        .QuestionOnce => {
+            if e is .LookAt { news, look } && look.seen == .Dead {
+                for i in 0..s.news.len() {
+                    if s.news[i].id == news && s.news[i].what == .Question {
+                        r.state = job_step(s, .LookAt { news, look: Look { seen: .Taken, ..look } }).state.clone()
+                    }
+                }
+            }
+        }
+        .AnyMarkCounts => {
+            // The mark does not say which end it is about.
+            if e is .Mark { reached, .. } { return job_step(s, .Mark { run: s.run, reached }) }
+        }
+        .MarkIsTold => {
+            if e is .Mark { .. } && r.state.report == .Marked { r.state.report = .Told }
+        }
+        .SlowQuestionOpens => {
+            if e is .Asks { run, question } && run <= s.run { return job_step(s, .Asks { run: s.run + 1, question }) }
+        }
+        .WorkOpensClosed => {
+            if e is .Works { run, .. } && s.life == .Closed && run > s.run { r.state.life = .Working }
+        }
+        .AwayIsForgotten => {
+            // Today: the Bot is told once, and a job that stays as it is reaches nobody else.
+            if e is .Sweep { .. } && s.life == .Working { return JobStep { state: s.clone(), actions: [.Nothing] } }
+        }
+        .HeldTurnEnds => {
+            if e is .Ends { run, how, continues } && continues { return job_step(s, .Ends { run, how, continues: false }) }
+        }
+        .StallAgain => {
+            if e is .Quiet && s.life == .Working && s.stalled {
+                r.state.news.push(News { id: s.next, what: .Stalled, run: s.run, tries: 0 })
+                r.state.next = s.next + 1
+            }
+        }
+        .Clean => {}
+    }
+    r
+}
+
+fn mail_at(w: JobWorld, id: u32, attempt: u32) -> Msg {
+    for m in w.mail { if m.id == id && m.attempt == attempt { return m.at } }
+    .None
+}
+
+fn mail_move(mut w: JobWorld, from: Msg, to: Msg) {
+    for i in 0..w.mail.len() {
+        if w.mail[i].at != from { continue }
+        w.mail[i].at = to
+        if to != .Taken { continue }
+        let m = w.mail[i]
+        if m.what == .Gone || m.what == .NotStarted {
+            if w.vanish_heard < 2 { w.vanish_heard += 1 }
+        } else if is_end(m.what) {
+            let r = m.run.to_u64()
+            if r < 4 && w.heard[r] < 2 { w.heard[r] += 1 }
+        }
+        for q in 1..3u64 { if m.what == .Question && w.question_news[q] == m.id && w.questions_heard[q] < 2 { w.questions_heard[q] += 1 } }
+        if m.what == .Remind && w.reminders_heard < 2 { w.reminders_heard += 1 }
+    }
+}
+
+fn has_mail(w: JobWorld, at: Msg) -> bool {
+    for m in w.mail { if m.at == at { return true } }
+    false
+}
+
+fn job_feed(m: JobM, mut w: JobWorld, e: JobEvent) -> JobDo {
+    let was = w.core.clone()
+    let r = job_with(m.bug, w.core, e)
+    w.core = r.state.clone()
+    if w.core.run > was.run { w.told_owner = false }
+    if was.reminded && !w.core.reminded { w.overdue_shown = false }
+    let news = w.core.next > was.next
+    if e is .Asks { question, .. } && news && question < 3 { w.question_news[question.to_u64()] = was.next }
+    if news && ((e is .Quiet && (was.stalled || was.away)) || (e is .Unreachable && was.away)) { w.told_twice = true }
+    if e is .Works { run, .. } && was.life == .Closed && w.core.life != .Closed && run == w.shut_turn { w.reopened = true }
+    let act = r.actions[0]
+    if e is .NeverStarted && !(act is .Refused) { w.seen_turn = 0 }
+    if !(act is .Behind { .. }) {
+        if e is .Works { run, .. } && run > w.seen_turn { w.seen_turn = run }
+        if e is .Asks { run, .. } && run > w.seen_turn { w.seen_turn = run }
+    }
+    if act is .Tell { what, .. } && what == .Remind && was.report == .Told { w.after_report = true }
+    if act is .Tell { .. } || act is .Launch || act is .Overdue { w.todo = .Some(act) }
+    act
+}
+
+fn job_do(mut w: JobWorld, act: JobDo) {
+    if act is .Launch && w.truth == .None {
+        w.truth = .Works
+        if w.launches < 2 { w.launches += 1 }
+    }
+    if act is .Overdue { w.overdue_shown = true }
+    if act is .Tell { news, what, run, attempt, .. } && mail_at(w, news, attempt) == .None {
+        w.mail.push(Mail { id: news, attempt, what, run, at: .Queued })
+    }
+}
+
+/// The fact as the server would read it now, or none when the row already agrees with the worker.
+/// A look sees the worker as it is, also while an earlier end is not written down yet.
+fn fact(w: JobWorld, f: Fact) -> Option<JobEvent> {
+    let done = w.turns.len().to_u32()
+    let run = w.core.run
+    let seen = !w.dead
+    match f {
+        .Next if seen && done > run => .Some(.Ends { run: run + 1, how: w.turns[run.to_u64()], continues: false })
+        .Latest if seen && done > run + 1 => .Some(.Ends { run: done, how: w.turns[done.to_u64() - 1], continues: false })
+        .Old if seen && run > 0 && run <= done && w.trouble.doubles > 0 => .Some(.Ends { run, how: w.turns[run.to_u64() - 1], continues: false })
+        .Held if seen && w.quiets > 0 && w.truth == .Works => .Some(.Ends { run: done + 1, how: .Completed, continues: true })
+        .Works if seen && (w.truth == .Works || w.truth == .Asks) && w.core.life != .Working && w.core.life != .Asking => .Some(.Works { run: done + 1, asked: false })
+        .Asks if seen && w.truth == .Asks && w.core.question < w.questions.to_u32() => .Some(.Asks { run: done + 1, question: w.questions.to_u32() })
+        .Settled if seen && w.truth != .Asks && w.core.life == .Asking => .Some(.Settled { question: w.core.question })
+        .Reached if w.told_owner && w.core.report == .Marked => .Some(.Reached { run })
+        .Quiet if seen && w.quiets > 0 && w.truth == .Works && w.core.life == .Working => .Some(.Quiet)
+        .Active if seen && w.core.stalled => .Some(.Active)
+        .Unreachable if w.quiets > 0 && w.truth != .None => .Some(.Unreachable)
+        .Dead if w.dead && !w.core.away && w.core.life != .Ended && w.core.life != .Closed => .Some(.Unreachable)
+        .Back if seen && w.core.away => .Some(.Back)
+        // A launch that nothing confirms is given up after a day.
+        .Vanished if w.core.life == .Starting && ((w.vanished && w.launches == 0) || w.dead) => .Some(.NeverStarted)
+        .Vanished if w.vanished && w.launches > 0 && run <= done => .Some(.Ends { run: done + 1, how: .Gone, continues: false })
+        _ => .None
+    }
+}
+
+/// These compare a time in the job's own row with the clock, in the same transaction as the row, so
+/// they are never slow or doubled.
+fn by_clock(e: JobEvent) -> bool { e is .Sweep { .. } || e is .Quiet || e is .Active || e is .Unreachable || e is .Back }
+
+/// What a mark or a closing makes needless to tell: every end up to the newest one written down.
+fn excuse(mut w: JobWorld) {
+    for r in 0..w.core.run + 1 { w.excused = w.excused | (1u8 << r.to_u8()) }
+}
+
+fn lost_turn(w: JobWorld) -> u8 { if w.launches == 0 { 0 } else { w.turns.len().to_u8() + 1 } }
+
+impl verify.Model<JobWorld, JobAct> for JobM {
+    fn init(m: Self, mut out: Vec<JobWorld>) {
+        out.push(JobWorld { core: Job.new(m.asked), truth: .None, turns: [], questions: 0, vanished: false, vanish_heard: 0, vanishes: m.vanishes, wire: .None, todo: .None, late_wire: .None, late_do: .None, mail: [], turn: false, held: false,
+            heard: [0, 0, 0, 0], excused: 0, reminders_heard: 0, questions_heard: [0, 0, 0], question_news: [99, 99, 99], told_owner: false, overdue_shown: false,
+            after_report: false, launches: 0, shut: false, seen_turn: 1, shut_turn: 0, dead: false, deaths: m.deaths, reopened: false, told_twice: false, asks: m.asks, marks: m.marks, closes: m.closes, quiets: m.quiets, trouble: m.trouble })
+    }
+
+    fn actions(m: Self, w: JobWorld, mut out: Vec<JobAct>) {
+        let free = w.wire.is_none() && w.todo.is_none()
+        if w.truth == .Works && !w.dead {
+            // The first turn fails, the later ones complete.
+            out.push(.WorkerEnds { how: if w.turns.len() == 0 { What.Failed } else { What.Completed } })
+            if w.asks > 0 { out.push(.WorkerAsks) }
+        }
+        if w.vanishes > 0 && !w.dead && (w.truth == .Works || w.truth == .Asks || w.truth == .None) { out.push(.WorkerVanishes) }
+        if w.truth == .Asks && !w.dead { out.push(.AskSettled) }
+        if w.deaths > 0 && w.truth != .None && !w.vanished { out.push(.MachineDies) }
+        if w.truth == .Rests && !w.vanished && !w.dead && w.turns.len() < m.turns.to_u64() { out.push(.WorkerStarts) }
+        if free {
+            for what in [Fact.Next, Fact.Latest, Fact.Old, Fact.Held, Fact.Works, Fact.Asks, Fact.Settled, Fact.Reached, Fact.Quiet, Fact.Active, Fact.Unreachable, Fact.Dead, Fact.Back, Fact.Vanished] {
+                if fact(w, what).is_some() { out.push(.Read { what }) }
+            }
+            for i in 0..w.core.news.len() { out.push(.ReadNews { at: i.to_u8() }) }
+            if w.core.life == .Starting { out.push(.ReadSweep { since: .Fresh }) }
+            else if w.core.news.len() == 0 && w.core.life != .Closed && w.core.report != .Told {
+                out.push(.ReadSweep { since: .TenMinutes })
+                out.push(.ReadSweep { since: .Hour })
+            } else if m.bug == .RemindsAfterReport || m.bug == .ClosesUntold { out.push(.ReadSweep { since: .Hour }) }
+        }
+        if w.wire is .Some(e) && w.todo.is_none() {
+            out.push(.Apply { again: false })
+            if w.trouble.doubles > 0 && !by_clock(e) {
+                out.push(.Apply { again: true })
+                if w.late_wire.is_none() { out.push(.Slow) }
+            }
+        }
+        if w.todo is .Some(act) {
+            out.push(.Carry { again: false })
+            // The notice names the round, so an old one shows nothing.
+            if w.trouble.doubles > 0 && !(act is .Overdue) { out.push(.Carry { again: true }) }
+        }
+        if w.late_wire.is_some() && w.todo.is_none() { out.push(.ApplyLate) }
+        if w.late_do.is_some() { out.push(.CarryLate) }
+        if w.trouble.crashes > 0 && !free { out.push(.Crash) }
+        if !w.turn && !w.held && has_mail(w, .Queued) { out.push(.TurnStart) }
+        if w.turn {
+            out.push(.TurnEnd)
+            if w.trouble.fails > 0 { out.push(.TurnFail) }
+            if w.trouble.stops > 0 { out.push(.Stop) }
+        }
+        if w.held { out.push(.Write) }
+        if w.core.life == .Ended && w.core.report != .Told {
+            if !w.told_owner && (w.marks > 0 || w.core.report == .Marked) { out.push(.TellOwner) }
+        }
+        // The Bot marks an end it heard, or the newest one, which it can read in the worker's thread. It
+        // may do so while a newer end is written down that it has not heard, or while the worker works.
+        if w.marks > 0 && w.core.life != .Starting && w.core.life != .Closed {
+            for run in 0..w.core.run + 1 {
+                if run == w.core.run { if run > 0 || w.core.life == .Ended { out.push(.MarkIt { run: run.to_u8(), reached: w.told_owner }) } }
+                else if w.heard[run.to_u64()] > 0 { out.push(.MarkIt { run: run.to_u8(), reached: true }) }
+            }
+        }
+        if w.closes > 0 && w.core.life != .Closed { out.push(.CloseIt) }
+    }
+
+    fn step(m: Self, w0: JobWorld, a: JobAct) -> Option<JobWorld> {
+        let w = w0.clone()
+        match a {
+            .WorkerEnds { how } => {
+                w.turns.push(how)
+                w.truth = .Rests
+            }
+            .WorkerStarts => { w.truth = .Works }
+            .WorkerAsks => {
+                w.asks -= 1
+                w.questions += 1
+                w.truth = .Asks
+            }
+            .WorkerVanishes => {
+                w.vanishes -= 1
+                w.vanished = true
+                w.truth = .Rests
+            }
+            .AskSettled => { w.truth = .Works }
+            .Read { what } => {
+                let .Some(e) = fact(w, what) else { return .None }
+                if what == .Quiet || what == .Unreachable || what == .Held { w.quiets -= 1 }
+                if what == .Old { w.trouble.doubles -= 1 }
+                w.wire = .Some(e)
+            }
+            .ReadNews { at } => {
+                let n = w.core.news[at.to_u64()]
+                let bot: BotNow = if w.turn { .Busy } else { .Idle }
+                w.wire = .Some(.LookAt { news: n.id, look: Look { attempt: n.tries, seen: seen_of(mail_at(w, n.id, n.tries)), bot, held: w.held, waited: true } })
+            }
+            .ReadSweep { since } => { w.wire = .Some(.Sweep { since }) }
+            .Apply { again } => {
+                let .Some(e) = w.wire else { return .None }
+                if again {
+                    w.trouble.doubles -= 1
+                    w.late_wire = .Some(e)
+                }
+                w.wire = .None
+                let _ = job_feed(m, mut w, e)
+            }
+            .Slow => {
+                w.trouble.doubles -= 1
+                w.late_wire = w.wire
+                w.wire = .None
+            }
+            .MachineDies => {
+                w.deaths -= 1
+                w.dead = true
+            }
+            .ApplyLate => {
+                let .Some(e) = w.late_wire else { return .None }
+                w.late_wire = .None
+                let _ = job_feed(m, mut w, e)
+            }
+            .Carry { again } => {
+                let .Some(act) = w.todo else { return .None }
+                if again {
+                    w.trouble.doubles -= 1
+                    w.late_do = .Some(act)
+                }
+                w.todo = .None
+                job_do(mut w, act)
+            }
+            .CarryLate => {
+                let .Some(act) = w.late_do else { return .None }
+                w.late_do = .None
+                job_do(mut w, act)
+            }
+            .Crash => {
+                w.trouble.crashes -= 1
+                w.wire = .None
+                w.todo = .None
+            }
+            .TurnStart => {
+                w.turn = true
+                mail_move(mut w, .Queued, .InTurn)
+            }
+            .TurnEnd => {
+                w.turn = false
+                mail_move(mut w, .InTurn, .Taken)
+            }
+            .TurnFail => {
+                w.trouble.fails -= 1
+                w.turn = false
+                mail_move(mut w, .InTurn, .Dead)
+            }
+            .Stop => {
+                w.trouble.stops -= 1
+                w.turn = false
+                w.held = true
+                mail_move(mut w, .InTurn, .Dead)
+            }
+            .Write => { w.held = false }
+            .TellOwner => { w.told_owner = true }
+            .MarkIt { run, reached } => {
+                w.marks -= 1
+                if run.to_u32() == w.core.run && w.core.life == .Ended { excuse(mut w) }
+                let _ = job_feed(m, mut w, .Mark { run: run.to_u32(), reached })
+            }
+            .CloseIt => {
+                w.closes -= 1
+                w.shut = true
+                w.shut_turn = if w.seen_turn > w.core.run { w.seen_turn } else { 0 }
+                excuse(mut w)
+                let _ = job_feed(m, mut w, .Close)
+            }
+        }
+        .Some(w)
+    }
+
+    fn check(m: Self, w: JobWorld, mut bad: Vec<verify.FailureId>) {
+        for q in 1..3u64 { bad_if(mut bad, w.questions_heard[q] > 1, "a question was heard twice") }
+        bad_if(mut bad, w.vanish_heard > 1, "a lost worker was heard twice")
+        bad_if(mut bad, w.launches > 1, "the worker was launched twice")
+        bad_if(mut bad, w.after_report, "a reminder after the report")
+        // Once for each end, question, stall and time that the machine did not answer.
+        bad_if(mut bad, w.reminders_heard > w.core.run.to_u8() + w.core.question.to_u8() + (m.vanishes - w.vanishes) + (m.quiets - w.quiets) + (m.deaths - w.deaths) * 2, "reminded again and again")
+        for r in 1..w.core.run + 1 {
+            let i = r.to_u64()
+            bad_if(mut bad, w.heard[i] > 1, "an end was heard twice")
+            let owed = false
+            for n in w.core.news { if n.run == r && is_end(n.what) && n.what != .Gone && n.what != .NotStarted { owed = true } }
+            // The turn that was open when the thread went has no end of its own.
+            bad_if(mut bad, i <= w.turns.len() && w.heard[i] == 0 && !owed && w.excused & (1u8 << r.to_u8()) == 0, "an end was forgotten")
+        }
+        bad_if(mut bad, w.reopened, "closed work opened itself")
+        bad_if(mut bad, w.told_twice, "a stall was told twice")
+        bad_if(mut bad, w.core.report == .Told && !w.told_owner, "reported, and the owner heard nothing")
+        bad_if(mut bad, w.core.report == .Told && w.core.life != .Ended && w.core.life != .Closed, "reported while it goes on")
+        bad_if(mut bad, w.core.run.to_u64() > w.turns.len() + (if w.vanished { 1 } else { 0 }), "an open turn was written down as ended")
+        for n in w.core.news { bad_if(mut bad, (n.what == .Stalled && !w.core.stalled) || (n.what == .Away && !w.core.away), "news that is no longer true") }
+        bad_if(mut bad, w.core.life == .Closed && !w.shut && w.core.asked, "work the owner asked for closed itself")
+        bad_if(mut bad, w.core.life == .Closed && w.core.news.len() > 0, "closed with something to say")
+    }
+}
+
+impl verify.Named<JobAct> for JobM { fn action_name(_m: Self, a: JobAct) -> str { "$a" } }
+
+@derive(Copy, Eq)
+pub enum JobPred { Ended { run: u8 }, EndSettled { run: u8 }, Asking, AskingSettled, OwedToOwner, OwnerSettled, Stuck, StuckSettled, Dead, DeadSettled, Vanished, VanishSettled, Unlaunched, IsLaunched }
+
+impl verify.Temporal<JobWorld, JobAct, JobPred, Law> for JobM {
+    fn holds(_m: Self, p: JobPred, w: JobWorld) -> bool {
+        match p {
+            .Ended { run } => w.turns.len() >= run.to_u64()
+            // What a machine that never answers again did not tell, nobody can know: see `Dead`.
+            .EndSettled { run } => w.heard[run.to_u64()] > 0 || w.held || w.dead || w.excused & (1u8 << run) != 0
+            .Asking => w.truth == .Asks
+            .AskingSettled => w.truth != .Asks || w.questions_heard[w.questions.to_u64()] > 0 || w.held || w.dead || w.shut
+            // The outcome is the Bot's to tell, and nothing newer happened to the job. What the row says
+            // does not count, only what reached the owner.
+            .OwedToOwner => w.core.asked && w.truth == .Rests && w.turns.len() > 0
+            .OwnerSettled => w.truth != .Rests || (w.core.report == .Told && w.told_owner) || w.overdue_shown || w.held || w.core.life == .Closed
+            .Stuck => w.core.asked && (w.core.stalled || w.core.away)
+            .StuckSettled => w.overdue_shown || !(w.core.stalled || w.core.away) || w.held || w.core.life == .Closed
+            .Dead => w.core.asked && w.dead
+            .DeadSettled => w.overdue_shown || (w.core.report == .Told && w.told_owner) || w.held || w.core.life == .Closed
+            .Vanished => w.vanished
+            .VanishSettled => w.vanish_heard > 0 || w.held || w.excused & (1u8 << lost_turn(w)) != 0
+            .Unlaunched => w.truth == .None
+            .IsLaunched => w.truth != .None || w.shut
+        }
+    }
+    fn law(_m: Self, a: JobAct) -> Option<Law> {
+        match a {
+            .Read { what } => match what {
+                .Next => .Some(Law { bit: 0 }), .Works => .Some(Law { bit: 1 }), .Asks => .Some(Law { bit: 2 }), .Settled => .Some(Law { bit: 3 }),
+                .Reached => .Some(Law { bit: 4 }), .Back => .Some(Law { bit: 5 }), .Vanished => .Some(Law { bit: 15 }), .Dead => .Some(Law { bit: 16 }), _ => .None,
+            }
+            .ReadNews { at } if at < 4 => .Some(Law { bit: 6 + at })
+            .ReadSweep { since } if since != .TenMinutes => .Some(Law { bit: 10 })
+            .Apply { again } if !again => .Some(Law { bit: 11 })
+            .Carry { again } if !again => .Some(Law { bit: 12 })
+            .TurnStart => .Some(Law { bit: 13 })
+            .TurnEnd => .Some(Law { bit: 14 })
+            _ => .None
+        }
+    }
+    fn law_bit(_m: Self, l: Law) -> u8 { l.bit }
+    fn properties(m: Self, mut props: Vec<verify.Property<JobPred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for run: u8 in 1..m.turns + 1 { props.push(.LeadsTo { trigger: JobPred.Ended { run }, response: JobPred.EndSettled { run } }) }
+        props.push(.LeadsTo { trigger: JobPred.Asking, response: JobPred.AskingSettled })
+        props.push(.LeadsTo { trigger: JobPred.OwedToOwner, response: JobPred.OwnerSettled })
+        props.push(.LeadsTo { trigger: JobPred.Stuck, response: JobPred.StuckSettled })
+        props.push(.LeadsTo { trigger: JobPred.Dead, response: JobPred.DeadSettled })
+        props.push(.LeadsTo { trigger: JobPred.Vanished, response: JobPred.VanishSettled })
+        props.push(.LeadsTo { trigger: JobPred.Unlaunched, response: JobPred.IsLaunched })
+        // The loop visits every row and every difference: read again and again means read.
+        for bit: u8 in 0..11 { fair.push(.Strong { law: Law { bit } }) }
+        for bit: u8 in 11..15 { fair.push(.Weak { law: Law { bit } }) }
+        fair.push(.Strong { law: Law { bit: 15 } })
+        fair.push(.Strong { law: Law { bit: 16 } })
+    }
+}
+
+fn job_m(bug: JobBug) -> JobM {
+    JobM { bug, asked: true, turns: 2, asks: 0, marks: 1, closes: 0, quiets: 0, vanishes: 0, deaths: 0, trouble: ONE_EACH }
+}
+
+fn prove_jobs(name: str, m: JobM) needs { std.test.Asserts } {
+    let sp = verify.spec<JobM, JobWorld, JobAct>(m)
+    let r = sp.try_explore(.{ name: name.clone(), max_states: .Some(6_000_000) })
+    dbg("$name: ${result_line(r.verdict)}")
+    r.verdict.assert_proved()
+    let live = sp.try_liveness(r.space, .{ name: name.clone() })
+    dbg("$name in the end: ${result_line(live)}")
+    live.assert_proved()
+}
+
+test "jobs 1: two ends, a mark, a failed turn, a crash" { prove_jobs("jobs ends", JobM { trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..job_m(.Clean) }) }
+test "jobs 11: two ends, a mark, a slow or doubled fact" { prove_jobs("jobs slow", JobM { trouble: Trouble { fails: 0, stops: 0, crashes: 0, doubles: 1 }, ..job_m(.Clean) }) }
+test "jobs 2: a question, the owner's Stop" {
+    prove_jobs("jobs question", JobM { turns: 1, asks: 2, marks: 0, trouble: Trouble { fails: 1, stops: 1, crashes: 1, doubles: 0 }, ..job_m(.Clean) })
+}
+test "jobs 3: a question settled while a doubled fact is late" {
+    prove_jobs("jobs late question", JobM { turns: 1, asks: 2, marks: 0, trouble: Trouble { fails: 0, stops: 0, crashes: 0, doubles: 1 }, ..job_m(.Clean) })
+}
+test "jobs 4: quiet and unreachable workers" {
+    prove_jobs("jobs quiet", JobM { turns: 1, quiets: 2, marks: 0, trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..job_m(.Clean) })
+}
+test "jobs 5: work nobody asked for, and a job that is closed" {
+    prove_jobs("jobs unasked", JobM { asked: false, closes: 1, trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..job_m(.Clean) })
+}
+test "jobs 6: three ends, read out of order" {
+    prove_jobs("jobs three", JobM { turns: 3, marks: 0, trouble: Trouble { fails: 0, stops: 0, crashes: 1, doubles: 1 }, ..job_m(.Clean) })
+}
+test "jobs 7: a launch that never starts, a thread that is deleted" {
+    prove_jobs("jobs vanished", JobM { vanishes: 1, asks: 1, marks: 0, trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..job_m(.Clean) })
+}
+test "jobs 8: a machine that never comes back" {
+    prove_jobs("jobs dead", JobM { turns: 1, asks: 1, deaths: 1, trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..job_m(.Clean) })
+}
+test "jobs 9: closed at any time, with a slow fact" {
+    prove_jobs("jobs closed", JobM { asks: 1, closes: 1, marks: 0, trouble: Trouble { fails: 0, stops: 0, crashes: 0, doubles: 1 }, ..job_m(.Clean) })
+}
+test "jobs 10: a deleted thread and a slow fact" {
+    prove_jobs("jobs gone", JobM { vanishes: 1, trouble: Trouble { fails: 0, stops: 0, crashes: 1, doubles: 1 }, ..job_m(.Clean) })
+}
+
+fn job_break(m: JobM, kind: verify.FailureKind) needs { std.test.Asserts } {
+    let sp = verify.spec<JobM, JobWorld, JobAct>(m)
+    let r = sp.try_explore(.{ name: "bug", max_states: .Some(3_000_000) })
+    let v = r.verdict.clone()
+    if v is .Proved { .. } { v = sp.try_liveness(r.space, .{ name: "bug" }) }
+    dbg("planted ${m.bug}: ${result_line(v)}")
+    verify.breaks("${m.bug}", v, kind: .Some(kind.clone())).assert_caught()
+}
+
+const CALM: Trouble = Trouble { fails: 1, stops: 0, crashes: 0, doubles: 0 }
+
+test "planted in jobs: only the first end is told" { job_break(JobM { trouble: CALM, ..job_m(.FirstEndOnly) }, .Liveness) }
+test "planted in jobs: sent is taken for told" { job_break(JobM { trouble: CALM, ..job_m(.SentIsTold) }, .Custom("an end was forgotten")) }
+test "planted in jobs: a turn is skipped when two ended" { job_break(JobM { trouble: CALM, ..job_m(.SkipsATurn) }, .Custom("an end was forgotten")) }
+test "planted in jobs: an unreachable machine ends the job" { job_break(JobM { quiets: 1, trouble: CALM, ..job_m(.OfflineEndsIt) }, .Custom("work the owner asked for closed itself")) }
+test "planted in jobs: a reminder after the report" { job_break(JobM { turns: 1, trouble: CALM, ..job_m(.RemindsAfterReport) }, .Custom("a reminder after the report")) }
+test "planted in jobs: an untold job closes itself" { job_break(JobM { asked: false, turns: 1, trouble: CALM, ..job_m(.ClosesUntold) }, .Custom("an end was forgotten")) }
+test "planted in jobs: a question is told once, heard or not" { job_break(JobM { turns: 1, asks: 1, trouble: CALM, ..job_m(.QuestionOnce) }, .Liveness) }
+test "planted in jobs: a mark counts for an end the Bot did not hear" { job_break(JobM { trouble: CALM, ..job_m(.AnyMarkCounts) }, .Custom("an end was forgotten")) }
+test "planted in jobs: a mark counts as told" { job_break(JobM { turns: 1, trouble: CALM, ..job_m(.MarkIsTold) }, .Custom("reported, and the owner heard nothing")) }
+test "planted in jobs: a slow question opens a finished job" { job_break(JobM { turns: 1, asks: 1, marks: 0, trouble: Trouble { fails: 0, stops: 0, crashes: 0, doubles: 1 }, ..job_m(.SlowQuestionOpens) }, .Liveness) }
+test "planted in jobs: closed work opens itself" { job_break(JobM { turns: 1, closes: 1, trouble: CALM, ..job_m(.WorkOpensClosed) }, .Custom("closed work opened itself")) }
+test "planted in jobs: a machine that never comes back is told once" { job_break(JobM { turns: 1, marks: 0, deaths: 1, trouble: CALM, ..job_m(.AwayIsForgotten) }, .Liveness) }
+test "planted in jobs: a turn that is held open ends" { job_break(JobM { turns: 1, quiets: 1, trouble: CALM, ..job_m(.HeldTurnEnds) }, .Custom("an open turn was written down as ended")) }
+test "planted in jobs: a stall is told again" { job_break(JobM { turns: 1, quiets: 2, trouble: CALM, ..job_m(.StallAgain) }, .Custom("a stall was told twice")) }
+
+// ---- Routines -------------------------------------------------------------------------------
+
+const RUNS: u64 = 8
+
+/// A run's worker. `Holds`: its turn ended and a continuation or background work goes on.
+@derive(Copy, Eq, Hash, Show)
+pub enum Worker { None, Works, Holds, Over }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Truth2 { Unknown, Quiet, Attention, Failed, Cut, NotStarted }
+
+@derive(Copy, Eq, Hash)
+pub struct Note { id: u32, attempt: u32, run: u32, turn: u32, at: Msg }
+
+/// A later turn of the same worker that reports, after its first reply was taken as the result.
+@derive(Copy, Eq, Hash)
+pub struct Report2 { how: Truth2, sig: u8 }
+
+@derive(Eq, Hash)
+pub struct RoutineWorld {
+    core: Routine
+    clock: u8
+    /// Slots that ran, were skipped as unchanged, or passed while the routine was off.
+    settled_slot: u32
+    ran_slot: u32
+    accepted: u32
+    given: u32
+    workers: [Worker; 8]
+    /// Failed starts of the current run.
+    refused: u32
+    ends: [Truth2; 8]
+    sigs: [u8; 8]
+    /// The worker's turn that gave each run's result, and the one each message speaks of.
+    turns: [u32; 8]
+    turn_of: [u8; 16]
+    report: Option<Report2>
+    /// The owner pressed Run now and no run has begun since; which runs answered it.
+    hand_waits: bool
+    hand_run: [bool; 8]
+    by_event: [bool; 8]
+    heard: [u8; 8]
+    /// Per run: the earlier run whose equal result covers it, and what it looked at.
+    equal: [u8; 8]
+    looked: [u32; 8]
+    blind: bool
+    looked_again: bool
+    repeated: bool
+    silent: bool
+    hand_refused: bool
+    wire: Option<RoutineEvent>
+    todo: Option<RoutineDo>
+    late_wire: Option<RoutineEvent>
+    late_do: Option<RoutineDo>
+    notes: Vec<Note>
+    turn: bool
+    held: bool
+    away: bool
+    twice: bool
+    ran_paused: bool
+    ran_held: bool
+    events: u8
+    presses: u8
+    reports: u8
+    no_starts: u8
+    pauses: u8
+    trips: u8
+    trouble: Trouble
+}
+
+@derive(Copy, Eq, Show)
+pub enum RoutineAct {
+    ClockTicks
+    EventArrives
+    /// The owner's Run now.
+    OwnerRuns
+    /// The routine's worker ends its turn; the result is one of the scenario's.
+    WorkerPauses
+    WorkerOver { how: Truth2, sig: u8 }
+    WorkerReports { how: Truth2, sig: u8 }
+    ReadTick, ReadGo, ReadStartFailed, ReadEnd
+    ReadNews { at: u8 }
+    Apply { again: bool }
+    Carry { again: bool }
+    StartRefused
+    ApplyLate, CarryLate, Slow
+    Crash
+    TurnStart, TurnEnd, TurnFail, Stop, Write
+    OwnerPauses, OwnerResumes, Leaves, Returns
+}
+
+@derive(Copy, Eq, Show)
+pub enum RoutineBug {
+    Clean, SlotRunsTwice, MissedSlotLost, EventLostWhileBusy, SecondWorker, StartFailsSilently, SentIsTold, EqualEventsMerge, SaysNothing, KnownTooEarly,
+    StartsWhileOff, StartsWhileHeld, RunNowRefused, FirstResultOnly, LateMessageCounts, EqualIsNotKnown, SkipIsSilent, StartErrorEverySlot,
+}
+
+@derive(Copy)
+pub struct RoutineM {
+    bug: RoutineBug, slots: u8, signs: [u32; 8], events: u8, quiet: bool, attention: bool, failed: bool, cut: bool, sigs: u8,
+    holds: bool, no_starts: u8, pauses: u8, trips: u8, trouble: Trouble,
+    /// How late every slot is read, how far the next one is, and whether slots are over an hour apart.
+    late: u32, next: u32, rare: bool, presses: u8, reports: u8,
+}
+
+fn routine_with(bug: RoutineBug, s: Routine, e: RoutineEvent) -> RoutineStep {
+    let r = routine_step(s, e)
+    match bug {
+        .SlotRunsTwice => {
+            if e is .Tick { slot, .. } && slot <= s.slot && s.pause == .No { r.state.tick = true }
+        }
+        .MissedSlotLost => {
+            // Today: ScheduledTaskService.ts drops a slot the server comes back late for.
+            if e is .Tick { slot, .. } && slot > s.slot + 1 { r.state.tick = false }
+        }
+        .EventLostWhileBusy => {
+            // Today: routineTasks.ts skips the run after the sender was told it was accepted.
+            if e is .Happened && s.phase != .Idle { return RoutineStep { state: s.clone(), actions: [.Nothing] } }
+        }
+        .SecondWorker => {
+            // Today: routineTasks.ts looks only at the run's first turn.
+            if e is .Ended { run, turn, how, sig, continues } && continues { return routine_step(s, .Ended { run, turn, how, sig, continues: false }) }
+        }
+        .StartFailsSilently => {
+            // Today: routineStore.ts tells the Bot only from the second failed run on.
+            if e is .StartFailed { .. } && r.state.phase == .Idle { r.state.news = s.news.clone() }
+        }
+        .SentIsTold => {
+            if r.actions[0] is .Tell { news, .. } {
+                let kept: Vec<Result> = []
+                for n in s.news { if n.id != news { kept.push(n) } }
+                r.state.news = kept
+            }
+        }
+        .EqualEventsMerge => {
+            // Today: routineStore.ts compares the text only, whatever started the run.
+            if e is .Ended { sig, .. } && s.took > 0 && s.said == sig && sig != 0 { r.state.news = s.news.clone() }
+        }
+        .KnownTooEarly => {
+            // Today: routineStore.ts stores what a heartbeat saw before its Bot heard of it.
+            if e is .Ended { how, .. } && how == .Attention && r.state.phase != s.phase { r.state.known = s.run_sign }
+        }
+        .StartsWhileOff => {
+            if e is .Go { waited, .. } && waited && s.phase == .Starting && s.starts > 0 && s.pause != .No { return routine_step(Routine { hand: s.run, ..s.clone() }, e) }
+        }
+        .StartsWhileHeld => {
+            if e is .Go { started, waited, .. } { return routine_step(s, .Go { held: false, started, waited }) }
+        }
+        .RunNowRefused => {
+            if e is .Happened { .. } { return routine_step(s, .Happened { by_hand: false }) }
+        }
+        .FirstResultOnly => {
+            if e is .Ended { .. } && s.phase == .Idle { return RoutineStep { state: s.clone(), actions: [.Nothing] } }
+        }
+        .LateMessageCounts => {
+            // Today and before: a repeated message overwrites what a newer one said.
+            if e is .LookAt { news, look } && look.seen == .Taken {
+                for n in s.news { if n.id == news && n.tries == look.attempt { r.state.said = n.sig; r.state.said_what = n.what } }
+            }
+        }
+        .EqualIsNotKnown => {
+            if e is .Ended { how, .. } && how == .Attention && r.state.next == s.next { r.state.known = s.known }
+        }
+        .SkipIsSilent => {
+            // Today: ScheduledTaskService.ts notes the skipped slot on the Routines tab only.
+            if e is .Tick { .. } { r.state.news = s.news.clone() }
+        }
+        .StartErrorEverySlot => {
+            if e is .StartFailed { run, attempt, rare, .. } { return routine_step(s, .StartFailed { run, attempt, sig: 0, rare }) }
+        }
+        .SaysNothing => {
+            if e is .Ended { how, run, .. } && how == .Quiet && r.state.phase != s.phase {
+                r.state.news.push(Result { id: s.next, what: .Attention, run, sig: 0, sign: 0, tries: 0 })
+                r.state.next = s.next + 1
+            }
+        }
+        .Clean => {}
+    }
+    r
+}
+
+fn how_of(t: Truth2) -> How {
+    match t { .Quiet | .Unknown | .NotStarted => .Quiet, .Attention => .Attention, .Failed => .Failed, .Cut => .Cut }
+}
+
+fn newest_worker(w: RoutineWorld) -> u32 {
+    let n: u32 = 0
+    for i in 1..RUNS { if w.workers[i] != .None { n = i.to_u32() } }
+    n
+}
+
+fn note_at(w: RoutineWorld, id: u32, attempt: u32) -> Msg {
+    for n in w.notes { if n.id == id && n.attempt == attempt { return n.at } }
+    .None
+}
+
+fn note_move(mut w: RoutineWorld, from: Msg, to: Msg) {
+    for i in 0..w.notes.len() {
+        if w.notes[i].at != from { continue }
+        w.notes[i].at = to
+        let r = w.notes[i].run.to_u64()
+        // Only the message about the result that stands tells it.
+        if to == .Taken && w.notes[i].turn == w.turns[r] && w.heard[r] < 2 { w.heard[r] += 1 }
+    }
+}
+
+fn has_note(w: RoutineWorld, at: Msg) -> bool {
+    for n in w.notes { if n.at == at { return true } }
+    false
+}
+
+fn routine_feed(m: RoutineM, mut w: RoutineWorld, e: RoutineEvent) -> RoutineDo {
+    let was = w.core.clone()
+    let last = was.run.to_u64()
+    let r = routine_with(m.bug, w.core, e)
+    w.core = r.state.clone()
+    let act = r.actions[0]
+    let news = w.core.next > was.next
+    if news { w.turn_of[was.next.to_u64()] = w.core.turn.to_u8() }
+    if e is .Tick { slot, sign, late, next } && slot > was.slot {
+        let skipped = late > 10 && next != 0 && next < late
+        if was.pause != .No || skipped || (sign != 0 && !w.core.tick) { w.settled_slot = slot }
+        if was.pause == .No && skipped && sign == 0 && (w.core.news.len() > was.news.len()) != (late + next > 60) { w.silent = true }
+        if was.pause == .No && !skipped && sign != 0 {
+            if !w.core.tick {
+                // A look may be left out only when an equal one found nothing or its finding was heard.
+                let seen = false
+                for i in 1..RUNS { if w.looked[i] == sign && (w.ends[i] == .Quiet || w.heard[i] > 0 || w.heard[w.equal[i].to_u64()] > 0) { seen = true } }
+                if !seen { w.blind = true }
+            } else if last > 0 && was.phase == .Idle && w.looked[last] == sign && !routine_owed(w, last) && !routine_owed(w, w.equal[last].to_u64()) {
+                // The last look saw the same, and the Bot has what it found.
+                if w.ends[last] == .Quiet || (w.ends[last] == .Attention && routine_told(w, last)) { w.looked_again = true }
+            }
+        }
+    }
+    let corrected = false
+    if e is .Ended { run, turn, .. } && w.core.phase == .Idle && w.core.turn == turn && was.turn != turn {
+        let i = run.to_u64()
+        // It said something else before, so what it says now may be told again.
+        corrected = turn > 1
+        w.turns[i] = turn
+        if turn > 1 && w.report is .Some(p) {
+            w.ends[i] = p.how
+            w.sigs[i] = p.sig
+            w.heard[i] = 0
+            w.equal[i] = 0
+            w.report = .None
+        }
+    }
+    if e is .StartFailed { run, .. } && was.phase == .Starting && w.core.phase == .Idle {
+        w.ends[run.to_u64()] = .NotStarted
+        w.sigs[run.to_u64()] = 1
+    }
+    if (e is .Ended { .. } || e is .StartFailed { .. }) && w.core.phase == .Idle && (was.phase != .Idle || was.turn != w.core.turn) {
+        let covers = equal_run(w, last)
+        if !routine_owed(w, last) { w.equal[last] = covers }
+        // Failures are left out: the fifth one in a row is told although it is equal.
+        else if covers != 0 && w.ends[last] != .Failed && !corrected { w.repeated = true }
+    }
+    if e is .Happened { by_hand } {
+        if !(act is .Refused) { w.accepted += 1 }
+        if by_hand { if act is .Refused { w.hand_refused = true } else { w.hand_waits = true } }
+    }
+    if act is .Start { run, .. } {
+        if was.pause != .No && !w.hand_waits && !w.hand_run[run.to_u64()] { w.ran_paused = true }
+        if e is .Go { held, .. } && held { w.ran_held = true }
+    }
+    if was.phase == .Idle && w.core.phase == .Starting {
+        if w.core.took == 0 && w.core.slot <= w.ran_slot { w.twice = true }
+        w.ran_slot = w.core.slot
+        w.settled_slot = w.core.slot
+        w.given += w.core.took
+        w.refused = 0
+        // What an older run's worker says now is told as any worker's end, by the wakes machine.
+        w.report = .None
+        w.by_event[w.core.run.to_u64()] = w.core.took > 0
+        w.looked[w.core.run.to_u64()] = w.core.run_sign
+        if w.hand_waits { w.hand_run[w.core.run.to_u64()] = true }
+        w.hand_waits = false
+    }
+    if act is .Start { .. } || act is .Tell { .. } { w.todo = .Some(act) }
+    act
+}
+
+fn routine_do(mut w: RoutineWorld, act: RoutineDo) {
+    if act is .Start { run, attempt, .. } {
+        // An attempt that was refused stays refused, and a worker is made once per run.
+        if attempt >= w.refused && run == w.core.run && w.workers[run.to_u64()] == .None { w.workers[run.to_u64()] = .Works }
+    }
+    if act is .Tell { news, run, attempt, .. } && note_at(w, news, attempt) == .None {
+        w.notes.push(Note { id: news, attempt, run, turn: w.turn_of[news.to_u64()].to_u32(), at: .Queued })
+    }
+}
+
+fn routine_owed(w: RoutineWorld, r: u64) -> bool {
+    for n in w.core.news { if n.run.to_u64() == r { return true } }
+    false
+}
+
+/// The run whose equal result already says what run `r` found, or 0: the last one before it that the
+/// Bot has or will hear, unless a run in between found nothing.
+fn equal_run(w: RoutineWorld, r: u64) -> u8 {
+    // An outside event always gets its own answer.
+    if w.by_event[r] || (w.ends[r] != .Attention && w.ends[r] != .Failed && w.ends[r] != .NotStarted) { return 0 }
+    let s = r
+    while s > 1 {
+        s -= 1
+        if w.equal[s] != 0 { continue }
+        if w.ends[s] != w.ends[r] || w.sigs[s] != w.sigs[r] { return 0 }
+        return if routine_owed(w, s) || w.heard[s] > 0 { s.to_u8() } else { 0 }
+    }
+    0
+}
+
+/// Whether the Bot has, or is owed, what run `r` found.
+fn routine_told(w: RoutineWorld, r: u64) -> bool {
+    if w.heard[r] > 0 || routine_owed(w, r) { return true }
+    let s = w.equal[r].to_u64()
+    s != 0 && (w.heard[s] > 0 || routine_owed(w, s))
+}
+
+impl verify.Model<RoutineWorld, RoutineAct> for RoutineM {
+    fn init(m: Self, mut out: Vec<RoutineWorld>) {
+        out.push(RoutineWorld { core: Routine.new(), clock: 0, settled_slot: 0, ran_slot: 0, accepted: 0, given: 0,
+            workers: [Worker.None; 8], refused: 0, ends: [Truth2.Unknown; 8], sigs: [0u8; 8], turns: [0u32; 8], turn_of: [0u8; 16], report: .None,
+            hand_waits: false, hand_run: [false; 8], looked_again: false, repeated: false, silent: false, hand_refused: false, ran_held: false, presses: m.presses, reports: m.reports, by_event: [false; 8], heard: [0u8; 8], equal: [0u8; 8], looked: [0u32; 8], blind: false,
+            wire: .None, todo: .None, late_wire: .None, late_do: .None, notes: [], turn: false, held: false, away: false,
+            twice: false, ran_paused: false, events: m.events, no_starts: m.no_starts, pauses: m.pauses, trips: m.trips, trouble: m.trouble })
+    }
+
+    fn actions(m: Self, w: RoutineWorld, mut out: Vec<RoutineAct>) {
+        let free = w.wire.is_none() && w.todo.is_none()
+        let run = w.core.run.to_u64()
+        if w.clock < m.slots { out.push(.ClockTicks) }
+        if w.events > 0 { out.push(.EventArrives) }
+        if w.presses > 0 { out.push(.OwnerRuns) }
+        if w.reports > 0 && w.core.phase == .Idle && run > 0 && w.report.is_none() && w.turns[run] == 1 {
+            if m.quiet && w.ends[run] != .Quiet { out.push(.WorkerReports { how: .Quiet, sig: 0 }) }
+            if m.attention && w.ends[run] != .Attention { out.push(.WorkerReports { how: .Attention, sig: 1 }) }
+            if m.failed && w.ends[run] != .Failed { out.push(.WorkerReports { how: .Failed, sig: 1 }) }
+        }
+        for i in 1..RUNS {
+            if w.workers[i] == .Works && m.holds { out.push(.WorkerPauses) }
+            if w.workers[i] != .Works && w.workers[i] != .Holds { continue }
+            if m.quiet { out.push(.WorkerOver { how: .Quiet, sig: 0 }) }
+            for sig: u8 in 1..m.sigs + 1 {
+                if m.attention { out.push(.WorkerOver { how: .Attention, sig }) }
+                if m.failed { out.push(.WorkerOver { how: .Failed, sig }) }
+            }
+            if m.cut { out.push(.WorkerOver { how: .Cut, sig: 0 }) }
+            break
+        }
+        if free {
+            if w.clock.to_u32() > w.core.slot || (w.clock > 0 && w.trouble.doubles > 0) { out.push(.ReadTick) }
+            if w.core.phase == .Starting || (w.core.phase == .Idle && (w.core.tick || w.core.events > 0)) { out.push(.ReadGo) }
+            if w.core.phase == .Starting && w.refused > w.core.starts { out.push(.ReadStartFailed) }
+            if (w.core.phase != .Idle && (w.workers[run] == .Over || w.workers[run] == .Holds)) || w.report.is_some() { out.push(.ReadEnd) }
+            for i in 0..w.core.news.len() { out.push(.ReadNews { at: i.to_u8() }) }
+        }
+        if w.wire.is_some() && w.todo.is_none() {
+            out.push(.Apply { again: false })
+            if w.trouble.doubles > 0 {
+                out.push(.Apply { again: true })
+                if w.late_wire.is_none() { out.push(.Slow) }
+            }
+        }
+        if w.todo is .Some(act) {
+            out.push(.Carry { again: false })
+            if w.trouble.doubles > 0 { out.push(.Carry { again: true }) }
+            if act is .Start { attempt, .. } && w.no_starts > 0 && attempt == w.refused && w.workers[run] == .None { out.push(.StartRefused) }
+        }
+        if w.late_wire.is_some() && w.todo.is_none() { out.push(.ApplyLate) }
+        if w.late_do.is_some() { out.push(.CarryLate) }
+        if w.trouble.crashes > 0 && !free { out.push(.Crash) }
+        if !w.turn && !w.held && has_note(w, .Queued) { out.push(.TurnStart) }
+        if w.turn {
+            out.push(.TurnEnd)
+            if w.trouble.fails > 0 { out.push(.TurnFail) }
+            if w.trouble.stops > 0 { out.push(.Stop) }
+        }
+        if w.held { out.push(.Write) }
+        if w.pauses > 0 && w.core.pause == .No { out.push(.OwnerPauses) }
+        if w.core.pause != .No && m.pauses > 0 { out.push(.OwnerResumes) }
+        if w.trips > 0 && !w.away { out.push(.Leaves) }
+        if w.away { out.push(.Returns) }
+    }
+
+    fn step(m: Self, w0: RoutineWorld, a: RoutineAct) -> Option<RoutineWorld> {
+        let w = w0.clone()
+        let run = w.core.run
+        match a {
+            .ClockTicks => { w.clock += 1 }
+            .EventArrives => {
+                w.events -= 1
+                let _ = routine_feed(m, mut w, .Happened { by_hand: false })
+            }
+            .OwnerRuns => {
+                w.presses -= 1
+                let _ = routine_feed(m, mut w, .Happened { by_hand: true })
+            }
+            .WorkerReports { how, sig } => {
+                w.reports -= 1
+                w.report = .Some(Report2 { how, sig })
+            }
+            .WorkerPauses => { for i in 1..RUNS { if w.workers[i] == .Works { w.workers[i] = .Holds; break } } }
+            .WorkerOver { how, sig } => {
+                for i in 1..RUNS {
+                    if w.workers[i] != .Works && w.workers[i] != .Holds { continue }
+                    w.workers[i] = .Over
+                    w.ends[i] = how
+                    w.sigs[i] = sig
+                    break
+                }
+            }
+            .ReadTick => {
+                if w.clock.to_u32() <= w.core.slot { w.trouble.doubles -= 1 }
+                w.wire = .Some(.Tick { slot: w.clock.to_u32(), sign: m.signs[w.clock.to_u64()], late: m.late, next: m.next })
+            }
+            .ReadGo => { w.wire = .Some(.Go { held: w.away, started: newest_worker(w), waited: true }) }
+            .ReadStartFailed => { w.wire = .Some(.StartFailed { run, attempt: w.core.starts, sig: 1, rare: m.rare && w.core.took == 0 }) }
+            .ReadEnd => {
+                let i = run.to_u64()
+                w.wire = .Some(if w.report is .Some(p) && w.core.phase == .Idle { .Ended { run, turn: 2, how: how_of(p.how), sig: p.sig.to_u32(), continues: false } }
+                    else { .Ended { run, turn: 1, how: how_of(w.ends[i]), sig: w.sigs[i].to_u32(), continues: w.workers[i] == .Holds } })
+            }
+            .ReadNews { at } => {
+                let n = w.core.news[at.to_u64()]
+                let bot: BotNow = if w.turn { .Busy } else { .Idle }
+                w.wire = .Some(.LookAt { news: n.id, look: Look { attempt: n.tries, seen: seen_of(note_at(w, n.id, n.tries)), bot, held: w.held, waited: true } })
+            }
+            .Apply { again } => {
+                let .Some(e) = w.wire else { return .None }
+                if again {
+                    w.trouble.doubles -= 1
+                    w.late_wire = .Some(e)
+                }
+                w.wire = .None
+                let _ = routine_feed(m, mut w, e)
+            }
+            .Slow => {
+                w.trouble.doubles -= 1
+                w.late_wire = w.wire
+                w.wire = .None
+            }
+            .ApplyLate => {
+                let .Some(e) = w.late_wire else { return .None }
+                w.late_wire = .None
+                let _ = routine_feed(m, mut w, e)
+            }
+            .Carry { again } => {
+                let .Some(act) = w.todo else { return .None }
+                if again {
+                    w.trouble.doubles -= 1
+                    w.late_do = .Some(act)
+                }
+                w.todo = .None
+                routine_do(mut w, act)
+            }
+            .CarryLate => {
+                let .Some(act) = w.late_do else { return .None }
+                w.late_do = .None
+                routine_do(mut w, act)
+            }
+            .StartRefused => {
+                w.no_starts -= 1
+                w.refused += 1
+                w.todo = .None
+            }
+            .Crash => {
+                w.trouble.crashes -= 1
+                w.wire = .None
+                w.todo = .None
+            }
+            .TurnStart => {
+                w.turn = true
+                note_move(mut w, .Queued, .InTurn)
+            }
+            .TurnEnd => {
+                w.turn = false
+                note_move(mut w, .InTurn, .Taken)
+            }
+            .TurnFail => {
+                w.trouble.fails -= 1
+                w.turn = false
+                note_move(mut w, .InTurn, .Dead)
+            }
+            .Stop => {
+                w.trouble.stops -= 1
+                w.turn = false
+                w.held = true
+                note_move(mut w, .InTurn, .Dead)
+            }
+            .Write => { w.held = false }
+            .OwnerPauses => {
+                w.pauses -= 1
+                w.settled_slot = w.core.slot
+                let _ = routine_feed(m, mut w, .PauseIt)
+            }
+            .OwnerResumes => { let _ = routine_feed(m, mut w, .Resume) }
+            .Leaves => {
+                w.trips -= 1
+                w.away = true
+            }
+            .Returns => { w.away = false }
+        }
+        .Some(w)
+    }
+
+    fn check(_m: Self, w: RoutineWorld, mut bad: Vec<verify.FailureId>) {
+        let live: u8 = 0
+        for i in 1..RUNS {
+            if w.workers[i] == .Works || w.workers[i] == .Holds { live += 1 }
+            bad_if(mut bad, w.heard[i] > 1, "a result was heard twice")
+            let over = i < w.core.run.to_u64() || (i == w.core.run.to_u64() && w.core.phase == .Idle)
+            let found = w.ends[i] != .Quiet && w.ends[i] != .Unknown
+            bad_if(mut bad, over && found && !routine_told(w, i), "a result was forgotten")
+            if w.ends[i] == .Quiet {
+                for n in w.core.news { bad_if(mut bad, n.run.to_u64() == i && n.what != .PausedAfterFailures, "a quiet run spoke") }
+            }
+        }
+        bad_if(mut bad, live > 1, "two workers at once")
+        bad_if(mut bad, w.accepted != w.core.events + w.given, "an accepted event was dropped")
+        bad_if(mut bad, w.blind, "a heartbeat skipped a finding nobody heard")
+        bad_if(mut bad, w.twice, "one slot ran twice")
+        bad_if(mut bad, w.ran_paused, "a paused routine started")
+        bad_if(mut bad, w.ran_held, "a routine started while held")
+        bad_if(mut bad, w.looked_again, "an unchanged area is looked at again")
+        bad_if(mut bad, w.repeated, "the same result is told twice")
+        bad_if(mut bad, w.silent, "a skipped slot was told wrongly")
+        bad_if(mut bad, w.hand_refused, "Run now was refused")
+    }
+}
+
+impl verify.Named<RoutineAct> for RoutineM { fn action_name(_m: Self, a: RoutineAct) -> str { "$a" } }
+
+@derive(Copy, Eq)
+pub enum RoutinePred { SlotDue { slot: u8 }, SlotSettled { slot: u8 }, EventWaits, EventsRun, HandWaits, HandRuns, Reported, ReportRead, Busy, Free, Found { run: u8 }, Told { run: u8 } }
+
+impl verify.Temporal<RoutineWorld, RoutineAct, RoutinePred, Law> for RoutineM {
+    fn holds(_m: Self, p: RoutinePred, w: RoutineWorld) -> bool {
+        match p {
+            .SlotDue { slot: s } => w.clock >= s
+            .SlotSettled { slot: s } => w.settled_slot >= s.to_u32() || w.core.pause != .No || w.away
+            .EventWaits => w.core.events > 0
+            .EventsRun => w.core.events == 0 || w.core.pause != .No || w.away
+            .Busy => w.core.phase != .Idle
+            // A start that failed waits while the routine is off or held.
+            .Free => w.core.phase == .Idle || (w.core.phase == .Starting && (w.core.pause != .No || w.away))
+            .HandWaits => w.hand_waits
+            .HandRuns => !w.hand_waits || w.away
+            .Reported => w.report.is_some()
+            .ReportRead => w.report.is_none()
+            .Found { run } => {
+                let i = run.to_u64()
+                w.ends[i] != .Unknown && w.ends[i] != .Quiet && (w.core.run > run.to_u32() || (w.core.run == run.to_u32() && w.core.phase == .Idle))
+            }
+            .Told { run } => {
+                let i = run.to_u64()
+                // A report may have replaced it: there was nothing after all.
+                if w.held || w.ends[i] == .Quiet { return true }
+                !routine_owed(w, i) && !routine_owed(w, w.equal[i].to_u64()) && routine_told(w, i)
+            }
+        }
+    }
+    fn law(_m: Self, a: RoutineAct) -> Option<Law> {
+        match a {
+            .ReadTick => .Some(Law { bit: 0 })
+            .ReadGo => .Some(Law { bit: 1 })
+            .ReadStartFailed => .Some(Law { bit: 2 })
+            .ReadEnd => .Some(Law { bit: 3 })
+            .ReadNews { at } if at < 6 => .Some(Law { bit: 4 + at })
+            .Apply { again } if !again => .Some(Law { bit: 10 })
+            .Carry { again } if !again => .Some(Law { bit: 11 })
+            .TurnStart => .Some(Law { bit: 12 })
+            .TurnEnd => .Some(Law { bit: 13 })
+            .WorkerOver { .. } => .Some(Law { bit: 14 })
+            _ => .None
+        }
+    }
+    fn law_bit(_m: Self, l: Law) -> u8 { l.bit }
+    fn properties(m: Self, mut props: Vec<verify.Property<RoutinePred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for s: u8 in 1..m.slots + 1 { props.push(.LeadsTo { trigger: RoutinePred.SlotDue { slot: s }, response: RoutinePred.SlotSettled { slot: s } }) }
+        for run: u8 in 1..8 { props.push(.LeadsTo { trigger: RoutinePred.Found { run }, response: RoutinePred.Told { run } }) }
+        props.push(.LeadsTo { trigger: RoutinePred.EventWaits, response: RoutinePred.EventsRun })
+        props.push(.LeadsTo { trigger: RoutinePred.HandWaits, response: RoutinePred.HandRuns })
+        props.push(.LeadsTo { trigger: RoutinePred.Reported, response: RoutinePred.ReportRead })
+        props.push(.LeadsTo { trigger: RoutinePred.Busy, response: RoutinePred.Free })
+        for bit: u8 in 0..10 { fair.push(.Strong { law: Law { bit } }) }
+        for bit: u8 in 10..15 { fair.push(.Weak { law: Law { bit } }) }
+    }
+}
+
+const QUIET_WORLD: Trouble = Trouble { fails: 0, stops: 0, crashes: 0, doubles: 0 }
+
+fn routine_m(bug: RoutineBug) -> RoutineM {
+    RoutineM { bug, slots: 2, signs: [0, 0, 0, 0, 0, 0, 0, 0], events: 0, quiet: true, attention: true, failed: false, cut: false, sigs: 1,
+        holds: false, no_starts: 0, pauses: 0, trips: 0, trouble: ONE_EACH, late: 0, next: 60, rare: false, presses: 0, reports: 0 }
+}
+
+fn prove_routines(name: str, m: RoutineM) needs { std.test.Asserts } {
+    let sp = verify.spec<RoutineM, RoutineWorld, RoutineAct>(m)
+    let r = sp.try_explore(.{ name: name.clone(), max_states: .Some(6_000_000) })
+    dbg("$name: ${result_line(r.verdict)}")
+    r.verdict.assert_proved()
+    let live = sp.try_liveness(r.space, .{ name: name.clone() })
+    dbg("$name in the end: ${result_line(live)}")
+    live.assert_proved()
+}
+
+test "routines 1: two slots, a failed turn, a crash, a late double" { prove_routines("routines slots", routine_m(.Clean)) }
+test "routines 2: outside events while a run works" {
+    prove_routines("routines events", RoutineM { slots: 1, events: 2, holds: true, trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..routine_m(.Clean) })
+}
+test "routines 3: a worker that does not start" {
+    prove_routines("routines no start", RoutineM { slots: 1, events: 1, no_starts: 3, pauses: 1, trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..routine_m(.Clean) })
+}
+test "routines 4: a heartbeat that sees nothing new" {
+    prove_routines("routines heartbeat", RoutineM { slots: 4, signs: [0, 1, 1, 2, 1, 0, 0, 0], trouble: Trouble { fails: 1, stops: 0, crashes: 0, doubles: 0 }, ..routine_m(.Clean) })
+}
+test "routines 5: paused, away, stopped, cut" {
+    prove_routines("routines paused", RoutineM { slots: 1, events: 1, cut: true, attention: false, pauses: 1, trips: 1, trouble: Trouble { fails: 0, stops: 1, crashes: 0, doubles: 0 }, ..routine_m(.Clean) })
+}
+test "routines 6: five equal failures" {
+    prove_routines("routines failures", RoutineM { slots: 6, quiet: false, attention: false, failed: true, trouble: QUIET_WORLD, ..routine_m(.Clean) })
+}
+test "routines 7: Run now, off and on, away" {
+    prove_routines("routines run now", RoutineM { slots: 1, no_starts: 1, attention: false, pauses: 1, trips: 1, presses: 1, trouble: Trouble { fails: 0, stops: 0, crashes: 1, doubles: 1 }, ..routine_m(.Clean) })
+}
+test "routines 8: a report replaces the result" {
+    prove_routines("routines report", RoutineM { slots: 2, failed: true, reports: 1, trouble: Trouble { fails: 1, stops: 0, crashes: 0, doubles: 1 }, ..routine_m(.Clean) })
+}
+test "routines 9: the same start error in every slot" {
+    for rare in [false, true] {
+        prove_routines("routines start error", RoutineM { slots: 3, no_starts: 6, rare, quiet: false, trouble: Trouble { fails: 1, stops: 0, crashes: 0, doubles: 0 }, ..routine_m(.Clean) })
+    }
+}
+test "routines 10: slots that are read too late" {
+    // Skipped and told, skipped in silence, and run although late.
+    for gap in [(45u32, 30u32), (40, 20), (30, 30), (600, 0)] {
+        prove_routines("routines late", RoutineM { late: gap.0, next: gap.1, trouble: Trouble { fails: 1, stops: 0, crashes: 1, doubles: 0 }, ..routine_m(.Clean) })
+    }
+}
+test "routines 11: findings that change and come back" {
+    prove_routines("routines findings", RoutineM { slots: 3, signs: [0, 1, 2, 2, 0, 0, 0, 0], sigs: 2, trouble: Trouble { fails: 1, stops: 0, crashes: 0, doubles: 0 }, ..routine_m(.Clean) })
+}
+
+fn routine_break(m: RoutineM, kind: verify.FailureKind) needs { std.test.Asserts } {
+    let sp = verify.spec<RoutineM, RoutineWorld, RoutineAct>(m)
+    let r = sp.try_explore(.{ name: "bug", max_states: .Some(3_000_000) })
+    let v = r.verdict.clone()
+    if v is .Proved { .. } { v = sp.try_liveness(r.space, .{ name: "bug" }) }
+    dbg("planted ${m.bug}: ${result_line(v)}")
+    verify.breaks("${m.bug}", v, kind: .Some(kind.clone())).assert_caught()
+}
+
+test "planted in routines: a doubled slot runs again" { routine_break(RoutineM { slots: 1, ..routine_m(.SlotRunsTwice) }, .Custom("one slot ran twice")) }
+test "planted in routines: a missed slot is lost" { routine_break(RoutineM { trouble: CALM, ..routine_m(.MissedSlotLost) }, .Liveness) }
+test "planted in routines: an event is dropped while a run works" { routine_break(RoutineM { slots: 0, events: 2, trouble: CALM, ..routine_m(.EventLostWhileBusy) }, .Custom("an accepted event was dropped")) }
+test "planted in routines: a second worker starts" { routine_break(RoutineM { holds: true, attention: false, trouble: CALM, ..routine_m(.SecondWorker) }, .Custom("two workers at once")) }
+test "planted in routines: a failed start is silent" { routine_break(RoutineM { slots: 1, no_starts: 3, trouble: CALM, ..routine_m(.StartFailsSilently) }, .Custom("a result was forgotten")) }
+test "planted in routines: sent is taken for told" { routine_break(RoutineM { slots: 1, trouble: CALM, ..routine_m(.SentIsTold) }, .Custom("a result was forgotten")) }
+test "planted in routines: two events with one answer" { routine_break(RoutineM { slots: 0, events: 2, trouble: CALM, ..routine_m(.EqualEventsMerge) }, .Custom("a result was forgotten")) }
+test "planted in routines: a quiet run speaks" { routine_break(RoutineM { slots: 1, trouble: CALM, ..routine_m(.SaysNothing) }, .Custom("a quiet run spoke")) }
+test "planted in routines: a finding is known before it is heard" {
+    routine_break(RoutineM { signs: [0, 1, 1, 0, 0, 0, 0, 0], trouble: CALM, ..routine_m(.KnownTooEarly) }, .Custom("a heartbeat skipped a finding nobody heard"))
+}
+test "planted in routines: a failed start is repeated while it is off" {
+    routine_break(RoutineM { slots: 1, no_starts: 1, pauses: 1, trouble: CALM, ..routine_m(.StartsWhileOff) }, .Custom("a paused routine started"))
+}
+test "planted in routines: it starts while its Bot is away" { routine_break(RoutineM { slots: 1, trips: 1, trouble: CALM, ..routine_m(.StartsWhileHeld) }, .Custom("a routine started while held")) }
+test "planted in routines: Run now is refused while it is off" { routine_break(RoutineM { slots: 0, pauses: 1, presses: 1, trouble: CALM, ..routine_m(.RunNowRefused) }, .Custom("Run now was refused")) }
+test "planted in routines: only the first result of a run counts" { routine_break(RoutineM { slots: 1, reports: 1, trouble: CALM, ..routine_m(.FirstResultOnly) }, .Liveness) }
+test "planted in routines: an older message taken late counts as the last one" {
+    routine_break(RoutineM { slots: 3, quiet: false, sigs: 2, trouble: CALM, ..routine_m(.LateMessageCounts) }, .Custom("a result was forgotten"))
+}
+test "planted in routines: an equal finding is looked at in every slot" {
+    routine_break(RoutineM { slots: 3, signs: [0, 1, 2, 2, 0, 0, 0, 0], trouble: CALM, ..routine_m(.EqualIsNotKnown) }, .Custom("an unchanged area is looked at again"))
+}
+test "planted in routines: a slot is skipped without a word" { routine_break(RoutineM { late: 45, next: 30, trouble: CALM, ..routine_m(.SkipIsSilent) }, .Custom("a skipped slot was told wrongly")) }
+test "planted in routines: the same start error is told in every slot" {
+    routine_break(RoutineM { no_starts: 4, trouble: CALM, ..routine_m(.StartErrorEverySlot) }, .Custom("the same result is told twice"))
+}
+
+// ---- Long random histories ------------------------------------------------------------------
+// The same worlds with more of everything than an exhaustive walk can hold, one random order each.
+
+const ROUGH: Trouble = Trouble { fails: 2, stops: 1, crashes: 6, doubles: 6 }
+const HISTORIES: verify.CampaignOptions = verify.CampaignOptions { seed: 24, trials: 3000, max_steps: 220, name: "histories" }
+
+test "random histories: cards" {
+    let m = CardM { bug: .Clean, chief: true, check: true, deletes: false, asks: 12, answers: 8, ends: 3, trouble: ROUGH }
+    let v = verify.spec<CardM, CardWorld, CardAct>(m).try_campaign(HISTORIES)
+    dbg("cards: ${sampled(m, v)}")
+    v.assert_ok()
+}
+test "random histories: jobs" {
+    let m = JobM { bug: .Clean, asked: true, turns: 3, asks: 2, marks: 3, closes: 1, quiets: 4, vanishes: 1, deaths: 0, trouble: ROUGH }
+    let v = verify.spec<JobM, JobWorld, JobAct>(m).try_campaign(HISTORIES)
+    dbg("jobs: ${sampled(m, v)}")
+    v.assert_ok()
+}
+test "random histories: routines" {
+    let m = RoutineM { bug: .Clean, slots: 4, signs: [0, 1, 1, 0, 2, 0, 0, 0], events: 2, quiet: true, attention: true, failed: true, cut: true, sigs: 2,
+        holds: true, no_starts: 3, pauses: 1, trips: 1, trouble: ROUGH, late: 0, next: 60, rare: false, presses: 1, reports: 2 }
+    let v = verify.spec<RoutineM, RoutineWorld, RoutineAct>(m).try_campaign(HISTORIES)
+    dbg("routines: ${sampled(m, v)}")
+    v.assert_ok()
+}
+test "planted in a random history: sent is taken for told" {
+    let m = JobM { bug: .SentIsTold, asked: true, turns: 3, asks: 2, marks: 3, closes: 1, quiets: 4, vanishes: 1, deaths: 0, trouble: ROUGH }
+    let v = verify.spec<JobM, JobWorld, JobAct>(m).try_campaign(HISTORIES)
+    dbg("planted in a history: ${sampled(m, v)}")
+    verify.breaks("a history", v, kind: .Some(.Custom("an end was forgotten"))).assert_caught()
+}
+
+/// A verdict in one line; a broken history as its steps.
+fn sampled<M: verify.Model<S, A> + verify.Named<A>, S: std.Clone, A: std.Clone>(m: M, p: verify.Proof<verify.StepFrame>) -> str {
+    match p {
+        .Sampled { accepted, rejected, .. } => "SAMPLED histories=$accepted rejected=$rejected"
+        .Violated { id, witness, .. } => {
+            let out = "VIOLATED ${id.text()}: "
+            let .Tape { witness: tape } = witness else { return out }
+            let .Trial { draws, .. } = tape.origin else { return out }
+            let first: Vec<S> = []
+            m.init(mut first)
+            let now = first[0].clone()
+            // The first draw is the number of steps.
+            for i in 1..draws.len() {
+                let d = draws[i]
+                let acts: Vec<A> = []
+                m.actions(now, mut acts)
+                if d >= acts.len() { break }
+                out.push("${m.action_name(acts[d])}; ")
+                if m.step(now, acts[d]) is .Some(next) { now = next }
+            }
+            out
+        }
+        .Unknown { detail, .. } => "UNKNOWN $detail"
+        _ => "OTHER"
+    }
+}
+
+// ---- Reached: nothing above is proved because it never happens ------------------------------
+
+test "reached in cards" {
+    let rt = verify.ReachTracker.new()
+    let names = ["a second Bot waits on one card", "an answer joins a running turn", "an answer dies with its turn and is heard later", "a second card about an answered item", "a crash with an answer unsent"]
+    for n in names { rt.expect(.Sometimes, n) }
+    let r = verify.spec<CardM, CardWorld, CardAct>(card_m(.Clean)).try_explore(.{ name: "reach cards" })
+    for i in 0..r.space.states_len() {
+        let .Some(w) = r.space.get_cloned(i) else { continue }
+        if w.core.cards.len() == 0 { continue }
+        let c = w.core.cards.view_of()[0].clone()
+        rt.sometimes(names[0], c.ears.len() == 2)
+        rt.sometimes(names[1], w.todo is .Some(.Tell { way: how, .. }) && how == .Join)
+        rt.sometimes(names[2], w.msgs[0] == .Dead && w.msgs[1] == .Taken && c.ears[0].heard)
+        rt.sometimes(names[3], w.core.cards.len() == 2 && c.place == .Answered)
+        rt.sometimes(names[4], w.trouble.crashes == 0 && c.place == .Answered && w.msgs[0] == .None)
+    }
+    dbg(rt.summary())
+    rt.assert_all()
+}
+test "reached in jobs" {
+    let rt = verify.ReachTracker.new()
+    let names = ["two ends are owed at once", "an end is heard after a failed turn", "a later end arrives first", "reminded, then reported", "overdue"]
+    for n in names { rt.expect(.Sometimes, n) }
+    let r = verify.spec<JobM, JobWorld, JobAct>(JobM { trouble: CALM, ..job_m(.Clean) }).try_explore(.{ name: "reach jobs" })
+    for i in 0..r.space.states_len() {
+        let .Some(w) = r.space.get_cloned(i) else { continue }
+        rt.sometimes(names[0], w.core.news.len() == 2 && w.core.run == 2)
+        rt.sometimes(names[1], w.trouble.fails == 0 && w.heard[1] == 1 && w.heard[2] == 1)
+        rt.sometimes(names[2], w.wire is .Some(.Ends { run, .. }) && run == 2 && w.core.run == 0)
+        rt.sometimes(names[3], w.reminders_heard == 1 && w.core.report == .Told)
+        rt.sometimes(names[4], w.overdue_shown)
+    }
+    dbg(rt.summary())
+    rt.assert_all()
+}
+test "reached in routines" {
+    let rt = verify.ReachTracker.new()
+    let names = ["two missed slots become one run", "an event waits while a run works", "two failed starts are told", "paused after five failures", "a crash between the start and its worker"]
+    for n in names { rt.expect(.Sometimes, n) }
+    let slots = verify.spec<RoutineM, RoutineWorld, RoutineAct>(routine_m(.Clean)).try_explore(.{ name: "reach slots" })
+    for i in 0..slots.space.states_len() {
+        let .Some(w) = slots.space.get_cloned(i) else { continue }
+        rt.sometimes(names[0], w.settled_slot == 2 && w.core.run == 1 && w.core.phase == .Idle && !w.core.tick)
+        rt.sometimes(names[4], w.trouble.crashes == 0 && w.core.phase == .Starting && w.workers[1] == .None && w.todo.is_none() && w.wire.is_none())
+    }
+    let starts = verify.spec<RoutineM, RoutineWorld, RoutineAct>(RoutineM { slots: 1, events: 1, no_starts: 3, trouble: CALM, ..routine_m(.Clean) }).try_explore(.{ name: "reach starts" })
+    for i in 0..starts.space.states_len() {
+        let .Some(w) = starts.space.get_cloned(i) else { continue }
+        rt.sometimes(names[1], w.core.events > 0 && w.core.phase == .Running)
+        rt.sometimes(names[2], w.ends[1] == .NotStarted && w.heard[1] == 1)
+    }
+    let fails = verify.spec<RoutineM, RoutineWorld, RoutineAct>(RoutineM { slots: 6, quiet: false, attention: false, failed: true, trouble: QUIET_WORLD, ..routine_m(.Clean) }).try_explore(.{ name: "reach failures" })
+    for i in 0..fails.space.states_len() {
+        let .Some(w) = fails.space.get_cloned(i) else { continue }
+        rt.sometimes(names[3], w.core.pause == .Failures && w.heard[5] == 1 && w.heard[1] == 1 && w.heard[3] == 0)
+    }
+    dbg(rt.summary())
+    rt.assert_all()
+}
+
+// ---- The rows of TABLE.md --------------------------------------------------------------------
+// One entry per row: the state, the event, the one action, and the whole state afterwards. What is
+// expected here comes from the words of the table.
+
+const FIRST: Look = Look { attempt: 0, seen: .Missing, bot: .Idle, held: false, waited: true }
+
+fn seen(attempt: u32, at: Seen) -> Look { Look { attempt, seen: at, ..FIRST } }
+
+pub struct CardRow { id: str, cards: Vec<Card>, e: CardEvent, act: CardDo, then: Vec<Card> }
+
+fn ear(bot: u32) -> Ear { Ear { bot, heard: false, tries: 0 } }
+fn heard(bot: u32) -> Ear { Ear { bot, heard: true, tries: 0 } }
+fn card(place: Place, by: By, pick: u32, ears: Vec<Ear>) -> Card {
+    Card { item: 1, ask: 1, place, by, pick, chief: false, ears: ears.clone() }
+}
+fn at(place: Place) -> Card { card(place, .Nobody, 0, [ear(0)]) }
+fn yes(ears: Vec<Ear>) -> Card { card(.Answered, .Owner, 1, ears) }
+fn asks(bot: u32, ask: u32, insists: bool) -> CardEvent { .Ask { bot, item: 1, ask, insists, chief: false, check: false } }
+fn look_card(look: Look) -> CardEvent { .LookAt { card: 0, ear: 0, look } }
+fn tell_card(attempt: u32, how: Way) -> CardDo { .Tell { card: 0, ear: 0, attempt, way: how } }
+fn tried(tries: u32) -> Card { yes([Ear { tries, ..ear(0) }]) }
+
+test "table: cards" {
+    let other = Card { ask: 2, ..at(.Owner) }
+    let by_chief = Card { chief: true, ..at(.Chief) }
+    let closed = card(.Closed, .Owner, 0, [ear(0)])
+    let rows = [
+        CardRow { id: "C1 to the owner", cards: [], e: asks(0, 1, false), act: .Show { card: 0 }, then: [at(.Owner)] },
+        CardRow { id: "C1 to the chief", cards: [], e: .Ask { bot: 0, item: 1, ask: 1, insists: false, chief: true, check: false }, act: .Review { card: 0 }, then: [by_chief.clone()] },
+        CardRow { id: "C1 to linked machines", cards: [], e: .Ask { bot: 0, item: 1, ask: 1, insists: false, chief: true, check: true }, act: .Check { card: 0 }, then: [Card { chief: true, ..at(.Checking) }] },
+        CardRow { id: "C1 another item", cards: [Card { item: 2, ..at(.Owner) }], e: asks(0, 1, false), act: .Show { card: 1 }, then: [Card { item: 2, ..at(.Owner) }, at(.Owner)] },
+        CardRow { id: "C2", cards: [at(.Owner)], e: asks(0, 1, false), act: .Open { card: 0 }, then: [at(.Owner)] },
+        CardRow { id: "C3", cards: [at(.Owner)], e: asks(1, 2, false), act: .Joined { card: 0 }, then: [card(.Owner, .Nobody, 0, [ear(0), ear(1)])] },
+        CardRow { id: "C4", cards: [at(.Owner)], e: asks(0, 2, true), act: .Show { card: 1 }, then: [at(.Owner), other.clone()] },
+        CardRow { id: "C4 with the same words", cards: [at(.Owner)], e: asks(1, 1, true), act: .Joined { card: 0 }, then: [card(.Owner, .Nobody, 0, [ear(0), ear(1)])] },
+        CardRow { id: "C5", cards: [yes([heard(0)])], e: asks(1, 2, false), act: .Joined { card: 0 }, then: [yes([heard(0), ear(1)])] },
+        CardRow { id: "C5 its own", cards: [yes([ear(0)])], e: asks(0, 2, false), act: .Joined { card: 0 }, then: [yes([ear(0)])] },
+        CardRow { id: "C5 insists on another question", cards: [yes([ear(0)])], e: asks(0, 2, true), act: .Show { card: 1 }, then: [yes([ear(0)]), other.clone()] },
+        CardRow { id: "C5 insists on the same words", cards: [yes([ear(0)])], e: asks(0, 1, true), act: .Joined { card: 0 }, then: [yes([ear(0)])] },
+        CardRow { id: "C6", cards: [yes([heard(0)])], e: asks(0, 2, false), act: .Show { card: 1 }, then: [yes([heard(0)]), other.clone()] },
+        CardRow { id: "C6 a closed card holds nothing", cards: [closed.clone()], e: asks(0, 1, false), act: .Show { card: 1 }, then: [closed.clone(), at(.Owner)] },
+        CardRow { id: "C6 an answer it had is newer than one it had not", cards: [Card { ask: 2, ..yes([ear(1)]) }, Card { ask: 3, ..yes([heard(0)]) }], e: asks(0, 1, false), act: .Show { card: 2 },
+            then: [Card { ask: 2, ..yes([ear(1)]) }, Card { ask: 3, ..yes([heard(0)]) }, at(.Owner)] },
+        CardRow { id: "C7", cards: [yes([heard(0)])], e: asks(0, 1, false), act: .Heard { card: 0 }, then: [yes([heard(0)])] },
+        CardRow { id: "C7 insists", cards: [yes([heard(0)])], e: asks(0, 1, true), act: .Show { card: 1 }, then: [yes([heard(0)]), at(.Owner)] },
+        CardRow { id: "C7 asked again and open", cards: [yes([heard(0)]), at(.Owner)], e: asks(0, 1, true), act: .Open { card: 1 }, then: [yes([heard(0)]), at(.Owner)] },
+        CardRow { id: "C8", cards: [at(.Checking)], e: .Stands { card: 0 }, act: .Show { card: 0 }, then: [at(.Owner)] },
+        CardRow { id: "C8 to the chief", cards: [Card { chief: true, ..at(.Checking) }], e: .Stands { card: 0 }, act: .Review { card: 0 }, then: [by_chief.clone()] },
+        CardRow { id: "C8 once", cards: [at(.Owner)], e: .Stands { card: 0 }, act: .Refused, then: [at(.Owner)] },
+        CardRow { id: "C9", cards: [at(.Checking)], e: .GivesWay { card: 0 }, act: .Nothing, then: [at(.Elsewhere)] },
+        CardRow { id: "C9 after it was shown", cards: [at(.Owner)], e: .GivesWay { card: 0 }, act: .Nothing, then: [at(.Elsewhere)] },
+        CardRow { id: "C9 after it ended", cards: [yes([ear(0)])], e: .GivesWay { card: 0 }, act: .Refused, then: [yes([ear(0)])] },
+        CardRow { id: "C10", cards: [by_chief.clone()], e: .Answer { card: 0, by: .Chief, pick: 2 }, act: .Accepted { card: 0 }, then: [Card { chief: true, ..card(.Answered, .Chief, 2, [ear(0)]) }] },
+        CardRow { id: "C10 there", cards: [at(.Elsewhere)], e: .Answer { card: 0, by: .Chief, pick: 2 }, act: .Accepted { card: 0 }, then: [card(.Answered, .Chief, 2, [ear(0)])] },
+        CardRow { id: "C11", cards: [by_chief.clone()], e: .ChiefDone { card: 0 }, act: .Show { card: 0 }, then: [Card { chief: true, ..at(.Owner) }] },
+        CardRow { id: "C11 once", cards: [at(.Owner)], e: .ChiefDone { card: 0 }, act: .Refused, then: [at(.Owner)] },
+        CardRow { id: "C12", cards: [at(.Owner)], e: .Answer { card: 0, by: .Chief, pick: 2 }, act: .Refused, then: [at(.Owner)] },
+        CardRow { id: "C13", cards: [at(.Owner)], e: .Answer { card: 0, by: .Owner, pick: 1 }, act: .Accepted { card: 0 }, then: [yes([ear(0)])] },
+        CardRow { id: "C13 while the chief reviews", cards: [at(.Chief)], e: .Answer { card: 0, by: .Owner, pick: 1 }, act: .Accepted { card: 0 }, then: [yes([ear(0)])] },
+        CardRow { id: "C14 the same", cards: [yes([heard(0)])], e: .Answer { card: 0, by: .Owner, pick: 1 }, act: .Accepted { card: 0 }, then: [yes([heard(0)])] },
+        CardRow { id: "C14 another", cards: [yes([ear(0)])], e: .Answer { card: 0, by: .Owner, pick: 2 }, act: .Already { card: 0 }, then: [yes([ear(0)])] },
+        CardRow { id: "C14 the chief too", cards: [yes([ear(0)])], e: .Answer { card: 0, by: .Chief, pick: 1 }, act: .Already { card: 0 }, then: [yes([ear(0)])] },
+        CardRow { id: "C15 open", cards: [at(.Owner)], e: look_card(FIRST), act: .Nothing, then: [at(.Owner)] },
+        CardRow { id: "C15 idle", cards: [tried(0)], e: look_card(FIRST), act: tell_card(0, .Start), then: [tried(0)] },
+        CardRow { id: "C15 takes", cards: [tried(0)], e: look_card(Look { bot: .Takes, ..FIRST }), act: tell_card(0, .Join), then: [tried(0)] },
+        CardRow { id: "C15 busy", cards: [tried(0)], e: look_card(Look { bot: .Busy, ..FIRST }), act: tell_card(0, .Next), then: [tried(0)] },
+        CardRow { id: "C15 taken", cards: [tried(0)], e: look_card(seen(0, .Taken)), act: .Nothing, then: [yes([heard(0)])] },
+        CardRow { id: "C16", cards: [tried(0)], e: look_card(Look { held: true, ..FIRST }), act: .Nothing, then: [tried(0)] },
+        CardRow { id: "C17 first", cards: [tried(0)], e: look_card(seen(0, .Dead)), act: .Nothing, then: [tried(1)] },
+        CardRow { id: "C17 waits", cards: [tried(1)], e: look_card(Look { waited: false, ..seen(1, .Missing) }), act: .Nothing, then: [tried(1)] },
+        CardRow { id: "C17 again", cards: [tried(1)], e: look_card(seen(1, .Missing)), act: tell_card(1, .Start), then: [tried(1)] },
+        CardRow { id: "C17 second", cards: [tried(1)], e: look_card(seen(1, .Dead)), act: .Nothing, then: [tried(2)] },
+        CardRow { id: "C17 third", cards: [tried(2)], e: look_card(seen(2, .Dead)), act: .Late { card: 0, ear: 0 }, then: [tried(3)] },
+        CardRow { id: "C17 every further one", cards: [tried(7)], e: look_card(seen(7, .Dead)), act: .Late { card: 0, ear: 0 }, then: [tried(8)] },
+        CardRow { id: "C17 an older attempt", cards: [tried(1)], e: look_card(seen(0, .Dead)), act: .Nothing, then: [tried(1)] },
+        CardRow { id: "C18", cards: [tried(0)], e: look_card(seen(0, .Waiting)), act: .Nothing, then: [tried(0)] },
+        CardRow { id: "C20", cards: [at(.Owner)], e: .Close { card: 0, by: .Owner }, act: .Accepted { card: 0 }, then: [closed.clone()] },
+        CardRow { id: "C20 told quietly", cards: [closed.clone()], e: look_card(FIRST), act: tell_card(0, .Later), then: [closed.clone()] },
+        CardRow { id: "C21", cards: [card(.Owner, .Nobody, 0, [ear(0), ear(1)])], e: .Close { card: 0, by: .Bot }, act: .Accepted { card: 0 }, then: [card(.Closed, .Bot, 0, [heard(0), ear(1)])] },
+        CardRow { id: "C21 the chief closes nothing", cards: [at(.Chief)], e: .Close { card: 0, by: .Chief }, act: .Refused, then: [at(.Chief)] },
+        CardRow { id: "C22", cards: [at(.Owner)], e: .Close { card: 0, by: .Expired }, act: .Accepted { card: 0 }, then: [card(.Closed, .Expired, 0, [ear(0)])] },
+        CardRow { id: "C23", cards: [yes([ear(0)])], e: .Close { card: 0, by: .Owner }, act: .Already { card: 0 }, then: [yes([ear(0)])] },
+        CardRow { id: "C24", cards: [tried(0)], e: look_card(Look { bot: .Gone, ..FIRST }), act: .Nothing, then: [yes([heard(0)])] },
+    ]
+    let wrong = ""
+    for row in rows {
+        let r = card_step(Cards { cards: row.cards.clone() }, row.e)
+        if r.actions != [row.act] || r.state.cards != row.then { wrong.push("\n${row.id}: ${r.actions[0]} ${r.state.cards}") }
+    }
+    assert wrong == ""
+    let waits: Vec<u32> = []
+    for n: u32 in 0..6 { waits.push(wait_minutes(n)) }
+    assert waits == [0, 1, 5, 15, 60, 60]
+}
+
+pub struct JobRow { id: str, job: Job, e: JobEvent, act: JobDo, then: Job }
+
+fn news(id: u32, what: What, run: u32) -> News { News { id, what, run, tries: 0 } }
+fn starting() -> Job { Job.new(true) }
+/// Its turn `run + 1` works and the Bot has had everything.
+fn working(run: u32) -> Job { Job { life: .Working, run, next: 5, ..Job.new(true) } }
+/// Turn `run` ended, the Bot knows it, and the owner does not.
+fn rested(run: u32) -> Job { Job { life: .Ended, run, open: false, report: .Owed, next: 5, ..Job.new(true) } }
+fn owes(j: Job, what: What, run: u32) -> Job { Job { news: [news(j.next, what, run)], next: j.next + 1, ..j.clone() } }
+fn look_job(look: Look) -> JobEvent { .LookAt { news: 5, look } }
+
+test "table: open work" {
+    let asking = Job { life: .Asking, question: 1, ..working(0) }
+    let shut = Job { life: .Closed, report: .Nothing, ..rested(1) }
+    let left = Job { life: .Closed, ..working(0) }
+    let reminded = Job { reminded: true, ..rested(1) }
+    let marked = Job { report: .Marked, ..rested(1) }
+    let told = Job { report: .Told, ..rested(1) }
+    let stalled = Job { stalled: true, ..working(0) }
+    let away = Job { away: true, ..working(0) }
+    let ten = JobEvent.Sweep { since: .TenMinutes }
+    let hour = JobEvent.Sweep { since: .Hour }
+    let rows = [
+        JobRow { id: "J1", job: starting(), e: .Sweep { since: .Fresh }, act: .Launch, then: starting() },
+        JobRow { id: "J1 confirmed", job: starting(), e: .Works { run: 1, asked: false }, act: .Nothing, then: Job { life: .Working, ..starting() } },
+        JobRow { id: "J2", job: starting(), e: .NeverStarted, act: .Nothing, then: owes(Job { life: .Ended, open: false, report: .Owed, ..starting() }, .NotStarted, 0) },
+        JobRow { id: "J2 it did start", job: rested(0), e: .Works { run: 1, asked: false }, act: .Nothing, then: working(0) },
+        JobRow { id: "J2 not when it works", job: working(0), e: .NeverStarted, act: .Refused, then: working(0) },
+        JobRow { id: "J3 ended", job: reminded.clone(), e: .Works { run: 2, asked: false }, act: .Nothing, then: working(1) },
+        JobRow { id: "J3 the old reminder is dropped", job: owes(reminded, .Remind, 1), e: .Works { run: 2, asked: false }, act: .Nothing, then: Job { next: 6, ..working(1) } },
+        JobRow { id: "J3 closed", job: shut.clone(), e: .Works { run: 2, asked: false }, act: .Nothing, then: working(1) },
+        JobRow { id: "J3 the owner's follow-up makes it his", job: Job { asked: false, ..rested(1) }, e: .Works { run: 2, asked: true }, act: .Nothing, then: working(1) },
+        JobRow { id: "J3 also in a turn that works", job: Job { asked: false, ..working(0) }, e: .Works { run: 1, asked: true }, act: .Nothing, then: working(0) },
+        JobRow { id: "J4", job: rested(1), e: .Works { run: 1, asked: true }, act: .Nothing, then: rested(1) },
+        JobRow { id: "J5", job: working(0), e: .Ends { run: 1, how: .Failed, continues: false }, act: .Nothing, then: owes(rested(1), .Failed, 1) },
+        JobRow { id: "J5 a question is over", job: owes(asking, .Question, 1), e: .Ends { run: 1, how: .Stopped, continues: false }, act: .Nothing,
+            then: owes(Job { question: 1, next: 6, ..rested(1) }, .Stopped, 1) },
+        JobRow { id: "J5 closed", job: left.clone(), e: .Ends { run: 1, how: .Completed, continues: false }, act: .Nothing, then: owes(rested(1), .Completed, 1) },
+        JobRow { id: "J5 after a stall", job: stalled.clone(), e: .Ends { run: 1, how: .Completed, continues: false }, act: .Nothing, then: owes(rested(1), .Completed, 1) },
+        JobRow { id: "J5 twice", job: rested(1), e: .Ends { run: 1, how: .Completed, continues: false }, act: .Nothing, then: rested(1) },
+        JobRow { id: "J5 no such end", job: working(0), e: .Ends { run: 1, how: .Question, continues: false }, act: .Refused, then: working(0) },
+        JobRow { id: "J6", job: working(1), e: .Ends { run: 3, how: .Completed, continues: false }, act: .Behind { run: 2 }, then: working(1) },
+        JobRow { id: "J6 a question", job: working(1), e: .Asks { run: 3, question: 1 }, act: .Behind { run: 2 }, then: working(1) },
+        JobRow { id: "J6 work", job: rested(1), e: .Works { run: 3, asked: true }, act: .Behind { run: 2 }, then: rested(1) },
+        JobRow { id: "J7", job: working(0), e: .Ends { run: 1, how: .Completed, continues: true }, act: .Nothing, then: working(0) },
+        JobRow { id: "J8", job: working(0), e: .Asks { run: 1, question: 1 }, act: .Nothing, then: owes(asking, .Question, 1) },
+        JobRow { id: "J8 before it was seen to work", job: rested(1), e: .Asks { run: 2, question: 1 }, act: .Nothing, then: owes(Job { run: 1, ..asking.clone() }, .Question, 2) },
+        JobRow { id: "J8 read before the turn ended", job: rested(1), e: .Asks { run: 1, question: 1 }, act: .Nothing, then: rested(1) },
+        JobRow { id: "J8 twice", job: Job { question: 1, ..working(0) }, e: .Asks { run: 1, question: 1 }, act: .Nothing, then: Job { question: 1, ..working(0) } },
+        JobRow { id: "J9", job: owes(asking, .Question, 1), e: .Settled { question: 1 }, act: .Nothing, then: Job { question: 1, next: 6, ..working(0) } },
+        JobRow { id: "J9 an older question", job: Job { question: 2, ..asking.clone() }, e: .Settled { question: 1 }, act: .Nothing, then: Job { question: 2, ..asking.clone() } },
+        JobRow { id: "J10", job: owes(rested(1), .Failed, 1), e: look_job(seen(0, .Taken)), act: .Nothing, then: Job { next: 6, ..rested(1) } },
+        JobRow { id: "J11", job: owes(rested(1), .Failed, 1), e: look_job(seen(0, .Dead)), act: .Nothing, then: Job { next: 6, news: [News { tries: 1, ..news(5, .Failed, 1) }], ..rested(1) } },
+        JobRow { id: "J11 told", job: owes(rested(1), .Failed, 1), e: look_job(FIRST), act: .Tell { news: 5, what: .Failed, run: 1, attempt: 0, way: .Start }, then: owes(rested(1), .Failed, 1) },
+        JobRow { id: "J12", job: rested(1), e: ten, act: .Nothing, then: owes(reminded, .Remind, 1) },
+        JobRow { id: "J12 not at once", job: rested(1), e: .Sweep { since: .Fresh }, act: .Nothing, then: rested(1) },
+        JobRow { id: "J12 not before the Bot had the end", job: owes(rested(1), .Failed, 1), e: hour, act: .Nothing, then: owes(rested(1), .Failed, 1) },
+        JobRow { id: "J12 once", job: reminded.clone(), e: ten, act: .Nothing, then: reminded.clone() },
+        JobRow { id: "J12 a question", job: asking.clone(), e: ten, act: .Nothing, then: owes(Job { reminded: true, ..asking.clone() }, .Remind, 0) },
+        JobRow { id: "J12 not after the report", job: told.clone(), e: hour, act: .Nothing, then: told.clone() },
+        JobRow { id: "J12 not while it works", job: working(0), e: hour, act: .Nothing, then: working(0) },
+        JobRow { id: "J13", job: reminded.clone(), e: hour, act: .Overdue, then: reminded.clone() },
+        JobRow { id: "J14", job: Job { asked: false, ..rested(1) }, e: hour, act: .Nothing, then: Job { life: .Closed, asked: false, ..rested(1) } },
+        JobRow { id: "J14 not after ten minutes", job: Job { asked: false, ..rested(1) }, e: ten, act: .Nothing, then: Job { asked: false, ..rested(1) } },
+        JobRow { id: "J15", job: owes(rested(1), .Failed, 1), e: .Mark { run: 1, reached: true }, act: .Nothing, then: Job { next: 6, ..told.clone() } },
+        JobRow { id: "J15 a newer end is not marked", job: owes(rested(2), .Failed, 2), e: .Mark { run: 1, reached: true }, act: .Refused, then: owes(rested(2), .Failed, 2) },
+        JobRow { id: "J15 it works", job: working(1), e: .Mark { run: 1, reached: true }, act: .Refused, then: working(1) },
+        JobRow { id: "J15 twice", job: told.clone(), e: .Mark { run: 1, reached: false }, act: .Nothing, then: told.clone() },
+        JobRow { id: "J16", job: rested(1), e: .Mark { run: 1, reached: false }, act: .TellOwnerFirst, then: marked.clone() },
+        JobRow { id: "J16 the owner heard", job: owes(marked, .Remind, 1), e: .Reached { run: 1 }, act: .Nothing, then: Job { next: 6, ..told.clone() } },
+        JobRow { id: "J16 about an older end", job: Job { run: 2, ..marked.clone() }, e: .Reached { run: 1 }, act: .Nothing, then: Job { run: 2, ..marked.clone() } },
+        JobRow { id: "J16 not marked", job: rested(1), e: .Reached { run: 1 }, act: .Nothing, then: rested(1) },
+        JobRow { id: "J17", job: owes(rested(1), .Failed, 1), e: .Close, act: .Nothing, then: Job { next: 6, ..shut.clone() } },
+        JobRow { id: "J17 while it works", job: working(0), e: .Close, act: .Nothing, then: left.clone() },
+        JobRow { id: "J17 the same turn goes on", job: left.clone(), e: .Works { run: 1, asked: false }, act: .Nothing, then: left.clone() },
+        JobRow { id: "J17 before its launch was confirmed", job: Job { life: .Closed, ..starting() }, e: .Works { run: 1, asked: false }, act: .Nothing, then: Job { life: .Closed, ..starting() } },
+        JobRow { id: "J18", job: working(0), e: .Quiet, act: .Nothing, then: owes(stalled, .Stalled, 1) },
+        JobRow { id: "J18 once", job: stalled.clone(), e: .Quiet, act: .Nothing, then: stalled.clone() },
+        JobRow { id: "J18 not while its machine is away", job: away.clone(), e: .Quiet, act: .Nothing, then: away.clone() },
+        JobRow { id: "J18 it goes on", job: owes(stalled, .Stalled, 1), e: .Active, act: .Nothing, then: Job { next: 6, ..working(0) } },
+        JobRow { id: "J18 it goes on after a reminder", job: owes(Job { reminded: true, ..stalled.clone() }, .Remind, 0), e: .Active, act: .Nothing, then: Job { next: 6, ..working(0) } },
+        JobRow { id: "J18 a reminder", job: stalled.clone(), e: ten, act: .Nothing, then: owes(Job { reminded: true, ..stalled.clone() }, .Remind, 0) },
+        JobRow { id: "J18 the owner sees it", job: Job { reminded: true, ..stalled.clone() }, e: hour, act: .Overdue, then: Job { reminded: true, ..stalled.clone() } },
+        JobRow { id: "J18 nobody asked for it", job: Job { asked: false, ..stalled.clone() }, e: hour, act: .Nothing, then: Job { asked: false, ..stalled.clone() } },
+        JobRow { id: "J19", job: working(0), e: .Unreachable, act: .Nothing, then: owes(away, .Away, 0) },
+        JobRow { id: "J19 once", job: away.clone(), e: .Unreachable, act: .Nothing, then: away.clone() },
+        JobRow { id: "J19 not for work that is over", job: rested(1), e: .Unreachable, act: .Nothing, then: rested(1) },
+        JobRow { id: "J19 the owner sees it", job: Job { reminded: true, ..away.clone() }, e: hour, act: .Overdue, then: Job { reminded: true, ..away.clone() } },
+        JobRow { id: "J20", job: owes(away, .Away, 0), e: .Back, act: .Nothing, then: Job { next: 6, ..working(0) } },
+        JobRow { id: "J20 a question is still open", job: Job { reminded: true, away: true, ..asking.clone() }, e: .Back, act: .Nothing, then: Job { reminded: true, ..asking.clone() } },
+        JobRow { id: "J20 it works, so it is back", job: owes(away, .Away, 0), e: .Asks { run: 1, question: 1 }, act: .Nothing, then: owes(Job { next: 6, ..asking.clone() }, .Question, 1) },
+        JobRow { id: "J21", job: rested(1), e: .Ends { run: 2, how: .Gone, continues: false }, act: .Nothing, then: owes(rested(2), .Gone, 2) },
+        JobRow { id: "J21 an end was not read", job: working(0), e: .Ends { run: 2, how: .Gone, continues: false }, act: .Behind { run: 1 }, then: working(0) },
+    ]
+    let wrong = ""
+    for row in rows {
+        let r = job_step(row.job, row.e)
+        if r.actions != [row.act] || r.state != row.then { wrong.push("\n${row.id}: ${r.actions[0]} ${r.state}") }
+    }
+    assert wrong == ""
+}
+
+pub struct RoutineRow { id: str, was: Routine, e: RoutineEvent, act: RoutineDo, then: Routine }
+
+fn tick(slot: u32, sign: u32, late: u32, next: u32) -> RoutineEvent { .Tick { slot, sign, late, next } }
+fn go(started: u32) -> RoutineEvent { .Go { held: false, started, waited: true } }
+fn over(run: u32, turn: u32, how: How, sig: u32) -> RoutineEvent { .Ended { run, turn, how, sig, continues: false } }
+fn refused(attempt: u32, rare: bool) -> RoutineEvent { .StartFailed { run: 3, attempt, sig: 7, rare } }
+fn found(what: Found, run: u32, sig: u32) -> Result { Result { id: 5, what, run, sig, sign: 0, tries: 0 } }
+/// Run 3 is the newest one, and nothing works or waits.
+fn rests() -> Routine { Routine { run: 3, turn: 1, slot: 3, next: 5, ..Routine.new() } }
+fn begins() -> Routine { Routine { phase: .Starting, turn: 0, ..rests() } }
+fn runs() -> Routine { Routine { phase: .Running, turn: 0, ..rests() } }
+fn with(r: Routine, n: Result) -> Routine { Routine { news: [n], next: 6, ..r.clone() } }
+
+test "table: routines" {
+    let due = Routine { slot: 4, tick: true, ..rests() }
+    let skip = Routine { slot: 4, ..rests() }
+    let off = Routine { pause: .Owner, ..rests() }
+    let seen_it = Routine { sign: 2, run_sign: 2, ..runs() }
+    let rows = [
+        RoutineRow { id: "R1", was: rests(), e: tick(4, 0, 0, 60), act: .Nothing, then: due.clone() },
+        RoutineRow { id: "R2", was: rests(), e: tick(3, 0, 0, 60), act: .Nothing, then: rests() },
+        RoutineRow { id: "R3 ten minutes late", was: rests(), e: tick(4, 0, 10, 5), act: .Nothing, then: due.clone() },
+        RoutineRow { id: "R3 the next one is as far away", was: rests(), e: tick(4, 0, 30, 30), act: .Nothing, then: due.clone() },
+        RoutineRow { id: "R3 eleven minutes late", was: rests(), e: tick(4, 0, 11, 10), act: .Nothing, then: skip.clone() },
+        RoutineRow { id: "R3 no other slot", was: rests(), e: tick(4, 0, 5000, 0), act: .Nothing, then: due.clone() },
+        RoutineRow { id: "R3 the next one is nearer, every hour", was: rests(), e: tick(4, 0, 31, 29), act: .Nothing, then: skip.clone() },
+        RoutineRow { id: "R3 the next one is nearer, more than an hour apart", was: rests(), e: tick(4, 0, 32, 29), act: .Nothing, then: with(skip, found(.Missed, 0, 0)) },
+        RoutineRow { id: "R3 what waits already still runs", was: due.clone(), e: tick(5, 0, 11, 10), act: .Nothing, then: Routine { slot: 5, ..due.clone() } },
+        RoutineRow { id: "R4", was: runs(), e: tick(4, 0, 0, 60), act: .Nothing, then: Routine { slot: 4, tick: true, ..runs() } },
+        RoutineRow { id: "R5", was: Routine { known: 2, sign: 1, tick: true, ..rests() }, e: tick(4, 2, 0, 5), act: .Nothing, then: Routine { slot: 4, known: 2, sign: 2, ..rests() } },
+        RoutineRow { id: "R5 an equal finding is known", was: Routine { said: 7, latest: 2, ..seen_it.clone() }, e: over(3, 1, .Attention, 7), act: .Nothing,
+            then: Routine { said: 7, latest: 2, known: 2, phase: .Idle, turn: 1, ..seen_it.clone() } },
+        RoutineRow { id: "R5 a failed look is not", was: Routine { known: 2, ..seen_it.clone() }, e: over(3, 1, .Failed, 7), act: .Nothing,
+            then: with(Routine { known: 0, fails: 1, fail_sig: 7, phase: .Idle, turn: 1, ..seen_it.clone() }, Result { sign: 2, ..found(.Failed, 3, 7) }) },
+        RoutineRow { id: "R6", was: with(rests(), Result { sign: 2, ..found(.Attention, 3, 7) }), e: tick(4, 2, 0, 5), act: .Nothing,
+            then: with(Routine { slot: 4, sign: 2, tick: true, ..rests() }, Result { sign: 2, ..found(.Attention, 3, 7) }) },
+        RoutineRow { id: "R7", was: runs(), e: .Happened { by_hand: false }, act: .Nothing, then: Routine { events: 1, ..runs() } },
+        RoutineRow { id: "R8", was: off.clone(), e: .Happened { by_hand: false }, act: .Refused, then: off.clone() },
+        RoutineRow { id: "R8 Run now", was: off.clone(), e: .Happened { by_hand: true }, act: .Nothing, then: Routine { events: 1, hand: 4, ..off.clone() } },
+        RoutineRow { id: "R8 Run now starts", was: Routine { events: 1, hand: 4, ..off.clone() }, e: go(3), act: .Start { run: 4, attempt: 0, events: 1 },
+            then: Routine { run: 4, hand: 4, took: 1, phase: .Starting, turn: 0, ..off.clone() } },
+        RoutineRow { id: "R8 and no run after it", was: Routine { events: 1, hand: 3, ..off.clone() }, e: go(3), act: .Nothing, then: Routine { events: 1, hand: 3, ..off.clone() } },
+        RoutineRow { id: "R9", was: Routine { events: 2, sign: 2, ..due.clone() }, e: go(3), act: .Start { run: 4, attempt: 0, events: 2 },
+            then: Routine { run: 4, took: 2, sign: 2, run_sign: 2, slot: 4, ..begins() } },
+        RoutineRow { id: "R9 nothing waits", was: rests(), e: go(3), act: .Nothing, then: rests() },
+        RoutineRow { id: "R9 one works", was: Routine { events: 2, ..runs() }, e: go(3), act: .Nothing, then: Routine { events: 2, ..runs() } },
+        RoutineRow { id: "R10", was: due.clone(), e: .Go { held: true, started: 3, waited: true }, act: .Nothing, then: due.clone() },
+        RoutineRow { id: "R10 a start that failed", was: Routine { starts: 1, ..begins() }, e: .Go { held: true, started: 2, waited: true }, act: .Nothing, then: Routine { starts: 1, ..begins() } },
+        RoutineRow { id: "R11", was: Routine { took: 2, ..begins() }, e: .Go { held: false, started: 2, waited: false }, act: .Start { run: 3, attempt: 0, events: 2 }, then: Routine { took: 2, ..begins() } },
+        RoutineRow { id: "R11 its worker exists", was: begins(), e: .Go { held: true, started: 3, waited: false }, act: .Nothing, then: runs() },
+        RoutineRow { id: "R12 rare", was: begins(), e: refused(0, true), act: .Nothing, then: with(Routine { starts: 1, turn: 0, ..rests() }, found(.NotStarted, 3, 7)) },
+        RoutineRow { id: "R12 often", was: begins(), e: refused(0, false), act: .Nothing, then: Routine { starts: 1, ..begins() } },
+        RoutineRow { id: "R12 waits", was: Routine { starts: 1, ..begins() }, e: .Go { held: false, started: 2, waited: false }, act: .Nothing, then: Routine { starts: 1, ..begins() } },
+        RoutineRow { id: "R12 again", was: Routine { starts: 1, took: 2, ..begins() }, e: go(2), act: .Start { run: 3, attempt: 1, events: 2 }, then: Routine { starts: 1, took: 2, ..begins() } },
+        RoutineRow { id: "R12 the second time", was: Routine { starts: 1, ..begins() }, e: refused(1, false), act: .Nothing, then: with(Routine { starts: 2, turn: 0, ..rests() }, found(.NotStarted, 3, 7)) },
+        RoutineRow { id: "R12 the same error", was: Routine { said: 7, said_what: .NotStarted, latest: 2, ..begins() }, e: refused(0, true), act: .Nothing,
+            then: Routine { said: 7, said_what: .NotStarted, latest: 2, starts: 1, turn: 0, ..rests() } },
+        RoutineRow { id: "R12 read late", was: Routine { starts: 1, ..begins() }, e: refused(0, true), act: .Nothing, then: Routine { starts: 1, ..begins() } },
+        RoutineRow { id: "R12 read after it started", was: runs(), e: refused(0, true), act: .Nothing, then: runs() },
+        RoutineRow { id: "R12 of an older run", was: begins(), e: .StartFailed { run: 2, attempt: 0, sig: 7, rare: true }, act: .Nothing, then: begins() },
+        RoutineRow { id: "R13", was: runs(), e: .Ended { run: 3, turn: 1, how: .Quiet, sig: 0, continues: true }, act: .Nothing, then: runs() },
+        RoutineRow { id: "R13 a report replaces it", was: with(rests(), found(.Attention, 3, 7)), e: over(3, 2, .Attention, 8), act: .Nothing,
+            then: Routine { turn: 2, next: 7, news: [Result { id: 6, ..found(.Attention, 3, 8) }], ..rests() } },
+        RoutineRow { id: "R13 the report found nothing", was: with(rests(), found(.Attention, 3, 7)), e: over(3, 2, .Quiet, 0), act: .Nothing, then: Routine { turn: 2, next: 6, latest: 3, ..rests() } },
+        RoutineRow { id: "R13 the same turn twice", was: with(rests(), found(.Attention, 3, 7)), e: over(3, 1, .Quiet, 0), act: .Nothing, then: with(rests(), found(.Attention, 3, 7)) },
+        RoutineRow { id: "R13 an older run", was: runs(), e: over(2, 2, .Attention, 7), act: .Nothing, then: runs() },
+        RoutineRow { id: "R13 one run fails once", was: with(Routine { fails: 2, fail_sig: 7, ..rests() }, found(.Failed, 3, 7)), e: over(3, 2, .Failed, 7), act: .Nothing,
+            then: Routine { fails: 2, fail_sig: 7, turn: 2, next: 7, news: [Result { id: 6, ..found(.Failed, 3, 7) }], ..rests() } },
+        RoutineRow { id: "R13 the report failed", was: Routine { fail_sig: 7, ..rests() }, e: over(3, 2, .Failed, 7), act: .Nothing,
+            then: with(Routine { fails: 1, fail_sig: 7, turn: 2, ..rests() }, found(.Failed, 3, 7)) },
+        RoutineRow { id: "R14", was: Routine { said: 7, latest: 2, fails: 3, ..seen_it.clone() }, e: over(3, 1, .Quiet, 0), act: .Nothing,
+            then: Routine { latest: 3, known: 2, sign: 2, run_sign: 2, ..rests() } },
+        RoutineRow { id: "R15 found", was: Routine { fails: 4, ..runs() }, e: over(3, 1, .Attention, 7), act: .Nothing, then: with(rests(), found(.Attention, 3, 7)) },
+        RoutineRow { id: "R15 failed", was: runs(), e: over(3, 1, .Failed, 7), act: .Nothing, then: with(Routine { fails: 1, fail_sig: 7, ..rests() }, found(.Failed, 3, 7)) },
+        RoutineRow { id: "R16 it had it", was: Routine { said: 7, latest: 2, ..runs() }, e: over(3, 1, .Attention, 7), act: .Nothing, then: Routine { said: 7, latest: 2, ..rests() } },
+        RoutineRow { id: "R16 it will have it", was: with(seen_it, found(.Attention, 2, 7)), e: over(3, 1, .Attention, 7), act: .Nothing,
+            then: with(Routine { sign: 2, run_sign: 2, ..rests() }, Result { sign: 2, ..found(.Attention, 2, 7) }) },
+        RoutineRow { id: "R16 but a failure is not a finding", was: Routine { said: 7, said_what: .Failed, latest: 2, ..runs() }, e: over(3, 1, .Attention, 7), act: .Nothing,
+            then: with(Routine { said: 7, said_what: .Failed, latest: 2, ..rests() }, found(.Attention, 3, 7)) },
+        RoutineRow { id: "R16 an older message taken late", was: with(Routine { said: 8, latest: 3, known: 1, ..rests() }, Result { sign: 2, ..found(.Attention, 2, 7) }), e: .LookAt { news: 5, look: seen(0, .Taken) }, act: .Nothing,
+            then: Routine { said: 8, latest: 3, known: 1, next: 6, ..rests() } },
+        RoutineRow { id: "R17", was: Routine { took: 1, said: 7, latest: 2, ..runs() }, e: over(3, 1, .Attention, 7), act: .Nothing, then: with(Routine { took: 1, said: 7, latest: 2, ..rests() }, found(.Attention, 3, 7)) },
+        RoutineRow { id: "R18", was: with(Routine { latest: 2, ..runs() }, Result { id: 4, ..found(.Attention, 1, 7) }), e: over(3, 1, .Attention, 7), act: .Nothing,
+            then: Routine { latest: 2, next: 7, news: [Result { id: 4, ..found(.Attention, 1, 7) }, Result { id: 6, ..found(.Attention, 3, 7) }], ..rests() } },
+        RoutineRow { id: "R19", was: Routine { fails: 4, fail_sig: 7, tick: true, ..runs() }, e: over(3, 1, .Failed, 7), act: .Nothing,
+            then: with(Routine { pause: .Failures, fails: 5, fail_sig: 7, ..rests() }, found(.PausedAfterFailures, 3, 0)) },
+        RoutineRow { id: "R19 not after four", was: Routine { fails: 3, fail_sig: 7, ..runs() }, e: over(3, 1, .Failed, 7), act: .Nothing, then: with(Routine { fails: 4, fail_sig: 7, ..rests() }, found(.Failed, 3, 7)) },
+        RoutineRow { id: "R19 only equal ones", was: Routine { fails: 4, fail_sig: 8, ..runs() }, e: over(3, 1, .Failed, 7), act: .Nothing, then: with(Routine { fails: 1, fail_sig: 7, ..rests() }, found(.Failed, 3, 7)) },
+        RoutineRow { id: "R19 Run now on one that is off", was: Routine { pause: .Failures, took: 1, fails: 5, fail_sig: 7, ..runs() }, e: over(3, 1, .Failed, 7), act: .Nothing,
+            then: with(Routine { pause: .Failures, took: 1, fails: 6, fail_sig: 7, ..rests() }, found(.Failed, 3, 7)) },
+        RoutineRow { id: "R19 a report does not hide that it is off", was: with(Routine { pause: .Failures, fails: 5, fail_sig: 7, ..rests() }, found(.PausedAfterFailures, 3, 0)), e: over(3, 2, .Quiet, 0), act: .Nothing,
+            then: with(Routine { pause: .Failures, fail_sig: 7, turn: 2, latest: 3, ..rests() }, found(.PausedAfterFailures, 3, 0)) },
+        RoutineRow { id: "R20", was: runs(), e: over(3, 1, .Cut, 0), act: .Nothing, then: with(rests(), found(.Cut, 3, 0)) },
+        RoutineRow { id: "R21", was: runs(), e: over(3, 1, .HandedOff, 0), act: .Nothing, then: Routine { turn: std.u32.MAX, ..rests() } },
+        RoutineRow { id: "R21 after a result", was: with(rests(), found(.Attention, 3, 7)), e: over(3, 2, .HandedOff, 0), act: .Nothing, then: with(Routine { turn: std.u32.MAX, ..rests() }, found(.Attention, 3, 7)) },
+        RoutineRow { id: "R21 what follows is not its result", was: Routine { turn: std.u32.MAX, ..rests() }, e: over(3, 2, .Failed, 7), act: .Nothing, then: Routine { turn: std.u32.MAX, ..rests() } },
+        RoutineRow { id: "R22", was: with(rests(), found(.Attention, 3, 7)), e: .LookAt { news: 5, look: seen(0, .Dead) }, act: .Nothing, then: with(rests(), Result { tries: 1, ..found(.Attention, 3, 7) }) },
+        RoutineRow { id: "R22 taken", was: with(rests(), Result { sign: 2, ..found(.Attention, 3, 7) }), e: .LookAt { news: 5, look: seen(0, .Taken) }, act: .Nothing, then: Routine { latest: 3, said: 7, known: 2, next: 6, ..rests() } },
+        RoutineRow { id: "R22 a failure that was taken", was: with(rests(), Result { sign: 2, ..found(.Failed, 3, 7) }), e: .LookAt { news: 5, look: seen(0, .Taken) }, act: .Nothing, then: Routine { latest: 3, said: 7, said_what: .Failed, next: 6, ..rests() } },
+        RoutineRow { id: "R23", was: with(rests(), found(.Failed, 3, 7)), e: .LookAt { news: 5, look: Look { bot: .Busy, ..FIRST } }, act: .Tell { news: 5, what: .Failed, run: 3, attempt: 0, way: .Next }, then: with(rests(), found(.Failed, 3, 7)) },
+        RoutineRow { id: "R24 off", was: Routine { events: 2, ..due.clone() }, e: .PauseIt, act: .Nothing, then: Routine { slot: 4, events: 2, ..off.clone() } },
+        RoutineRow { id: "R24 a slot", was: off.clone(), e: tick(4, 0, 500, 100), act: .Nothing, then: Routine { slot: 4, ..off.clone() } },
+        RoutineRow { id: "R24 no start", was: Routine { events: 2, ..off.clone() }, e: go(3), act: .Nothing, then: Routine { events: 2, ..off.clone() } },
+        RoutineRow { id: "R24 no second try", was: Routine { pause: .Owner, starts: 1, ..begins() }, e: go(2), act: .Nothing, then: Routine { pause: .Owner, starts: 1, ..begins() } },
+        RoutineRow { id: "R24 on", was: Routine { fails: 5, events: 2, ..off.clone() }, e: .Resume, act: .Nothing, then: Routine { events: 2, ..rests() } },
+    ]
+    let wrong = ""
+    for row in rows {
+        let r = routine_step(row.was, row.e)
+        if r.actions != [row.act] || r.state != row.then { wrong.push("\n${row.id}: ${r.actions[0]} ${r.state}") }
+    }
+    assert wrong == ""
+}
+
+// ---- Fixed examples, for the TypeScript side ------------------------------------------------
+
+test "an answer goes into a turn that can take it, and starts one when the Bot is idle" {
+    let asked = card_step(Cards { cards: [] }, .Ask { bot: 7, item: 1, ask: 1, insists: false, chief: false, check: false })
+    assert asked.actions[0] is .Show { card: 0 }
+    let answered = card_step(asked.state, .Answer { card: 0, by: .Owner, pick: 2 })
+    let busy = card_step(answered.state, .LookAt { card: 0, ear: 0, look: Look { bot: .Takes, ..FIRST } })
+    assert busy.actions[0] is .Tell { way: how, .. } && how == .Join
+    let idle = card_step(answered.state, .LookAt { card: 0, ear: 0, look: FIRST })
+    assert idle.actions[0] is .Tell { way: how, .. } && how == .Start
+    let held = card_step(answered.state, .LookAt { card: 0, ear: 0, look: Look { held: true, ..FIRST } })
+    assert held.actions[0] is .Nothing
+}
+test "a card number or a message that does not exist changes nothing" {
+    let none = Cards { cards: [] }
+    assert card_step(none, .Answer { card: 9, by: .Owner, pick: 1 }).actions[0] is .Refused
+    assert card_step(none, .LookAt { card: 0, ear: 9, look: FIRST }).actions[0] is .Refused
+    assert job_step(Job.new(true), .LookAt { news: 9, look: FIRST }).actions[0] is .Nothing
+    assert routine_step(Routine.new(), .LookAt { news: 9, look: FIRST }).actions[0] is .Nothing
+}
+test "state, events and actions survive JSON" {
+    let c = card_step(Cards { cards: [] }, .Ask { bot: 1, item: 1, ask: 1, insists: false, chief: true, check: false })
+    let cards = try { std.json.decode<Cards>(std.json.encode(c.state))? } catch { std.json.Bad { .. } => Cards { cards: [] } }
+    assert cards == c.state && std.json.encode(c.actions) == "[{\"Review\":{\"card\":0}}]"
+    let j = job_step(Job.new(true), .Ends { run: 1, how: .Failed, continues: false })
+    let job = try { std.json.decode<Job>(std.json.encode(j.state))? } catch { std.json.Bad { .. } => Job.new(false) }
+    assert job == j.state && job.news.len() == 1
+    let r = routine_step(Routine.new(), .Happened { by_hand: false })
+    let routine = try { std.json.decode<Routine>(std.json.encode(r.state))? } catch { std.json.Bad { .. } => Routine.new() }
+    assert routine == r.state && routine.events == 1
+    let e = try { std.json.decode<JobEvent>("{\"Ends\":{\"run\":1,\"how\":\"Completed\",\"continues\":false}}")? } catch { std.json.Bad { .. } => JobEvent.Close }
+    assert e is .Ends { run: 1, .. }
+}
+
+/// Any number the server could pass, right or wrong.
+fn odd(mut t: std.Tape) -> u32 { [0u32, 1, 2, 3, 4, std.u32.MAX - 1, std.u32.MAX][t.pick(7)] }
+
+fn odd_look(mut t: std.Tape) -> Look {
+    Look { attempt: odd(mut t), seen: [Seen.Missing, Seen.Waiting, Seen.Taken, Seen.Dead][t.pick(4)],
+        bot: [BotNow.Idle, BotNow.Takes, BotNow.Busy, BotNow.Gone][t.pick(4)], held: t.bool(), waited: t.bool() }
+}
+
+fn odd_cards(mut t: std.Tape) -> bool {
+    let places = [Place.Checking, Place.Chief, Place.Owner, Place.Elsewhere, Place.Answered, Place.Closed]
+    let bys = [By.Nobody, By.Owner, By.Chief, By.Bot, By.Expired]
+    let s = Cards { cards: [] }
+    for _ in 0..t.pick(4) {
+        let ears: Vec<Ear> = []
+        for _ in 0..t.pick(3) { ears.push(Ear { bot: odd(mut t), heard: t.bool(), tries: odd(mut t) }) }
+        s.cards.push(Card { item: odd(mut t), ask: odd(mut t), place: places[t.pick(6)], by: bys[t.pick(5)], pick: odd(mut t), chief: t.bool(), ears })
+    }
+    for _ in 0..12u64 {
+        let card = odd(mut t)
+        let e: CardEvent = match t.pick(7) {
+            0 => .Ask { bot: odd(mut t), item: odd(mut t), ask: odd(mut t), insists: t.bool(), chief: t.bool(), check: t.bool() }
+            1 => .Stands { card }
+            2 => .GivesWay { card }
+            3 => .ChiefDone { card }
+            4 => .Answer { card, by: bys[t.pick(5)], pick: odd(mut t) }
+            5 => .Close { card, by: bys[t.pick(5)] }
+            _ => .LookAt { card, ear: odd(mut t), look: odd_look(mut t) }
+        }
+        let r = card_step(s, e)
+        if r.actions.len() != 1 { return false }
+        s = r.state.clone()
+    }
+    true
+}
+
+fn odd_job(mut t: std.Tape) -> bool {
+    let whats = [What.Completed, What.Failed, What.Stopped, What.NotStarted, What.Gone, What.Question, What.Stalled, What.Away, What.Remind]
+    let news: Vec<News> = []
+    for _ in 0..t.pick(4) { news.push(News { id: odd(mut t), what: whats[t.pick(9)], run: odd(mut t), tries: odd(mut t) }) }
+    let s = Job { life: [Life.Starting, Life.Working, Life.Asking, Life.Ended, Life.Closed][t.pick(5)], asked: t.bool(), run: odd(mut t), open: t.bool(), question: odd(mut t),
+        report: [Report.Nothing, Report.Owed, Report.Marked, Report.Told][t.pick(4)], reminded: t.bool(), stalled: t.bool(), away: t.bool(), next: odd(mut t), news }
+    for _ in 0..12u64 {
+        let e: JobEvent = match t.pick(15) {
+            0 => .Works { run: odd(mut t), asked: t.bool() }
+            1 => .NeverStarted
+            2 => .Asks { run: odd(mut t), question: odd(mut t) }
+            3 => .Settled { question: odd(mut t) }
+            4 => .Ends { run: odd(mut t), how: whats[t.pick(9)], continues: t.bool() }
+            5 => .Quiet
+            6 => .Quiet
+            7 => .Active
+            8 => .Unreachable
+            9 => .Back
+            10 => .Mark { run: odd(mut t), reached: t.bool() }
+            11 => .Reached { run: odd(mut t) }
+            12 => .Close
+            13 => .Sweep { since: [Since.Fresh, Since.TenMinutes, Since.Hour][t.pick(3)] }
+            _ => .LookAt { news: odd(mut t), look: odd_look(mut t) }
+        }
+        let r = job_step(s, e)
+        if r.actions.len() != 1 { return false }
+        s = r.state.clone()
+    }
+    true
+}
+
+fn odd_routine(mut t: std.Tape) -> bool {
+    let founds = [Found.Attention, Found.Failed, Found.Cut, Found.NotStarted, Found.PausedAfterFailures, Found.Missed]
+    let news: Vec<Result> = []
+    for _ in 0..t.pick(4) { news.push(Result { id: odd(mut t), what: founds[t.pick(6)], run: odd(mut t), sig: odd(mut t), sign: odd(mut t), tries: odd(mut t) }) }
+    let s = Routine { pause: [Pause.No, Pause.Owner, Pause.Failures][t.pick(3)], slot: odd(mut t), tick: t.bool(), events: odd(mut t), sign: odd(mut t),
+        phase: [Phase.Idle, Phase.Starting, Phase.Running][t.pick(3)], run: odd(mut t), hand: odd(mut t), turn: odd(mut t), starts: odd(mut t), took: odd(mut t), run_sign: odd(mut t), known: odd(mut t),
+        said: odd(mut t), said_what: founds[t.pick(6)], latest: odd(mut t), fail_sig: odd(mut t), fails: odd(mut t), next: odd(mut t), news }
+    for _ in 0..12u64 {
+        let e: RoutineEvent = match t.pick(8) {
+            0 => .Tick { slot: odd(mut t), sign: odd(mut t), late: odd(mut t), next: odd(mut t) }
+            1 => .Happened { by_hand: t.bool() }
+            2 => .Go { held: t.bool(), started: odd(mut t), waited: t.bool() }
+            3 => .StartFailed { run: odd(mut t), attempt: odd(mut t), sig: odd(mut t), rare: t.bool() }
+            4 => .Ended { run: odd(mut t), turn: odd(mut t), how: [How.Quiet, How.Attention, How.Failed, How.Cut, How.HandedOff][t.pick(5)], sig: odd(mut t), continues: t.bool() }
+            5 => .PauseIt
+            6 => .Resume
+            _ => .LookAt { news: odd(mut t), look: odd_look(mut t) }
+        }
+        let r = routine_step(s, e)
+        if r.actions.len() != 1 { return false }
+        s = r.state.clone()
+    }
+    true
+}
+
+test "any state and any event has an outcome" {
+    verify.property(name: "odd cards", trials: 20000) { mut t => odd_cards(mut t) }
+    verify.property(name: "odd jobs", trials: 20000) { mut t => odd_job(mut t) }
+    verify.property(name: "odd routines", trials: 20000) { mut t => odd_routine(mut t) }
+}

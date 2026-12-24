@@ -1,0 +1,540 @@
+namespace core.owner
+
+// Who gets the next turn of a thread, for every sender. TABLE.md says which row fills each field.
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Turn { Idle, Opening, Running, Closing, Stopping, Resuming }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Stop { No, Owner, Other, Replace }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Takes { Freely, CutsTools, Nothing }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Owed { No, Yes, Stopped }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum From { Owner, Card, Other }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Want { Now, Own, Next, Stop }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Place { Waiting, Opens, Joins }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Clash { No, OwnersTurn, OtherWork }
+
+/// What ends a hold: only the owner's next word, or also the next turn that completes.
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Held { No, Owner, Other }
+
+/// Why no turn can start with this message now. It belongs to the message, because each names its model.
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Stuck { No, Limit, Blocked }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+@std.Json(deny_unknown_fields: true)
+pub struct Msg {
+    pub id: u32,
+    pub seq: u32,
+    pub sender: u32,
+    pub from: From,
+    pub want: Want,
+    pub place: Place,
+    pub held: Held,
+    pub fits: bool,
+    pub stuck: Stuck,
+    pub clash: Clash,
+    /// The same number above 0 on messages next to each other in the line: one turn can start with all.
+    pub group: u32 = 0,
+    pub tries: u32,
+}
+
+@derive(std.Json, Eq, Hash, Show)
+@std.Json(deny_unknown_fields: true)
+pub struct State {
+    pub bot: bool,
+    pub resumes: bool,
+    pub closed: bool,
+    pub turn: Turn,
+    pub run: u32,
+    pub stop: Stop,
+    pub takes: Takes,
+    pub confirms: bool,
+    pub asks: bool,
+    pub mine: bool,
+    pub approval: bool,
+    pub owed: Owed,
+    pub msgs: Vec<Msg>,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum EventKind {
+    Arrives, Runs, Read, Declined, Ended, StopPressed, Restarted, Resumed, ResumeFailed, Answered,
+    SendNow, Release, Look,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum How { Completed, Failed, Limit, Stopped }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum By { Owner, Other }
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+@std.Json(deny_unknown_fields: true)
+pub struct Event {
+    pub kind: EventKind,
+    pub run: u32 = 0,
+    pub id: u32 = 0,
+    pub how: How = .Completed,
+    /// `Ended`: another run is planned to continue this one.
+    pub more: bool = false,
+    pub by: By = .Other,
+    /// `Answered`: the text was begun after the Bot read the owner's last message.
+    pub fresh: bool = false,
+    pub msg: Option<Msg> = .None,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Do {
+    Start, Join, Wait, Hold, Free, StopTurn, Resume, DropResume, LookLater, GiveUp, OwnerStillWaits,
+    Refuse,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Why {
+    Nothing, Starting, Stopping, Resuming, Turn, Owner, Other, Earlier, Limit, Blocked, Closed, Known,
+    Late,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub struct Action { pub kind: Do, pub id: u32 = 0, pub why: Why = .Nothing }
+
+@derive(std.Json, Eq, Hash, Show)
+pub struct Step { pub state: State, pub waits: bool, pub actions: Vec<Action> }
+
+/// How often a prompt the provider never accepted is sent again before somebody is told.
+pub const MAX_TRIES: u32 = 3
+
+/// The owner typed it or tapped it.
+pub fn owners(m: Msg) -> bool { m.from != From.Other }
+
+/// New words of the owner. `Next` only gives an answer the Bot has read a turn of its own.
+fn word(m: Msg) -> bool { owners(m) && m.want != Want.Next }
+
+/// Whether it needs a turn of its own, so it never joins and keeps nobody else from joining.
+fn own_turn(m: Msg) -> bool { m.want == Want.Own || m.want == Want.Next }
+
+/// Whether the owner waits for an answer they can see.
+pub fn waits(s: State) -> bool {
+    if s.owed != Owed.No { return true }
+    for m in s.msgs { if word(m) { return true } }
+    false
+}
+
+/// The line: everything of the owner's, then an agent's stop and send, then the rest.
+pub fn rank(m: Msg) -> u32 {
+    if owners(m) { 0 } else if m.want == Want.Stop { 1 } else { 2 }
+}
+
+/// Whether `w` belongs before `m` in the line.
+pub fn before(w: Msg, m: Msg) -> bool {
+    rank(w) < rank(m) || rank(w) == rank(m) && w.seq < m.seq
+}
+
+/// Whether a turn can start with it. Only such a message is waited for.
+fn ready(m: Msg) -> bool { m.place == Place.Waiting && m.held == Held.No && m.stuck == Stuck.No }
+
+fn find(s: State, id: u32) -> Option<u64> {
+    for i in 0..s.msgs.len() { if s.msgs[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn has_opener(s: State) -> bool {
+    for m in s.msgs { if m.place == Place.Opens { return true } }
+    false
+}
+
+fn drop_at(mut s: State, at: u64) { let _ = s.msgs.try_remove(at) }
+
+fn put_at(mut s: State, at: u64, m: Msg) {
+    let line: Vec<Msg> = []
+    for i in 0..s.msgs.len() {
+        if i == at { line.push(m) }
+        line.push(s.msgs[i])
+    }
+    if at >= s.msgs.len() { line.push(m) }
+    s.msgs = line
+}
+
+fn say(mut out: Vec<Action>, kind: Do, id: u32, why: Why) { out.push(Action { kind, id, why }) }
+
+/// Puts `m` right after the last one that belongs before it, so an order made by hand stays.
+fn line_up(mut s: State, m: Msg) {
+    let at: u64 = 0
+    for i in 0..s.msgs.len() {
+        if s.msgs[i].place == Place.Waiting && before(s.msgs[i], m) { at = i + 1 }
+    }
+    put_at(mut s, at, Msg { place: .Waiting, ..m })
+}
+
+/// Lets held messages go on: all of them, or only those the owner's word is not needed for.
+fn free(mut s: State, mut out: Vec<Action>, all: bool) {
+    for i in 0..s.msgs.len() {
+        let m = s.msgs[i]
+        if m.held == Held.No || !all && m.held == Held.Owner { continue }
+        s.msgs[i] = Msg { held: .No, tries: 0, ..m }
+        say(mut out, .Free, m.id, .Nothing)
+    }
+}
+
+/// The owner wrote, resumed or pressed "send now": nothing stays held, and no Stop holds anything more.
+fn owner_goes_on(mut s: State, mut out: Vec<Action>) {
+    free(mut s, mut out, true)
+    if s.stop != Stop.No { s.stop = .Replace }
+}
+
+/// Holds what waits. What the owner wrote, and all that their own Stop holds, waits for their word.
+fn hold(mut s: State, mut out: Vec<Action>, all: bool, by_owner: bool) {
+    for i in 0..s.msgs.len() {
+        let m = s.msgs[i]
+        if m.place != Place.Waiting || m.held == Held.Owner || !all && owners(m) { continue }
+        if m.held == Held.No { say(mut out, .Hold, m.id, .Nothing) }
+        s.msgs[i] = Msg { held: if by_owner || owners(m) { .Owner } else { .Other }, ..m }
+    }
+}
+
+/// How a message that comes back out of a turn is held: a Stop covers what was on its way too, and
+/// what failed to open three times would only fail again.
+fn hold_of(s: State, m: Msg) -> Held {
+    if m.tries >= MAX_TRIES || s.stop == Stop.Owner { return .Owner }
+    if s.stop == Stop.Other && !owners(m) { .Other } else { .No }
+}
+
+fn wait_again(mut s: State, mut out: Vec<Action>, m: Msg, why: Why) {
+    let held = hold_of(s, m)
+    line_up(mut s, Msg { held, ..m })
+    say(mut out, .Wait, m.id, why)
+    if held != Held.No { say(mut out, .Hold, m.id, .Nothing) }
+}
+
+/// What the Bot read of the owner's asks for an answer.
+fn was_read(mut s: State, m: Msg) { if word(m) { s.owed = .Yes } }
+
+/// Why the message at `i` cannot join the running turn; `Nothing` when it can.
+pub fn why_not(s: State, i: u64) -> Why {
+    let m = s.msgs[i]
+    match s.turn {
+        .Idle => return if m.stuck == Stuck.Limit { .Limit } else { .Blocked },
+        .Stopping => return .Stopping,
+        .Resuming => return .Resuming,
+        .Closing => return .Turn,
+        .Opening => return if own_turn(m) { .Turn } else { .Starting },
+        .Running => {}
+    }
+    if own_turn(m) || !m.fits || s.takes == Takes.Nothing { return .Turn }
+    if m.from == From.Card && !s.confirms { return .Turn }
+    if !owners(m) {
+        if s.takes != Takes.Freely { return .Turn }
+        if s.asks { return .Owner }
+        for w in s.msgs { if ready(w) && owners(w) { return .Owner } }
+        if m.clash == Clash.OwnersTurn { return .Owner }
+        if m.clash == Clash.OtherWork { return .Other }
+        return .Nothing
+    }
+    // The owner's words keep their order. An agent's earlier one that could join has joined before this one.
+    for k in 0..i { if ready(s.msgs[k]) && owners(s.msgs[k]) && !own_turn(s.msgs[k]) { return .Earlier } }
+    .Nothing
+}
+
+/// Starts a turn with the message at `i` and with those right behind it that may share it. Nothing is in
+/// a turn now, so `msgs` is the line.
+fn start(mut s: State, mut out: Vec<Action>, i: u64) {
+    let group = s.msgs[i].group
+    s.turn = .Opening
+    for k in i..s.msgs.len() {
+        let m = s.msgs[k]
+        if k != i && (group == 0 || m.group != group || !ready(m)) { return }
+        s.msgs[k] = Msg { place: .Opens, ..m }
+        say(mut out, .Start, m.id, .Nothing)
+    }
+}
+
+/// A card answer joined a turn that is all the owner's: nobody may spoil that turn any more. Who would
+/// is known when the facts are read again, so until then it is everybody else.
+fn keep_out(mut s: State) {
+    for i in 0..s.msgs.len() {
+        let m = s.msgs[i]
+        if !owners(m) { s.msgs[i] = Msg { clash: .OwnersTurn, ..m } }
+    }
+}
+
+/// Asks for a later look: soon when something could start, at the reset when all that waits is at a limit.
+fn look_later(s: State, mut out: Vec<Action>) {
+    let limit = false
+    for m in s.msgs {
+        if ready(m) { say(mut out, .LookLater, 0, .Nothing); return }
+        if m.held == Held.No && m.stuck == Stuck.Limit { limit = true }
+    }
+    if limit { say(mut out, .LookLater, 0, .Limit) }
+}
+
+/// Hands over whatever can go now: into the running turn, or as the next one.
+fn go_on(mut s: State, mut out: Vec<Action>) {
+    if s.closed { return }
+    if s.turn == Turn.Running {
+        // One that joins can free another ahead of it in the line, so start over after each.
+        let i: u64 = 0
+        while i < s.msgs.len() {
+            let m = s.msgs[i]
+            i += 1
+            if m.place != Place.Waiting || m.held != Held.No || why_not(s, i - 1) != Why.Nothing { continue }
+            s.msgs[i - 1] = Msg { place: .Joins, ..m }
+            if m.from == From.Card && s.mine { keep_out(mut s) }
+            say(mut out, .Join, m.id, .Nothing)
+            i = 0
+        }
+    }
+    if s.turn != Turn.Idle { return }
+    for i in 0..s.msgs.len() { if ready(s.msgs[i]) { start(mut s, mut out, i); return } }
+    look_later(s, mut out)
+}
+
+/// The turn is over: whatever was handed over and not read waits again, at its old place.
+/// Answers the id of the last message the turn did not open with, or 0.
+fn put_back(mut s: State, mut out: Vec<Action>, failed: bool) -> u32 {
+    let back: Vec<Msg> = []
+    let kept: Vec<Msg> = []
+    for m in s.msgs { if m.place == Place.Waiting { kept.push(m) } else { back.push(m) } }
+    s.msgs = kept
+    let unopened: u32 = 0
+    for m in back {
+        let b = m
+        if b.place == Place.Opens {
+            unopened = b.id
+            if failed { b.tries = b.tries.saturating_add(1) }
+        }
+        wait_again(mut s, mut out, b, .Nothing)
+        if b.tries >= MAX_TRIES { say(mut out, .GiveUp, b.id, .Nothing) }
+    }
+    unopened
+}
+
+fn idle(mut s: State) {
+    s.turn = .Idle
+    s.stop = .No
+}
+
+/// Nobody works on what the owner wrote and they have no answer: somebody has to tell them.
+fn owner_check(s: State, mut out: Vec<Action>) {
+    if s.turn == Turn.Idle && s.owed == Owed.Yes { say(mut out, .OwnerStillWaits, 0, .Nothing) }
+}
+
+/// Continues a cut turn, if this thread does that.
+fn resume(mut s: State, mut out: Vec<Action>) -> bool {
+    if !s.resumes || s.closed { return false }
+    s.turn = .Resuming
+    say(mut out, .Resume, 0, .Nothing)
+    true
+}
+
+fn stopped(mut s: State, mut out: Vec<Action>) {
+    let by_owner = s.stop == Stop.Owner
+    let _ = put_back(mut s, mut out, false)
+    idle(mut s)
+    if by_owner && s.owed == Owed.Yes { s.owed = .Stopped }
+    go_on(mut s, mut out)
+    owner_check(s, mut out)
+}
+
+/// After a failure the owner's words try at once, but not the very prompt that just failed.
+fn after_failure(mut s: State, mut out: Vec<Action>, unopened: u32) {
+    if s.closed { return }
+    for i in 0..s.msgs.len() {
+        let m = s.msgs[i]
+        if !ready(m) || !owners(m) { continue }
+        if m.id == unopened { break }
+        start(mut s, mut out, i)
+        return
+    }
+    look_later(s, mut out)
+}
+
+fn ended(mut s: State, mut out: Vec<Action>, how: How, more: bool) {
+    if s.stop != Stop.No || how == How.Stopped { stopped(mut s, mut out); return }
+    let continuation = s.turn == Turn.Opening && !has_opener(s)
+    let unopened = put_back(mut s, mut out, how == How.Failed)
+    idle(mut s)
+    if more { s.turn = .Resuming; return }
+    if how == How.Failed && continuation && resume(mut s, mut out) { return }
+    if how == How.Completed {
+        free(mut s, mut out, false)
+        go_on(mut s, mut out)
+    } else {
+        if !s.bot { hold(mut s, mut out, true, false) }
+        after_failure(mut s, mut out, unopened)
+    }
+    owner_check(s, mut out)
+}
+
+fn arrives(mut s: State, mut out: Vec<Action>, sent: Msg) {
+    if s.closed { say(mut out, .Refuse, sent.id, .Closed); return }
+    if find(s, sent.id).is_some() { say(mut out, .Refuse, sent.id, .Known); return }
+    let m = Msg { place: .Waiting, tries: 0, ..sent }
+    if !owners(m) && m.want == Want.Stop && (waits(s) || s.asks || s.approval) { m.want = .Now }
+    if word(m) && m.held == Held.No { owner_goes_on(mut s, mut out) }
+    line_up(mut s, m)
+    let dropped = false
+    if m.want == Want.Stop && m.held == Held.No {
+        if s.turn == Turn.Opening || s.turn == Turn.Running {
+            s.turn = .Stopping
+            s.stop = .Replace
+            say(mut out, .StopTurn, 0, .Nothing)
+        }
+        if s.turn == Turn.Resuming && owners(m) {
+            idle(mut s)
+            say(mut out, .DropResume, 0, .Nothing)
+            dropped = true
+        }
+    }
+    go_on(mut s, mut out)
+    // The new message may have to wait for a limit, and then nobody works on the earlier one.
+    if dropped { owner_check(s, mut out) }
+    waits_for(s, mut out, m.id)
+}
+
+/// Says why the message with this id waits, if it does.
+fn waits_for(s: State, mut out: Vec<Action>, id: u32) {
+    for i in 0..s.msgs.len() {
+        let m = s.msgs[i]
+        if m.id != id || m.place != Place.Waiting { continue }
+        say(mut out, .Wait, id, if m.held != Held.No { .Nothing } else { why_not(s, i) })
+    }
+}
+
+fn stop_pressed(mut s: State, mut out: Vec<Action>, by: By) {
+    let owner = by == By.Owner
+    hold(mut s, mut out, owner, owner)
+    if s.turn == Turn.Idle || s.turn == Turn.Resuming {
+        let cut = s.turn == Turn.Resuming
+        if cut { say(mut out, .DropResume, 0, .Nothing) }
+        idle(mut s)
+        if owner && s.owed == Owed.Yes { s.owed = .Stopped }
+        go_on(mut s, mut out)
+        if cut { owner_check(s, mut out) }
+        return
+    }
+    if s.turn != Turn.Stopping { say(mut out, .StopTurn, 0, .Nothing) }
+    s.turn = .Stopping
+    if owner { s.stop = .Owner } else if s.stop != Stop.Owner { s.stop = .Other }
+}
+
+fn restarted(mut s: State, mut out: Vec<Action>) {
+    if s.turn == Turn.Stopping { stopped(mut s, mut out); return }
+    let was = s.turn
+    let cut = was == Turn.Running || was == Turn.Opening && !has_opener(s)
+    let _ = put_back(mut s, mut out, true)
+    if !s.bot { hold(mut s, mut out, true, false) }
+    // The plan to continue is a saved row, so a restart neither loses it nor asks for it again.
+    if was == Turn.Resuming { return }
+    idle(mut s)
+    if cut && resume(mut s, mut out) { return }
+    go_on(mut s, mut out)
+    owner_check(s, mut out)
+}
+
+fn send_now(mut s: State, mut out: Vec<Action>, id: u32, by: By) {
+    let owner = by == By.Owner
+    let .Some(at) = find(s, id) else { say(mut out, .Refuse, id, .Late); return }
+    if s.msgs[at].place != Place.Waiting { say(mut out, .Refuse, id, .Late); return }
+    if !owner && s.msgs[at].held == Held.Owner { say(mut out, .Refuse, id, .Owner); return }
+    if owner { owner_goes_on(mut s, mut out) }
+    let m = s.msgs[at]
+    if m.held != Held.No { say(mut out, .Free, id, .Nothing) }
+    m.held = .No
+    m.tries = 0
+    if m.want == Want.Own { m.want = .Now }
+    drop_at(mut s, at)
+    // The owner named this one, so it goes alone, at the very front.
+    if owner { put_at(mut s, 0, try_limit(s, Msg { group: 0, ..m })) } else { line_up(mut s, m) }
+    go_on(mut s, mut out)
+    waits_for(s, mut out, id)
+}
+
+/// The owner's word tries a limit that keeps an idle thread waiting: only the provider knows if it still holds.
+fn try_limit(s: State, m: Msg) -> Msg {
+    if s.turn == Turn.Idle && m.stuck == Stuck.Limit { Msg { stuck: .No, ..m } } else { m }
+}
+
+fn released(mut s: State, mut out: Vec<Action>, by: By) {
+    if by == By.Owner {
+        owner_goes_on(mut s, mut out)
+        for i in 0..s.msgs.len() { s.msgs[i] = try_limit(s, s.msgs[i]) }
+    } else { free(mut s, mut out, false) }
+    go_on(mut s, mut out)
+}
+
+/// What the thread does next. Total: whatever does not apply answers `Refuse` or nothing.
+pub fn step(was: State, e: Event) -> Step {
+    let s = was.clone()
+    let out: Vec<Action> = []
+    match e.kind {
+        .Arrives => {
+            if e.msg is .Some(m) { arrives(mut s, mut out, m) } else { say(mut out, .Refuse, 0, .Late) }
+        }
+        .Runs => {
+            let open = s.turn == Turn.Opening || s.turn == Turn.Stopping
+            if e.run != s.run || !open { say(mut out, .Refuse, 0, .Late) } else {
+                for m in was.msgs { if m.place == Place.Opens { was_read(mut s, m) } }
+                s.msgs.retain { m => m.place != Place.Opens }
+                if s.turn == Turn.Opening { s.turn = .Running }
+                go_on(mut s, mut out)
+            }
+        }
+        .Read => {
+            // A receipt that comes late still counts: the Bot has the message. But a prompt that was
+            // sent again is read when its turn runs, or a failed start would pass for a cut turn.
+            if find(s, e.id) is .Some(i) && s.msgs[i].place != Place.Opens {
+                let m = s.msgs[i]
+                let known = s.owed == Owed.Yes
+                was_read(mut s, m)
+                // It was read in the turn that the owner's Stop ended, so nobody chases its answer.
+                if word(m) && m.held == Held.Owner && m.tries < MAX_TRIES { s.owed = .Stopped }
+                drop_at(mut s, i)
+                go_on(mut s, mut out)
+                if !known { owner_check(s, mut out) }
+            } else { say(mut out, .Refuse, e.id, .Late) }
+        }
+        .Declined => {
+            if find(s, e.id) is .Some(i) && s.msgs[i].place == Place.Joins && e.run == s.run {
+                let m = s.msgs[i]
+                drop_at(mut s, i)
+                wait_again(mut s, mut out, m, .Turn)
+            } else { say(mut out, .Refuse, e.id, .Late) }
+        }
+        .Ended => {
+            if e.run != s.run || s.turn == Turn.Idle || s.turn == Turn.Resuming { say(mut out, .Refuse, 0, .Late) }
+            else { ended(mut s, mut out, e.how, e.more) }
+        }
+        .StopPressed => {
+            if e.run != s.run { say(mut out, .Refuse, 0, .Late) } else { stop_pressed(mut s, mut out, e.by) }
+        }
+        .Restarted => restarted(mut s, mut out),
+        .Resumed => if s.turn == Turn.Resuming { s.turn = .Opening } else { say(mut out, .Refuse, 0, .Late) },
+        .ResumeFailed => {
+            if s.turn != Turn.Resuming { say(mut out, .Refuse, 0, .Late) } else {
+                idle(mut s)
+                go_on(mut s, mut out)
+                owner_check(s, mut out)
+            }
+        }
+        // A text already on its way answers nothing that the Bot read after beginning it.
+        .Answered => if e.fresh { s.owed = .No } else { say(mut out, .Refuse, 0, .Late) },
+        .SendNow => send_now(mut s, mut out, e.id, e.by),
+        .Release => released(mut s, mut out, e.by),
+        .Look => go_on(mut s, mut out),
+    }
+    Step { waits: waits(s), state: s, actions: out }
+}

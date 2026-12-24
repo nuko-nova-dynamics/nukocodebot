@@ -1716,6 +1716,12 @@ export const ServerSettings = Schema.Struct({
    */
   nukoBugFixAutoMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /**
+   * nuko: Nuko's core decides which message a Bot gets next: join, wait, start, stop or hold. Off, a
+   * Bot thread takes the older path. Delete this setting and the branches it falls back to once the
+   * core's flow has held.
+   */
+  nukoCoreDecidesBotTurns: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
    * nuko: the name of the Bot secret (1Password, NUKO_SECRETS_VAULT) that holds a Sidetone webhook
    * URL wired to an on-call group. When set, a Bot's urgent `send_to_user` also pages that group.
    */
@@ -2494,6 +2500,7 @@ export const ServerSettingsPatch = Schema.Struct({
   nukoBoxMaxLive: Schema.optionalKey(NukoBoxMaxLive),
   nukoBoxDailySpendStopUsd: Schema.optionalKey(NukoBoxDailySpendStopUsd),
   nukoUrgentSidetoneSecret: Schema.optionalKey(TrimmedString),
+  nukoCoreDecidesBotTurns: Schema.optionalKey(Schema.Boolean),
   nukoBugFixAutoMerge: Schema.optionalKey(Schema.Boolean), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),

@@ -194,6 +194,10 @@ export default mergeConfig(
       },
       define: {
         __T3CODE_SERVER_ASSETS__: JSON.stringify(serverAssets),
+        // nuko: the Bots' core, for builds without a source tree
+        __NUKO_CORE_WASM__: JSON.stringify(
+          NodeFS.readFileSync(NodePath.join(sourceDir, "nuko/core/core.wasm"), "base64"),
+        ),
         __T3CODE_PI_MCP_EXTENSION__: JSON.stringify(
           NodeFS.readFileSync(
             new URL("../../packages/provider-pi/src/server/mcpExtension.ts", import.meta.url),

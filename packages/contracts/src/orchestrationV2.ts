@@ -1026,6 +1026,11 @@ export const OrchestrationV2Run = Schema.Struct({
   nukoAutoBotReply: Schema.optional(Schema.Literal(true)), // nuko: a Bot's turn sent it by itself
   nukoHeldByRestart: Schema.optional(Schema.Literal(true)), // nuko: held by a restart, not by a person
   nukoHeldSince: Schema.optional(Schema.String), // nuko: the same for all runs of one hold
+  nukoTries: Schema.optional(NonNegativeInt), // nuko: how often its turn could not open
+  /** nuko: only the owner's next word ends the hold, or also the next turn that completes. */
+  nukoHeldBy: Schema.optional(Schema.Literals(["owner", "other"])),
+  /** nuko: the core placed it, so its position counts among all kinds of messages. */
+  nukoInLine: Schema.optional(Schema.Literal(true)),
   nukoHolder: Schema.optional(NukoHolder), // nuko: it collects a report this agent holds
   nukoExecutionCwd: Schema.optional(Schema.String), // nuko: where the run's turn started
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */

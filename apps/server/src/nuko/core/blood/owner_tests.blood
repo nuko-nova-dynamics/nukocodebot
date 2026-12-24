@@ -1,0 +1,1363 @@
+namespace core.owner.tests
+
+// The outside world around `core.owner.step`: people and agents write, the agent takes prompts,
+// turns end in every way, the server crashes. It holds no rule: each action feeds one event to
+// `step` and carries out what comes back. A turn stops only when `StopTurn` was sent, and a cut turn
+// goes on only when a continuation was planned. What the agent really read, and what a Stop has to
+// hold, is kept apart from the rows, so the checks never ask `step` whether `step` is right.
+// The rows of TABLE.md are tested one by one in owner_table_tests.blood.
+
+const MAX: u64 = 8
+
+/// Mistakes put around the shipped `step` (never in it), to see that the checks notice them.
+@derive(Copy, Eq)
+pub enum Bug {
+    Clean, HoldAfterFailure, StopDrops, JoinCountsAsRead, RestartDropsOthers, AnyStopHolds,
+    NewWordFirst, EndClearsWaiting, RestartClearsWaiting, LateEndCounts, AgentsKeepJoining,
+    NoSecondLook, SilentRetry, CardsWait, ForgetsToChase, LimitBurnsMessage, AnyTextAnswers,
+    ChasesTwice, HoldsInSilence, StopForgetsJoins, AnyTurnFrees, LimitForAll, NeverResumes, NeverStops,
+    KeepsThePlan, GivesUpInSilence, MoreIgnored, NextBlocks, NextIsForgotten, QueuedGoesBehind, ReadsOnlyTheFirst, NoticesKeptOut,
+    LaterOneOvertaken, NoGroups, PassesTheNext, CardLetsOthersIn,
+}
+
+/// States that must be reachable, so that nothing is proved about an empty world.
+@derive(Copy, Eq)
+pub enum Goal {
+    Nothing, OwnerJoined, JoinRefused, RestartWhileWaiting, PutBackThenRead, HeldByStop, GaveUp, ReadTwice,
+    WaitsAtLimit, CardJoined, AgentJoined, ChasedAnswer, AllRead, StaleText,
+    PassedALimit, NextRan, FailedOver, HeldByAgent, SharedTurn, NoticeJoined,
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Budget {
+    pub total: u8,
+    pub crash: u8,
+    pub fail: u8,
+    pub limit: u8,
+    pub owner_stop: u8,
+    pub agent_stop: u8,
+    pub decline: u8,
+    pub block: u8,
+    pub ask: u8,
+    pub send_now: u8,
+    pub draft: u8,
+    pub more: u8,
+}
+
+@derive(Eq, Hash)
+pub struct World {
+    pub s: core.owner.State,
+    pub arrived: u8,
+    /// How often the agent got each message, and how often a crash hid that from the server.
+    pub seen: [u8; 8],
+    pub gap: [u8; 8],
+    /// Bits: the agent has it and the receipt is not saved yet.
+    pub got: u8,
+    /// Bits: the owner's messages with an answer they can see.
+    pub answered: u8,
+    /// Bits: what the agent had read when it began the text it is still writing.
+    pub draft: u8,
+    pub writing: bool,
+    /// Bits: messages whose sender heard that they are held or could not be sent.
+    pub told: u8,
+    /// Handed to this turn and not read, oldest first, as id numbers.
+    pub hand: [u8; 8],
+    pub refusing: bool,
+    /// Bits: out of the order of writing on purpose, by "send now".
+    pub jumped: u8,
+    /// Bits: what the owner's Stop, or a failure outside a Bot, keeps until the owner's next word.
+    pub kept: u8,
+    /// Bits: what somebody else's Stop keeps until a turn completes or the owner's next word.
+    pub paused: u8,
+    /// The owner's last word was Stop.
+    pub owner_stopped: bool,
+    /// Bits: messages that failed to open three times and whose sender was told.
+    pub gave_up: u8,
+    /// Bits: 1 a later look was asked for, 2 a look at the reset.
+    pub timer: u8,
+    pub chase: bool,
+    /// The running turn was told to stop. A continuation is planned.
+    pub cut: bool,
+    pub plan: bool,
+    /// Bits: the models at their limit. 1 is the thread's model, 2 the other one.
+    pub limited: u8,
+    pub blocked: bool,
+    pub other_model: bool,
+    pub left: Budget,
+    pub bad: u16,
+}
+
+@derive(Copy, Eq)
+pub enum Act {
+    Arrive, Read, Receipt { i: u8 }, ContinuationRuns, Decline, Closes, Completes, Fails, HitsLimit, StopLands,
+    OwnerStops, AgentStops, Crash, FailsOver, LateReceipt { i: u8 }, Resumes, ResumeFails, Begins, Finishes, Answers, Chased, Timer,
+    LimitResets { model: u8 }, Blocks, Unblocks, Asks, AskAnswered, OwnerGoesOn, OwnerTries, SendsNow { i: u8 },
+}
+
+pub struct M {
+    pub story: [u8; 8],
+    pub n: u8,
+    pub takes: core.owner.Takes,
+    pub confirms: bool,
+    pub bot: bool,
+    pub resumes: bool,
+    pub budget: Budget,
+    pub bug: Bug,
+    pub goal: Goal,
+    /// Also feed every old piece of news to every state. Slow, so not in the largest runs.
+    pub old_news: bool,
+    /// The owner never comes back to resume what is held.
+    pub silent: bool,
+    /// What 5, 6 and 12 wrote may share a turn.
+    pub together: bool,
+}
+
+/// What a message is. The first five are the owner's words, and 11 asks for a turn of its own for an
+/// answer the Bot has read. 1 names the other model. 12 is a notice of the server, which spoils no turn.
+fn kind(k: u8) -> core.owner.Msg {
+    let m = core.owner.Msg { id: 0, seq: 0, sender: 0, from: .Owner, want: .Now, place: .Waiting, held: .No,
+        fits: true, stuck: .No, clash: .No, tries: 0 }
+    match k {
+        0 => m,
+        1 => core.owner.Msg { fits: false, ..m },
+        2 => core.owner.Msg { want: .Own, ..m },
+        3 => core.owner.Msg { want: .Stop, ..m },
+        4 => core.owner.Msg { from: .Card, ..m },
+        5 => core.owner.Msg { from: .Other, sender: 1, ..m },
+        6 => core.owner.Msg { from: .Other, sender: 2, want: .Own, ..m },
+        7 => core.owner.Msg { from: .Other, sender: 1, want: .Stop, ..m },
+        8 => core.owner.Msg { from: .Other, sender: 1, clash: .OtherWork, ..m },
+        9 => core.owner.Msg { from: .Other, sender: 1, fits: false, ..m },
+        10 => core.owner.Msg { from: .Other, sender: 3, clash: .OwnersTurn, ..m },
+        11 => core.owner.Msg { from: .Card, want: .Next, ..m },
+        _ => core.owner.Msg { from: .Other, sender: 9, ..m },
+    }
+}
+
+fn bit(i: u64) -> u8 { 1u8 << i.to_u8() }
+fn owners(m: M, i: u64) -> bool { m.story[i] <= 4 }
+/// The owner's place in the line: their words, and a turn of its own for one of their answers.
+fn first(m: M, i: u64) -> bool { owners(m, i) || m.story[i] == NEXT }
+/// Never joins a running turn, so nothing written later waits for it. "Send now" ends that for a queued one.
+fn apart(m: M, w: World, i: u64) -> bool {
+    m.story[i] == NEXT || (m.story[i] == 2 || m.story[i] == 6) && w.jumped & bit(i) == 0
+}
+
+const NEXT: u8 = 11
+const NOTICE: u8 = 12
+const TWICE: u16 = 1
+const ORDER: u16 = 2
+const PUSHED: u16 = 4
+const CANNOT: u16 = 8
+const LATE: u16 = 16
+const BURNT: u16 = 32
+const AGAIN: u16 = 64
+const HELD: u16 = 128
+const PLANNED: u16 = 256
+const DEAF: u16 = 512
+const HASTE: u16 = 1024
+const SHARES: u16 = 2048
+
+fn next_run(r: u32) -> u32 { 1 + r % 4 }
+fn last_run(r: u32) -> u32 { if r <= 1 { 4 } else { r - 1 } }
+
+fn clear_turn(mut w: World) {
+    w.hand = [0, 0, 0, 0, 0, 0, 0, 0]
+    w.refusing = false
+    w.got = 0
+    w.writing = false
+    w.draft = 0
+    w.cut = false
+    w.other_model = false
+    w.s.asks = false
+}
+
+/// The agent gets it. What was written before it by the same sender must be ahead of it, except what
+/// cannot start now, what a Stop holds and, for a message that joins, what waits for its own turn.
+fn hand_over(m: M, mut w: World, line: core.owner.State, x: core.owner.Msg, joins: bool) {
+    let i = (x.id - 1).to_u64()
+    if (w.kept | w.paused | w.gave_up) & bit(i) != 0 { w.bad |= HELD }
+    for o in line.msgs {
+        let k = (o.id - 1).to_u64()
+        if o.id == x.id || o.place != core.owner.Place.Waiting || o.held != core.owner.Held.No || stuck(m, w, k) != core.owner.Stuck.No { continue }
+        if w.jumped & bit(i) != 0 || joins && apart(m, w, k) && first(m, i) { continue }
+        if first(m, k) && !first(m, i) { w.bad |= PUSHED }
+        if first(m, k) && first(m, i) && o.seq < x.seq { w.bad |= ORDER }
+        if m.story[k] == 5 && m.story[i] == 5 && o.seq < x.seq { w.bad |= ORDER }
+    }
+    for n in 0..MAX { if w.hand[n] == 0 { w.hand[n] = x.id.to_u8(); return } }
+}
+
+/// What the rows say about starting a turn with message `i`.
+fn stuck(m: M, w: World, i: u64) -> core.owner.Stuck {
+    if w.blocked { return .Blocked }
+    if w.limited & (if m.story[i] == 1 { 2 } else { 1 }) != 0 { .Limit } else { .No }
+}
+
+fn take_hand(mut w: World) -> u64 {
+    let id = w.hand[0]
+    for i in 0..MAX - 1 { w.hand[i] = w.hand[i + 1] }
+    w.hand[MAX - 1] = 0
+    (id - 1).to_u64()
+}
+
+fn group(m: M, i: u64) -> u32 { if m.together && (m.story[i] == 5 || m.story[i] == 6 || m.story[i] == NOTICE) { 1 } else { 0 } }
+
+/// Whose turn message `i` would spoil. Anybody but the server would spoil one that holds a card answer.
+fn clash(m: M, w: World, i: u64) -> core.owner.Clash {
+    if w.s.approval && !first(m, i) && m.story[i] != NOTICE { .OwnersTurn } else { kind(m.story[i]).clash }
+}
+
+/// The facts the server reads fresh before each call.
+fn facts(m: M, mut w: World) {
+    // Who wrote in a turn counts for the runs that continue it too, until nothing goes on.
+    if w.s.turn == core.owner.Turn.Idle { w.s.mine = false; w.s.approval = false }
+    for i in 0..w.s.msgs.len() {
+        let x = w.s.msgs[i]
+        w.s.msgs[i] = core.owner.Msg { stuck: stuck(m, w, (x.id - 1).to_u64()), clash: clash(m, w, (x.id - 1).to_u64()), group: group(m, (x.id - 1).to_u64()), ..x }
+    }
+    w.s.takes = if w.refusing { .Nothing } else { m.takes }
+}
+
+/// Bits: what waits or is on its way, of the owner's place in the line and of the others'.
+fn in_line(m: M, w: World, mine: bool, others: bool) -> u8 {
+    let bits: u8 = 0
+    for x in w.s.msgs {
+        let i = (x.id - 1).to_u64()
+        if if first(m, i) { mine } else { others } { bits |= bit(i) }
+    }
+    bits
+}
+fn has_prompt(w: World) -> bool {
+    for x in w.s.msgs { if x.place == core.owner.Place.Opens { return true } }
+    false
+}
+
+/// The owner writes, resumes or presses "send now".
+fn owner_word(mut w: World) {
+    w.kept = 0
+    w.paused = 0
+    w.gave_up = 0
+    w.owner_stopped = false
+}
+
+fn msg_of(s: core.owner.State, id: u32) -> Option<core.owner.Msg> {
+    for x in s.msgs { if x.id == id { return .Some(x) } }
+    .None
+}
+
+/// Feeds one event to the shipped `step` and carries out its actions.
+fn feed(m: M, mut w: World, e: core.owner.Event) {
+    facts(m, mut w)
+    let was = w.s.clone()
+    let r = with_bug(m, was, e, core.owner.step(was, e))
+    w.s = r.state.clone()
+    // Who wrote in the turn comes from the rows, not from `step`.
+    w.s.mine = was.mine
+    w.s.approval = was.approval
+    let by_agent = e.msg is .Some(x) && !first(m, (x.id - 1).to_u64())
+    let tried = e.kind == core.owner.EventKind.SendNow || e.kind == core.owner.EventKind.Release
+    let started: u32 = 0
+    for a in r.actions {
+        match a.kind {
+            .Start => if msg_of(r.state, a.id) is .Some(x) {
+                let i = (a.id - 1).to_u64()
+                // More than one prompt in a turn only for messages that may share it.
+                if started != 0 {
+                    if x.group == 0 || x.group != started { w.bad |= CANNOT }
+                    if !tried && stuck(m, w, i) != core.owner.Stuck.No { w.bad |= BURNT }
+                    hand_over(m, mut w, r.state, x, false)
+                    continue
+                }
+                started = if x.group == 0 { std.u32.MAX } else { x.group }
+                let why = stuck(m, w, i)
+                if why == core.owner.Stuck.Blocked || why == core.owner.Stuck.Limit && !tried { w.bad |= BURNT }
+                if w.plan { w.bad |= PLANNED }
+                // After a failure only the owner's words go on without a pause, and not the prompt that failed.
+                let failed = e.kind == core.owner.EventKind.Ended && was.stop == core.owner.Stop.No && (e.how == core.owner.How.Failed || e.how == core.owner.How.Limit)
+                let again = msg_of(was, a.id) is .Some(old) && old.place == core.owner.Place.Opens
+                if failed && (again || !first(m, i)) { w.bad |= HASTE }
+                clear_turn(mut w)
+                w.other_model = m.story[i] == 1
+                w.s.mine = first(m, i)
+                w.s.approval = m.story[i] == 4 || m.story[i] == NEXT
+                w.s.run = next_run(w.s.run)
+                w.timer = 0
+                w.chase = false
+                hand_over(m, mut w, r.state, x, false)
+            },
+            .Join => if msg_of(r.state, a.id) is .Some(x) {
+                let i = (a.id - 1).to_u64()
+                let k = core.owner.Msg { clash: clash(m, w, i), ..kind(m.story[i]) }
+                let card = m.story[i] == 4
+                let other = !first(m, i)
+                if !k.fits || was.takes == core.owner.Takes.Nothing || apart(m, w, i) || card && !m.confirms { w.bad |= CANNOT }
+                if other && (was.takes != core.owner.Takes.Freely || k.clash != core.owner.Clash.No) { w.bad |= CANNOT }
+                if other && w.s.asks { w.bad |= PUSHED }
+                if other && m.story[i] != NOTICE { w.s.mine = false }
+                if card && w.s.mine { w.s.approval = true }
+                hand_over(m, mut w, r.state, x, true)
+            },
+            .StopTurn => {
+                if by_agent && (was.asks || was.approval || owner_waits(m, w)) { w.bad |= PUSHED }
+                w.cut = true
+            }
+            .Resume => { if w.plan { w.bad |= PLANNED }; w.plan = true }
+            .DropResume => {
+                if by_agent { w.bad |= PUSHED }
+                w.plan = false
+            }
+            .LookLater => { w.timer |= if a.why == core.owner.Why.Limit { 2 } else { 1 } }
+            .OwnerStillWaits => {
+                // Once per turn that ended. Only a restart has to say it again.
+                if w.chase { w.bad |= AGAIN }
+                w.chase = true
+            }
+            .GiveUp => { w.gave_up |= bit((a.id - 1).to_u64()); if m.silent { w.told |= bit((a.id - 1).to_u64()) } }
+            .Hold => if m.silent { w.told |= bit((a.id - 1).to_u64()) },
+            _ => {}
+        }
+    }
+    if started != 0 && !shares_right(r.state) { w.bad |= SHARES }
+}
+
+fn event(kind: core.owner.EventKind) -> core.owner.Event { core.owner.Event { kind } }
+fn about(kind: core.owner.EventKind, i: u64, run: u32) -> core.owner.Event {
+    core.owner.Event { kind, id: i.to_u32() + 1, run }
+}
+
+fn ends(m: M, mut w: World, how: core.owner.How, more: bool = false) {
+    // Outside a Bot whatever does not complete keeps the line until the owner's word, unless the turn goes on.
+    let bare = w.s.turn == core.owner.Turn.Opening && !has_prompt(w)
+    let goes_on = more || w.cut || bare && m.resumes && how == core.owner.How.Failed
+    if !m.bot && !goes_on && how != core.owner.How.Completed { keep_all(m, mut w) }
+    if how == core.owner.How.Completed { w.paused = 0 }
+    clear_turn(mut w)
+    feed(m, mut w, core.owner.Event { kind: .Ended, run: w.s.run, how, more })
+}
+
+fn keep_all(m: M, mut w: World) {
+    w.kept |= in_line(m, w, true, false)
+    w.paused |= in_line(m, w, false, true)
+}
+
+/// The agent gets message `i`.
+fn agent_reads(mut w: World, i: u64) {
+    w.got |= bit(i)
+    if w.seen[i] >= 1 + w.gap[i] { w.bad |= TWICE }
+    w.seen[i] += 1
+}
+
+/// The server knows that it was read: no Stop holds it any more.
+fn was_read(mut w: World, i: u64) {
+    w.kept &= ~bit(i)
+    w.paused &= ~bit(i)
+    w.gave_up &= ~bit(i)
+}
+
+impl verify.Named<Act> for M {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Arrive => "next message arrives", .Read => "agent takes what was handed over",
+            .Receipt { i } => "receipt of ${i + 1} saved", .ContinuationRuns => "continuation runs",
+            .Decline => "agent declines the join", .Closes => "agent is done, run still closing",
+            .Completes => "turn completes", .Fails => "turn fails", .HitsLimit => "turn hits the usage limit",
+            .StopLands => "stopped turn ends", .OwnerStops => "owner presses Stop", .AgentStops => "another agent stops the turn",
+            .Crash => "server restarts", .FailsOver => "turn fails, and another run will continue it", .LateReceipt { i } => "late receipt of ${i + 1}", .Resumes => "continuation starts",
+            .ResumeFails => "server gives up continuing", .Begins => "agent begins a text",
+            .Finishes => "that text is shown", .Answers => "agent answers visibly", .Chased => "answer is chased",
+            .Timer => "server looks again", .LimitResets { model } => "limit of model ${model} resets", .Blocks => "workspace is not ready",
+            .Unblocks => "workspace is ready", .Asks => "agent asks the owner", .AskAnswered => "the question is answered",
+            .OwnerGoesOn => "owner resumes the queue", .OwnerTries => "owner tries in spite of the limit", .SendsNow { i } => "owner sends ${i + 1} now",
+        }
+    }
+}
+
+fn owes(m: M, w: World) -> bool {
+    for i in 0..m.n.to_u64() { if owners(m, i) && w.seen[i] != 0 && w.answered & bit(i) == 0 { return true } }
+    false
+}
+
+/// Something the owner wrote is not read yet, or was read and has no answer they can see.
+fn owner_waits(m: M, w: World) -> bool {
+    for x in w.s.msgs { if owners(m, (x.id - 1).to_u64()) { return true } }
+    owes(m, w)
+}
+
+fn any_held(w: World) -> bool {
+    for x in w.s.msgs { if x.held != core.owner.Held.No { return true } }
+    false
+}
+
+/// Whether the agent takes the prompt of the turn next, and not something that joined.
+fn opener_next(w: World) -> bool {
+    if msg_of(w.s, w.hand[0].to_u32()) is .Some(x) { x.place == core.owner.Place.Opens } else { false }
+}
+
+/// The time of the last card answer the Bot has read and that did not get a turn of its own yet, or 0.
+fn answer_read(m: M, w: World, i: u64) -> u32 {
+    let last: u32 = 0
+    for k in 0..i {
+        if m.story[k] == NEXT { last = 0 }
+        if m.story[k] == 4 && w.seen[k] != 0 && w.got & bit(k) == 0 { last = k.to_u32() + 1 }
+    }
+    last
+}
+
+fn spare(w: World, one: u8) -> bool { w.left.total != 0 && one != 0 }
+
+impl verify.Model<World, Act> for M {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(World {
+            s: core.owner.State { bot: m.bot, resumes: m.resumes, closed: false, turn: .Idle, run: 1, stop: .No, takes: m.takes,
+                confirms: m.confirms, asks: false, mine: false, approval: false, owed: .No, msgs: [] },
+            arrived: 0, seen: [0, 0, 0, 0, 0, 0, 0, 0], gap: [0, 0, 0, 0, 0, 0, 0, 0], got: 0, answered: 0,
+            draft: 0, writing: false, told: 0, hand: [0, 0, 0, 0, 0, 0, 0, 0], refusing: false, jumped: 0, kept: 0,
+            paused: 0, owner_stopped: false, gave_up: 0, timer: 0, chase: false, cut: false, plan: false, limited: 0,
+            blocked: false, other_model: false, left: m.budget, bad: 0,
+        })
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        if w.bad != 0 { return }
+        let t = w.s.turn
+        let live = t == core.owner.Turn.Opening || t == core.owner.Turn.Running || t == core.owner.Turn.Closing || t == core.owner.Turn.Stopping
+        let settled = w.got == 0
+        // A continuation opens with no message of its own.
+        let bare = t == core.owner.Turn.Opening && w.hand[0] == 0 && settled
+        if w.arrived < m.n { out.push(.Arrive) }
+        if live && t != core.owner.Turn.Closing && w.hand[0] != 0 && !w.refusing { out.push(.Read) }
+        for i: u8 in 0..m.n { if w.got & bit(i.to_u64()) != 0 { out.push(.Receipt { i }) } }
+        if bare { out.push(.ContinuationRuns) }
+        // Also while the turn stops: some agents report what they had not read as refused then.
+        if (t == core.owner.Turn.Running || t == core.owner.Turn.Stopping && !opener_next(w)) && w.hand[0] != 0 && (w.refusing || spare(w, w.left.decline)) { out.push(.Decline) }
+        if t == core.owner.Turn.Running && settled && !w.s.asks { out.push(.Closes) }
+        if (t == core.owner.Turn.Running || t == core.owner.Turn.Closing) && settled && !w.s.asks { out.push(.Completes) }
+        if live && settled && spare(w, w.left.fail) { out.push(.Fails) }
+        if live && settled && !w.cut && spare(w, w.left.more) { out.push(.FailsOver) }
+        if live && settled && !w.cut && spare(w, w.left.limit) { out.push(.HitsLimit) }
+        if w.cut && settled { out.push(.StopLands) }
+        if (live || t == core.owner.Turn.Resuming) && spare(w, w.left.owner_stop) { out.push(.OwnerStops) }
+        if (live || t == core.owner.Turn.Resuming) && spare(w, w.left.agent_stop) { out.push(.AgentStops) }
+        if spare(w, w.left.crash) { out.push(.Crash) }
+        for x in w.s.msgs {
+            if w.gap[(x.id - 1).to_u64()] != 0 && w.seen[(x.id - 1).to_u64()] == 1 {
+                out.push(.LateReceipt { i: (x.id - 1).to_u8() })
+            }
+        }
+        if w.plan { out.push(.Resumes); if spare(w, w.left.fail) { out.push(.ResumeFails) } }
+        if t == core.owner.Turn.Running && settled && owes(m, w) && !w.writing {
+            out.push(.Answers)
+            if spare(w, w.left.draft) { out.push(.Begins) }
+        }
+        if w.writing && settled { out.push(.Finishes) }
+        if t == core.owner.Turn.Idle && w.chase && w.s.owed == core.owner.Owed.Yes { out.push(.Chased) }
+        if w.timer & 1 != 0 { out.push(.Timer) }
+        for model: u8 in 1..3 { if w.limited & model != 0 { out.push(.LimitResets { model }) } }
+        if t == core.owner.Turn.Idle && !w.blocked && spare(w, w.left.block) { out.push(.Blocks) }
+        if w.blocked { out.push(.Unblocks) }
+        if t == core.owner.Turn.Running && !w.s.asks && spare(w, w.left.ask) { out.push(.Asks) }
+        if w.s.asks { out.push(.AskAnswered) }
+        if any_held(w) && !m.silent { out.push(.OwnerGoesOn) }
+        if t == core.owner.Turn.Idle && w.timer & 2 != 0 && spare(w, w.left.send_now) { out.push(.OwnerTries) }
+        if spare(w, w.left.send_now) {
+            for x in w.s.msgs { if x.place == core.owner.Place.Waiting { out.push(.SendsNow { i: (x.id - 1).to_u8() }) } }
+        }
+    }
+
+    fn step(m: Self, was: World, a: Act) -> Option<World> {
+        let w = was.clone()
+        let run = w.s.run
+        match a {
+            .Arrive => {
+                let i = w.arrived.to_u64()
+                w.arrived += 1
+                let id = i.to_u32() + 1
+                if owners(m, i) { owner_word(mut w) }
+                let sent = core.owner.Msg { id, seq: id, stuck: stuck(m, w, i), clash: clash(m, w, i), group: group(m, i), ..kind(m.story[i]) }
+                if m.story[i] == NEXT {
+                    let card = answer_read(m, w, i)
+                    // A tool asks for it after the answer was read, in that turn or a later one, and it may
+                    // come at any time after that. The server numbers it by its card, so only once.
+                    if card == 0 { w.seen[i] = 1; return .Some(w) }
+                    sent.seq = card
+                    // The rows say that this answer was tapped before the owner's Stop.
+                    if w.owner_stopped { sent.held = .Owner; w.kept |= bit(i) }
+                }
+                feed(m, mut w, core.owner.Event { kind: .Arrives, msg: .Some(sent) })
+            }
+            // A prompt is taken with all the messages in it.
+            .Read => {
+                let prompt = opener_next(w)
+                loop {
+                    let i = take_hand(mut w)
+                    agent_reads(mut w, i)
+                    if !prompt || !opener_next(w) { break }
+                }
+            }
+            .Receipt { i } => {
+                let opener = msg_of(w.s, i.to_u32() + 1) is .Some(x) && x.place == core.owner.Place.Opens
+                for x in was.s.msgs {
+                    let k = (x.id - 1).to_u64()
+                    if k == i.to_u64() || opener && x.place == core.owner.Place.Opens { w.got &= ~bit(k); was_read(mut w, k) }
+                }
+                w.got &= ~bit(i.to_u64())
+                feed(m, mut w, about(if opener { .Runs } else { .Read }, i.to_u64(), run))
+            }
+            .ContinuationRuns => feed(m, mut w, about(.Runs, 0, run)),
+            .Decline => {
+                if !w.refusing { w.left.decline -= 1; w.left.total -= 1 }
+                w.refusing = true
+                let i = take_hand(mut w)
+                feed(m, mut w, about(.Declined, i, run))
+            }
+            .Closes => { w.s.turn = .Closing },
+            .Completes => ends(m, mut w, .Completed),
+            .Fails => { w.left.fail -= 1; w.left.total -= 1; ends(m, mut w, .Failed) }
+            .HitsLimit => {
+                w.left.limit -= 1
+                w.left.total -= 1
+                w.limited |= if w.other_model { 2 } else { 1 }
+                ends(m, mut w, .Limit)
+            }
+            .FailsOver => { w.left.more -= 1; w.left.total -= 1; w.plan = true; ends(m, mut w, .Failed, true) }
+            .StopLands => ends(m, mut w, .Stopped),
+            .OwnerStops => {
+                w.left.owner_stop -= 1
+                w.left.total -= 1
+                w.owner_stopped = true
+                w.kept |= in_line(m, w, true, true)
+                feed(m, mut w, core.owner.Event { kind: .StopPressed, run, by: .Owner })
+            }
+            .AgentStops => {
+                w.left.agent_stop -= 1
+                w.left.total -= 1
+                w.paused |= in_line(m, w, false, true)
+                feed(m, mut w, core.owner.Event { kind: .StopPressed, run, by: .Other })
+            }
+            .Crash => {
+                w.left.crash -= 1
+                w.left.total -= 1
+                for i in 0..MAX { if w.got & bit(i) != 0 { w.gap[i] += 1 } }
+                if !m.bot && !w.cut { keep_all(m, mut w) }
+                clear_turn(mut w)
+                w.timer = 0
+                w.chase = false
+                feed(m, mut w, event(.Restarted))
+            }
+            .LateReceipt { i } => {
+                feed(m, mut w, about(.Read, i.to_u64(), last_run(run)))
+                if msg_of(w.s, i.to_u32() + 1).is_none() { was_read(mut w, i.to_u64()) }
+            }
+            .Resumes => {
+                w.s.run = next_run(run)
+                w.plan = false
+                clear_turn(mut w)
+                feed(m, mut w, event(.Resumed))
+            }
+            .ResumeFails => { w.left.fail -= 1; w.left.total -= 1; w.plan = false; feed(m, mut w, event(.ResumeFailed)) }
+            .Begins => {
+                w.left.draft -= 1
+                w.left.total -= 1
+                w.writing = true
+                for i in 0..MAX { if w.seen[i] != 0 { w.draft |= bit(i) } }
+            }
+            .Finishes => {
+                // The rows say which of the owner's messages were read before the text began.
+                let fresh = true
+                for i in 0..m.n.to_u64() { if owners(m, i) && w.seen[i] != 0 && w.draft & bit(i) == 0 { fresh = false } }
+                w.answered |= w.draft
+                w.writing = false
+                w.draft = 0
+                feed(m, mut w, core.owner.Event { kind: .Answered, fresh })
+            }
+            .Answers | .Chased => {
+                for i in 0..m.n.to_u64() { if w.seen[i] != 0 { w.answered |= bit(i) } }
+                w.chase = false
+                feed(m, mut w, core.owner.Event { kind: .Answered, fresh: true })
+            }
+            .Timer => { w.timer &= 2; feed(m, mut w, event(.Look)) }
+            // Nobody looks after a reset unless the core asked for it.
+            .LimitResets { model } => {
+                w.limited &= ~model
+                if w.timer & 2 != 0 { w.timer &= 1; feed(m, mut w, event(.Look)) }
+            }
+            .Blocks => { w.left.block -= 1; w.left.total -= 1; w.blocked = true }
+            .Unblocks => { w.blocked = false; feed(m, mut w, event(.Look)) }
+            .Asks => { w.left.ask -= 1; w.left.total -= 1; w.s.asks = true }
+            .AskAnswered => { w.s.asks = false; feed(m, mut w, event(.Look)) }
+            .OwnerGoesOn => { owner_word(mut w); feed(m, mut w, core.owner.Event { kind: .Release, by: .Owner }) }
+            .OwnerTries => {
+                w.left.send_now -= 1
+                w.left.total -= 1
+                owner_word(mut w)
+                feed(m, mut w, core.owner.Event { kind: .Release, by: .Owner })
+                if w.s.turn == core.owner.Turn.Idle && w.s.msgs.len() != 0 && !w.blocked { w.bad |= DEAF }
+            }
+            .SendsNow { i } => {
+                w.left.send_now -= 1
+                w.left.total -= 1
+                owner_word(mut w)
+                w.jumped |= bit(i.to_u64())
+                feed(m, mut w, core.owner.Event { kind: .SendNow, id: i.to_u32() + 1, by: .Owner })
+            }
+        }
+        facts(m, mut w)
+        // The same news twice, or news about a turn that is over, changes nothing.
+        if !m.old_news { return .Some(w) }
+        for e in stale(m, w) {
+            let now = w.s.clone()
+            if with_bug(m, now, e, core.owner.step(now, e)).state != now { w.bad |= LATE }
+        }
+        .Some(w)
+    }
+
+    fn check(m: Self, w: World, mut bad: Vec<verify.FailureId>) {
+        if w.bad & TWICE != 0 { fault(mut bad, "read twice without a crash in between") }
+        if w.bad & ORDER != 0 { fault(mut bad, "read out of order") }
+        if w.bad & PUSHED != 0 { fault(mut bad, "somebody went before the owner") }
+        if w.bad & CANNOT != 0 { fault(mut bad, "joined a turn that cannot take it") }
+        if w.bad & LATE != 0 { fault(mut bad, "old news changed something") }
+        if w.bad & AGAIN != 0 { fault(mut bad, "chased twice for one turn") }
+        if w.bad & BURNT != 0 { fault(mut bad, "started where nothing can run") }
+        if w.bad & HELD != 0 { fault(mut bad, "it was held and it ran") }
+        if w.bad & PLANNED != 0 { fault(mut bad, "a turn started although another run continues the last one") }
+        if w.bad & HASTE != 0 { fault(mut bad, "started again without a pause") }
+        if w.bad & SHARES != 0 { fault(mut bad, "a turn opened with the wrong messages") }
+        if w.bad & DEAF != 0 { fault(mut bad, "the owner's word did nothing") }
+        if (w.s.turn == core.owner.Turn.Stopping) != w.cut { fault(mut bad, "the turn is said to stop and nobody stops it") }
+        if (w.s.turn == core.owner.Turn.Resuming) != w.plan { fault(mut bad, "the plan to continue and the state differ") }
+        let waiting = false
+        for i in 0..w.arrived.to_u64() {
+            let here = msg_of(w.s, i.to_u32() + 1).is_some()
+            // On its way into the turn is not lost yet, whatever the rows say.
+            let on_its_way = false
+            for h in w.hand { if h.to_u64() == i + 1 { on_its_way = true } }
+            if !here && w.seen[i] == 0 && !on_its_way { fault(mut bad, "lost") }
+            if owners(m, i) && w.answered & bit(i) == 0 { waiting = true }
+        }
+        if waiting && !core.owner.waits(w.s) { fault(mut bad, "the owner waits and nobody knows") }
+        let gaps: u8 = 0
+        for i in 0..MAX { gaps |= w.gap[i] }
+        if !waiting && core.owner.waits(w.s) && gaps == 0 { fault(mut bad, "waits after the answer") }
+        let opens: u64 = 0
+        let ready = false
+        let at_limit = false
+        let owner_next = false
+        for x in w.s.msgs { if x.place == core.owner.Place.Waiting && x.held == core.owner.Held.No && first(m, (x.id - 1).to_u64()) && stuck(m, w, (x.id - 1).to_u64()) == core.owner.Stuck.No { owner_next = true } }
+        let earlier = false
+        for x in w.s.msgs {
+            let i = (x.id - 1).to_u64()
+            if x.place == core.owner.Place.Opens { opens += 1 }
+            if x.place != core.owner.Place.Waiting { continue }
+            let spent = x.tries >= core.owner.MAX_TRIES
+            let right: core.owner.Held = if spent || w.kept & bit(i) != 0 { .Owner } else if w.paused & bit(i) != 0 { .Other } else { .No }
+            if spent && w.gave_up & bit(i) == 0 { fault(mut bad, "given up in silence") }
+            if x.held != right && first(m, i) && right == core.owner.Held.No { fault(mut bad, "the owner's words are held") }
+            if x.held != right { fault(mut bad, "held by the wrong rule") }
+            if x.held != core.owner.Held.No { continue }
+            let can = stuck(m, w, i)
+            if can == core.owner.Stuck.Limit { at_limit = true }
+            let joins = owners(m, i) && !apart(m, w, i) && kind(m.story[i]).fits && (m.story[i] != 4 || m.confirms) && w.s.takes != core.owner.Takes.Nothing
+            if joins && !earlier && w.s.turn == core.owner.Turn.Running { fault(mut bad, "it could have joined") }
+            // Until its receipt is saved, a card answer on its way in keeps everybody else out.
+            let other_joins = !card_joins(w.s) && !first(m, i) && !apart(m, w, i) && kind(m.story[i]).fits && clash(m, w, i) == core.owner.Clash.No && w.s.takes == core.owner.Takes.Freely && !w.s.asks && !owner_next
+            if other_joins && w.s.turn == core.owner.Turn.Running { fault(mut bad, "it could have joined") }
+            if can != core.owner.Stuck.No { continue }
+            ready = true
+            if owners(m, i) && !apart(m, w, i) { earlier = true }
+        }
+        if opens > 1 && !m.together || opens > 0 && w.s.turn != core.owner.Turn.Opening && w.s.turn != core.owner.Turn.Stopping { fault(mut bad, "two prompts for one turn") }
+        if w.s.turn == core.owner.Turn.Idle && (ready && w.timer & 1 == 0 || at_limit && w.timer == 0) { fault(mut bad, "the line stands still") }
+        if w.s.owed == core.owner.Owed.Yes && w.s.turn == core.owner.Turn.Idle && !w.chase { fault(mut bad, "nobody chases the answer") }
+        if reached(m, w) { fault(mut bad, "goal") }
+    }
+}
+
+fn card_joins(s: core.owner.State) -> bool {
+    for x in s.msgs { if x.place == core.owner.Place.Joins && x.from == core.owner.From.Card { return true } }
+    false
+}
+
+/// One turn opens with neighbours in the line, and with every one behind the first that may share it.
+fn shares_right(line: core.owner.State) -> bool {
+    let group: u32 = 0
+    let opened = false
+    let over = false
+    for x in line.msgs {
+        if x.place == core.owner.Place.Opens {
+            if over || opened && (group == 0 || x.group != group) { return false }
+            opened = true
+            group = x.group
+            continue
+        }
+        if !opened || over { continue }
+        if group != 0 && x.group == group && x.held == core.owner.Held.No && x.stuck == core.owner.Stuck.No { return false }
+        over = true
+    }
+    true
+}
+
+fn fault(mut bad: Vec<verify.FailureId>, what: str) { bad.push(verify.FailureId.invariant("owner", .Custom(what.clone()))) }
+
+fn stale(m: M, w: World) -> Vec<core.owner.Event> {
+    let old = last_run(w.s.run)
+    let out: Vec<core.owner.Event> = []
+    for how in [core.owner.How.Completed, .Failed, .Stopped] { out.push(core.owner.Event { kind: .Ended, run: old, how }) }
+    out.push(core.owner.Event { kind: .StopPressed, run: old, by: .Owner })
+    out.push(about(.Runs, 0, old))
+    if w.s.turn == core.owner.Turn.Idle { out.push(core.owner.Event { kind: .Ended, run: w.s.run, how: .Failed }) }
+    if w.s.turn == core.owner.Turn.Running { out.push(about(.Runs, 0, w.s.run)) }
+    if w.s.turn != core.owner.Turn.Resuming { out.push(event(.Resumed)); out.push(event(.ResumeFailed)) }
+    for i in 0..w.arrived.to_u64() {
+        out.push(about(.Declined, i, old))
+        if msg_of(w.s, i.to_u32() + 1) is .Some(x) {
+            out.push(core.owner.Event { kind: .Arrives, msg: .Some(x) })
+        } else { out.push(about(.Read, i, w.s.run)) }
+    }
+    out
+}
+
+fn reached(m: M, w: World) -> bool {
+    match m.goal {
+        .Nothing => false,
+        .OwnerJoined => w.s.msgs.len() > 0 && w.s.msgs[0].place == core.owner.Place.Joins && core.owner.owners(w.s.msgs[0]),
+        .JoinRefused => w.refusing,
+        .RestartWhileWaiting => w.s.turn == core.owner.Turn.Resuming && w.s.owed == core.owner.Owed.Yes && w.s.msgs.len() > 0,
+        .PutBackThenRead => w.left.fail < m.budget.fail && w.arrived == m.n && w.s.msgs.len() == 0 && w.s.turn == core.owner.Turn.Idle,
+        .HeldByStop => w.kept != 0 && w.s.turn == core.owner.Turn.Idle && any_held(w),
+        .GaveUp => w.s.msgs.len() > 0 && w.s.msgs[0].held != core.owner.Held.No && w.s.msgs[0].tries >= core.owner.MAX_TRIES,
+        .ReadTwice => w.seen[0] == 2,
+        .WaitsAtLimit => w.limited != 0 && w.timer == 2,
+        .CardJoined => w.s.turn == core.owner.Turn.Running && !w.s.mine && w.s.msgs.len() > 0 && w.s.msgs[0].from == core.owner.From.Card && w.s.msgs[0].place == core.owner.Place.Joins,
+        .PassedALimit => w.limited == 1 && w.other_model && w.s.turn == core.owner.Turn.Running && w.s.msgs.len() > 0,
+        .NextRan => w.s.turn == core.owner.Turn.Running && w.arrived == m.n && w.seen[1] == 1 && w.s.approval && w.s.msgs.len() == 0 && w.s.run == 3,
+        .FailedOver => w.plan && w.left.more < m.budget.more && w.s.owed == core.owner.Owed.Yes && w.s.msgs.len() > 0,
+        .SharedTurn => w.s.turn == core.owner.Turn.Opening && w.s.msgs.len() == 2 && w.s.msgs[1].place == core.owner.Place.Opens,
+        .NoticeJoined => w.s.approval && w.s.turn == core.owner.Turn.Running && w.s.msgs.len() > 0 && w.s.msgs[0].place == core.owner.Place.Joins && w.s.msgs[0].sender == 9,
+        .HeldByAgent => w.paused != 0 && w.s.turn == core.owner.Turn.Running,
+        .AgentJoined => w.s.msgs.len() > 0 && w.s.msgs[0].place == core.owner.Place.Joins && !core.owner.owners(w.s.msgs[0]),
+        .ChasedAnswer => w.chase,
+        .StaleText => w.writing && w.got == 0 && w.s.owed == core.owner.Owed.Yes && w.seen[1] != 0 && w.draft & 2 == 0,
+        .AllRead => w.arrived == m.n && w.s.msgs.len() == 0 && w.s.turn == core.owner.Turn.Idle && !core.owner.waits(w.s),
+    }
+}
+
+/// The planted mistakes. Each changes what comes out of the shipped `step`, or what goes in.
+fn with_bug(m: M, was: core.owner.State, e: core.owner.Event, right: core.owner.Step) -> core.owner.Step {
+    if m.bug == Bug.Clean { return right.clone() }
+    let r = right.clone()
+    let ended = e.kind == core.owner.EventKind.Ended
+    let restarted = e.kind == core.owner.EventKind.Restarted
+    match m.bug {
+        .HoldAfterFailure => if ended && e.how == core.owner.How.Failed && r.actions.len() != 0 && r.actions[0].kind != core.owner.Do.Refuse {
+            r.actions.retain { a => a.kind != core.owner.Do.Start && a.kind != core.owner.Do.LookLater }
+            r.state.turn = .Idle
+            for i in 0..r.state.msgs.len() { r.state.msgs[i] = core.owner.Msg { held: .Owner, place: .Waiting, ..r.state.msgs[i] } }
+        },
+        .StopDrops => if ended && was.stop != core.owner.Stop.No {
+            r.state.msgs.retain { x => !joined(was, x.id) }
+            r.actions.retain { a => a.kind != core.owner.Do.Start || !joined(was, a.id) }
+            if r.state.msgs.len() == 0 { r.state.turn = .Idle }
+        },
+        .JoinCountsAsRead => r.state.msgs.retain { x => x.place != core.owner.Place.Joins },
+        .RestartDropsOthers => if restarted && was.turn == core.owner.Turn.Opening {
+            let gone: u32 = 0
+            for x in was.msgs { if x.place == core.owner.Place.Opens && !core.owner.owners(x) { gone = x.id } }
+            if gone != 0 {
+                let s = was.clone()
+                s.msgs.retain { x => x.id != gone }
+                s.turn = .Idle
+                return core.owner.step(s, event(.Look))
+            }
+        },
+        .AnyStopHolds => if e.kind == core.owner.EventKind.StopPressed { return core.owner.step(was, core.owner.Event { by: .Owner, ..e }) },
+        .NewWordFirst => if e.kind == core.owner.EventKind.Arrives && e.msg is .Some(x) && core.owner.owners(x) && was.turn == core.owner.Turn.Idle && was.msgs.len() != 0 {
+            let s = was.clone()
+            s.msgs = []
+            let only = core.owner.step(s, e)
+            for old in was.msgs { only.state.msgs.push(core.owner.Msg { held: .No, ..old }) }
+            return only
+        },
+        .EndClearsWaiting => if ended { r.state.owed = .No },
+        .RestartClearsWaiting => if restarted { r.state.owed = .No },
+        .LateEndCounts => if ended { return core.owner.step(was, core.owner.Event { run: was.run, ..e }) },
+        .AgentsKeepJoining => if e.kind == core.owner.EventKind.Arrives && was.turn == core.owner.Turn.Running && e.msg is .Some(x) && !core.owner.owners(x) {
+            let s = was.clone()
+            s.msgs = []
+            let only = core.owner.step(s, e)
+            for old in was.msgs { only.state.msgs.push(old) }
+            return only
+        },
+        .NoSecondLook => r.actions.retain { a => a.kind != core.owner.Do.LookLater },
+        .SilentRetry => if e.kind == core.owner.EventKind.Look && was.turn == core.owner.Turn.Idle && was.msgs.len() != 0 {
+            return core.owner.Step { state: was.clone(), waits: core.owner.waits(was), actions: [core.owner.Action { kind: .LookLater }] }
+        },
+        .CardsWait => if e.msg is .Some(x) && x.from == core.owner.From.Card && !was.mine {
+            return core.owner.step(core.owner.State { confirms: false, ..was.clone() }, e)
+        },
+        .ForgetsToChase => r.actions.retain { a => a.kind != core.owner.Do.OwnerStillWaits },
+        .LimitBurnsMessage => if e.msg is .Some(x) && x.stuck == core.owner.Stuck.Limit { return core.owner.step(was, core.owner.Event { msg: .Some(core.owner.Msg { stuck: .No, ..x }), ..e }) },
+        .AnyTextAnswers => if e.kind == core.owner.EventKind.Answered { return core.owner.step(was, core.owner.Event { fresh: true, ..e }) },
+        .ChasesTwice => if e.kind == core.owner.EventKind.Look && r.state.turn == core.owner.Turn.Idle && r.state.owed == core.owner.Owed.Yes {
+            r.actions.push(core.owner.Action { kind: .OwnerStillWaits })
+        },
+        .HoldsInSilence => r.actions.retain { a => a.kind != core.owner.Do.Hold && a.kind != core.owner.Do.GiveUp },
+        .StopForgetsJoins => if e.kind == core.owner.EventKind.Declined {
+            for i in 0..r.state.msgs.len() { if r.state.msgs[i].id == e.id { r.state.msgs[i] = core.owner.Msg { held: .No, ..r.state.msgs[i] } } }
+        },
+        .AnyTurnFrees => if ended && e.how == core.owner.How.Completed {
+            let s = was.clone()
+            for i in 0..s.msgs.len() { if s.msgs[i].held == core.owner.Held.Owner { s.msgs[i] = core.owner.Msg { held: .Other, ..s.msgs[i] } } }
+            return core.owner.step(s, e)
+        },
+        .LimitForAll => {
+            let limit = false
+            for x in was.msgs { if x.stuck == core.owner.Stuck.Limit { limit = true } }
+            if limit {
+                let s = was.clone()
+                for i in 0..s.msgs.len() { s.msgs[i] = core.owner.Msg { stuck: .Limit, ..s.msgs[i] } }
+                return core.owner.step(s, e)
+            }
+        },
+        .NeverResumes => r.actions.retain { a => a.kind != core.owner.Do.Resume },
+        .NeverStops => r.actions.retain { a => a.kind != core.owner.Do.StopTurn },
+        .KeepsThePlan => r.actions.retain { a => a.kind != core.owner.Do.DropResume },
+        .GivesUpInSilence => r.actions.retain { a => a.kind != core.owner.Do.GiveUp },
+        .MoreIgnored => if e.more && was.turn == core.owner.Turn.Running && owner_on_the_way(was) { return core.owner.step(was, core.owner.Event { more: false, ..e }) },
+        .NextBlocks => if e.kind == core.owner.EventKind.Arrives {
+            let s = was.clone()
+            for i in 0..s.msgs.len() { if s.msgs[i].want == core.owner.Want.Next { s.msgs[i] = core.owner.Msg { want: .Now, fits: false, ..s.msgs[i] } } }
+            let j = core.owner.step(s, e)
+            for i in 0..j.state.msgs.len() { if msg_of(was, j.state.msgs[i].id) is .Some(x) { j.state.msgs[i] = core.owner.Msg { want: x.want, fits: x.fits, ..j.state.msgs[i] } } }
+            return j
+        },
+        .NextIsForgotten => if restarted { r.state.msgs.retain { x => x.want != core.owner.Want.Next } },
+        .ReadsOnlyTheFirst => if e.kind == core.owner.EventKind.Runs {
+            let one = false
+            for x in was.msgs { if x.place == core.owner.Place.Opens { if one { r.state.msgs.push(x) }; one = true } }
+        },
+        .NoticesKeptOut => if was.approval && e.msg is .Some(x) && !core.owner.owners(x) {
+            return core.owner.step(was, core.owner.Event { msg: .Some(core.owner.Msg { clash: .OwnersTurn, ..x }), ..e })
+        },
+        .LaterOneOvertaken => if e.msg is .Some(x) && !core.owner.owners(x) {
+            for old in was.msgs { if old.sender == x.sender && old.place == core.owner.Place.Waiting { return core.owner.step(was, core.owner.Event { msg: .Some(core.owner.Msg { fits: false, ..x }), ..e }) } }
+        },
+        .NoGroups => {
+            let s = was.clone()
+            for i in 0..s.msgs.len() { s.msgs[i] = core.owner.Msg { group: 0, ..s.msgs[i] } }
+            let alone = core.owner.step(s, e)
+            for i in 0..alone.state.msgs.len() { if msg_of(right.state, alone.state.msgs[i].id) is .Some(x) { alone.state.msgs[i] = core.owner.Msg { group: x.group, ..alone.state.msgs[i] } } }
+            return alone
+        },
+        .PassesTheNext => if r.state.turn == core.owner.Turn.Opening && was.turn != core.owner.Turn.Opening {
+            let group: u32 = 0
+            for i in 0..r.state.msgs.len() {
+                let x = r.state.msgs[i]
+                if x.place == core.owner.Place.Opens { group = x.group }
+                if x.place != core.owner.Place.Waiting || group == 0 || x.group != group { continue }
+                r.state.msgs[i] = core.owner.Msg { place: .Opens, ..x }
+                r.actions.push(core.owner.Action { kind: .Start, id: x.id })
+            }
+        },
+        .CardLetsOthersIn => if r.state.turn == core.owner.Turn.Running && was.mine {
+            let card = false
+            for a in right.actions { if a.kind == core.owner.Do.Join && msg_of(was, a.id) is .Some(x) && x.from == core.owner.From.Card { card = true } }
+            for i in 0..r.state.msgs.len() {
+                let x = r.state.msgs[i]
+                if !card || x.place != core.owner.Place.Waiting || !x.fits || core.owner.owners(x) || !(msg_of(was, x.id) is .Some(old) && old.clash == core.owner.Clash.No) { continue }
+                r.state.msgs[i] = core.owner.Msg { place: .Joins, ..x }
+                r.actions.push(core.owner.Action { kind: .Join, id: x.id })
+            }
+        },
+        .QueuedGoesBehind => if e.msg is .Some(x) && core.owner.owners(x) && x.want == core.owner.Want.Own && was.turn != core.owner.Turn.Idle {
+            let line = [old for old in r.state.msgs if old.id != x.id]
+            line.push(msg_of(r.state, x.id) ?? x)
+            r.state.msgs = line
+        },
+        .Clean => {}
+    }
+    r
+}
+
+fn owner_on_the_way(s: core.owner.State) -> bool {
+    for x in s.msgs { if core.owner.owners(x) { return true } }
+    false
+}
+
+fn joined(s: core.owner.State, id: u32) -> bool {
+    if msg_of(s, id) is .Some(x) { x.place == core.owner.Place.Joins } else { false }
+}
+
+@derive(Copy, Eq)
+pub enum Pred { Arrived { i: u8 }, Read { i: u8 }, ReadOrTold { i: u8 }, Waits, Settled }
+
+@derive(Copy, Eq)
+pub enum Law { Agent, Receipts, Ends, Stops, Clock, Reset, Ready, Person, Resume, Chase, Says }
+
+impl verify.Temporal<World, Act, Pred, Law> for M {
+    fn law(_m: Self, a: Act) -> Option<Law> {
+        match a {
+            .Read => .Some(Law.Agent), .Receipt { .. } => .Some(Law.Receipts), .ContinuationRuns => .Some(Law.Agent),
+            .Completes => .Some(Law.Ends), .StopLands => .Some(Law.Stops), .Timer => .Some(Law.Clock),
+            .LimitResets => .Some(Law.Reset), .Unblocks => .Some(Law.Ready), .AskAnswered => .Some(Law.Person),
+            .OwnerGoesOn => .Some(Law.Says), .Resumes => .Some(Law.Resume), .Chased => .Some(Law.Chase),
+            _ => .None,
+        }
+    }
+    fn law_bit(_m: Self, law: Law) -> u8 {
+        match law { .Agent => 0, .Receipts => 1, .Ends => 2, .Stops => 3, .Clock => 4, .Reset => 5, .Ready => 6,
+            .Person => 7, .Resume => 8, .Chase => 9, .Says => 10 }
+    }
+    fn holds(m: Self, p: Pred, w: World) -> bool {
+        match p {
+            .Arrived { i } => w.arrived > i,
+            .Read { i } => w.seen[i.to_u64()] != 0,
+            .ReadOrTold { i } => w.seen[i.to_u64()] != 0 || w.told & bit(i.to_u64()) != 0,
+            .Waits => core.owner.waits(w.s),
+            // An answer the owner called off with his own Stop is not chased.
+            .Settled => !core.owner.waits(w.s) || w.s.owed == core.owner.Owed.Stopped,
+        }
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for i: u8 in 0..m.n {
+            if m.silent { props.push(verify.Property.LeadsTo { trigger: Pred.Arrived { i }, response: Pred.ReadOrTold { i } }) }
+            else { props.push(verify.Property.LeadsTo { trigger: Pred.Arrived { i }, response: Pred.Read { i } }) }
+        }
+        if !m.silent { props.push(verify.Property.LeadsTo { trigger: Pred.Waits, response: Pred.Settled }) }
+        for law in [Law.Agent, .Receipts, .Ends, .Stops, .Clock, .Reset, .Ready, .Person, .Resume, .Chase, .Says] {
+            fair.push(verify.Fairness.Weak { law })
+        }
+    }
+}
+
+const NONE: Budget = Budget { total: 0, crash: 0, fail: 0, limit: 0, owner_stop: 0, agent_stop: 0, decline: 0, block: 0, ask: 0, send_now: 0, draft: 0, more: 0 }
+const EACH: Budget = Budget { total: 2, crash: 2, fail: 2, limit: 1, owner_stop: 1, agent_stop: 1, decline: 1, block: 1, ask: 1, send_now: 1, draft: 1, more: 1 }
+
+fn story(a: u8, b: u8, c: u8, d: u8, n: u8, total: u8) -> M {
+    M { story: [a, b, c, d, 0, 0, 0, 0], n, takes: .Freely, confirms: true, bot: true, resumes: true,
+        budget: Budget { total, ..EACH }, bug: .Clean, goal: .Nothing, old_news: true, silent: false, together: false }
+}
+
+/// One line for a verdict: the counts of a proof, or the broken rule and the steps that break it.
+fn say(m: M, p: verify.Proof<Act>) -> str {
+    match p {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED states=${states} edges=${edges} depth=${depth}",
+        .Violated { id, witness, .. } => {
+            let out = "VIOLATED ${id.kind.text()}:"
+            let steps: Vec<Act> = []
+            let round: Vec<Act> = []
+            match witness {
+                .Trace { steps: t, .. } => { steps = t.clone() }
+                .Lasso { stem, cycle, .. } => { steps = stem.clone(); round = cycle.clone() }
+                _ => {}
+            }
+            for i in 0..steps.len() { out.push(" ${i + 1}) ${verify.Named.action_name(m, steps[i])}") }
+            if round.len() > 0 { out.push(" then forever:") }
+            for i in 0..round.len() { out.push(" ${verify.Named.action_name(m, round[i])},") }
+            out
+        }
+        .Bounded { states, .. } => "BOUNDED states=${states}",
+        .Unknown { detail, .. } => "UNKNOWN ${detail}",
+        _ => "OTHER",
+    }
+}
+
+/// Safety over every state, then liveness over the same graph.
+fn prove(name: str, m: M) -> verify.Proof<Act> {
+    let sp = verify.spec<M, World, Act>(m.clone())
+    let r = sp.try_explore(.{ name: name.clone(), max_states: .Some(6_000_000) })
+    if r.verdict is .Proved { .. } { } else { dbg("${name}: ${say(m, r.verdict)}"); return r.verdict.clone() }
+    let live = sp.try_liveness(r.space, .{ name: name.clone() })
+    dbg("${name}: safety ${say(m, r.verdict)}; liveness ${say(m, live)}")
+    live
+}
+
+/// Every story of three messages, each explored in full: the first one given, the others of any kind.
+fn all_stories(name: str, m: M, first: u8, from: u8, to: u8, kinds: u8 = KINDS) -> u64 {
+    let stories: Vec<[u8; 8]> = []
+    for b: u8 in from..to { for c: u8 in 0..kinds { stories.push([first, b, c, 0, 0, 0, 0, 0]) } }
+    each_story("${name}, first message of kind ${first}, second ${from} to ${to - 1}", m, stories)
+}
+
+fn each_story(name: str, m: M, stories: Vec<[u8; 8]>) -> u64 {
+    let states: u64 = 0
+    let edges: u64 = 0
+    let bad: u64 = 0
+    for story in stories {
+        let one = m.clone()
+        one.story = story
+        let sp = verify.spec<M, World, Act>(one.clone())
+        let r = sp.try_explore(.{ name: "stories", max_states: .Some(6_000_000) })
+        states += r.space.states_len()
+        edges += r.space.generated_edges()
+        let v = r.verdict.clone()
+        if v is .Proved { .. } { v = sp.try_liveness(r.space, .{ name: "stories" }) }
+        if v is .Proved { .. } { continue }
+        bad += 1
+        if bad <= 3 { dbg("${story[0]} ${story[1]} ${story[2]} ${story[3]}: ${say(one, v)}") }
+    }
+    dbg("${name}: ${stories.len()} stories, safety and liveness, not proved: ${bad}, states=${states} edges=${edges}")
+    bad
+}
+
+/// The kinds in every story with two faults. 10 differs from 8 only in the reason `step` gives, so it
+/// is in the stories with one fault. 11 needs a card answer before it, so it has stories of its own.
+const KINDS: u8 = 10
+
+fn clean(faults: u8) -> M { story(0, 0, 0, 0, 3, faults) }
+fn quick(faults: u8) -> M {
+    let m = clean(faults)
+    m.old_news = false
+    m.budget.draft = 0
+    m
+}
+
+test "four messages: a Bot's turn, the owner twice, the same Bot" {
+    assert prove("agent, owner, owner, agent", story(5, 0, 0, 5, 4, 1)) is .Proved { .. }
+}
+test "four messages: the owner, another model, a card answer, a wake" {
+    assert prove("owner, other model, card, wake", story(0, 1, 4, 6, 4, 2)) is .Proved { .. }
+}
+test "three failed starts in a row" {
+    let m = story(0, 5, 0, 0, 2, 4)
+    m.budget = Budget { total: 4, crash: 2, fail: 4, ..NONE }
+    assert prove("up to four failures and restarts", m) is .Proved { .. }
+}
+// The first message finds an idle thread, where 2 and 3 do what 0 does, and 6, 8 and 9 what 5 does, until
+// a fault puts it back. So those firsts are left to the deep run, which TABLE.md names.
+test "all stories, any two faults, first kind 0, part 1" { assert all_stories("two faults", quick(2), 0, 0, 2) == 0 }
+test "all stories, any two faults, first kind 0, part 2" { assert all_stories("two faults", quick(2), 0, 2, 4) == 0 }
+test "all stories, any two faults, first kind 0, part 3" { assert all_stories("two faults", quick(2), 0, 4, 6) == 0 }
+test "all stories, any two faults, first kind 0, part 4" { assert all_stories("two faults", quick(2), 0, 6, 8) == 0 }
+test "all stories, any two faults, first kind 0, part 5" { assert all_stories("two faults", quick(2), 0, 8, 10) == 0 }
+test "all stories, any two faults, first kind 1, part 1" { assert all_stories("two faults", quick(2), 1, 0, 2) == 0 }
+test "all stories, any two faults, first kind 1, part 2" { assert all_stories("two faults", quick(2), 1, 2, 4) == 0 }
+test "all stories, any two faults, first kind 1, part 3" { assert all_stories("two faults", quick(2), 1, 4, 6) == 0 }
+test "all stories, any two faults, first kind 1, part 4" { assert all_stories("two faults", quick(2), 1, 6, 8) == 0 }
+test "all stories, any two faults, first kind 1, part 5" { assert all_stories("two faults", quick(2), 1, 8, 10) == 0 }
+test "all stories, any two faults, first kind 4, part 1" { assert all_stories("two faults", quick(2), 4, 0, 2) == 0 }
+test "all stories, any two faults, first kind 4, part 2" { assert all_stories("two faults", quick(2), 4, 2, 4) == 0 }
+test "all stories, any two faults, first kind 4, part 3" { assert all_stories("two faults", quick(2), 4, 4, 6) == 0 }
+test "all stories, any two faults, first kind 4, part 4" { assert all_stories("two faults", quick(2), 4, 6, 8) == 0 }
+test "all stories, any two faults, first kind 4, part 5" { assert all_stories("two faults", quick(2), 4, 8, 10) == 0 }
+test "all stories, any two faults, first kind 5, part 1" { assert all_stories("two faults", quick(2), 5, 0, 2) == 0 }
+test "all stories, any two faults, first kind 5, part 2" { assert all_stories("two faults", quick(2), 5, 2, 4) == 0 }
+test "all stories, any two faults, first kind 5, part 3" { assert all_stories("two faults", quick(2), 5, 4, 6) == 0 }
+test "all stories, any two faults, first kind 5, part 4" { assert all_stories("two faults", quick(2), 5, 6, 8) == 0 }
+test "all stories, any two faults, first kind 5, part 5" { assert all_stories("two faults", quick(2), 5, 8, 10) == 0 }
+test "all stories, any two faults, first kind 7, part 1" { assert all_stories("two faults", quick(2), 7, 0, 2) == 0 }
+test "all stories, any two faults, first kind 7, part 2" { assert all_stories("two faults", quick(2), 7, 2, 4) == 0 }
+test "all stories, any two faults, first kind 7, part 3" { assert all_stories("two faults", quick(2), 7, 4, 6) == 0 }
+test "all stories, any two faults, first kind 7, part 4" { assert all_stories("two faults", quick(2), 7, 6, 8) == 0 }
+test "all stories, any two faults, first kind 7, part 5" { assert all_stories("two faults", quick(2), 7, 8, 10) == 0 }
+
+/// A card answer the Bot has read gets a turn of its own, with one more message before it, between and after.
+fn own_turn(from: u8, to: u8) -> bool {
+    let m = quick(1)
+    m.n = 4
+    let stories: Vec<[u8; 8]> = []
+    for a: u8 in from..to { for b: u8 in 0..KINDS { stories.push([4, a, NEXT, b, 0, 0, 0, 0]) } }
+    each_story("an answer gets a turn of its own, four messages, ${from} to ${to - 1}", m, stories) == 0
+}
+test "an answer gets a turn of its own, four messages, part 1" { assert own_turn(0, 2) }
+test "an answer gets a turn of its own, four messages, part 2" { assert own_turn(2, 4) }
+test "an answer gets a turn of its own, four messages, part 3" { assert own_turn(4, 6) }
+test "an answer gets a turn of its own, four messages, part 4" { assert own_turn(6, 8) }
+test "an answer gets a turn of its own, four messages, part 5" { assert own_turn(8, 10) }
+
+fn with_an_answer(from: u8, to: u8) -> Vec<[u8; 8]> {
+    let stories: Vec<[u8; 8]> = []
+    for a: u8 in from..to {
+        stories.push([4, a, NEXT, 0, 0, 0, 0, 0])
+        stories.push([4, NEXT, a, 0, 0, 0, 0, 0])
+        stories.push([a, 4, NEXT, 0, 0, 0, 0, 0])
+    }
+    stories
+}
+test "an answer gets a turn of its own, any two faults, part 1" { assert each_story("an answer gets a turn of its own, two faults", quick(2), with_an_answer(0, 5)) == 0 }
+test "an answer gets a turn of its own, any two faults, part 2" { assert each_story("an answer gets a turn of its own, two faults", quick(2), with_an_answer(5, 10)) == 0 }
+test "an answer gets a turn of its own, also when it is asked for twice" { assert each_story("an answer gets a turn of its own, old news", clean(1), with_an_answer(0, 11)) == 0 }
+
+/// The agent may also begin a text before it reads the next message, which is of the owner's or an agent's.
+fn early_text(from: u8, to: u8) -> bool {
+    let m = quick(2)
+    m.budget.draft = 1
+    all_stories("a text begun early", m, 0, from, to) == 0
+}
+test "a text begun early, part 1" { assert early_text(0, 2) }
+test "a text begun early, part 2" { assert early_text(2, 4) }
+test "a text begun early, part 3" { assert early_text(4, 6) }
+
+fn silent(first: u8, from: u8, to: u8) -> bool {
+    let m = quick(2)
+    m.silent = true
+    all_stories("the owner stops writing", m, first, from, to) == 0
+}
+test "an owner who stops writing, first kind 0, part 1" { assert silent(0, 0, 2) }
+test "an owner who stops writing, first kind 0, part 2" { assert silent(0, 2, 4) }
+test "an owner who stops writing, first kind 0, part 3" { assert silent(0, 4, 6) }
+test "an owner who stops writing, first kind 0, part 4" { assert silent(0, 6, 8) }
+test "an owner who stops writing, first kind 0, part 5" { assert silent(0, 8, 10) }
+test "an owner who stops writing, first kind 5, part 1" { assert silent(5, 0, 2) }
+test "an owner who stops writing, first kind 5, part 2" { assert silent(5, 2, 4) }
+test "an owner who stops writing, first kind 5, part 3" { assert silent(5, 4, 6) }
+test "an owner who stops writing, first kind 5, part 4" { assert silent(5, 6, 8) }
+test "an owner who stops writing, first kind 5, part 5" { assert silent(5, 8, 10) }
+
+/// One fault, and every old piece of news fed to every state.
+fn world(name: str, m: M, first: u8, from: u8, to: u8) -> bool { all_stories(name, m, first, from, to, 11) == 0 }
+fn cuts() -> M { let m = clean(1); m.takes = .CutsTools; m }
+fn deaf() -> M { let m = clean(1); m.takes = .Nothing; m }
+fn unsure() -> M { let m = clean(1); m.confirms = false; m }
+fn once() -> M { let m = clean(1); m.resumes = false; m }
+fn plain() -> M { let m = clean(1); m.bot = false; m }
+test "an agent whose tools a message cuts, first kind 0, part 1" { assert world("an agent whose tools a message cuts", cuts(), 0, 0, 5) }
+test "an agent whose tools a message cuts, first kind 0, part 2" { assert world("an agent whose tools a message cuts", cuts(), 0, 5, 11) }
+test "an agent whose tools a message cuts, first kind 5, part 1" { assert world("an agent whose tools a message cuts", cuts(), 5, 0, 5) }
+test "an agent whose tools a message cuts, first kind 5, part 2" { assert world("an agent whose tools a message cuts", cuts(), 5, 5, 11) }
+test "an agent that takes nothing while it works, first kind 0, part 1" { assert world("an agent that takes nothing while it works", deaf(), 0, 0, 5) }
+test "an agent that takes nothing while it works, first kind 0, part 2" { assert world("an agent that takes nothing while it works", deaf(), 0, 5, 11) }
+test "an agent that takes nothing while it works, first kind 5, part 1" { assert world("an agent that takes nothing while it works", deaf(), 5, 0, 5) }
+test "an agent that takes nothing while it works, first kind 5, part 2" { assert world("an agent that takes nothing while it works", deaf(), 5, 5, 11) }
+test "an agent that never confirms reading, first kind 0, part 1" { assert world("an agent that never confirms reading", unsure(), 0, 0, 5) }
+test "an agent that never confirms reading, first kind 0, part 2" { assert world("an agent that never confirms reading", unsure(), 0, 5, 11) }
+test "an agent that never confirms reading, first kind 5, part 1" { assert world("an agent that never confirms reading", unsure(), 5, 0, 5) }
+test "an agent that never confirms reading, first kind 5, part 2" { assert world("an agent that never confirms reading", unsure(), 5, 5, 11) }
+test "continuing after a restart is switched off, first kind 0, part 1" { assert world("continuing after a restart is switched off", once(), 0, 0, 5) }
+test "continuing after a restart is switched off, first kind 0, part 2" { assert world("continuing after a restart is switched off", once(), 0, 5, 11) }
+test "continuing after a restart is switched off, first kind 5, part 1" { assert world("continuing after a restart is switched off", once(), 5, 0, 5) }
+test "continuing after a restart is switched off, first kind 5, part 2" { assert world("continuing after a restart is switched off", once(), 5, 5, 11) }
+test "a thread that is no Bot, first kind 0, part 1" { assert world("a thread that is no Bot", plain(), 0, 0, 5) }
+test "a thread that is no Bot, first kind 0, part 2" { assert world("a thread that is no Bot", plain(), 0, 5, 11) }
+test "a thread that is no Bot, first kind 5, part 1" { assert world("a thread that is no Bot", plain(), 5, 0, 5) }
+test "a thread that is no Bot, first kind 5, part 2" { assert world("a thread that is no Bot", plain(), 5, 5, 11) }
+
+/// The verdict for one planted mistake in one story, with the steps that show it.
+fn plant(name: str, bug: Bug, m: M, move want: verify.FailureKind) -> verify.BreakVerdict {
+    let one = m.clone()
+    one.bug = bug
+    one.old_news = bug == Bug.LateEndCounts
+    let v = prove(name, one)
+    verify.breaks(name, v, kind: .Some(want))
+}
+
+test "every planted mistake is caught" {
+    let two = clean(2)
+    let ab = story(5, 0, 0, 0, 2, 2)
+    let both = story(5, 6, 0, 0, 2, 2)
+    both.together = true
+    let between = story(0, 6, 9, 6, 4, 0)
+    between.together = true
+    let hush = story(5, 5, 0, 0, 2, 2)
+    hush.silent = true
+    let thrice = story(0, 5, 0, 0, 2, 4)
+    thrice.budget = Budget { total: 4, crash: 2, fail: 4, ..NONE }
+    verify.assert_all_break([
+        plant("a failed turn holds the owner's message (today)", .HoldAfterFailure, story(0, 5, 0, 0, 2, 2), .Custom("the owner's words are held")),
+        plant("a Stop drops what was joining (today)", .StopDrops, ab, .Custom("lost")),
+        plant("handing over counts as read (today, no receipts)", .JoinCountsAsRead, story(0, 5, 0, 0, 2, 2), .Custom("lost")),
+        plant("a restart drops another agent's opening turn (today)", .RestartDropsOthers, ab, .Custom("lost")),
+        plant("anybody's Stop holds the owner's message (today)", .AnyStopHolds, ab, .Custom("the owner's words are held")),
+        plant("after a Stop the newest message goes first (today)", .NewWordFirst, two, .Custom("read out of order")),
+        plant("the end of a turn clears waiting", .EndClearsWaiting, two, .Custom("the owner waits and nobody knows")),
+        plant("a restart clears waiting", .RestartClearsWaiting, two, .Custom("the owner waits and nobody knows")),
+        plant("a late end counts for the next turn", .LateEndCounts, ab, .Custom("old news changed something")),
+        plant("agents keep joining while the owner waits (today)", .AgentsKeepJoining, story(5, 1, 5, 0, 3, 1), .Custom("somebody went before the owner")),
+        plant("nobody asks for a second look", .NoSecondLook, story(5, 6, 0, 0, 2, 1), .Custom("the line stands still")),
+        plant("the second look looks and does nothing", .SilentRetry, story(5, 6, 0, 0, 2, 1), .Liveness),
+        plant("a card answer waits for the end of a shared turn (before #404)", .CardsWait, story(5, 4, 0, 0, 2, 1), .Custom("it could have joined")),
+        plant("nobody chases the missing answer", .ForgetsToChase, two, .Custom("nobody chases the answer")),
+        plant("any text counts as the answer", .AnyTextAnswers, two, .Custom("the owner waits and nobody knows")),
+        plant("the answer is chased again on every look", .ChasesTwice, story(0, 0, 5, 0, 3, 2), .Custom("chased twice for one turn")),
+        plant("agents are held and nobody tells them", .HoldsInSilence, hush, .Liveness),
+        plant("a message at the limit starts and is used up (today)", .LimitBurnsMessage, two, .Custom("started where nothing can run")),
+        plant("a join refused while the turn stops is not held", .StopForgetsJoins, story(0, 0, 0, 0, 2, 2), .Custom("held by the wrong rule")),
+        plant("any completed turn frees what the owner stopped", .AnyTurnFrees, story(5, 6, 5, 0, 3, 1), .Custom("it was held and it ran")),
+        plant("one model's limit holds a message for another", .LimitForAll, story(5, 1, 0, 0, 2, 1), .Custom("the line stands still")),
+        plant("a cut turn is never continued", .NeverResumes, two, .Custom("the plan to continue and the state differ")),
+        plant("nobody stops the turn", .NeverStops, two, .Custom("the turn is said to stop and nobody stops it")),
+        plant("the owner stops a cut turn and it goes on", .KeepsThePlan, two, .Custom("the plan to continue and the state differ")),
+        plant("nobody hears of the third failed try", .GivesUpInSilence, thrice, .Custom("given up in silence")),
+        plant("a failed turn that goes on elsewhere counts as over", .MoreIgnored, ab, .Custom("a turn started although another run continues the last one")),
+        plant("an answer's own turn keeps the owner's next words out", .NextBlocks, story(4, NEXT, 0, 0, 3, 0), .Custom("it could have joined")),
+        plant("a restart forgets an answer's own turn", .NextIsForgotten, story(4, NEXT, 0, 0, 2, 1), .Custom("lost")),
+        plant("only the first message of a shared prompt counts as read", .ReadsOnlyTheFirst, both, .Custom("two prompts for one turn")),
+        plant("each message of a group gets a turn of its own", .NoGroups, both, .Custom("a turn opened with the wrong messages")),
+        plant("a group goes past the message in between", .PassesTheNext, between, .Custom("a turn opened with the wrong messages")),
+        plant("an agent joins in the same call as a card answer", .CardLetsOthersIn, story(0, 4, 5, 0, 3, 0), .Custom("joined a turn that cannot take it")),
+        plant("a notice waits behind a card answer", .NoticesKeptOut, story(4, NOTICE, 0, 0, 2, 0), .Custom("it could have joined")),
+        plant("a correction waits behind what this turn never takes", .LaterOneOvertaken, story(5, 9, 5, 0, 3, 0), .Custom("it could have joined")),
+        plant("what the owner queued goes behind a report (today)", .QueuedGoesBehind, story(0, 6, 2, 0, 3, 0), .Custom("somebody went before the owner")),
+    ])
+}
+
+/// Messages of others that may share a turn, with one of the owner's or of an agent's before, between or after them.
+fn shared(from: u8, to: u8) -> bool {
+    let m = quick(2)
+    m.together = true
+    let stories: Vec<[u8; 8]> = []
+    for a: u8 in from..to {
+        stories.push([a, 5, 6, 0, 0, 0, 0, 0])
+        stories.push([5, a, 6, 0, 0, 0, 0, 0])
+        stories.push([5, 6, a, 0, 0, 0, 0, 0])
+    }
+    each_story("messages that share a turn", m, stories) == 0
+}
+test "messages that share a turn, part 1" { assert shared(0, 4) }
+test "messages that share a turn, part 2" { assert shared(4, 8) }
+test "messages that share a turn, part 3" { assert shared(8, 11) }
+test "a shared turn that fails to open three times" {
+    let m = story(5, 6, 5, 0, 3, 4)
+    m.budget = Budget { total: 4, crash: 2, fail: 4, ..NONE }
+    m.together = true
+    assert prove("three that share, up to four failures and restarts", m) is .Proved { .. }
+}
+test "messages that share a turn when the owner stops writing" {
+    let m = quick(2)
+    m.together = true
+    m.silent = true
+    assert each_story("messages that share a turn, a silent owner", m, [[5, 6, 5, 0, 0, 0, 0, 0], [0, 5, 6, 0, 0, 0, 0, 0], [5, 6, 0, 0, 0, 0, 0, 0]]) == 0
+}
+test "four messages: two that may share a turn with another agent's in between" {
+    let m = story(0, 6, 9, 6, 4, 1)
+    m.together = true
+    assert prove("owner, queued, unfit, queued", m) is .Proved { .. }
+}
+test "four messages: three that share a turn and the owner" {
+    let m = story(6, 5, 0, NOTICE, 4, 1)
+    m.together = true
+    assert prove("queued, agent, owner, notice", m) is .Proved { .. }
+}
+/// The server's notices: they join a turn that holds a card answer, and never hold each other back.
+fn notices(from: u8, to: u8) -> bool {
+    let stories: Vec<[u8; 8]> = []
+    for a: u8 in from..to {
+        stories.push([NOTICE, a, NOTICE, 0, 0, 0, 0, 0])
+        stories.push([4, NOTICE, a, 0, 0, 0, 0, 0])
+        stories.push([4, a, NOTICE, 0, 0, 0, 0, 0])
+    }
+    each_story("notices of the server", quick(2), stories) == 0
+}
+test "notices of the server, part 1" { assert notices(0, 4) }
+test "notices of the server, part 2" { assert notices(4, 8) }
+test "notices of the server, part 3" { assert notices(8, 11) }
+
+fn reach(name: str, goal: Goal, m: M) -> verify.BreakVerdict {
+    let one = m.clone()
+    one.goal = goal
+    let v = prove(name, one)
+    verify.breaks(name, v, kind: .Some(.Custom("goal")))
+}
+
+test "the interesting states are reached" {
+    let ab = story(5, 0, 0, 0, 2, 2)
+    let both = story(5, 6, 0, 0, 2, 2)
+    both.together = true
+    let thrice = story(0, 5, 0, 0, 2, 4)
+    thrice.budget = Budget { total: 4, crash: 2, fail: 4, ..NONE }
+    verify.assert_all_break([
+        reach("reached: the owner's message joins an agent's turn", .OwnerJoined, ab),
+        reach("reached: a join is refused", .JoinRefused, ab),
+        reach("reached: a restart while the owner waits", .RestartWhileWaiting, story(0, 0, 0, 0, 2, 2)),
+        reach("reached: put back after a failure and then read", .PutBackThenRead, ab),
+        reach("reached: held by the owner's Stop", .HeldByStop, ab),
+        reach("reached: held by an agent's Stop while the next turn runs", .HeldByAgent, ab),
+        reach("reached: given up after three tries", .GaveUp, thrice),
+        reach("reached: read twice through the gap of a crash", .ReadTwice, ab),
+        reach("reached: waits at the limit", .WaitsAtLimit, ab),
+        reach("reached: another model runs past a limit", .PassedALimit, story(5, 5, 1, 0, 3, 2)),
+        reach("reached: a card answer joins an agent's turn", .CardJoined, story(5, 4, 0, 0, 2, 1)),
+        reach("reached: an answer gets its own turn", .NextRan, story(4, NEXT, 0, 0, 2, 0)),
+        reach("reached: a failed turn goes on elsewhere while the owner waits", .FailedOver, story(0, 0, 0, 0, 2, 2)),
+        reach("reached: two messages share a turn", .SharedTurn, both),
+        reach("reached: a notice joins a turn that holds a card answer", .NoticeJoined, story(4, NOTICE, 0, 0, 2, 0)),
+        reach("reached: an agent's message joins", .AgentJoined, story(0, 5, 0, 0, 2, 1)),
+        reach("reached: a missing answer is chased", .ChasedAnswer, ab),
+        reach("reached: a text begun before the owner's last message was read", .StaleText, story(0, 0, 0, 0, 2, 2)),
+        reach("reached: everything read and answered", .AllRead, ab),
+    ])
+}
+
+fn broken(m: M, w: World) -> bool {
+    let bad: Vec<verify.FailureId> = []
+    verify.Model.check(m, w, mut bad)
+    bad.len() != 0
+}
+
+/// A long random life: up to eight messages and a dozen faults, then no more faults. Every rule
+/// holds on the way, and at the end everything is read and the owner has an answer.
+fn long_life(mut t: std.Tape, bug: Bug) -> bool {
+    let m = clean(0)
+    for i in 0..MAX { m.story[i] = t.pick(NOTICE.to_u64() + 1).to_u8() }
+    m.n = 3 + t.pick(6).to_u8()
+    m.bug = bug
+    m.takes = match t.pick(5) { 0 => .CutsTools, 1 => .Nothing, _ => .Freely }
+    m.confirms = t.pick(4) != 0
+    m.bot = t.pick(5) != 0
+    m.resumes = t.pick(4) != 0
+    m.together = t.bool()
+    m.budget = Budget { total: 12, crash: 4, fail: 5, limit: 2, owner_stop: 3, agent_stop: 3, decline: 3, block: 2, ask: 2, send_now: 2, draft: 3, more: 2 }
+    let first: Vec<World> = []
+    verify.Model.init(m, mut first)
+    let w = first[0].clone()
+    let acts: Vec<Act> = []
+    for n in 0..700u64 {
+        acts.clear()
+        verify.Model.actions(m, w, mut acts)
+        if n >= 120 { w.left = NONE; acts.clear(); verify.Model.actions(m, w, mut acts) }
+        if n >= 120 { acts.retain { a => verify.Temporal.law(m, a).is_some() || a == Act.Arrive } }
+        if acts.len() == 0 { if n >= 120 { break } else { continue } }
+        let next = verify.Model.step(m, w, acts[t.pick(acts.len())])
+        if next is .Some(x) { w = x.clone() }
+        if broken(m, w) { return false }
+    }
+    for i in 0..m.n.to_u64() { if w.seen[i] == 0 { return false } }
+    !core.owner.waits(w.s) || w.s.owed == core.owner.Owed.Stopped
+}
+
+test "long random lives" {
+    let p = verify.check(.{ name: "long lives", seed: 20261224, trials: 6000 }) { mut t => long_life(mut t, .Clean) }
+    if p is .Sampled { accepted, .. } { dbg("long random lives: SAMPLED accepted=${accepted}, none broken") }
+    p.assert_ok()
+}
+test "long random lives notice a planted mistake" {
+    let p = verify.check(.{ name: "long lives", seed: 7, trials: 2000, shrink_replays: 0 }) { mut t => long_life(mut t, .StopDrops) }
+    assert p is .Violated { .. }
+}
+
+/// Any state the server could get wrong and any event: an outcome, never a trap. No message
+/// disappears unless the news was that it was read, and a closed thread hands over nothing.
+fn any_input(mut t: std.Tape) -> bool {
+    let s = core.owner.State { bot: t.bool(), resumes: t.bool(), closed: t.pick(8) == 0,
+        turn: [core.owner.Turn.Idle, .Opening, .Running, .Closing, .Stopping, .Resuming][t.pick(6)], run: t.pick(3).to_u32(),
+        stop: [core.owner.Stop.No, .Owner, .Other, .Replace][t.pick(4)], takes: [core.owner.Takes.Freely, .CutsTools, .Nothing][t.pick(3)],
+        confirms: t.bool(), asks: t.bool(), mine: t.bool(), approval: t.bool(), owed: [core.owner.Owed.No, .Yes, .Stopped][t.pick(3)], msgs: [] }
+    for i in 0..t.pick(7) { s.msgs.push(any_msg(mut t, i.to_u32() + 1)) }
+    let e = core.owner.Event { kind: [core.owner.EventKind.Arrives, .Runs, .Read, .Declined, .Ended, .StopPressed, .Restarted, .Resumed, .ResumeFailed,
+        .Answered, .SendNow, .Release, .Look][t.pick(13)], run: t.pick(3).to_u32(), id: t.pick(9).to_u32(),
+        how: [core.owner.How.Completed, .Failed, .Limit, .Stopped][t.pick(4)], more: t.pick(4) == 0, by: [core.owner.By.Owner, .Other][t.pick(2)], msg: .None }
+    if t.pick(4) != 0 { e.msg = .Some(any_msg(mut t, 1 + t.pick(9).to_u32())) }
+    let r = core.owner.step(s, e)
+    let gone: u64 = 0
+    for x in s.msgs { if msg_of(r.state, x.id).is_none() { gone += 1 } }
+    let prompts: u64 = 0
+    for x in s.msgs { if x.place == core.owner.Place.Opens { prompts += 1 } }
+    let may: bool = gone == 1 && e.kind == core.owner.EventKind.Read || gone == prompts && e.kind == core.owner.EventKind.Runs
+    let moves = false
+    for a in r.actions { if a.kind == core.owner.Do.Start || a.kind == core.owner.Do.Join || a.kind == core.owner.Do.Resume { moves = true } }
+    (gone == 0 || may) && !(s.closed && moves)
+}
+
+fn any_msg(mut t: std.Tape, id: u32) -> core.owner.Msg {
+    core.owner.Msg { id, seq: t.pick(9).to_u32(), sender: t.pick(3).to_u32(), from: [core.owner.From.Owner, .Card, .Other][t.pick(3)],
+        want: [core.owner.Want.Now, .Own, .Next, .Stop][t.pick(4)], place: [core.owner.Place.Waiting, .Opens, .Joins][t.pick(3)],
+        held: [core.owner.Held.No, .Owner, .Other][t.pick(3)], fits: t.bool(), stuck: [core.owner.Stuck.No, .Limit, .Blocked][t.pick(3)],
+        clash: [core.owner.Clash.No, .OwnersTurn, .OtherWork][t.pick(3)], group: t.pick(3).to_u32(), tries: if t.pick(9) == 0 { std.u32.MAX } else { t.pick(4).to_u32() } }
+}
+
+test "any input has an outcome and loses nothing" {
+    let p = verify.check(.{ name: "any input", seed: 1, trials: 40000 }) { mut t => any_input(mut t) }
+    if p is .Sampled { accepted, .. } { dbg("any input: SAMPLED accepted=${accepted}, none broken") }
+    p.assert_ok()
+}
