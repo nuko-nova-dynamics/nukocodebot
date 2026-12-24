@@ -186,6 +186,48 @@ describe("a Bot whose question got no answer", () => {
     });
   const line = "SH Example Health has not answered your message.";
 
+  it.effect.each([
+    { did: "answered", sends: 1, reminders: 1 },
+    { did: "did nothing", sends: 0, reminders: 2 },
+  ])("costs no second reminder when the Bot $did at the first", ({ sends, reminders }) =>
+    Effect.gen(function* () {
+      const nico = { botThreadId: chief, originRunId: RunId.make("run-nico") };
+      const asked = fromBot(chief, { id: "message-joined", nukoAskingRuns: [nico] });
+      const first = world({
+        messages: [fromOwner, asked, answer("Building.")],
+        background: [{ taskId: "task-build", kind: "command", awaited: true }],
+      });
+      yield* reply(first.threads);
+      const reminded = RunId.make("run-reminded");
+      const ended = world({
+        messages: [
+          fromOwner,
+          asked,
+          { ...continuePrompt, id: "message-build-ended" },
+          answer("The build passed.", "message-final", continued),
+        ],
+        runs: [
+          { id: runId, status: "completed", userMessageId: fromOwner.id },
+          {
+            id: continued,
+            status: "completed",
+            userMessageId: "message-build-ended",
+            backgroundContinuationOfRunId: runId,
+          },
+        ],
+        toolCalls: Array.from({ length: sends }, () => ({
+          runId: reminded,
+          toolName: "t3_thread_send",
+          input: { threadId: chief, message: "Friday." },
+        })),
+        toldBot: first.toldBot.map((told) => ({ ...told, runId: reminded })),
+      });
+      yield* reply(ended.threads, continued);
+      assert.lengthOf(ended.toldBot, reminders);
+      assert.lengthOf([...first.sent, ...ended.sent], 0);
+    }),
+  );
+
   it.effect("hears it after a restart too, and not when the reminder's turn was stopped", () =>
     Effect.gen(function* () {
       const resumed = noteTurn({

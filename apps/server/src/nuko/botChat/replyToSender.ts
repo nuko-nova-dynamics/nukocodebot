@@ -645,22 +645,20 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         askedIn: waiting.has(asker.threadId) ? askingRuns.at(-1)?.originRunId : undefined,
       };
       const carried = askingRuns.length === 0 ? {} : { nukoAskingRuns: askingRuns };
-      if (askingRuns.length > 0 && worthANote) {
-        if (sentSinceAsked(asker, ownItems)) return;
-        const question = (yield* notNoted(asker, askingRuns)).at(-1)?.originRunId;
-        if (question !== undefined)
-          yield* threads.sendToThread({
-            projectId: bot.projectId,
-            ...nukoUnsentAnswerNotice({ ...about, stillWorking, question }),
-            ...carried,
-          });
-        return;
-      }
-      if (sentSinceAsked(asker)) return;
-      const notice = nukoUnsentAnswerNotice({ ...about, stillWorking });
-      const whileWorking = nukoUnsentAnswerNotice({ ...about, stillWorking: true });
+      const byQuestion = askingRuns.length > 0 && worthANote;
+      if (sentSinceAsked(asker, byQuestion ? ownItems : turnItems)) return;
+      const open = byQuestion ? yield* notNoted(asker, askingRuns) : [];
+      if (byQuestion && open.length === 0) return;
+      const notice = nukoUnsentAnswerNotice({
+        ...about,
+        stillWorking,
+        question: open.at(-1)?.originRunId,
+      });
+      const early = (byQuestion ? askingRuns.map((run) => run.originRunId) : [undefined]).map(
+        (question) => nukoUnsentAnswerNotice({ ...about, stillWorking: true, question }).messageId,
+      );
       const { messages: told } = yield* threads.getThreadRecords(bot.id, ["messages"], {
-        messageIds: [notice.messageId, whileWorking.messageId],
+        messageIds: [notice.messageId, ...early],
       });
       if (told.some(({ id }) => id === notice.messageId)) return;
       const runsOf = (notes: ReadonlyArray<Pick<OrchestrationV2ConversationMessage, "runId">>) =>

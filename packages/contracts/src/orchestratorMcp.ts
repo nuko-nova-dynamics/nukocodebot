@@ -681,7 +681,7 @@ export const NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION =
   "Bots only, to your worker: true adds the owner's verified words, to relay an approval, wait, limit or changed plan: the message that started this turn, or in a wake, their card answer within 30 minutes if still their latest message. Else quote them.";
 
 /** nuko: t3_thread_send and t3_bot_message's `needsAnswer`. */
-export const NUKO_NEEDS_ANSWER_DESCRIPTION =
+const NUKO_NEEDS_ANSWER_DESCRIPTION =
   "To a Bot: true if you need something back, false for an answer, a report, thanks or news. With false, its closing text does not come back to you.";
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
