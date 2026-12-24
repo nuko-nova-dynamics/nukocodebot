@@ -71,13 +71,13 @@ const attemptIdsOf = Effect.fn("Nuko.answerTaken.attemptIds")(function* (
   ];
 });
 
-/** Whether any attempt of the run had a provider turn that kept the run's own prompt. */
-const nukoRunPromptTaken = Effect.fn("Nuko.runPromptTaken")(function* (
+/** The first provider turn, over every attempt of the run, that kept the run's own prompt. */
+export const nukoRunPromptTaker = Effect.fn("Nuko.runPromptTaker")(function* (
   records: Records,
   threadId: ThreadId,
   run: OrchestrationV2Run,
 ) {
-  if (run.activeAttemptId === null) return false;
+  if (run.activeAttemptId === null) return undefined;
   const attemptIds: ReadonlyArray<RunAttemptId> = yield* attemptIdsOf(
     records,
     threadId,
@@ -87,13 +87,18 @@ const nukoRunPromptTaken = Effect.fn("Nuko.runPromptTaken")(function* (
   const { providerTurns } = yield* records.getThreadRecords(threadId, ["providerTurns"], {
     providerTurnAttemptIds: attemptIds,
   });
-  return providerTurns.some(
-    (turn) =>
-      turn.runAttemptId !== null &&
-      attemptIds.includes(turn.runAttemptId) &&
-      isDeliveredProviderTurn(turn),
-  );
+  return providerTurns
+    .filter(
+      (turn) =>
+        turn.runAttemptId !== null &&
+        attemptIds.includes(turn.runAttemptId) &&
+        isDeliveredProviderTurn(turn),
+    )
+    .toSorted((left, right) => left.ordinal - right.ordinal)[0];
 });
+
+const nukoRunPromptTaken = (records: Records, threadId: ThreadId, run: OrchestrationV2Run) =>
+  nukoRunPromptTaker(records, threadId, run).pipe(Effect.map((taker) => taker !== undefined));
 
 const nukoSessionMatches = (session: NukoHistorySession, target: NukoHistorySession) => {
   if (target.nativeThreadId !== undefined && session.nativeThreadId !== undefined) {

@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoChiefNoticesNext } from "../nuko/botChat/chiefNotice.ts"; // nuko:
 import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts"; // nuko:
 
 // Stored queue positions only order runs within one of these lanes; nothing keeps them comparable
@@ -83,7 +84,7 @@ export function queuedRunsInDeliveryOrder(
         next = { lane, run };
       }
     }
-    if (next === undefined) return ordered;
+    if (next === undefined) return nukoChiefNoticesNext(ordered, nukoOwners); // nuko:
     ordered.push(next.run);
     next.lane.index += 1;
   }
