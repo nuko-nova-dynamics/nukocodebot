@@ -50,7 +50,7 @@ const story = (
 const later = Array.from({ length: 3 }, () => Story.advance("2 minutes"));
 const asks = [
   ownerStarts(doors, "Build the doors"),
-  messagesBot(doors, bot, "Which hinge do I take?", QUEUE),
+  messagesBot(doors, bot, "Which hinge do I take?", QUEUE, true),
   Story.turnStarts(bot, /Which hinge/),
   answers(doors, "I asked the studio."),
 ];
@@ -156,7 +156,7 @@ describe("a Bot's own worker that asked its Bot", () => {
         { thread: lights, question: "Which bulb do I take?" },
       ].map(({ thread, question }) => [
         ownerStarts(thread, "Build it"),
-        messagesBot(thread, bot, question, SEND_NOW),
+        messagesBot(thread, bot, question, SEND_NOW, true),
         Story.call(Provider.steerTurn, { threadId: bot }),
         Story.succeed(Provider.steerTurn),
         Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
@@ -173,7 +173,7 @@ describe("a Bot's own worker that asked its Bot", () => {
   it.effect("hears nothing while the failed turn's background work still runs", () =>
     Effect.gen(function* () {
       const { threads, sent } = world({
-        messages: [fromBot(worker, { text: "Which hinge?", nukoOwnWorker: true })],
+        messages: [fromBot(worker, { nukoNeedsAnswer: true, nukoOwnWorker: true })],
         runs: [
           { id: runId, status: "failed", userMessageId: ask, completedAt: DateTime.makeUnsafe(0) },
         ],
@@ -191,7 +191,7 @@ describe("a Bot's own worker that asked its Bot", () => {
       ownerStarts(bot, "Plan the opening"),
       botSendsTo(doors, "Use brass."),
       ownerStarts(doors, "Build the doors"),
-      messagesBot(doors, bot, "Which hinge do I take?", SEND_NOW),
+      messagesBot(doors, bot, "Which hinge do I take?", SEND_NOW, true),
       Story.call(Provider.steerTurn, { threadId: bot }),
       Story.succeed(Provider.steerTurn),
       Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
@@ -234,14 +234,14 @@ describe("a Bot's own worker that asked its Bot", () => {
       asks,
       answers(bot, "The brass one."),
       Story.turnStarts(doors, /has not answered your message/),
-      messagesBot(doors, bot, "Which hinge do I take, please?", QUEUE),
+      messagesBot(doors, bot, "Which hinge do I take, please?", QUEUE, true),
       Story.turnStarts(bot, /please/),
       answers(doors, "I asked again."),
       answers(bot, "Still the brass one."),
       later,
       heard(doors, none),
       ownerStarts(doors, "Now the back door"),
-      messagesBot(doors, bot, "Which lock do I take?", QUEUE),
+      messagesBot(doors, bot, "Which lock do I take?", QUEUE, true),
       Story.turnStarts(bot, /Which lock/),
       answers(doors, "I asked about the lock."),
       answers(bot, "The steel one."),
@@ -251,46 +251,40 @@ describe("a Bot's own worker that asked its Bot", () => {
   );
 });
 
-describe("what counts as a worker's question", () => {
-  const told = (text: string, fields = {}) =>
+describe("a worker's message", () => {
+  it.effect.each([
+    { text: "Pick a branch for me.", needsAnswer: true, lines: 1 },
+    { text: "Which branch do I deploy?", needsAnswer: true, lines: 1 },
+    { text: "The log said: Proceed? [y/N]", needsAnswer: false, lines: 0 },
+    { text: "Which branch do I deploy?", needsAnswer: undefined, lines: 0 },
+  ])("is a question only when it says so: $text $needsAnswer", ({ text, needsAnswer, lines }) =>
     Effect.gen(function* () {
       const { threads, sent } = world({
-        messages: [fromBot(worker, { text, nukoOwnWorker: true, ...fields }), answer("Noted.")],
+        messages: [
+          fromBot(worker, { text, nukoOwnWorker: true, nukoNeedsAnswer: needsAnswer }),
+          answer("Noted."),
+        ],
       });
       yield* reply(threads);
-      return sent.length;
-    });
-
-  it.effect.each([
-    "Which branch do I deploy?",
-    "Do I deploy `main`?",
-    "The build is green.\nShall I merge it? I wait.",
-    "**Do I merge?**",
-    "Quelle branche ?",
-    "The form says 'No reply needed'. Do I still send it?",
-    "Don't I deploy the workers' branch?",
-    "どの枝ですか？教えてください",
-  ])("asks: %s", (text) => Effect.map(told(text), (lines) => assert.strictEqual(lines, 1)));
-
-  it.effect.each([
-    "Done. The log said:\n```\nProceed? [y/N]\n```",
-    'npm asked "Did you mean this?" and I went on.',
-    "It printed `Are you sure?` once.",
-    "Output:\n> Continue?\nAll green.",
-    "The page is https://example.com/build?id=3 and it works.",
-    "Moved /tmp/out/a?b.txt to the archive.",
-    "The CLI printed 'Continue? [y/N]' and exited.",
-    "The query is WHERE id = ? AND day = ? now.",
-    "Shall I go on? No answer needed, I do.",
-    "The doors are done.",
-    "Still running, last lines:\n~~~\nProceed?\nWhich one?",
-  ])("only reports: %s", (text) => Effect.map(told(text), (lines) => assert.strictEqual(lines, 0)));
-
-  it.effect("goes by what the worker said when it said whether it needs an answer", () =>
-    Effect.gen(function* () {
-      assert.strictEqual(yield* told("Pick a branch.", { nukoNeedsAnswer: true }), 1);
-      assert.strictEqual(yield* told("Which branch?", { nukoNeedsAnswer: false }), 0);
+      assert.lengthOf(sent, lines);
     }),
+  );
+
+  it.effect("that only reports does not hide the answer its question got before", () =>
+    story(
+      "own-worker-answered-then-reports",
+      {},
+      asks,
+      botSendsTo(doors, "The brass one."),
+      ownerStarts(doors, "Go on"),
+      messagesBot(doors, bot, "Thanks, it is in.", SEND_NOW),
+      Story.call(Provider.steerTurn, { threadId: bot }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
+      answers(bot, "Good."),
+      later,
+      heard(doors),
+    ),
   );
 });
 
@@ -347,7 +341,7 @@ describe("a thread on a linked machine that asked a Bot", () => {
           fromBot(worker, {
             senderThreadId: undefined,
             linkedSender: { environmentId: mac, threadId: macThread, title: "Mac" },
-            text: "Which hinge do I take?",
+            nukoNeedsAnswer: true,
             ...fields,
           }),
           answer("The brass one."),
@@ -377,7 +371,7 @@ describe("a thread on a linked machine that asked a Bot", () => {
       assert.deepEqual(yield* pushedFor({}, "completed", true), [[`${name}.`, false, true]]);
       assert.deepEqual(yield* pushedFor({}, "failed", true), [[failed, false, true]]);
       assert.deepEqual(yield* pushedFor({}, "failed", false), [[failed, undefined, false]]);
-      assert.deepEqual(yield* pushedFor({ text: "The doors are done." }, "failed", true), []);
+      assert.deepEqual(yield* pushedFor({ nukoNeedsAnswer: undefined }, "failed", true), []);
     }),
   );
 });

@@ -873,9 +873,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
               assert.deepStrictEqual(local.sent, []);
               yield* reply(world({ messages: [fromLinked(), ...others, answer(text)] }).threads);
             }
-          assert.lengthOf(pushed, 4);
-          for (const { text } of pushed)
-            assert.strictEqual(text, "SH Example Health has not answered your message.");
+          assert.deepStrictEqual(pushed, []);
         }),
         (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
         macThread,

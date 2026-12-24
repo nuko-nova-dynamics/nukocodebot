@@ -46,7 +46,6 @@ import {
   type NukoAsker,
   nukoAskerKey,
   nukoAskerOf,
-  nukoAsksInItsOwnWords,
   nukoAsksQuestion,
   nukoAsksSomething,
   nukoContinues,
@@ -196,6 +195,9 @@ const answerIds = (answered: RunId | MessageId, recipientId: ThreadId) =>
     MessageId.make(`nuko-bot-reply:${answered}:${recipientId}`),
   ] as const;
 
+const saysItNeedsAnAnswer = (message: OrchestrationV2ConversationMessage) =>
+  message.nukoNeedsAnswer === true;
+
 type Request = {
   readonly asker: NukoAsker;
   readonly askingRuns: NukoAskingRun[];
@@ -238,7 +240,7 @@ function repliesByRequest(
       request.ownerAsked = true;
     if (message.nukoOwnWorker === true) request.toldHowToAnswer = true;
     if (nukoAsksSomething(self, message)) request.asks = true;
-    if (nukoAsksInItsOwnWords(message)) request.question = message.id;
+    if (saysItNeedsAnAnswer(message)) request.question = message.id;
     if (message.nukoAnswerBy === "tool" && request.toldToSend !== "question")
       request.toldToSend = nukoAsksQuestion(message) ? "question" : "other";
     requests.set(asker.key, request);
@@ -1016,7 +1018,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       question: MessageId,
     ) {
       const goesOn = unfinished ? backgroundGoesOn : stillWorking;
-      const sinceItsQuestion = sinceAsked(asker, turnItems, nukoAsksInItsOwnWords);
+      const sinceItsQuestion = sinceAsked(asker, turnItems, saysItNeedsAnAnswer);
       if (goesOn || sendsIn(sinceItsQuestion)(asker).length > 0) return;
       if (asker.environmentId !== undefined) return yield* sendLinked(asker, noAnswer, question);
       if (recipient !== undefined) yield* sendHere(recipient, [], false, noAnswer, false, question);
