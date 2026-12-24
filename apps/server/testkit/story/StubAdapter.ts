@@ -266,19 +266,17 @@ export const make = (input: {
           rememberTurn(turn, startedAt);
         }),
         steerTurn: (steer) =>
-          calls
-            .suspend("steerTurn", {
-              model: steer.modelSelection?.model ?? null, // nuko:
-              ...base,
-              threadId: steer.threadId,
-              providerThreadId: steer.providerThread.id,
-              providerTurnId: steer.providerTurnId,
-              messageId: steer.message.messageId,
-              text: steer.message.text,
-              requeuedIfUnread: steer.requeuedIfUnread === true,
-              raw: steer,
-            })
-            .pipe(Effect.asVoid),
+          calls.suspend("steerTurn", {
+            model: steer.modelSelection?.model ?? null, // nuko:
+            ...base,
+            threadId: steer.threadId,
+            providerThreadId: steer.providerThread.id,
+            providerTurnId: steer.providerTurnId,
+            messageId: steer.message.messageId,
+            text: steer.message.text,
+            requeuedIfUnread: steer.requeuedIfUnread === true,
+            raw: steer,
+          }), // nuko: the reply says whether the agent read it
         interruptTurn: (interrupt) =>
           calls
             .suspend("interruptTurn", {
