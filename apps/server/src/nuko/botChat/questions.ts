@@ -803,7 +803,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             return;
           }
           if (card === null || card.status === "closed") {
-            yield* chat.subjects.end(row);
+            yield* chat.subjects.end(row, card?.closing);
             return;
           }
           if (card.status !== "answered" || card.answer === undefined) return;

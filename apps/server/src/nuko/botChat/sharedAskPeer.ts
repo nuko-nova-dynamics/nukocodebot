@@ -45,6 +45,12 @@ export const NukoSubjectCardSchema = Schema.Struct({
       name: Schema.String,
     }),
   ),
+  closing: Schema.optional(
+    Schema.Struct({
+      by: Schema.Literals(["owner", "bot"]),
+      reason: Schema.optional(Schema.String),
+    }),
+  ),
   movedTo: Schema.optional(SharedCard),
   answeredAt: Schema.optional(Schema.String),
 });
