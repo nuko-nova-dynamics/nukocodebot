@@ -7,6 +7,8 @@ import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/serve
 import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as Effect from "effect/Effect";
 
+import { nukoPartsAlong, nukoTogetherPrompt } from "../nuko/messagesTogether.ts"; // nuko:
+import { nukoCameWithTheStart } from "../nuko/readWithTheStart.ts"; // nuko:
 import { nukoMessagePrompt, nukoMessageSkills } from "../nuko/messageSkills.ts"; // nuko:
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
@@ -24,6 +26,28 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
   }) {
     const { attempt, providerMessage } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
+    // nuko: what waited behind a Bot's turn begins the next one together
+    const nukoAlong =
+      attempt.reason === "steering_restart" || input.manualResume
+        ? []
+        : yield* nukoPartsAlong(store, providerMessage.threadId, attempt.runId);
+    if (nukoAlong.length > 0) {
+      const parts = [
+        { ...providerMessage, sentAt: providerMessage.createdAt },
+        ...nukoAlong.map(({ item, sentAt }) => ({
+          ...withMessageReferences(item, input.session, false),
+          sentAt,
+        })),
+      ];
+      const { text, quotedAt } = nukoTogetherPrompt(input.thread, parts);
+      return {
+        promptText: text,
+        promptAttachments: parts.flatMap((part) => part.attachments),
+        nukoTypedSkills: [],
+        nukoQuotedAt: quotedAt,
+        carriedSteerMessageIds: [],
+      };
+    }
     // Read after the interrupt settles so late receipts from the previous turn are visible.
     const carriedSteers =
       attempt.reason === "steering_restart" &&
@@ -47,6 +71,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
               item.type === "user_message" &&
               item.providerThreadId === attempt.providerThreadId &&
               item.messageId !== providerMessage.id &&
+              !nukoCameWithTheStart(item) && // nuko: never part of what replaces its turn
               !item.textOmitted &&
               !isSlashCommandMessage({ role: "user", text: item.text }) &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
