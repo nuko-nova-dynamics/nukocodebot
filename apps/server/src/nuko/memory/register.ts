@@ -154,10 +154,15 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
   t3_bot_memory_removals: McpToolAccess.actsAsCaller(({ undo }) =>
     Effect.gen(function* () {
       const botThreadId = yield* caller;
-      if (undo !== undefined) yield* nukoGuardDreamSharedWrite(botThreadId);
       const sql = yield* SqlClient.SqlClient;
       const memory = yield* BotMemory.BotMemory;
-      return yield* memoryRemovals({ sql, memory, botThreadId, undo });
+      return yield* memoryRemovals({
+        sql,
+        memory,
+        botThreadId,
+        undo,
+        guardSharedWrite: nukoGuardDreamSharedWrite(botThreadId),
+      });
     }),
   ),
 });

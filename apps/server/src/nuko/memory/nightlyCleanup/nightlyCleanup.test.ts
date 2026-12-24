@@ -9,6 +9,7 @@ import { vi } from "vite-plus/test";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import type { DayReviewResolved } from "../../dayReview/types.ts";
 import * as BotMemory from "../BotMemory.ts";
+import { recordForgetTombstone, resetMemoryControlStoreForTest } from "../controlRules.ts";
 import type { EngineName, MemoryEngine, StoredFact } from "../engines.ts";
 import { isoDayEndMs, nearDuplicate, untilDayFromText } from "../hygiene.ts";
 import {
@@ -703,7 +704,13 @@ describe("nightly memory cleanup", () => {
     return Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const removals = (bot: ThreadId, undo?: string) =>
-        memoryRemovals({ sql, memory: world.memory, botThreadId: bot, undo });
+        memoryRemovals({
+          sql,
+          memory: world.memory,
+          botThreadId: bot,
+          undo,
+          guardSharedWrite: Effect.die("not a shared line"),
+        });
       yield* TestClock.setTime(NOW);
       yield* run(world.memory);
       const [line] = (yield* removals(nico.id)).lines;
@@ -714,6 +721,12 @@ describe("nightly memory cleanup", () => {
       const refused = yield* removals(other, line!.id).pipe(Effect.flip);
       assert.strictEqual(refused.code, "invalid_request");
       assert.strictEqual(stored[0]!.state, "invalidated");
+
+      yield* recordForgetTombstone({ botThreadId: nico.id, claim: text, reason: "Wrong." }, sql);
+      assert.deepStrictEqual((yield* removals(nico.id)).lines, []);
+      assert.strictEqual((yield* removals(nico.id, line!.id).pipe(Effect.flip)).code, refused.code);
+      assert.strictEqual(stored[0]!.state, "invalidated");
+      resetMemoryControlStoreForTest();
 
       assert.isTrue((yield* removals(nico.id, line!.id)).lines[0]!.backInMemory);
       assert.strictEqual(stored[0]!.state, "valid");
