@@ -1131,11 +1131,17 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
 
         // Commands of a later task in the same thread do not reopen this one.
         laterTask = true;
-        assert.equal((yield* service.taskStatus(scope, taskId)).status, "completed");
+        const later = leftRunning;
         const own = { taskId: "own", kind: "command" as const, runId: childRun().id };
-        leftRunning = [...leftRunning, own];
-        const mixed = yield* service.taskStatus(scope, taskId);
-        assert.deepEqual(mixed.pendingBackgroundTasks, [own]);
+        for (const untagged of [false, true]) {
+          firstRun = untagged;
+          leftRunning = later;
+          assert.equal((yield* service.taskStatus(scope, taskId)).status, "completed");
+          leftRunning = [...later, own];
+          const mixed = yield* service.taskStatus(scope, taskId);
+          assert.deepEqual(mixed.pendingBackgroundTasks, [own]);
+        }
+        firstRun = false;
         laterTask = false;
         leftRunning = [];
         const waited = yield* service.waitForThread(scope, { threadId: childThreadId });

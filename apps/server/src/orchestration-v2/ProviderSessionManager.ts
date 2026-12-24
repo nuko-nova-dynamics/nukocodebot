@@ -3312,6 +3312,8 @@ export const layerWithOptions = (
             Effect.gen(function* () {
               const entry = (yield* Ref.get(sessions)).get(key);
               if (entry?.runtime !== input.runtime || entry.attachedThreadIds.has(ownerThreadId)) {
+                // nuko: a follow-up that attached it again keeps its commands running.
+                if (entry?.runtime === input.runtime) stillLoaded.add(providerThread.id);
                 return;
               }
               if (

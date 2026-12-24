@@ -53,6 +53,13 @@ interface LiveTurn {
   readonly runCommands: (commands: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
+interface Hooks {
+  whenAskedForWork: Effect.Effect<void>;
+  opened:
+    | Parameters<ProviderSessionManager.ProviderSessionManagerV2["Service"]["open"]>[0]
+    | undefined;
+}
+
 export type ProcessKind =
   | "own"
   | "shared"
@@ -67,6 +74,7 @@ function makeAdapter(kind: ProcessKind, refusals: Queue.Queue<string>) {
   const running = new Map<ThreadId, ReadonlyArray<string>>();
   const active = new Set<ThreadId>();
   const refused = new Set<string>();
+  const hooks: Hooks = { whenAskedForWork: Effect.void, opened: undefined };
   const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
     instanceId: providerInstanceId,
     driver,
@@ -75,6 +83,7 @@ function makeAdapter(kind: ProcessKind, refusals: Queue.Queue<string>) {
     openSession: ({ providerSessionId, runtimePolicy, modelSelection: model, threadId }) =>
       Effect.gen(function* () {
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+        hooks.opened = { providerSessionId, runtimePolicy, modelSelection: model, threadId };
         const now = yield* DateTime.now;
         const isRunning = (id: ThreadId) => (running.get(id)?.length ?? 0) > 0;
         yield* Effect.addFinalizer(() => Effect.sync(() => running.delete(threadId)));
@@ -173,7 +182,11 @@ function makeAdapter(kind: ProcessKind, refusals: Queue.Queue<string>) {
             : { backgroundTasksEndWithProcess: true as const }),
           hasPendingBackgroundWork: Effect.sync(() => [...running.keys()].some(isRunning)),
           hasPendingBackgroundWorkForThread: ({ appThreadId }) =>
-            Effect.sync(() => appThreadId !== null && isRunning(appThreadId)),
+            Effect.suspend(() =>
+              hooks.whenAskedForWork.pipe(
+                Effect.as(appThreadId !== null && isRunning(appThreadId)),
+              ),
+            ),
           unloadThread: ({ providerThread }) =>
             Effect.suspend(() => {
               if (kind === "shared and stuck")
@@ -280,7 +293,7 @@ function makeAdapter(kind: ProcessKind, refusals: Queue.Queue<string>) {
         };
       }),
   };
-  return { adapter, turns, running };
+  return { adapter, turns, running, hooks };
 }
 
 export const withWorkServer = <A, E>(
@@ -297,7 +310,7 @@ export const withWorkServer = <A, E>(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   const refusals = Effect.runSync(Queue.unbounded<string>());
-  const { adapter, turns, running } = makeAdapter(input.process ?? "own", refusals);
+  const { adapter, turns, running, hooks } = makeAdapter(input.process ?? "own", refusals);
   const layer = Layer.mergeAll(
     database,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(database)),
@@ -331,7 +344,7 @@ export const withWorkServer = <A, E>(
       ),
     ),
   );
-  return makeServer(input.restarted ? "restarted" : "first", turns, running, refusals).pipe(
+  return makeServer(input.restarted ? "restarted" : "first", turns, running, refusals, hooks).pipe(
     Effect.flatMap(body),
     Effect.provide(layer),
     Effect.scoped,
@@ -344,6 +357,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
   turns: ReadonlyMap<ThreadId, LiveTurn>,
   running: ReadonlyMap<ThreadId, ReadonlyArray<string>>,
   refusals: Queue.Queue<string>,
+  hooks: Hooks,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -436,6 +450,12 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
           );
         }),
       ),
+    attachAgainWhileDetaching: (threadId: ThreadId) =>
+      Effect.sync(() => {
+        hooks.whenAskedForWork = sessions
+          .open({ ...hooks.opened!, threadId })
+          .pipe(Effect.asVoid, Effect.orDie);
+      }),
     stillRuns: (threadId: ThreadId) => Effect.sync(() => running.get(threadId) ?? []),
     listed,
     runStatuses: (threadId: ThreadId) =>

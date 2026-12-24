@@ -196,24 +196,28 @@ it.effect(
 );
 
 // Regression for #329
-it.effect("#329 a shared thread that does not unload keeps its commands listed, not lost", () =>
-  withDatabase((dbPath) =>
-    withWorkServer({ dbPath, restarted: false, process: "shared and stuck" }, (server) =>
-      Effect.gen(function* () {
-        const { workerId } = yield* workerLeavesRunning(server, ["run evals"]);
-        yield* server.dispatch({
-          type: "thread.settle",
-          commandId: server.commandId(),
-          threadId: workerId,
-        });
-        yield* server.drain;
-        assert.deepStrictEqual(yield* server.stillRuns(workerId), ["run evals"]);
-        assert.deepStrictEqual(yield* server.listed(workerId), ["run evals"]);
-        for (const threadId of [workerId, leadId])
-          assert.deepStrictEqual(yield* server.told(threadId), []);
-      }),
-    ),
-  ),
+it.effect.each(["fails to unload", "is attached again"] as const)(
+  "#329 a shared thread that %s keeps its commands listed, not lost",
+  (kept) =>
+    withDatabase((dbPath) => {
+      const process = kept === "is attached again" ? "shared" : "shared and stuck";
+      return withWorkServer({ dbPath, restarted: false, process }, (server) =>
+        Effect.gen(function* () {
+          const { workerId } = yield* workerLeavesRunning(server, ["run evals"]);
+          if (kept === "is attached again") yield* server.attachAgainWhileDetaching(workerId);
+          yield* server.dispatch({
+            type: "thread.settle",
+            commandId: server.commandId(),
+            threadId: workerId,
+          });
+          yield* server.drain;
+          assert.deepStrictEqual(yield* server.stillRuns(workerId), ["run evals"]);
+          assert.deepStrictEqual(yield* server.listed(workerId), ["run evals"]);
+          for (const threadId of [workerId, leadId])
+            assert.deepStrictEqual(yield* server.told(threadId), []);
+        }),
+      );
+    }),
 );
 
 // Regression for #329
