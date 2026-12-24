@@ -3918,6 +3918,7 @@ export const OrchestrationV2Command = Schema.Union([
     /** Records that a Bot told the user something; refused for a thread that is not a Bot. */
     botMessagedAt: Schema.optional(IsoDateTime),
     nukoBotChain: Schema.optional(NukoBotChainUpdate), // nuko: reporting chain
+    nukoOnBackupSince: Schema.optional(Schema.String), // nuko: only if still on that backup
     nukoApprovalQuestions: Schema.optional(NukoApprovalQuestionsUpdate), // nuko:
   }),
   Schema.Struct({

@@ -444,6 +444,36 @@ it.effect.each(["the switch to the backup", "a check that confirms the outage"] 
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("leaves a newer switch to the backup alone when it clears an older one", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-late-clear",
+      backup,
+    );
+    const onBackup = (since: string) =>
+      orchestrator
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`on-backup:${since}`),
+          threadId,
+          nukoBotChain: { onBackup: { main, backup, reason: "signed_out", since } },
+        })
+        .pipe(Effect.orDie);
+    const backupModel = yield* makeNukoBackupModel(projections, (command) =>
+      (command.type === "thread.metadata.update"
+        ? onBackup("2026-12-02T00:00:00.000Z")
+        : Effect.void
+      ).pipe(Effect.andThen(orchestrator.dispatch(command))),
+    ).pipe(Effect.provide(registry({ signedIn: false })));
+    yield* picks(threadId, picked);
+    yield* onBackup("2026-12-01T00:00:00.000Z");
+    yield* send;
+    const run = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, run.id, "completed")));
+    assert.equal((yield* state).onBackup?.since, "2026-12-02T00:00:00.000Z");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("returns to the owner's pick when that model fails too, not to the one before it", () =>
   Effect.gen(function* () {
     const signIn = { signedIn: false };

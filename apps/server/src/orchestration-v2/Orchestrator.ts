@@ -4187,9 +4187,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   providerInstanceId: queuedRun.providerInstanceId,
                   occurredAt: now,
                   payload: {
-                    ...projection.thread,
-                    providerInstanceId: queuedRun.providerInstanceId,
-                    modelSelection: queuedRun.modelSelection,
+                    ...nukoOnModel(projection.thread, queuedRun.modelSelection), // nuko:
                     updatedAt: now,
                   },
                 },
@@ -6406,14 +6404,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let providerSwitchPlan = null;
     // nuko:
     if (
-      command.type === "thread.model-selection.set" &&
+      (command.type === "thread.model-selection.set" ||
+        command.type === "thread.metadata.update") &&
       command.nukoOnBackupSince !== undefined &&
       !nukoStillOnBackup(thread, command.nukoOnBackupSince)
     )
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "The Bot's model was picked meanwhile, so it stays.",
+        cause: "The Bot is no longer on that backup.",
       });
     if (command.type === "thread.model-selection.set" || command.type === "provider.switch") {
       yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
@@ -8830,9 +8829,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerInstanceId: input.modelSelection.instanceId,
           occurredAt: now,
           payload: {
-            ...input.projection.thread,
-            providerInstanceId: input.modelSelection.instanceId,
-            modelSelection: input.modelSelection,
+            ...nukoOnModel(input.projection.thread, input.modelSelection), // nuko:
             updatedAt: now,
           },
         });
@@ -9175,9 +9172,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: input.modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          ...input.projection.thread,
-          providerInstanceId: input.modelSelection.instanceId,
-          modelSelection: input.modelSelection,
+          ...nukoOnModel(input.projection.thread, input.modelSelection), // nuko:
           updatedAt: now,
         },
       });

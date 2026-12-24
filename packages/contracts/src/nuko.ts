@@ -502,10 +502,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
         ? oldTools
         : update.tools;
   const backupModel = update.backupModel === undefined ? oldBackupModel : update.backupModel;
-  const onBackup =
-    update.onBackup === null || update.onBackup?.since === oldOnBackup?.since
-      ? update.onBackup
-      : oldOnBackup;
+  const onBackup = update.onBackup === undefined ? oldOnBackup : update.onBackup;
   const projects = nukoBotProjectsAfter(oldProjects, {
     add: update.addProject,
     remove: update.removeProject,
