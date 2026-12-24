@@ -78,6 +78,7 @@ const world = () => {
       type?: string;
       itemId?: string;
       status?: string;
+      textTruncated?: boolean;
     }>,
     closeFails: false,
     openFails: false,
@@ -1995,7 +1996,7 @@ it.effect("reading the thread of a deleted box names the saved copy with its fin
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect.each(["unread", "still being written when read", "read"] as const)(
+it.effect.each(["unread", "still being written when read", "cut off when read", "read"] as const)(
   "a deleted box's caller gets the final answer in a wake only when no Bot read it: %s",
   (answer) =>
     Effect.gen(function* () {
@@ -2014,7 +2015,8 @@ it.effect.each(["unread", "still being written when read", "read"] as const)(
       state.items.push({ ...message, itemId: "item-2", status: "running", text: "Merged" });
       if (answer === "still being written when read") yield* read();
       state.items[1] = { ...message, itemId: "item-2", text: "Merged and live." };
-      if (answer === "read") yield* read();
+      if (answer === "cut off when read") state.items[1]!.textTruncated = true;
+      if (answer === "read" || answer === "cut off when read") yield* read();
       state.running = false;
       state.settled = true;
       state.wakesFail = true;

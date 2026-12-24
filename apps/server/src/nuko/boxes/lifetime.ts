@@ -1091,7 +1091,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   ) {
     const seen = read.hasMore ? undefined : finalAnswer(read.items);
     const row = seen === undefined ? undefined : yield* rowFor(environmentId, threadId);
-    if (seen?.status !== "completed" || row === undefined) return;
+    if (seen?.status !== "completed" || seen.textTruncated || row === undefined) return;
     yield* updateLifetime(sql, row.id, { answer_read_item: seen.itemId, unread_answer: null });
   });
 
