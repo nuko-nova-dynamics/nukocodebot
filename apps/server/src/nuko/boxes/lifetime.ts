@@ -13,6 +13,7 @@ import {
   closeBoxCommand,
   KEPT_RECHECK_MS,
   makeBoxSettle,
+  sharedBox,
   threadsUnchanged,
   openBoxCommand,
   parseBoxThreads,
@@ -89,12 +90,11 @@ export interface BoxLifetimeDeps {
   readonly isLinked: (environmentId: EnvironmentId) => Effect.Effect<boolean, Failure>;
   /**
    * `t3_thread_list` on the box: busy by the server's own rules, background commands included.
-   * Every `open` thread keeps the box, unless the owner deletes it. It leaves side chats out; the
-   * box's own projection over ssh adds them.
+   * It leaves side chats out; the box's own projection over ssh adds them.
    */
   readonly listThreads: (
     environmentId: EnvironmentId,
-  ) => Effect.Effect<ReadonlyArray<ListedBoxThread>, Failure>;
+  ) => Effect.Effect<ReadonlyArray<Omit<BoxThreadState, "open">>, Failure>;
   /** Writes the files under `<base dir>/boxes/archive/<box>/`; answers the folder. */
   readonly writeArchive: (
     boxName: string,
@@ -141,9 +141,6 @@ export interface BoxThreadState {
   readonly updatedAt: string;
   /** A turn runs there, or background work that can start one. */
   readonly busy: boolean;
-}
-
-export interface ListedBoxThread extends BoxThreadState {
   readonly open: boolean;
 }
 
@@ -518,6 +515,18 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return threads;
   });
 
+  const keepShared = Effect.fn("Nuko.boxKeepShared")(function* (
+    row: BoxRow,
+    life: BoxLifetimeRow,
+    threads: ReadonlyArray<BoxThreadState>,
+  ) {
+    if (!sharedBox(threads, row.thread_id)) return false;
+    sharedCheckedAt.set(row.id, yield* now);
+    if (life.held_question_id === null)
+      yield* updateLifetime(sql, row.id, { held_reason: null, held_at: null });
+    return true;
+  });
+
   const closeAndFinish = (
     row: BoxRow & { readonly environment_id: string; readonly box_id: string },
     reason: DeleteReason,
@@ -623,21 +632,14 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         });
         return "retry" as Outcome;
       }
+      if (reason !== "owner" && (yield* keepShared(row, life, threadsBefore.success)))
+        return "skipped" as Outcome;
       const listedBefore = yield* deps.listThreads(env(row)).pipe(Effect.result);
       if (listedBefore._tag === "Failure") {
         yield* updateLifetime(sql, row.id, {
           last_error: `thread list: ${redact(listedBefore.failure.message)}`,
         });
         return "retry" as Outcome;
-      }
-      const shared = listedBefore.success.some(
-        (other) => other.open && other.threadId !== row.thread_id,
-      );
-      if (shared && reason !== "owner") {
-        sharedCheckedAt.set(row.id, yield* now);
-        if (life.held_question_id === null)
-          yield* updateLifetime(sql, row.id, { held_reason: null, held_at: null });
-        return "skipped" as Outcome;
       }
       if ([...threadsBefore.success, ...listedBefore.success].some((other) => other.busy))
         return "changed" as Outcome;
@@ -660,6 +662,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       }
       const lost = lostWork(git, true);
       if (lost !== null && reason !== "owner") {
+        const threadsNow = yield* boxThreads(row.box_id).pipe(Effect.orElseSucceed(() => []));
+        if (yield* keepShared(row, life, threadsNow)) return "skipped" as Outcome;
         yield* hold(row, lost, git.repositories, thread.link);
         return "held" as Outcome;
       }

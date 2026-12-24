@@ -11,7 +11,7 @@ import {
   BOT_DECIDES_MS,
   type BoxLifetime,
   type BoxLifetimeDeps,
-  type ListedBoxThread,
+  type BoxThreadState,
   makeBoxLifetime,
 } from "./lifetime.ts";
 import { readLifetime, pullRequestsOf, updateLifetime } from "./lifetimeStore.ts";
@@ -55,11 +55,12 @@ const world = () => {
     /** Boxes whose link the owner removed: reads there fail. */
     unlinked: new Set<string>(),
     /** Threads on the box besides the box thread. */
-    otherThreads: [] as Array<{ -readonly [K in keyof ListedBoxThread]: ListedBoxThread[K] }>,
+    otherThreads: [] as Array<{ -readonly [K in keyof BoxThreadState]: BoxThreadState[K] }>,
     /** Side chats on the box, which the box's own thread list over ssh includes. */
     sideChats: [] as Array<{ threadId: string; updatedAt: string; busy: boolean }>,
     /** Runs when the delete closes the box to clients. */
     onClose: () => {},
+    onGitCheck: () => {},
     closeFails: false,
     openFails: false,
     closed: false,
@@ -90,12 +91,23 @@ const world = () => {
         if (command.includes("node -")) {
           calls.push(`threads ${id}`);
           const threads = [
-            { threadId: "box-thread", updatedAt: state.updatedAt, busy: state.running },
+            {
+              threadId: "box-thread",
+              updatedAt: state.updatedAt,
+              busy: state.running,
+              open: !state.settled,
+            },
             ...state.otherThreads,
-            ...state.sideChats,
+            ...state.sideChats.map((chat) => ({ ...chat, open: false })),
           ];
           const lines = threads.map((thread) =>
-            ["@@THREAD", thread.threadId, thread.updatedAt, thread.busy ? 1 : 0].join("\t"),
+            [
+              "@@THREAD",
+              thread.threadId,
+              thread.updatedAt,
+              thread.busy ? 1 : 0,
+              thread.open ? 1 : 0,
+            ].join("\t"),
           );
           return { exitCode: 0, stdout: [...lines, "@@THREADSDONE", ""].join("\n") };
         }
@@ -113,6 +125,7 @@ const world = () => {
           return { exitCode: 0, stdout: "@@OPENED\n" };
         }
         calls.push(`ssh ${id}`);
+        if (command.includes("@@DONE")) state.onGitCheck();
         return { exitCode: 0, stdout: command.includes("@@DONE") ? state.git : "" };
       }).pipe(Effect.map((result) => ({ stderr: "", ...result }))),
     remove: (id) =>
@@ -173,18 +186,12 @@ const world = () => {
     isLinked: (environmentId) => Effect.sync(() => !state.unlinked.has(environmentId)),
     listThreads: () =>
       Effect.sync(() => [
-        {
-          threadId: "box-thread",
-          updatedAt: state.updatedAt,
-          busy: state.running,
-          open: !state.settled,
-        },
+        { threadId: "box-thread", updatedAt: state.updatedAt, busy: state.running },
         ...state.otherThreads,
         ...state.backgroundThreads.map((threadId) => ({
           threadId,
           updatedAt: "2026-12-09T18:00:00.000Z",
           busy: true,
-          open: false,
         })),
       ]),
     writeArchive: (name, files) =>
@@ -1220,6 +1227,29 @@ it.effect("a box another open thread shares stays, with no card, until that thre
     );
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
     assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "settled");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a second thread opened during the git check raises no wake for unsaved work", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, cards, wakes, sql } = yield* setup();
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    state.onGitCheck = () => {
+      if (state.otherThreads.length === 0)
+        state.otherThreads.push({
+          threadId: "second-thread",
+          updatedAt: "2026-12-09T18:10:00.000Z",
+          busy: false,
+          open: true,
+        });
+    };
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    assert.equal(state.otherThreads.length, 1);
+    assert.deepEqual([cards, wakes], [[], []]);
+    assert.isNull((yield* readLifetime(sql, "row-1")).held_reason);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

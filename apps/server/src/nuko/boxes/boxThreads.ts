@@ -13,9 +13,8 @@ export const KEPT_RECHECK_MS = 30 * 60_000;
 
 /**
  * Every thread on the box, side chats included, read over `instabox ssh` from the box server's
- * own projection (read-only). It works while the box is closed to clients, and sees side chats,
- * which `t3_thread_list` leaves out and a client paired through "Connect to interact" can start.
- * A run in a live state, or background work, counts as busy.
+ * own projection (read-only), also while the box is closed to clients. A live run or background
+ * work counts as busy. Open is an unsettled top-level thread that `t3_thread_list` shows.
  */
 const SCRIPT = `
 const { DatabaseSync } = require("node:sqlite");
@@ -26,11 +25,17 @@ const rows = db.prepare(\`
         AND r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting'))
       OR EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads p
         WHERE p.provider_thread_id = t.active_provider_thread_id
-          AND json_array_length(p.payload_json, '$.pendingBackgroundTasks') > 0)) AS busy
+          AND json_array_length(p.payload_json, '$.pendingBackgroundTasks') > 0)) AS busy,
+    (t.archived_at IS NULL
+      AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+      AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
+      AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+      AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+      AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1) AS open
   FROM orchestration_v2_projection_threads t
   WHERE t.deleted_at IS NULL
 \`).all();
-for (const row of rows) console.log(["@@THREAD", row.id, row.updated, row.busy ? 1 : 0].join("\\t"));
+for (const row of rows) console.log(["@@THREAD", row.id, row.updated, row.busy ? 1 : 0, row.open ? 1 : 0].join("\\t"));
 console.log("@@THREADS" + "DONE");
 `;
 
@@ -42,9 +47,9 @@ export const parseBoxThreads = (stdout: string): ReadonlyArray<BoxThreadState> |
   const lines = stdout.split("\n").map((line) => line.trim());
   if (!lines.includes("@@THREADSDONE")) return null;
   return lines.flatMap((line) => {
-    const [tag, threadId, updatedAt, busy] = line.split("\t");
+    const [tag, threadId, updatedAt, busy, open] = line.split("\t");
     return tag === "@@THREAD" && threadId !== undefined && updatedAt !== undefined
-      ? [{ threadId, updatedAt, busy: busy === "1" }]
+      ? [{ threadId, updatedAt, busy: busy === "1", open: open === "1" }]
       : [];
   });
 };
@@ -67,6 +72,9 @@ export const threadsUnchanged = (
   const seen = new Map(before.map((thread) => [thread.threadId, thread.updatedAt]));
   return after.every((thread) => seen.get(thread.threadId) === thread.updatedAt);
 };
+
+export const sharedBox = (threads: ReadonlyArray<BoxThreadState>, ownThreadId: string | null) =>
+  threads.some((thread) => thread.open && thread.threadId !== ownThreadId);
 
 const ended = (
   result:
@@ -101,6 +109,7 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
     boxId: string,
     checkpointed: boolean,
     churnArchived: boolean,
+    ownThreadId: string | null,
   ) {
     const keep = (reason: string, git: BoxGitState | null = null) =>
       ({ _tag: "keep", reason, lost: git !== null, git }) as const;
@@ -112,6 +121,8 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
     const threads = listed._tag === "Success" ? parseBoxThreads(listed.success.stdout) : null;
     if (threads === null) return keep(`its threads could not be listed (${ended(listed)})`);
     if (threads.some((thread) => thread.busy)) return keep("a thread there is still running");
+    if (!checkpointed && ownThreadId !== null && sharedBox(threads, ownThreadId))
+      return keep("another thread there is still open");
     const gitState = Effect.fn("Nuko.boxSettleGit")(function* () {
       const checked = yield* gitOn(requestId, boxId);
       const git = checked._tag === "Success" ? parseGitCheck(checked.success.stdout) : null;
@@ -150,17 +161,21 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
     return { _tag: "remove", reopen, git: last } as const;
   });
 
-  /** `churnArchived`: the caller writes the returned git state to an archive before removal. */
+  /**
+   * `churnArchived`: the caller writes the returned git state to an archive before removal.
+   * `ownThreadId`: the ledger's thread; any other open one keeps the box.
+   */
   return Effect.fn("Nuko.boxSettle")(function* (
     requestId: string,
     boxId: string,
     checkpointed: boolean,
     churnArchived = false,
+    ownThreadId: string | null = null,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const kept = keptAt.get(boxId);
     if (kept !== undefined && nowMs - kept < KEPT_RECHECK_MS) return { _tag: "later" } as const;
-    const settled = yield* check(requestId, boxId, checkpointed, churnArchived);
+    const settled = yield* check(requestId, boxId, checkpointed, churnArchived, ownThreadId);
     if (settled._tag === "keep") keptAt.set(boxId, nowMs);
     else keptAt.delete(boxId);
     return settled;
