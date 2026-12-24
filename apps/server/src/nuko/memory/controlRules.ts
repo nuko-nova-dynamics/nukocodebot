@@ -667,13 +667,15 @@ export const loadActiveControlRulesReadOnly = (
  * rule (`forget`, `withhold`, or `incognito`). Respects scope boundaries when both rule and
  * candidate carry a structured scope.
  */
+type ClaimMatch = "stated" | "mentioned" | "partly";
+
 function matchesControlRule(
   rule: MemoryControlRule,
   candidateText: string,
   candidateScope?: MemoryScope | undefined,
   candidateMessageId?: string | undefined,
   nowMs?: number | undefined,
-  partly = false,
+  match: ClaimMatch = "stated",
 ): boolean {
   if (!rule.active) return false;
   if (rule.expiresAtMs !== null && nowMs !== undefined && rule.expiresAtMs <= nowMs) {
@@ -695,7 +697,9 @@ function matchesControlRule(
     return false;
   }
   if (rule.normalizedClaim === "") return false;
-  return partly ? partlyStatesClaim(rule, candidateText) : statesClaim(rule, candidateText);
+  return match === "partly"
+    ? partlyStatesClaim(rule, candidateText)
+    : statesClaim(rule, candidateText, match);
 }
 
 export function isClaimSuppressedByControlRules(
@@ -743,16 +747,16 @@ const claimWords = (text: string) => {
     .replace(/`/gu, "")
     .replace(/\u0000(\d+)\u0000/gu, (_slot, index: string) => code[Number(index)] ?? "");
   const tokens: Array<string> = [];
-  const clauseEnds = new Set<number>();
+  const sentenceEnds = new Set<number>();
   for (const word of exactClaimKey(prose).split(" ")) {
-    if (word === LINE_END || /^[([\-–—]/u.test(word)) clauseEnds.add(tokens.length - 1);
+    if (word === LINE_END) sentenceEnds.add(tokens.length - 1);
     const token = word.replace(/^[("'“”‘’[]+|[.,;:!?)"'“”‘’\]]+$/gu, "");
     if (token === "" || token === LINE_END) continue;
     tokens.push(token);
-    if (/[.,;:!?)\]]["'“”‘’)\]]*$/u.test(word)) clauseEnds.add(tokens.length - 1);
+    if (/[.;!?]["'“”‘’)\]]*$/u.test(word)) sentenceEnds.add(tokens.length - 1);
   }
-  clauseEnds.add(tokens.length - 1);
-  return { tokens, clauseEnds };
+  sentenceEnds.add(tokens.length - 1);
+  return { tokens, sentenceEnds };
 };
 
 const containsRun = (tokens: ReadonlyArray<string>, run: ReadonlyArray<string>): boolean => {
@@ -762,21 +766,14 @@ const containsRun = (tokens: ReadonlyArray<string>, run: ReadonlyArray<string>):
   return false;
 };
 
-const NEGATION = /^(?:not|no|never|without|nor|cannot|nunca|jamás|\p{L}+n't)$/u;
-
-const statesSentence = (
-  { tokens, clauseEnds }: ReturnType<typeof claimWords>,
+const hasSentence = (
+  { tokens, sentenceEnds }: ReturnType<typeof claimWords>,
   sentence: ReadonlyArray<string>,
 ): boolean =>
-  [...clauseEnds].some((end) => {
+  [...sentenceEnds].some((end) => {
     const start = end - sentence.length + 1;
-    if (start < 0 || !sentence.every((token, offset) => tokens[start + offset] === token)) {
-      return false;
-    }
-    for (let before = start - 1; before >= 0 && !clauseEnds.has(before); before -= 1) {
-      if (NEGATION.test(tokens[before]!)) return false;
-    }
-    return true;
+    const opensSentence = start === 0 || sentenceEnds.has(start - 1);
+    return opensSentence && sentence.every((token, offset) => tokens[start + offset] === token);
   });
 
 const symbolTokens = (tokens: ReadonlyArray<string>): string =>
@@ -824,17 +821,18 @@ const claimOf = (rule: MemoryControlRule) => {
 };
 
 /**
- * Whether a line states the claim itself, in the same words. A line that shares most of them can
- * be the right fact ("the server is Osprey (was Falcon)"), so it neither counts nor is hidden.
+ * A forgotten sentence is stated by a line that has it as a whole sentence: "the server is Osprey
+ * (was Falcon)" and "the server is Falcon West" are other facts. A name or topic counts anywhere.
  */
-function statesClaim(rule: MemoryControlRule, candidateText: string): boolean {
+function statesClaim(rule: MemoryControlRule, candidateText: string, match: ClaimMatch): boolean {
   const { tokens: claim, symbols, facts, isSentence } = claimOf(rule);
   const candidate = tokensOf(candidateText);
   if (claim.length === 0) return false;
-  if (isSentence && statesSentence(wordsOf(candidateText), claim)) return true;
+  const wholeSentence = isSentence && match === "stated";
+  if (wholeSentence && hasSentence(wordsOf(candidateText), claim)) return true;
   // A forgotten word such as "alarm" is too short to hide every line that has it.
   const longEnough = rule.normalizedClaim.length >= 10 || claim.length === candidate.length;
-  if (!isSentence && longEnough && containsRun(candidate, claim)) return true;
+  if (!wholeSentence && longEnough && containsRun(candidate, claim)) return true;
   return (
     facts.length > 0 &&
     symbols === symbolsOf(candidateText) &&
@@ -882,7 +880,7 @@ export function isClaimForgotten(
   return rules.some(
     (rule) =>
       rule.mode === "forget" &&
-      matchesControlRule(rule, candidateText, undefined, undefined, undefined, true),
+      matchesControlRule(rule, candidateText, undefined, undefined, undefined, "partly"),
   );
 }
 
@@ -903,7 +901,7 @@ export function isMessageSuppressedByControlRules(
       // Session-wide incognito does not erase prior history unless messageIds/topics were specified.
       continue;
     }
-    if (matchesControlRule(rule, candidateText, candidateScope, messageId, nowMs)) {
+    if (matchesControlRule(rule, candidateText, candidateScope, messageId, nowMs, "mentioned")) {
       return true;
     }
   }

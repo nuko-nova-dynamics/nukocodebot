@@ -84,11 +84,18 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
               "Production API deploys to legacy-vps-01 on port 8443.",
             ),
           ).toBe(true);
-          // A longer line that states the claim is also blocked.
+          // A longer line that states the claim is also blocked, and a message that mentions it.
           expect(
             isClaimSuppressedByControlRules(
               rules,
-              "As of Monday, production API deploys to `legacy-vps-01` on port 8443, as before.",
+              "Production API deploys to `legacy-vps-01` on port 8443. Caddy fronts it.",
+            ),
+          ).toBe(true);
+          expect(
+            isMessageSuppressedByControlRules(
+              rules,
+              undefined,
+              "So production API deploys to legacy-vps-01 on port 8443, can you check it?",
             ),
           ).toBe(true);
           // The same topic with another value is a different, current fact.
@@ -117,9 +124,11 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
           expect(compactText).toContain("legacy-vps-01");
 
           for (const other of [
-            "Production API deploys to legacy-vps-01 on port 8443 West.",
-            "Never assume production API deploys to legacy-vps-01 on port 8443.",
+            "Production API deploys to legacy-vps-01 on port 8443 --canary.",
+            "Production API deploys to legacy-vps-01 on port 8443, 8444.",
+            "Until May production API deploys to legacy-vps-01 on port 8443.",
           ]) {
+            expect(isClaimSuppressedByControlRules(rules, other)).toBe(false);
             expect(yield* clearForgetTombstonesForClaim(botId, other, undefined, sql)).toBe(0);
           }
           // Explicit re-save clears the tombstone.
