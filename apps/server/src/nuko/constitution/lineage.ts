@@ -143,7 +143,7 @@ const CARD_PROMISED_MANUAL_MERGE_RE =
 const EXPLICIT_MERGE_OVERRIDE_RE =
   /\b(?:yes,?\s*(?:auto[- ]?)?merge|merge\s+(?:it|all|them|this|when\s+green)|go\s+ahead\s+and\s+(?:auto[- ]?)?merge|(?:please|ok\s+to|you\s+can|allow|enable)\s+auto[- ]?merge|auto[- ]?merge\s+(?:it|all|them|this|when\s+green))\b/iu;
 const NEGATIVE_CHOICE_RE =
-  /^\s*(?:no\b|not\s+(?:now|yet)\b|wait\b|hold\b|cancel\b|stop\b|drop\s+it\b|leave\s+(?:it|them)\b|remind\s+me\b|skip\b|close\s+it\b)/iu;
+  /^\s*(?:no\b|nope\b|nah\b|never\b|not\s+(?:now|yet)\b|wait\b|hold\b|cancel\b|stop\b|drop\s+it\b|leave\s+(?:it|them)\b|remind\s+me\b|skip\b|close\s+it\b)/iu;
 const AFFIRMATIVE_CHOICE_RE =
   /\b(?:yes|merge|build|go\s+ahead|do\s+it|get\s+it\s+done|ship\s+it|proceed|all\s+\d+)\b/iu;
 

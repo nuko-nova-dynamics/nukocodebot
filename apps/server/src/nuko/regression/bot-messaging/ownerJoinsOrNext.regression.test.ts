@@ -249,7 +249,7 @@ describe("what the owner sends to a busy Bot", () => {
         yield* act({ chat, delivery });
       }).pipe(Effect.provide(layerCards), Effect.scoped),
     );
-  const ownerAnswers = (question: string, option = 0, subject?: string) =>
+  const ownerAnswers = (question: string, option: number | string = 0, subject?: string) =>
     withCards("the owner answers the Bot's card", ({ chat, delivery }) =>
       Effect.gen(function* () {
         const { questionId } = yield* chat.ask({
@@ -262,7 +262,7 @@ describe("what the owner sends to a busy Bot", () => {
         yield* delivery.answer({
           threadId: bot,
           questionId,
-          answer: { option },
+          answer: typeof option === "number" ? { option } : { text: option },
           client: "ios",
         });
       }),
@@ -680,6 +680,53 @@ describe("what the owner sends to a busy Bot", () => {
       starts(/already read this answer/),
       later,
       assertQuoted(true),
+    ),
+  );
+
+  // Regression for #404
+  it.effect("#404 does not come back from the owner's own turn, where it counted already", () =>
+    story(
+      "card-counted-already",
+      ownerWorks,
+      answerJoins,
+      twoWaits,
+      starts(/TWO/),
+      later,
+      assertQuoted(false),
+      assertCard("delivered", 1),
+    ),
+  );
+
+  // Regression for #404
+  it.effect("#404 is not quoted later when the owner took it back in the answer's own turn", () =>
+    story(
+      "card-withdrawn-in-its-turn",
+      botWorks,
+      answerJoins,
+      needsTheOwnersTurn(countsNext),
+      twoWaits,
+      starts(/already read this answer/),
+      later,
+      assertQuoted(true),
+      ownerSends("Wait, not that one"),
+      joins(/not that one/),
+      later,
+      answers(bot, "Stopped."),
+      Story.turnReached(bot, /TWO/),
+      later,
+      assertQuoted(false),
+    ),
+  );
+
+  // Regression for #404
+  it.effect.each(["Nope", "Nah, leave it", "Never"])("#404 a typed %s on the card is a no", (no) =>
+    story(
+      `card-${no}`,
+      botWorks,
+      ownerAnswers(`Merge ${mine}?`, no),
+      joins(/pull\/7/),
+      later,
+      assertMerge({ [mine]: "held" }),
     ),
   );
 
