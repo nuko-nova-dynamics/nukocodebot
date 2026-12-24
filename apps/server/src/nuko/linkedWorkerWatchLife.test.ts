@@ -1,0 +1,373 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadReadResult,
+  type PeerLink,
+  RunId,
+} from "@t3tools/contracts";
+import { afterEach, beforeEach, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import { BotService } from "../bots/BotService.ts";
+import { botLayer, makeOrchestration } from "../bots/BotTestkit.ts";
+import * as ServerConfig from "../config.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { awakeBoxWasRead, managedBoxes } from "./boxes/registry.ts";
+import { boxStore } from "./boxes/store.ts";
+import { BoxReaderCall } from "./boxes/wake.ts";
+import * as LinkedWorkers from "./linkedWorkerWatches.ts";
+import { botThreadId, run, target, worker } from "./linkedWorkerWatches.testkit.ts";
+import * as OpenWork from "./openWork/OpenWorkService.ts";
+import { swapNukoOwner } from "./owner.ts";
+import { TEST_OWNER } from "./testOwner.ts";
+
+beforeEach(() => swapNukoOwner(TEST_OWNER));
+afterEach(() => managedBoxes.clear());
+
+const START = Date.parse("2026-12-24T09:00:00.000Z");
+const AT = "2026-12-24T09:00:00.000Z";
+const DAY = 86_400_000;
+const watched = { ...target, runId: RunId.make("run-1") };
+
+const world = () => {
+  const peer = {
+    wire: "up" as "up" | "forgotten" | "asleep" | "deleted",
+    runs: ["running"],
+    asks: false,
+    settled: false,
+    reads: [] as Array<{ countsAsUse: boolean }>,
+  };
+  const link: PeerLink = {
+    environmentId: target.environmentId,
+    label: "Laptop",
+    urls: ["https://laptop.example"],
+    access: "full-access",
+    linkedAt: DateTime.makeUnsafe(START),
+    expiresAt: DateTime.makeUnsafe(START + 30 * DAY),
+    lastReachedAt: null,
+    lastError: null,
+  };
+  const reply = () => {
+    const running = peer.runs.at(-1) === "running";
+    const latest = `run-${peer.runs.length}`;
+    const read = worker(
+      peer.runs
+        .map((status, index) => ({
+          ...run(`run-${index + 1}`, index + 1, status, status === "running" ? null : AT, AT),
+          requestedAt: AT,
+        }))
+        .toReversed(),
+      {
+        latestRunId: latest,
+        activeRunId: running ? latest : null,
+        pendingRequestCount: peer.asks ? 1 : 0,
+        settled: peer.settled,
+        archived: false,
+        ...(running ? { nukoAwaitingBackgroundWork: true } : {}),
+      },
+    );
+    const question = {
+      itemId: `question-${peer.runs.length}`,
+      type: "user_input_request",
+      status: "waiting",
+      visibility: "local",
+      updatedAt: AT,
+    };
+    return {
+      ...read,
+      items: peer.asks ? [question] : [],
+    } as unknown as OrchestratorMcpThreadReadResult;
+  };
+  const failure = (code: "invalid_request" | "thread_not_found", message: string) =>
+    Effect.fail(new OrchestratorMcpFailure({ code, message }));
+  const call = (input: { readonly tool: string }) =>
+    Effect.gen(function* () {
+      if (peer.wire === "forgotten")
+        return yield* failure("invalid_request", "This environment is not linked to remote.");
+      if (peer.wire === "asleep")
+        return yield* PeerMcpClient.transportFailure.unreachable("No answer.");
+      if (peer.wire === "deleted") return yield* failure("thread_not_found", "No such thread.");
+      if (input.tool !== "t3_thread_read") return yield* failure("invalid_request", "unused");
+      peer.reads.push({ countsAsUse: !(yield* BoxReaderCall) });
+      return reply();
+    });
+  const orchestration = makeOrchestration();
+  orchestration.addThread(botThreadId, { botConfig: { enabled: true, muteChildren: false } });
+  const machine = botLayer(orchestration).pipe(
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-watch-life-" })),
+    Layer.provideMerge(
+      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, SqlitePersistence.layerMemory),
+    ),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Layer.succeed(PeerMcpClient.PeerMcpClient, { call } as never),
+        Layer.succeed(PeerLinks.PeerLinks, {
+          disabled: undefined,
+          get: () =>
+            Effect.sync(() => (peer.wire === "forgotten" ? Option.none() : Option.some(link))),
+        } as never),
+      ),
+    ),
+  );
+  const server = <A, E, R>(use: Effect.Effect<A, E, R>) =>
+    PeerForwarding.PeerForwarding.pipe(
+      Effect.andThen(use),
+      Effect.provide(LinkedWorkers.layer.pipe(Layer.provideMerge(OpenWork.layer))),
+      Effect.scoped,
+    );
+  const launched = Effect.gen(function* () {
+    yield* (yield* OpenWork.OpenWork).linkedOpened({
+      botThreadId,
+      ...watched,
+      title: "Audit",
+      machine: "Laptop",
+      kind: "assignment",
+      callerRun: null,
+    });
+    yield* (yield* BotService).addWatch(botThreadId, { ...watched, reason: "launched" });
+    yield* TestClock.adjust("10 seconds");
+  });
+  const watches = Effect.flatMap(BotService, (bots) => bots.watches(botThreadId));
+  const heard = () => orchestration.sent.map(({ text }) => text.split("\n")[1]);
+  const start = TestClock.setTime(START);
+  return { peer, machine, server, launched, watches, heard, start };
+};
+
+const ENDED = "Linked worker's turn completed.";
+const ASKED = "Linked worker requested an answer.";
+
+it.effect(
+  "tells every end and question of a linked worker once, until its thread is settled",
+  () => {
+    const w = world();
+    return Effect.gen(function* () {
+      yield* w.start;
+      yield* w.server(
+        Effect.gen(function* () {
+          yield* w.launched;
+          w.peer.runs = ["completed"];
+          yield* TestClock.adjust("20 minutes");
+          expect(w.heard()).toEqual([ENDED]);
+          w.peer.runs = ["completed", "completed"];
+          yield* TestClock.adjust("20 minutes");
+          expect(w.heard()).toEqual([ENDED, ENDED]);
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE nuko_open_work SET state = 'reported'`;
+          w.peer.runs = ["completed", "completed", "running"];
+          w.peer.asks = true;
+          yield* TestClock.adjust("2 minutes");
+          expect(w.heard()).toEqual([ENDED, ENDED, ASKED]);
+          w.peer.asks = false;
+          w.peer.runs = ["completed", "completed", "completed"];
+          yield* TestClock.adjust("2 minutes");
+          expect(w.heard()).toEqual([ENDED, ENDED, ASKED, ENDED]);
+
+          w.peer.settled = true;
+          yield* TestClock.adjust("2 minutes");
+          expect(yield* w.watches).toEqual([]);
+        }),
+      );
+    }).pipe(Effect.provide(w.machine), Effect.scoped);
+  },
+);
+
+it.effect("puts open work back to running while its linked worker works again", () => {
+  const w = world();
+  return Effect.gen(function* () {
+    yield* w.start;
+    yield* w.server(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const item = sql<{ state: string; outcome: string | null }>`
+          SELECT state, outcome FROM nuko_open_work
+        `.pipe(Effect.map((rows) => rows[0]));
+        yield* w.launched;
+        w.peer.runs = ["failed"];
+        yield* TestClock.adjust("1 minute");
+        expect(yield* item).toEqual({ state: "ended", outcome: "failed" });
+        w.peer.runs = ["failed", "running"];
+        yield* TestClock.adjust("90 seconds");
+        expect(yield* item).toEqual({ state: "running", outcome: null });
+        w.peer.runs = ["failed", "completed"];
+        yield* TestClock.adjust("1 minute");
+        expect(yield* item).toEqual({ state: "ended", outcome: "completed" });
+      }),
+    );
+  }).pipe(Effect.provide(w.machine), Effect.scoped);
+});
+
+it.effect("ends the work of a linked worker someone stopped, with no stalled alarm", () => {
+  const w = world();
+  return Effect.gen(function* () {
+    yield* w.start;
+    yield* w.server(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* w.launched;
+        w.peer.runs = ["interrupted"];
+        yield* TestClock.adjust("2 hours");
+        expect(w.heard()).toEqual(["Linked worker's turn interrupted."]);
+        expect(yield* sql`SELECT state, outcome FROM nuko_open_work`).toEqual([
+          { state: "ended", outcome: "interrupted" },
+        ]);
+      }),
+    );
+  }).pipe(Effect.provide(w.machine), Effect.scoped);
+});
+
+it.effect.each([
+  { gone: "asleep", news: "ends" },
+  { gone: "forgotten", news: "ends" },
+  { gone: "forgotten", news: "asks" },
+] as const)(
+  "hears a worker that $news after its machine was $gone for a while",
+  ({ gone, news }) => {
+    const w = world();
+    return Effect.gen(function* () {
+      yield* w.start;
+      yield* w.server(
+        Effect.gen(function* () {
+          yield* w.launched;
+          w.peer.wire = gone;
+          yield* TestClock.adjust("10 minutes");
+          w.peer.wire = "up";
+          if (news === "ends") w.peer.runs = ["completed"];
+          else w.peer.asks = true;
+          yield* TestClock.adjust("6 minutes");
+          expect(w.heard()).toEqual([news === "ends" ? ENDED : ASKED]);
+        }),
+      );
+    }).pipe(Effect.provide(w.machine), Effect.scoped);
+  },
+);
+
+it.effect("tells an outage of three days once, then the result", () => {
+  const w = world();
+  return Effect.gen(function* () {
+    yield* w.start;
+    yield* w.server(
+      Effect.gen(function* () {
+        yield* w.launched;
+        w.peer.wire = "asleep";
+        yield* TestClock.adjust("1 hour");
+      }),
+    );
+    yield* TestClock.setTime(START + 3 * DAY);
+    yield* w.server(
+      Effect.gen(function* () {
+        yield* TestClock.adjust("1 hour");
+        expect(w.heard()).toHaveLength(1);
+        expect(w.heard()[0]).toContain("its machine does not answer");
+        w.peer.wire = "up";
+        w.peer.runs = ["completed"];
+        yield* TestClock.adjust("6 minutes");
+        expect(w.heard().slice(1)).toEqual([ENDED]);
+      }),
+    );
+  }).pipe(Effect.provide(w.machine), Effect.scoped);
+});
+
+it.effect("tells once that a linked worker's thread is deleted", () => {
+  const w = world();
+  return Effect.gen(function* () {
+    yield* w.start;
+    yield* w.server(
+      Effect.gen(function* () {
+        yield* w.launched;
+        w.peer.wire = "deleted";
+        yield* TestClock.adjust("30 minutes");
+        expect(w.heard()).toEqual([
+          "Linked thread on Laptop can no longer be read. No such thread.",
+        ]);
+        expect(yield* w.watches).toEqual([]);
+      }),
+    );
+  }).pipe(Effect.provide(w.machine), Effect.scoped);
+});
+
+it.effect("reads a worker that ended about once a minute", () => {
+  const w = world();
+  return Effect.gen(function* () {
+    yield* w.start;
+    yield* w.server(
+      Effect.gen(function* () {
+        yield* w.launched;
+        w.peer.runs = ["completed"];
+        yield* TestClock.adjust("1 minute");
+        const before = w.peer.reads.length;
+        yield* TestClock.adjust("10 minutes");
+        expect(w.peer.reads.length - before).toBe(10);
+      }),
+    );
+  }).pipe(Effect.provide(w.machine), Effect.scoped);
+});
+
+it.effect(
+  "reads an ended worker's box only when its reader just did, and forgets a deleted box",
+  () => {
+    const w = world();
+    return Effect.gen(function* () {
+      yield* w.start;
+      managedBoxes.set(target.environmentId, "https://box.example");
+      yield* w.server(
+        Effect.gen(function* () {
+          yield* w.launched;
+          w.peer.runs = ["completed"];
+          yield* TestClock.adjust("1 minute");
+          const before = w.peer.reads.length;
+          yield* TestClock.adjust("30 minutes");
+          expect(w.peer.reads).toHaveLength(before);
+
+          w.peer.runs = ["completed", "completed"];
+          yield* awakeBoxWasRead(target.environmentId);
+          expect(w.peer.reads.slice(before)).toEqual([{ countsAsUse: false }]);
+          yield* TestClock.adjust("1 minute");
+          expect(w.heard()).toEqual([ENDED, ENDED]);
+          const sql = yield* boxStore;
+          yield* sql`
+          INSERT INTO nuko_boxes (id, box_name, size, owner_environment, caller_thread_id,
+            environment_id, state, step, expires_at, created_at, ended_at)
+          VALUES ('box', 'box', 4, 'home', ${botThreadId}, ${target.environmentId}, 'deleted',
+            'deleted', ${AT}, ${AT}, ${AT})
+        `;
+          managedBoxes.delete(target.environmentId);
+          w.peer.wire = "forgotten";
+          yield* TestClock.adjust("2 hours");
+          expect(w.heard()).toEqual([ENDED, ENDED]);
+          expect(yield* w.watches).toEqual([]);
+        }),
+      );
+    }).pipe(Effect.provide(w.machine), Effect.scoped);
+  },
+);
+
+it.effect(
+  "drops the watch of a worker its Bot unwatched once the answer it asked for is told",
+  () => {
+    const w = world();
+    return Effect.gen(function* () {
+      yield* w.start;
+      yield* w.server(
+        Effect.gen(function* () {
+          const bots = yield* BotService;
+          yield* w.launched;
+          yield* bots.removeWatch(botThreadId, watched);
+          yield* bots.addWatch(botThreadId, { ...watched, reason: "launched" }, "asked");
+          w.peer.runs = ["completed"];
+          yield* TestClock.adjust("1 minute");
+          expect(w.heard()).toEqual([ENDED]);
+          expect(yield* w.watches).toEqual([]);
+        }),
+      );
+    }).pipe(Effect.provide(w.machine), Effect.scoped);
+  },
+);

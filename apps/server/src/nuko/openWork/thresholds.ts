@@ -27,18 +27,12 @@ export const OPEN_WORK_THRESHOLDS = {
   keepSettledMs: scaled(7 * DAY),
   /** At most this many settled items per Bot are kept, however recent. */
   keepSettledPerBot: 50,
-  /** How often the server checks for due wakes. */
+  /** How often the server checks for due wakes, and reads a linked worker that ended. */
   sweepEveryMs: scaled(MINUTE),
   /** A link that ends within this time wakes the chief once. */
   linkExpiresSoonMs: scaled(3 * DAY),
   /** A linked machine unreachable this long wakes the chief once. */
   linkUnreachableMs: scaled(DAY),
-  /** An ended linked item is checked for more work by its worker this long after it ended. */
-  resumeCheckForMs: scaled(6 * HOUR),
-  /** At most this many ended linked items are read in one check. */
-  resumeReadsPerPass: 8,
-  /** The longest wait before a peer that failed a read, or omits background work, is read again. */
-  resumePeerBackoffMaxMs: scaled(HOUR),
   /** How often linked machines are probed for the chief. */
   linkProbeEveryMs: scaled(10 * MINUTE),
 } as const;

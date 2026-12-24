@@ -754,11 +754,6 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     allOpen: sql<OpenWorkRow>`
       SELECT * FROM nuko_open_work WHERE state IN ('running', 'needsInput', 'ended')
     `,
-    /** Linked items that ended with a completed turn and are not yet reported. */
-    endedLinked: sql<OpenWorkRow>`
-      SELECT * FROM nuko_open_work
-      WHERE state = 'ended' AND outcome = 'completed' AND environment_id <> ''
-    `,
     /** Linked items whose worker is still followed: each must have a watch. */
     liveLinked: sql<OpenWorkRow>`
       SELECT * FROM nuko_open_work

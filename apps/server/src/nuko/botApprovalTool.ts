@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import {
   CommandId,
   EnvironmentId,
+  type BotThreadWatch,
   type ModelSelection,
   type NukoApprovalRule,
   NukoApprovalRuleId,
@@ -925,11 +926,15 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
   const forwarding = yield* Effect.serviceOption(PeerForwarding);
   if (Option.isNone(forwarding)) return yield* failure("Linked approvals are unavailable here.");
   const watches = (yield* bots.linkedWatches).get(botId) ?? [];
+  const isAskedFor = (watch: BotThreadWatch) =>
+    input.threadId === undefined
+      ? watch.endedRunId === undefined
+      : input.threadId === watch.threadId;
   const targets = watches.flatMap((watch) =>
     "threadId" in watch &&
     watch.environmentId === environmentId &&
     watch.reason === "launched" &&
-    (input.threadId === undefined || input.threadId === watch.threadId)
+    isAskedFor(watch)
       ? [watch.threadId]
       : [],
   );

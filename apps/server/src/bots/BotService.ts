@@ -51,6 +51,7 @@ import {
   type BotAvatarChoice,
   type BotCreateInput,
   type BotStartResult,
+  type BotThreadWatch,
   type BotWatch,
   type BotWatchReason,
   type BotWatchTarget,
@@ -213,10 +214,10 @@ export class BotService extends Context.Service<
     readonly pruneInactiveLinkedWatches: (
       botThreadId: ThreadId,
     ) => Effect.Effect<boolean, BotError>;
-    readonly noteLinkedReachability: (
+    readonly changeLinkedWatch: (
       botThreadId: ThreadId,
       target: WatchTarget,
-      since: number | undefined,
+      change: (watch: BotThreadWatch) => BotThreadWatch | undefined,
     ) => Effect.Effect<void, BotError>;
     readonly linkedWatches: Effect.Effect<ReadonlyMap<ThreadId, ReadonlyArray<BotWatch>>>;
     /** False when the Bot cannot be woken now; true when the wake is delivered, now or before. */
@@ -871,6 +872,15 @@ const make = Effect.gen(function* () {
         ? current.filter((watch) => !ended.has(watchKey(watch)))
         : current;
   };
+
+  const changeWatch =
+    (target: WatchTarget, change: (watch: BotThreadWatch) => BotThreadWatch | undefined) =>
+    (current: ReadonlyArray<BotWatch>) =>
+      current.flatMap((watch) =>
+        "threadId" in watch && watchKey(watch) === watchKey(target) && watch.runId === target.runId
+          ? (change(watch) ?? [])
+          : watch,
+      );
 
   const removeWatch: BotService["Service"]["removeWatch"] = Effect.fn("BotService.removeWatch")(
     function* (botThreadId, target) {
@@ -2097,27 +2107,12 @@ const make = Effect.gen(function* () {
     searchNotes,
     watches,
     linkedWatches: Ref.get(watchesRef),
-    noteLinkedReachability: Effect.fn("BotService.noteLinkedReachability")(function* (
+    changeLinkedWatch: Effect.fn("BotService.changeLinkedWatch")(function* (
       botThreadId,
       target,
-      since,
+      change,
     ) {
-      yield* updateWatches(botThreadId, (current) => {
-        const row = current.find(
-          (watch) =>
-            "threadId" in watch &&
-            watchKey(watch) === watchKey(target) &&
-            watch.runId === target.runId,
-        );
-        if (row === undefined || !("threadId" in row) || row.unreachableSince === since)
-          return current;
-        const { unreachableSince: _, ...rest } = row;
-        return current.map((watch) =>
-          watch === row
-            ? { ...rest, ...(since === undefined ? {} : { unreachableSince: since }) }
-            : watch,
-        );
-      });
+      yield* updateWatches(botThreadId, changeWatch(target, change));
     }, locked),
     pruneInactiveLinkedWatches: Effect.fn("BotService.pruneInactiveLinkedWatches")(function* (
       botThreadId: ThreadId,
@@ -2134,23 +2129,34 @@ const make = Effect.gen(function* () {
       return true;
     }, locked),
     wakeLinkedWorker: Effect.fn("BotService.wakeLinkedWorker")(function* (input) {
-      const current = yield* watches(input.botThreadId);
-      if (
-        !current.some(
-          (watch) =>
-            "threadId" in watch &&
-            watchKey(watch) === watchKey(input.target) &&
-            watch.runId === input.target.runId,
-        )
-      )
-        return false;
+      const watch = (yield* watches(input.botThreadId)).find(
+        (watch) =>
+          "threadId" in watch &&
+          watchKey(watch) === watchKey(input.target) &&
+          watch.runId === input.target.runId,
+      );
+      if (watch === undefined) return false;
       if (!(yield* wakeable(input.botThreadId))) {
         yield* updateWatches(input.botThreadId, withoutTargets([input.target]));
         return false;
       }
       if ((yield* deliverWorkerWake(input)) === "waiting") return false;
       if (input.ends.length > 0) {
-        yield* updateWatches(input.botThreadId, withoutTargets(input.ends));
+        const { worker } = input;
+        const endedRunId = worker?.ended?.runId;
+        const mayWorkAgain =
+          worker !== undefined &&
+          endedRunId !== undefined &&
+          watch.reason === "launched" &&
+          !(yield* unwatched
+            .has(input.botThreadId, worker)
+            .pipe(Effect.mapError(ioError(input.botThreadId))));
+        yield* updateWatches(
+          input.botThreadId,
+          mayWorkAgain
+            ? changeWatch(input.target, (current) => ({ ...current, endedRunId }))
+            : withoutTargets(input.ends),
+        );
       }
       return true;
     }, locked),
