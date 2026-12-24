@@ -215,6 +215,7 @@ export function QueuedRunsControl({
       }),
       pending: false,
     }));
+  // nuko:
   const items = [
     ...itemsOf(queued),
     ...optimisticQueued.map((message) => ({
@@ -235,6 +236,7 @@ export function QueuedRunsControl({
   ];
 
   const sendQueuedMessage = async (queuedRunId: RunId) => {
+    // nuko:
     const startsOwnTurn = allQueued.some(
       (entry) => entry.run.id === queuedRunId && entry.startsOwnTurn,
     );
@@ -563,7 +565,7 @@ export function QueuedRunsControl({
     >
       <span className="sr-only" aria-live="polite">
         {gt`${plural(
-          { count: total },
+          { count: total }, // nuko:
           {
             one: part`${{ count: total }} queued`,
             other: part`${{ count: total }} queued`,
@@ -768,7 +770,7 @@ function QueuedMessage(props: {
             icon={fold.icon}
             label={fold.label}
             fitLabel={fold.fitLabel}
-            summary={fold.summary}
+            summary={fromBot && expanded ? "" : fold.summary} // nuko: the body says it already
             expanded={expanded}
             onToggle={() => setExpanded((value) => !value)}
             onOpenLabel={

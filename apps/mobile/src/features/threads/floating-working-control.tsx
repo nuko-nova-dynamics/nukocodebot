@@ -282,6 +282,7 @@ export function FloatingWorkingControl(props: {
       {hasQueue ? (
         <Pressable
           accessibilityRole="button"
+          // nuko:
           accessibilityLabel={
             props.queuedFromBots === true
               ? gt`${plural(
@@ -314,7 +315,7 @@ export function FloatingWorkingControl(props: {
           ) : null}
           <SymbolView name="list.number" size={13} tintColorClassName="accent-foreground" />
           <Text className="shrink font-t3-medium text-xs tabular-nums" numberOfLines={1}>
-            {props.queuedFromBots === true
+            {props.queuedFromBots === true // nuko:
               ? gt`${plural(
                   { count: props.queuedCount },
                   {

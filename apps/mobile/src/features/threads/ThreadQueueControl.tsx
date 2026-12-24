@@ -296,7 +296,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       navigation.goBack();
       return;
     }
-    const beforeRunId = movesFor(runId).find(({ id }) => id === action)?.beforeRunId;
+    const beforeRunId = movesFor(runId).find(({ id }) => id === action)?.beforeRunId; // nuko:
     if (action !== "steer" && action !== "remove" && beforeRunId === undefined) return;
     if (action === "steer" && workspaceMissing) return;
     busyRef.current = true;
@@ -569,6 +569,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           <T>No messages waiting in this queue.</T>
         </Text>
       ) : null}
+      {/* nuko: what Bots sent comes after the owner's own */}
       {own.map(renderRow)}
       {fromBots.length > 0 ? (
         <View className={own.length > 0 ? "mt-3" : undefined}>
