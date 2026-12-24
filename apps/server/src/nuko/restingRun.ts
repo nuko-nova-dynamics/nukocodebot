@@ -59,16 +59,28 @@ export const nukoRestingSince = Effect.fn("Nuko.restingSince")(
       turnItems: [],
       pullRequests: shell.pullRequests,
     });
+    const gaveNoReason =
+      source.kind === "background_task" &&
+      command.creationSource === "provider" &&
+      command.notification?.outcome === "updated";
     if (
       !atRest ||
-      (!isPullRequestNews && command.nukoUnawaitedWork !== true) ||
+      (!isPullRequestNews && command.nukoUnawaitedWork !== true && !gaveNoReason) ||
       shell.pendingRuntimeRequest !== null ||
       backgroundWorkHoldsCompletion([...(shell.pendingBackgroundTasks ?? []), ...watches])
     )
       return undefined;
-    const { messages } = yield* projections.getThreadRecords(thread.id, ["messages"], {
-      messageRoles: ["user"],
-    });
+    const { messages, runs } = yield* projections.getThreadRecords(
+      thread.id,
+      ["messages", "runs"],
+      { messageRoles: ["user"], runStatuses: ["starting", "running"] },
+    );
+    const compactions = new Set(
+      messages.filter((message) => idleCompactionOf(message) !== undefined).map(({ id }) => id),
+    );
+    const duringQuietTurn =
+      shell.activeRunId !== null || runs.some((run) => compactions.has(run.userMessageId));
+    if (gaveNoReason && command.nukoUnawaitedWork !== true && !duringQuietTurn) return undefined;
     const lastAsked = messages
       .filter((message) => !isAutomatic(message) && idleCompactionOf(message) === undefined)
       .reduce<OrchestrationV2ConversationMessage | undefined>(
