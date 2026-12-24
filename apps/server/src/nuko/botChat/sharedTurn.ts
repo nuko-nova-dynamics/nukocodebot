@@ -170,11 +170,7 @@ export const nukoUnsentAnswerNotice = (input: {
   readonly shared: boolean;
   readonly question?: RunId | undefined;
 }) => {
-  const about =
-    input.question === undefined
-      ? `${input.stillWorking ? "-working" : ""}:${input.turnId}`
-      : `:${input.question}`;
-  const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${about}:${input.asker.key}`;
+  const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${input.stillWorking ? "-working" : ""}:${input.question ?? input.turnId}:${input.asker.key}`;
   const where =
     input.asker.environmentId === undefined ? "" : `, environmentId ${input.asker.environmentId}`;
   const summary = "Your answer was not sent to a thread that asked you";

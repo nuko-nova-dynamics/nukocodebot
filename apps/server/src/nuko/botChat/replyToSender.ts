@@ -171,6 +171,8 @@ export class NukoBotReplyNotDeliveredError extends Schema.TaggedError<NukoBotRep
   }
 }
 
+const TOLD_OF_END = /^(?:Watch update\.[^\n]*\n)?[^\n]* finished the turn your message /u;
+
 type Request = {
   readonly asker: NukoAsker;
   readonly askingRuns: NukoAskingRun[];
@@ -621,7 +623,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       if (bot.archivedAt != null) return;
       const about = { botThreadId: bot.id, turnId: chain.at(-1)!.id, asker, shared: sharedTurn };
       if (askingRuns.length > 0) {
-        if (stillWorking || !wrote || sendsIn(ownItems)(asker).length > 0) return;
+        if (!wrote || sendsIn(ownItems)(asker).length > 0) return;
         const question = (yield* notNoted(asker, askingRuns)).at(-1)?.originRunId;
         if (question !== undefined)
           yield* threads.sendToThread({
@@ -708,7 +710,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
             ),
           ),
       });
-      return told.some(({ text }) => text.includes(`${bot.title} finished the turn your message`));
+      return told.some(({ text }) => TOLD_OF_END.test(text));
     });
     const deliver = Effect.fn("Nuko.replyToSender")(function* ({
       asker,

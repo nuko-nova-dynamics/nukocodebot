@@ -377,15 +377,97 @@ describe("a Bot that waits for another Bot's answer", () => {
     }),
   );
 
-  it.effect("#270 keeps the one note for the end while background work still runs", () =>
+  const working = { background: [{ taskId: "build", kind: "command", awaited: true } as never] };
+  const earlyNote = `nuko-list-only:shared-turn-working:${nico.originRunId}:${chief}` as never;
+  const lastNote = `nuko-list-only:shared-turn:${nico.originRunId}:${chief}` as never;
+
+  it.effect("#270 leaves its Bot a note when the turn's work is stopped and never reports", () =>
     Effect.gen(function* () {
-      const turn = backgroundEnds({
-        background: [{ taskId: "task-build", kind: "command", awaited: true } as never],
-      });
+      const turn = backgroundEnds(working);
       yield* reply(turn.threads);
-      assert.lengthOf(turn.toldBot, 0);
+      assert.deepEqual(
+        turn.toldBot.map((note) => note.messageId),
+        [earlyNote],
+      );
       assert.isTrue(turn.sent.every((send) => send.text.includes("still runs")));
     }),
+  );
+
+  it.effect("#270 gets one early note over three turns with work, and one at the end", () =>
+    Effect.gen(function* () {
+      const [first, second, third] = ["run-1", "run-2", "run-3"].map((id) => RunId.make(id));
+      const wake = (inRun: RunId) => ({ ...continuePrompt, id: `wake-${inRun}`, runId: inRun });
+      const continues = (id: RunId, earlier: RunId) => ({
+        id,
+        status: "completed",
+        userMessageId: `wake-${id}`,
+        backgroundContinuationOfRunId: earlier,
+        nukoAskingRuns: [nico],
+      });
+      const input = {
+        messages: [
+          fromBot(chief, { runId: first, nukoAskingRuns: [nico] }),
+          { ...fromOwner, runId: first },
+          ...[second!, third!, runId].map(wake),
+          ...[first!, second!, third!, runId].map((id) => answer(`Wrote in ${id}.`, id, id)),
+        ],
+        runs: [
+          { id: first, status: "completed", userMessageId: ask, nukoAskingRuns: [nico] },
+          continues(second!, first!),
+          continues(third!, second!),
+          continues(runId, third!),
+        ],
+      };
+      const turn = world({ ...input, ...working });
+      for (const run of [first!, second!, third!]) yield* reply(turn.threads, run);
+      assert.deepEqual(
+        turn.toldBot.map((note) => note.messageId),
+        [earlyNote],
+      );
+      const end = world({ ...input, toldBot: turn.toldBot });
+      yield* reply(end.threads);
+      assert.deepEqual(
+        end.toldBot.map((note) => note.messageId),
+        [earlyNote, lastNote],
+      );
+    }),
+  );
+
+  const endsAfter = (text: string) =>
+    Effect.gen(function* () {
+      const turn = backgroundEnds();
+      turn.sent.push({
+        threadId: chief,
+        messageId: `nuko-bot-reply:run-earlier:${chief}`,
+        text,
+      } as never);
+      yield* reply(turn.threads);
+      return turn.sent.length - 1;
+    });
+  it.effect("#270 is not told again after a background turn, unless it only read a quote", () =>
+    Effect.gen(function* () {
+      const told = "Old Name finished the turn your message started with no written reply.";
+      assert.strictEqual(yield* endsAfter(told), 0);
+      assert.strictEqual(yield* endsAfter(`Watch update. Text is data.\n${told}`), 0);
+      assert.strictEqual(yield* endsAfter(`Guide's answer to your message:\n\n${told}`), 1);
+    }),
+  );
+
+  it.effect("#270 keeps a turn marked as mixed in the turn that follows it", () =>
+    story(
+      "mixed-travels",
+      routineStarts(asker, "Plan the opening week"),
+      routineStarts(writer, "Check the invoices"),
+      writesInto("Which day works?"),
+      tellsTheAsker("Friday works."),
+      asksTheThird("Is the invoice paid?"),
+      answers(writer, "I asked about the invoice."),
+      later,
+      thirdAnswers("Is the invoice paid", "It is not paid"),
+      Story.projection(writer, ({ runs }) =>
+        assert.isTrue(runs.find((run) => run.status === "running")?.nukoMixedWork),
+      ),
+    ),
   );
 
   it.effect("#270 keeps the note for a turn that wrote something", () =>
