@@ -1,4 +1,4 @@
-import { EnvironmentId, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
+import { EnvironmentId, NonBlankString, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { McpSchema, Tool } from "effect/ai";
 import * as Clock from "effect/Clock";
@@ -32,7 +32,7 @@ import {
 import { nukoLoginPath } from "./loginPath.ts";
 
 const commandFields = {
-  command: TrimmedNonEmptyString.check(Schema.isMaxLength(32_000), Schema.isPattern(/^[^\0]+$/u)),
+  command: NonBlankString.check(Schema.isMaxLength(32_000), Schema.isPattern(/^[^\0]+$/u)),
   cwd: Schema.optional(Schema.String),
   timeoutSeconds: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 45 }))),
 };

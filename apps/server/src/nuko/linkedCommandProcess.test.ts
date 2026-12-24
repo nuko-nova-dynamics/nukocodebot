@@ -16,6 +16,7 @@ NodeFS.writeFileSync(NodePath.join(bin, "op"), "#!/bin/sh\necho plain-looking-va
 afterAll(() => NodeFS.rmSync(bin, { recursive: true, force: true }));
 
 const accepts = Schema.is(NukoPeerRun.parametersSchema);
+const received = Schema.decodeUnknownSync(NukoPeerRun.parametersSchema);
 const run = (command: string) =>
   runLinkedCommand(
     command,
@@ -31,6 +32,12 @@ describe.skipIf(NodePath.sep === "\\")("a Bot command with line breaks", () => {
     expect(accepts({ command })).toBe(true);
     expect(await run(command)).toMatchObject({ exitCode: 0, stdout: "a\nb\nend\n" });
     expect(accepts({ command: "echo a\0b" })).toBe(false);
+  });
+
+  it("keeps the newline that ends a line continuation", async () => {
+    const { command } = received({ command: "printf '[%s]' hello \\\n" });
+    expect(await run(command)).toMatchObject({ exitCode: 0, stdout: "[hello]" });
+    expect(() => received({ command: " \n " })).toThrow();
   });
 
   it.each([
