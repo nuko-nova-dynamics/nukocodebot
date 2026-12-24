@@ -257,6 +257,12 @@ it.effect("#413 the pull request a card was asked about decides before its words
       [[["Ship it?", "B. No\n> Nothing merges today, do not merge.", nothing]], other, "withheld"],
       [[["Ship it?", "A. Yes, merge it", allows]], url, "owner_task"],
       [[["Ship it?", "A. Yes, merge it", allows]], other, "withheld"],
+      [
+        [[`Merge the totals? They need ${url} first.`, "A. Yes, merge it", allows]],
+        url,
+        "withheld",
+      ],
+      [[[`Merge it before the service? ${url}`, "A. Yes, merge it", allows]], url, "owner_task"],
     ] as const;
     const statuses = yield* Effect.forEach(cases, ([steps, subject]) =>
       checkAfter(

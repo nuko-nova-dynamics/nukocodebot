@@ -26,6 +26,10 @@ const MERGES_IT = new RegExp(
   "iu",
 );
 const ASKS_TO_MERGE = new RegExp(String.raw`\b${MERGE_VERB}\s+(${REFERENCES})`, "giu");
+const ONLY_MENTIONS = new RegExp(
+  String.raw`\b(?:after|once|until|before|when|needs?|requires?|depends\s+on|waits?\s+for|blocked\s+by|except|excluding|but\s+not|without|instead\s+of)\s+(?:[^\s.?!]+\s+){0,2}(${REFERENCES})`,
+  "giu",
+);
 const CLAUSES = new RegExp(
   String.raw`[.!?;,\n]+(?=\s|$)(?!\s*(?:and\s+)?${REFERENCE})|\s(?:and|but|then)\s(?!${REFERENCE})`,
   "iu",
@@ -90,10 +94,12 @@ export const refusalIsAbout = (said: SaidAbout, url: string): boolean => {
 };
 
 const asksToMerge = (question: string, subject: string | undefined, target: string): boolean => {
-  if (subject !== undefined && subject === target) return true;
-  return [...question.matchAll(ASKS_TO_MERGE)].some(([, references]) =>
-    namedInFull(references!).includes(target),
-  );
+  const isIn = (pattern: RegExp) =>
+    [...question.matchAll(pattern)].some(([, references]) =>
+      namedInFull(references!).includes(target),
+    );
+  if (isIn(ONLY_MENTIONS)) return false;
+  return subject === target || isIn(ASKS_TO_MERGE);
 };
 
 export const yesNames = (said: SaidAbout, url: string): boolean => {
