@@ -445,9 +445,19 @@ export const nukoForwardBotTurn = Effect.fn("Nuko.forwardBotTurn")(function* (
   caller: BotCaller,
   tool: string,
   args?: Readonly<Record<string, unknown>>,
-  scope?: Pick<McpInvocationContext.McpInvocationScope, "requestNamespace">,
+  scope?: Pick<
+    McpInvocationContext.McpInvocationScope,
+    "requestNamespace" | "nukoOwnerApprovalAnswer"
+  >,
 ): Effect.fn.Return<BotTurnSource> {
   if (!nukoIsBot(caller, true)) return {};
+  if (scope?.nukoOwnerApprovalAnswer !== undefined)
+    return {
+      nukoBotTurn: {
+        ...nukoUnattestedBotTurn(caller.title),
+        ownerApprovalAnswer: scope.nukoOwnerApprovalAnswer,
+      },
+    };
   // An automatic answer is the Bot's text, not a turn of its, so it carries no standing authority.
   if (scope?.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) === true) return {};
   if (tool === "t3_thread_launch" || tool === "t3_thread_send")

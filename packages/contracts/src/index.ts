@@ -106,6 +106,7 @@ export {
   NUKO_OWNER_QUOTE_MAX_CHARS,
   NukoAskingRun,
   NukoBotTurn,
+  type NukoOwnerApprovalAnswer,
   NukoOwedTo,
   nukoAgentText,
   nukoBotTurnMarkers,

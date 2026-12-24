@@ -12,6 +12,7 @@ import {
   NUKO_APPROVAL_QUESTION_MAX_CHARS,
   NUKO_APPROVAL_QUESTIONS_MAX,
   type NukoApprovalQuestion,
+  type NukoOwnerApprovalAnswer,
   type ThreadBotConfig,
   NUKO_BOT_PROJECTS_MAX,
   type OrchestrationV2RuntimeRequest,
@@ -961,7 +962,6 @@ const PeerParameters = Schema.Struct({
       Schema.isMaxLength(64),
     ),
   ),
-  ownerAnswered: Schema.optional(Schema.Literal(true)),
 });
 type PeerParameters = typeof PeerParameters.Type;
 
@@ -1705,12 +1705,10 @@ export const pruneLinkedApprovalQuestions = (
   );
 
 const passOnOwnersAnswer = Effect.fn("Nuko.passOnOwnersApprovalAnswer")(function* (
-  input: PeerParameters,
+  { requestId, decision }: NukoOwnerApprovalAnswer,
   threadId: ThreadId,
   commandId: CommandId,
 ) {
-  const requestId = yield* required(input.requestId, "requestId");
-  const decision = yield* required(input.decision, "decision");
   const button = yield* nukoApprovalButton(threadId, requestId, decision).pipe(
     Effect.mapError(unreadable),
   );
@@ -1730,7 +1728,17 @@ const peerApprovalActionLocked = Effect.fn("Nuko.handlePeerWorkerApproval")(func
   commandId: CommandId,
 ) {
   const worker = yield* peerWorker(yield* required(input.threadId, "threadId"));
-  if (input.ownerAnswered === true) return yield* passOnOwnersAnswer(input, worker.id, commandId);
+  const { client } = yield* McpInvocationContext.McpInvocationContext;
+  const ownerAnswer = client?.senderThread?.nukoBotTurn?.ownerApprovalAnswer;
+  if (ownerAnswer !== undefined) {
+    if (
+      input.action !== "respond" ||
+      input.requestId !== ownerAnswer.requestId ||
+      input.decision !== ownerAnswer.decision
+    )
+      return yield* failure("The owner answered another approval.", "capability_denied");
+    return yield* passOnOwnersAnswer(ownerAnswer, worker.id, commandId);
+  }
   const pending = yield* pendingApprovals(
     worker,
     input.approvalProjectIds,

@@ -23,7 +23,7 @@ type Message = Extract<OrchestrationV2Command, { readonly type: "message.dispatc
 const SHORTEST_TIME_TO_READ_AND_TYPE_MS = 2_000;
 const DELIVERY_WATCH = "15 minutes";
 
-export const nukoTypedDecision = (text: string): NukoTypedDecision | undefined => {
+const typedDecision = (text: string): NukoTypedDecision | undefined => {
   const word = /^(yes|no)[.!]?$/i.exec(text.trim())?.[1]?.toLowerCase();
   return word === undefined ? undefined : word === "yes" ? "accept" : "decline";
 };
@@ -181,7 +181,7 @@ export const nukoWithTypedApproval = <A, E, R>(
 ) => {
   if (command.type !== "message.dispatch") return send(command);
   const { nukoWrittenMsAgo, ...message } = command;
-  const decision = nukoTypedDecision(message.text);
+  const decision = typedDecision(message.text);
   if (
     decision === undefined ||
     nukoWrittenMsAgo === undefined ||

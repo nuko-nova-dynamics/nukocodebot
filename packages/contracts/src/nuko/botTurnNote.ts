@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, RunId, ThreadId, TurnItemId } from "../baseSchemas.ts";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId, TurnItemId } from "../baseSchemas.ts";
 import { NukoBotGroupMeta } from "./botGroupChat.ts";
 
 export const nukoBotLaunchOriginFields = {
@@ -13,6 +13,12 @@ export const nukoBotLaunchOriginFields = {
  * options. A linked call's header drops a quote too long for it.
  */
 export const NUKO_OWNER_QUOTE_MAX_CHARS = 8000;
+
+const NukoOwnerApprovalAnswer = Schema.Struct({
+  requestId: RuntimeRequestId,
+  decision: Schema.Literals(["accept", "decline"]),
+});
+export type NukoOwnerApprovalAnswer = typeof NukoOwnerApprovalAnswer.Type;
 
 /**
  * Who sent a Bot's message, as the server attests it. Only these fields carry the owner's authority to
@@ -42,6 +48,7 @@ export const NukoBotTurn = Schema.Struct({
   ownerCarried: Schema.optional(Schema.Literal(true)),
   /** `ownerMessage` holds the owner's answer to the Bot's card, whose text quotes the card. */
   ownerCardAnswer: Schema.optional(Schema.Literal(true)),
+  ownerApprovalAnswer: Schema.optional(NukoOwnerApprovalAnswer),
 });
 export type NukoBotTurn = typeof NukoBotTurn.Type;
 
@@ -53,6 +60,7 @@ export const nukoPlainBotTurn = (turn: NukoBotTurn): NukoBotTurn => {
     ownerMessage: _words,
     ownerCarried: _carried,
     ownerCardAnswer: _card,
+    ownerApprovalAnswer: _approval,
     ...plain
   } = turn;
   return plain;

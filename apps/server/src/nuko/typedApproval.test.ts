@@ -7,6 +7,7 @@ import {
   MilestoneId,
   type OrchestrationV2ServerCommand,
   ProjectId,
+  ProviderInstanceId,
   RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -17,11 +18,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { Provider, Story, type Steps, Thread } from "../../testkit/story/Story.ts";
 import * as BotService from "../bots/BotService.ts";
+import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { makeNukoAskSourcePort } from "./askSourcePort.ts";
+import { NukoPeerWorkerApproval } from "./botApprovalTool.ts";
 import { type NukoAskSourceFailure, NukoAskSourceHolder } from "./botChat/askSource.ts";
 import { ensureBotChatTables } from "./botChat/store.ts";
+import { nukoForwardBotTurn, nukoPeerTurnHeader, nukoReadPeerTurnHeader } from "./botTurnNote.ts";
 import { BotWakeBatchWindowMs } from "./botWakeBatch.ts";
+import { linkedWorkerScope } from "./linkedWorkerLaunches.ts";
 import { createsBots, layerBots } from "./regression/bot-messaging/ownerChat.testkit.ts";
 import { ensureRoutineTables } from "./routines/routineStore.ts";
 import { nukoWithTypedApproval } from "./typedApproval.ts";
@@ -374,6 +380,71 @@ describe("the owner types the answer to the one open approval", () => {
 });
 
 describe("the worker is on a linked machine", () => {
+  it.effect("only this server's header says that the owner answered, never a tool's input", () =>
+    Effect.gen(function* () {
+      const home = EnvironmentId.make("env:home");
+      const calls: Array<{ readonly scope: McpInvocationScope; readonly params: unknown }> = [];
+      const port = makeNukoAskSourcePort({
+        environmentId: home,
+        threads: {} as never,
+        forwarding: {
+          call: (scope: McpInvocationScope, _tool: unknown, _to: unknown, params: unknown) =>
+            Effect.sync(() => {
+              calls.push({ scope, params });
+              return { answered: true };
+            }),
+        } as never,
+        scopeFor: (from) =>
+          Effect.succeed(linkedWorkerScope(home, from, ProviderInstanceId.make("codex"))),
+      });
+      yield* port.answerApproval!(
+        bot,
+        { environmentId: mac, threadId: worker, requestId: release },
+        "accept",
+      );
+      const [{ scope, params }] = calls as [(typeof calls)[number]];
+      const received = (from: Pick<McpInvocationScope, "requestNamespace">) =>
+        nukoForwardBotTurn(
+          {} as never,
+          {
+            id: bot,
+            title: "Guide",
+            lineage: { parentThreadId: null },
+            botConfig: { enabled: true, muteChildren: false },
+          } as never,
+          NukoPeerWorkerApproval.name,
+          {},
+          from,
+        ).pipe(
+          Effect.map((turn) =>
+            nukoReadPeerTurnHeader(
+              nukoPeerTurnHeader(turn, "full-access"),
+              "full-access",
+              home,
+              "Guide",
+            ),
+          ),
+        );
+      assert.deepInclude((yield* received(scope)) as object, {
+        nukoBotTurn: {
+          bot: "Guide",
+          unattested: true,
+          ownerApprovalAnswer: { requestId: release, decision: "accept" },
+        },
+      });
+      assert.notProperty(
+        yield* received(linkedWorkerScope(home, bot, ProviderInstanceId.make("codex"))),
+        "nukoBotTurn",
+      );
+      assert.deepEqual(params, {
+        action: "respond",
+        threadId: worker,
+        requestId: release,
+        decision: "accept",
+      });
+    }),
+  );
+
   const askedAboutLinked: ReadonlyArray<Steps> = [
     tables,
     ...createsBots(bot),

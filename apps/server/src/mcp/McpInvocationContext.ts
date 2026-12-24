@@ -1,4 +1,4 @@
-import type { RunId } from "@t3tools/contracts"; // nuko:
+import type { NukoOwnerApprovalAnswer, RunId } from "@t3tools/contracts"; // nuko:
 import type { VerifiedPeerLineageBundle } from "../nuko/constitution/lineage.ts"; // nuko:
 import { nukoScriptEnabled } from "../nuko/script/switch.ts"; // nuko:
 import {
@@ -183,6 +183,8 @@ export interface McpInvocationScope {
   readonly issuedAt: number;
   readonly requestNamespace: string;
   readonly nukoCallerRun?: { readonly id: RunId; readonly enteredAt: number } | null; // nuko:
+  /** nuko: the owner's own answer to an approval, which this server passes to a linked one. */
+  readonly nukoOwnerApprovalAnswer?: NukoOwnerApprovalAnswer;
   /** nuko: where the request reached `/mcp` among Bot runs' live marks (`nukoCallArrival`). */
   readonly nukoArrival?: number;
   readonly thread: McpThreadCaller | undefined;

@@ -7,6 +7,7 @@ import {
   type BotWatch,
   MilestoneId,
   type NukoApprovalQuestion,
+  type NukoOwnerApprovalAnswer,
   type OrchestrationV2ServerCommand,
   ProjectId,
   ProviderInstanceId,
@@ -267,7 +268,11 @@ const makeWorld = (
       }),
       Effect.provide(layer),
     );
-  const asPeer = <A, E, R>(effect: Effect.Effect<A, E, R>, sender = botId) =>
+  const asPeer = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    sender = botId,
+    ownerApprovalAnswer?: NukoOwnerApprovalAnswer,
+  ) =>
     effect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         environmentId: EnvironmentId.make("env-remote"),
@@ -285,6 +290,9 @@ const makeWorld = (
             threadId: sender,
             title: "Bot",
             environmentId: EnvironmentId.make("env-home"),
+            ...(ownerApprovalAnswer === undefined
+              ? {}
+              : { nukoBotTurn: { bot: "Bot", ownerApprovalAnswer } }),
           },
         },
       }),
@@ -708,7 +716,11 @@ it.effect("on a linked machine the owner's own answer is given where the Bot's i
       ],
       botId,
     );
-    const answer = (requestId: string, ownerAnswered?: true, sender = botId) =>
+    const answer = (
+      requestId: string,
+      owner?: { readonly requestId: string; readonly decision: "accept" | "decline" },
+      sender = botId,
+    ) =>
       world
         .asPeer(
           nukoPeerApprovalAction({
@@ -716,24 +728,30 @@ it.effect("on a linked machine the owner's own answer is given where the Bot's i
             threadId: workerId,
             requestId: RuntimeRequestId.make(requestId),
             decision: "accept",
-            ...(ownerAnswered === undefined ? {} : { ownerAnswered }),
           }),
           sender,
+          owner && { ...owner, requestId: RuntimeRequestId.make(owner.requestId) },
         )
         .pipe(Effect.result);
-    expect(yield* answer("req-secret")).toMatchObject({ failure: { code: "capability_denied" } });
-    expect(yield* answer("req-secret", true, otherBotId)).toMatchObject({
-      failure: { code: "capability_denied" },
-    });
-    expect(yield* answer("req-always", true)).toMatchObject({
+    const denied = { failure: { code: "capability_denied" } };
+    const yesTo = (requestId: string) => ({ requestId, decision: "accept" as const });
+    expect(yield* answer("req-secret")).toMatchObject(denied);
+    expect(yield* answer("req-secret", yesTo("req-secret"), otherBotId)).toMatchObject(denied);
+    expect(yield* answer("req-secret", yesTo("req-always"))).toMatchObject(denied);
+    expect(
+      yield* answer("req-secret", { requestId: "req-secret", decision: "decline" }),
+    ).toMatchObject(denied);
+    expect(yield* answer("req-always", yesTo("req-always"))).toMatchObject({
       failure: { message: "This approval does not offer accept." },
     });
     expect(world.dispatched).toEqual([]);
-    expect(yield* answer("req-secret", true)).toMatchObject({ success: { answered: true } });
+    expect(yield* answer("req-secret", yesTo("req-secret"))).toMatchObject({
+      success: { answered: true },
+    });
     expect(world.dispatched).toMatchObject([
       { type: "runtime-request.respond", threadId: workerId, requestId: "req-secret" },
     ]);
-    expect(yield* answer("req-secret", true)).toMatchObject({
+    expect(yield* answer("req-secret", yesTo("req-secret"))).toMatchObject({
       failure: { message: "This approval is no longer pending." },
     });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

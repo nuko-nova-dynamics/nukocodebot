@@ -259,13 +259,12 @@ export const makeNukoAskSourcePort = (deps: {
     const scope = yield* deps.scopeFor(botThreadId);
     if (scope === undefined) return yield* Effect.fail("unreachable" as const);
     yield* forwarding
-      .call(scope, NukoPeerWorkerApproval, environmentId, {
-        action: "respond",
-        threadId,
-        requestId,
-        decision,
-        ownerAnswered: true,
-      })
+      .call(
+        { ...scope, nukoOwnerApprovalAnswer: { requestId, decision } },
+        NukoPeerWorkerApproval,
+        environmentId,
+        { action: "respond", threadId, requestId, decision },
+      )
       .pipe(Effect.mapError(linkedFailure));
   });
 
