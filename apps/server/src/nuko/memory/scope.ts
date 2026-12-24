@@ -282,7 +282,7 @@ const hasWordMatch = (haystack: string, needle: string): boolean => {
   );
 };
 
-export const splitScopeList = (value: string): ReadonlyArray<string> =>
+const splitScopeList = (value: string): ReadonlyArray<string> =>
   value
     .split(/(?:,|\/|\band\b|&)/iu)
     .map((item) => item.trim().toLowerCase())
@@ -514,7 +514,7 @@ const BLANKET_BROWSER_RE =
   /\b(?:before\s+(?:any\s+)?browser\s+actions?|for\s+(?:all|every)\s+browser\b)/iu;
 
 /** Infers explicit service/account/machine scope written in ordinary prose without a `[Scope: ...]` header. */
-export function inferNaturalScope(
+function inferNaturalScope(
   body: string,
   mappings: ReadonlyArray<ServiceAccountMapping> = cachedServiceAccountMappings(),
 ): MemoryScope | undefined {

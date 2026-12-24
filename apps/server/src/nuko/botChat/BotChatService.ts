@@ -117,7 +117,7 @@ import {
   listOpenQuestionsForBots,
   listOpenSourcedQuestions,
   listQuestions,
-  listNewestFailedQuestions,
+  listFailedQuestions,
   listNewestOpenQuestions,
   listOpenProposalsWaiting,
   listQuestionsWaiting,
@@ -1729,14 +1729,19 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const readWaiting = Effect.all([
     listQuestionsWaiting(sql),
     listNewestOpenQuestions(sql),
-    listNewestFailedQuestions(sql),
+    listFailedQuestions(sql),
   ]).pipe(
     Effect.map(([rows, newest, failed]) => {
       const newestByBot = new Map(newest.map((row) => [row.bot_thread_id, row]));
-      const failedByBot = new Map(failed.map((row) => [row.bot_thread_id, row]));
       return rows.map((row): NukoQuestionsWaiting => {
         const card = newestByBot.get(row.bot_thread_id);
-        const failedRow = card === undefined ? failedByBot.get(row.bot_thread_id) : undefined;
+        const failedCards = failed
+          .filter(({ bot_thread_id }) => bot_thread_id === row.bot_thread_id)
+          .map(({ question_id, question, answered_at }) => ({
+            questionId: question_id,
+            question,
+            answeredAt: answered_at,
+          }));
         return {
           threadId: ThreadId.make(row.bot_thread_id),
           count: row.count,
@@ -1751,9 +1756,15 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
                   createdAt: card.created_at,
                   ...(card.list_only === 1 ? { listOnly: true } : {}),
                 },
-          ...(failedRow === undefined
+          ...(failedCards[0] === undefined
             ? {}
-            : { failedCard: { questionId: failedRow.question_id, question: failedRow.question } }),
+            : {
+                failedCard: {
+                  questionId: failedCards[0].questionId,
+                  question: failedCards[0].question,
+                },
+                failedCards,
+              }),
         };
       });
     }),
