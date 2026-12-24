@@ -153,16 +153,16 @@ const PHOTO_CARD =
   "> Which header photo should the cafe site use?\n>\n> C. No, keep the current one\n\nC";
 
 // Regression for #281
-it.effect("#281 a no to a card about something else holds no merge", () =>
+it.effect("#281 a hold from a card shows the card's question and the owner's answer", () =>
   story((world) =>
     Effect.gen(function* () {
       yield* world.says("owner", harbor, "turn-2", PHOTO_CARD, pm(4, 45));
       yield* world.says("owner", harbor, "turn-2", "Is the newsletter finished?", pm(4, 46));
       yield* world.messages(checkout, "Checkout totals", pm(4, 47));
       yield* world.endTurn;
-      const released = yield* world.check(checkout);
-      assert.deepStrictEqual(released.reasons, []);
-      assert.strictEqual(released.grantStatus, "owner_task");
+      assert.deepStrictEqual((yield* world.check(checkout)).reasons, [
+        'Alex asked not to merge this automatically, so it waits for his Yes / No. He answered a card on Dec 23, 4:45 PM ET, in the chat with Harbor: "Which header photo should the cafe site use?" with "No, keep the current one"',
+      ]);
     }),
   ),
 );
@@ -173,7 +173,8 @@ it.effect("#281 a card answer that refuses this work or its merge still holds", 
     [
       "> Merge the pull request now?\n>\n> B. Not yet\n\nB",
       "> Keep going with the checkout totals?\n>\n> B. No\n\nB",
-      "> Shall I continue with it?\n>\n> B. No, stop\n\nB",
+      "> Should I proceed?\n>\n> B. No\n\nB",
+      "> What next?\n>\n> B. Show me first\n\nB",
       "> What should happen next?\n>\n> B. Open the PR, don't merge it\n\nB",
       "> Build the refactor?\n>\n> Nothing merges without your approval.\n>\n> A. Yes, build it\n\nA",
       `${PHOTO_CARD}\nDon't merge the checkout totals.`,

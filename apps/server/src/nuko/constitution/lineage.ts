@@ -233,15 +233,8 @@ export interface OwnerHoldWords {
   readonly sentence: string;
   readonly names: string;
   readonly asksToSeeFirst: boolean;
-  readonly card?: {
-    readonly question: string;
-    readonly answer: string;
-    readonly saysNothingOfMerging: boolean;
-  };
+  readonly card?: { readonly question: string; readonly answer: string };
 }
-
-const ABOUT_MERGING_RE =
-  /\b(?:merg|ship|releas|publish|deploy|land|launch|go(?:es|ing)?\s+live|prs?\b|pull\s+request)|#\d/iu;
 
 const MERGE_OBJECT_RE =
   /\bmerg(?:e|es|ed|ing)\b(.*?)(?=\b(?:until|till|before|unless|while|because|since|if|when|once|after|as|so|and|but|yet|for)\b|[,;:.!?](?:\s|$)|$)/iu;
@@ -311,8 +304,6 @@ export const evaluateSingleOwnerMessage = (
                 card: {
                   question: quotedQuestion,
                   answer: [pickedJoined, typedReply].filter((part) => part !== "").join("\n"),
-                  saysNothingOfMerging:
-                    !replyWithheld && !ABOUT_MERGING_RE.test(`${quotedQuestion}\n${pickedJoined}`),
                 },
               }
             : {}),
