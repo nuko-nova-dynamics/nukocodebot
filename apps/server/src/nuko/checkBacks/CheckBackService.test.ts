@@ -294,10 +294,11 @@ it.effect(
 
 it.effect.each([
   ["merged", '{"repository":"acme/app","number":12,"state":"merged"}', 0],
+  ["merged, set for its worker,", '{"repository":"acme/app","number":12,"state":"merged"}', 0],
   ["tried to merge", '{"repository":"acme/app","number":12,"state":"open"}', 1],
 ] as const)(
   "until: a check-back on a pull request the Bot itself %s meanwhile",
-  ([, answered, wakes]) => {
+  ([what, answered, wakes]) => {
     const world = makeWorld();
     return world.run(
       Effect.gen(function* () {
@@ -308,6 +309,7 @@ it.effect.each([
           delayMinutes: 60,
           note: "If checks pass, merge #12.",
           until: { type: "pr_checks_done", pr: "https://github.com/acme/app/pull/12" },
+          ...(what.includes("worker") ? { threadId: ownedThreadId } : {}),
         });
         yield* TestClock.adjust("1 minute");
         const at = DateTime.formatIso(yield* DateTime.now);

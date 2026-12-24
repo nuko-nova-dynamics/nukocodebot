@@ -10,7 +10,7 @@ import {
   forgetLaterNotice,
   noticeFate,
   noticeForLater,
-  nukoEndedPullRequestItself,
+  nukoMergedPullRequestItself,
   nukoLeadOf,
 } from "./wakeNews.ts";
 
@@ -67,7 +67,7 @@ export const makePullRequestWatchNews = (sql: SqlClient) => ({
     const lead = yield* nukoLeadOf(sql, watched.threadId);
     const account = detail.viewer?.toLowerCase();
     const fate = noticeFate({
-      known: yield* nukoEndedPullRequestItself(
+      known: yield* nukoMergedPullRequestItself(
         sql,
         lead.here === undefined ? [watched.threadId] : [watched.threadId, lead.here],
         watched,

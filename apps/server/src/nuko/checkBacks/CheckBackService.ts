@@ -19,7 +19,7 @@ import { nukoClip } from "../botChat/clip.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import { parsePullRequestUrl } from "../pullRequests/github.ts";
-import { noticeFate, nukoEndedPullRequestItself } from "../wakeNews.ts";
+import { noticeFate, nukoMergedPullRequestItself } from "../wakeNews.ts";
 import { deliverNukoBotWake, deliverNukoThreadReminder } from "../wakeDelivery.ts";
 import { renderOwnerText } from "../owner.ts";
 import {
@@ -252,15 +252,15 @@ const make = Effect.gen(function* () {
   yield* ensureCheckBacksTable(sql);
   const lock = yield* Semaphore.make(1);
 
-  const endedItself = Effect.fn("CheckBackService.endedItself")(
+  const mergedItself = Effect.fn("CheckBackService.mergedItself")(
     function* (row: CheckBackRecord) {
       if (row.until?.type !== "pr_checks_done" && row.until?.type !== "pr_merged") return false;
       const pullRequest = parsePullRequestUrl(row.until.pr);
       return (
         pullRequest !== null &&
-        (yield* nukoEndedPullRequestItself(
+        (yield* nukoMergedPullRequestItself(
           sql,
-          [row.targetThreadId ?? row.botThreadId],
+          row.targetThreadId === null ? [row.botThreadId] : [row.botThreadId, row.targetThreadId],
           {
             repository: `${pullRequest.owner}/${pullRequest.repo}`,
             number: Number(pullRequest.number),
@@ -277,7 +277,7 @@ const make = Effect.gen(function* () {
     nowIso: string,
     nowMs: number,
   ) {
-    if (noticeFate({ known: yield* endedItself(row) }) === "never") {
+    if (noticeFate({ known: yield* mergedItself(row) }) === "never") {
       yield* finishCheckBack(sql, row, "dropped", nowIso).pipe(Effect.ignore);
       return;
     }

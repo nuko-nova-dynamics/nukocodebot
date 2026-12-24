@@ -1,15 +1,9 @@
 import type { OrchestrationV2Run, ThreadId } from "@t3tools/contracts";
-import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
-
-import {
-  changeRequestsClosedBy,
-  isChangeRequestCloseCommand,
-} from "../sourceControl/sourceControlDefinitions.ts";
 
 export type NoticeFate = "wake" | "later" | "never";
 
@@ -89,7 +83,7 @@ export const threadsWithOverdueNotices = Effect.fn("Nuko.threadsWithOverdueNotic
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
     DELETE FROM nuko_later_notices
-    WHERE told_run_id IS NOT NULL AND noted_at < ${now - KEEP_TOLD_MS}
+    WHERE NOT ${untold(sql)} AND noted_at < ${now - KEEP_TOLD_MS}
   `;
   return yield* sql<{ readonly threadId: ThreadId; readonly oldest: number }>`
     SELECT thread_id AS threadId, min(noted_at) AS oldest FROM nuko_later_notices AS notice
@@ -134,7 +128,6 @@ export const nukoLeadOf = Effect.fn("Nuko.leadOf")(function* (sql: SqlClient, th
 const ItemJson = Schema.fromJsonString(Schema.Unknown);
 const decodeItem = Schema.decodeUnknownSync(ItemJson);
 const encodeItem = Schema.encodeSync(ItemJson);
-const MERGE_TOOL = /(?:^|__)pull_request_merge$/u;
 
 export interface PullRequestName {
   readonly repository: string;
@@ -153,15 +146,7 @@ const saysItMerged = (output: unknown, { repository, number }: PullRequestName) 
   );
 };
 
-const commandEnded = (input: string, { repository, number }: PullRequestName) => {
-  if (!isChangeRequestCloseCommand(input) || /\s--auto\b/u.test(input)) return false;
-  const ended = changeRequestsClosedBy(input);
-  return (
-    ended !== "any" && ended.has(number) && input.toLowerCase().includes(repository.toLowerCase())
-  );
-};
-
-export const nukoEndedPullRequestItself = Effect.fn("Nuko.endedPullRequestItself")(function* (
+export const nukoMergedPullRequestItself = Effect.fn("Nuko.mergedPullRequestItself")(function* (
   sql: SqlClient,
   threadIds: ReadonlyArray<ThreadId>,
   pullRequest: PullRequestName,
@@ -169,18 +154,12 @@ export const nukoEndedPullRequestItself = Effect.fn("Nuko.endedPullRequestItself
 ) {
   const rows = yield* sql<{ readonly payload: string }>`
     SELECT payload_json AS payload FROM orchestration_v2_projection_turn_items
-    WHERE ${sql.in("thread_id", threadIds)} AND type IN ('dynamic_tool', 'command_execution')
+    WHERE ${sql.in("thread_id", threadIds)} AND type = 'dynamic_tool'
       AND status = 'completed' AND updated_at >= ${since}
-      AND instr(payload_json, ${String(pullRequest.number)}) > 0
-      AND (type = 'command_execution' OR instr(payload_json, 'pull_request_merge') > 0)
+      AND json_extract(payload_json, '$.toolName') LIKE '%pull_request_merge'
   `;
   return rows.some(({ payload }) => {
     const item = decodeItem(payload);
-    if (!Predicate.isObject(item)) return false;
-    return item.type === "command_execution"
-      ? typeof item.input === "string" &&
-          commandEnded(item.input, pullRequest) &&
-          !commandIndicatesFailure(item as Parameters<typeof commandIndicatesFailure>[0])
-      : MERGE_TOOL.test(String(item.toolName)) && saysItMerged(item.output, pullRequest);
+    return Predicate.isObject(item) && saysItMerged(item.output, pullRequest);
   });
 });
