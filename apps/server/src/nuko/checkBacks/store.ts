@@ -10,6 +10,7 @@ export const MAX_SCHEDULED_CHECK_BACKS_PER_BOT = 20;
 export const CHECK_BACK_MIN_DELAY_MS = 60_000; // 1 minute
 export const CHECK_BACK_MAX_DELAY_MS = 90 * 24 * 60 * 60_000; // 90 days
 export const CHECK_BACK_LATE_THRESHOLD_MS = 2 * 60_000; // 2 minutes
+export const CHECK_BACK_NOTE_MAX_CHARS = 2_000;
 
 export type CheckBackState = "scheduled" | "starting" | "sent" | "cancelled" | "dropped";
 export type CheckBackSetBy = "owner" | "bot";
