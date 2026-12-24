@@ -11,7 +11,7 @@ import {
 } from "../constitution/lineage.ts";
 import type { ShownHold } from "../constitution/mergeHold.ts";
 import { nukoTakesBack } from "../takesBack.ts";
-import { cardAnswerNames, namesPullRequest } from "./namedPullRequests.ts";
+import { cardAnswerNames, refusalNames } from "./namedPullRequests.ts";
 
 export const OWNER_MEANINGS = ["holds", "allows", "otherJob", "unclear", "nothing"] as const;
 
@@ -79,14 +79,14 @@ export const decideByOwnerAnswers = (
       const { means, job } = answerTo.get(message.id)!;
       const { sentAtMs, tappedAtMs, text } = message;
       const refuses = ownerMessageWithholdsMerge(text);
-      const isNamed = pullRequestUrls.some((url) => namesPullRequest(text, url));
+      const isNamed = pullRequestUrls.some((url) => refusalNames(text, url));
       const isSetAside = means === "nothing" && isNoToSomethingElse(text);
       const isKnownElsewhere =
         isSetAside ||
         (means === "otherJob" &&
           !isNamed &&
           job !== undefined &&
-          (isOtherJob(job) || namesPullRequest(text, job)));
+          (isOtherJob(job) || refusalNames(text, job)));
       const isElsewhere = isKnownElsewhere || (means === "otherJob" && !refuses);
       const latestMs = Math.max(sentAtMs, tappedAtMs ?? sentAtMs);
       if (means === "allows" && tappedAtMs !== undefined && ownerMessageMayAllowMerge(text))

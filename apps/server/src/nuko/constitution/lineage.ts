@@ -177,7 +177,8 @@ const PICKED_LABEL_RE = /^[A-F]\.\s+/u;
 const YES_TO_MERGE_RE = /^(?:yes,?\s+merge\b|skip\s+[^,.\n]+,\s*(?:ship|merge)\s+it\b)/iu;
 const NOT_IF_IT_FAILS_RE =
   /\bif\s+(?:it|one|any|something|anything|that)(?:\s+of\s+them)?\s+fails,\s+I\s+(?:don't|do\s+not)\s+merge\s+(?:it|them|that\s+one)\b/giu;
-const DETAIL_WAITS_RE = /^\s*(?:never|not\s+(?:now|yet)|wait|hold|cancel|stop)\b(?!-)/iu;
+const DETAIL_WAITS_RE =
+  /^\s*(?:(?:never|not\s+(?:now|yet)|wait|hold|cancel|stop)\b(?!-)|(?:no|nope|nah)(?:\s*[,.;:!]|\s+[^.\n]{0,30}\b(?:wait|hold|stop|yet)\b))/iu;
 
 interface PickedChoice {
   readonly label: string;
@@ -375,8 +376,14 @@ export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
 
 const SERVER_NOTE_RE = /^>\s*Nuko: .*$/gmu;
-const ABOUT_MERGING_RE =
-  /\bmerg|\bPRs?\b|\bpull\s+requests?\b|#\d+|\bdeploy|\bpublish|\breleas|\bship|\bproduction\b|\binstall|\b(?:go|goes|going|went|is|are|put|puts)\s+(?:\S+\s+){0,4}live\b/iu;
+const ABOUT_MERGING_RE = new RegExp(
+  [
+    String.raw`\bmerg|\bPRs?\b|\bpull\s+requests?\b|/pull/\d|#\d|\bdeploy|\bpublish|\breleas|\bship|\bproduction\b|\binstall|\blaunch|\broll(?:s|ed|ing)?[\s-]*out\b|\bapp\s+update`,
+    String.raw`\b(?:go|goes|going|went|is|are|put|puts)\s+(?:\S+\s+){0,4}live\b`,
+    String.raw`\bpubli[cq]|\bfusion|\bmezcl|\bdespl[ie]|\blanz|\binstal|\bproducci|\ben\s+vivo\b|\ben\s+l[ií]nea\b`,
+  ].join("|"),
+  "iu",
+);
 
 export const isNoToSomethingElse = (text: string): boolean => {
   const { choices, replyText } = splitCardAnswer(text.trim());

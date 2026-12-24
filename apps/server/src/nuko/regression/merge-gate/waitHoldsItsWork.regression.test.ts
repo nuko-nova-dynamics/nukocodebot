@@ -95,6 +95,10 @@ it.effect("#413 a refusal that names another pull request can be that one's", ()
     const passed = yield* checkAfter([["Don't merge #87 yet.", ofTheOther]]);
     assert.strictEqual(passed.grantStatus, "owner_task");
     assert.strictEqual(passed.setAside![0]!.job, other);
+    const picked = card("Which should wait, #87 or #88?", "A. Hold #87");
+    assert.strictEqual((yield* checkAfter([[picked, ofTheOther]])).grantStatus, "owner_task");
+    const both = picked.concat("\nAnd don't merge #88 either.");
+    assert.strictEqual((yield* checkAfter([[both, ofTheOther]])).grantStatus, "withheld");
     const unnamed = yield* checkAfter([["Don't merge it yet.", ofTheOther]]);
     assert.strictEqual(unnamed.grantStatus, "withheld");
   }),
@@ -114,6 +118,12 @@ it.effect("#413 a card's yes ends a wait only for the pull requests it names", (
       [[card("Merge #87 or #88?", "A. Merge #87")], "withheld"],
       [[card("Merge #87 or #88?", "A. Merge #88")], "owner_task"],
       [[card("Merge #88?", yes), "Don't merge it after all."], "withheld"],
+      [[card("Which ones?", "A. Merge #87").concat("\nShow me #88 tomorrow.")], "withheld"],
+      [[card("Merge #87?", yes).concat("\nAnd show me #88 tomorrow.")], "withheld"],
+      [[card("Merge acme/mobile#88?", "A. Yes, merge #88")], "withheld"],
+      [[card("Merge acme/web#88?", "A. Yes, merge #88")], "owner_task"],
+      [["> Merge which?\n\nYes, merge #88"], "owner_task"],
+      [["> Merge #87?\n\nShow me #88 tomorrow."], "withheld"],
     ] as const;
     const results = yield* Effect.forEach(cases, ([said]) =>
       checkAfter([
@@ -145,6 +155,9 @@ it("#413 the small print under a picked yes to merge is not a refusal", () => {
     ["B. On my phone later\n> Skip the screenshots for now", false],
     ["B. Tomorrow\n> Wait until I looked at it", true],
     ["C. Skip it", true],
+    ["A. Yes, merge it\n> No, wait until tomorrow.", true],
+    ["A. Yes, merge it\n> No need to wait for the app.", true],
+    ["A. Yes, merge it\n> No client sees a change.", false],
     ["B. Stop", true],
     ["A. Yes, both\n> If one fails, I don't merge it.", true],
     ["B. No, leave it\n> If one fails, I don't merge it.", true],
@@ -170,6 +183,9 @@ it.effect("#413 a no on a card about something else is set aside, and always lis
       [no("Install the new app version?"), "withheld"],
       [no("Ask the donor?").concat("\nHold this for now."), "withheld"],
       [no("Ask the donor?", "B. No, and don't merge anything today"), "withheld"],
+      [no(`¿Lo publicamos? ${url}`), "withheld"],
+      [no("¿Lo publicamos esta noche?"), "withheld"],
+      [no("¿Lo lanzamos el lunes?"), "withheld"],
       ["No, leave it.", "owner_task"],
       ["Wait for me.", "withheld"],
     ] as const;
