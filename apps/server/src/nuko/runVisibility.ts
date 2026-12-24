@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { NUKO_CARD_ANSWERED_PREFIX } from "./notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
 
 type Visibility = NonNullable<OrchestrationV2Run["nukoVisibility"]>;
@@ -182,7 +183,13 @@ export const makeNukoRunVisibility = (
           ...handedOn.flatMap((source) => source.askingRuns),
           ...askingRuns.filter((asking) => asking.botThreadId !== threadId),
         ],
-        mixedWork: handedOn.some((source) => source.mixedWork) || !sameAskers(handedOn),
+        mixedWork:
+          handedOn.some((source) => source.mixedWork) ||
+          !sameAskers(
+            askingRuns.some((asking) => asking.botThreadId !== threadId)
+              ? [...handedOn, { askingRuns: askingRuns.filter((a) => a.botThreadId !== threadId) }]
+              : handedOn,
+          ),
       } satisfies Held;
     });
 
@@ -212,7 +219,7 @@ export const makeNukoRunVisibility = (
             : visibility,
         ownerWaits: sources.some((source) => source.ownerWaits),
         askingRuns: sources.flatMap((source) => source.askingRuns),
-        mixedWork: sources.some((source) => source.mixedWork),
+        mixedWork: run.nukoMixedOriginWake === true || sources.some((source) => source.mixedWork),
       } satisfies Held;
     });
 
@@ -277,6 +284,7 @@ export const makeNukoRunVisibility = (
             messageRoles: ["user"],
           })).messages.find(isItems);
         if (message === undefined || message.id === run.userMessageId) return undefined;
+        if (message.id.startsWith(NUKO_CARD_ANSWERED_PREFIX)) return undefined;
         brought = yield* broughtBy(threadId, message);
       }
       const askingRuns = nukoUniqueAskingRuns([

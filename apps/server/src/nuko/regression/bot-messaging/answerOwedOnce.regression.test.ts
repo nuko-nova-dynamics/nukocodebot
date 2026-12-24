@@ -6,9 +6,11 @@ import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import {
   answer,
+  ask,
   chief,
   continuePrompt,
   fromBot,
+  fromOwner,
   peer,
   reply,
   report,
@@ -322,6 +324,65 @@ describe("a Bot that waits for another Bot's answer", () => {
         turn.sent.map((send) => send.threadId),
         [chief, peer],
       );
+    }),
+  );
+
+  const onItAt = (inRun: RunId) => ({
+    runId: inRun,
+    toolName: "mcp__t3-code__t3_bot_message",
+    input: { bot: "Nico", message: "On it." },
+    output: { threadId: chief },
+  });
+  const backgroundEnds = (fields: { readonly background?: ReadonlyArray<never> } = {}) => {
+    const earlier = RunId.make("run-earlier");
+    return world({
+      ...fields,
+      messages: [
+        fromBot(chief, { runId: earlier, nukoAskingRuns: [nico] }),
+        fromOwner,
+        { ...continuePrompt, id: "wake", runId },
+        answer("Friday works, and the hall is booked."),
+      ],
+      toolCalls: [onItAt(earlier)],
+      runs: [
+        {
+          id: earlier,
+          status: "completed",
+          userMessageId: ask,
+          nukoVisibility: "private",
+          nukoAskingRuns: [nico],
+        },
+        {
+          id: runId,
+          status: "completed",
+          userMessageId: "wake",
+          backgroundContinuationOfRunId: earlier,
+          nukoVisibility: "owner",
+          nukoAskingRuns: [nico],
+        },
+      ],
+    });
+  };
+
+  it.effect("#270 leaves a note although an earlier part of the same turn said 'on it'", () =>
+    Effect.gen(function* () {
+      const turn = backgroundEnds();
+      yield* reply(turn.threads);
+      assert.deepEqual(
+        turn.toldBot.map((note) => note.messageId),
+        [`nuko-list-only:shared-turn:${nico.originRunId}:${chief}` as never],
+      );
+    }),
+  );
+
+  it.effect("#270 keeps the one note for the end while background work still runs", () =>
+    Effect.gen(function* () {
+      const turn = backgroundEnds({
+        background: [{ taskId: "task-build", kind: "command", awaited: true } as never],
+      });
+      yield* reply(turn.threads);
+      assert.lengthOf(turn.toldBot, 0);
+      assert.isTrue(turn.sent.every((send) => send.text.includes("still runs")));
     }),
   );
 });
