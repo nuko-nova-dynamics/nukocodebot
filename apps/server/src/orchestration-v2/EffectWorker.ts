@@ -1,5 +1,6 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
+import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
@@ -193,6 +194,8 @@ export const layerExecutor: Layer.Layer<
       if (endedAt != null && DateTime.toEpochMillis(endedAt) < stopRequestedAt)
         yield* providerSessions.stopDetachedCommands(threadId);
     });
+    const showOpenOwnerMessages = (threadId: ThreadId, runId: RunId) =>
+      nukoShowOpenOwnerMessages(threads, eventSink, idAllocator, threadId, runId); // nuko:
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -222,10 +225,21 @@ export const layerExecutor: Layer.Layer<
                     : NUKO_LOST_WORK_REASONS.restart,
                 ),
               ),
-              Effect.tapError(() =>
-                willRetry
-                  ? Effect.void
-                  : threads.recoverDelegatedTask(effect.threadId, { sourceRunId }),
+              Effect.andThen(showOpenOwnerMessages(effect.threadId, sourceRunId)), // nuko:
+              Effect.tapError(
+                () =>
+                  willRetry
+                    ? Effect.void
+                    : threads
+                        .recoverDelegatedTask(effect.threadId, { sourceRunId })
+                        .pipe(
+                          Effect.ensuring(
+                            Effect.ignoreCause(
+                              showOpenOwnerMessages(effect.threadId, sourceRunId),
+                              { log: true },
+                            ),
+                          ),
+                        ), // nuko:
               ),
               Effect.mapError(
                 (cause) =>
@@ -856,7 +870,8 @@ export const layerExecutor: Layer.Layer<
               ),
             );
           case "nuko.bot-reply": // nuko:
-            return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId).pipe(
+            return showOpenOwnerMessages(effect.threadId, effect.request.runId).pipe(
+              Effect.andThen(nukoDeliverBotReply(threads, effect.threadId, effect.request.runId)),
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({

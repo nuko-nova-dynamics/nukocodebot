@@ -341,7 +341,7 @@ const needsAnswerIn = (input: unknown) =>
 
 const plain = (text: string) => text.replace(/\s+/g, " ").trim();
 
-const effectFor = (run: { readonly runId: RunId; readonly threadId: ThreadId }) =>
+export const nukoBotReplyEffect = (run: { readonly runId: RunId; readonly threadId: ThreadId }) =>
   ({
     id: `effect:nuko.bot-reply:${run.runId}`,
     commandId: CommandId.make(`command:effect:nuko.bot-reply:${run.runId}`),
@@ -406,7 +406,9 @@ export const nukoStageBotReplies = Effect.fnUntraced(function* (
   if (runs.length === 0) return;
   const staged = yield* Effect.exit(
     sql.withTransaction(
-      Effect.flatMap(owedReplies(sql, runs), (owed) => outbox.enqueue(owed.map(effectFor))),
+      Effect.flatMap(owedReplies(sql, runs), (owed) =>
+        outbox.enqueue(owed.map(nukoBotReplyEffect)),
+      ),
     ),
   );
   if (Exit.isSuccess(staged)) return;

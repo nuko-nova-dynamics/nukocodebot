@@ -1,3 +1,4 @@
+import { nukoBotReplyEffect } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
 import {
   nukoShouldAutoResendUnstartedBotRun,
@@ -7,6 +8,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   isProviderNativeSubagentThread,
+  nukoIsBot, // nuko:
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type RunAttemptId,
@@ -1177,6 +1179,23 @@ export const make = Effect.gen(function* () {
             },
           ]
         : [];
+      // nuko: a Bot's cut turn that nothing resumes shows the owner which messages it left open.
+      if (nukoIsBot(projection.thread))
+        for (const run of runs) {
+          if (run.id === continuationRun?.id) continue;
+          const planned = yield* outbox.get(`effect:restart-continuation:${run.id}`).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "reconcile",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          );
+          if (Option.isNone(planned))
+            effects.push(nukoBotReplyEffect({ runId: run.id, threadId: projection.thread.id }));
+        }
       for (const loss of recordedLosses) {
         // A planned stop queues the continuation before it reconciles.
         const queued = yield* outbox.get(`effect:restart-continuation:${loss.run.id}`).pipe(

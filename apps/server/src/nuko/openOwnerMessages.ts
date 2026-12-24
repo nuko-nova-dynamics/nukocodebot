@@ -1,0 +1,201 @@
+import {
+  nukoIsBot,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { compactDynamicToolOutput, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+
+import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
+import type { EventSinkV2Shape } from "../orchestration-v2/EventSink.ts";
+import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { restartStopRequested } from "../orchestration-v2/RestartContinuation.ts";
+import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
+import { nukoClip } from "./botChat/clip.ts";
+import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "./botChat/replyToSender.ts";
+import { nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
+import { ownerWords } from "./owner.ts";
+import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+
+type Threads = Pick<ThreadManagementServiceShape, "getThreadShell" | "getThreadRecords">;
+type Message = OrchestrationV2ConversationMessage;
+
+const CLAUDE_CODE_FILLER_AFTER_A_CUT = /^no response requested\.?$/iu;
+
+const isAnswer = (text: string | undefined) =>
+  text !== undefined && text.trim() !== "" && !CLAUDE_CODE_FILLER_AFTER_A_CUT.test(text.trim());
+
+const reachedOwner = (item: OrchestrationV2TurnItem) =>
+  item.type === "dynamic_tool" &&
+  item.status === "completed" &&
+  (sentMessageFromToolItem(item) !== undefined ||
+    (resolveT3McpToolId(item.toolName) === "t3_bot_ask" &&
+      compactDynamicToolOutput(item.output)?.isError !== true));
+
+const answersAfter = (
+  run: OrchestrationV2Run,
+  after: number,
+  messages: ReadonlyArray<Message>,
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) => {
+  const items = turnItems.filter((item) => item.runId === run.id && item.ordinal > after);
+  const wasCut = run.status !== "completed";
+  if (wasCut)
+    return items.some(
+      (item) =>
+        item.type === "assistant_message" &&
+        item.status === "completed" &&
+        item.phase === "final_answer" &&
+        isAnswer(item.text),
+    );
+  const written = new Set(
+    items.flatMap((item) => (item.type === "assistant_message" ? [item.messageId] : [])),
+  );
+  return (
+    items.some(reachedOwner) ||
+    isAnswer(
+      nukoRunAnswerText(
+        run.id,
+        messages.filter(({ id }) => written.has(id)),
+        items,
+      ),
+    )
+  );
+};
+
+export const nukoOpenOwnerMessages = Effect.fn("Nuko.openOwnerMessages")(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  last: OrchestrationV2Run,
+) {
+  const runIds = nukoTurnRunIds(runs, last).toReversed();
+  const turn = runIds.flatMap((id) => runs.find((run) => run.id === id) ?? []);
+  const { messages, turnItems } = yield* threads.getThreadRecords(
+    threadId,
+    ["messages", "turnItems"],
+    {
+      messageRunIds: runIds,
+      turnItemRunIds: runIds,
+      turnItemTypes: [...nukoAnswerTurnItemTypes, "user_message"],
+    },
+  );
+  return turn.flatMap((run, index) =>
+    messages
+      .flatMap((message) => {
+        if (
+          message.runId !== run.id ||
+          message.role !== "user" ||
+          !nukoIsOwnerMessage(message) ||
+          message.idleCompaction !== undefined ||
+          isNativeMaintenanceCommand(message)
+        )
+          return [];
+        if (message.id === run.userMessageId) {
+          const onlyResumesATurn = nukoContinues(run) !== undefined;
+          return onlyResumesATurn ? [] : [{ message, at: -Infinity }];
+        }
+        const item = turnItems.find(
+          (candidate) => candidate.type === "user_message" && candidate.messageId === message.id,
+        );
+        const wasRead = item?.status === "completed";
+        return wasRead ? [{ message, at: item.ordinal }] : [];
+      })
+      .toSorted((left, right) => left.at - right.at)
+      .filter(
+        ({ at }) =>
+          !answersAfter(run, at, messages, turnItems) &&
+          !turn
+            .slice(index + 1)
+            .some((later) => answersAfter(later, -Infinity, messages, turnItems)),
+      )
+      .map(({ message }) => message),
+  );
+});
+
+const listed = (messages: ReadonlyArray<Message>) =>
+  messages
+    .map(({ text }) => `- "${nukoClip(text.replace(/\s+/gu, " "), 300) || "(attachments only)"}"`)
+    .join("\n");
+
+export const nukoOpenOwnerMessagesNote = (messages: ReadonlyArray<Message>) =>
+  messages.length === 0
+    ? ""
+    : `\n\n${ownerWords().Name} still waits for an answer to:\n${listed(messages)}\nAnswer in this turn, even if this chat says that no response was requested. Do not repeat an answer you already gave.`;
+
+const SIGNAL = "nuko-owner-unanswered";
+
+export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")(function* (
+  threads: Threads,
+  eventSink: Pick<EventSinkV2Shape, "write">,
+  ids: Pick<IdAllocator.IdAllocatorV2["Service"], "allocate">,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const bot = yield* threads.getThreadShell(threadId);
+  if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return;
+  const { runs: ended } = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
+  const run = ended.find(({ id }) => id === runId);
+  if (run === undefined) return;
+  const wasNeverCut = run.status === "completed" && nukoContinues(run) === undefined;
+  if (wasNeverCut) return;
+  const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
+  if (runs.some((later) => nukoContinues(later) === runId)) return;
+  const turnIds = new Set(nukoTurnRunIds(runs, run));
+  const resumed = runs.some(
+    ({ id, restartContinuationOfRunId }) =>
+      turnIds.has(id) && restartContinuationOfRunId !== undefined,
+  );
+  const endedForGood =
+    run.status === "cancelled" ||
+    (resumed &&
+      runOutcome(run) === "completed" &&
+      !backgroundWorkHoldsCompletion(
+        (bot.pendingBackgroundTasks ?? []).filter(
+          (task) => task.runId === undefined || turnIds.has(task.runId),
+        ),
+      ));
+  if (!endedForGood || (yield* restartStopRequested(threads.getThreadRecords, thread, run))) return;
+  const open = yield* nukoOpenOwnerMessages(threads, threadId, runs, run);
+  if (open.length === 0) return;
+  const now = yield* DateTime.now;
+  yield* eventSink.write({
+    events: [
+      {
+        id: yield* ids.allocate.event({ threadId }),
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: IdAllocator.derive.runSignalTurnItem({ runId, signal: SIGNAL }),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "completed",
+          title: "Not answered yet",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "system_notice",
+          level: "warning",
+          message: `Not answered yet, because the server restarted during this turn:\n${listed(open)}\nWrite to ${bot.title} again to get an answer.`,
+          nukoBotTool: true,
+        },
+      },
+    ],
+  });
+});
