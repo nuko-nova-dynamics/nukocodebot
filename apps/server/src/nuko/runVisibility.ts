@@ -309,7 +309,12 @@ export const makeNukoRunVisibility = (
             messageRunIds: [run.id],
             messageRoles: ["user"],
           })).messages.find(isItems);
-        if (message === undefined || message.id === run.userMessageId) return undefined;
+        const beganTheTurn =
+          item.type !== "user_message" ||
+          item.inputIntent === "turn_start" ||
+          item.inputIntent === "queued_turn";
+        if (message === undefined || (message.id === run.userMessageId && beganTheTurn))
+          return undefined;
         if (message.id.startsWith(NUKO_CARD_ANSWERED_PREFIX)) return undefined;
         if (nukoAnswersThisTurn(threadId, message, yield* turnOf(threadId, run))) return undefined;
         brought = yield* broughtBy(threadId, message, undefined, run.nukoAskingRuns);
