@@ -953,6 +953,19 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+// nuko:
+it("the reason for a Nuko case cites only Nuko documents that exist", () => {
+  const missing = NodeFS.readFileSync(new URL("./cases/nuko.ndjson", import.meta.url), "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => decodeDeviceCase(line))
+    .flatMap(({ id, experience }) =>
+      [...(experience ?? "").matchAll(/docs\/nuko\/[\w./-]+\.md/g)].map(([path]) => ({ id, path })),
+    )
+    .filter(({ path }) => !NodeFS.existsSync(new URL(`../../${path}`, import.meta.url)));
+  assert.deepEqual(missing, []);
+});
+
 it("the recalled-memory cases need a renewal search and both terms", () => {
   const cases = NodeFS.readFileSync(new URL("./cases/nuko.ndjson", import.meta.url), "utf8")
     .split("\n")

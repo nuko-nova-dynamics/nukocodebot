@@ -1120,7 +1120,7 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     `)[0];
     if (life !== undefined && (life.kept_by_owner === 1 || life.held_reason !== null)) return;
     const checkpointed = life?.delete_reason != null;
-    const settled = yield* settle(row.id, row.box_id, checkpointed);
+    const settled = yield* settle(row.id, row.box_id, checkpointed, false, row.thread_id);
     if (settled._tag === "later") return;
     if (settled._tag === "keep") {
       if (!settled.lost) return;
