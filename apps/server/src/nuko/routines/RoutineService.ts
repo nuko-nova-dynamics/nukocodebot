@@ -2416,10 +2416,11 @@ const make = Effect.gen(function* () {
   });
 
   const sendUnsentWakes = Effect.fn("RoutineService.sendUnsentWakes")(function* () {
-    if (yield* restartPaused) return;
-    for (const { occurrenceId, wakeState } of yield* unfinishedOccurrences(sql))
+    for (const { occurrenceId, wakeState } of yield* unfinishedOccurrences(sql)) {
+      if (yield* restartPaused) return;
       if (wakeState === "pending")
         yield* deliverWake(occurrenceId).pipe(Effect.ignoreCause({ log: true }));
+    }
   });
 
   yield* forkParked(reconcile());
