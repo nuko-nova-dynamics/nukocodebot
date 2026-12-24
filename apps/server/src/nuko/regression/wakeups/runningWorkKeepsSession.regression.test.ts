@@ -33,8 +33,8 @@ const workerLeavesRunning = (server: Server, commands: ReadonlyArray<string>) =>
     return task;
   });
 
-// Regression for #326
-it.effect("#326 a worker's running command outlives its turn, its report and idling", () =>
+// Regression for #329
+it.effect("#329 a worker's running command outlives its turn, its report and idling", () =>
   withDatabase((dbPath) =>
     withWorkServer({ dbPath, restarted: false }, (server) =>
       Effect.gen(function* () {
@@ -53,8 +53,8 @@ it.effect("#326 a worker's running command outlives its turn, its report and idl
   ),
 );
 
-// Regression for #326
-it.effect("#326 a command detached with & holds the session as a reported one does", () =>
+// Regression for #329
+it.effect("#329 a command detached with & holds the session as a reported one does", () =>
   withDatabase((dbPath) => {
     const detached = new Map<ThreadId, string>();
     return withWorkServer({ dbPath, restarted: false, detached }, (server) =>
@@ -76,9 +76,9 @@ it.effect("#326 a command detached with & holds the session as a reported one do
   }),
 );
 
-// Regression for #326
+// Regression for #329
 it.effect.each([{ sharesProcess: false }, { sharesProcess: true }])(
-  "#326 a person settling the worker ends its commands, and each thread hears once: %o",
+  "#329 a person settling the worker ends its commands, and each thread hears once: %o",
   ({ sharesProcess }) =>
     withDatabase((dbPath) =>
       withWorkServer({ dbPath, restarted: false, sharesProcess }, (server) =>
@@ -105,8 +105,8 @@ it.effect.each([{ sharesProcess: false }, { sharesProcess: true }])(
     ),
 );
 
-// Regression for #326
-it.effect("#326 a server stop tells each thread once, also after another restart", () =>
+// Regression for #329
+it.effect("#329 a server stop tells each thread once, also after another restart", () =>
   withDatabase((dbPath) =>
     Effect.gen(function* () {
       const detached = new Map<ThreadId, string>();
