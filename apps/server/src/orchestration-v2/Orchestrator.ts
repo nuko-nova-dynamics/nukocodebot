@@ -2053,7 +2053,11 @@ const nukoClearedQueueHold = (run: OrchestrationV2Run): OrchestrationV2Run => ({
 const nukoManualQueueHold = (run: OrchestrationV2Run, at: DateTime.Utc): OrchestrationV2Run => ({
   ...nukoWithoutWorkspaceHold(run),
   queueHeld: true,
-  nukoHeldSince: DateTime.formatIso(at),
+  ...(run.queueHeld !== true || run.nukoWorkspaceHeld === true
+    ? { nukoHeldSince: DateTime.formatIso(at) }
+    : run.nukoHeldSince === undefined
+      ? {}
+      : { nukoHeldSince: run.nukoHeldSince }),
 }); // nuko: a user or provider hold replaces a workspace hold
 
 function rootProviderThreadsForProvider(

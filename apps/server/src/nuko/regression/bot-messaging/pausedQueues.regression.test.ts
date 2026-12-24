@@ -2,10 +2,11 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
-import { createsBots } from "./ownerChat.testkit.ts";
+import { backgroundWorkReports, createsBots } from "./ownerChat.testkit.ts";
 
 const worker = Thread.ref("worker");
 const lead = Thread.ref("bot-guide");
+const other = Thread.ref("other-worker");
 const fromLead = { createdBy: "agent", creationSource: "mcp", senderThreadId: lead } as const;
 
 const notices = ({ messages }: OrchestrationV2ThreadProjection) =>
@@ -74,6 +75,24 @@ describe("a Bot whose message waits in a paused queue", () => {
       Story.when(Thread.reorderQueued(worker, 1, 0)),
       Story.advance("1 second"),
       assertTold(/And the footer.*And the menu/su),
+    ),
+  );
+
+  it.effect("#313 hears nothing new when a later turn fails while its message is still held", () =>
+    Story.make({ name: "fails-while-paused", openEnded: true })(
+      ...createsBots(lead).flat(),
+      ...Story.runningTurn(worker, "Build the page"),
+      Story.when(Thread.queue(worker, "And the footer", fromLead)),
+      Story.when(Thread.interrupt(worker, { holdQueue: true })),
+      Story.call(Provider.interruptTurn, { threadId: worker }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnInterrupted(worker)),
+      Story.advance("1 second"),
+      Story.when(Thread.send(worker, "Check the deploy", { ...fromLead, senderThreadId: other })),
+      ...Story.turnStarts(worker, /Check the deploy/),
+      backgroundWorkReports(worker, "Check the deploy", "BUILD_DONE"),
+      ...fails,
+      assertTold(/And the footer/u),
     ),
   );
 
