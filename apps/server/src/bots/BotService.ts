@@ -1254,6 +1254,7 @@ const make = Effect.gen(function* () {
   const toldElsewhere = Effect.fn("BotService.toldElsewhere")(function* (
     input: BotWake,
     worker: NonNullable<BotWake["worker"]>,
+    reportsOnlyTheEnd: boolean,
   ) {
     const ended = worker.ended;
     if (ended === undefined) return "no" as const;
@@ -1273,12 +1274,14 @@ const make = Effect.gen(function* () {
     }
     toldWaits.delete(input.key);
     const unasked =
+      reportsOnlyTheEnd &&
       input.notification.outcome === "completed" &&
       input.urgent !== true &&
       (yield* unwatched
         .ignores(input.botThreadId, worker, ended.runId)
         .pipe(Effect.mapError(ioError(input.botThreadId))));
     const hasReadIt =
+      reportsOnlyTheEnd &&
       input.notification.outcome === "completed" &&
       (yield* nukoBotReadTheEnd(sql, input.botThreadId, worker.threadId, ended.runId, now).pipe(
         Effect.mapError(ioError(input.botThreadId)),
@@ -1374,17 +1377,7 @@ const make = Effect.gen(function* () {
       yield* sendProgress(key, entry, now);
       return "sent" as const;
     }
-    const told = yield* toldElsewhere(input, worker);
-    if (told === "waiting") return told;
     const { pending: _, held, ...rest } = entry;
-    const answered = unwatched
-      .answered(input.botThreadId, worker)
-      .pipe(Effect.mapError(ioError(input.botThreadId)));
-    if (told === "told") {
-      yield* answered;
-      if (before !== undefined) yield* saveReply(key, { ...rest, ended: true }, input.botThreadId);
-      return told;
-    }
     const unread = (reply: typeof held) =>
       reply === undefined
         ? Effect.succeed(false)
@@ -1394,6 +1387,16 @@ const make = Effect.gen(function* () {
     const folded: Array<WorkerReply> = [];
     for (const reply of [entry.pending, held])
       if (reply !== undefined && (yield* unread(reply))) folded.push(reply);
+    const told = yield* toldElsewhere(input, worker, folded.length === 0);
+    if (told === "waiting") return told;
+    const answered = unwatched
+      .answered(input.botThreadId, worker)
+      .pipe(Effect.mapError(ioError(input.botThreadId)));
+    if (told === "told") {
+      yield* answered;
+      if (before !== undefined) yield* saveReply(key, { ...rest, ended: true }, input.botThreadId);
+      return told;
+    }
     if (folded.length > 0) {
       const text = [input.text, ...folded.map(foldedWorkerReply)].join("\n");
       yield* deliverLinkedWake({

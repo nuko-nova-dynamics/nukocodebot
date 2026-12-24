@@ -516,6 +516,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
         filterSupersededRows(rows).map((row) => ({
           key: row.wake_key,
           worker: row.worker_key ?? null,
+          carriesOtherReplies: foldedReplyLinesOf(row.text).length > 0,
         })),
       ),
     ),

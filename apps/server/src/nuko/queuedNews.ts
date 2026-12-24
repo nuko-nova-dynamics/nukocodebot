@@ -25,9 +25,9 @@ const botReadEveryEnd = Effect.fn("Nuko.botReadEveryEnd")(function* (
 ) {
   const updates = yield* makeBotWakeBatch(sql).delivers(batchId);
   const now = yield* Clock.currentTimeMillis;
-  for (const { key, worker } of updates) {
+  for (const { key, worker, carriesOtherReplies } of updates) {
     const runId = nukoEndedRunOf(key, botThreadId);
-    if (worker === null || runId === undefined) return false;
+    if (worker === null || runId === undefined || carriesOtherReplies) return false;
     const [, workerThreadId] = decodeWorkerKey(worker);
     if (!(yield* nukoBotReadTheEnd(sql, botThreadId, ThreadId.make(workerThreadId), runId, now)))
       return false;
