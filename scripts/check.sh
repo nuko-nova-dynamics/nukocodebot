@@ -3,7 +3,7 @@
 # type check of the packages the branch changes, and the tests beside the changed files. It is
 # `vp run check:changed`, the same step as CI's lint job, without the regression and upstream
 # guards. The fleet Stop hook runs it when a worker thread stops, so it stays fast: CI runs
-# nuko/regression-suite, and the full suite runs only through fleet's scripts/nuko-suite.sh.
+# nuko/regression-suite and the full tests on every pull request, so never run those here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

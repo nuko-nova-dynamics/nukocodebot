@@ -3,6 +3,7 @@ import { ProjectId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { describe } from "vite-plus/test";
 
+import mergePolicy from "../../../../../.github/nuko-merge.json" with { type: "json" };
 import { filterDiscoveredRepositories } from "../filterDiscoveredPullRequestRepos.ts";
 import * as ReadOutcome from "../readOutcome.ts";
 import {
@@ -278,6 +279,73 @@ describe("nukoMergeGate", () => {
         }).autoMerge,
       ).toBe(true);
     }
+  });
+
+  const serverChange = {
+    ...lowRisk,
+    files: [{ path: "apps/server/src/reports/weekly.ts", additions: 9, deletions: 2 }],
+    changedFiles: 1,
+    localChecksPolicy: ReadOutcome.present(parseMergePolicy(JSON.stringify(mergePolicy))!),
+    proof: {
+      ...lowRisk.proof,
+      checks: ["vp run --filter t3 build", "vp run nuko:startup-check"].map((name) => ({
+        name,
+        result: "passed" as const,
+      })),
+    },
+  };
+  const suite = { name: "nuko/regression-suite", outcome: "SUCCESS" };
+
+  it("lets a pull request merge on GitHub's own tests, with no local test run", () => {
+    expect(
+      nukoMergeGate({ ...serverChange, checks: [suite, { name: "Check", outcome: "SUCCESS" }] }),
+    ).toMatchObject({ autoMerge: true, reasons: [] });
+  });
+
+  it.each([
+    ["missing", []],
+    ["pending", ["IN_PROGRESS"]],
+    ["failure", ["FAILURE"]],
+    ["skipped", ["SKIPPED"]],
+    ["cancelled", ["SUCCESS", "CANCELLED"]],
+  ])("holds a merge while GitHub's tests are %s on the head", (state, outcomes) => {
+    const checks = [suite, ...outcomes.map((outcome) => ({ name: "Check", outcome }))];
+    const { autoMerge, reasons } = nukoMergeGate({ ...serverChange, checks });
+    expect(autoMerge).toBe(false);
+    expect(reasons).toContain(
+      `A required status has not passed on 3f2a9c1d0e4b: Check is ${state}.`,
+    );
+  });
+
+  it("does not count GitHub's tests from before the pull request changed its base", () => {
+    const read = (retargeted: ReadonlyArray<object>, runAt: string) => {
+      const run = (name: string) => ({
+        __typename: "CheckRun",
+        name,
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        checkSuite: { createdAt: runAt },
+      });
+      const contexts = { nodes: [run("Check"), run("nuko/regression-suite")] };
+      const pullRequest = {
+        timelineItems: { nodes: retargeted },
+        commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] },
+      };
+      const { checks, baseChangedAt } = parsePullRequestQuery(
+        JSON.stringify({ data: { repository: { pullRequest } } }),
+      );
+      return nukoMergeGate({
+        ...serverChange,
+        checks,
+        ...(baseChangedAt === undefined ? {} : { baseChangedAt }),
+      });
+    };
+    const moved = [{ createdAt: "2026-12-22T09:00:00Z" }];
+    const stale = read(moved, "2026-12-22T08:59:00Z");
+    expect(stale.autoMerge).toBe(false);
+    expect(stale.reasons.join(" ")).toContain("Check is from before the base branch changed");
+    expect(read(moved, "2026-12-22T09:01:00Z").autoMerge).toBe(true);
+    expect(read([], "2026-12-22T08:59:00Z").autoMerge).toBe(true);
   });
 
   it("checks both ends of a rename, so a migration moved out of its folder still counts", () => {
