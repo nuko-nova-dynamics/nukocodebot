@@ -1559,7 +1559,11 @@ it.effect(
           });
           assert.deepStrictEqual(holdResult, {
             source: "pr_binding",
-            grant: { kind: "withheld", grantedAtMs: START },
+            grant: {
+              kind: "withheld",
+              grantedAtMs: START,
+              holds: [{ originBotThreadId: bot, originRunId: "run-hold", grantedAtMs: START }],
+            },
             localThreadIds: [ThreadId.make("worker-hold")],
           });
 
