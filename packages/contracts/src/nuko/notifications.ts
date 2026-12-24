@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import type { ProviderApprovalOption } from "../providerPolicy.ts";
 
@@ -213,8 +214,9 @@ export interface NukoNotifyBotConfig {
 }
 
 /**
- * A Bot's last message raises no notification when a heartbeat started the turn and the
- * heartbeat did not say the owner is needed now: what a Bot raises on its own waits on the list.
+ * A Bot's last message raises no notification when a heartbeat started the turn, the owner did not
+ * write into it, and the heartbeat did not say the owner is needed now: what a Bot raises on its own
+ * waits on the list.
  * A message the Bot flagged urgent notifies anyway, unless the owner turned urgent alerts off.
  */
 export function nukoBotMessageListOnly(botConfig: NukoNotifyBotConfig | null | undefined): boolean {
@@ -222,6 +224,20 @@ export function nukoBotMessageListOnly(botConfig: NukoNotifyBotConfig | null | u
     botConfig?.messagedListOnly === true &&
     nukoBotMessageKind(botConfig) === "message" &&
     !nukoBotMessageUrgent(botConfig)
+  );
+}
+
+export function nukoCardCameWithMessage(
+  card: { readonly kind: string; readonly createdAt: DateTime.Utc } | null | undefined,
+  turnStartedAt: DateTime.Utc | null | undefined,
+  messagedAt: string | undefined,
+): boolean {
+  if (card == null || card.kind === "auth_refresh" || card.kind === "dynamic_tool_call")
+    return false;
+  if (turnStartedAt == null || messagedAt === undefined) return true;
+  const startedAt = DateTime.toEpochMillis(turnStartedAt);
+  return !(
+    DateTime.toEpochMillis(card.createdAt) < startedAt && Date.parse(messagedAt) >= startedAt
   );
 }
 
