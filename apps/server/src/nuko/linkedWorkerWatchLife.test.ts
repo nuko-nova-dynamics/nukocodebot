@@ -167,13 +167,18 @@ const world = () => {
     yield* TestClock.adjust("10 seconds");
   });
   const watches = Effect.flatMap(BotService, (bots) => bots.watches(botThreadId));
-  const heard = () => orchestration.sent.map(({ text }) => text.split("\n")[1]);
+  const heard = () =>
+    orchestration.sent.map(({ text }) => {
+      const line = text.split("\n")[1]!;
+      return / has not heard from you since\.$/u.test(line) ? REMINDED : line;
+    });
   const start = TestClock.setTime(START);
   return { peer, machine, server, launched, watches, heard, start };
 };
 
 const ENDED = "Linked worker's turn completed.";
 const ASKED = "Linked worker requested an answer.";
+const REMINDED = "reminded";
 
 it.effect(
   "tells every end and question of a linked worker once, until its thread is settled",
@@ -186,20 +191,20 @@ it.effect(
           yield* w.launched;
           w.peer.runs = ["completed"];
           yield* TestClock.adjust("20 minutes");
-          expect(w.heard()).toEqual([ENDED]);
+          expect(w.heard()).toEqual([ENDED, REMINDED]);
           w.peer.runs = ["completed", "completed"];
           yield* TestClock.adjust("20 minutes");
-          expect(w.heard()).toEqual([ENDED, ENDED]);
+          expect(w.heard()).toEqual([ENDED, REMINDED, ENDED, REMINDED]);
           const sql = yield* SqlClient.SqlClient;
           yield* sql`UPDATE nuko_open_work SET state = 'reported'`;
           w.peer.runs = ["completed", "completed", "running"];
           w.peer.asks = true;
           yield* TestClock.adjust("2 minutes");
-          expect(w.heard()).toEqual([ENDED, ENDED, ASKED]);
+          expect(w.heard().slice(4)).toEqual([ASKED]);
           w.peer.asks = false;
           w.peer.runs = ["completed", "completed", "completed"];
           yield* TestClock.adjust("2 minutes");
-          expect(w.heard()).toEqual([ENDED, ENDED, ASKED, ENDED]);
+          expect(w.heard().slice(4)).toEqual([ASKED, ENDED]);
 
           w.peer.settled = true;
           yield* TestClock.adjust("2 minutes");
@@ -294,7 +299,7 @@ it.effect("ends the work of a linked worker someone stopped, with no stalled ala
         yield* w.launched;
         w.peer.runs = ["interrupted"];
         yield* TestClock.adjust("2 hours");
-        expect(w.heard()).toEqual(["Linked worker's turn interrupted."]);
+        expect(w.heard()).toEqual(["Linked worker's turn interrupted.", REMINDED]);
         expect(yield* sql`SELECT state, outcome FROM nuko_open_work`).toEqual([
           { state: "ended", outcome: "interrupted" },
         ]);
@@ -366,6 +371,7 @@ it.effect("tells once that a linked worker's thread is deleted", () => {
         yield* TestClock.adjust("30 minutes");
         expect(w.heard()).toEqual([
           "Linked thread on Laptop can no longer be read. No such thread.",
+          REMINDED,
         ]);
         expect(yield* w.watches).toEqual([]);
       }),
@@ -410,7 +416,7 @@ it.effect(
           yield* awakeBoxWasRead(target.environmentId);
           expect(w.peer.reads.slice(before)).toEqual([{ countsAsUse: false }]);
           yield* TestClock.adjust("1 minute");
-          expect(w.heard()).toEqual([ENDED, ENDED]);
+          expect(w.heard()).toEqual([ENDED, REMINDED, ENDED]);
           const sql = yield* boxStore;
           yield* sql`
           INSERT INTO nuko_boxes (id, box_name, size, owner_environment, caller_thread_id,
@@ -421,7 +427,7 @@ it.effect(
           managedBoxes.delete(target.environmentId);
           w.peer.wire = "forgotten";
           yield* TestClock.adjust("2 hours");
-          expect(w.heard()).toEqual([ENDED, ENDED]);
+          expect(w.heard()).toEqual([ENDED, REMINDED, ENDED, REMINDED]);
           expect(yield* w.watches).toEqual([]);
         }),
       );
