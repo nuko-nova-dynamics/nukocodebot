@@ -340,7 +340,11 @@ import {
   nukoLoadsAddedSkillFolders,
 } from "../nuko/botTools/resolve.ts"; // nuko:
 import { nukoBotMarkUnreadAfter } from "../nuko/botMarkUnread.ts"; // nuko:
-import { nukoContinuesOnAnotherModel } from "../nuko/backupContinuation.ts"; // nuko:
+import {
+  nukoContinuesOnAnotherModel,
+  nukoOnModel,
+  nukoStillOnBackup,
+} from "../nuko/backupContinuation.ts"; // nuko:
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -4184,9 +4188,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   providerInstanceId: queuedRun.providerInstanceId,
                   occurredAt: now,
                   payload: {
-                    ...projection.thread,
-                    providerInstanceId: queuedRun.providerInstanceId,
-                    modelSelection: queuedRun.modelSelection,
+                    ...nukoOnModel(projection.thread, queuedRun.modelSelection), // nuko:
                     updatedAt: now,
                   },
                 },
@@ -6426,6 +6428,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(mapDispatchError(command))
       : null;
     let providerSwitchPlan = null;
+    // nuko:
+    if (
+      (command.type === "thread.model-selection.set" ||
+        command.type === "thread.metadata.update") &&
+      command.nukoOnBackupSince !== undefined &&
+      !nukoStillOnBackup(thread, command.nukoOnBackupSince)
+    )
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The Bot is no longer on that backup.",
+      });
     if (command.type === "thread.model-selection.set" || command.type === "provider.switch") {
       yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
@@ -7260,6 +7274,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       ...(existing.endedWatch?.checksAwaitedSince !== undefined && {
                         checksAwaitedSince: existing.endedWatch.checksAwaitedSince,
                       }),
+                      // nuko: a pass not told yet is still owed.
+                      ...(existing.endedWatch?.nukoHeldPass != null && {
+                        nukoHeldPass: existing.endedWatch.nukoHeldPass,
+                        nukoReviewRunningOn: existing.endedWatch.nukoReviewRunningOn ?? null,
+                      }),
                       remarksThrough: startedAt,
                       remarkIds: [],
                       wakes: 0,
@@ -7343,9 +7362,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.model-selection.set":
         case "provider.switch":
           return {
-            ...thread,
-            providerInstanceId: command.modelSelection.instanceId,
-            modelSelection: command.modelSelection,
+            ...nukoOnModel(thread, command.modelSelection), // nuko:
             updatedAt: now,
           };
       }
@@ -8843,9 +8860,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerInstanceId: input.modelSelection.instanceId,
           occurredAt: now,
           payload: {
-            ...input.projection.thread,
-            providerInstanceId: input.modelSelection.instanceId,
-            modelSelection: input.modelSelection,
+            ...nukoOnModel(input.projection.thread, input.modelSelection), // nuko:
             updatedAt: now,
           },
         });
@@ -9188,9 +9203,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: input.modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          ...input.projection.thread,
-          providerInstanceId: input.modelSelection.instanceId,
-          modelSelection: input.modelSelection,
+          ...nukoOnModel(input.projection.thread, input.modelSelection), // nuko:
           updatedAt: now,
         },
       });
@@ -11181,9 +11194,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          ...projection.thread,
-          providerInstanceId: modelSelection.instanceId,
-          modelSelection,
+          ...nukoOnModel(projection.thread, modelSelection, command.nukoOntoBackup), // nuko:
           updatedAt: now,
         },
       });
