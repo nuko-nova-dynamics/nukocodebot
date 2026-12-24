@@ -234,7 +234,7 @@
  */
 :root[data-nuko-glass] {
   --info: #3f7d5c;
-  --info-foreground: #2c5f44;
+  --info-foreground: #0f3925;
 }
 
 :root.dark[data-nuko-glass] {
@@ -253,6 +253,18 @@
     .text-sidebar-foreground\/75 {
     color: color-mix(in srgb, var(--contrast-sidebar-foreground) 90%, transparent);
   }
+}
+
+/*
+ * Stock fades a whole working row to 70%, labels and status included. Glass stops at the faintest
+ * step that keeps them at 4.5:1 over the worst sky a preset can put behind the sidebar.
+ */
+:root[data-nuko-glass] [data-sidebar-row].opacity-70:not(:hover, :focus-within) {
+  opacity: 92%;
+}
+
+:root.dark[data-nuko-glass] [data-sidebar-row].opacity-70:not(:hover, :focus-within) {
+  opacity: 84%;
 }
 
 /* Translucency. Only here may a surface let the sky through. */
