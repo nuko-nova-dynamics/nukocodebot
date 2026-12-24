@@ -1265,15 +1265,8 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
 
 /** Wakes that reached a Bot whose turn on them has not ended, per Bot when one is named. */
 export const unhandledWakes = (sql: SqlClient.SqlClient, botThreadId?: ThreadId) =>
-  sql<{
-    occurrence_id: string;
-    wake_id: string | null;
-    bot_thread_id: string;
-    counts_as_told: number | null;
-  }>`
-    SELECT runs.occurrence_id, runs.wake_id, owners.bot_thread_id,
-      (owners.last_attention_at = runs.settled_at
-        OR owners.last_result_started_at = runs.started_at) AS counts_as_told
+  sql<{ occurrence_id: string; wake_id: string | null; bot_thread_id: string }>`
+    SELECT runs.occurrence_id, runs.wake_id, owners.bot_thread_id
     FROM nuko_routine_runs AS runs
     JOIN nuko_routines AS owners ON owners.task_id = runs.task_id
     WHERE runs.wake_state = 'sent' AND runs.handled_at IS NULL
@@ -1284,33 +1277,8 @@ export const unhandledWakes = (sql: SqlClient.SqlClient, botThreadId?: ThreadId)
         occurrenceId: row.occurrence_id,
         wakeId: row.wake_id ?? `routine-wake:${row.occurrence_id}`,
         botThreadId: ThreadId.make(row.bot_thread_id),
-        countsAsTold: row.counts_as_told === 1,
       })),
     ),
-  );
-
-export const tellAgain = (sql: SqlClient.SqlClient, occurrenceId: string, at: string) =>
-  sql.withTransaction(
-    Effect.gen(function* () {
-      const [routine] = yield* sql<{ task_id: string }>`
-        UPDATE nuko_routines
-        SET last_heartbeat_hash = NULL, last_attention_sig = NULL, last_attention_at = NULL
-        WHERE EXISTS (
-          SELECT 1 FROM nuko_routine_runs AS runs
-          WHERE runs.occurrence_id = ${occurrenceId} AND runs.task_id = nuko_routines.task_id
-            AND (nuko_routines.last_attention_at = runs.settled_at
-              OR nuko_routines.last_result_started_at = runs.started_at)
-        )
-        RETURNING task_id
-      `;
-      if (routine === undefined) return;
-      yield* settleRoutinePreCheckSnapshot(sql, {
-        taskId: routine.task_id,
-        occurrenceId,
-        resultKind: "failed",
-        settledAt: at,
-      });
-    }),
   );
 
 /**
@@ -1327,6 +1295,37 @@ export const markHandled = (
     WHERE occurrence_id = ${wake.occurrenceId} AND handled_at IS NULL
       AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${wake.wakeId}
   `.pipe(Effect.asVoid);
+
+export const tellAgain = (
+  sql: SqlClient.SqlClient,
+  wake: { readonly occurrenceId: string; readonly wakeId: string },
+  at: string,
+) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      const [run] = yield* sql<{ task_id: string; started_at: string; settled_at: string | null }>`
+        UPDATE nuko_routine_runs SET wake_state = 'dropped'
+        WHERE occurrence_id = ${wake.occurrenceId} AND wake_state = 'sent' AND handled_at IS NULL
+          AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${wake.wakeId}
+        RETURNING task_id, started_at, settled_at
+      `;
+      if (run === undefined) return;
+      const [routine] = yield* sql`
+        UPDATE nuko_routines
+        SET last_heartbeat_hash = NULL, last_attention_sig = NULL, last_attention_at = NULL
+        WHERE task_id = ${run.task_id}
+          AND (last_attention_at = ${run.settled_at} OR last_result_started_at = ${run.started_at})
+        RETURNING task_id
+      `;
+      if (routine === undefined) return;
+      yield* settleRoutinePreCheckSnapshot(sql, {
+        taskId: run.task_id,
+        occurrenceId: wake.occurrenceId,
+        resultKind: "failed",
+        settledAt: at,
+      });
+    }),
+  );
 
 export const recentRunThreadIds = (sql: SqlClient.SqlClient, since: string) =>
   sql<{ thread_id: string }>`

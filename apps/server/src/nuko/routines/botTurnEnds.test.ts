@@ -53,6 +53,7 @@ const told = (world: World) => world.sent.filter(({ text }) => text.includes(FIN
 it.effect.each([
   ["completed", 1],
   ["failed", 2],
+  ["never started because its provider did not open", 2],
   ["failed, then its backup model completed it", 1],
   ["was cut by a restart and never went on", 2],
   ["was cut by a restart and failed when it went on", 2],
@@ -76,7 +77,17 @@ it.effect.each([
 
         const turn = startTurnOnWake(world);
         if (how === "completed" || how === "failed") yield* endBotTurn(world, how);
-        else if (how === "failed, then its backup model completed it") {
+        else if (how === "never started because its provider did not open") {
+          turn.startedAt = null;
+          world.finishRun(botId, "failed", null).completedAt = yield* DateTime.now;
+          yield* world.domainEventsStarted;
+          yield* world.deliverDomainEvent({
+            type: "run.updated",
+            threadId: botId,
+            payload: turn,
+          } as never);
+          yield* TestClock.adjust("3 minutes");
+        } else if (how === "failed, then its backup model completed it") {
           yield* endBotTurn(world, "failed");
           yield* TestClock.adjust("30 seconds");
           world.startReportRun(botId, { kind: "system" }).manualContinuationOfRunId = turn.id;

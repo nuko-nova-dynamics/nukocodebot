@@ -1071,9 +1071,13 @@ const make = Effect.gen(function* () {
   ) {
     const outcome = runOutcome(run);
     if (outcome === "completed") return "handled" as const;
-    const isOver = outcome === "failed" || outcome === "interrupted" || outcome === "cancelled";
     const takenBackFromTheQueue = run.startedAt === null && nukoContinues(run) === undefined;
-    if (!isOver || takenBackFromTheQueue) return "open" as const;
+    if (
+      outcome !== "failed" &&
+      outcome !== "interrupted" &&
+      (outcome !== "cancelled" || takenBackFromTheQueue)
+    )
+      return "open" as const;
     const end = yield* continuationEnd(botThreadId, run.id, outcome);
     if (end.state === "waiting") return "undecided" as const;
     if (end.outcome === "completed" || end.outcome === "cancelled") return "handled" as const;
@@ -1097,10 +1101,10 @@ const make = Effect.gen(function* () {
     let undecided = false;
     for (const wake of wakes) {
       const last = lastOfTurn(startedBy.get(wake.wakeId), continuedBy);
-      if (last === undefined || (last.status === "failed" && !wake.countsAsTold)) continue;
+      if (last === undefined) continue;
       const end = yield* turnEnd(botThreadId, last, DateTime.toEpochMillis(now));
       if (end === "undecided") undecided = true;
-      if (end === "unfinished" && wake.countsAsTold) yield* tellAgain(sql, wake.occurrenceId, at);
+      if (end === "unfinished") yield* tellAgain(sql, wake, at);
       if (end !== "handled") continue;
       yield* markHandled(sql, wake, at);
       marked = true;
@@ -2535,7 +2539,7 @@ const make = Effect.gen(function* () {
                   runId: event.payload.id,
                   outcome,
                 }).pipe(Effect.asVoid)
-              : Effect.void,
+              : settleHandledWakes(event.threadId).pipe(Effect.ignoreCause({ log: true })),
           ),
         );
       }
