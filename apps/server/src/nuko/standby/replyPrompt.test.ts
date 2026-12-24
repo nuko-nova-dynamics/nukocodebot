@@ -7,6 +7,7 @@ import { copyRoutine } from "./copyRoutine.ts";
 import type { HomeCopyRow } from "./copyStore.ts";
 import { applyProbe, canAnswerFromStandby, heardHome, initialContact } from "./homeContact.ts";
 import { homeStandbyStatus } from "./homeStatus.ts";
+import { tagPreferenceLines } from "../constitution/lineage.ts";
 import { CopyAnswer, type CopyRequest } from "./peerCopy.ts";
 import { isStandbyGatewayFailure } from "./peerRoute.ts";
 import { swapNukoOwner } from "../owner.ts";
@@ -45,6 +46,21 @@ it("answers the owner by name from standby", () => {
   assert.include(sam, "Follow Sam's current request within the stated limits.");
   assert.include(sam, 'Sam’s current message: "hi"');
   assert.notInclude(sam, "Alex");
+});
+
+it("tells the stand-in which copied lines are Alex's and which the Bot saved", () => {
+  const restore = swapNukoOwner(TEST_OWNER);
+  const preferences = tagPreferenceLines([
+    { text: "- Send the menu at noon.", byOwner: true },
+    { text: "- Buy soil.", byOwner: false },
+    { text: `- Label ${"seed ".repeat(4_000)}trays.`, byOwner: true },
+  ]);
+  const prompt = standbyReplyPrompt({ ...copy(), preferences }, [], "hi", [], false);
+  restore();
+  assert.include(prompt, "- [Alex] Send the menu at noon.\\n- [Bot-saved] Buy soil.");
+  assert.include(prompt, "seed trays.");
+  assert.include(prompt, "one tagged [Bot-saved] you saved without his approval");
+  assert.notInclude(prompt, "Owner's copied instructions");
 });
 
 it("exposes homeOnlyTools and bounded cachedOpenWork as reference data and blocks newline injection", () => {

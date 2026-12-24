@@ -20,6 +20,7 @@ import {
   type AttestationSource,
   type AttestedRuleRecord,
   type AttestedRuleScope,
+  carriesText,
   clipRuleEntry,
   extractPreferenceRules,
   isRuleLine,
@@ -31,6 +32,8 @@ import {
   MAX_BUNDLE_TOMBSTONES,
   MAX_LINEAGE_HOP,
   mergeTaskGrants,
+  type PreferenceLine,
+  preferenceTextLines,
   ruleIdFor,
   tombstonesForBundle,
   ruleKey,
@@ -54,7 +57,14 @@ export interface ConstitutionStoreOptions {
   readonly sql?: SqlClient.SqlClient | undefined;
   readonly baseDir?: string | undefined;
   readonly signingKey?: Buffer | undefined;
-  readonly readPreferences?: ((botThreadId: ThreadId) => string) | undefined;
+  readonly readPreferences?: ((botThreadId: ThreadId) => string | null) | undefined;
+}
+
+export interface PreferenceDifference {
+  readonly botSaved: number;
+  readonly gone: number;
+  readonly retired: number;
+  readonly unreadable: boolean;
 }
 
 export interface ConstitutionStore {
@@ -89,12 +99,20 @@ export interface ConstitutionStore {
     readonly forAllBots: boolean;
     readonly onCommitInTransaction?: Effect.Effect<void, SqlError.SqlError> | undefined;
   }) => Effect.Effect<void, SqlError.SqlError>;
-  /** Before a Bot edits preferences.md itself, keep the pre-edit text as the attested snapshot. */
+  /** Without a record yet, record the text as attested only if the owner created the Bot with it. */
   readonly freezeAttestedPreferencesIfUnset: (
     botThreadId: ThreadId,
     preEditText: string,
   ) => Effect.Effect<void, SqlError.SqlError>;
+  readonly pinUnrecordedPreferences: (
+    botThreadId: ThreadId,
+  ) => Effect.Effect<void, SqlError.SqlError>;
+  readonly readPreferenceLines: (
+    botThreadId: ThreadId,
+    file?: string | null,
+  ) => ReadonlyArray<PreferenceLine>;
   readonly readAttestedPreferences: (botThreadId: ThreadId) => string;
+  readonly comparePreferences: (botThreadId: ThreadId) => PreferenceDifference;
   readonly listActiveSharedRules: () => ReadonlyArray<LineageRuleEntry>;
   /** The newest tombstones (shared, plus this Bot's), capped at the lineage bundle limit. */
   readonly listTombstones: (
@@ -340,9 +358,9 @@ function makeInternalConstitutionStore(
     for (const [id, stored] of entries) bundles.set(id, stored);
   });
 
-  const readDiskPreferences = (botThreadId: ThreadId): string => {
+  const readDiskPreferences = (botThreadId: ThreadId): string | null => {
     if (options.readPreferences !== undefined) return options.readPreferences(botThreadId);
-    if (baseDir === undefined) return "";
+    if (baseDir === undefined) return null;
     try {
       return NodeFS.readFileSync(
         NodePath.join(
@@ -352,8 +370,10 @@ function makeInternalConstitutionStore(
         ),
         "utf8",
       );
-    } catch {
-      return "";
+    } catch (error) {
+      const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+      const approved = attestedPreferences.get(botThreadId) ?? "";
+      return missing && approved.trim() === "" ? "" : null;
     }
   };
 
@@ -380,15 +400,46 @@ function makeInternalConstitutionStore(
     return false;
   };
 
-  /** The attested snapshot (or disk, before any Bot edit) without retired lines. */
+  const readPreferenceLines = (
+    botThreadId: ThreadId,
+    file = readDiskPreferences(botThreadId),
+  ): ReadonlyArray<PreferenceLine> => {
+    const attested = attestedPreferences.get(botThreadId) ?? "";
+    const approved = new Set(preferenceTextLines(attested).map(ruleKey));
+    return preferenceTextLines(file ?? attested)
+      .filter((text) => !isRuleLine(text) || !isTombstonedRule(text))
+      .map((text) => ({
+        text,
+        byOwner: approved.has(ruleKey(text)) && !isTombstonedRule(text, botThreadId),
+      }));
+  };
+
+  /** The current preferences.md lines the owner attested, without retired lines. */
   const readAttestedPreferences = (botThreadId: ThreadId): string => {
-    const raw = attestedPreferences.get(botThreadId) ?? readDiskPreferences(botThreadId);
-    const kept = raw
-      .split(/\r?\n/u)
-      .filter((line) => !isRuleLine(line) || !isTombstonedRule(line, botThreadId))
+    const kept = readPreferenceLines(botThreadId)
+      .filter(({ text, byOwner }) => byOwner || text.trim() === "")
+      .map(({ text }) => text)
       .join("\n")
       .trim();
     return kept === "" ? "" : `${kept}\n`;
+  };
+
+  const comparePreferences = (botThreadId: ThreadId): PreferenceDifference => {
+    const keys = (text: string) => [
+      ...new Set(preferenceTextLines(text).filter(carriesText).map(ruleKey)),
+    ];
+    const file = readDiskPreferences(botThreadId);
+    if (file === null) return { botSaved: 0, gone: 0, retired: 0, unreadable: true };
+    const attested = attestedPreferences.get(botThreadId) ?? "";
+    const approved = keys(attested).filter((rule) => !isTombstonedRule(rule));
+    const current = keys(file);
+    const live = current.filter((rule) => !isTombstonedRule(rule));
+    return {
+      botSaved: live.filter((rule) => !approved.includes(rule)).length,
+      gone: approved.filter((rule) => !live.includes(rule)).length,
+      retired: current.length - live.length,
+      unreadable: false,
+    };
   };
 
   const listActiveSharedRules = (): ReadonlyArray<LineageRuleEntry> =>
@@ -613,11 +664,8 @@ function makeInternalConstitutionStore(
     input,
   ) => {
     const { removed, added } = lineDiff(lines(input.baseText), lines(input.proposedText));
-    const attested = attestedPreferences.get(input.botThreadId);
-    const applied =
-      attested === undefined
-        ? { nextText: input.proposedText, removedAttested: [] }
-        : applyCardDiff(attested, removed, added, input.proposedText);
+    const attested = attestedPreferences.get(input.botThreadId) ?? "";
+    const applied = applyCardDiff(attested, removed, added, input.proposedText);
     return attestPreferences({
       botThreadId: input.botThreadId,
       nextText: applied.nextText,
@@ -629,14 +677,57 @@ function makeInternalConstitutionStore(
     });
   };
 
+  const instructionsAuthor = Effect.fn("NukoConstitution.instructionsAuthor")(function* (
+    botThreadId: ThreadId,
+  ) {
+    if (sql === undefined) return undefined;
+    const [created] = yield* sql<{
+      readonly command_id: string | null;
+      readonly reports_to: string | null;
+      readonly started_blank: number | null;
+    }>`
+      SELECT command_id,
+        json_extract(payload_json, '$.botConfig.reportsTo') AS reports_to,
+        json_extract(payload_json, '$.botConfig.greets') AS started_blank
+      FROM orchestration_events
+      WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+        AND event_type = 'thread.created' AND stream_id = ${botThreadId}
+      ORDER BY sequence LIMIT 1
+    `;
+    if (created === undefined) return undefined;
+    if (created.reports_to !== null) return "bot" as const;
+    return created.command_id?.startsWith("bot-create:") === true && created.started_blank !== 1
+      ? ("owner" as const)
+      : undefined;
+  });
+
   const freezeAttestedPreferencesIfUnset: ConstitutionStore["freezeAttestedPreferencesIfUnset"] =
     Effect.fn("NukoConstitution.freezeAttestedPreferencesIfUnset")(
       function* (botThreadId, preEditText) {
         if (attestedPreferences.has(botThreadId)) return;
-        yield* persistPreferences(botThreadId, preEditText, yield* Clock.currentTimeMillis);
-        attestedPreferences.set(botThreadId, preEditText);
+        const author = preEditText.trim() === "" ? "bot" : yield* instructionsAuthor(botThreadId);
+        if (author === undefined) return;
+        const approved = author === "owner" ? preEditText : "";
+        const nowMs = yield* Clock.currentTimeMillis;
+        yield* write(
+          (db) => db`
+          INSERT INTO nuko_attested_preferences (bot_thread_id, text, updated_at_ms)
+          VALUES (${botThreadId}, ${approved}, ${nowMs})
+          ON CONFLICT (bot_thread_id) DO NOTHING
+        `,
+        );
+        if (!attestedPreferences.has(botThreadId)) attestedPreferences.set(botThreadId, approved);
       },
     );
+
+  const pinUnrecordedPreferences: ConstitutionStore["pinUnrecordedPreferences"] = (botThreadId) =>
+    Effect.suspend(() => {
+      if (attestedPreferences.has(botThreadId)) return Effect.void;
+      const current = readDiskPreferences(botThreadId);
+      return current === null
+        ? Effect.void
+        : freezeAttestedPreferencesIfUnset(botThreadId, current);
+    });
 
   /**
    * Adds the current shared rules and strips every rule a tombstone retires: local ones for the
@@ -965,7 +1056,10 @@ function makeInternalConstitutionStore(
     attestPreferencesSnapshot,
     commitInstructionCardApproval,
     freezeAttestedPreferencesIfUnset,
+    pinUnrecordedPreferences,
+    readPreferenceLines,
     readAttestedPreferences,
+    comparePreferences,
     listActiveSharedRules,
     listTombstones: (botThreadId) => allTombstones(botThreadId).slice(0, MAX_BUNDLE_TOMBSTONES),
     isAttestedSharedRule,
