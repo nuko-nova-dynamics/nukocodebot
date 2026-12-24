@@ -36,12 +36,23 @@ describe("a decision held in its row", () => {
       thread: { environmentId, threadId: ThreadId.make("worker") },
       requestId: older,
     });
-    expect(heldApproval(request!, { approvals: [erase, migrate] })).toBe(migrate);
+    expect(heldApproval(request!, { approvals: [erase, migrate], userInputs: [] })).toBe(migrate);
+  });
+
+  it("is not answered here when this phone does not hold the thread that waits", () => {
+    const work = {
+      id: "work",
+      title: "Release",
+      thread: { environmentId: EnvironmentId.make("mac"), threadId: ThreadId.make("worker") },
+    };
+    const unreached = waiting(newer, { requestId: older, worker: null, work });
+    expect(holdDecision(unreached).request).toBeNull();
   });
 
   it("is gone once answered, and never becomes the next request", () => {
     const { request } = holdDecision(waiting(newer, { requestId: older }));
-    expect(heldApproval(request!, { approvals: [erase] })).toBe("gone");
+    expect(heldApproval(request!, { approvals: [erase], userInputs: [] })).toBe("gone");
+    expect(heldApproval(request!, { approvals: [erase], userInputs: [migrate] })).toBe("prompt");
     expect(heldApproval(request!, null)).toBe("loading");
   });
 

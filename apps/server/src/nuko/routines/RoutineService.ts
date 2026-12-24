@@ -35,6 +35,7 @@ import {
   type ScheduledTaskUpsertSchedule,
   ThreadId,
 } from "@t3tools/contracts";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -113,6 +114,7 @@ import {
 } from "./dreamFallback.ts";
 import { nukoOwner, renderOwnerText } from "../owner.ts";
 import { NukoRestartPause } from "../restartPause.ts";
+import { keepEventsAcceptedBefore } from "./acceptedEvents.ts";
 import {
   forgetHandledEvents,
   routinesWithWaitingEvents,
@@ -279,6 +281,7 @@ export class RoutineService extends Context.Service<
       readonly runId: RunId;
       readonly outcome: "completed" | "failed" | "interrupted" | "cancelled";
     }) => Effect.Effect<boolean>;
+    readonly awaitsResult: (threadId: ThreadId) => Effect.Effect<boolean>;
     /** Finishes what a restart interrupted, and lines routines up with their Bots and projects. */
     readonly reconcile: () => Effect.Effect<void>;
   }
@@ -345,6 +348,7 @@ const make = Effect.gen(function* () {
   const postToOwner = yield* makePostToOwner;
   const serviceScope = yield* Effect.scope;
   const events = yield* RoutineEvents.RoutineEvents;
+  const serverStartedAt = DateTime.formatIso(yield* DateTime.now);
   const random = yield* SecureRandom.SecureRandom;
   const maintenance = Option.all({
     config: yield* Effect.serviceOption(ServerConfig.ServerConfig),
@@ -357,6 +361,7 @@ const make = Effect.gen(function* () {
 
   const continuationEnd = yield* makeRestartContinuationEnd;
   const restartPaused = yield* NukoRestartPause;
+  const reportTurns = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   yield* ensureRoutineTables(sql);
   yield* ensureAwayState(sql, DateTime.formatIso(yield* DateTime.now)).pipe(Effect.ignore);
   yield* ensureDreamTable(sql);
@@ -1212,6 +1217,8 @@ const make = Effect.gen(function* () {
         );
       return;
     }
+    const reportTurnOnItsWay = () => reportTurns.settled?.(threadId) !== undefined;
+    const onItsWayBeforeTheRead = reportTurnOnItsWay();
     const shellOutcome = yield* ReadOutcome.fromNullable(
       Effect.suspend(() => threads.getThreadShell(threadId)),
       awaitLaterTurns
@@ -1235,7 +1242,9 @@ const make = Effect.gen(function* () {
       shell !== null &&
       shell.deletedAt === null &&
       shell.archivedAt === null &&
-      ((shell.activeRunId != null && shell.activeRunId !== run.id) ||
+      (onItsWayBeforeTheRead ||
+        reportTurnOnItsWay() ||
+        (shell.activeRunId != null && shell.activeRunId !== run.id) ||
         (shell.pendingBackgroundTasks ?? []).some(
           (task) => task.awaited === true || !isPullRequestWatchTask(task),
         ))
@@ -1705,6 +1714,16 @@ const make = Effect.gen(function* () {
           ),
         ),
       ),
+  );
+
+  const awaitsResult: RoutineService["Service"]["awaitsResult"] = Effect.fn(
+    "RoutineService.awaitsResult",
+  )(
+    function* (threadId) {
+      const state = (yield* findOccurrenceByThread(sql, threadId))?.state;
+      return state === "launching" || state === "running";
+    },
+    Effect.orElseSucceed(() => true),
   );
 
   const isExpiredOneTimeTask = (task: Pick<ScheduledTask, "schedule">, nowMs: number): boolean => {
@@ -2345,6 +2364,7 @@ const make = Effect.gen(function* () {
     );
 
   const runWaitingEvents = Effect.fn("RoutineService.runWaitingEvents")(function* () {
+    yield* keepEventsAcceptedBefore(sql, serverStartedAt);
     yield* forgetHandledEvents(sql);
     if (yield* restartPaused) return;
     yield* Effect.forEach(
@@ -2464,6 +2484,7 @@ const make = Effect.gen(function* () {
     recordUserActivity,
     checkAwayPause,
     handleRunSettled,
+    awaitsResult,
     reconcile,
   });
 });

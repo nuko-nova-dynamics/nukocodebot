@@ -527,7 +527,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     if (options?.durable === true) {
       return yield* send.stage(group, [episode]);
     }
-    yield* send(group, [episode]);
+    yield* send(group, [episode], "lost");
     return true;
   });
 

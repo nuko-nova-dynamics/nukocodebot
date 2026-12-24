@@ -3,6 +3,7 @@ import { isBotChatMessage, MessageId, ProjectId, RunId, ThreadId } from "@t3tool
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -16,7 +17,7 @@ import { nukoLaterNotices } from "../wakeNews.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
 import { decorateBots } from "../routines/routineWakes.ts";
 import * as CheckBackService from "./CheckBackService.ts";
-import { nukoBotCheckBackAction } from "./tool.ts";
+import { NukoBotCheckBack, nukoBotCheckBackAction } from "./tool.ts";
 import { CheckBackProbes } from "./until.ts";
 
 const botId = ThreadId.make("bot-checkback-1");
@@ -226,6 +227,8 @@ const makeWorld = () => {
   return { state, sent, deliveredByThread, run };
 };
 
+const decodeCheckBack = Schema.decodeEffect(NukoBotCheckBack.parametersSchema);
+
 it.effect("fires at most once when due and never fires before runAt", () => {
   const world = makeWorld();
   return world.run(
@@ -255,6 +258,26 @@ it.effect("fires at most once when due and never fires before runAt", () => {
       // Repeated polls never re-send.
       yield* service.pollDue();
       assert.lengthOf(world.sent, 1);
+    }),
+  );
+});
+
+it.effect("a 2,000-character note reaches the Bot whole when it wakes", () => {
+  const world = makeWorld();
+  return world.run(
+    Effect.gen(function* () {
+      const service = yield* CheckBackService.CheckBackService;
+      yield* TestClock.adjust("1 second");
+      const note = `${"Look at the deploy again. ".repeat(76)}Then tell the web Bot.`;
+      const sent = yield* decodeCheckBack({
+        action: "schedule",
+        delayMinutes: 5,
+        note: note.padEnd(2_000, "."),
+      });
+      yield* nukoBotCheckBackAction(sent);
+      yield* TestClock.adjust("5 minutes");
+      yield* service.pollDue();
+      assert.include(world.sent[0]!.text, note.padEnd(2_000, "."));
     }),
   );
 });
@@ -913,6 +936,7 @@ it.effect(
         Layer.mergeAll(
           Layer.mock(RoutineService.RoutineService)({
             handleRunSettled: () => Effect.succeed(false),
+            awaitsResult: () => Effect.succeed(false),
           }),
           Layer.mock(ProjectionStoreV2)({
             findThread: (id) =>

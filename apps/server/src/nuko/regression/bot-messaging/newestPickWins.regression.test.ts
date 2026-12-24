@@ -73,6 +73,17 @@ const switchesProvider = [
   Story.succeed(Provider.unloadThread),
 ];
 const goesToItsBackup = [
+  Story.perform(
+    "the Bot has a backup",
+    Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
+      dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:has-backup"),
+        threadId: bot,
+        nukoBotChain: { backupModel: model("backup", "claudeAgent").modelSelection },
+      }),
+    ),
+  ),
   Story.emit(Provider.turnFailed(bot, { message: "Connection lost", class: "transport_error" })),
   Story.perform(
     "the Bot goes on with its backup",

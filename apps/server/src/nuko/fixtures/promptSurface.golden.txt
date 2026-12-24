@@ -7676,7 +7676,8 @@ Check the login screen.
           "never",
           "running",
           "succeeded",
-          "failed"
+          "failed",
+          "skipped"
         ]
       },
       "lastResult": {
@@ -8056,7 +8057,8 @@ Check the login screen.
           "never",
           "running",
           "succeeded",
-          "failed"
+          "failed",
+          "skipped"
         ]
       },
       "lastResult": {
@@ -8260,7 +8262,7 @@ Check the login screen.
       },
       "note": {
         "type": "string",
-        "maxLength": 500,
+        "maxLength": 2000,
         "description": "schedule: brief note reminding yourself what to check when you wake."
       },
       "until": {

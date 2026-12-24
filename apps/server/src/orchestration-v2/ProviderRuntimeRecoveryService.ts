@@ -1,5 +1,6 @@
-import { nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
+import { nukoIsPluginUserInput, nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
 import {
+  nukoResendsUnstartedBotRun,
   nukoShouldAutoResendUnstartedBotRun,
   nukoShouldHoldQueuedBotRunOnRestart,
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
@@ -7,6 +8,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   isProviderNativeSubagentThread,
+  nukoIsBot, // nuko:
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type RunAttemptId,
@@ -51,6 +53,7 @@ import {
   neverStarted,
 } from "./RestartBackgroundNote.ts";
 import { NUKO_LOST_WORK_REASONS, nukoLostWorkNotice } from "../nuko/lostWork.ts"; // nuko:
+import { nukoBotReplyEffect } from "../nuko/botChat/replyToSender.ts"; // nuko:
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
   "ProviderRuntimeRecoveryError",
@@ -212,7 +215,10 @@ export const make = Effect.gen(function* () {
    * one of its attempts proves the prompt arrived. Recovery treats the others as never started.
    */
   const rewindUnacceptedRuns = Effect.fn("ProviderRuntimeRecoveryService.rewindUnacceptedRuns")(
-    function* (projection: ProjectionStore.ProjectionRuntimeRecoveryState) {
+    function* (
+      projection: ProjectionStore.ProjectionRuntimeRecoveryState,
+      continueAfterRestart: boolean, // nuko:
+    ) {
       const runIdByAttempt = new Map(
         projection.runs.flatMap((run) =>
           (run.status === "running" || (run.status === "starting" && run.startedAt !== null)) &&
@@ -232,8 +238,19 @@ export const make = Effect.gen(function* () {
       };
       accept(projection.providerTurns);
       if (unaccepted.size === 0) return projection;
+      // nuko: a message that stopped a Bot's turn to join it never arrived with the turn it stopped.
+      const nukoStoppedToJoin = new Set(
+        nukoShouldAutoResendUnstartedBotRun(projection.thread, continueAfterRestart)
+          ? projection.attempts.flatMap((attempt) =>
+              attempt.reason === "steering_restart" && runIdByAttempt.has(attempt.id)
+                ? [attempt.runId]
+                : [],
+            )
+          : [],
+      );
       for (const attempt of projection.attempts) {
-        if (unaccepted.has(attempt.runId)) runIdByAttempt.set(attempt.id, attempt.runId);
+        if (unaccepted.has(attempt.runId) && !nukoStoppedToJoin.has(attempt.runId))
+          runIdByAttempt.set(attempt.id, attempt.runId);
       }
       // The recovery projection omits ended provider turns, such as one a steer replaced.
       accept(
@@ -271,7 +288,7 @@ export const make = Effect.gen(function* () {
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
     ) {
       const now = yield* DateTime.now;
-      const projection = yield* rewindUnacceptedRuns(stored);
+      const projection = yield* rewindUnacceptedRuns(stored, continueAfterRestart); // nuko:
       let runs = [] as Array<OrchestrationV2ThreadProjection["runs"][number]>;
       for (const run of nonterminalRuns(projection)) {
         if (run.status === "waiting") {
@@ -312,6 +329,7 @@ export const make = Effect.gen(function* () {
         return (
           request.kind === "user_input" &&
           request.responseCapability.type === "live" &&
+          !nukoIsPluginUserInput(request.nativeRequestRef ?? item?.nativeItemRef) && // nuko:
           item?.nodeId === request.nodeId &&
           item.questions.length > 0 &&
           item.questions.every((question) => question.question.trim().length > 0) &&
@@ -329,7 +347,12 @@ export const make = Effect.gen(function* () {
       );
       const messageRequestIds = new Set(messageRequests.map((request) => request.id));
       const messageRequestNodeIds = new Set(messageRequests.map((request) => request.nodeId));
-      const requests = pendingRequests.filter((request) => !messageRequestIds.has(request.id));
+      // nuko: only a startup ends the requests a stop cut off, so a planned stop and a crash read the
+      // same and the lapse counts from when the server is back to tell of it.
+      const requests =
+        trigger === "startup"
+          ? pendingRequests.filter((request) => !messageRequestIds.has(request.id))
+          : [];
       // Delegated task rows, items and nodes stay open: the child settles them.
       const delegatedTaskNodeIds = new Set<string>([
         ...(projection.subagents ?? []).filter(isAppOwnedDelegation).map((subagent) => subagent.id),
@@ -457,9 +480,12 @@ export const make = Effect.gen(function* () {
       ); // nuko:
       const resendCandidates = continueAfterRestart
         ? unstartedRuns.filter((run) => {
+            // nuko: a Bot's saved message the provider never accepted is sent again.
+            if (autoResendBotUser)
+              return nukoResendsUnstartedBotRun(
+                queuedMessages.find((message) => message.id === run.userMessageId),
+              );
             if (retryableMessageIds.has(run.userMessageId)) {
-              // nuko: a Bot's saved user message the provider never accepted is sent again.
-              if (autoResendBotUser) return true;
               // Only the first send, before even a speculative start that recovery rewound.
               return (
                 run.ordinal === 1 &&
@@ -557,6 +583,12 @@ export const make = Effect.gen(function* () {
             (run) => retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run),
           );
       const keptRuns = [...retryableRuns, ...resentRuns];
+      // nuko: the turn a resent message stopped ends here; the run itself goes on.
+      const nukoStoppedTurns = resentRuns.filter((run) =>
+        projection.attempts.some(
+          (attempt) => attempt.runId === run.id && attempt.id !== run.activeAttemptId,
+        ),
+      );
       for (const run of keptRuns) {
         for (const attempt of projection.attempts.filter(
           (candidate) => candidate.id === run.activeAttemptId && candidate.status === "running",
@@ -750,10 +782,10 @@ export const make = Effect.gen(function* () {
           occurredAt: now,
           payload: {
             ...request,
-            status: trigger === "startup" ? "expired" : "cancelled",
+            status: "expired", // nuko:
             responseCapability: {
               type: "not_resumable",
-              reason: `The server ${trigger === "startup" ? "restarted" : "shut down"} before this runtime request was resolved.`,
+              reason: "The server restarted before this runtime request was resolved.",
             },
             resolvedAt: now,
           },
@@ -789,7 +821,8 @@ export const make = Effect.gen(function* () {
           });
         }
       }
-      for (const run of runs) {
+      for (const run of [...runs, ...nukoStoppedTurns]) {
+        const nukoGoesOn = nukoStoppedTurns.includes(run); // nuko:
         // A cancelled run is skipped by the next send. Keep an unbound worktree setup
         // retryable like Stop does, or that send would start in the project checkout.
         const status =
@@ -798,18 +831,20 @@ export const make = Effect.gen(function* () {
           projection.thread.worktreePath === null
             ? "interrupted"
             : "cancelled";
-        events.push({
-          id: yield* allocateEventId(),
-          type: "run.updated",
-          threadId: projection.thread.id,
-          runId: run.id,
-          providerInstanceId: run.providerInstanceId,
-          occurredAt: now,
-          payload: { ...run, status, queuePosition: null, completedAt: now },
-        });
+        if (!nukoGoesOn)
+          events.push({
+            id: yield* allocateEventId(),
+            type: "run.updated",
+            threadId: projection.thread.id,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: { ...run, status, queuePosition: null, completedAt: now },
+          });
         for (const attempt of projection.attempts.filter(
           (candidate) =>
             candidate.runId === run.id &&
+            !(nukoGoesOn && candidate.id === run.activeAttemptId) && // nuko:
             (candidate.status === "pending" || candidate.status === "running"),
         )) {
           events.push({
@@ -826,6 +861,7 @@ export const make = Effect.gen(function* () {
         for (const node of projection.nodes.filter(
           (candidate) =>
             candidate.runId === run.id &&
+            !(nukoGoesOn && candidate.id === run.rootNodeId) && // nuko:
             !messageRequestNodeIds.has(candidate.id) &&
             !delegatedTaskNodeIds.has(candidate.id) &&
             (candidate.status === "pending" ||
@@ -879,6 +915,7 @@ export const make = Effect.gen(function* () {
         for (const item of projection.turnItems.filter(
           (candidate) =>
             candidate.runId === run.id &&
+            !(nukoGoesOn && candidate.type === "user_message") && // nuko:
             !unsentResumePromptIds.has(candidate.id) &&
             (candidate.nodeId === null || !messageRequestNodeIds.has(candidate.nodeId)) &&
             !isAppOwnedDelegationItem(candidate) &&
@@ -919,7 +956,7 @@ export const make = Effect.gen(function* () {
           });
         }
         // Queued runs and unsent resumes leave no visible turn behind, so there is nothing to explain.
-        if (run.status === "queued" || unsentResumeRunIds.includes(run.id)) continue;
+        if (nukoGoesOn || run.status === "queued" || unsentResumeRunIds.includes(run.id)) continue; // nuko:
         events.push({
           id: yield* allocateEventId(),
           type: "turn-item.updated",
@@ -983,7 +1020,9 @@ export const make = Effect.gen(function* () {
           payload: { ...task, completionWake: "always", updatedAt: now },
         });
       }
-      const recoveredNonterminalRunIds = new Set(runs.map((run) => run.id));
+      const recoveredNonterminalRunIds = new Set(
+        [...runs, ...nukoStoppedTurns].map((run) => run.id), // nuko:
+      );
       // Past this point nothing belongs to a run this pass cut: the rest ends leftover state.
       const cutRunEventCount = events.length;
       const cancelledStaleNodeIds = new Set<string>();
@@ -1177,6 +1216,23 @@ export const make = Effect.gen(function* () {
             },
           ]
         : [];
+      // nuko: a Bot's cut turn that nothing resumes shows the owner which messages it left open.
+      if (nukoIsBot(projection.thread))
+        for (const run of runs) {
+          if (run.id === continuationRun?.id) continue;
+          const planned = yield* outbox.get(`effect:restart-continuation:${run.id}`).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "reconcile",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          );
+          if (Option.isNone(planned))
+            effects.push(nukoBotReplyEffect({ runId: run.id, threadId: projection.thread.id }));
+        }
       for (const loss of recordedLosses) {
         // A planned stop queues the continuation before it reconciles.
         const queued = yield* outbox.get(`effect:restart-continuation:${loss.run.id}`).pipe(
@@ -1207,20 +1263,20 @@ export const make = Effect.gen(function* () {
       ).length;
       let retiredEffects: number;
       let cancelledEffectIds: ReadonlyArray<string> = [];
-      yield* nukoReconcilePluginUserInputs({
-        threadId: projection.thread.id,
-        fallbackProviderInstanceId: projection.thread.providerInstanceId,
-        pendingRequests,
-        questionItems,
-        nodes: projection.nodes,
-        closedRequests: requests,
-        events,
-        trigger,
-        now,
-        allocateEventId,
-        resolveProviderInstanceId: (item) =>
-          resolveStaleBackgroundItemProviderInstanceId(item, projection),
-      }); // nuko:
+      if (trigger === "startup")
+        yield* nukoReconcilePluginUserInputs({
+          threadId: projection.thread.id,
+          fallbackProviderInstanceId: projection.thread.providerInstanceId,
+          pendingRequests,
+          questionItems,
+          nodes: projection.nodes,
+          closedRequests: requests,
+          events,
+          now,
+          allocateEventId,
+          resolveProviderInstanceId: (item) =>
+            resolveStaleBackgroundItemProviderInstanceId(item, projection),
+        }); // nuko:
       if (events.length === 0) {
         const retiredEffectIds = yield* outbox
           .cancelUnsettled({
@@ -1415,7 +1471,7 @@ export const make = Effect.gen(function* () {
           )
             return;
           const run = restartContinuationRun(
-            yield* rewindUnacceptedRuns(projection),
+            yield* rewindUnacceptedRuns(projection, true), // nuko:
             yield* DateTime.now,
           );
           if (!run) return;
