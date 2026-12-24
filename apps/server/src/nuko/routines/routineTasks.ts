@@ -429,7 +429,9 @@ export const routineLaunches = Layer.effect(
       if (yield* managedFolders.isScratchProject(input.projectId)) return null;
       const project = yield* projects
         .getById(input.projectId)
-        .pipe(Effect.mapError((cause) => new RoutineOwnerUnreadableError({ what: "project", cause })));
+        .pipe(
+          Effect.mapError((cause) => new RoutineOwnerUnreadableError({ what: "project", cause })),
+        );
       if (Option.isNone(project)) return "The routine's project was deleted.";
       return null;
     });
