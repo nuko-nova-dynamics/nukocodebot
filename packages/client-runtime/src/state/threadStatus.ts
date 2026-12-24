@@ -26,6 +26,7 @@ export type ThreadListStatusInput = Pick<
   | "blockedOnThreadWait"
   | "connectionPhase"
   | "remoteWorking"
+  | "waitingForBot"
   | "restingSince" // nuko:
 > & {
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
@@ -89,6 +90,7 @@ export function resolveThreadRequest(thread: ThreadListStatusInput) {
 export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadListStatus {
   const request = resolveThreadRequest(thread);
   if (request) return request;
+  if (thread.waitingForBot !== undefined) return "waiting"; // nuko:
   if (thread.restingSince != null) return "ready"; // nuko:
   const connectionStatus = resolveThreadConnectionStatus(thread);
   if (connectionStatus !== null) return connectionStatus;
