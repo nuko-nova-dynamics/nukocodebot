@@ -936,6 +936,7 @@ it.effect(
         Layer.mergeAll(
           Layer.mock(RoutineService.RoutineService)({
             handleRunSettled: () => Effect.succeed(false),
+            awaitsResult: () => Effect.succeed(false),
           }),
           Layer.mock(ProjectionStoreV2)({
             findThread: (id) =>
