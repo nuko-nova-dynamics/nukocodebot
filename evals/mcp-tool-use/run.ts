@@ -206,6 +206,16 @@ export const PRICES = {
   "claude-opus-5-5": { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
 };
 type PricedModel = keyof typeof PRICES;
+// nuko: OpenAI's Standard API rates for requests up to 272K input tokens, with 30-minute cache writes
+// (developers.openai.com/api/docs/pricing). Not in PRICES, whose models are called at Anthropic's API.
+const CODEX_PRICES = {
+  "gpt-6.3-astra": { input: 8, output: 40, cacheWrite: 10, cacheRead: 0.4 },
+  "gpt-6.2-astra": { input: 8, output: 40, cacheWrite: 10, cacheRead: 0.4 },
+  "gpt-6-astra": { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 1 },
+  "gpt-6.1-sol": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
+  "gpt-6.1-terra": { input: 1, output: 5, cacheWrite: 1.25, cacheRead: 0.05 },
+  "gpt-6-luna": { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
+};
 /** GPT models that can play the shell through CLIProxyAPI, when no Anthropic key is at hand. */
 const PROXY_SHELL_MODELS = ["gpt-6-luna", "gpt-6.1-terra"] as const;
 type ShellModel = PricedModel | (typeof PROXY_SHELL_MODELS)[number];
@@ -3372,7 +3382,11 @@ const CodexResponse = Schema.Struct({
   usage: Schema.Struct({
     input_tokens: Schema.Number,
     output_tokens: Schema.Number,
-    input_tokens_details: Schema.Struct({ cached_tokens: Schema.Number }),
+    // nuko: input_tokens includes the cache writes, which have their own price.
+    input_tokens_details: Schema.Struct({
+      cached_tokens: Schema.Number,
+      cache_write_tokens: Count,
+    }),
   }),
 });
 
@@ -3416,7 +3430,12 @@ const callCodex = Effect.fn("evaluateMcpToolUse.callCodex")(function* (
       : "end_turn",
     usage: {
       ...response.usage,
-      input_tokens: response.usage.input_tokens - response.usage.input_tokens_details.cached_tokens,
+      // nuko:
+      input_tokens:
+        response.usage.input_tokens -
+        response.usage.input_tokens_details.cached_tokens -
+        (response.usage.input_tokens_details.cache_write_tokens ?? 0),
+      cache_creation_input_tokens: response.usage.input_tokens_details.cache_write_tokens,
       cache_read_input_tokens: response.usage.input_tokens_details.cached_tokens,
     },
   };
@@ -3693,12 +3712,20 @@ const groups = <A>(rows: ReadonlyArray<A>, key: (row: A) => string) =>
   [...Map.groupBy(rows, key)].toSorted(([left], [right]) => left.localeCompare(right));
 
 const USAGE_KEYS = ["input", "output", "cacheWrite", "cacheRead"] as const;
-/** Token totals and their cost in USD at one model's prices. Proxy runs have no price. */
-const spend = (usages: ReadonlyArray<Usage>, model: ShellModel | undefined) => {
-  const total = (key: keyof Usage) => usages.reduce((sum, usage) => sum + usage[key], 0);
-  const price = (key: keyof Usage) => (model && isPricedModel(model) ? PRICES[model][key] : 0);
-  const cost = USAGE_KEYS.reduce((sum, key) => sum + total(key) * price(key), 0) / 1e6;
-  return { cost, tokens: USAGE_KEYS.map((key) => `${key} ${total(key)}`).join(", ") };
+// nuko: one price for this summary and compare-arms.ts, Codex models included.
+/** The cost of `usage` in USD at a model's API prices, or NaN for a model without prices. */
+export const apiCost = (usage: Usage, model: string) => {
+  const prices: Record<string, Usage | undefined> = { ...PRICES, ...CODEX_PRICES };
+  const rates = prices[model];
+  if (rates === undefined) return Number.NaN;
+  return USAGE_KEYS.reduce((sum, key) => sum + usage[key] * rates[key], 0) / 1e6;
+};
+/** Token totals and their cost in USD at one model's API prices. */
+const spend = (usages: ReadonlyArray<Usage>, model: Model | ShellModel) => {
+  const total = emptyUsage();
+  for (const usage of usages) for (const key of USAGE_KEYS) total[key] += usage[key];
+  const tokens = USAGE_KEYS.map((key) => `${key} ${total[key]}`).join(", ");
+  return { cost: apiCost(total, model), tokens };
 };
 
 /** Markdown report. With a baseline, each case shows its earlier pass rate and the change. */
@@ -3710,7 +3737,7 @@ export const summarize = (
   const codex = isCodex(options.model);
   const agent = spend(
     rows.map((row) => row.usage),
-    codex ? undefined : options.model,
+    options.model, // nuko:
   );
   const shell = spend(
     rows.map((row) => row.shellUsage),
@@ -3748,10 +3775,9 @@ export const summarize = (
     `- ${options.header}`,
     `- Pass: ${percent(passRate(rows))} of ${finished} samples.`,
     ...(errors.length > 0 ? [errorNote] : []),
-    codex
-      ? "- Cost: the agent is not priced. The Codex model provider (see README) may use a subscription or bill an API key per token; agent tokens are below."
-      : `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.`,
-    `- Agent tokens: ${agent.tokens}${codex ? "." : ` ($${agent.cost.toFixed(2)}).`}`,
+    // nuko: Codex runs have a cost too, so they can be compared.
+    `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.${codex ? " These are API prices; a Codex model provider on a subscription (see README) does not bill them." : ""}`,
+    `- Agent tokens: ${agent.tokens} ($${agent.cost.toFixed(2)}).`,
     `- Shell simulator (${options.shellModel}) tokens: ${shell.tokens} (API-price estimate $${shell.cost.toFixed(2)}).`,
     ...(codex
       ? [
