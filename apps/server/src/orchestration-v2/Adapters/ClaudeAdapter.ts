@@ -4085,7 +4085,7 @@ const makeClaudeAttachmentBudget = (used?: { pagesUsed: number; bytesUsed: numbe
   compacting: null as {
     pages: number;
     bytes: number;
-    readonly nukoSent?: ReadonlyArray<string>;
+    readonly nukoSent?: ReadonlyArray<string>; // nuko:
   } | null,
   get remainingPages() {
     return CLAUDE_ATTACHMENT_MAX_PAGES - this.committed.pages - this.pending.pages;
