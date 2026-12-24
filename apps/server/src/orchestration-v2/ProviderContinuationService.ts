@@ -23,7 +23,7 @@ import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 import { nukoChatOwnedSources } from "../nuko/nukoChatRunIds.ts";
-import { nukoWakeHolder } from "../nuko/wakeModel.ts"; // nuko:
+import { nukoSentAsText, nukoWakeHolder } from "../nuko/wakeModel.ts"; // nuko:
 import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -99,13 +99,13 @@ export const layer = Layer.effectDiscard(
       if (created === undefined) return;
       // nuko: once it went to another provider as text, the old one lets its output go
       let nukoHolds = nukoHeldBy !== undefined;
-      const nukoLetGo = (run: OrchestrationV2Run) =>
-        Effect.suspend(() => {
-          if (!nukoHolds || run.providerInstanceId === nukoHeldBy) return Effect.void;
-          nukoHolds = false;
-          return request.nukoLetGo?.() ?? Effect.void;
-        });
-      yield* Effect.forkScoped(nukoLetGo(created)); // nuko: the caller may hold the adapter's lock
+      const nukoLetGo = Effect.suspend(() => {
+        if (!nukoHolds) return Effect.void;
+        nukoHolds = false;
+        return request.nukoLetGo?.() ?? Effect.void;
+      });
+      // nuko: forked, because the caller may hold the adapter's lock
+      if (nukoSentAsText(dispatched.storedEvents, messageId)) yield* Effect.forkScoped(nukoLetGo);
       const onRunEndedWithoutStarting = request.onRunEndedWithoutStarting;
       // It queues when the run before it has not closed yet. A held run waits for the user.
       const isOnItsWay = (run: OrchestrationV2Run) =>
@@ -132,7 +132,7 @@ export const layer = Layer.effectDiscard(
             changed?.();
             return latest;
           }),
-          Stream.tap(nukoLetGo), // nuko:
+          Stream.tap((run) => (run.providerInstanceId === nukoHeldBy ? Effect.void : nukoLetGo)), // nuko:
           Stream.filter((run) =>
             onRunEndedWithoutStarting === undefined
               ? !isOnItsWay(run)

@@ -416,6 +416,29 @@ describe("a report of background work", () => {
     );
   });
 
+  it.effect("#309 is let go as well when the thread returns to that provider first", () => {
+    const { wakes, assertReleased } = held();
+    return story(
+      "returns-before-the-report",
+      ends,
+      later,
+      Story.when(Thread.send(bot, "And the footer", model("newest", "claudeAgent"))),
+      switchesProvider,
+      Story.turnStarts(bot, /And the footer/, { model: "newest" }),
+      later,
+      Story.when(Thread.queue(bot, "And the menu", model("test-model"))),
+      later,
+      wakes,
+      ends,
+      switchesProvider,
+      Story.turnStarts(bot, /And the menu/, { model: "test-model" }),
+      ends,
+      Story.turnStarts(bot, /BUILD_DONE.*moved to another model/su, { model: "test-model" }),
+      assertRunsOn("test-model"),
+      assertReleased,
+    );
+  });
+
   it.effect("#309 leaves a Bot on its backup", () =>
     story(
       "backup-with-a-wake",
