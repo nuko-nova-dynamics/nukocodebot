@@ -426,6 +426,31 @@ it.effect(
     ),
 );
 
+it.effect("a rule another one replaced is not in use, so it cannot be rolled back", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      yield* knows("shop", KNOWN.slice(0, 9));
+      for (const cause of ["asked_again", "stale_facts"] as const) {
+        yield* idea("shop", cause);
+        const { questionId } = yield* rsi.askAboutRules(CHIEF, [lessonFor(cause).title]);
+        yield* answer(questionId, 0);
+      }
+      const inUse = [...KNOWN.slice(0, 9), lessonFor("stale_facts").rule];
+      assert.sameMembers(yield* activeRules("shop"), inUse);
+      const refused = yield* rsi
+        .decideImprovement({
+          botThreadId: idOf("shop"),
+          improvementId: "imp-shop-asked_again",
+          decision: "rollback",
+        })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "is no longer in use");
+      assert.sameMembers(yield* activeRules("shop"), inUse);
+    }),
+  ),
+);
+
 it.effect("a Bot that filled up after the card keeps its rules, and the rule is asked again", () =>
   run(
     Effect.gen(function* () {

@@ -3419,24 +3419,21 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
                 message: `Cannot roll back improvement "${item.id}": a newer ${snap.policyKind} policy checkpoint is currently active.`,
               });
             }
+            const inUse = (yield* getActiveBehaviorPolicy(sql, botThreadId)).policy;
+            if (isLearnedRule && !getActiveStrategies(inUse).some(({ id }) => id === item.id)) {
+              return yield* new NukoRsiError({
+                message: `"${item.title}" is no longer in use, so there is nothing to roll back.`,
+              });
+            }
             const previousVersion = isNewest ? snap.previousVersion : undefined;
             let restoredPolicy = isNewest
               ? snap.previousPolicy
-              : (takeBackRule(
-                  (yield* getActiveBehaviorPolicy(sql, botThreadId)).policy,
-                  item.id,
-                  nowIso,
-                ) as unknown as Record<string, unknown>);
+              : (takeBackRule(inUse, item.id, nowIso) as unknown as Record<string, unknown>);
             let behaviorUtilityPreserved = false;
             if (isNewest && snap.policyKind === "behavior" && snap.previousPolicy !== undefined) {
               const decodedPrev = decodeBehaviorPolicy(snap.previousPolicy);
               if (Option.isSome(decodedPrev)) {
-                const currentBehavior = yield* getActiveBehaviorPolicy(sql, botThreadId);
-                const merged = preserveUtilityOnBehaviorRollback(
-                  decodedPrev.value,
-                  currentBehavior.policy,
-                  nowIso,
-                );
+                const merged = preserveUtilityOnBehaviorRollback(decodedPrev.value, inUse, nowIso);
                 if (merged.changed) {
                   restoredPolicy = merged.policy as unknown as Record<string, unknown>;
                   behaviorUtilityPreserved = true;
