@@ -98,7 +98,10 @@ const asksToMerge = (question: string, subject: string | undefined, target: stri
     [...question.matchAll(pattern)].some(([, references]) =>
       namedInFull(references!).includes(target),
     );
-  if (isIn(ONLY_MENTIONS)) return false;
+  const isOnlyMentioned = [...question.matchAll(ONLY_MENTIONS)].some(([, references]) =>
+    mentions(references!, target),
+  );
+  if (isOnlyMentioned) return false;
   return subject === target || isIn(ASKS_TO_MERGE);
 };
 
@@ -125,6 +128,31 @@ export const yesNames = (said: SaidAbout, url: string): boolean => {
     picks.length > 0 ? picks.some(selects) : asksToMerge(question, said.subject, target);
   if (!namesAny(typed)) return isPicked && [question, ...labels].some(speaksOfMerging);
   return (labels.length === 0 || isPicked) && !ownerMessageWithholdsMerge(typed) && selects(typed);
+};
+
+export const holdsByName = (said: SaidAbout, url: string): boolean => {
+  const target = subjectOf(url);
+  const { labels, details, typed } = cardOf(said);
+  return (
+    target !== undefined &&
+    [...labels, ...details, typed]
+      .flatMap((text) => text.split(CLAUSES))
+      .some((clause) => HOLDS_IT.test(clause) && mentions(clause, target))
+  );
+};
+
+export const leavesInDoubt = (said: SaidAbout, url: string): boolean => {
+  const target = subjectOf(url);
+  const { labels, typed } = cardOf(said);
+  return target !== undefined && [...labels, typed].some((text) => mentions(text, target));
+};
+
+export const isForAnother = (said: SaidAbout, urls: ReadonlyArray<string>): boolean => {
+  const { question, labels, typed, inFull } = cardOf(said);
+  return (
+    (inFull.length > 0 || [question, ...labels, typed].some(namesAny)) &&
+    !urls.some((url) => yesNames(said, url))
+  );
 };
 
 export const isNoToSomethingElse = (said: SaidAbout, urls: ReadonlyArray<string>): boolean => {

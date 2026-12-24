@@ -49,7 +49,10 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
     const { runs } =
       runIds.length === 0
         ? { runs: [] }
-        : yield* threads.getThreadRecords(botThreadId, ["runs"], { runIds });
+        : yield* threads.getThreadRecords(botThreadId, ["runs"], {
+            runIds,
+            includeRestartContinuations: true,
+          });
     const said = own.map((message) => {
       const turn = runsOfTurn(runs, message.runId);
       const isOpen = turn.some(

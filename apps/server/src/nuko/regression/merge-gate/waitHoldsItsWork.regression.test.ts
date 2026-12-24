@@ -262,6 +262,11 @@ it.effect("#413 the pull request a card was asked about decides before its words
         url,
         "withheld",
       ],
+      [
+        [[`Merge #87 after #88 passes? Dependency: ${url}`, "A. Yes, merge it", allows]],
+        url,
+        "withheld",
+      ],
       [[[`Merge it before the service? ${url}`, "A. Yes, merge it", allows]], url, "owner_task"],
     ] as const;
     const statuses = yield* Effect.forEach(cases, ([steps, subject]) =>
@@ -292,4 +297,52 @@ it.effect("#413 a yes that ordered the job stays its order when it says nothing 
     assert.include(unrelated.next, "Fix the totals and draw a new menu.");
     assert.notInclude(unrelated.next, "pull/87");
   }),
+);
+
+// Regression for #413
+it.effect("#413 an answer that also holds this pull request holds it without an earlier wait", () =>
+  Effect.gen(function* () {
+    const both = "Merge acme/web#87 and acme/web#88?";
+    const cases = [
+      [card(both, "A. Merge #87, hold #88"), "withheld"],
+      [card(both, "A. Merge #88, hold #87"), "owner_task"],
+      [card(both, "A. Merge #87, #88 waits"), "withheld"],
+      ["Merge #87, hold #88.", "withheld"],
+      ["Merge it, but merge only after the client signs off.", "withheld"],
+      ["It is not merged until I say so. Merge it on Friday.", "withheld"],
+      ["Merge it. Use squash merge only.", "owner_task"],
+    ] as const;
+    const results = yield* Effect.forEach(cases, ([said]) => checkAfter([[said, allows]]));
+    assert.deepStrictEqual<ReadonlyArray<string | undefined>>(
+      results.map(({ grantStatus }) => grantStatus),
+      cases.map(([, status]) => status),
+    );
+  }),
+);
+
+// Regression for #413
+it.effect("#413 a yes to merge another pull request is not this job's order", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const statusFor = (question: string) =>
+      Effect.gen(function* () {
+        setConstitutionStoreForTest(yield* createHydratedConstitutionStore({ sql }));
+        const world = makeHoldWorld();
+        return yield* world.play(
+          Effect.gen(function* () {
+            const answer = card(question, "A. Yes, merge it");
+            yield* world.taps("card-order", "turn-1", answer, pm(3), pm(3));
+            yield* world.messages(checkout, "Checkout totals", pm(3, 1));
+            yield* world.says("report", harbor, "turn-watch", "All checks passed.", pm(9));
+            return yield* world.check(checkout, undefined, () => allows);
+          }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+        );
+      });
+    const other = yield* statusFor("Merge https://github.com/acme/web/pull/87?");
+    assert.isFalse(other.autoMerge);
+    assert.include(other.reasons.join(" "), "This yes does not name this pull request");
+    assert.isUndefined(other.ownerSaid);
+    assert.isTrue((yield* statusFor("Build the totals and merge them when green?")).autoMerge);
+    assert.isTrue((yield* statusFor(`Merge ${url}?`)).autoMerge);
+  }).pipe(Effect.ensuring(Effect.sync(resetConstitutionStoreForTest)), provideSql),
 );

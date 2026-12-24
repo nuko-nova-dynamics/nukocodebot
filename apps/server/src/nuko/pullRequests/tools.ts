@@ -796,19 +796,24 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   const orderedIn =
     taskGrant?.kind === "bugfix"
       ? []
-      : ofJob.orderedIn.filter((message) => !said.elsewhere.includes(message));
+      : ofJob.orderedIn.filter(
+          (message) => !said.elsewhere.includes(message) && !said.ordersOthers.includes(message),
+        );
   const restsOn = said.allows === undefined ? orderedIn : [said.allows];
   const hasNoOrderLeft =
     taskGrant?.kind === "owner" && ofJob.orderedIn.length > 0 && restsOn.length === 0;
+  const isOrderForOthers =
+    hasNoOrderLeft && ofJob.orderedIn.some((message) => said.ordersOthers.includes(message));
   const answer = [
     ...(said.unanswered.length === 0 ? [] : [answerFirst()]),
-    ...(hasNoOrderLeft ? [orderedElsewhere()] : []),
+    ...(hasNoOrderLeft && !isOrderForOthers ? [orderedElsewhere()] : []),
   ];
   const toFix = [...answer, ...(gate.toFix ?? [])];
   const saidNow = taskGrant?.kind === "owner" ? taskGrant.saidNow : undefined;
   const jobUnknown =
     gate.autoMerge && !ofJob.isJobKnown && saidNow === undefined ? [whichJob()] : [];
-  const autoMerge = gate.autoMerge && answer.length === 0 && jobUnknown.length === 0;
+  const autoMerge =
+    gate.autoMerge && answer.length === 0 && jobUnknown.length === 0 && !isOrderForOthers;
   const quoted = (messages: ReadonlyArray<OwnerMessage>) =>
     messages.map((message) => holdReason(showOwnerMessage(message))).join(" ");
   const refusedElsewhere = said.elsewhere.filter(({ text }) => ownerMessageWithholdsMerge(text));
@@ -852,7 +857,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       ...answer,
       ...jobUnknown,
       ...gate.reasons,
-      ...(taskGrant?.kind === "withheld" && said.yesForOthers.length > 0
+      ...((taskGrant?.kind === "withheld" || isOrderForOthers) && said.yesForOthers.length > 0
         ? [`This yes does not name this pull request: ${quoted(said.yesForOthers)}`]
         : []),
       ...(bugFixGrant.reason === undefined ? [] : [bugFixGrant.reason]),
@@ -860,7 +865,11 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     ...(toFix.length === 0 ? {} : { toFix }),
     ...(answer.length === 0
       ? {}
-      : { ownerSaid: listForBot(hasNoOrderLeft ? ofJob.orderedIn : said.unanswered) }),
+      : {
+          ownerSaid: listForBot(
+            hasNoOrderLeft && !isOrderForOthers ? ofJob.orderedIn : said.unanswered,
+          ),
+        }),
     ...(setAside.length === 0 ? {} : { setAside }),
     proof: input.proof,
     next: autoMerge
@@ -887,7 +896,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           ? askWhichJob()
           : answerCountsNext
             ? nukoAnswerCountsNext()
-            : waitsForOwner(),
+            : jobUnknown.length > 0
+              ? whichJob()
+              : waitsForOwner(),
   };
 });
 

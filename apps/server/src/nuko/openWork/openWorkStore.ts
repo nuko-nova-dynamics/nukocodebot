@@ -488,6 +488,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
       readonly nextGeneration?: boolean | undefined;
+      readonly cameFromJson?: string | null | undefined;
       readonly at: string;
     },
   ) {
@@ -503,6 +504,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         by_owner = COALESCE(${input.byOwner}, by_owner),
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
+        came_from_json = CASE WHEN ${bumpGeneration} = 1 THEN ${input.cameFromJson ?? null} ELSE came_from_json END,
         state = 'running', outcome = NULL,
         close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
         changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},

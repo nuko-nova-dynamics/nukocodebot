@@ -11,7 +11,10 @@ import {
 import type { ShownHold } from "../constitution/mergeHold.ts";
 import { nukoTakesBack } from "../takesBack.ts";
 import {
+  holdsByName,
+  isForAnother,
   isNoToSomethingElse,
+  leavesInDoubt,
   refusalIsAbout,
   refusalNames,
   yesNames,
@@ -61,6 +64,7 @@ export interface OwnerDecision {
   readonly elsewhere: ReadonlyArray<OwnerMessage>;
   readonly unclear: ReadonlyMap<OwnerMessage, string>;
   readonly yesForOthers: ReadonlyArray<OwnerMessage>;
+  readonly ordersOthers: ReadonlyArray<OwnerMessage>;
 }
 
 const reachesOneOf = (urls: ReadonlyArray<string>, message: OwnerMessage) =>
@@ -77,7 +81,14 @@ export const decideByOwnerAnswers = (
     ? messages.filter(({ id }) => !answerTo.has(id))
     : messages;
   if (unanswered.length > 0)
-    return { unanswered, holds: [], elsewhere: [], unclear: new Map(), yesForOthers: [] };
+    return {
+      unanswered,
+      holds: [],
+      elsewhere: [],
+      unclear: new Map(),
+      yesForOthers: [],
+      ordersOthers: [],
+    };
 
   const readings = messages
     .map((message) => {
@@ -95,6 +106,14 @@ export const decideByOwnerAnswers = (
           (isOtherJob(job) || refusalIsAbout(message, job)));
       const isElsewhere = isKnownElsewhere || (means === "otherJob" && !refuses);
       const latestMs = Math.max(sentAtMs, tappedAtMs ?? sentAtMs);
+      const isHeldHere =
+        pullRequestUrls.some((url) => holdsByName(message, url)) ||
+        (means === "allows" &&
+          message.isCardAnswer &&
+          !reachesOneOf(pullRequestUrls, message) &&
+          pullRequestUrls.some((url) => leavesInDoubt(message, url)));
+      if (isHeldHere)
+        return { message, isKnownElsewhere: false, counts: "holds" as const, atMs: latestMs };
       if (means === "allows" && tappedAtMs !== undefined && ownerMessageMayAllowMerge(text))
         return { message, isKnownElsewhere, counts: "allows" as const, atMs: tappedAtMs };
       const counts = isElsewhere
@@ -148,6 +167,7 @@ export const decideByOwnerAnswers = (
     elsewhere,
     unclear,
     yesForOthers,
+    ordersOthers: yesForOthers.filter((message) => isForAnother(message, pullRequestUrls)),
     ...(allows === undefined ? {} : { allows }),
   };
 };

@@ -117,6 +117,7 @@ const SAFE_BRANCH_RE = /^(?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*$/iu;
 const TARGET_BRANCH_DIRECTIVE_RE =
   /\b(?:merge(?:d|s|ing)?\s+(?:(?:this|it|the\s+pr|pr\s+#?\d+)\s+)?into|port(?:ing)?\s+(?:(?:this|it|the\s+fix|the\s+change|the\s+prayer\s+fix)\s+)?(?:into|to)|backport(?:ing)?\s+(?:(?:this|it)\s+)?(?:into|to)|ship(?:ping)?\s+(?:(?:this|it|the\s+\S+\s+hotfix)\s+)?into|target(?:ing)?\s+(?:branch\s+)?|open\s+(?:(?:a|the)\s+)?pr\s+(?:into|against|targeting))\s+[`"']?((?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*)[`"']?/giu;
 const REPORTS_NOT_MERGED = String.raw`\bnot\s+merged\b|\bmerge\s+only\b`;
+const NO_LIMIT_ON_A_YES = String.raw`\bnot\s+merged\b(?!\s+(?:until|till|before|unless))|\b(?:squash|rebase)[\s-]+merge\s+only\b`;
 const MERGE_WITHHELD_RE = ownerRegExp(
   (name) =>
     new RegExp(
@@ -398,7 +399,7 @@ export const isNoWithoutMergeWords = (text: string): "nowhere" | "in the card" |
 
 export const ownerMessageMayAllowMerge = (text: string): boolean =>
   !ownerMessageWithholdsMerge(text) ||
-  evaluateSingleOwnerMessage(text.replace(new RegExp(REPORTS_NOT_MERGED, "giu"), " ").trim())
+  evaluateSingleOwnerMessage(text.replace(new RegExp(NO_LIMIT_ON_A_YES, "giu"), " ").trim())
     .explicitLift;
 
 /**
