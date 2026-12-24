@@ -13,7 +13,11 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { nukoAsksAbout, nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
+import {
+  nukoAsksAbout,
+  nukoChangeApprovalQuestions,
+  nukoReadApprovalQuestions,
+} from "./approvalQuestions.ts";
 import { ownerWords } from "./owner.ts";
 
 /**
@@ -91,7 +95,9 @@ export const nukoWakesOnAnswer = Effect.fnUntraced(function* <E, R>(
 });
 
 const openQuestions = (projectionStore: ProjectionStore.ProjectionStoreV2["Service"]) =>
-  projectionStore.listApprovalQuestions().pipe(Effect.orElseSucceed(() => []));
+  nukoReadApprovalQuestions(projectionStore.listApprovalQuestions()).pipe(
+    Effect.orElseSucceed(() => []),
+  );
 
 const approvalEnded = Effect.fnUntraced(function* <E, R>(
   event: Pick<InputResolved, "requestId" | "kind" | "resolution" | "occurredAt"> & {

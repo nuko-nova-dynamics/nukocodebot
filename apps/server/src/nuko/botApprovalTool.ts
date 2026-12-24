@@ -850,6 +850,36 @@ const changeQuestions = (
 ) =>
   nukoChangeApprovalQuestions(openQuestions(botId), (next) => saveQuestions(botId, next), change);
 
+const saveQuestionWhileWaiting = Effect.fn("Nuko.saveQuestionWhileWaiting")(function* (
+  botId: ThreadId,
+  question: NukoApprovalQuestion,
+  keepsEarlier: boolean,
+) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  let waiting = false;
+  const readWhileLocked = Effect.gen(function* () {
+    const request = yield* store
+      .getRuntimeRequest(question.threadId, question.requestId)
+      .pipe(Effect.mapError(unreadable));
+    waiting = request?.status === "pending";
+    return yield* openQuestions(botId);
+  });
+  const after = yield* nukoChangeApprovalQuestions(
+    readWhileLocked,
+    (next) => saveQuestions(botId, next),
+    (open) =>
+      !waiting || (keepsEarlier && isOpen(open, question.requestId))
+        ? open
+        : withQuestion(open, question),
+  );
+  return waiting ? after : undefined;
+});
+
+const noLongerWaiting = (threadId: ThreadId, requestId: RuntimeRequestId) =>
+  failure(
+    `Approval ${requestId} is not pending on thread ${threadId}. It may be answered already; list again.`,
+  );
+
 const questionsOfEveryBot = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   return yield* store.listApprovalQuestions().pipe(Effect.mapError(unreadable));
@@ -1305,9 +1335,9 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
           ),
           askedAt: DateTime.formatIso(yield* DateTime.now),
         };
-        asked = (yield* changeQuestions(botId, (open) =>
-          isOpen(open, request.id) ? open : withQuestion(open, question),
-        )).find(asksAboutIt)?.question;
+        const saved = yield* saveQuestionWhileWaiting(botId, question, true);
+        if (saved === undefined) continue;
+        asked = saved.find(asksAboutIt)?.question;
       }
       const command =
         pluginSecrets !== undefined
@@ -1398,9 +1428,7 @@ const pendingApproval = Effect.fn("Nuko.pendingWorkerApproval")(function* (
     freshSecretsLookup: input.action === "respond" && input.decision === "accept",
   })).find(({ request }) => request.id === requestId);
   if (found === undefined) {
-    return yield* failure(
-      `Approval ${requestId} is not pending on thread ${threadId}. It may be answered already; list again.`,
-    );
+    return yield* noLongerWaiting(threadId, requestId);
   }
   return { worker, rules, ...found };
 });
@@ -1444,19 +1472,20 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
     }
     const action = item?.prompt?.split("\n")[0]?.trim();
     const askedAt = DateTime.formatIso(yield* DateTime.now);
-    const after = yield* changeQuestions(botId, (open) =>
-      isOpen(open, request.id)
-        ? open
-        : withQuestion(open, {
-            threadId: worker.id,
-            requestId: request.id,
-            question: clip(
-              `${worker.title} wants to ${action ? `run \`${action}\`` : "do something"}. ${verdict.reason} Allow it? Yes / No`,
-              NUKO_APPROVAL_QUESTION_MAX_CHARS - 20,
-            ),
-            askedAt,
-          }),
+    const after = yield* saveQuestionWhileWaiting(
+      botId,
+      {
+        threadId: worker.id,
+        requestId: request.id,
+        question: clip(
+          `${worker.title} wants to ${action ? `run \`${action}\`` : "do something"}. ${verdict.reason} Allow it? Yes / No`,
+          NUKO_APPROVAL_QUESTION_MAX_CHARS - 20,
+        ),
+        askedAt,
+      },
+      true,
     );
+    if (after === undefined) return yield* noLongerWaiting(worker.id, request.id);
     return yield* failure(
       isOpen(after, request.id)
         ? `Only ${owner.name} can accept this approval. ${verdict.reason} It is ${owner.theirs} now and ${owner.their} list shows it with Yes and No. You may still decline it.`
@@ -1535,9 +1564,12 @@ const ask = Effect.fn("Nuko.askOwnerAboutApproval")(function* (input: Parameters
   const { worker, request, pluginSecrets, verdict } = yield* pendingApproval(botId, input);
   if (verdict.kind === "person") return yield* forPerson(verdict);
   const askedAt = DateTime.formatIso(yield* DateTime.now);
-  const after = yield* changeQuestions(botId, (open) =>
-    withQuestion(open, { threadId: worker.id, requestId: request.id, question, askedAt }),
+  const after = yield* saveQuestionWhileWaiting(
+    botId,
+    { threadId: worker.id, requestId: request.id, question, askedAt },
+    false,
   );
+  if (after === undefined) return yield* noLongerWaiting(worker.id, request.id);
   if (!isOpen(after, request.id)) return yield* tooManyQuestions();
   if (pluginSecrets !== undefined) {
     return {

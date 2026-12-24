@@ -5,6 +5,7 @@ import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   type BotWatch,
+  MilestoneId,
   type NukoApprovalQuestion,
   type OrchestrationV2ServerCommand,
   ProjectId,
@@ -14,8 +15,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as Schema from "effect/Schema";
@@ -29,6 +32,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as Project from "../project/ProjectService.ts";
 import { nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
 import { NukoApprovalRulesModel } from "./approvalRules.ts";
+import { nukoWakesOnAnswer } from "./approvalWake.ts";
 import { NukoBotApproval, nukoApprovalActions, nukoPeerApprovalAction } from "./botApprovalTool.ts";
 
 const botId = ThreadId.make("bot-ada");
@@ -105,6 +109,7 @@ const makeWorld = (
   const shells = new Map<ThreadId, FakeShell>();
   const approvals = new Map<ThreadId, Array<FakeApproval>>();
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
+  const questionWrites = { before: Effect.void as Effect.Effect<void> };
   const add = (id: ThreadId, fields: Partial<FakeShell>) =>
     shells.set(id, {
       id,
@@ -176,8 +181,10 @@ const makeWorld = (
                   },
                 ],
         } as never),
-      dispatch: (command) =>
-        Effect.sync(() => {
+      dispatch: Effect.fnUntraced(function* (command) {
+        if (command.type === "thread.metadata.update" && command.nukoApprovalQuestions)
+          yield* questionWrites.before;
+        return yield* Effect.sync(() => {
           dispatched.push(command);
           if (command.type === "thread.metadata.update" && command.nukoApprovalQuestions) {
             const shell = shells.get(command.threadId)!;
@@ -195,7 +202,8 @@ const makeWorld = (
             );
           }
           return { sequence: dispatched.length, storedEvents: [] };
-        }),
+        });
+      }),
     }),
     Layer.mock(BotService.BotService)({
       linkedWatches: Effect.succeed(watches),
@@ -208,8 +216,9 @@ const makeWorld = (
             .filter((shell) => shell.groupedUnderThreadId === threadId)
             .map((shell) => shell.id),
         ),
+      findThread: (threadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
       listApprovalQuestions: () =>
-        Effect.succeed(
+        Effect.sync(() =>
           [...shells.values()].flatMap((shell) =>
             (shell.botConfig?.approvalQuestions ?? []).map((asked) => ({
               ...asked,
@@ -280,6 +289,7 @@ const makeWorld = (
     watches,
     shells,
     dispatched,
+    questionWrites,
     pending,
     asBot,
   };
@@ -507,6 +517,83 @@ it.effect("4. a question holds for the worker's next Bot, and closes only with i
     yield* TestClock.adjust("1 minute");
     yield* world.asBot(nukoApprovalActions.list());
     expect(questionsOf(world)).toEqual([]);
+  }),
+);
+
+const asks = (world: ReturnType<typeof makeWorld>, requestId: string) =>
+  world.asBot(
+    nukoApprovalActions.ask({
+      action: "ask",
+      threadId: workerId,
+      requestId: RuntimeRequestId.make(requestId),
+      question: "Push it? Yes / No",
+    }),
+  );
+
+const heldQuestionWrite = Effect.fnUntraced(function* (world: ReturnType<typeof makeWorld>) {
+  const started = yield* Deferred.make<void>();
+  const release = yield* Deferred.make<void>();
+  world.questionWrites.before = Deferred.succeed(started, undefined).pipe(
+    Effect.andThen(Deferred.await(release)),
+  );
+  return { started: Deferred.await(started), release: Deferred.succeed(release, undefined) };
+});
+
+const botsWokenByTheEndOf = (world: ReturnType<typeof makeWorld>, requestId: string) =>
+  world.asBot(
+    Effect.gen(function* () {
+      return yield* nukoWakesOnAnswer(
+        {
+          id: MilestoneId.make(`thread.input_resolved:${requestId}`),
+          type: "thread.input_resolved",
+          projectId: ProjectId.make("project-app"),
+          threadId: workerId,
+          parentThreadId: null,
+          isSubagentChild: false,
+          actor: { type: "user" },
+          occurredAt: DateTime.formatIso(at),
+          requestId: RuntimeRequestId.make(requestId),
+          kind: "approval",
+          resolution: "resolved",
+        },
+        yield* ProjectionStore.ProjectionStoreV2,
+        yield* ThreadManagementService.ThreadManagementService,
+      );
+    }),
+  );
+
+it.effect("wakes the Bot once when its approval ends while the question is being saved", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    world.pending(workerId, [command("req-push", "git push origin fix/login")], botId);
+    const write = yield* heldQuestionWrite(world);
+    const asking = yield* Effect.forkChild(asks(world, "req-push"));
+    yield* write.started;
+    const ending = yield* Effect.forkChild(botsWokenByTheEndOf(world, "req-push"));
+    yield* TestClock.adjust("1 second");
+    yield* write.release;
+    yield* Fiber.join(asking);
+    expect(yield* Fiber.join(ending)).toEqual([botId]);
+    expect(questionsOf(world)).toEqual([]);
+    expect(yield* botsWokenByTheEndOf(world, "req-push")).toEqual([]);
+  }),
+);
+
+it.effect("saves no question about an approval that ended while the ask waited its turn", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    const [first, second] = [command("req-first", "vp build"), command("req-second", "vp lint")];
+    world.pending(workerId, [first, second], botId);
+    const write = yield* heldQuestionWrite(world);
+    const asking = yield* Effect.forkChild(asks(world, "req-first"));
+    yield* write.started;
+    const late = yield* Effect.forkChild(Effect.flip(asks(world, "req-second")));
+    yield* TestClock.adjust("1 second");
+    world.pending(workerId, [first], botId);
+    yield* write.release;
+    yield* Fiber.join(asking);
+    expect((yield* Fiber.join(late)).message).toContain("is not pending");
+    expect(questionsOf(world).map(({ requestId }) => requestId)).toEqual(["req-first"]);
   }),
 );
 
