@@ -53,8 +53,13 @@ import {
   latestStartedRun,
   neverStarted,
 } from "./RestartBackgroundNote.ts";
-import { NUKO_LOST_WORK_REASONS, nukoLostWorkNotice } from "../nuko/lostWork.ts"; // nuko:
+import {
+  NUKO_LOST_WORK_REASONS,
+  nukoCommandsToStartAgain,
+  nukoLostWorkNotice,
+} from "../nuko/lostWork.ts"; // nuko:
 import { nukoBotReplyEffect } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
+import { nukoWithKeptCommands, nukoWithoutKeptCommands } from "../nuko/keptCommands/registry.ts"; // nuko:
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
   "ProviderRuntimeRecoveryError",
@@ -1149,12 +1154,12 @@ export const make = Effect.gen(function* () {
           driver: providerThread.driver,
           providerInstanceId: providerThread.providerInstanceId,
           occurredAt: now,
-          payload: {
+          payload: nukoWithKeptCommands({
             ...providerThread,
             status: needsIdle ? "idle" : providerThread.status,
             pendingBackgroundTasks: [],
             updatedAt: now,
-          },
+          }), // nuko:
         });
       }
       for (const session of projection.providerSessions.filter(
@@ -1280,6 +1285,7 @@ export const make = Effect.gen(function* () {
           noticeEventId: yield* allocateEventId(),
           thread: projection.thread,
           reason: NUKO_LOST_WORK_REASONS.restart,
+          startAgain: nukoCommandsToStartAgain(projection, loss.work), // nuko:
           continues:
             loss.run.id === continuationRun?.id ||
             (Option.isSome(queued) && queued.value.status === "pending"),
@@ -1413,6 +1419,7 @@ export const make = Effect.gen(function* () {
       const reconcileGroup = Effect.gen(function* () {
         for (const threadId of threadIds.slice(offset, offset + groupSize)) {
           const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
+            Effect.map(nukoWithoutKeptCommands), // nuko: they still run
             Effect.mapError(
               (cause) =>
                 new ProviderRuntimeRecoveryError({
@@ -1494,7 +1501,9 @@ export const make = Effect.gen(function* () {
       threadIds,
       (threadId) =>
         Effect.gen(function* () {
-          const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
+          const projection = nukoWithoutKeptCommands(
+            yield* projections.getRuntimeRecoveryProjection(threadId),
+          ); // nuko: they still run
           if (
             !resolveProjectSettings(enabled, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate

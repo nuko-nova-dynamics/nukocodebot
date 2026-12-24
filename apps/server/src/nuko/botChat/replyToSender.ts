@@ -379,8 +379,9 @@ const endedRuns = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
   );
 
 // Reads the projection before this batch applies, so a run that already ended is not new.
-const owedReplies = (sql: SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) =>
-  sql<{ readonly runId: RunId; readonly threadId: ThreadId }>`
+const owedReplies = (sql: SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) => {
+  const stopped = runs.filter(({ status }) => status === "interrupted").map(({ id }) => id);
+  return sql<{ readonly runId: RunId; readonly threadId: ThreadId }>`
     SELECT run.run_id AS runId, run.thread_id AS threadId
     FROM orchestration_v2_projection_runs AS run
     JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = run.thread_id
@@ -394,6 +395,7 @@ const owedReplies = (sql: SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) =>
         OR json_extract(run.payload_json, '$.manualContinuationOfRunId') IS NOT NULL
         OR json_extract(run.payload_json, '$.backgroundContinuationOfRunId') IS NOT NULL
         OR json_type(run.payload_json, '$.nukoAskingRuns') IS NOT NULL
+        OR run.run_id IN (SELECT value FROM json_each(${JSON.stringify(stopped)}))
         OR EXISTS (
           SELECT 1 FROM orchestration_v2_projection_messages AS message
           WHERE message.run_id = run.run_id
@@ -411,6 +413,7 @@ const owedReplies = (sql: SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) =>
         )
       )
   `;
+};
 
 /**
  * In the transaction that ends a Bot's turn, records that its answer is owed to the threads

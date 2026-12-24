@@ -363,8 +363,22 @@ const generatedForgets = (seed: number, copies: boolean) =>
         const rules = listActiveControlRules(botId, { modes: ["forget"] });
         const isHidden = (text: string) => isClaimSuppressedByControlRules(rules, text);
         const hidden = lines.filter(isHidden);
+        const isCutFromForgotten = (text: string) => {
+          const cut = parseScopedMemory(text);
+          return rules.some(
+            ({ rawClaim, scope }) =>
+              text.length >= 280 &&
+              parseScopedMemory(rawClaim).body.startsWith(cut.body) &&
+              (scope === undefined ||
+                cut.scope === undefined ||
+                scopesEqualForRetire(scope, cut.scope)),
+          );
+        };
         const wrong = [...before].filter(
-          ([id, row]) => !after.has(id) && (row.bot !== botId || !row.stored.some(isHidden)),
+          ([id, row]) =>
+            !after.has(id) &&
+            (row.bot !== botId ||
+              !row.stored.some((text) => isHidden(text) || isCutFromForgotten(text))),
         );
         expect(wrong).toEqual([]);
         if (unavailable.length === 0 && copyNotices === undefined) {
@@ -392,11 +406,7 @@ const generatedForgets = (seed: number, copies: boolean) =>
           retired,
           hidden,
           knowledge,
-          rules: rules.map(({ rawClaim, scope: ruleScope, topicTokens }) => ({
-            rawClaim,
-            ruleScope,
-            topicTokens,
-          })),
+          rules: rules.map(({ rawClaim, scope: ruleScope }) => ({ rawClaim, ruleScope })),
           compaction: formatForgetTombstonesForCompaction(rules),
         });
       }
@@ -725,8 +735,19 @@ it.effect("leaves a line of exactly the limit that ends in another word", () =>
       yield* forget(stored.replace("porter", "doctor"));
 
       const rules = listActiveControlRules(botId, { modes: ["forget"] });
-      expect(isClaimSuppressedByControlRules(rules, stored)).toBe(true);
+      expect(isClaimSuppressedByControlRules(rules, stored)).toBe(false);
       expect(yield* caseIds(sql)).toEqual(["line"]);
+    }),
+  ),
+);
+
+it.effect("hides a forgotten line that is longer than the rule keeps", () =>
+  withStores(({ forget }) =>
+    Effect.gen(function* () {
+      const long = `East: ${"The irrigation controller waters bed seven at dawn. ".repeat(30)}`;
+      yield* forget(long);
+      const rules = listActiveControlRules(botId, { modes: ["forget"] });
+      expect(isClaimSuppressedByControlRules(rules, long)).toBe(true);
     }),
   ),
 );

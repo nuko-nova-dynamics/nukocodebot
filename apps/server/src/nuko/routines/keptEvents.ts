@@ -4,6 +4,10 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { CREDENTIAL_NAME } from "../../scheduledTasks/webhookTemplate.ts";
+import { nukoClip } from "../botChat/clip.ts";
+import { maskSecretsIn } from "../memory/secrets.ts";
+import { contentHash, webhookDataIn } from "./checklist.ts";
 import { ACCEPTED } from "./acceptedEvents.ts";
 import type { RoutineOwnerRow } from "./routineStore.ts";
 import {
@@ -25,6 +29,15 @@ export const isRunForWaitingEvents = (commandId: string) =>
 
 const LAUNCH_DIED_WITH_ITS_SERVER_MS = 10 * 60_000;
 const FAILED_LAUNCH_RETRY_MS = 15 * 60_000;
+const EVENTS_NAMED_IN_A_WAKE = 3;
+const EVENT_NAME_MAX_CHARS = 300;
+const EVENT_QUERY_MAX_CHARS = 100;
+const usesCredential = (template: string) =>
+  [...template.matchAll(/\{\{([^{}]*)\}\}/gu)].some(([, expression = ""]) =>
+    expression
+      .split(".")
+      .some((name) => CREDENTIAL_NAME.test(name.trim()) || /pass|pwd|cookie/iu.test(name)),
+  );
 const EVENTS_KEPT_PER_ROUTINE = 200;
 const EVENTS_TEXT_MAX_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2;
 
@@ -110,6 +123,61 @@ export const takeWaitingEvents = Effect.fn("RoutineKeptEvents.take")(function* (
       "occurrence_id",
       taken.map((event) => event.occurrence_id),
     )}
+  `;
+});
+
+export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function* (
+  sql: SqlClient.SqlClient,
+  run: { readonly id: string; readonly taskId: ScheduledTaskId; readonly startedAt: string },
+) {
+  const events = yield* sql<{
+    readonly occurrence_id: string;
+    readonly received_at: string;
+    readonly query: string | null;
+    readonly body: string | null;
+    readonly body_bytes: number | null;
+    readonly body_truncated: number | null;
+    readonly prompt: string | null;
+    readonly template: string | null;
+  }>`
+    WITH kept AS (
+      SELECT occurrence_id, received_at, text FROM nuko_routine_kept_events
+      WHERE run_id = ${run.id}
+    ), event AS (
+      SELECT * FROM kept
+      UNION ALL SELECT ${run.id}, ${run.startedAt}, NULL WHERE NOT EXISTS (SELECT 1 FROM kept)
+    )
+    SELECT event.occurrence_id, event.received_at, log.query, log.body, log.body_bytes,
+      log.body_truncated, COALESCE(event.text, log.rendered_prompt) AS prompt,
+      (SELECT prompt FROM scheduled_tasks WHERE task_id = ${run.taskId}) AS template
+    FROM event LEFT JOIN scheduled_task_webhook_deliveries log
+      ON log.task_id = ${run.taskId}
+        AND event.occurrence_id = 'scheduled-task:' || log.task_id || ':webhook:' || log.delivery_id
+    ORDER BY event.received_at, event.occurrence_id
+  `;
+  const content = events.map((event) =>
+    event.body === null || event.body_truncated === 1
+      ? event.occurrence_id
+      : `${event.query}\n${event.body_bytes}\n${event.body}`,
+  );
+  const named = events.slice(0, EVENTS_NAMED_IN_A_WAKE).map((event) => {
+    const chosen = webhookDataIn(usesCredential(event.template ?? "") ? "" : (event.prompt ?? ""))
+      .replaceAll('\\"', '"')
+      .replace(/"([\w.-]+)"\s*:/gu, "$1:");
+    const query = nukoClip(maskSecretsIn(event.query ?? "").text, EVENT_QUERY_MAX_CHARS);
+    const data = [query && `?${query}`, maskSecretsIn(chosen).text]
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s+/gu, " ")
+      .replace(/[\p{Sc}@]|(?<=^|\s)\/(?=\S)|t3-context(?=:)/giu, "$&\u2060");
+    return `> Received ${event.received_at}: ${nukoClip(data, EVENT_NAME_MAX_CHARS)}`;
+  });
+  const more = events.length - named.length;
+  yield* sql`
+    UPDATE nuko_routine_runs
+    SET event_sig = ${contentHash(content.join("\n"))},
+        event_text = ${[...named, ...(more > 0 ? [`> And ${more} more.`] : [])].join("\n")}
+    WHERE occurrence_id = ${run.id}
   `;
 });
 
