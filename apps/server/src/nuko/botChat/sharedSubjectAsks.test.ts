@@ -371,10 +371,10 @@ it.effect("a second card for a pull request is refused under any name the Bot gi
     const first = cardOf(yield* ask(nukoBotAskAction({ ...asksToMerge, subject: pull })));
     yield* answerOn(chat, acme, first);
 
-    const byNumber = yield* Effect.flip(
-      ask(nukoBotAskAction({ ...asksToMerge, subject: "pr-12-merge" })),
-    );
-    assert.include(byNumber.message, "pull request 12 without its repository");
+    for (const subject of ["pr-12-merge", "pr:12", "#12", "12"]) {
+      const byNumber = yield* Effect.flip(ask(nukoBotAskAction({ ...asksToMerge, subject })));
+      assert.include(byNumber.message, "pull request 12 without its repository");
+    }
     for (const again of [
       { question: `Confirm the merge of ${pull}?`, options, subject: "booth-page-go" },
       { question: "Confirm the merge of acme/site#12?", options },
@@ -402,6 +402,7 @@ it.effect("a different question about an answered pull request still reaches Ale
       subject: pull,
       overrideAlreadyHandled: true,
     };
+    yield* TestClock.adjust("23 hours");
     const second = cardOf(yield* ask(nukoBotAskAction(next)));
     assert.notStrictEqual(second, first);
     yield* answerOn(chat, acme, second);
@@ -411,6 +412,12 @@ it.effect("a different question about an answered pull request still reaches Ale
       nukoBotAskAction({ ...asksToMerge, subject: pull, overrideAlreadyHandled: true }),
     );
     assert.include(sameAsFirst.next, `(questionId ${first})`);
+
+    yield* TestClock.adjust("2 hours");
+    for (const overrideAlreadyHandled of [true, false]) {
+      const later = yield* ask(nukoBotAskAction({ ...next, overrideAlreadyHandled }));
+      assert.include(later.next, `(questionId ${second})`);
+    }
   }).pipe(Effect.scoped),
 );
 
@@ -426,14 +433,15 @@ it.effect("a card about several pull requests, or a mail, keeps the subject its 
           nukoBotAskAction({
             question: "Merge acme/site#12 and acme/site#13?",
             options,
-            subject: "booth-batch",
+            subject: "pr-12-13",
           }),
         ),
       ),
-      "subject:booth-batch",
+      "subject:pr-12-13",
     );
+    const mailed = { question: "Dana asks about acme/site#12. Reply?", options };
     assert.strictEqual(
-      yield* keyOf(yield* ask(nukoBotAskAction({ question, options, subject: mailThread }))),
+      yield* keyOf(yield* ask(nukoBotAskAction({ ...mailed, subject: mailThread }))),
       `subject:${mailThread}`,
     );
     const draft = {

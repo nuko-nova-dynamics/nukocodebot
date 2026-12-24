@@ -491,11 +491,22 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     const held = here ?? (yield* cardThere(key))?.card;
     return held?.status === "answered" && held.question.trim() !== input.question.trim();
   });
+  const nextKey =
+    about.key === undefined || draft !== undefined
+      ? undefined
+      : nukoNextQuestionKey(about.key, input.question);
+  const askedAsNextQuestion = Effect.fnUntraced(
+    function* (key: string) {
+      const { card, remote } = chat.value.subjects;
+      return (yield* card(key)) !== null || (yield* remote(key)).length > 0;
+    },
+    Effect.mapError((error) => failure(error.message)),
+  );
   const isNextQuestion =
     about.key !== undefined &&
-    draft === undefined &&
-    input.overrideAlreadyHandled === true &&
-    (yield* answeredAnotherQuestion(about.key));
+    nextKey !== undefined &&
+    ((yield* askedAsNextQuestion(nextKey)) ||
+      (input.overrideAlreadyHandled === true && (yield* answeredAnotherQuestion(about.key))));
   // A draft is its own approval: an earlier answer about the mail must not stand in for it.
   const subject =
     about.key === undefined
@@ -503,7 +514,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       : draft !== undefined
         ? nukoDraftSubjectKey(about.key, draft)
         : isNextQuestion
-          ? nukoNextQuestionKey(about.key, input.question)
+          ? nextKey
           : about.key;
   const earlierOn = (card: Parameters<typeof nukoEarlierAnswerText>[0] | null) =>
     card === null || draft !== undefined ? "" : nukoEarlierAnswerText(card);

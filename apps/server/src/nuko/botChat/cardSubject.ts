@@ -5,7 +5,8 @@ import { nukoClip } from "./clip.ts";
 const PULL_REQUEST =
   /(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9-]+\/[\w.-]+)\/pull\/(\d+)|(?<![\w/.-])([a-z0-9-]+\/[\w.-]+)#(\d+)/giu;
 const NUMBER_WITHOUT_REPOSITORY =
-  /^(?:(?:.*[\s_-])?(?:pr|pull[\s_-]?request)[\s_#-]*|#)(\d+)(?!\d)/iu;
+  /^(?:(?:.*[\s_-])?(?:pr|pull[\s_-]?request)[\s_:#-]*(\d+)(?!\d)|#?(\d{1,6})$)/iu;
+const MESSAGE_ID = /^thr_|whatsapp|@|^[0-9a-f]{16,}$/iu;
 const GITHUB_KEY = /^subject:github\.com\/[^#]+#\d+$/u;
 
 const pullRequestsIn = (texts: ReadonlyArray<string>) =>
@@ -28,14 +29,18 @@ export const nukoCardSubject = (card: {
   readonly question: string;
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
 }): CardSubject => {
-  if (card.key !== undefined && GITHUB_KEY.test(card.key)) return { key: card.key };
+  const subject = card.subject?.trim() ?? "";
+  if (card.key !== undefined && (GITHUB_KEY.test(card.key) || MESSAGE_ID.test(subject)))
+    return { key: card.key };
   const [pullRequest, another] = pullRequestsIn([
-    card.subject ?? "",
+    subject,
     card.question,
     ...card.options.flatMap(({ label, detail }) => [label, detail ?? ""]),
   ]);
-  if (pullRequest !== undefined && another === undefined) return { key: pullRequest };
-  const number = NUMBER_WITHOUT_REPOSITORY.exec(card.subject?.trim() ?? "")?.[1];
+  if (another !== undefined) return { key: card.key };
+  if (pullRequest !== undefined) return { key: pullRequest };
+  const found = NUMBER_WITHOUT_REPOSITORY.exec(subject);
+  const number = found?.[1] ?? found?.[2];
   return number === undefined ? { key: card.key } : { numberWithoutRepository: number };
 };
 
