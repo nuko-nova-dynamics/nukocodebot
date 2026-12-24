@@ -60,6 +60,7 @@ it.effect.each([
   ["lost the background work it waited for and failed when it went on", 2],
   ["was stopped before it went on after a restart", 1],
   ["hit a usage limit, and a restart cut its resume before the next one failed", 2],
+  ["hit a usage limit, and its resume failed before it started", 2],
 ] as const)(
   "a heartbeat finding is told again only when the Bot's turn on it came to nothing: it %s",
   ([how, times]) => {
@@ -94,9 +95,7 @@ it.effect.each([
           world.startReportRun(botId, { kind: "system" }).manualContinuationOfRunId = turn.id;
           yield* TestClock.adjust("5 minutes");
           yield* endBotTurn(world, "completed");
-        } else if (
-          how === "hit a usage limit, and a restart cut its resume before the next one failed"
-        ) {
+        } else if (how.startsWith("hit a usage limit")) {
           const resume = () => {
             const next = world.startReportRun(botId, { kind: "system" });
             next.usageLimitContinuationOfRunId = turn.id;
@@ -105,11 +104,15 @@ it.effect.each([
           Object.assign(world.bot, { limitRecovery: { runId: turn.id, autoResume: true } });
           yield* endBotTurn(world, "failed");
           resume().startedAt = null;
-          yield* endBotTurn(world, "cancelled");
-          yield* TestClock.adjust("3 minutes");
-          Object.assign(world.bot, { limitRecovery: null });
-          resume();
-          yield* endBotTurn(world, "failed");
+          if (how === "hit a usage limit, and its resume failed before it started")
+            yield* endBotTurn(world, "failed");
+          else {
+            yield* endBotTurn(world, "cancelled");
+            yield* TestClock.adjust("3 minutes");
+            Object.assign(world.bot, { limitRecovery: null });
+            resume();
+            yield* endBotTurn(world, "failed");
+          }
         } else {
           const release = world.holdRestart(turn.id);
           const lostItsWork =

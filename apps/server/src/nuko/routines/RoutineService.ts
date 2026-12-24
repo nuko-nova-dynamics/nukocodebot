@@ -1081,7 +1081,8 @@ const make = Effect.gen(function* () {
     )
       return "open" as const;
     const resume = (yield* threads.getThreadShell(botThreadId))?.limitRecovery;
-    const resumesFrom = run.startedAt === null ? run.usageLimitContinuationOfRunId : undefined;
+    const triedAgain = run.status === "cancelled" && run.startedAt === null;
+    const resumesFrom = triedAgain ? run.usageLimitContinuationOfRunId : undefined;
     if (resume?.autoResume === true && [run.id, resumesFrom].includes(resume.runId))
       return "open" as const;
     const end = yield* continuationEnd(botThreadId, run.id, outcome);
