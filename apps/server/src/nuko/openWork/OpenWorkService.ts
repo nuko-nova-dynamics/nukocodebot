@@ -827,6 +827,7 @@ const make = Effect.gen(function* () {
         mergeGrantJson: kind === "assignment" ? assignmentGrantJson : undefined,
         cameFromJson,
         onlyPassesOnAHold: derivedGrant?.mergeWithheld === true,
+        orderedRunId: derivedGrant?.originRunId,
         ...(reconcileGrant === undefined ? {} : { reconcileGrant }),
         at: iso(now),
       },
@@ -1884,11 +1885,10 @@ const make = Effect.gen(function* () {
         .filter((job) => job.by_owner === OPEN_WORK_BY_OWNER)
         .toSorted((left, right) => startOf(left) - startOf(right));
       const orderOf = (job: (typeof jobs)[number]) => {
-        const grant = parseStoredGrant(job.merge_grant_json);
         const inChat = messages.filter(({ threadId }) => threadId === job.bot_thread_id);
         return (
-          inChat.find(({ atMs }) => atMs <= startOf(job)) ??
-          inChat.find(({ turnRunIds }) => turnRunIds.some((id) => id === grant?.originRunId))
+          inChat.find(({ turnRunIds }) => turnRunIds.some((id) => id === job.ordered_run_id)) ??
+          inChat.find(({ atMs }) => atMs <= startOf(job))
         );
       };
       return {

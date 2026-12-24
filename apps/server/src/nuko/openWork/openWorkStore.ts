@@ -38,6 +38,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["launch_linked_at", "TEXT"],
   ["launch_owner_run", "TEXT"],
   ["came_from_json", "TEXT"],
+  ["ordered_run_id", "TEXT"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -242,6 +243,7 @@ export interface OpenWorkRow {
   readonly block_reason: string | null;
   readonly task_result: string | null;
   readonly came_from_json: string | null;
+  readonly ordered_run_id: string | null;
 }
 
 const OPEN: ReadonlyArray<string> = ["running", "needsInput", "ended"];
@@ -481,6 +483,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly machine: string | null;
       /** Null keeps the item's origin, as a follow-up does. */
       readonly byOwner: OpenWorkOrigin | null;
+      readonly orderedRunId?: string | undefined;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
@@ -494,6 +497,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
+        ordered_run_id = CASE
+          WHEN ${input.byOwner} = ${OPEN_WORK_BY_OWNER} AND (by_owner <> ${OPEN_WORK_BY_OWNER} OR ${bumpGeneration} = 1)
+          THEN ${input.orderedRunId ?? null} ELSE ordered_run_id END,
         by_owner = COALESCE(${input.byOwner}, by_owner),
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
@@ -513,10 +519,14 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     existing: Pick<OpenWorkRow, "id" | "round" | "merge_grant_json">,
     nextGrantJson: string | null,
     byOwner: OpenWorkOrigin | null,
+    orderedRunId: string | null,
   ) {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
+        ordered_run_id = CASE
+          WHEN ${byOwner} = ${OPEN_WORK_BY_OWNER} AND by_owner <> ${OPEN_WORK_BY_OWNER}
+          THEN ${orderedRunId} ELSE ordered_run_id END,
         by_owner = COALESCE(${byOwner}, by_owner)
       WHERE id = ${existing.id} AND round = ${existing.round}
         AND merge_grant_json IS ${existing.merge_grant_json}
@@ -540,6 +550,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly machine: string | null;
       readonly byOwner: OpenWorkOrigin;
       readonly onlyPassesOnAHold?: boolean | undefined;
+      readonly orderedRunId?: string | undefined;
       readonly mergeGrantJson?: string | null | undefined;
       readonly cameFromJson?: string | null | undefined;
       /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
@@ -550,6 +561,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     },
     kind: "assignment" | "followUp",
   ) {
+    const orderedRunId = input.orderedRunId ?? null;
     const makesItTheOwners =
       input.byOwner === OPEN_WORK_BY_OWNER && input.onlyPassesOnAHold !== true;
     // A write that lost a race reads the row again, so it decides on what is there now.
@@ -579,7 +591,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = makesItTheOwners ? input.byOwner : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner, orderedRunId)) return false;
             continue;
           }
         }
@@ -592,7 +604,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = makesItTheOwners ? input.byOwner : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner, orderedRunId)) return false;
             continue;
           }
         }
@@ -743,11 +755,12 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           | "by_owner"
           | "merge_grant_json"
           | "came_from_json"
+          | "ordered_run_id"
         > & {
           readonly url: string | null;
         }
       >`
-        SELECT w.bot_thread_id, w.thread_id, w.started_at, w.by_owner, w.merge_grant_json, w.came_from_json,
+        SELECT w.bot_thread_id, w.thread_id, w.started_at, w.by_owner, w.merge_grant_json, w.came_from_json, w.ordered_run_id,
           lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) AS url
         FROM nuko_open_work w
         LEFT JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id

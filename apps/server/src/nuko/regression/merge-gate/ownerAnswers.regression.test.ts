@@ -343,3 +343,29 @@ it.effect("d991b7afd64 a private steer hides the stored refusal of its turn", ()
     }),
   ),
 );
+
+// Regression for d991b7afd64
+it.effect(
+  "d991b7afd64 an approval of a job the owner took over quotes the words that took it over",
+  () =>
+    ordered((world) =>
+      Effect.gen(function* () {
+        const idea = ThreadId.make("worker-idea");
+        const refusal = "Don't merge the menu yet.";
+        yield* world.says("report", harbor, "turn-3", "Time for the daily look.", pm(4));
+        yield* world.messages(idea, "Own idea", pm(4, 1));
+        yield* world.says("owner", harbor, "turn-4", "Good idea, finish it.", pm(5));
+        yield* world.messages(idea, "Own idea", pm(5, 1), true);
+        yield* world.says("owner", harbor, "turn-5", refusal, pm(6));
+        yield* world.messages(idea, "Own idea", pm(6, 1), true);
+        yield* wakes(world);
+        const checked = yield* world.check(
+          idea,
+          undefined,
+          reading({ [refusal]: { means: "otherJob", job: menu } }),
+        );
+        assert.isTrue(checked.autoMerge);
+        assert.match(checked.next, /It rests on this: [^"]*"Good idea, finish it\."/u);
+      }),
+    ),
+);
