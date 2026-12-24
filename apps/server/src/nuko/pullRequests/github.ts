@@ -15,7 +15,10 @@ import {
   type MergePolicy,
   nukoIsVisualProof,
   type MergeGateInput,
+  PASSING,
+  WAITING,
 } from "./mergeGate.ts";
+import { newestChecks, type ReportedCheck } from "./newestChecks.ts";
 
 export class NukoGhError extends Schema.TaggedError<NukoGhError>()("NukoGhError", {
   message: Schema.String,
@@ -200,7 +203,9 @@ const CHECKS_PAGE = 100;
 const CHECK_FIELDS = `pageInfo { hasNextPage endCursor }
         nodes {
           __typename
-          ... on CheckRun { name status conclusion checkSuite { createdAt } }
+          ... on CheckRun { name status conclusion completedAt checkSuite { createdAt workflowRun {
+            runNumber runAttempt event workflow { databaseId }
+          } } }
           ... on StatusContext { context state createdAt }
         }`;
 
@@ -257,8 +262,6 @@ const FACTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   }
 }`;
 
-type CheckFact = MergeGateInput["checks"][number];
-
 /** A check run's conclusion once it completed, else its status; a commit status's state. */
 const checkOutcome = (check: Record<string, unknown>) => {
   if (check.__typename === "StatusContext" || "context" in check)
@@ -269,20 +272,50 @@ const checkOutcome = (check: Record<string, unknown>) => {
 
 const list = (value: unknown) => (Array.isArray(value) ? value.map(record) : []);
 
+const readCheck = (check: Record<string, unknown>): ReportedCheck => {
+  const suite = record(check.checkSuite);
+  const run = record(suite.workflowRun);
+  const workflow = count(record(run.workflow).databaseId);
+  const createdAt = text(suite.createdAt) || text(check.createdAt);
+  const completedAt = text(check.completedAt);
+  return {
+    name: text(check.name) || text(check.context) || "check",
+    outcome: checkOutcome(check),
+    ...(createdAt === "" ? {} : { createdAt }),
+    ...(completedAt === "" ? {} : { completedAt }),
+    ...(workflow === 0
+      ? {}
+      : {
+          run: {
+            workflow: String(workflow),
+            event: text(run.event),
+            number: count(run.runNumber),
+            attempt: count(run.runAttempt),
+          },
+        }),
+  };
+};
+
 /** One page of a check rollup, and the cursor of the next page when there is one. */
 const readChecks = (contexts: Record<string, unknown>) => {
   const page = record(contexts.pageInfo);
   return {
-    checks: list(contexts.nodes).map((check) => {
-      const createdAt = text(record(check.checkSuite).createdAt) || text(check.createdAt);
-      return {
-        name: text(check.name) || text(check.context) || "check",
-        outcome: checkOutcome(check),
-        ...(createdAt === "" ? {} : { createdAt }),
-      };
-    }),
+    checks: list(contexts.nodes).map(readCheck),
     checksAfter: page.hasNextPage === true ? text(page.endCursor) || null : null,
   };
+};
+
+const newestRollupState = (rollup: Record<string, unknown>): string => {
+  const contexts = record(rollup.contexts);
+  const { checks } = readChecks(contexts);
+  const newest = newestChecks(checks);
+  if (newest.length === checks.length || record(contexts.pageInfo).hasNextPage !== false)
+    return text(rollup.state);
+  const unsettled = newest
+    .map((check) => check.outcome.toLowerCase())
+    .filter((outcome) => !PASSING.has(outcome));
+  if (unsettled.length === 0) return "SUCCESS";
+  return unsettled.every((outcome) => WAITING.has(outcome)) ? "PENDING" : "FAILURE";
 };
 
 // Later pages of the head commit's checks, pinned to that commit.
@@ -512,7 +545,8 @@ export const parsePullRequestUrl = (url: string) => {
 const PROGRESS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
     state
-    commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) {
+    commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${CHECKS_PAGE}) {
+      ${CHECK_FIELDS}
       checkRunCountsByState { state count }
       statusContextCountsByState { state count }
     } } } } }
@@ -546,7 +580,7 @@ const parsePullRequestProgress = (stdout: string): PullRequestProgress => {
   if (state === "") throw new Error("missing state");
   const rollup = record(record(list(record(pull.commits).nodes)[0]).commit).statusCheckRollup;
   if (rollup == null) return { state, checks: null, checksDone: false };
-  const checks = text(record(rollup).state) || null;
+  const checks = newestRollupState(record(rollup)) || null;
   // A failure sets the rollup while other checks still run, so count unfinished checks too.
   const contexts = record(record(rollup).contexts);
   const counts = [
@@ -664,7 +698,7 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
   // Like `gh pr view`, read every page of checks; one GitHub could not list counts as not passed.
   const allChecks = Effect.fn("Nuko.pullRequestChecks")(function* (
     headSha: string,
-    first: { readonly checks: ReadonlyArray<CheckFact>; readonly checksAfter: string | null },
+    first: { readonly checks: ReadonlyArray<ReportedCheck>; readonly checksAfter: string | null },
   ) {
     const checks = [...first.checks];
     let after = first.checksAfter;
@@ -822,7 +856,7 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
             );
             return {
               ...facts,
-              checks,
+              checks: newestChecks(checks),
               files: changed,
               localChecksPolicy: policy,
               ...(convexSchemaSafety === undefined ? {} : { convexSchemaSafety }),
@@ -879,7 +913,7 @@ export interface OpenPullRequest {
 
 const OPEN_PRS_LIMIT = 50;
 
-const OPEN_PRS_QUERY = `query { search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: ${OPEN_PRS_LIMIT}) { issueCount nodes { ... on PullRequest { url title isDraft mergeable reviewDecision updatedAt repository { nameWithOwner isPrivate } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } }`;
+const OPEN_PRS_QUERY = `query { search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: ${OPEN_PRS_LIMIT}) { issueCount nodes { ... on PullRequest { url title isDraft mergeable reviewDecision updatedAt repository { nameWithOwner isPrivate } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${CHECKS_PAGE}) { ${CHECK_FIELDS} } } } } } } } } }`;
 
 /** Blocked needs a person or a fix; working is still moving; ready waits only for review or merge. */
 export const classifyOpenPullRequest = (input: {
@@ -920,7 +954,7 @@ export const parseOpenPullRequests = (stdout: string) => {
         isDraft: node.isDraft === true,
         mergeable: text(node.mergeable),
         reviewDecision: text(node.reviewDecision),
-        checks: text(record(commit.statusCheckRollup).state),
+        checks: newestRollupState(record(commit.statusCheckRollup)),
       });
       return {
         url: text(node.url),
@@ -1003,7 +1037,6 @@ const PROJECT_OPEN_PRS_TIMEOUT_MS = 10_000;
 const PROJECT_PR_REVIEW_REQUESTS_LIMIT = 20;
 const PROJECT_PR_COMMENTS_LIMIT = 50;
 const PROJECT_PR_REVIEWS_LIMIT = 50;
-const PROJECT_PR_CHECK_CONTEXTS_LIMIT = 50;
 
 const buildProjectOpenPullRequestsQuery = (repos: ReadonlyArray<string>): string => {
   const fields = repos.map((slug, index) => {
@@ -1053,14 +1086,7 @@ const buildProjectOpenPullRequestsQuery = (repos: ReadonlyArray<string>): string
               commit {
                 statusCheckRollup {
                   state
-                  contexts(first: ${PROJECT_PR_CHECK_CONTEXTS_LIMIT}) {
-                    pageInfo { hasNextPage }
-                    nodes {
-                      __typename
-                      ... on CheckRun { name status conclusion }
-                      ... on StatusContext { context state }
-                    }
-                  }
+                  contexts(first: ${CHECKS_PAGE}) { ${CHECK_FIELDS} }
                 }
               }
             }
@@ -1182,18 +1208,21 @@ const parseProjectOpenPullRequests = (
         ).commit,
       );
       const rollup = record(commit.statusCheckRollup);
-      const checksState = text(rollup.state).toUpperCase();
+      const checksState = newestRollupState(rollup).toUpperCase();
       const contextsConn = record(rollup.contexts);
       if (record(contextsConn.pageInfo).hasNextPage === true) {
         complete = false;
       }
       const checkContexts = Array.isArray(contextsConn.nodes)
-        ? contextsConn.nodes
-            .filter(
-              (ctx): ctx is Record<string, unknown> =>
-                ctx !== null && typeof ctx === "object" && !Array.isArray(ctx),
-            )
-            .map(parseProjectCheckContext)
+        ? newestChecks(
+            contextsConn.nodes
+              .filter(
+                (ctx): ctx is Record<string, unknown> =>
+                  ctx !== null && typeof ctx === "object" && !Array.isArray(ctx),
+              )
+              .map((ctx) => ({ ...readCheck(ctx), ctx })),
+          )
+            .map(({ ctx }) => parseProjectCheckContext(ctx))
             .sort(compareCheckSummary)
         : [];
       const reviewRequestsConn = record(node.reviewRequests);

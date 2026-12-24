@@ -108,9 +108,11 @@ import {
   type BatchMember,
   BotWakeBatchWindowMs,
   ensureBotWakeBatch,
+  JOIN_COMMAND_PREFIX,
   makeBotWakeBatch,
   type WakeBatch,
 } from "../nuko/botWakeBatch.ts"; // nuko:
+import { nukoWaitingUpdate } from "../nuko/waitingUpdate.ts";
 import { type WorkerRun, workerRunTold } from "../nuko/workerRunTold.ts";
 
 type WatchTarget = BotWatchTarget & {
@@ -132,6 +134,7 @@ export interface BotWake {
   readonly legacyKey?: string;
   /** Sent at once with whatever waits for the Bot, instead of after the batch window. */
   readonly urgent?: boolean;
+  readonly needsYou?: boolean;
   /**
    * When `urgent` is true, whether to also release unrelated held `watchBatch` groups on this Bot.
    * Defaults to true; set false for worker-scoped alerts (e.g. stall or verifyEffect mismatch) so
@@ -901,12 +904,49 @@ const make = Effect.gen(function* () {
     return thread !== null && thread.archivedAt === null;
   });
 
+  const joinWaitingUpdate = Effect.fn("BotService.joinWaitingUpdate")(function* (
+    botThreadId: ThreadId,
+    batch: WakeBatch,
+  ) {
+    const waiting = yield* nukoWaitingUpdate(threads, botThreadId);
+    yield* wakeBatch.forgetSentExcept(botThreadId, waiting?.batchId);
+    if (waiting === undefined || batch.alone === true) return false;
+    const extended = yield* wakeBatch.extended(waiting.batchId, batch.id);
+    if (extended === undefined) return false;
+    yield* wakeBatch.joins(batch.id, waiting.batchId);
+    return yield* threads
+      .dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(`${JOIN_COMMAND_PREFIX}${batch.id}`),
+        threadId: botThreadId,
+        runId: waiting.runId,
+        text: extended.text,
+        nukoNotification: extended.notification,
+      })
+      .pipe(
+        Effect.as(true),
+        Effect.catchTags({
+          OrchestratorCommandRejectedError: () => Effect.succeed(false),
+          OrchestratorCommandPreviouslyRejectedError: () => Effect.succeed(false),
+        }),
+      );
+  });
+
+  const wakeArrived = (botThreadId: ThreadId, batchId: string) => {
+    const messageId = MessageId.make(`bot-wake:${batchId}`);
+    return projectionStore
+      .getMessagesById(botThreadId, [messageId])
+      .pipe(Effect.map((messages) => messages.has(messageId)));
+  };
+
   const deliverWake = Effect.fn("BotService.deliverWake")(function* (
     botThreadId: ThreadId,
     batch: WakeBatch,
   ) {
     const shell = yield* threads.getThreadShell(botThreadId);
     if (shell !== null && shell.deletedAt === null) {
+      if (yield* wakeArrived(botThreadId, batch.id)) return;
+      if (yield* joinWaitingUpdate(botThreadId, batch)) return;
       yield* threads.sendToThread({
         projectId: shell.projectId,
         commandId: CommandId.make(`bot-wake:${batch.id}`),
@@ -967,23 +1007,14 @@ const make = Effect.gen(function* () {
   const flushWakes = Effect.fn("BotService.flushWakes")(function* (botThreadId: ThreadId) {
     const skip = new Set<string>();
     while (true) {
+      yield* wakeBatch.settleJoins(botThreadId, yield* Clock.currentTimeMillis);
       const batch = yield* wakeBatch.next(botThreadId, yield* newId, skip);
       if (batch === undefined) return;
       const delivered = yield* deliverWake(botThreadId, batch).pipe(
-        Effect.catchTags({
-          ThreadManagementDurableRunProjectionError: (error) =>
-            projectionStore
-              .getMessagesById(botThreadId, [error.messageId])
-              .pipe(
-                Effect.flatMap((messages) =>
-                  messages.has(error.messageId) ? Effect.void : Effect.fail(error),
-                ),
-              ),
-        }),
         Effect.as(true),
         Effect.catchCause((cause) =>
           Effect.logWarning("A Bot wake could not be sent.", { botThreadId, cause }).pipe(
-            Effect.as(false),
+            Effect.andThen(wakeArrived(botThreadId, batch.id)),
           ),
         ),
       );
@@ -1010,8 +1041,10 @@ const make = Effect.gen(function* () {
             atMs: sentAt,
           });
         }
-      } else if (batch.keys.length > 1) yield* wakeBatch.split(batch.id);
-      else skip.add(batch.keys[0]!);
+      } else if (batch.keys.length > 1) {
+        yield* wakeBatch.settleJoins(botThreadId, yield* Clock.currentTimeMillis);
+        yield* wakeBatch.split(batch.id);
+      } else skip.add(batch.keys[0]!);
     }
   });
 
@@ -1057,7 +1090,10 @@ const make = Effect.gen(function* () {
           const { hold, urgent } = yield* holdFor(input, now);
           yield* wakeBatch.queue(
             input.botThreadId,
-            input,
+            {
+              ...input,
+              needsYou: input.needsYou ?? input.urgent === true,
+            },
             now,
             hold,
             input.worker?.phase === "end" ? input.worker : undefined,
@@ -1278,6 +1314,7 @@ const make = Effect.gen(function* () {
         ...input,
         text,
         notification: { ...input.notification, detail: text },
+        needsYou: input.urgent === true || folded.some((reply) => reply.asks === true),
       });
     } else {
       yield* deliverLinkedWake(input);
