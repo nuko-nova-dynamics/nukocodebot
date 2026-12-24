@@ -3356,6 +3356,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly nukoForceWorkspaceStart?: boolean; // nuko:
       },
     ) {
+      nukoStarting.delete(threadId); // nuko:
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,

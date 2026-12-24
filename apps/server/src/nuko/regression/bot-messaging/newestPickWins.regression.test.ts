@@ -397,16 +397,38 @@ describe("a report of background work", () => {
     ),
   );
 
+  const hitsItsLimit = Story.emit(
+    Provider.turnFailed(bot, {
+      message: "You have hit your usage limit.",
+      class: "usage_limit",
+      resetInMs: 3_600_000,
+    }),
+  );
+  const assertWaits = Story.projection(bot, ({ runs }) =>
+    assert.equal(runs.filter(({ status }) => status === "queued").length, 1),
+  );
+  it.effect.each<{ readonly where: string; readonly steps: Nested; readonly thread: string }>([
+    { where: "the thread moved on and rests", steps: [moves, ends], thread: "newest" },
+    { where: "the thread is still there", steps: [], thread: "test-model" },
+  ])("#316 waits for the reset when $where", ({ where, steps, thread }) =>
+    story(
+      where,
+      hitsItsLimit,
+      later,
+      steps,
+      reports,
+      later,
+      assertWaits,
+      Story.advance("61 minutes"),
+      collects,
+      assertRunsOn("test-model", thread),
+    ),
+  );
+
   it.effect("#316 lets the messages behind it go first while that agent is at its limit", () =>
     story(
       "limited",
-      Story.emit(
-        Provider.turnFailed(bot, {
-          message: "You have hit your usage limit.",
-          class: "usage_limit",
-          resetInMs: 3_600_000,
-        }),
-      ),
+      hitsItsLimit,
       moves,
       reports,
       later,
@@ -511,6 +533,61 @@ describe("a report of background work", () => {
       assertRunsOn("test-model"),
     ),
   );
+
+  it.effect("#316 goes to the session that did the work, not to a fresh one", () =>
+    story(
+      "fresh-session",
+      ends,
+      later,
+      Story.when(Thread.send(bot, "Start over", { freshContext: true })),
+      Story.turnStarts(bot, /Start over/),
+      ends,
+      reports,
+      collects,
+      Story.projection(bot, ({ runs }) =>
+        assert.equal(runs.at(-1)?.providerThreadId, runs[0]?.providerThreadId),
+      ),
+    ),
+  );
+
+  it.effect("#316 is collected before a switch that needs the session it sits in", () => {
+    let busy = false;
+    const setBusy = (value: boolean) =>
+      Story.perform(
+        value ? "the session holds a report" : "the report was collected",
+        Effect.sync(() => {
+          busy = value;
+        }),
+      );
+    return Story.make({
+      name: "two-accounts",
+      openEnded: true,
+      providers: {
+        codex: {
+          continuationKey: "one",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          hasPendingBackgroundWork: Effect.sync(() => busy),
+        },
+        codexToo: { driver: "codex", continuationKey: "one" },
+      },
+    })(
+      ...flat([
+        createsBots(bot),
+        Story.when(Thread.send(bot, "Check the deploy")),
+        Story.turnStarts(bot, /Check the deploy/),
+        setBusy(true),
+        reports,
+        later,
+        Story.when(Thread.queue(bot, "And the menu", model("newest", "codexToo"))),
+        ends,
+        collects,
+        setBusy(false),
+        ends,
+        Story.turnStarts(bot, /And the menu/, { model: "newest" }),
+        assertRunsOn("newest"),
+      ]),
+    );
+  });
 
   it.effect("#316 leaves a Bot on its backup", () =>
     story(
