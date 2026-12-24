@@ -41,17 +41,10 @@ const clockTimes = Effect.map(DateTime.now, (now) => {
   };
 });
 
-const saved = (
-  title: string,
-  schedule: ScheduledTaskUpsertSchedule,
-  prompt = `Do: ${title}.`,
-) =>
+const saved = (title: string, schedule: ScheduledTaskUpsertSchedule, prompt = `Do: ${title}.`) =>
   services.pipe(
     Effect.flatMap(({ routines }) =>
-      routines.save(
-        { botThreadId: botId, title, prompt, schedule },
-        { kind: "user" },
-      ),
+      routines.save({ botThreadId: botId, title, prompt, schedule }, { kind: "user" }),
     ),
   );
 
@@ -123,32 +116,35 @@ it.effect.each([
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
 
-it.effect("a missed nightly catch-up waits for the next night, unlike other nightly routines", () => {
-  const world = makeRoutineWorld();
-  return Effect.gen(function* () {
-    const at = yield* clockTimes;
-    const nightly = { type: "fixed_time", timeOfDay: "23:00" } as const;
-    yield* TestClock.setTime(at(1, "22:00"));
-    yield* serve(
-      world,
-      Effect.gen(function* () {
-        yield* saved("Catch-up", nightly, `Follow ${catchUpPromptPath}, then report briefly.`);
-        yield* saved("Backup check", nightly);
-      }),
-    );
-    yield* TestClock.setTime(at(2, "09:00"));
-    yield* serve(world, TestClock.adjust("6 hours"));
-    assert.deepStrictEqual(
-      world.launched.map(({ title }) => title),
-      ["Backup check"],
-    );
-    assert.lengthOf(world.sent, 1);
-    assert.include(world.sent[0]!.text, '"Catch-up"');
-    assert.include(world.sent[0]!.text, dueText(at(1, "23:00")));
-    assert.include(world.sent[0]!.text, `runs next at ${dueText(at(2, "23:00"))}`);
-    assert.notInclude(world.sent[0]!.text, "run it now");
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
-});
+it.effect(
+  "a missed nightly catch-up waits for the next night, unlike other nightly routines",
+  () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      const at = yield* clockTimes;
+      const nightly = { type: "fixed_time", timeOfDay: "23:00" } as const;
+      yield* TestClock.setTime(at(1, "22:00"));
+      yield* serve(
+        world,
+        Effect.gen(function* () {
+          yield* saved("Catch-up", nightly, `Follow ${catchUpPromptPath}, then report briefly.`);
+          yield* saved("Backup check", nightly);
+        }),
+      );
+      yield* TestClock.setTime(at(2, "09:00"));
+      yield* serve(world, TestClock.adjust("6 hours"));
+      assert.deepStrictEqual(
+        world.launched.map(({ title }) => title),
+        ["Backup check"],
+      );
+      assert.lengthOf(world.sent, 1);
+      assert.include(world.sent[0]!.text, '"Catch-up"');
+      assert.include(world.sent[0]!.text, dueText(at(1, "23:00")));
+      assert.include(world.sent[0]!.text, `runs next at ${dueText(at(2, "23:00"))}`);
+      assert.notInclude(world.sent[0]!.text, "run it now");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
 
 it.effect("a reminder that comes late says when it was due", () => {
   const world = makeRoutineWorld();
