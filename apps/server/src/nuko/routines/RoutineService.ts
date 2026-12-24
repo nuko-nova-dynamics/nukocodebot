@@ -1196,15 +1196,13 @@ const make = Effect.gen(function* () {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
     if (awaitLaterTurns && (yield* engine.restartContinuationPending(run))) {
-      yield* engine.awaitRestartContinuation(run).pipe(
-        Effect.andThen(Effect.suspend(() => settleAfterRestart(occurrence, run, outcome))),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Could not settle a run after a restart.", { cause }).pipe(
-            Effect.andThen(retryRunWithMail(threadId)),
-          ),
-        ),
-        Effect.forkIn(serviceScope),
-      );
+      yield* engine
+        .awaitRestartContinuation(run)
+        .pipe(
+          Effect.andThen(Effect.suspend(() => settleAfterRestart(occurrence, run, outcome))),
+          Effect.ignoreCause({ log: true }),
+          Effect.forkIn(serviceScope),
+        );
       return;
     }
     const shellOutcome = yield* ReadOutcome.fromNullable(
@@ -1638,7 +1636,15 @@ const make = Effect.gen(function* () {
       if (own.at(-1)?.id !== run.id) return;
       yield* finish(fresh, run, outcome, true, true);
     },
-    Effect.ignoreCause({ log: true }),
+    (effect, { threadId }) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not settle a run after a restart.", { cause }).pipe(
+            Effect.andThen(threadId === null ? Effect.void : retryRunWithMail(threadId)),
+            Effect.asVoid,
+          ),
+        ),
+      ),
   );
 
   const retryRunWithMail: (threadId: ThreadId) => Effect.Effect<boolean> = Effect.fn(
