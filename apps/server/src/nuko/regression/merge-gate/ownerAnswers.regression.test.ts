@@ -371,6 +371,15 @@ it.effect(
         );
         assert.isTrue(checked.autoMerge);
         assert.match(checked.next, /It rests on this: [^"]*"Good idea, finish it\."/u);
+        const disowned = yield* world.check(idea, undefined, () => ({
+          means: "otherJob",
+          job: menu,
+        }));
+        assert.isFalse(disowned.autoMerge);
+        assert.deepStrictEqual(
+          disowned.ownerSaid?.map(({ text }) => text),
+          [photos, "Good idea, finish it."],
+        );
       }),
     ),
 );

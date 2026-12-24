@@ -642,6 +642,11 @@ const answerFirst = () =>
     "Read every message in ownerSaid and pass ownerMeant for all of them, with any you answered for before.",
   );
 
+const orderedElsewhere = () =>
+  renderOwnerText(
+    "You marked every message in which {{owner}} ordered this job as another job's. Read them again and pass ownerMeant for all messages.",
+  );
+
 const normalizePrUrlKey = (url: string) => url.trim().replace(/\/+$/u, "").toLowerCase();
 
 export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function* (
@@ -757,15 +762,20 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     ownerOnlyEffects: input.ownerOnlyEffects,
     ...(taskGrant === undefined ? {} : { taskGrant }),
   });
-  const answer = said.unanswered.length === 0 ? [] : [answerFirst()];
-  const toFix = [...answer, ...(gate.toFix ?? [])];
-  const jobUnknown = gate.autoMerge && !ofJob.isJobKnown ? [whichJob()] : [];
-  const autoMerge = gate.autoMerge && answer.length === 0 && jobUnknown.length === 0;
   const orderedIn =
     taskGrant?.kind === "bugfix"
       ? []
       : ofJob.orderedIn.filter((message) => !said.elsewhere.includes(message));
   const restsOn = said.allows === undefined ? orderedIn : [said.allows];
+  const hasNoOrderLeft =
+    taskGrant?.kind === "owner" && ofJob.orderedIn.length > 0 && restsOn.length === 0;
+  const answer = [
+    ...(said.unanswered.length === 0 ? [] : [answerFirst()]),
+    ...(hasNoOrderLeft ? [orderedElsewhere()] : []),
+  ];
+  const toFix = [...answer, ...(gate.toFix ?? [])];
+  const jobUnknown = gate.autoMerge && !ofJob.isJobKnown ? [whichJob()] : [];
+  const autoMerge = gate.autoMerge && answer.length === 0 && jobUnknown.length === 0;
   const quoted = (messages: typeof restsOn) =>
     messages.map((message) => holdReason(showOwnerMessage(message))).join(" ");
   const refusedElsewhere = said.elsewhere.filter(({ text }) => ownerMessageWithholdsMerge(text));
@@ -792,7 +802,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       ...(bugFixGrant.reason === undefined ? [] : [bugFixGrant.reason]),
     ],
     ...(toFix.length === 0 ? {} : { toFix }),
-    ...(answer.length === 0 ? {} : { ownerSaid: listForBot(said.unanswered) }),
+    ...(answer.length === 0
+      ? {}
+      : { ownerSaid: listForBot(hasNoOrderLeft ? ofJob.orderedIn : said.unanswered) }),
     proof: input.proof,
     next: autoMerge
       ? renderOwnerText(
