@@ -516,13 +516,20 @@ function makeInternalConstitutionStore(
       if (input.shareAdded) upsert("shared", text, "active", null);
     }
     const kept = new Set(lines(input.nextText).filter(isRuleLine).map(ruleKey));
+    const sharedButReplacedByThisBot = [...rules.values()]
+      .filter((rule) => rule.scope === "bot" && rule.botThreadId === input.botThreadId)
+      .filter((rule) => rule.status === "tombstoned" && isAttestedSharedRule(rule.text))
+      .map((rule) => rule.text)
+      .filter((text) => !kept.has(text));
     for (const line of input.removed.filter(isRuleLine)) {
       const text = ruleKey(line);
       if (kept.has(text) || holdsSecret(text)) continue;
       upsert("bot", text, "tombstoned", "Removed from preferences.md");
-      if (input.retireShared && isAttestedSharedRule(text)) {
-        upsert("shared", text, "tombstoned", retiredByOwner());
-      }
+      if (!input.retireShared) continue;
+      const shared = isAttestedSharedRule(text)
+        ? text
+        : sameOrReworded(text, sharedButReplacedByThisBot);
+      if (shared !== undefined) upsert("shared", shared, "tombstoned", retiredByOwner());
     }
 
     yield* inTransaction(

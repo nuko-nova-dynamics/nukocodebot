@@ -886,6 +886,32 @@ describe("Nuko constitution authority and lineage", () => {
     }
   });
 
+  it.effect("a replaced shared rule leaves every Bot's prompt, also after a card for one Bot", () =>
+    Effect.gen(function* () {
+      const store = createConstitutionStore({ readPreferences: () => "" });
+      const card = (baseText: string, proposedText: string, forAllBots: boolean) =>
+        store.commitInstructionCardApproval({
+          botThreadId: botId,
+          baseText,
+          proposedText,
+          forAllBots,
+        });
+      const models = (opus: string, more = "") =>
+        `When Alex names a model for a worker, run exactly that model: Opus is ${opus}, Flash is flash-4.${more}`;
+      const own = models("opus-1", " On the laptop, use the local route.");
+      const reports = "When Alex names a model in a report, print that name as he wrote it.";
+      yield* card("", `${models("opus-1")}\n${reports}`, true);
+      yield* card(models("opus-1"), own, false);
+      expect(store.isAttestedSharedRule(models("opus-1"))).toBe(true);
+
+      yield* card(own, models("opus-2", " On the laptop, use the local route."), true);
+      const otherBot = yield* botRules(store, ThreadId.make("bot-other"));
+      expect(otherBot).toContain("Opus is opus-2");
+      expect(otherBot).not.toContain("Opus is opus-1");
+      expect(otherBot).toContain(reports);
+    }),
+  );
+
   it.effect("keeps the retired handoff habit hidden after many newer lines were retired", () =>
     Effect.gen(function* () {
       const store = createConstitutionStore({ readPreferences: () => "" });
