@@ -71,6 +71,7 @@ export function FloatingWorkingControl(props: {
   readonly agents: SubagentPillSegment | null;
   readonly onOpenAgents: () => void;
   readonly queuedCount: number;
+  readonly queuedFromBots?: boolean; // nuko: only Bots' messages wait
   readonly onOpenQueue: () => void;
   readonly lift?: SharedValue<number>;
 }) {
@@ -281,14 +282,29 @@ export function FloatingWorkingControl(props: {
       {hasQueue ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt`${plural(
-            { count: props.queuedCount },
-            {
-              one: part`Open queue, ${{ count: props.queuedCount }} message`,
-              other: part`Open queue, ${{ count: props.queuedCount }} messages`,
-            },
-          )}`}
-          accessibilityHint={gt`Opens queued messages to send now, edit, or remove`}
+          // nuko:
+          accessibilityLabel={
+            props.queuedFromBots === true
+              ? gt`${plural(
+                  { count: props.queuedCount },
+                  {
+                    one: part`Open queue, ${{ count: props.queuedCount }} update from Bots`,
+                    other: part`Open queue, ${{ count: props.queuedCount }} updates from Bots`,
+                  },
+                )}`
+              : gt`${plural(
+                  { count: props.queuedCount },
+                  {
+                    one: part`Open queue, ${{ count: props.queuedCount }} message`,
+                    other: part`Open queue, ${{ count: props.queuedCount }} messages`,
+                  },
+                )}`
+          }
+          accessibilityHint={
+            props.queuedFromBots === true
+              ? gt`Opens what Bots sent, to read, send now, or remove`
+              : gt`Opens queued messages to send now, edit, or remove`
+          }
           onPress={props.onOpenQueue}
           onLayout={(event) => setQueueWidth(settleWidth(event.nativeEvent.layout.width))}
           style={{ maxWidth: Math.min(overlayWidth, windowWidth) * 0.45 }}
@@ -299,12 +315,20 @@ export function FloatingWorkingControl(props: {
           ) : null}
           <SymbolView name="list.number" size={13} tintColorClassName="accent-foreground" />
           <Text className="shrink font-t3-medium text-xs tabular-nums" numberOfLines={1}>
-            {gt`${plural(
-              { count: props.queuedCount },
-              {
-                other: part`${{ count: props.queuedCount }} queued`,
-              },
-            )}`}
+            {props.queuedFromBots === true // nuko:
+              ? gt`${plural(
+                  { count: props.queuedCount },
+                  {
+                    one: part`${{ count: props.queuedCount }} update`,
+                    other: part`${{ count: props.queuedCount }} updates`,
+                  },
+                )}`
+              : gt`${plural(
+                  { count: props.queuedCount },
+                  {
+                    other: part`${{ count: props.queuedCount }} queued`,
+                  },
+                )}`}
           </Text>
         </Pressable>
       ) : null}

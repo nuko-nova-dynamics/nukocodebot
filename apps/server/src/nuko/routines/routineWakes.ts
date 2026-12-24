@@ -76,7 +76,11 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
   OpenWork.layer.pipe(
     Layer.provideMerge(
       decorateBots(bots).pipe(
-        Layer.provideMerge(RoutineService.layer.pipe(Layer.provide(EffectOutbox.layer))),
+        Layer.provideMerge(
+          RoutineService.layer.pipe(
+            Layer.provide(Layer.merge(EffectOutbox.layer, restartPauseLayer)),
+          ),
+        ),
         Layer.provideMerge(NukoQuestions.layer),
         Layer.provideMerge(
           Layer.mergeAll(Rsi.daemon, loopDaemon, pagingCheckDaemon).pipe(
