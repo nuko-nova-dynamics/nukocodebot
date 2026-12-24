@@ -316,6 +316,7 @@ describe("Bot turn folds", () => {
         timelineEntries: [
           worker("worker-a", 5, "Fix CI"),
           { ...steer, message: { ...steer.message, inputIntent: "steer" } },
+          work("worker-done", 40, { itemType: "notification", tone: "info" }),
           message("reply", "assistant", 50),
         ],
         isWorking: false,

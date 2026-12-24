@@ -86,17 +86,13 @@ function botTurnDurationMs(
     const elapsed = Date.parse(latestRun.completedAt) - Date.parse(latestRun.startedAt);
     if (Number.isFinite(elapsed)) return Math.max(0, elapsed);
   }
-  const startLoaded = entries.some(
-    (entry) =>
-      (entry.kind === "message" &&
-        entry.message.role === "user" &&
-        entry.message.runId === runId &&
-        entry.message.inputIntent !== "steer" &&
-        entry.message.inputIntent !== "promoted_queued_to_steer") ||
-      (entry.kind === "work" &&
-        entry.entry.itemType === "notification" &&
-        entry.entry.runId === runId),
-  );
+  const first = entries.find((entry) => entryRunId(entry) === runId);
+  const startLoaded =
+    first?.kind === "message"
+      ? first.message.role === "user" &&
+        first.message.inputIntent !== "steer" &&
+        first.message.inputIntent !== "promoted_queued_to_steer"
+      : first?.kind === "work" && first.entry.itemType === "notification";
   if (!startLoaded) return null;
   let start = Number.POSITIVE_INFINITY;
   let end = Number.NEGATIVE_INFINITY;
