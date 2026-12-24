@@ -312,7 +312,7 @@ function sendsData(program: string, words: ReadonlyArray<string>) {
 }
 
 const SHARED_BRANCH =
-  /^(?:refs\/(?=\*|heads\/))?(?:heads\/)?(?:\*|main|master|trunk|develop|development|staging|production|release(?:[/-].+)?)?$/u;
+  /\*|^(?:(?:refs\/)?heads\/)?(?:main|master|trunk|develop|development|staging|production|release(?:[/-].+)?)?$/u;
 
 function rewritesSharedBranch(program: string, words: ReadonlyArray<string>) {
   const push = program === "git" ? words.indexOf("push") : -1;
@@ -327,6 +327,8 @@ function rewritesSharedBranch(program: string, words: ReadonlyArray<string>) {
     else if (word === "--") options = false;
     else if (word.startsWith("--")) {
       if (/^--m[a-z]*$/u.test(word)) return true;
+      const lease = /^--force-w[a-z-]*=([^:]+)/u.exec(word)?.[1];
+      if (lease !== undefined && SHARED_BRANCH.test(lease)) return true;
       if (/^--force(?:-w[a-z-]*)?(?:=|$)/u.test(word)) forced = true;
       if (/^--(?:all?|b[a-z]*)$/u.test(word)) everyBranch = true;
       if (/^--(?:push-option|repo|receive-pack|exec)$/u.test(word)) index += 1;
