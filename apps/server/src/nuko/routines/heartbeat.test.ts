@@ -44,6 +44,7 @@ import {
 } from "../openWork/openWorkStore.ts";
 import { type ProjectOpenPullRequest } from "../pullRequests/github.ts";
 import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
+import { findRoutineOwner } from "./routineStore.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { RoutineToolkit, routineToolHandlers, routineMemoryCheck } from "./mcp.ts";
 import { botId, makeRoutineWorld, model } from "./RoutineTestkit.ts";
@@ -471,8 +472,10 @@ it.effect("a heartbeat whose record check failed leaves the news for the next on
       const threadId = world.launched.at(-1)!.threadId!;
       const settled = world.finishRun(threadId, "completed", FINDING);
       world.failNextBotProjectionRead();
+      yield* sql`UPDATE nuko_routine_runs SET heartbeat_hash = 'same' WHERE thread_id = ${threadId}`;
       yield* routines.handleRunSettled({ threadId, runId: settled.id, outcome: "completed" });
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+      assert.isNull((yield* findRoutineOwner(sql, heartbeat.task.id))!.lastHeartbeatHash);
 
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
@@ -499,6 +502,14 @@ it.effect("a heartbeat leaves Alex alone about a question an open card already s
           ${JSON.stringify({ threadId: "thread:ana", requestId: "request-1" })})`;
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+
+      yield* TestClock.adjust("1 second");
+      const later = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+        (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+        VALUES ('request-2', 'thread:ana', 'node', 'user_input', 'pending', ${later}, '{}')`;
+      yield* runOnce(world, heartbeat.task.id, FINDING);
+      assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
     }),
   );
 });

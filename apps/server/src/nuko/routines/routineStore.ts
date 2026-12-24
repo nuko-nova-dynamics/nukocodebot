@@ -933,6 +933,7 @@ export const settleOccurrence = (
             last_result_at = ${result.at}, last_result_thread_id = ${occurrence.threadId},
             last_result_started_at = ${occurrence.startedAt},
             last_heartbeat_hash = CASE
+              WHEN ${result.needsOwnerNow === null ? 1 : 0} = 1 THEN NULL
               WHEN ${result.kind} <> 'failed' AND ${occurrence.heartbeatHash} IS NOT NULL
                 THEN ${occurrence.heartbeatHash}
               WHEN ${result.kind} = 'failed'

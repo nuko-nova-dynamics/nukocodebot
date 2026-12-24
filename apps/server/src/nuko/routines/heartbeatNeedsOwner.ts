@@ -15,9 +15,10 @@ export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
     readonly roster: ReadonlyArray<OrchestrationV2AppThread>;
     readonly taskId: ScheduledTaskId;
     readonly startedAt: string;
+    readonly checkedAt: string;
   },
 ) {
-  const { bot, roster, taskId, startedAt } = heartbeat;
+  const { bot, roster, taskId, startedAt, checkedAt } = heartbeat;
   const reports = yield* sql<{ readonly at: string | null }>`
     SELECT max(settled_at) AS at FROM nuko_routine_runs
     WHERE task_id = ${taskId} AND state = 'settled' AND started_at < ${startedAt}
@@ -36,7 +37,7 @@ export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
   );
   const waiting = yield* sql<{ readonly threadId: string }>`
     SELECT DISTINCT thread_id AS threadId FROM orchestration_v2_projection_runtime_requests
-    WHERE status = 'pending' AND created_at > ${since}
+    WHERE status = 'pending' AND created_at > ${since} AND created_at <= ${checkedAt}
       AND ${sql.in(
         "thread_id",
         area.map((other) => other.id),
@@ -44,12 +45,14 @@ export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
       AND NOT EXISTS (
         SELECT 1 FROM nuko_bot_questions AS card
         WHERE card.status = 'open' AND json_extract(card.source_json, '$.threadId') = thread_id
+          AND json_extract(card.source_json, '$.requestId') = runtime_request_id
       )
   `;
   const failed = yield* sql<{ readonly title: string }>`
     SELECT title FROM nuko_open_work
     WHERE bot_thread_id = ${bot.id} AND by_owner = ${OPEN_WORK_BY_OWNER}
-      AND state = 'ended' AND outcome = 'failed' AND ended_at > ${since}
+      AND state = 'ended' AND outcome = 'failed'
+      AND ended_at > ${since} AND ended_at <= ${checkedAt}
   `;
   return [
     ...area

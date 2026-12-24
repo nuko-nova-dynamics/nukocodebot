@@ -1402,6 +1402,7 @@ const make = Effect.gen(function* () {
     const title = shell?.title ?? "A routine";
     const ownerName = nukoOwner().name;
     const marked = routineNeedsOwnerNow(result.text, ownerName);
+    const settledAt = DateTime.formatIso(yield* DateTime.now);
     let ownerNews: ReadonlyArray<string> | null = [];
     if (owner?.kind === "heartbeat") {
       if (marked)
@@ -1416,6 +1417,7 @@ const make = Effect.gen(function* () {
                 roster,
                 taskId: occurrence.taskId,
                 startedAt: occurrence.startedAt,
+                checkedAt: settledAt,
               });
         }),
         Effect.orElseSucceed(() => null),
@@ -1476,7 +1478,6 @@ const make = Effect.gen(function* () {
       result.kind === "attention" && !brief && owner?.kind !== "dream" && !needsOwnerNow
         ? attentionSignature(`${result.text}\n---\n${unclippedAttention}`)
         : null;
-    const settledAt = DateTime.formatIso(yield* DateTime.now);
     const settlement = yield* saveLock.withPermit(
       Effect.gen(function* () {
         const outcomeRow = yield* settleOccurrence(sql, occurrence, {

@@ -36,6 +36,7 @@ import {
   recordBriefMailExtractionsFromRun,
   recordPendingBriefMailThreads,
 } from "../morningBrief.ts";
+import { ensureBotChatTables } from "../botChat/store.ts";
 import { ensureOpenWorkTable, makeOpenWorkStore } from "../openWork/openWorkStore.ts";
 import { loadBriefMailExtractionCache, type SentMailThread } from "../promises/sentMail.ts";
 import { nukoWorkerHandlesPullRequestNews } from "../workerPullRequestNews.ts";
@@ -252,6 +253,8 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         const routines = yield* RoutineService.RoutineService;
         const launches = yield* ThreadLaunchService.ThreadLaunchService;
         const sql = yield* SqlClient.SqlClient;
+        yield* ensureOpenWorkTable(sql);
+        yield* ensureBotChatTables(sql);
         const hb = yield* routines.save({ botThreadId: botId, kind: "heartbeat" }, { kind: "bot" });
 
         const fireScheduled = (tick: number) =>
@@ -878,6 +881,8 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         const routines = yield* RoutineService.RoutineService;
         const launches = yield* ThreadLaunchService.ThreadLaunchService;
         const sql = yield* SqlClient.SqlClient;
+        yield* ensureOpenWorkTable(sql);
+        yield* ensureBotChatTables(sql);
         const hb = yield* routines.save({ botThreadId: botId, kind: "heartbeat" }, { kind: "bot" });
 
         // Insert a local worker grouped under the Bot to verify both pre-injection and updated_at scrubbing.
