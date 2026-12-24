@@ -461,6 +461,29 @@ describe("a Bot's closing text", () => {
     }),
   );
 
+  it.effect("sends no second note for a worker whose message said how to answer it", () =>
+    Effect.gen(function* () {
+      const pushed: Array<NukoLinkedBotReply> = [];
+      const told = Effect.fnUntraced(function* (kind: "worker" | "macWorker", fields: Fake) {
+        const { threads, sent, toldBot } = world({
+          messages: [
+            fromOwner,
+            { ...askers[kind].message, id: "message-worker", ...fields },
+            answer("Alex, the film is ready."),
+          ],
+        });
+        yield* run(reply(threads), pushed);
+        assert.deepStrictEqual([...sent, ...pushed], []);
+        return toldBot.length;
+      });
+      for (const kind of ["worker", "macWorker"] as const) {
+        assert.strictEqual(yield* told(kind, { nukoOwnWorker: true }), 0);
+        assert.strictEqual(yield* told(kind, { nukoOwnWorker: true, text: "/tmp/a is gone" }), 0);
+        assert.strictEqual(yield* told(kind, {}), 1);
+      }
+    }),
+  );
+
   it("cuts from the owner's label to the end, and only for the configured name", () => {
     const visible = (...texts: ReadonlyArray<string>) =>
       nukoWithoutOwnerPart(texts.map((text) => ({ role: "assistant", text }))).messages.map(

@@ -808,6 +808,7 @@ export function withMessageSenderNote(
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+    readonly nukoOwnWorker?: true | undefined; // nuko: the reading Bot launched the sender
     readonly nukoAnswerBy?: "reply" | "tool" | undefined; // nuko:
   },
   text: string,
