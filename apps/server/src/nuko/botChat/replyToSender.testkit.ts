@@ -16,6 +16,7 @@ import * as Schema from "effect/Schema";
 import { DispatchModeLimit } from "../../orchestration-v2/DispatchModeLimit.ts";
 import { OrchestratorThreadAboveModeLimitError } from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import type { NukoQuietNotices } from "../wakeNews.ts";
 import { NukoBotReplyNotDeliveredError, nukoDeliverBotReply } from "./replyToSender.ts";
 
 export const chief = ThreadId.make("bot-nico");
@@ -234,8 +235,36 @@ export const answer = (
   text,
   createdBy: "agent",
 });
-export const reply = (threads: Parameters<typeof nukoDeliverBotReply>[0], run: RunId = runId) =>
-  nukoDeliverBotReply(threads, report, run);
+export const reply = (
+  threads: Parameters<typeof nukoDeliverBotReply>[0],
+  run: RunId = runId,
+  options: Parameters<typeof nukoDeliverBotReply>[3] = {},
+) => nukoDeliverBotReply(threads, report, run, options);
+
+export const quietNotices = () => {
+  const rows = new Map<string, { readonly text: string; toldRunId: RunId | null }>();
+  const quiet: NukoQuietNotices = {
+    add: (threadId, subject, text) =>
+      Effect.sync(() => {
+        const key = `${threadId} ${subject}`;
+        if (!rows.has(key)) rows.set(key, { text, toldRunId: null });
+      }),
+    find: (threadId, subjects) =>
+      Effect.succeed(
+        subjects.flatMap((subject) => {
+          const row = rows.get(`${threadId} ${subject}`);
+          return row === undefined ? [] : [{ subject, toldRunId: row.toldRunId }];
+        }),
+      ),
+    forgetUnread: (threadId, subjects) =>
+      Effect.sync(() => {
+        for (const subject of subjects)
+          if (rows.get(`${threadId} ${subject}`)?.toldRunId === null)
+            rows.delete(`${threadId} ${subject}`);
+      }),
+  };
+  return { rows, quiet };
+};
 
 // A restart cut the turn off; it finished as a continuation whose only message is the prompt.
 export const continued = RunId.make("run-health-continued");
