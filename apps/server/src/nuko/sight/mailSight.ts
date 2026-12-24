@@ -34,12 +34,23 @@ export interface SightChange {
 const serviceIsOut = (row: SightRow | undefined) =>
   row !== undefined && row.blind_ms !== null && row.notice !== "none";
 
+const stillInBehest = (rows: ReadonlyArray<SightRow>) => {
+  const mailboxes = rows.filter((row) => row.source !== SERVICE);
+  const lastListed = Math.max(...mailboxes.map((row) => row.read_ms));
+  return mailboxes.filter((row) => row.read_ms === lastListed);
+};
+
 export const judgeMailSight = (
   before: ReadonlyArray<SightRow>,
   reading: SightReading,
   now: number,
 ): SightChange => {
-  const known = new Map(before.map((row) => [row.source, row]));
+  const known = new Map(
+    [...before.filter((row) => row.source === SERVICE), ...stillInBehest(before)].map((row) => [
+      row.source,
+      row,
+    ]),
+  );
   const rows: SightRow[] = [];
   const wentBlind: SightRow[] = [];
   const cameBack: SightRow[] = [];
@@ -190,7 +201,7 @@ const names = (text: string, name: string) =>
   ).test(text);
 
 export type CheckSight =
-  | { readonly kind: "sees" | "unproven"; readonly mailboxes: ReadonlyArray<SightRow> }
+  | { readonly kind: "sees" | "unproven" | "removed"; readonly mailboxes: ReadonlyArray<SightRow> }
   | {
       readonly kind: "blind";
       readonly mailboxes: ReadonlyArray<SightRow>;
@@ -202,10 +213,11 @@ export const checkSight = (
   text: string,
   now: number,
 ): CheckSight => {
-  const mailboxes = rows.filter(
-    (row) => row.source !== SERVICE && (names(text, row.source) || names(text, row.address)),
-  );
-  if (mailboxes.length === 0) return { kind: "unproven", mailboxes };
+  const isNamed = (row: SightRow) =>
+    row.source !== SERVICE && (names(text, row.source) || names(text, row.address));
+  const mailboxes = stillInBehest(rows).filter(isNamed);
+  if (mailboxes.length === 0)
+    return { kind: rows.some(isNamed) ? "removed" : "unproven", mailboxes };
   const service = rows.find((row) => row.source === SERVICE);
   if (service !== undefined && serviceIsOut(service) && now - service.read_ms <= BLIND_AFTER_MS)
     return { kind: "blind", mailboxes, blind: `any mailbox since ${at(service.blind_ms!)}` };
@@ -272,12 +284,16 @@ export const readChecksLine = Effect.fn("NukoMailSight.checksLine")(function* (
   for (const check of checks) {
     const byPrompt = checkSight(rows, check.prompt, now);
     const sight =
-      byPrompt.mailboxes.length > 0 ? byPrompt : checkSight(rows, check.mail_seen ?? "", now);
+      byPrompt.kind === "unproven" && byPrompt.mailboxes.length === 0
+        ? checkSight(rows, check.mail_seen ?? "", now)
+        : byPrompt;
+    if (sight.kind === "removed") continue;
     const title = check.title.replace(/\s+/gu, " ").trim().slice(0, 60);
     if (sight.kind === "sees") sees++;
     else if (sight.kind === "blind") blind.push(`${title}: ${sight.blind}`);
     else unproven.push(title);
   }
+  if (sees + blind.length + unproven.length === 0) return null;
   const parts = [
     `${sees} can see`,
     ...(blind.length === 0

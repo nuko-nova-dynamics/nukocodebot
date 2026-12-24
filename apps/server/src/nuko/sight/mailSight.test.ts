@@ -459,10 +459,33 @@ it.effect("ends the brief with what its checks can see, on quiet days too", () =
       );
       test.behest.mailboxes = [test.home];
       yield* server.pass(65);
+      assert.strictEqual(yield* line, "Checks: 1 can see, 1 can't be proven (Site errors).");
+    }),
+  );
+});
+
+it.effect("leaves a mailbox out once the owner removes it from Behest", () => {
+  const test = outageWorld();
+  return play(
+    test,
+    Effect.gen(function* () {
+      const server = yield* test.start;
+      const check = yield* test.save("Work mail", "Check mbx_work-1 for new mail.");
+      yield* server.pass(10);
+      test.refuse(test.work);
+      yield* server.pass(10);
+      assert.strictEqual(test.posts().length, 1);
+      test.behest.mailboxes = [test.home];
+      yield* server.pass(5);
       assert.strictEqual(
-        yield* line,
-        "Checks: 1 can see, 2 can't be proven (Site errors; Work mail).",
+        (yield* test.runRoutine(check, "NOTHING TO REPORT")).result.kind,
+        "nothing",
       );
+      yield* server.pass(3 * 60);
+      test.heal(test.work);
+      test.behest.mailboxes = [test.work, test.home];
+      yield* server.pass(3 * 60);
+      assert.strictEqual(test.posts().length, 1);
     }),
   );
 });
