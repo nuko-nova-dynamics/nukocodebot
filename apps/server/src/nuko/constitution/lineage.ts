@@ -334,7 +334,14 @@ const ASKS_TO_WAIT_RE =
   /\b(?:wait|hold|pause|stop|cancel|not\s+(?:yet|now|ready|until)|don't|do\s+not|never)\b/iu;
 
 const LIFTS_HOLD_RE =
-  /\b(?:lift|drop|remove|release|end)\s+(?:the\s+|that\s+|this\s+|my\s+)?hold\b/giu;
+  /^\s*(?:(?:yes|ok(?:ay)?|please|now|you\s+can|go\s+ahead\s+and)[,\s]+)*(?:lift|drop|remove|release|end)\s+(?:(?:the|that|this|my)\s+)?hold\b/iu;
+const CONDITION_RE =
+  /\b(?:after|until|till|once|when|if|unless|before|only|as\s+soon\s+as|provided|later|not|\w+n't)\b/iu;
+
+const asksToWait = (sentence: string): boolean =>
+  ASKS_TO_WAIT_RE.test(
+    CONDITION_RE.test(sentence) ? sentence : sentence.replace(LIFTS_HOLD_RE, ""),
+  );
 
 export const ownerMessageRefuses = (text: string): boolean => {
   const { pickedOptions, replyText } = splitCardAnswer(text.trim());
@@ -342,7 +349,7 @@ export const ownerMessageRefuses = (text: string): boolean => {
   return (
     ownerMessageWithholdsMerge(text) ||
     NEGATIVE_CHOICE_RE.test(answer) ||
-    ASKS_TO_WAIT_RE.test(answer.replace(LIFTS_HOLD_RE, ""))
+    answer.split(/(?<=[.!?])\s+|\n+/u).some(asksToWait)
   );
 };
 

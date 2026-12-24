@@ -202,6 +202,8 @@ it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () 
         "Looks good, but hold off for now.",
         pm(6, 1),
       );
+      const cannot = "Looks good. We can't lift the hold yet.";
+      const notYet = yield* world.says("owner", studio, "studio-7", cannot, pm(6, 3));
       const card = "> Merge the menu design?\n>\n> B. Please wait\n\nB";
       const waitCard = yield* world.says("owner", studio, "studio-5", card, pm(6, 2));
       const lifts = "The menu design looks great. Lift the hold and merge it.";
@@ -219,6 +221,7 @@ it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () 
         [fromBot, "Alex did not write the message"],
         [wait, "asks to wait"],
         [waitCard, "asks to wait"],
+        [notYet, "asks to wait"],
       ] as const) {
         const refused = yield* lift(messageId);
         assert.strictEqual(refused.grantStatus, "withheld", why);
