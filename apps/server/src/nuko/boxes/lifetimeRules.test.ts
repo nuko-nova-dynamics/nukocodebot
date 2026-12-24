@@ -2,9 +2,11 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 import { assert, it } from "@effect/vitest";
 
+import { boxThreadsCommand, parseBoxThreads, sharedBox } from "./boxThreads.ts";
 import { formatGitState, gitCheckCommand, lostWork, parseGitCheck } from "./boxGit.ts";
 import {
   boxCardAnswer,
@@ -21,6 +23,46 @@ import {
   unsavedRepo,
   untrackedIn,
 } from "./lifetimeRules.testkit.ts";
+
+it("lists as open only unsettled top-level threads, from the box's own database", () => {
+  inWorkFolder((home) => {
+    NodeFS.mkdirSync(NodePath.join(home, ".nuko/userdata"), { recursive: true });
+    const db = new NodeSqlite.DatabaseSync(NodePath.join(home, ".nuko/userdata/statev2.sqlite"));
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads (thread_id, updated_at, archived_at,
+        deleted_at, active_provider_thread_id, payload_json);
+      CREATE TABLE orchestration_v2_projection_runs (thread_id, status);
+      CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id, payload_json);
+    `);
+    const add = db.prepare(
+      "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'then', ?, NULL, NULL, ?)",
+    );
+    const lineage = { relationshipToParent: null };
+    const threads: Record<string, object> = {
+      own: { lineage, settledOverride: "settled" },
+      second: { lineage, settledOverride: null },
+      forked: { lineage: { relationshipToParent: "fork" }, settledOverride: "active" },
+      subagent: { lineage: { relationshipToParent: "subagent" } },
+      side: { lineage: { relationshipToParent: "fork", sideChat: true } },
+      step: { lineage: { ...lineage, workflowStep: true } },
+      moved: { lineage, handoff: { state: "departed" } },
+    };
+    for (const [id, payload] of Object.entries(threads)) add.run(id, null, JSON.stringify(payload));
+    add.run("archived", "then", JSON.stringify({ lineage }));
+    db.close();
+    const listed = parseBoxThreads(
+      NodeChildProcess.spawnSync("bash", ["-c", boxThreadsCommand], {
+        encoding: "utf8",
+        env: { ...process.env, HOME: home },
+      }).stdout,
+    )!;
+    assert.lengthOf(listed, 8);
+    const open = listed.filter((thread) => thread.open).map((thread) => thread.threadId);
+    assert.sameMembers(open, ["second", "forked"]);
+    assert.isTrue(sharedBox(listed, "own"));
+    assert.isFalse(sharedBox([{ ...listed[0]!, threadId: "own", open: true }], "own"));
+  });
+});
 
 it("ties a child box to its parent and gives it two hours after its run", () => {
   const child = { parent_thread_id: "parent" };
