@@ -22,7 +22,7 @@ jobs:
   # open: if the diff cannot be resolved, everything runs.
   changes:
     name: Changes
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-2vcpu-ubuntu-2404' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }} # nuko: our runner variable, never for a fork
     timeout-minutes: 5
     outputs:
       build: ${{ steps.detect.outputs.build }}
@@ -64,7 +64,7 @@ jobs:
       contents: read
       id-token: write
     name: Lint
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }} # nuko: our runner variable, never for a fork
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -130,7 +130,7 @@ jobs:
     name: Build
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }} # nuko: our runner variable, never for a fork
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -319,7 +319,7 @@ jobs:
     name: Test
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }} # nuko: our runner variable, never for a fork
     timeout-minutes: ${{ github.repository == 'pingdotgg/t3code' && 10 || 30 }} # nuko: hosted runners have half the vCPUs
     steps:
       - name: Checkout
@@ -446,7 +446,7 @@ jobs:
     name: Test Web ${{ matrix.shard }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }} # nuko: our runner variable, never for a fork
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -508,14 +508,14 @@ jobs:
       contents: read
       id-token: write
     name: Test Server ${{ matrix.shard }}
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-4vcpu-ubuntu-2404' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }} # nuko: our runner variable, never for a fork
     # Shards take 2-5 minutes. When the shared task cache throttles reads, each
     # failed fetch stalls vp for 15-90s, which pushed shards past 10 minutes.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4] # nuko: 8 upstream; each shard spends a minute on setup
     steps:
       # Depth 2 brings the base commit the change is diffed against.
       - name: Checkout
@@ -591,7 +591,7 @@ jobs:
         # nuko: NukoScript's worker runs under an address-space cap that Vite+'s file-tracing preload
         # cannot allocate in, so the tests that start one run uncached, without the preload.
         run: >-
-          vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 4
+          vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency "$(nproc)"
           --uncached apps/server/benchmarks/transferBudgetV2.integration.test.ts
           --uncached apps/server/benchmarks/wireTransferBenchmark.integration.test.ts
           --uncached apps/server/src/nuko/script/sandbox.test.ts
@@ -674,7 +674,7 @@ jobs:
     name: Rust
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-4vcpu-ubuntu-2404' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }} # nuko: our runner variable, never for a fork
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -741,7 +741,7 @@ jobs:
     name: Release Smoke
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.release_smoke != 'false' }}
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }} # nuko: our runner variable, never for a fork
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -781,7 +781,7 @@ jobs:
         mobile_native_static_analysis,
         release_smoke,
       ]
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-2vcpu-ubuntu-2404' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }} # nuko: our runner variable, never for a fork
     timeout-minutes: 5
     steps:
       - name: Require every job to pass

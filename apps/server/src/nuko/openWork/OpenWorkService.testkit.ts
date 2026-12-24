@@ -68,6 +68,8 @@ export interface Shell {
   deletedAt: string | null;
   activeRunId: RunId | null;
   pendingRuntimeRequest?: { readonly id: string } | null;
+  latestRunId?: RunId;
+  pendingBackgroundTasks?: ReadonlyArray<{ readonly taskId: string; readonly kind: "subagent" }>;
 }
 
 export interface Start {

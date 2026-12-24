@@ -359,6 +359,11 @@ export class ScheduledTaskService extends Context.Service<
     readonly triggerWebhook: (
       request: WebhookTriggerRequest,
     ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>;
+    // nuko: a webhook run for events its routine kept, if `mayRun` holds once no delivery runs.
+    readonly nukoRunWaitingEvents?: <E>(
+      id: ScheduledTaskId,
+      mayRun: Effect.Effect<boolean, E>,
+    ) => Effect.Effect<void, ScheduledTaskError | E>;
   }
 >()("t3/scheduledTasks/ScheduledTaskService") {}
 
@@ -2890,6 +2895,12 @@ export const layer = Layer.effect(
 
     const releaseFailedDelivery = Effect.fn("ScheduledTaskService.releaseFailedDelivery")(
       function* (deliveryId: string) {
+        // nuko: the routine saved this event for a later run, so the sender's retry is a duplicate.
+        const saved = yield* sql`
+          SELECT 1 FROM nuko_routine_kept_events
+          WHERE instr(occurrence_id, ${`:webhook:${deliveryId}`}) > 0
+        `.pipe(Effect.orElseSucceed(() => []));
+        if (saved.length > 0) return;
         yield* releaseReplay(deliveryId);
         yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id IN (
           SELECT substr(value, ${"delivery:relay:".length + 1}) FROM scheduled_task_webhook_pending, json_each(delivery_ids_json)
@@ -2964,6 +2975,25 @@ export const layer = Layer.effect(
         ),
       );
     });
+
+    // nuko: behind the same lock as deliveries, so none starts between `mayRun` and the run.
+    const nukoRunWaitingEvents: NonNullable<
+      ScheduledTaskService["Service"]["nukoRunWaitingEvents"]
+    > = (id, mayRun) =>
+      webhookPermit(id).pipe(
+        Effect.flatMap((permit) =>
+          Effect.gen(function* () {
+            const task = yield* findTask(id);
+            if (task?.enabled !== true || !(yield* mayRun)) return;
+            const key = yield* random
+              .uuidV4()
+              .pipe(
+                Effect.mapError((cause) => taskError("Could not generate delivery id.", { cause })),
+              );
+            yield* runWebhookDelivery(task, `delivery:nuko-kept:${key}`, task.prompt);
+          }).pipe(permit.withPermits(1)),
+        ),
+      );
 
     // Delivery attributes belong to the enclosing triggerWebhook span.
     const observeDelivery = Effect.fnUntraced(function* (
@@ -3571,6 +3601,7 @@ export const layer = Layer.effect(
       listWebhookDeliveries,
       getWebhookDelivery,
       triggerWebhook,
+      nukoRunWaitingEvents, // nuko:
     });
   }),
 );
