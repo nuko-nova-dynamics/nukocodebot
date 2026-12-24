@@ -36,7 +36,7 @@ const usesCredential = (template: string) =>
   [...template.matchAll(/\{\{([^{}]*)\}\}/gu)].some(([, expression = ""]) =>
     expression
       .split(".")
-      .some((name) => CREDENTIAL_NAME.test(name.trim()) || /pass|pwd/iu.test(name)),
+      .some((name) => CREDENTIAL_NAME.test(name.trim()) || /pass|pwd|cookie/iu.test(name)),
   );
 const EVENTS_KEPT_PER_ROUTINE = 200;
 const EVENTS_TEXT_MAX_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2;

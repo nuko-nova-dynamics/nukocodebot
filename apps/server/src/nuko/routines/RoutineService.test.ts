@@ -594,7 +594,7 @@ it.effect.each(["completed", "failed"] as const)(
   },
 );
 
-it.effect.each(["body.password", "headers.x-hmac"])(
+it.effect.each(["body.password", "headers.x-hmac", "body.sessionCookie"])(
   "a wake shows no field of an event whose prompt uses a credential: %s",
   (credential) => {
     const world = makeRoutineWorld();
