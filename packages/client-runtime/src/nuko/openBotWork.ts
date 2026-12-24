@@ -41,7 +41,7 @@ export const botsOwingByThread = (
 };
 
 export const waitsForItsBot = (shell: EnvironmentThreadShell) =>
-  shell.runtime?.status === "completed" &&
+  (shell.runtime?.status === "completed" || shell.restingSince != null) &&
   shell.settledOverride !== "settled" &&
   !shell.hasPendingApprovals &&
   !shell.hasPendingUserInput &&

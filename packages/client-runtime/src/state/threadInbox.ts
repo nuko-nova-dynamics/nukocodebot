@@ -25,6 +25,7 @@ type WorkingThreadInput = Pick<
 
 export function isThreadWorking(thread: WorkingThreadInput): boolean {
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
+  if (thread.waitingForBot !== undefined) return true; // nuko:
   return isThreadRunWorking(thread);
 }
 
@@ -33,7 +34,6 @@ export function isThreadRunWorking(thread: WorkingThreadInput): boolean {
   if (thread.hasPendingApprovals || thread.hasPendingUserInput) return false;
   if (thread.pendingSubagentRequest != null) return false;
   if (thread.remoteWorking) return true;
-  if (thread.waitingForBot !== undefined) return true; // nuko:
   if (thread.restingSince != null) return false; // nuko:
   if (!threadRuntimeIsActive(thread.runtime) && thread.runtime?.status !== "idle") return false;
   const run = thread.latestRun;

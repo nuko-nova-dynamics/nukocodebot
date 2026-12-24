@@ -805,6 +805,14 @@ describe("v2 thread shell lists", () => {
 
     expect(listed([ended])).toEqual([true, "waiting", "Ada"]);
     expect(listed([{ ...ended, state: "running" }])).toEqual([true, "waiting", "Ada"]);
+    expect(
+      listed([ended], {
+        status: "running",
+        activityRunStatus: "running",
+        activeRunId: worker.latestRunId,
+        latestRunRestingSince: v2Now,
+      }),
+    ).toEqual([true, "waiting", "Ada"]);
     expect(listed([])).toEqual(inView);
     expect(listed([{ ...ended, unreported: true }])).toEqual(inView);
     expect(listed([ended], { status: "failed" })).toEqual([false, "failed", undefined]);
