@@ -69,6 +69,7 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_epoch", "INTEGER"],
   ["heartbeat_hash", "TEXT"],
   ["needs_owner_now", "INTEGER"],
+  ["mail_seen", "TEXT"],
   ["event_sig", "TEXT"],
   ["event_text", "TEXT"],
   ["due_at", "TEXT"],
@@ -941,6 +942,7 @@ export const settleOccurrence = (
     readonly attentionSig?: string | null;
     /** Cooldown window (ms) during which an identical attention signature does not re-wake the Bot. */
     readonly attentionDedupWindowMs?: number;
+    readonly mailSeen?: string | null;
   },
 ) =>
   sql.withTransaction(
@@ -999,7 +1001,7 @@ export const settleOccurrence = (
         UPDATE nuko_routine_runs
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
-            failure_sig = ${failureSig},
+            failure_sig = ${failureSig}, mail_seen = ${result.mailSeen ?? null},
             needs_owner_now = ${result.needsOwnerNow === true ? 1 : 0},
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
@@ -1033,13 +1035,13 @@ export const settleOccurrence = (
               ELSE last_heartbeat_hash
             END,
             last_attention_sig = CASE
-              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} IN ('nothing', 'blind') THEN NULL
               WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
                 THEN ${result.attentionSig ?? null}
               ELSE last_attention_sig
             END,
             last_attention_at = CASE
-              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} IN ('nothing', 'blind') THEN NULL
               WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
                 THEN ${result.at}
               ELSE last_attention_at

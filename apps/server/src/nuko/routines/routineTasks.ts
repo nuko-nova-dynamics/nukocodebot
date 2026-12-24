@@ -4,7 +4,6 @@ import {
   NukoRsiError,
   nukoIsBot,
   type ProjectId,
-  type ServerSettings,
 } from "@t3tools/contracts";
 import {
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
@@ -56,7 +55,7 @@ import {
 import { nukoClaudeManaged } from "../promises/claudeManagedHooks.ts";
 import { type DraftReplies, readDraftReplies, readSentMail } from "../promises/sentMail.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
-import { behestAccess, findBehestServer, hasBehestServer } from "../watchers/sources.ts";
+import { behestReader, hasBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoResolveRoutineModel } from "../backupModel.ts";
@@ -187,21 +186,6 @@ export const routineRunPrompt = (
   return template !== null && isRenderedForKnownOwner(text, template)
     ? renderOwnerText(template)
     : text;
-};
-
-/**
- * The Behest server mail is read from: an agent of its own with a reader policy, when the owner saved
- * one, keeps these reads off the chief's agent; otherwise the chief's token reads.
- */
-const behestReader = (current: { readonly mcpServers: ServerSettings["mcpServers"] }) => {
-  const reader = current.mcpServers["behest-reader"];
-  const servers = reader === undefined ? current.mcpServers : { behest: reader };
-  return {
-    access: behestAccess(servers),
-    server: findBehestServer(
-      Object.entries(servers).map(([name, config]) => ({ name, transport: config.transport })),
-    ),
-  };
 };
 
 /**
