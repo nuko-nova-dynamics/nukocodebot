@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import type { Step } from "../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../testkit/story/Story.ts";
@@ -32,6 +33,7 @@ import {
   fromBot,
   fromOwner,
   peer,
+  quietNotices,
   reply,
   report,
   runId,
@@ -77,6 +79,22 @@ const automatic = ({ messages }: OrchestrationV2ThreadProjection) =>
   messages.filter(({ id }) => id.startsWith("nuko-bot-reply:")).map(({ text }) => text);
 const heard = (thread: typeof asker, ...texts: ReadonlyArray<string>) =>
   Story.projection(thread, (projection) => assert.deepEqual(automatic(projection), [...texts]));
+
+const waitsQuietly = (thread: typeof asker, ...texts: ReadonlyArray<string>) =>
+  Story.perform(
+    `${thread} has ${texts.length} notices for its next turn`,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const waiting = yield* sql<{ readonly text: string }>`
+        SELECT text FROM nuko_later_notices
+        WHERE thread_id = ${thread} AND told_run_id IS NULL ORDER BY noted_at
+      `;
+      assert.deepEqual(
+        waiting.map(({ text }) => text),
+        [...texts],
+      );
+    }),
+  );
 
 describe("two Bots that settle something in two messages", () => {
   it.effect("end after two turns when the answer is the closing text", () =>
@@ -312,7 +330,8 @@ describe("a Bot that asked another one for the answer", () => {
       answers(writer, "Take Friday, the hall is free."),
       Story.turnStarts(asker, /Take Friday/),
       later,
-      heard(third, `${writer}'s answer to your message:\n\nTake Friday, the hall is free.`),
+      heard(third),
+      waitsQuietly(third, `${writer}'s answer to your message:\n\nTake Friday, the hall is free.`),
       heard(
         asker,
         `${writer}'s answer to your message:\n\nI will ask the hall.`,
@@ -425,11 +444,27 @@ describe("a Bot that waits for work another Bot handed on", () => {
   it.effect("hears that nothing came unless something can still bring it", () =>
     Effect.gen(function* () {
       const news = { threadId: peer, message: "x", needsAnswer: false };
+      const workflow = (action: string) => ({ toolName: "t3_workflow", input: { action } });
+      const started = (status: string) => ({
+        content: [
+          {
+            type: "text",
+            text: `{"run": {"id": "run-1", "status": "${status}"}, "steps": [{"result": {"status": "running"}}]}`,
+          },
+        ],
+      });
       for (const [toolCall, lines] of [
         [{}, 0],
         [{ ordinal: 1 }, 1],
         [{ input: news }, 1],
         [{ output: { isError: true } }, 1],
+        [{ ...workflow("read"), output: started("running") }, 1],
+        [{ ...workflow("start"), output: started("waiting") }, 0],
+        [{ ...workflow("start"), output: started("completed") }, 1],
+        [
+          { ...workflow("start"), output: { structuredContent: { run: { status: "running" } } } },
+          0,
+        ],
       ] as const) {
         const turn = told(toolCall);
         yield* reply(turn.threads);
@@ -659,3 +694,177 @@ it.effect("a thread that is no Bot gets its answer, and nothing when the turn wa
     assert.strictEqual(shared.toldBot[0]!.threadId, report);
   }),
 );
+
+describe("an answer to a message that asked nothing", () => {
+  it.effect("starts no turn and is read in the next one", () =>
+    story(
+      "report-answered",
+      routineStarts(third, "Report the prices"),
+      messagesBot(third, writer, "The price list is posted. No answer needed.", QUEUE),
+      Story.turnStarts(writer, /price list/),
+      answers(third, "Reported."),
+      answers(writer, "Take the old one down too."),
+      later,
+      turns(third, 1),
+      heard(third),
+      waitsQuietly(third, `${writer}'s answer to your message:\n\nTake the old one down too.`),
+      ownerStarts(third, "How are the prices?"),
+      waitsQuietly(third),
+      answers(third, "Both lists are fixed."),
+      Story.advance("1 second"),
+      turns(third, 2),
+      turns(writer, 1),
+    ),
+  );
+
+  const report2 = { text: "Posted. No answer needed.", nukoAskingRuns: undefined };
+  it.effect("waits once, however often the server tries", () =>
+    Effect.gen(function* () {
+      const { rows, quiet } = quietNotices();
+      const turn = world({ messages: [fromBot(chief, report2), answer("Merge #7 first.")] });
+      yield* reply(turn.threads, runId, { quiet });
+      for (const row of rows.values()) row.toldRunId = continued;
+      yield* reply(turn.threads, runId, { quiet });
+      assert.lengthOf(turn.sent, 0);
+      assert.deepEqual(
+        [...rows.values()],
+        [
+          {
+            text: "SH Example Health's answer to your message:\n\nMerge #7 first.",
+            toldRunId: continued,
+          },
+        ],
+      );
+    }),
+  );
+
+  it.effect.each([
+    { read: false, messages: 1 },
+    { read: true, messages: 0 },
+  ])("arrives once when the owner joins before a second try, read: $read", ({ read, messages }) =>
+    Effect.gen(function* () {
+      const { rows, quiet } = quietNotices();
+      const told = answer("Merge #7 first.");
+      yield* reply(world({ messages: [fromBot(chief, report2), told] }).threads, runId, { quiet });
+      for (const row of rows.values()) if (read) row.toldRunId = continued;
+      const ownerReads = { ...report2, nukoBotTurn: { bot: "Nico", personRunId: "run-owner" } };
+      const again = world({ messages: [fromBot(chief, ownerReads), told] });
+      yield* reply(again.threads, runId, { quiet });
+      assert.lengthOf(again.sent, messages);
+      assert.strictEqual(rows.size, 1 - messages);
+    }),
+  );
+
+  it.effect("comes at once when it asked, when the owner reads the reply, or for a thread", () =>
+    Effect.gen(function* () {
+      for (const message of [
+        fromBot(chief, { text: "Which day?" }),
+        fromBot(chief, { ...report2, nukoNeedsAnswer: true }),
+        fromBot(chief, { ...report2, nukoBotTurn: { bot: "Nico", personRunId: "run-owner" } }),
+        fromBot(filmThread, report2),
+      ]) {
+        const { rows, quiet } = quietNotices();
+        const turn = world({ messages: [message, answer("Merge #7 first.")] });
+        yield* reply(turn.threads, runId, { quiet });
+        assert.lengthOf(turn.sent, 1);
+        assert.strictEqual(rows.size, 0);
+      }
+    }),
+  );
+});
+
+describe("a reminder while the Bot's work still runs", () => {
+  const working = [{ taskId: "task-build", kind: "command", awaited: true }];
+  const nico = { botThreadId: chief, originRunId: RunId.make("run-nico") };
+  const asked = fromBot(chief, { id: "message-joined", nukoAskingRuns: [nico] });
+  const early = `${report} nuko-list-only:shared-turn-working:${report}/${nico.originRunId}:${chief}`;
+  const ended = (toolCalls: ReadonlyArray<Fake> = []) =>
+    world({
+      messages: [
+        fromOwner,
+        asked,
+        { ...continuePrompt, id: "message-build-ended" },
+        answer("The build passed.", "message-final", continued),
+      ],
+      runs: [
+        { id: runId, status: "completed", userMessageId: fromOwner.id },
+        {
+          id: continued,
+          status: "completed",
+          userMessageId: "message-build-ended",
+          backgroundContinuationOfRunId: runId,
+        },
+      ],
+      toolCalls,
+    });
+  const begins = Effect.fnUntraced(function* () {
+    const store = quietNotices();
+    const first = world({ messages: [fromOwner, asked, answer("Building.")], background: working });
+    yield* reply(first.threads, runId, { quiet: store.quiet });
+    assert.lengthOf([...first.sent, ...first.toldBot], 0);
+    assert.deepEqual([...store.rows.keys()], [early]);
+    return store;
+  });
+
+  it.effect("starts no turn, and is withdrawn unread when the work ends", () =>
+    Effect.gen(function* () {
+      const { rows, quiet } = yield* begins();
+      const end = ended();
+      yield* reply(end.threads, continued, { quiet });
+      assert.strictEqual(rows.size, 0);
+      assert.lengthOf(end.toldBot, 1);
+      assert.deepEqual(end.toldBot[0]!.nukoOwedTo, { threadId: chief });
+    }),
+  );
+
+  it.effect("is withdrawn also when the thread that asked was settled meanwhile", () =>
+    Effect.gen(function* () {
+      const { rows, quiet } = quietNotices();
+      const film = fromBot(filmThread, { id: "message-film" });
+      const messages = [fromOwner, film, answer("Building.")];
+      yield* reply(world({ messages, background: working }).threads, runId, { quiet });
+      assert.strictEqual(rows.size, 1);
+      yield* reply(world({ messages, filmSettled: true }).threads, runId, { quiet });
+      assert.strictEqual(rows.size, 0);
+    }),
+  );
+
+  it.effect("holds no answer back when the turn that read it ends the work alone", () =>
+    Effect.gen(function* () {
+      const { rows, quiet } = yield* begins();
+      rows.get(early)!.toldRunId = continued;
+      const end = world({
+        messages: [
+          { ...continuePrompt, id: "message-build-ended" },
+          answer("Friday works.", "message-final", continued),
+        ],
+        runs: [
+          {
+            id: continued,
+            status: "completed",
+            userMessageId: "message-build-ended",
+            nukoVisibility: "private",
+            nukoAskingRuns: [nico],
+          },
+        ],
+      });
+      yield* reply(end.threads, continued, { quiet });
+      assert.lengthOf(end.toldBot, 0);
+      assert.deepEqual(
+        end.sent.map(({ threadId, text }) => [threadId, text]),
+        [[chief, "SH Example Health's answer to your message:\n\nFriday works."]],
+      );
+    }),
+  );
+
+  it.effect("needs no second one when the turn that read it sent the answer", () =>
+    Effect.gen(function* () {
+      const { rows, quiet } = yield* begins();
+      rows.get(early)!.toldRunId = continued;
+      const send = { toolName: "t3_thread_send", input: { threadId: chief, message: "Friday." } };
+      const end = ended([{ ...send, runId: continued }]);
+      yield* reply(end.threads, continued, { quiet });
+      assert.lengthOf([...end.sent, ...end.toldBot], 0);
+    }),
+  );
+});

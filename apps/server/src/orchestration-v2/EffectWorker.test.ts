@@ -123,7 +123,7 @@ function makeExecutorLayer(input: {
     ),
   );
   return Layer.fresh(EffectWorker.layerExecutor).pipe(
-    Layer.provide(Layer.merge(baseRuntime, overrides)),
+    Layer.provide(Layer.mergeAll(baseRuntime, overrides, layerDatabase)), // nuko: the executor saves notices
   );
 }
 
