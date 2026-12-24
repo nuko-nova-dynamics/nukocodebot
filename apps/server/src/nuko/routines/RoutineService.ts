@@ -112,6 +112,7 @@ import {
   nukoDreamFallbackSelection,
 } from "./dreamFallback.ts";
 import { nukoOwner, renderOwnerText } from "../owner.ts";
+import { isLate } from "./missedSlot.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   classifyRoutineRun,
@@ -155,6 +156,7 @@ import {
   readAwayState,
   recentOccurrences,
   recordLaunchFailure,
+  setOccurrenceDueAt,
   pruneRoutineOwners,
   recentRunThreadIds,
   resetRoutineFailures,
@@ -1807,6 +1809,7 @@ const make = Effect.gen(function* () {
       }
       let occurrence = recorded;
       if (occurrence.state === "launching") {
+        if (events.launchesOfThisProcess.has(occurrence.occurrenceId)) continue;
         const shellOutcome =
           occurrence.threadId === null
             ? ReadOutcome.absent
@@ -1923,6 +1926,10 @@ const make = Effect.gen(function* () {
                     };
               }
             }
+          }
+          const now = yield* DateTime.now;
+          if (isLate(task.schedule.runAt, now)) {
+            yield* setOccurrenceDueAt(sql, occurrence.occurrenceId, task.schedule.runAt);
           }
           const relaunchParts =
             owner === null || owner.kind !== null || task.prompt === catchUpRoutinePrompt

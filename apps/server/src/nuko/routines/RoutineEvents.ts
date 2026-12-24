@@ -17,6 +17,7 @@ export class RoutineEvents extends Context.Service<
     readonly ownersChanged: PubSub.PubSub<void>;
     /** A failed launch recorded a wake for its Bot: the occurrence id to deliver. */
     readonly launchFailureWakes: PubSub.PubSub<string>;
+    readonly launchesOfThisProcess: Set<string>;
     /**
      * Held by every change to a routine's settings or waiting request: saves, decisions and page
      * pause or resume. Never held while taking it again.
@@ -34,6 +35,7 @@ export const layer = Layer.effect(
       ownersChanged: yield* PubSub.sliding<void>(1),
       // Every wake matters here; a restart delivers any still pending.
       launchFailureWakes: yield* PubSub.unbounded<string>(),
+      launchesOfThisProcess: new Set(),
       lock: yield* Semaphore.make(1),
     });
   }),

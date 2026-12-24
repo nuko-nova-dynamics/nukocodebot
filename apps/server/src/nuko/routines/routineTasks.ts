@@ -56,7 +56,7 @@ import { markToolFreeThread } from "../promises/toolFree.ts";
 import { behestAccess, findBehestServer, hasBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
-import { NukoRoutineModelUnavailableError, nukoResolveRoutineModel } from "../backupModel.ts";
+import { nukoResolveRoutineModel } from "../backupModel.ts";
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { searchKnowledge } from "../rsi/knowledge.ts";
 import {
@@ -88,6 +88,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { routineParts, stripWebhookData } from "./checklist.ts";
 import { heartbeatLaunchParts } from "./heartbeat.ts";
 import { runHeartbeatProgram, SCRIPT_SKIP_REASON } from "../script/heartbeatTick.ts";
+import { lateRoutineSlot } from "./missedSlot.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   activeOccurrences,
@@ -102,6 +103,7 @@ import {
   launchFailureReason,
   type Occurrence,
   recordLaunchFailure,
+  recordMissedRun,
   resetRoutineFailures,
   type RoutineOwnerRow,
   updateRoutineOwner,
@@ -129,6 +131,7 @@ const STALE_LAUNCH_MS = 10 * 60_000;
 const isWebhookFire = (commandId: string) => commandId.includes(":webhook:");
 /** Manual "Run now" fires end in `:manual` and always bypass unchanged-state skip gates. */
 const isManualFire = (commandId: string) => commandId.endsWith(":manual");
+const isTimedFire = (commandId: string) => commandId.endsWith(":scheduled");
 
 const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =>
   new ThreadLaunchService.ThreadLaunchError({
@@ -788,6 +791,25 @@ export const routineLaunches = Layer.effect(
         }
       }
 
+      const late = isTimedFire(input.commandId) ? yield* lateRoutineSlot(sql, taskId, now) : null;
+      const recoveryRelaunches =
+        late?.nextAt === null && active.some((occurrence) => occurrence.state === "launching");
+      if (recoveryRelaunches) {
+        return yield* skip(input, owner, startedAt, "The run a restart cut off starts again.");
+      }
+      if (late?.nextIsSooner === true) {
+        const reason = yield* recordMissedRun(sql, {
+          occurrenceId: input.commandId,
+          taskId,
+          title: input.title,
+          startedAt,
+          ...late,
+        });
+        yield* PubSub.publish(events.launchFailureWakes, input.commandId);
+        yield* PubSub.publish(events.changed, undefined);
+        return yield* refused(input, reason);
+      }
+
       const heartbeatProviders =
         owner.kind === "heartbeat" && Option.isSome(providers)
           ? yield* providers.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
@@ -1047,6 +1069,7 @@ export const routineLaunches = Layer.effect(
           ),
         );
       }
+      events.launchesOfThisProcess.add(input.commandId);
       yield* insertOccurrence(sql, {
         occurrenceId: input.commandId,
         taskId,
@@ -1054,6 +1077,7 @@ export const routineLaunches = Layer.effect(
         messageId: message.messageId ?? null,
         state: "launching",
         startedAt,
+        dueAt: late?.dueAt,
         checklistParts: defaultChecklistParts,
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
         memoryTools: owner.memoryTools && !brief && !voice && owner.kind !== "dream",
@@ -1074,9 +1098,10 @@ export const routineLaunches = Layer.effect(
       );
     });
 
-    const modelUnavailable = Effect.fn("RoutineLaunch.modelUnavailable")(function* (
+    const couldNotPrepare = Effect.fn("RoutineLaunch.couldNotPrepare")(function* (
       input: ThreadLaunchService.ThreadLaunchInput,
-      error: NukoRoutineModelUnavailableError,
+      reason: string,
+      wakeAtOnce: boolean,
     ) {
       const taskId = input.initialMessage?.scheduledTaskId;
       yield* Effect.gen(function* () {
@@ -1095,14 +1120,14 @@ export const routineLaunches = Layer.effect(
         const recorded = yield* recordLaunchFailure(sql, {
           occurrenceId: input.commandId,
           title: input.title,
-          reason: error.message,
+          reason,
           at,
-          wakeAtOnce: true,
+          wakeAtOnce,
         });
         if (recorded.wake) yield* PubSub.publish(events.launchFailureWakes, input.commandId);
         yield* PubSub.publish(events.changed, undefined);
       }).pipe(Effect.ignoreCause({ log: true }));
-      return yield* refused(input, error.message);
+      return yield* refused(input, reason);
     });
 
     return ThreadLaunchService.ThreadLaunchService.of({
@@ -1111,8 +1136,9 @@ export const routineLaunches = Layer.effect(
         const prepared = yield* prepare(input).pipe(
           Effect.catchTags({
             SqlError: (cause) =>
-              Effect.fail(refused(input, `Could not record the routine run: ${cause.message}`)),
-            NukoRoutineModelUnavailableError: (error) => modelUnavailable(input, error),
+              couldNotPrepare(input, `Could not record the routine run: ${cause.message}`, false),
+            NukoRoutineModelUnavailableError: (error) =>
+              couldNotPrepare(input, error.message, true),
           }),
         );
         if (prepared === null) return yield* base.launch(input);

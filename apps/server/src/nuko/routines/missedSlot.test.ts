@@ -1,0 +1,261 @@
+import { assert, it } from "@effect/vitest";
+import type { ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import { ServerActivation } from "../../serverActivation.ts";
+import { formatOwnerTime } from "../dayReview/time.ts";
+import * as RoutineService from "./RoutineService.ts";
+import { services } from "./RoutineService.testkit.ts";
+import { botId, makeRoutineWorld, model, scratch } from "./RoutineTestkit.ts";
+
+type World = ReturnType<typeof makeRoutineWorld>;
+
+const serve = <A, E>(
+  world: World,
+  body: Effect.Effect<
+    A,
+    E,
+    RoutineService.RoutineService | ScheduledTaskService.ScheduledTaskService
+  >,
+) =>
+  Effect.scoped(
+    body.pipe(
+      Effect.provide(Layer.fresh(world.layer)),
+      Effect.provideService(ServerActivation, Effect.void),
+    ),
+  );
+
+const clockTimes = Effect.map(DateTime.now, (now) => {
+  const today = DateTime.startOf(DateTime.setZone(now, DateTime.zoneMakeLocal()), "day");
+  return (day: number, time: string) => {
+    const [hours, minutes] = time.split(":").map(Number);
+    return DateTime.toEpochMillis(
+      DateTime.add(today, { days: day, hours: hours!, minutes: minutes! }),
+    );
+  };
+});
+
+const saved = (title: string, schedule: ScheduledTaskUpsertSchedule) =>
+  services.pipe(
+    Effect.flatMap(({ routines }) =>
+      routines.save(
+        { botThreadId: botId, title, prompt: `Do: ${title}.`, schedule },
+        { kind: "user" },
+      ),
+    ),
+  );
+
+const daily = { type: "fixed_time", timeOfDay: "08:00" } as const;
+
+const reply = Effect.fn(function* (world: World, text: string) {
+  const { routines } = yield* services;
+  const threadId = world.launched.at(-1)!.threadId!;
+  const ended = world.finishRun(threadId, "completed", text);
+  yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
+});
+
+const dueText = (ms: number) => formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(ms)));
+
+it.effect.each([
+  { name: "10 minutes late or less, on time", back: [1, "08:05"], runs: 1, told: 0 },
+  { name: "closer to the missed slot than to the next", back: [1, "08:30"], runs: 1, told: 0 },
+  { name: "closer to the next slot", back: [1, "21:00"], runs: 0, told: 1 },
+  { name: "after several missed days", back: [4, "08:30"], runs: 1, told: 0 },
+] as const)(
+  "a daily routine missed while the server was off runs once or tells its Bot: $name",
+  ({ back: [day, time], runs, told }) => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      const at = yield* clockTimes;
+      yield* TestClock.setTime(at(1, "07:00"));
+      yield* serve(world, saved("Standup notes", daily));
+      yield* TestClock.setTime(at(day, time));
+      yield* serve(
+        world,
+        Effect.gen(function* () {
+          yield* TestClock.adjust("6 hours");
+          assert.lengthOf(world.launched, runs);
+          assert.lengthOf(world.sent, told);
+          if (runs === 1) yield* reply(world, "The notes are written.");
+          assert.lengthOf(world.sent, 1);
+          const text = world.sent[0]!.text;
+          if (time === "08:05") assert.notInclude(text, "was due at");
+          else assert.include(text, dueText(at(day, "08:00")));
+          if (told === 1) assert.include(text, `runs next at ${dueText(at(day + 1, "08:00"))}`);
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect.each([
+  { back: "11:20", atOnce: 1 },
+  { back: "11:50", atOnce: 0 },
+])("an hourly routine that missed several slots does not make them up: back at $back", (row) => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const at = yield* clockTimes;
+    yield* TestClock.setTime(at(1, "07:00"));
+    yield* serve(world, saved("Queue check", { type: "interval", everyMs: 3_600_000 }));
+    yield* TestClock.setTime(at(1, row.back));
+    yield* serve(
+      world,
+      Effect.gen(function* () {
+        yield* TestClock.adjust("5 minutes");
+        assert.lengthOf(world.launched, row.atOnce);
+        if (row.atOnce === 1) yield* reply(world, "NOTHING TO REPORT");
+        yield* TestClock.setTime(at(1, "12:01"));
+        yield* TestClock.adjust("1 minute");
+        assert.lengthOf(world.launched, row.atOnce + 1);
+        assert.lengthOf(world.sent, 0);
+      }),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("a reminder that comes late says when it was due", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const at = yield* clockTimes;
+    yield* TestClock.setTime(at(1, "09:00"));
+    const runAt = DateTime.formatIso(DateTime.makeUnsafe(at(1, "15:00")));
+    yield* serve(world, saved("Call the bank", { type: "once", runAt }));
+    yield* TestClock.setTime(at(1, "18:00"));
+    yield* serve(
+      world,
+      Effect.gen(function* () {
+        yield* TestClock.adjust("1 minute");
+        assert.lengthOf(world.launched, 1);
+        yield* reply(world, "Time to call the bank.");
+        assert.include(world.sent[0]?.text, `was due at ${dueText(at(1, "15:00"))}`);
+      }),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect.each([
+  { name: "one-time", schedule: null },
+  { name: "daily", schedule: daily },
+])("a $name routine that cannot start tells its Bot the first time", ({ schedule }) => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const at = yield* clockTimes;
+    yield* TestClock.setTime(at(1, "07:00"));
+    yield* serve(
+      world,
+      Effect.gen(function* () {
+        const runAt = DateTime.formatIso(DateTime.makeUnsafe(at(1, "08:00")));
+        yield* saved("Call the bank", schedule ?? { type: "once", runAt });
+        world.failLaunches("The database is busy.");
+        yield* TestClock.adjust("61 minutes");
+        world.failLaunches(null);
+        yield* TestClock.adjust("22 hours");
+        assert.lengthOf(world.launched, 0);
+        assert.lengthOf(world.sent, 1);
+        assert.include(world.sent[0]!.text, "Call the bank");
+        assert.include(world.sent[0]!.text, "The database is busy.");
+        if (schedule === null) assert.include(world.sent[0]!.text, dueText(at(1, "08:00")));
+      }),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("a late run is told when startup recovery looks while it is still launching", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const at = yield* clockTimes;
+    yield* TestClock.setTime(at(1, "07:00"));
+    yield* serve(world, saved("Standup notes", daily));
+    yield* TestClock.setTime(at(1, "08:30"));
+    const release = world.holdLaunches();
+    yield* serve(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        yield* TestClock.adjust("1 second");
+        yield* routines.reconcile();
+        const launched = new Promise<void>((resolve) => world.onLaunch.push(resolve));
+        release();
+        yield* Effect.promise(() => launched);
+        yield* TestClock.adjust("1 minute");
+        assert.lengthOf(world.launched, 1);
+        yield* reply(world, "The notes are written.");
+        assert.lengthOf(world.sent, 1);
+      }),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect.each([
+  { name: "daily", schedule: daily },
+  { name: "one-time", schedule: null },
+])(
+  "a $name run cut by a crash before its worker existed runs once when the server is back",
+  ({ schedule }) => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      const at = yield* clockTimes;
+      yield* TestClock.setTime(at(1, "07:59"));
+      const runAt = DateTime.formatIso(DateTime.makeUnsafe(at(1, "08:00")));
+      const release = world.holdLaunches();
+      yield* serve(
+        world,
+        saved("Standup notes", schedule ?? { type: "once", runAt }).pipe(
+          Effect.andThen(TestClock.adjust("2 minutes")),
+        ),
+      );
+      release();
+      assert.lengthOf(world.launched, 0);
+      yield* TestClock.setTime(at(1, "08:30"));
+      yield* serve(
+        world,
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 hour");
+          assert.lengthOf(world.launched, 1);
+          yield* reply(world, "The notes are written.");
+          assert.include(world.sent[0]?.text, `was due at ${dueText(at(1, "08:00"))}`);
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect("a daily scheduled task that is not a routine still skips a missed run", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const at = yield* clockTimes;
+    yield* TestClock.setTime(at(1, "07:00"));
+    yield* serve(
+      world,
+      services.pipe(
+        Effect.flatMap(({ scheduled }) =>
+          scheduled.upsert({
+            title: "Plain task",
+            prompt: "Check the build.",
+            projectId: scratch,
+            enabled: true,
+            schedule: daily,
+            modelSelection: model,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            createdBy: "user",
+            creationSource: "web",
+          }),
+        ),
+      ),
+    );
+    yield* TestClock.setTime(at(1, "08:30"));
+    yield* serve(world, TestClock.adjust("6 hours"));
+    assert.lengthOf(world.launched, 0);
+    assert.lengthOf(world.sent, 0);
+    yield* TestClock.setTime(at(2, "08:01"));
+    yield* serve(world, TestClock.adjust("1 minute"));
+    assert.lengthOf(world.launched, 1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
