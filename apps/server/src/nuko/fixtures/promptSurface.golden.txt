@@ -6357,7 +6357,7 @@ Check the login screen.
           "queue",
           "steer"
         ],
-        "description": "`steer` sends it now: an idle Bot starts, a running turn reads it at its next tool call. Use it for an answer, a correction, a stop, or anything the Bot needs for what it is doing. `queue` waits for the current turn to end, for new, separate work. What several threads queued by then arrives together in one turn. While the Bot waits on the user's answer or approval, `steer` sends nothing and says so."
+        "description": "`steer` sends it now: an idle Bot starts, a running turn reads it at its next tool call. Use it for an answer, a correction, a stop, or anything the Bot needs for what it is doing. `queue` gives it a turn of its own after the current one, for new, separate work. While the Bot waits on the user's answer or approval, `steer` sends nothing and says so."
       },
       "ifLatestMessageId": {
         "type": "string",

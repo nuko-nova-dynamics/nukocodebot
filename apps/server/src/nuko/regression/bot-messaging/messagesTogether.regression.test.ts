@@ -211,6 +211,20 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
     ),
   );
 
+  it.effect("1a8901abe keeps what was said off the record in a turn of its own", () =>
+    busyBot(
+      "off-the-record",
+      from(worker, "ALPHA"),
+      from(second, "Off the record: BRAVO"),
+      from(worker, "CHARLIE"),
+      finishes,
+      starts(without("BRAVO", "ALPHA.*CHARLIE")),
+      answers(bot, "Read."),
+      starts(without("ALPHA|CHARLIE", "BRAVO")),
+      assertTurnsStarted(3),
+    ),
+  );
+
   it.effect("1a8901abe is exactly as before when only one message waits", () =>
     busyBot(
       "one-message",

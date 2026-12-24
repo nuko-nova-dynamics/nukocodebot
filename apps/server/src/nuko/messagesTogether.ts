@@ -27,6 +27,7 @@ import { nukoCopyBotTurn } from "./botTurnNote.ts";
 import { orderBehindMessages } from "./constitution/carriedOrder.ts";
 import { formatOwnerTime } from "./dayReview/time.ts";
 import type { LineageTaskGrant } from "./constitution/lineage.ts";
+import { isPrivateText } from "./memory/privateText.ts";
 import { nukoMessagePrompt } from "./messageSkills.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
@@ -66,6 +67,7 @@ const isSentByAnotherThread = (threadId: ThreadId, message: Message) =>
 const mayShareATurn = (threadId: ThreadId, run: Run, message: Message) =>
   isSentByAnotherThread(threadId, message) &&
   !answersTheBot(threadId, message) &&
+  !isPrivateText(message.text) &&
   (run.nukoVisibility ?? "private") === "private" &&
   run.nukoAutoBotReply !== true &&
   run.nukoHolder === undefined &&
@@ -95,7 +97,7 @@ const authorityOf = (sql: SqlClient, threadId: ThreadId, message: Message) =>
     ),
   );
 
-export interface NukoAlong {
+interface NukoAlong {
   readonly run: Run;
   readonly message: Message;
 }
@@ -262,7 +264,7 @@ export const nukoEventsAlong = (
 
 type Store = Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadRecords">;
 
-export const nukoUnreadAlong = (store: Store, threadId: ThreadId, runId: RunId) =>
+const nukoUnreadAlong = (store: Store, threadId: ThreadId, runId: RunId) =>
   store
     .getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["user_message"],

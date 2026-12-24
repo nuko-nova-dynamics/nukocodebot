@@ -24,10 +24,10 @@ import { nukoHoldsCardAnswer } from "./ownerJoins.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 export const NUKO_SEND_CHOICE_DESCRIPTION =
-  "`steer` sends it now: an idle Bot starts, a running turn reads it at its next tool call. Use it for an answer, a correction, a stop, or anything the Bot needs for what it is doing. `queue` waits for the current turn to end, for new, separate work. What several threads queued by then arrives together in one turn. While the Bot waits on the user's answer or approval, `steer` sends nothing and says so.";
+  "`steer` sends it now: an idle Bot starts, a running turn reads it at its next tool call. Use it for an answer, a correction, a stop, or anything the Bot needs for what it is doing. `queue` gives it a turn of its own after the current one, for new, separate work. While the Bot waits on the user's answer or approval, `steer` sends nothing and says so.";
 
 const NO_CHOICE =
-  'Nothing was sent: choose `mode`. "steer" sends it now, into the running turn if there is one. "queue" gives it to the next turn, with whatever else waits by then.';
+  'Nothing was sent: choose `mode`. "steer" sends it now, into the running turn if there is one. "queue" gives it a turn of its own after the current one.';
 
 type Choice = "steer" | "queue" | "restart";
 
