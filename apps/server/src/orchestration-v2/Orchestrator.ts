@@ -21980,6 +21980,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.logWarning("Could not say that a paused queue holds a message", { cause }),
     ),
   );
+  const nukoSayPausedBefore = Effect.fn("Orchestrator.nukoSayPausedBefore")(function* (
+    threadId: ThreadId,
+  ) {
+    const held = (yield* projectionStore.getHeldQueuedRuns(threadId)).filter(
+      nukoWaitsInPausedQueue,
+    );
+    const pauses = new Set(held.flatMap(({ nukoHeldSince }) => nukoHeldSince ?? []));
+    yield* Effect.forEach(pauses, (since) => nukoSayQueuePaused(threadId, since), {
+      discard: true,
+    });
+  });
   // Only these reactions tell a parent about its child before a restart; a dropped one leaves its task running.
   const updateDelegatedParentTask = Effect.fn("Orchestrator.updateDelegatedParentTask")(function* (
     childThreadId: ThreadId,
@@ -22526,6 +22537,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getRecoveryThreadIds("nuko-restart-holds")
       .pipe(
         Effect.flatMap(Effect.forEach(nukoSayWhatWaits, { discard: true })),
+        Effect.ignoreCause({ log: true }),
+      ); // nuko:
+    yield* projectionStore
+      .getRecoveryThreadIds("nuko-paused-queues")
+      .pipe(
+        Effect.flatMap(Effect.forEach(nukoSayPausedBefore, { discard: true })),
         Effect.ignoreCause({ log: true }),
       ); // nuko:
   });

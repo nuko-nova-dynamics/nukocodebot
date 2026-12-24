@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
 
 import { makeLinkedReplyOutbox } from "./linkedReplyOutbox.ts";
-import { reply } from "./linkedReplyOutbox.testkit.ts";
+import { notTold, reply } from "./linkedReplyOutbox.testkit.ts";
 
 describe("makeLinkedReplyOutbox", () => {
   it.effect("starts empty without a warning when the file is missing, and warns on a bad one", () =>
@@ -14,7 +14,7 @@ describe("makeLinkedReplyOutbox", () => {
       const dir = yield* fs.makeTempDirectoryScoped();
       const warnings: Array<string> = [];
       const logger = Logger.make((options) => void warnings.push(String(options.message)));
-      const open = makeLinkedReplyOutbox(dir, () => Effect.void).pipe(
+      const open = makeLinkedReplyOutbox(dir, () => Effect.void, notTold).pipe(
         Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
       );
       assert.deepStrictEqual((yield* open).pending(), []);
@@ -30,8 +30,10 @@ describe("makeLinkedReplyOutbox", () => {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped();
       const delivered: Array<string> = [];
-      const open = makeLinkedReplyOutbox(dir, ({ requestId }) =>
-        Effect.sync(() => void delivered.push(requestId)),
+      const open = makeLinkedReplyOutbox(
+        dir,
+        ({ requestId }) => Effect.sync(() => void delivered.push(requestId)),
+        notTold,
       );
       const saved = { ...reply, firstAt: 0, attempts: 0, nextAt: 0 };
       const entries = {

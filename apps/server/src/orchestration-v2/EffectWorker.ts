@@ -791,8 +791,20 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
-          case "nuko.bot-reply": // nuko:
-            return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId).pipe(
+          case "nuko.bot-reply": {
+            // nuko:
+            const { runId } = effect.request;
+            return nukoDeliverBotReply(threads, effect.threadId, runId).pipe(
+              Effect.tapError((error) =>
+                willRetry
+                  ? Effect.void
+                  : nukoTellReplyFailed(
+                      threads,
+                      effect.threadId,
+                      runId,
+                      "recipients" in error ? error.recipients : [],
+                    ).pipe(Effect.ignoreCause({ log: true })),
+              ),
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({
@@ -802,14 +814,11 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
+          }
         }
       }),
       // nuko: if a restart continuation settles without starting a run, promote unheld queued runs.
       onSettled: Effect.fnUntraced(function* (effect: EffectOutbox.OrchestrationEffectV2) {
-        if (effect.request.type === "nuko.bot-reply")
-          yield* nukoTellReplyFailed(threads, effect.threadId, effect.request.runId).pipe(
-            Effect.ignoreCause({ log: true }),
-          );
         if (
           effect.request.type === "provider-runtime.continue" &&
           threads.resumeQueuedRuns !== undefined

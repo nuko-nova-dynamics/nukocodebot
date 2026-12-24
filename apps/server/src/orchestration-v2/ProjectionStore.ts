@@ -7749,13 +7749,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND active.status IN ('preparing', 'starting', 'running', 'waiting')
                   )
               `;
-            // nuko: a thread whose own prompt is sent again also has messages on hold.
             case "nuko-paused-queues": // nuko:
               return sql`
                 SELECT thread_id FROM (${recoveryRuns}) AS held
                 WHERE status = 'queued'
                   AND json_extract(payload_json, '$.nukoHeldSince') IS NOT NULL
               `;
+            // nuko: a thread whose own prompt is sent again also has messages on hold.
             case "nuko-restart-holds":
               return sql`
                 SELECT thread_id FROM (${recoveryRuns}) AS held

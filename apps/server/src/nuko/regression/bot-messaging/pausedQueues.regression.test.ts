@@ -127,6 +127,39 @@ describe("a Bot whose message waits in a paused queue", () => {
     ),
   );
 
+  // Regression for #320
+  it.effect("#320 still hears it once when the server stopped before it could tell", () =>
+    Story.make({ name: "crash-before-the-notice", openEnded: true })(
+      ...createsBots(lead).flat(),
+      ...Story.runningTurn(worker, "Build the page"),
+      Story.when(Thread.queue(worker, "And the footer", fromLead)),
+      Story.perform(
+        "the server stops before it can save the notice",
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            CREATE TRIGGER stopped_before_the_notice
+            BEFORE INSERT ON orchestration_v2_projection_messages
+            WHEN NEW.message_id LIKE 'nuko-paused-queue:%'
+            BEGIN SELECT RAISE(ABORT, 'stopped'); END
+          `,
+        ),
+      ),
+      ...fails,
+      assertTold(),
+      Story.perform(
+        "the server starts again",
+        Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DROP TRIGGER stopped_before_the_notice`),
+      ),
+      Story.reconcile("startup"),
+      Story.advance("5 seconds"),
+      assertTold(/And the footer/u),
+      Story.reconcile("startup"),
+      Story.advance("5 seconds"),
+      assertTold(/And the footer/u),
+    ),
+  );
+
   it.effect("#313 hears nothing while its own queue is paused, so its Stop stands", () =>
     Story.make({ name: "stopped-itself", openEnded: true })(
       ...createsBots(lead).flat(),

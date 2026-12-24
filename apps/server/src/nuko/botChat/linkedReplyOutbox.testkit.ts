@@ -5,7 +5,11 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
 import { type NukoLinkedBotReply } from "./linkedReply.ts";
+
+export const notTold = () => Effect.die("nobody should be told that this answer was lost");
 
 export const mac = EnvironmentId.make("env-mac");
 
