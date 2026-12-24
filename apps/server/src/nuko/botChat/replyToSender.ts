@@ -510,13 +510,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     });
     const { turnItems } = records;
     // A steer the turn ended before reading, or one Stop cancelled, is not a request it answered.
-    const lostToStop = (status: OrchestrationV2TurnItem["status"]) =>
-      unfinished && status === "cancelled";
     const unread = new Set(
       turnItems.flatMap((item) =>
+        !unfinished &&
         item.type === "user_message" &&
         item.status !== "completed" &&
-        !lostToStop(item.status) &&
         (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
           ? [item.messageId]
           : [],
@@ -1044,8 +1042,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
             (yield* linked.ownsLinkedWorker(bot.id, asker.environmentId, asker.threadId));
       if (unfinished) {
         const linkedWatchReportsIt = recipient === undefined;
-        if (!linkedWatchReportsIt && !ownWorker && !sentSinceAsked(asker))
-          yield* sendHere(recipient, askingRuns, ownerAsked === true, noAnswer);
+        const line = sentSinceAsked(asker)
+          ? `${bot.title} wrote to you, but ${why} before it finished. Ask again if something is missing.`
+          : noAnswer;
+        if (!linkedWatchReportsIt && !ownWorker)
+          yield* sendHere(recipient, askingRuns, ownerAsked === true, line);
         return;
       }
       const sendsItself =

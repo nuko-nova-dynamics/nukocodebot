@@ -12,7 +12,10 @@ import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2Thread
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
-import type { PendingOrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
+import type {
+  OrchestrationEffectV2,
+  PendingOrchestrationEffectV2,
+} from "../../orchestration-v2/EffectOutbox.ts";
 import type { EventSinkV2Shape } from "../../orchestration-v2/EventSink.ts";
 import type { ThreadManagementServiceShape } from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoContinues } from "./sharedTurn.ts";
@@ -36,10 +39,11 @@ export const nukoBotReplyEffect = (
 
 export const nukoLookAgain = (
   eventSink: Pick<EventSinkV2Shape, "writeWithEffects">,
-  effectId: string,
+  effect: Pick<OrchestrationEffectV2, "id" | "availableAt">,
   run: { readonly runId: RunId; readonly threadId: ThreadId },
 ) => ({
-  isFirst: effectId === nukoBotReplyEffect(run).id,
+  isFirst: effect.id === nukoBotReplyEffect(run).id,
+  due: DateTime.makeUnsafe(effect.availableAt),
   at: (when: DateTime.Utc) =>
     eventSink
       .writeWithEffects({ events: [], effects: [nukoBotReplyEffect(run, when)] })
@@ -81,12 +85,17 @@ export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
         (hitItsLimit ||
           run.restartContinuationOfRunId !== undefined ||
           (nukoIsBot<NukoChainConfig>(bot) && bot.botConfig.backupModel !== undefined)));
-    if (look.isFirst && mayContinue)
+    const serverWasDown = DateTime.isGreaterThan(
+      now,
+      DateTime.addDuration(look.due, BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE),
+    );
+    if ((look.isFirst || serverWasDown) && mayContinue)
       return yield* look.at(DateTime.addDuration(now, BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE));
     const resume = bot.limitRecovery;
     if (resume?.autoResume === true && resume.runId === run.id) {
+      const resetAt = DateTime.makeUnsafe(resume.resetAt);
       const due = DateTime.addDuration(
-        DateTime.makeUnsafe(resume.resetAt),
+        bot.snoozedUntil == null ? resetAt : DateTime.max(resetAt, bot.snoozedUntil),
         BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE,
       );
       if (DateTime.isGreaterThan(due, now))

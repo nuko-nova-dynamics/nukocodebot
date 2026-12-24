@@ -13,6 +13,7 @@ import type { Step } from "../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../testkit/story/Story.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { limitRecoveryCommand } from "../../orchestration-v2/usageLimitRecovery.ts";
+import { ask, chief, fromBot, reply, runId, world } from "./replyToSender.testkit.ts";
 import {
   answers,
   createsBots,
@@ -57,7 +58,7 @@ const isStopped = [
   Story.succeed(Provider.interruptTurn),
   Story.emit(Provider.turnInterrupted(writer)),
 ];
-const later = Story.advance("10 minutes");
+const later = Array.from({ length: 3 }, () => Story.advance("2 minutes"));
 
 const fromWriter = ({ messages }: OrchestrationV2ThreadProjection) =>
   messages.filter(({ senderThreadId }) => senderThreadId === writer).map(({ text }) => text);
@@ -170,6 +171,60 @@ describe("a Bot whose question is in a turn that does not complete", () => {
     ),
   );
 
+  it.effect("hears of a question that the Stop has not dropped yet", () =>
+    Effect.gen(function* () {
+      const looks: Array<DateTime.Utc> = [];
+      const steer = { type: "user_message", messageId: ask, inputIntent: "steer" };
+      const stopped = (status: string) =>
+        world({
+          messages: [fromBot(chief)],
+          runs: [
+            {
+              id: runId,
+              status: "interrupted",
+              userMessageId: "message-earlier",
+              completedAt: DateTime.makeUnsafe(0),
+            },
+          ],
+          toolCalls: [{ ...steer, status }],
+        });
+      const look = (isFirst: boolean) => ({
+        isFirst,
+        due: DateTime.makeUnsafe(0),
+        at: (when: DateTime.Utc) => Effect.sync(() => void looks.push(when)),
+      });
+      const early = stopped("pending");
+      yield* reply(early.threads, runId, { look: look(true) });
+      assert.lengthOf(early.sent, 0);
+      assert.lengthOf(looks, 1);
+      const dropped = stopped("cancelled");
+      yield* reply(dropped.threads, runId, { look: look(false) });
+      assert.lengthOf(dropped.sent, 1);
+    }),
+  );
+
+  it.effect("hears it when the Bot only wrote that it is on it", () =>
+    story(
+      "on-it-then-fails",
+      {},
+      asks,
+      messagesBot(writer, asker, "On it.", QUEUE, false),
+      Story.emit(
+        Provider.toolCompleted(writer, {
+          toolName: "mcp__t3-code__t3_bot_message",
+          input: { bot: "guide", message: "On it.", needsAnswer: false },
+          output: { threadId: asker, messageId: "sent" },
+        }),
+      ),
+      fails,
+      later,
+      heard(
+        "On it.",
+        `${writer} wrote to you, but its turn failed before it finished. Ask again if something is missing.`,
+      ),
+    ),
+  );
+
   it.effect("hears it when the turn that waited for a third Bot fails", () =>
     story(
       "waiting-turn-fails",
@@ -278,16 +333,35 @@ describe("a Bot whose question is in a turn that another one continues", () => {
     }),
   );
 
-  it.effect("waits for a usage limit to reset, then gets only the answer", () =>
+  const isSnoozed = Story.perform(
+    "the owner snoozes the asked Bot past the reset",
+    Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+      orchestrator.dispatch({
+        type: "thread.snooze",
+        commandId: CommandId.make("snooze"),
+        threadId: writer,
+        snoozedUntil: "1970-01-01T05:00:00.000Z",
+      }),
+    ),
+  );
+  const looksOnTimeFor = (hours: number) => [
+    Story.advance("2 minutes"),
+    ...Array.from({ length: hours - 1 }, () => Story.advance("1 hour")),
+    Story.advance("59 minutes"),
+  ];
+
+  it.effect.each([
+    { until: "it resets", steps: looksOnTimeFor(3) },
+    { until: "a snooze past the reset ends", steps: [isSnoozed, ...looksOnTimeFor(5)] },
+    { until: "the server runs again after the reset", steps: [Story.advance("4 hours")] },
+  ])("waits for a usage limit until $until, then gets only the answer", ({ until, steps }) =>
     story(
-      "limit-answers",
+      `limit-answers-${until}`,
       {},
       asks,
       hitsTheLimit,
       limitSweep,
-      Story.advance("1 hour"),
-      Story.advance("1 hour"),
-      Story.advance("1 hour"),
+      steps,
       heard(),
       limitSweep,
       Story.turnStarts(writer),
