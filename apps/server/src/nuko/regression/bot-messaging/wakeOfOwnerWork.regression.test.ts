@@ -33,7 +33,7 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import { makeNukoBotProgress } from "../../botProgress.ts";
-import { nukoGuardListOnlySend } from "../../notifications/listOnlySend.ts";
+import { nukoGuardPrivateSend } from "../../notifications/listOnlySend.ts";
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../../notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "../../nukoChatRunIds.ts";
 
@@ -411,7 +411,7 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
     assert.isTrue(shown.inServerChat);
     const { runs } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(bot);
     assert.equal(runs.find((run) => run.id === wake)?.backgroundContinuationOfRunId, owner);
-    return yield* nukoGuardListOnlySend("The backup disk is 81% full.").pipe(
+    return yield* nukoGuardPrivateSend("The backup disk is 81% full.", true).pipe(
       Effect.as(true),
       Effect.orElseSucceed(() => false),
       Effect.provideService(McpInvocationContext.McpInvocationContext, {

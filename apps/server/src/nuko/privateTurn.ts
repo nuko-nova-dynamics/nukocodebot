@@ -21,13 +21,38 @@ export const turnRuns = (
     json_extract(r.payload_json, '$.manualContinuationOfRunId'),
     json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
   )`;
+  const delegatedBy = sql`json_extract(report.payload_json, '$.delegatedCompletion.parentRunId')`;
   return sql`WITH RECURSIVE turn(run_id) AS (
       SELECT ${start}
       UNION
       SELECT ${continued} FROM orchestration_v2_projection_runs r
       JOIN turn ON r.run_id = turn.run_id WHERE ${continued} IS NOT NULL
+      UNION
+      SELECT ${delegatedBy} FROM orchestration_v2_projection_messages report
+      JOIN turn ON report.run_id = turn.run_id
+      WHERE report.role = 'user' AND ${delegatedBy} IS NOT NULL
     )`;
 };
+
+interface Asked {
+  readonly id: string;
+  readonly runId: string;
+  readonly text: string | null;
+  readonly createdBy: string | null;
+}
+
+const askedInTurn = (sql: SqlClient.SqlClient, runId: RunId) => sql<Asked>`
+  ${turnRuns(sql, sql`${runId}`)}
+  SELECT a.message_id AS id, a.run_id AS "runId", json_extract(a.payload_json, '$.text') AS text,
+    json_extract(a.payload_json, '$.createdBy') AS "createdBy"
+  FROM orchestration_v2_projection_messages a
+  WHERE a.role = 'user' AND a.run_id IN (SELECT run_id FROM turn)`;
+
+const isPrivate =
+  (threadId: ThreadId, rules: ReadonlyArray<MemoryControlRule>, nowMs: number) =>
+  ({ id, text, createdBy }: Asked) =>
+    isMessageSuppressedByControlRules(rules, id, text ?? "", undefined, nowMs) ||
+    (createdBy === "user" && isIncognitoActiveForTurn(threadId, text ?? "", nowMs, rules));
 
 export const nukoAskedPrivately = Effect.fn("Nuko.askedPrivately")(function* (
   sql: SqlClient.SqlClient,
@@ -36,20 +61,19 @@ export const nukoAskedPrivately = Effect.fn("Nuko.askedPrivately")(function* (
   rules: ReadonlyArray<MemoryControlRule>,
   nowMs: number,
 ) {
-  const asked = yield* sql<{
-    readonly id: string;
-    readonly text: string | null;
-    readonly createdBy: string | null;
-  }>`${turnRuns(sql, sql`${runId}`)}
-    SELECT a.message_id AS id, json_extract(a.payload_json, '$.text') AS text,
-      json_extract(a.payload_json, '$.createdBy') AS "createdBy"
-    FROM orchestration_v2_projection_messages a
-    WHERE a.role = 'user' AND a.run_id IN (SELECT run_id FROM turn)`;
-  return asked.some(
-    ({ id, text, createdBy }) =>
-      isMessageSuppressedByControlRules(rules, id, text ?? "", undefined, nowMs) ||
-      (createdBy === "user" && isIncognitoActiveForTurn(threadId, text ?? "", nowMs, rules)),
-  );
+  return (yield* askedInTurn(sql, runId)).some(isPrivate(threadId, rules, nowMs));
+});
+
+export const nukoReportsPrivateWork = Effect.fn("Nuko.reportsPrivateWork")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  runId: RunId,
+  rules: ReadonlyArray<MemoryControlRule>,
+  nowMs: number,
+) {
+  const byOwner = (yield* askedInTurn(sql, runId)).filter(({ createdBy }) => createdBy === "user");
+  const ownerIsInThisTurn = byOwner.some((asked) => asked.runId === runId);
+  return !ownerIsInThisTurn && byOwner.some(isPrivate(threadId, rules, nowMs));
 });
 
 export const nukoWithholdPrivateWake = Effect.fn("Nuko.withholdPrivateWake")(
@@ -63,7 +87,7 @@ export const nukoWithholdPrivateWake = Effect.fn("Nuko.withholdPrivateWake")(
     sources: ReadonlyArray<{ readonly runId: RunId }>,
   ) {
     const runIds = [...new Set(sources.map((source) => source.runId))];
-    if (runIds.length < 2 || thread.botConfig?.enabled !== true) return;
+    if (runIds.length === 0 || thread.botConfig?.enabled !== true) return;
     const nowMs = yield* Clock.currentTimeMillis;
     const rules = yield* loadActiveControlRulesReadOnly(sql, thread.id, { nowMs });
     for (const runId of runIds) {

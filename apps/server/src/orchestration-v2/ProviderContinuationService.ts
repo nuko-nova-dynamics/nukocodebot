@@ -230,6 +230,8 @@ export const layer = Layer.effectDiscard(
             );
             return;
           }
+          const nukoSources = [{ runId: completion.parentRunId }]; // nuko:
+          yield* nukoWithholdPrivateWake(sql, projection.thread, delivery.messageId, nukoSources); // nuko:
           const commandId = yield* ids.allocate.command({
             fixtureName: "delegated-completion",
             commandName: "dispatch",
