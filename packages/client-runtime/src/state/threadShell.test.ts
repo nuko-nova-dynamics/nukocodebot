@@ -814,7 +814,8 @@ describe("v2 thread shell lists", () => {
       }),
     ).toEqual([true, "waiting", "Ada"]);
     expect(listed([])).toEqual(inView);
-    expect(listed([{ ...ended, unreported: true }])).toEqual(inView);
+    expect(listed([{ ...ended, unreported: true }])).toEqual([true, "waiting", "Ada"]);
+    expect(listed([{ ...ended, state: "closed" }])).toEqual(inView);
     expect(listed([ended], { status: "failed" })).toEqual([false, "failed", undefined]);
     expect(
       listed([ended], {

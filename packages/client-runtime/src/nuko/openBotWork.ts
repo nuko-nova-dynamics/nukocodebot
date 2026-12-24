@@ -12,8 +12,7 @@ export type BotsOwingByThread = ReadonlyMap<string, string>;
 const NOBODY: BotsOwingByThread = new Map();
 
 const isJobUnderWay = (work: NukoOpenWorkItem) =>
-  work.unreported !== true &&
-  (work.state === "running" || (work.state === "ended" && work.outcome === "completed"));
+  work.state === "running" || (work.state === "ended" && work.outcome === "completed");
 
 export const botsOwingByThread = (
   environments: ReadonlyArray<{
