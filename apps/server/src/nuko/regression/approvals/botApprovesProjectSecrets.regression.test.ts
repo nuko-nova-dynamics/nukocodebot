@@ -777,7 +777,7 @@ it.effect(
         store,
         orchestrator,
       );
-      expect(woke).toBe(true);
+      expect(woke).toEqual([BOT_ID]);
       const botAfterResolve = yield* store.findThread(BOT_ID);
       expect(
         botAfterResolve?.botConfig?.approvalQuestions?.some((q) => q.requestId === askLockReqId) ??
