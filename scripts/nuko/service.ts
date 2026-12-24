@@ -237,7 +237,10 @@ function refreshServerUnit(build: string, note: (message: string) => void) {
 }
 
 function refreshJobs(build: string, note: (message: string) => void) {
-  refreshMaintenance(root, build, repo);
+  const rules = NodePath.join(build, "scripts/nuko/acceptance.ts");
+  if (NodeFS.existsSync(rules) && !NodeFS.readFileSync(rules, "utf8").includes("newestPassed"))
+    note("Kept the installed maintenance scripts: this build's would install unchecked commits.");
+  else refreshMaintenance(root, build, repo);
   refreshServerUnit(build, note);
   try {
     refreshCatchUpSchedule(build);

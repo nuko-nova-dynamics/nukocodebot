@@ -166,7 +166,11 @@ if [[ ! -f "$verifier" ]]; then verifier="$state/verifier/acceptance.ts"; fi
 if [[ $branch == main ]]; then
   after=""
   if [[ -f $record ]]; then after=$(cut -d + -f 1 "$record"); fi
-  if [[ $commit == "$after" ]]; then after="$commit^1"; fi
+  if [[ $commit == "$after" ]]; then
+    after="$commit^1"
+  elif [[ -n $after ]] && ! git -C "$repo" merge-base --is-ancestor "$after" "$commit" 2>/dev/null; then
+    after=""
+  fi
   reason="$state/newest-passed.log"
   status=0
   tip=$commit
