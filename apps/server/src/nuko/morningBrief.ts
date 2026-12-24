@@ -982,6 +982,7 @@ const BOX_LINE_WRITTEN = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?[*_]*boxes yesterday[*_]*:
 
 const PARTIAL_HEADING = "Read only in part (Nuko adds these as Gap lines):";
 const NOT_LISTED_PREFIX = "Open promises past this list, due or made later: ";
+export const BRIEF_FACTS_UNREAD = "The server could not read the facts for this brief.";
 const unreadPrefix = () => `${ownerWords().Possessive} sent mail: could not be read (`;
 
 /** What the server told the run it could not read, so "nothing new" never hides it. */
@@ -990,6 +991,8 @@ const morningBriefServerGaps = (prompt: string): ReadonlyArray<string> => {
   const gaps: string[] = [];
   const unread = unreadPrefix();
   for (const line of lines) {
+    if (line === BRIEF_FACTS_UNREAD)
+      gaps.push("nothing could be read for this brief, sent mail included");
     if (line.startsWith(unread))
       gaps.push(`sent mail could not be read (${line.slice(unread.length)}`);
     if (line.startsWith(OPEN_PRS_UNREAD_PREFIX))
