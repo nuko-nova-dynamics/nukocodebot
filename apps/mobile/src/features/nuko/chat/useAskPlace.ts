@@ -2,13 +2,12 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useLayoutEffect, useSyncExternalStore } from "react";
 
-import { useNukoLayout } from "../layout/nukoLayout";
 import { type AskPlace, desksOnScreen } from "./askPlace";
 
 export function useAskPlace(chat: ScopedThreadRef): AskPlace {
   const key = scopedThreadKey(chat);
   const deskShows = useSyncExternalStore(desksOnScreen.subscribe, () => desksOnScreen.has(key));
-  return { conversations: useNukoLayout().layout === "conversations", deskShows };
+  return { deskShows };
 }
 
 export function useDeskOnScreen(chat: ScopedThreadRef, shows: boolean): void {
