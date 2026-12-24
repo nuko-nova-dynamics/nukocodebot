@@ -177,6 +177,7 @@ type Request = {
   ownerAsked?: true;
   readonly sharedTurn?: boolean;
   readonly inherited?: boolean;
+  joinedIn?: RunId | null;
   readonly parts: string[];
   progress?: string;
   withheld?: true;
@@ -200,6 +201,7 @@ function repliesByRequest(
     request.askingRuns.push(
       ...(message.nukoAskingRuns ?? []).filter((run) => run.botThreadId === asker.threadId),
     );
+    request.joinedIn = message.runId;
     const turn = message.nukoBotTurn;
     if (
       message.nukoAskingRuns === undefined &&
@@ -509,16 +511,24 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         request.askingRuns.push(asking);
         waiting.set(threadId, request);
       }
-    const sharedTurn =
-      shared || runShows || waiting.size > 1 || (waiting.size > 0 && run.nukoMixedWork === true);
-    const endedBefore = chain.slice(1).filter((earlier) => earlier.status === "completed").length;
-    const toldOfEnd = endedBefore > 1;
+    const ownMessages = messages.filter((message) => message.runId === run.id);
+    const wrote = nukoRunAnswerText(run.id, ownMessages, ownItems)?.trim();
     const lastAnswer = nukoRunAnswerText(
       run.id,
-      nukoWithoutOwnerPart(messages.filter((message) => message.runId === run.id)).messages,
+      nukoWithoutOwnerPart(ownMessages).messages,
       ownItems,
     )?.trim();
-    if (recipients.length === 0 && (waiting.size === 0 || !lastAnswer)) return;
+    const sharedTurn =
+      shared ||
+      runShows ||
+      !lastAnswer ||
+      waiting.size + recipients.length > 1 ||
+      run.nukoMixedWork === true;
+    const toldOfEnd = (joinedIn: RunId | null | undefined) =>
+      chain
+        .slice(1, chain.findIndex((earlier) => earlier.id === joinedIn) + 1)
+        .filter((earlier) => earlier.status === "completed").length > 1;
+    if (recipients.length === 0 && (waiting.size === 0 || !wrote)) return;
     const starter = messages.find((message) => message.id === chain.at(-1)!.userMessageId);
     const startedBy =
       starter !== undefined && nukoIsHandoff(bot.id, starter)
@@ -698,6 +708,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       ownerAsked,
       sharedTurn = shared,
       inherited = false,
+      joinedIn,
       parts,
       progress,
       withheld: cut,
@@ -722,7 +733,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       )
         return;
       if (sharedTurn) yield* tellBotUnsent(asker, askingRuns, sharedTurn);
-      if (sharedTurn && (inherited || toldOfEnd)) return;
+      if (sharedTurn && (inherited || toldOfEnd(joinedIn))) return;
       if (inherited && (yield* notNoted(asker, askingRuns)).length === 0) return;
       // The Bot's own workers hear from it through its own sends, and it hears them through
       // watches, so an answer pushed after each of their messages would only repeat itself.
@@ -814,7 +825,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     // Each recipient's send fails on its own; the effect fails afterwards so the outbox retries.
     const failed: Array<string> = [];
     const sentInRun = sendsIn(ownItems);
-    const owedToWaiting = lastAnswer
+    const owedToWaiting = wrote
       ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
       : [];
     for (const request of [

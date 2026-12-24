@@ -8,6 +8,7 @@ import {
   answer,
   chief,
   continuePrompt,
+  fromBot,
   peer,
   reply,
   report,
@@ -243,6 +244,84 @@ describe("a Bot that waits for another Bot's answer", () => {
         answered: [],
         noted: [],
       });
+    }),
+  );
+
+  it.effect("#270 gets no text when the third Bot asked something of its own as well", () =>
+    story(
+      "third-asks-too",
+      routineStarts(asker, "Plan the opening week"),
+      messagesBot(asker, writer, "Which day works?", QUEUE),
+      Story.turnStarts(writer),
+      asksTheThird("Is Friday free?"),
+      answers(writer, "I asked the hall."),
+      later,
+      Story.turnStarts(third, /Is Friday free/),
+      messagesBot(third, writer, "Friday is free. Who pays the invoice?", QUEUE),
+      Story.turnStarts(writer, /Who pays the invoice/),
+      answers(writer, "Friday it is. The office pays the invoice."),
+      later,
+      Story.projection(asker, (projection) =>
+        assert.isFalse(got(projection, notices).some((text) => text.includes("invoice"))),
+      ),
+      assertGot(writer, notes, 1),
+    ),
+  );
+
+  it.effect("#270 leaves a note when all the Bot wrote was for the owner", () =>
+    Effect.gen(function* () {
+      const turn = world({
+        messages: [{ ...continuePrompt, runId }, answer("**the user:** Friday works for you.")],
+        runs: [
+          {
+            id: runId,
+            status: "completed",
+            userMessageId: continuePrompt.id,
+            nukoVisibility: "private",
+            nukoAskingRuns: [nico],
+          },
+        ],
+      });
+      yield* reply(turn.threads);
+      assert.lengthOf(turn.sent, 0);
+      assert.lengthOf(turn.toldBot, 1);
+    }),
+  );
+
+  it.effect("#270 hears the end of a background turn that it joined late", () =>
+    Effect.gen(function* () {
+      const [first, second] = [RunId.make("run-first"), RunId.make("run-second")];
+      const wake = (id: string, inRun: RunId) => ({ ...continuePrompt, id, runId: inRun });
+      const turn = world({
+        messages: [
+          wake("wake-first", first),
+          wake("wake-second", second),
+          fromBot(chief, { id: "late", runId: second }),
+          fromBot(peer, { id: "later", runId: second }),
+          wake("wake-third", runId),
+          answer("Both are done."),
+        ],
+        runs: [
+          { id: first, status: "completed", userMessageId: "wake-first" },
+          {
+            id: second,
+            status: "completed",
+            userMessageId: "wake-second",
+            backgroundContinuationOfRunId: first,
+          },
+          {
+            id: runId,
+            status: "completed",
+            userMessageId: "wake-third",
+            backgroundContinuationOfRunId: second,
+          },
+        ],
+      });
+      yield* reply(turn.threads);
+      assert.sameMembers(
+        turn.sent.map((send) => send.threadId),
+        [chief, peer],
+      );
     }),
   );
 });
