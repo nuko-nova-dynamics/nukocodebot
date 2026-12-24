@@ -1,10 +1,19 @@
-import { ChatImageAttachment, CommandId, MessageId, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  ChatImageAttachment,
+  CommandId,
+  EventId,
+  MessageId,
+  ProviderInstanceId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { backgroundWorkReports, createsBots } from "./ownerChat.testkit.ts";
 
@@ -550,7 +559,7 @@ describe("a report of background work", () => {
     ),
   );
 
-  it.effect("#316 is collected before a switch that needs the session it sits in", () => {
+  const twoAccounts = (name: string, steps: (setBusy: (value: boolean) => Steps) => Nested) => {
     let busy = false;
     const setBusy = (value: boolean) =>
       Story.perform(
@@ -560,7 +569,7 @@ describe("a report of background work", () => {
         }),
       );
     return Story.make({
-      name: "two-accounts",
+      name,
       openEnded: true,
       providers: {
         codex: {
@@ -579,15 +588,106 @@ describe("a report of background work", () => {
         reports,
         later,
         Story.when(Thread.queue(bot, "And the menu", model("newest", "codexToo"))),
-        ends,
-        collects,
-        setBusy(false),
-        ends,
-        Story.turnStarts(bot, /And the menu/, { model: "newest" }),
-        assertRunsOn("newest"),
+        steps(setBusy),
       ]),
     );
-  });
+  };
+  const switchesAccount = (setBusy: (value: boolean) => Steps) => [
+    collects,
+    setBusy(false),
+    ends,
+    Story.turnStarts(bot, /And the menu/, { model: "newest" }),
+    assertRunsOn("newest"),
+  ];
+
+  it.effect("#316 is collected before a switch that needs the session it sits in", () =>
+    twoAccounts("two-accounts", (setBusy) => [
+      ends,
+      assertRunsOn("newest", "test-model"),
+      switchesAccount(setBusy),
+    ]),
+  );
+
+  it.effect("#316 lets such a switch wait for the reset, and the chat says until when", () =>
+    twoAccounts("two-accounts-limited", (setBusy) => [
+      hitsItsLimit,
+      later,
+      Story.projection(bot, ({ runs, turnItems }) => {
+        assert.deepEqual(
+          runs.slice(1).map((run) => [run.status, run.queueHeld === true]),
+          [
+            ["queued", false],
+            ["queued", false],
+          ],
+        );
+        const lines = turnItems.flatMap((item) =>
+          item.type === "system_notice" && item.title === "Your message is waiting"
+            ? [item.message]
+            : [],
+        );
+        assert.lengthOf(lines, 1);
+        assert.match(lines[0]!, /usage limit until .*your message right after it/su);
+      }),
+      Story.advance("61 minutes"),
+      switchesAccount(setBusy),
+    ]),
+  );
+
+  const compacts = Story.perform(
+    "the new agent compacts its history",
+    Effect.gen(function* () {
+      const { getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+      const { runs, turnItems } = yield* getThreadProjection(bot);
+      const run = runs.at(-1)!;
+      const prompt = turnItems.findLast(({ runId }) => runId === run.id)!;
+      const { id: _id, ...rest } = prompt;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("event:compaction"),
+            type: "turn-item.updated",
+            threadId: bot,
+            runId: run.id,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...rest,
+              id: TurnItemId.make("compaction"),
+              type: "compaction",
+              providerThreadId: run.providerThreadId,
+              driver: "claudeAgent",
+              status: "completed",
+            },
+          },
+        ],
+      } as never);
+    }),
+  );
+  it.effect.each<{ readonly what: string; readonly steps: Nested; readonly sameSession: boolean }>([
+    { what: "keeps its session", steps: [], sameSession: true },
+    { what: "gets a new one after a compaction", steps: [compacts], sameSession: false },
+  ])(
+    "#316 when the thread returns after a report, the agent hears what it missed and $what",
+    ({ what, steps, sameSession }) =>
+      story(
+        what,
+        ends,
+        moves,
+        steps,
+        ends,
+        reports,
+        collects,
+        ends,
+        later,
+        Story.when(Thread.send(bot, "Back again", model("test-model"))),
+        switchesProvider,
+        Story.turnStarts(bot, /Back again/, { model: "test-model" }),
+        Story.projection(bot, ({ runs, contextHandoffs }) => {
+          assert.equal(runs.at(-1)?.providerThreadId === runs[0]?.providerThreadId, sameSession);
+          const handoff = contextHandoffs.find(({ id }) => id === runs.at(-1)?.contextHandoffId);
+          assert.include(JSON.stringify(handoff), "And the footer");
+        }),
+      ),
+  );
 
   it.effect("#316 leaves a Bot on its backup", () =>
     story(
