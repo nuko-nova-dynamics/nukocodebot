@@ -32,10 +32,7 @@ import {
 import { nukoLoginPath } from "./loginPath.ts";
 
 const commandFields = {
-  command: TrimmedNonEmptyString.check(
-    Schema.isMaxLength(32_000),
-    Schema.isPattern(/^[^\r\n\0]+$/u),
-  ),
+  command: TrimmedNonEmptyString.check(Schema.isMaxLength(32_000), Schema.isPattern(/^[^\0]+$/u)),
   cwd: Schema.optional(Schema.String),
   timeoutSeconds: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 45 }))),
 };
@@ -209,7 +206,7 @@ const runPeerCommand = Effect.fn("Nuko.runLinkedCommand")(function* (
       Effect.tryPromise({
         try: (signal) => {
           run.execution = runLinkedCommand(
-            input.command,
+            input.command.replace(/\r\n?/gu, "\n"),
             cwd,
             (input.timeoutSeconds ?? 30) * 1000,
             environment,
