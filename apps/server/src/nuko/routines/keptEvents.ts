@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { CREDENTIAL_NAME } from "../../scheduledTasks/webhookTemplate.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { contentHash, webhookDataIn } from "./checklist.ts";
@@ -31,8 +32,12 @@ const FAILED_LAUNCH_RETRY_MS = 15 * 60_000;
 const EVENTS_NAMED_IN_A_WAKE = 3;
 const EVENT_NAME_MAX_CHARS = 300;
 const EVENT_QUERY_MAX_CHARS = 100;
-const CREDENTIAL_PLACEHOLDER =
-  /\{\{[^{}]*(?:pass|pwd|secret|token|key|auth|cookie|signature|credential)[^{}]*\}\}/iu;
+const usesCredential = (template: string) =>
+  [...template.matchAll(/\{\{([^{}]*)\}\}/gu)].some(([, expression = ""]) =>
+    expression
+      .split(".")
+      .some((name) => CREDENTIAL_NAME.test(name.trim()) || /pass|pwd/iu.test(name)),
+  );
 const EVENTS_KEPT_PER_ROUTINE = 200;
 const EVENTS_TEXT_MAX_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2;
 
@@ -156,9 +161,7 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
       : `${event.query}\n${event.body_bytes}\n${event.body}`,
   );
   const named = events.slice(0, EVENTS_NAMED_IN_A_WAKE).map((event) => {
-    const chosen = webhookDataIn(
-      CREDENTIAL_PLACEHOLDER.test(event.template ?? "") ? "" : (event.prompt ?? ""),
-    )
+    const chosen = webhookDataIn(usesCredential(event.template ?? "") ? "" : (event.prompt ?? ""))
       .replaceAll('\\"', '"')
       .replace(/"([\w.-]+)"\s*:/gu, "$1:");
     const query = nukoClip(maskSecretsIn(event.query ?? "").text, EVENT_QUERY_MAX_CHARS);

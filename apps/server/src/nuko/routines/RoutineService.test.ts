@@ -593,27 +593,30 @@ it.effect.each(["completed", "failed"] as const)(
   },
 );
 
-it.effect("a wake shows no field of an event whose prompt uses a credential", () => {
-  const world = makeRoutineWorld();
-  return onServer(
-    world,
-    Effect.gen(function* () {
-      const { routines } = yield* services;
-      const { receive } = yield* inbox(
-        undefined,
-        undefined,
-        "Log in: {{body.text}} {{body.password}}",
-      );
-      yield* receive("opaque-value", "project=docs");
-      const threadId = world.launched[0]!.threadId!;
-      const ended = world.finishRun(threadId, "completed", "The login failed.");
-      yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
-      yield* TestClock.adjust("1 minute");
-      assert.include(world.sent.at(-1)!.text, "?project=docs");
-      assert.notInclude(world.sent.at(-1)!.text, "opaque-value");
-    }),
-  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
-});
+it.effect.each(["body.password", "headers.x-hmac"])(
+  "a wake shows no field of an event whose prompt uses a credential: %s",
+  (credential) => {
+    const world = makeRoutineWorld();
+    return onServer(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const { receive } = yield* inbox(
+          undefined,
+          undefined,
+          `Log in: {{body.text}} {{${credential}}}`,
+        );
+        yield* receive("opaque-value", "project=docs");
+        const threadId = world.launched[0]!.threadId!;
+        const ended = world.finishRun(threadId, "completed", "The login failed.");
+        yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
+        yield* TestClock.adjust("1 minute");
+        assert.include(world.sent.at(-1)!.text, "?project=docs");
+        assert.notInclude(world.sent.at(-1)!.text, "opaque-value");
+      }),
+    ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
 
 it.effect("a launch the server gave up on leaves its event to one later run", () => {
   const world = makeRoutineWorld();
