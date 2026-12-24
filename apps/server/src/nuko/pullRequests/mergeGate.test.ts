@@ -74,12 +74,13 @@ describe("nukoMergeGate", () => {
     "ssh/id_ed25519 (1)",
     "ssh/id_dsa~",
     "docs/example.key",
-    "src/refunds.ts",
-    "src/paypal.ts",
-    "site/giving/list.tsx",
-    "src/Donors/export.ts",
-    "convex/donorAccess.test.ts",
-    "docs/refunds.md",
+    "src/giving/authTokens.ts",
+    "src/giving/stripeWebhook.ts",
+    "zones/giving.zone",
+    "src/latestLogin.ts",
+    "src/test/login.ts",
+    "infra/AuthGateway.cfg",
+    "evals/nuko/science/refunds.test.ts",
   ])("keeps %s with the owner on every job, also when it is moved", (path) => {
     for (const taskGrant of [{ kind: "owner" }, { kind: "bugfix" }] as const)
       for (const file of [{ path }, { path: "src/plain.ts", previousPath: path }])
@@ -89,8 +90,80 @@ describe("nukoMergeGate", () => {
             files: [{ ...file, additions: 1, deletions: 1 }],
             changedFiles: 1,
             taskGrant,
+            changesDonorCostOrGivingSwitch: false,
           }).sensitive.map((held) => held.path),
         ).toEqual([path]);
+  });
+
+  const giving = {
+    ...lowRisk,
+    files: [
+      "src/refunds.ts",
+      "src/paypal.ts",
+      "site/giving/list.ts",
+      "src/Donors/export.ts",
+      "docs/refunds.md",
+    ].map((path) => ({ path, additions: 1, deletions: 1 })),
+    changedFiles: 5,
+    taskGrant: { kind: "owner" } as const,
+    changesDonorCostOrGivingSwitch: false,
+  };
+
+  it("lets giving work the owner asked for merge once the Bot says donors pay the same", () => {
+    expect(nukoMergeGate(giving)).toEqual({
+      autoMerge: true,
+      reasons: [],
+      sensitive: [],
+      orderedGiving: true,
+    });
+    const unsaid = nukoMergeGate({ ...giving, changesDonorCostOrGivingSwitch: undefined });
+    expect(unsaid.autoMerge).toBe(false);
+    expect(unsaid.toFix).toEqual(unsaid.reasons);
+    expect(unsaid.reasons.join(" ")).toContain("changesDonorCostOrGivingSwitch");
+  });
+
+  it("sends a change to what donors pay, or to giving being on, to the owner", () => {
+    for (const change of [giving, lowRisk]) {
+      const held = nukoMergeGate({ ...change, changesDonorCostOrGivingSwitch: true });
+      expect(held.reasons).toEqual([
+        "It changes what donors pay or turns giving on or off, so Alex decides.",
+      ]);
+      expect(held.toFix).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["no known grant", { taskGrant: undefined }],
+    ["only the chief's grant", { taskGrant: { kind: "chief" } }],
+    ["only the bug-fix grant", { taskGrant: { kind: "bugfix" } }],
+    ["work nobody asked for", { taskGrant: { kind: "unrequested" } }],
+    ["the owner's hold", { taskGrant: { kind: "withheld" } }],
+    ["no Codex approval", { codexApproved: false }],
+    ["another commit reviewed", { reviewedSha: "e".repeat(40) }],
+    ["a red check", { checks: [{ name: "Test", outcome: "FAILURE" }] }],
+    ["no proof", { proof: { checks: [], screenshots: [] } }],
+    ["files GitHub did not list", { changedFiles: 6 }],
+  ] as const)("still holds giving work with %s", (_, change) => {
+    expect(nukoMergeGate({ ...giving, ...change }).autoMerge).toBe(false);
+  });
+
+  it("does not count a test or a TLA+ model as money or auth, only what it was renamed from", () => {
+    const models = [
+      "convex/giving/donorAccess.test.ts",
+      "src/auth/login.spec.tsx",
+      "src/billing/stripeWebhook.test.ts",
+      "docs/specs/RefundLogin.tla",
+      "docs/specs/RefundLoginRetry.cfg",
+    ].map((path) => ({ path, additions: 1, deletions: 0 }));
+    expect(nukoMergeGate({ ...lowRisk, files: models, changedFiles: 5 })).toEqual({
+      autoMerge: true,
+      reasons: [],
+      sensitive: [],
+    });
+    const renamed = { ...models[1]!, previousPath: "src/auth/login.ts" };
+    expect(nukoMergeGate({ ...lowRisk, files: [renamed], changedFiles: 1 }).sensitive).toEqual([
+      { path: "src/auth/login.ts", area: "auth" },
+    ]);
   });
 
   it("lets a public SSH key through", () => {

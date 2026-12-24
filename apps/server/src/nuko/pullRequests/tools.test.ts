@@ -42,6 +42,37 @@ it.effect("sends a billing change to Alex with the proof, and lets a footer fix 
   }),
 );
 
+it.effect(
+  "asks what an ordered giving change does to donors, then merges it and reports back",
+  () =>
+    Effect.gen(function* () {
+      const check = (changesDonorCostOrGivingSwitch?: boolean) =>
+        nukoBotMergeCheckAction({ ...input, changesDonorCostOrGivingSwitch }).pipe(
+          withGh(answers("convex/giving/receipts.ts")).provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-home"),
+            requestNamespace: "mcp",
+            thread: { threadId: ThreadId.make("bot-harbor"), bot: true, subagent: false },
+          } as unknown as McpInvocationContext.McpInvocationScope),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () =>
+              Effect.succeed({ source: "pr_binding" as const, grant: { kind: "owner" as const } }),
+          } as unknown as OpenWork["Service"]),
+        );
+      const unsaid = yield* check();
+      assert.isFalse(unsaid.autoMerge);
+      assert.include(unsaid.toFix?.join(" "), "changesDonorCostOrGivingSwitch");
+      assert.include(unsaid.next, "Do not ask Alex yet");
+      const held = yield* check(true);
+      assert.isFalse(held.autoMerge);
+      assert.include(held.next, "It waits for Alex");
+      const allowed = yield* check(false);
+      assert.isTrue(allowed.autoMerge);
+      assert.strictEqual(allowed.grantStatus, "owner_task");
+      assert.include(allowed.next, "tell Alex in plain words what changed");
+    }),
+);
+
 it.effect("reads checks past the first page at the head commit, as gh pr view did", () =>
   Effect.gen(function* () {
     const firstPage = JSON.parse(facts) as {
