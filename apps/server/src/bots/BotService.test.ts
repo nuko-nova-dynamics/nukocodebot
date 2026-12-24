@@ -430,10 +430,10 @@ it.effect.each([
     1,
   ],
   [
-    "failed checks while the worker runs",
+    "failed checks with a queued wake while the worker runs",
     "#506: checks failed, new comments",
     "running-with-wake",
-    1,
+    0,
   ],
 ] as const)(
   "pull request news wakes the Bot unless the watched worker has an active or queued wake handling it: %s",

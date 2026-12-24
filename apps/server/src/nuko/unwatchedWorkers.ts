@@ -1,0 +1,58 @@
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type { SqlClient } from "effect/sql/SqlClient";
+
+interface Worker {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+
+export const ensureUnwatchedWorkers = (sql: SqlClient) => sql`
+  CREATE TABLE IF NOT EXISTS nuko_unwatched_workers (
+    bot_thread_id TEXT NOT NULL,
+    environment_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    owes_answer INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (bot_thread_id, environment_id, thread_id)
+  )
+`;
+
+export const makeUnwatchedWorkers = (sql: SqlClient) => {
+  const row = (botThreadId: ThreadId, worker: Worker) => sql`
+    bot_thread_id = ${botThreadId} AND environment_id = ${worker.environmentId}
+      AND thread_id = ${worker.threadId}
+  `;
+  return {
+    unwatch: (botThreadId: ThreadId, worker: Worker) =>
+      sql`
+        INSERT INTO nuko_unwatched_workers (bot_thread_id, environment_id, thread_id)
+        VALUES (${botThreadId}, ${worker.environmentId}, ${worker.threadId})
+        ON CONFLICT DO UPDATE SET owes_answer = 0
+      `.pipe(Effect.asVoid),
+    watch: (botThreadId: ThreadId, worker: Worker) =>
+      sql`DELETE FROM nuko_unwatched_workers WHERE ${row(botThreadId, worker)}`.pipe(Effect.asVoid),
+    asked: (botThreadId: ThreadId, worker: Worker) =>
+      sql`UPDATE nuko_unwatched_workers SET owes_answer = 1 WHERE ${row(botThreadId, worker)}`.pipe(
+        Effect.asVoid,
+      ),
+    answered: (botThreadId: ThreadId, worker: Worker) =>
+      sql`UPDATE nuko_unwatched_workers SET owes_answer = 0 WHERE ${row(botThreadId, worker)}`.pipe(
+        Effect.asVoid,
+      ),
+    ignores: Effect.fn("Nuko.unwatchedWorkerIgnored")(function* (
+      botThreadId: ThreadId,
+      worker: Worker,
+      runId: RunId,
+    ) {
+      const [found] = yield* sql<{ readonly owes: number }>`
+        SELECT owes_answer = 1 OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages
+          WHERE run_id = ${runId} AND role = 'user'
+            AND json_extract(payload_json, '$.senderThreadId') = ${botThreadId}
+        ) AS owes
+        FROM nuko_unwatched_workers WHERE ${row(botThreadId, worker)}
+      `;
+      return found?.owes === 0;
+    }),
+  };
+};

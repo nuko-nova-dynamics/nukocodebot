@@ -243,6 +243,31 @@ it.effect("a worker message from earlier in a long run does not stand for its en
   );
 });
 
+it.effect("a worker message that was the last act of a long run stands for its end", () => {
+  const { orchestration, run: inWorld } = linkedWorld();
+  return inWorld(
+    Effect.gen(function* () {
+      yield* saveWorkerMessage("2026-12-17T09:42:00.000Z", "bot-run-7");
+      yield* followLinkedWorker(
+        {
+          readThread: () =>
+            Effect.succeed({
+              ...ended,
+              recentRuns: [
+                { ...run("run-1", 1, "completed", ENDED, STARTED), nukoReportedLast: true },
+              ],
+            } as unknown as typeof ended),
+        },
+        yield* BotService,
+        scope,
+        botThreadId,
+        watched,
+      );
+      expect(orchestration.sent).toHaveLength(0);
+    }),
+  );
+});
+
 it.effect("a worker message the Bot never took does not stand for the run's end", () => {
   const { orchestration, run } = linkedWorld();
   return run(

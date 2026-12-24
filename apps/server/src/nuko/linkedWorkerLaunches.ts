@@ -417,7 +417,7 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
         kind: "followUp",
       });
       yield* bots
-        .addWatch(botThreadId, { environmentId, threadId, runId, reason: "launched" })
+        .addWatch(botThreadId, { environmentId, threadId, runId, reason: "launched" }, "asked")
         .pipe(Effect.mapError(storageError));
       if (onWorkerWatched !== undefined) {
         yield* onWorkerWatched(environmentId, threadId).pipe(Effect.ignore);

@@ -16,13 +16,18 @@ const RUNS = "orchestration_v2_projection_runs";
 const MESSAGES = "orchestration_v2_projection_messages";
 const ITEMS = "orchestration_v2_projection_turn_items";
 
-/** `later`: written down for the thread's next turn. `never`: the thread has it already. */
 export type Fate = "wake" | "later" | "never";
-export type Did = "changed something" | "sent a message" | "only bookkeeping" | "only read" | "nothing";
+export type Did =
+  | "changed something"
+  | "sent a message"
+  | "only bookkeeping"
+  | "only read"
+  | "nothing";
 
 export interface ReplayedPart {
   readonly kind: string;
   readonly fate: Fate;
+  readonly because?: string;
 }
 export interface ReplayedWake {
   readonly at: string;
@@ -30,7 +35,6 @@ export interface ReplayedWake {
   readonly parts: ReadonlyArray<ReplayedPart>;
   readonly kept: boolean;
   readonly did: Did;
-  /** Someone else also wrote into the turn, so what it did may not come from the wake. */
   readonly shared: boolean;
   readonly tools: ReadonlyArray<string>;
 }
@@ -39,7 +43,8 @@ const READING_TOOLS =
   /^(t3_thread_(read|list|search|wait)|t3_bot_(list|note_read|note_search|open_work_list|approval)|t3_environment_(links|read)|t3_(project|worktree)_(list|read|status)|t3_pending_request|task_status|orchestrator_capabilities|pull_request_(read|list)|ci_logs|list_.*|read_.*|ToolSearch|Read|Grep|Glob|LS|WebFetch|WebSearch|ListAgents|Skill)$/u;
 const BOOKKEEPING_TOOLS =
   /^((un)?watch_pull_request|(un)?link_pull_requests?|link_issue|t3_background_wait|t3_bot_watch_\w+|t3_bot_open_work_(reported|close)|t3_bot_note_\w+|t3_bot_check_back|t3_thread_organize|TaskStop|TodoWrite)$/u;
-const SENDING_TOOLS = /^(t3_bot_message|t3_thread_send(_attachments)?|send_to_user|t3_thread_launch|create_threads|delegate_task)$/u;
+const SENDING_TOOLS =
+  /^(t3_bot_message|t3_thread_send(_attachments)?|send_to_user|t3_thread_launch|create_threads|delegate_task)$/u;
 const READING_COMMAND =
   /^\s*(cd\s+\S+\s*(&&|;)\s*)?((sudo\s+)?(gh\s+(pr\s+(view|list|checks|diff|status)|run\s+(view|list)|issue\s+(view|list)|api(?!.*(-X|--method|-f\s|-F\s)))|git\s+(status|log|diff|show|fetch|rev-parse|branch\s+(-a|--list|-r)|ls-remote|merge-base)|ls|cat|head|tail|rg|grep|fd|find|jq|jaq|wc|sed\s+-n|date|sleep|echo|ps|df|free|stat|curl\s+-s\S*\s+http)\b)/u;
 
@@ -74,6 +79,7 @@ const didOf = (
   return did;
 };
 
+const LATER_WAIT_MINUTES = 30;
 const BASE_MOVED = new Set(["merge conflict", "rebase required"]);
 
 export function replayWakes(file: string, from: string, to: string): ReadonlyArray<ReplayedWake> {
@@ -128,13 +134,14 @@ export function replayWakes(file: string, from: string, to: string): ReadonlyArr
       `SELECT count(*) AS n FROM ${MESSAGES} WHERE run_id = ? AND role = 'user'`,
     );
 
-    // A thread's own merges: the merge tool, or `gh pr merge` in its shell.
     const mergesOf = query<{ at: string; input: string | null }>(`
       SELECT updated_at AS at, json_extract(payload_json, '$.input') AS input FROM ${ITEMS}
       WHERE thread_id = ? AND type IN ('dynamic_tool', 'command_execution') AND status = 'completed'
         AND updated_at >= ? AND updated_at <= ?
         AND (json_extract(payload_json, '$.toolName') LIKE '%pull_request_merge'
-          OR (type = 'command_execution' AND json_extract(payload_json, '$.input') LIKE '%gh pr merge%'))
+            AND json_extract(payload_json, '$.output') LIKE '%merged%'
+          OR (type = 'command_execution' AND json_extract(payload_json, '$.input') LIKE '%gh pr merge%'
+            AND json_extract(payload_json, '$.input') NOT LIKE '%--auto%'))
     `);
     const mergedIt = (thread: string, number: number, since: string, until: string) =>
       mergesOf(thread, since, until).some(({ input }) =>
@@ -169,7 +176,6 @@ export function replayWakes(file: string, from: string, to: string): ReadonlyArr
         `)
       : undefined;
 
-    /** How the Bot last heard from the worker after its own last message to it, if it did. */
     const heardSinceAsked = (bot: string, worker: string, at: string) => {
       const asked =
         (threads.has(worker) ? sentToLocal(worker, at, bot) : sentToLinked(bot, at, worker))[0]
@@ -177,12 +183,21 @@ export function replayWakes(file: string, from: string, to: string): ReadonlyArr
       if (heardFrom(bot, asked, at, worker).length > 0) return "its report";
       const askedMs = asked === "" ? 0 : Date.parse(asked);
       const atMs = Date.parse(at);
-      return (endTold?.(bot, worker) ?? []).some(
-        (end) => end.at > askedMs && end.at < atMs - 1_000,
-      )
+      return (endTold?.(bot, worker) ?? []).some((end) => end.at > askedMs && end.at < atMs - 1_000)
         ? "an earlier end"
         : undefined;
     };
+
+    const watchChanges = query<{ tool: string }>(`
+      SELECT json_extract(payload_json, '$.toolName') AS tool FROM ${ITEMS}
+      WHERE thread_id = ? AND type = 'dynamic_tool' AND status = 'completed' AND updated_at < ?
+        AND (json_extract(payload_json, '$.toolName') LIKE '%t3_bot_watch_remove'
+          OR json_extract(payload_json, '$.toolName') LIKE '%t3_bot_watch_add')
+        AND instr(json_extract(payload_json, '$.input'), ?) > 0
+      ORDER BY updated_at DESC LIMIT 1
+    `);
+    const tookWatchOff = (bot: string, worker: string, at: string) =>
+      watchChanges(bot, at, worker)[0]?.tool.endsWith("t3_bot_watch_remove") === true;
 
     const checkBacks = new Map(
       has("nuko_check_backs")
@@ -222,8 +237,15 @@ export function replayWakes(file: string, from: string, to: string): ReadonlyArr
         const pushed = head !== null && lastHead.has(key) && lastHead.get(key) !== head;
         if (head !== null) lastHead.set(key, head);
         if (news[0] === "merged" || news[0] === "closed") {
-          if (mergedIt(wake.thread, number, from, wake.at)) return { kind, fate: "never" };
-          return { kind, fate: led && news[0] === "merged" ? "later" : "wake" };
+          if (mergedIt(wake.thread, number, from, wake.at))
+            return { kind, fate: "never", because: "the thread merged or closed it itself" };
+          return led && news[0] === "merged"
+            ? {
+                kind,
+                fate: "never",
+                because: "its Bot merged it (assumes the server's account did)",
+              }
+            : { kind, fate: "wake" };
         }
         if (led && !pushed && news.every((item) => BASE_MOVED.has(item)))
           return { kind, fate: "later" };
@@ -241,22 +263,25 @@ export function replayWakes(file: string, from: string, to: string): ReadonlyArr
         const asked = / asked for it/u.test(text);
         return {
           kind: `open work: ended, ${toBot ? "another Bot" : "a worker"}${asked ? ", the person asked for it" : ""}`,
-          fate: toBot && !asked ? "never" : "wake",
+          fate: toBot && !asked ? "later" : "wake",
         };
       }
       const pullRequest = /: pull request (?:\w+)\. (#[^\n]*)/u.exec(text)?.[1];
       if (pullRequest !== undefined) {
         const news = pullRequest.replaceAll(/#\d+: /gu, "").replace(/\.$/u, "");
-        return {
-          kind: `worker's pull request: ${news}`,
-          fate: threads.get(about)?.gone === 0 ? "later" : "wake",
-        };
+        return threads.get(about)?.gone === 0
+          ? {
+              kind: `worker's pull request: ${news}`,
+              fate: "never",
+              because: "the worker was woken for it, and the end of its turn reaches the Bot",
+            }
+          : { kind: `worker's pull request: ${news}`, fate: "wake" };
       }
       if (/replied and is still working/u.test(text)) {
         const heard = heardSinceAsked(wake.thread, about, wake.at);
         return {
           kind: `${place} replied, still working${heard === undefined ? "" : `, after ${heard}`}`,
-          fate: heard === "its report" ? "later" : "wake",
+          fate: "wake",
         };
       }
       const end = /(?:Linked worker's turn |: turn )(\w+)/u.exec(text)?.[1];
@@ -272,9 +297,15 @@ export function replayWakes(file: string, from: string, to: string): ReadonlyArr
       }
       if (end !== "completed") return { kind: `${place}'s turn ${end}`, fate: "wake" };
       const heard = heardSinceAsked(wake.thread, about, wake.at);
+      if (heard === "an earlier end" && tookWatchOff(wake.thread, about, wake.at))
+        return {
+          kind: `${place}'s turn completed, the Bot had taken its watch off`,
+          fate: "never",
+          because: "it had its answer, and asked to hear no more",
+        };
       return {
         kind: `${place}'s turn completed${heard === undefined ? "" : `, after ${heard}`}`,
-        fate: heard === undefined ? "wake" : "later",
+        fate: "wake",
       };
     };
 
@@ -294,20 +325,53 @@ export function replayWakes(file: string, from: string, to: string): ReadonlyArr
             ? undefined
             : (JSON.parse(checkBack.until) as { type: string; pr?: string });
         const number = Number(/\/pull\/(\d+)/u.exec(until?.pr ?? "")?.[1] ?? 0);
-        const own = number > 0 && mergedIt(wake.thread, number, checkBack.created, wake.at);
-        return [
-          {
-            kind: `check-back${until === undefined ? "" : `: ${until.type}`}${own ? ", after its own merge" : ""}`,
-            fate: own ? "never" : "wake",
-          },
-        ];
+        const merged = (since: string, before: string) =>
+          number > 0 && mergedIt(wake.thread, number, since, before);
+        const kind = `check-back${until === undefined ? "" : `: ${until.type}`}`;
+        return merged(checkBack.created, wake.at)
+          ? [
+              {
+                kind: `${kind}, after its own merge`,
+                fate: "never",
+                because: "the Bot merged that pull request while it waited",
+              },
+            ]
+          : [
+              {
+                kind: `${kind}${merged("", checkBack.created) ? ", set after its own merge" : ""}`,
+                fate: "wake",
+              },
+            ];
       }
       const prefix = /^[a-z-]+(?::[a-z][a-z_-]*)?/u.exec(wake.id)?.[0] ?? "other";
       return [{ kind: `not changed here: ${prefix}`, fate: "wake" }];
     };
 
-    return wakes.map((wake) => {
-      const parts = partsOf(wake);
+    const startsAfter = query<{ run: string; at: string }>(`
+      SELECT run_id AS run, json_extract(payload_json, '$.startedAt') AS at FROM ${RUNS}
+      WHERE thread_id = ? AND json_extract(payload_json, '$.startedAt') > ?
+      ORDER BY at LIMIT 40
+    `);
+    const judged = wakes.map((wake) => ({ wake, parts: partsOf(wake) }));
+    const noTurn = new Set(
+      judged
+        .filter(({ parts }) => parts.length > 0 && parts.every(({ fate }) => fate !== "wake"))
+        .map(({ wake }) => wake.run),
+    );
+    const settle = (wake: Message, part: ReplayedPart): ReplayedPart => {
+      if (part.fate !== "later") return part;
+      const next = startsAfter(wake.thread, wake.at).find(
+        ({ run }) => run !== wake.run && !noTurn.has(run),
+      );
+      const minutes =
+        next === undefined ? Infinity : (Date.parse(next.at) - Date.parse(wake.at)) / 60_000;
+      return minutes <= LATER_WAIT_MINUTES
+        ? { ...part, because: `its next turn read it ${Math.ceil(minutes)} min later` }
+        : { kind: `${part.kind}, no turn for ${LATER_WAIT_MINUTES} min`, fate: "wake" };
+    };
+
+    return judged.map(({ wake, parts: found }) => {
+      const parts = found.map((part) => settle(wake, part));
       const items = itemsOf(wake.run);
       return {
         at: wake.at,
@@ -352,7 +416,9 @@ export function report(wakes: ReadonlyArray<ReplayedWake>): string {
     ] as const) {
       lines.push(`  ${title}:`);
       for (const [kind, n] of count(
-        group.map((wake) => [...new Set(wake.parts.map((part) => part.kind))].toSorted().join(" + ")),
+        group.map((wake) =>
+          [...new Set(wake.parts.map((part) => part.kind))].toSorted().join(" + "),
+        ),
       )) {
         const same = group.filter(
           (wake) =>
@@ -364,10 +430,17 @@ export function report(wakes: ReadonlyArray<ReplayedWake>): string {
         lines.push(`    ${n}  ${kind}  [${did}]`);
       }
     }
+    lines.push("  why nothing is lost in the dropped ones:");
+    for (const [because, n] of count(
+      dropped.flatMap(({ parts }) =>
+        parts.map((part) => (part.because ?? "?").replace(/\d+ min later/u, "within 30 min")),
+      ),
+    ))
+      lines.push(`    ${n}  ${because}`);
     lines.push("  dropped, but the turn did something:");
     for (const wake of dropped.filter(useful))
       lines.push(
-        `    ${wake.at}  ${wake.parts.map((part) => part.kind).join(" + ")}  [${wake.did}${wake.shared ? ", someone else wrote into it too" : ""}]  ${wake.tools.join(", ")}`,
+        `    ${wake.at}  ${wake.parts.map((part) => `${part.kind} (${part.because})`).join(" + ")}  [${wake.did}${wake.shared ? ", someone else wrote into it too" : ""}]  ${wake.tools.join(", ")}`,
       );
   }
   return lines.join("\n");

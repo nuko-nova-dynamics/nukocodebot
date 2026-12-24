@@ -18,6 +18,8 @@ import { forkParkedFiber } from "../../serverActivation.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import { NukoRestartPause } from "../restartPause.ts";
+import { parsePullRequestUrl } from "../pullRequests/github.ts";
+import { noticeFate, nukoEndedPullRequestItself } from "../wakeNews.ts";
 import { deliverNukoBotWake, deliverNukoThreadReminder } from "../wakeDelivery.ts";
 import { renderOwnerText } from "../owner.ts";
 import {
@@ -250,11 +252,32 @@ const make = Effect.gen(function* () {
   yield* ensureCheckBacksTable(sql);
   const lock = yield* Semaphore.make(1);
 
+  const endedItself = Effect.fn("CheckBackService.endedItself")(
+    function* (row: CheckBackRecord) {
+      if (row.until?.type !== "pr_checks_done" && row.until?.type !== "pr_merged") return false;
+      const pullRequest = parsePullRequestUrl(row.until.pr);
+      return (
+        pullRequest !== null &&
+        (yield* nukoEndedPullRequestItself(
+          sql,
+          row.targetThreadId ?? row.botThreadId,
+          Number(pullRequest.number),
+          row.createdAt,
+        ))
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const deliverOne = Effect.fn("CheckBackService.deliverOne")(function* (
     row: CheckBackRecord,
     nowIso: string,
     nowMs: number,
   ) {
+    if (noticeFate({ known: yield* endedItself(row) }) === "never") {
+      yield* finishCheckBack(sql, row, "dropped", nowIso).pipe(Effect.ignore);
+      return;
+    }
     const text = formatCheckBackWakeText(row, nowMs);
     const outcome =
       row.targetThreadId !== null && row.targetThreadId !== row.botThreadId

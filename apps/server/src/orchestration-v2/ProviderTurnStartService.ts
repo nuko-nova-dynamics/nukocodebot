@@ -123,6 +123,7 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import { NukoBotToolsService, nukoBotToolsTurn } from "../nuko/botTools/tag.ts"; // nuko:
 import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import { nukoOtherAgentNote } from "../nuko/heldReports.ts"; // nuko:
+import { nukoLaterNotices } from "../nuko/wakeNews.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -2136,6 +2137,7 @@ export const layer: Layer.Layer<
           });
       const turnContext = [
         yield* nukoOtherAgentNote(sql, run, compactionMessageIds()), // nuko:
+        yield* nukoLaterNotices(sql, run, compactionMessageIds()), // nuko:
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

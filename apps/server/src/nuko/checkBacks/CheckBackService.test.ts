@@ -292,6 +292,49 @@ it.effect(
   },
 );
 
+it.effect.each([
+  ["merged", '{"state":"merged"}', 0],
+  ["tried to merge", '{"state":"open"}', 1],
+] as const)(
+  "until: a check-back on a pull request the Bot itself %s meanwhile",
+  ([, answered, wakes]) => {
+    const world = makeWorld();
+    return world.run(
+      Effect.gen(function* () {
+        const service = yield* CheckBackService.CheckBackService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          delayMinutes: 60,
+          note: "If checks pass, merge #12.",
+          until: { type: "pr_checks_done", pr: "https://github.com/acme/app/pull/12" },
+        });
+        yield* TestClock.adjust("1 minute");
+        const at = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+          ) VALUES (
+            'merge', ${botId}, 'run-1', 1, 'dynamic_tool', 'completed', ${at},
+            ${JSON.stringify({
+              type: "dynamic_tool",
+              toolName: "mcp__t3-code__pull_request_merge",
+              input: { number: 12 },
+              output: { content: [{ type: "text", text: answered }] },
+            })}
+          )
+        `;
+        world.state.prChecks = "SUCCESS";
+        yield* service.pollDue();
+        assert.lengthOf(world.sent, wakes);
+        yield* TestClock.adjust("2 hours");
+        yield* service.pollDue();
+        assert.lengthOf(world.sent, wakes);
+      }),
+    );
+  },
+);
+
 it.effect("until: wakes at the deadline and says the condition was not met", () => {
   const world = makeWorld();
   return world.run(

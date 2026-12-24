@@ -130,7 +130,7 @@
   "apps/server/src/bots/botNotes.ts": 18,
   "apps/server/src/bots/BotService.test.ts": 36,
   "apps/server/src/bots/BotService.testkit.ts": 6,
-  "apps/server/src/bots/BotService.ts": 74,
+  "apps/server/src/bots/BotService.ts": 73,
   "apps/server/src/bots/BotTestkit.ts": 6,
   "apps/server/src/bots/BotWakeReactor.ts": 60,
   "apps/server/src/mcp/toolkits/bot/handlers.ts": 21,
