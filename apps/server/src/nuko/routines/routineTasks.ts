@@ -822,7 +822,7 @@ export const routineLaunches = Layer.effect(
         const started = leftLaunching.includes(occurrence)
           ? { ...occurrence, state: "running" as const }
           : occurrence;
-        if (yield* stillRunning(threads, started, nowMs)) {
+        if (yield* stillRunning(sql, threads, started, nowMs)) {
           const reason = `The last run was still working.${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);

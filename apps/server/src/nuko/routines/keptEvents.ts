@@ -17,6 +17,8 @@ import {
   type Occurrence,
 } from "./routineStore.ts";
 import { webhookEveryMs } from "./routineTriggers.ts";
+import { nukoResumeIsDue } from "../botChat/unfinishedTurn.ts";
+import * as ReadOutcome from "../readOutcome.ts";
 
 interface KeptEvent {
   readonly occurrence_id: string;
@@ -212,7 +214,11 @@ export const routinesWithWaitingEvents = (sql: SqlClient.SqlClient) =>
   `.pipe(Effect.map((rows) => rows.map((row) => row.task_id)));
 
 export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function* (
-  threads: Pick<ThreadManagementService.ThreadManagementService["Service"], "getThreadRecords">,
+  sql: SqlClient.SqlClient,
+  threads: Pick<
+    ThreadManagementService.ThreadManagementService["Service"],
+    "getThreadRecords" | "getThreadShell"
+  >,
   occurrence: Occurrence,
   nowMs: number,
 ) {
@@ -223,18 +229,33 @@ export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function
     .getThreadRecords(occurrence.threadId, ["runs"])
     .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
   const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
-  return run === undefined || !ThreadManagementService.isTerminalRunStatus(run.status);
+  if (run === undefined || !ThreadManagementService.isTerminalRunStatus(run.status)) return true;
+  const worker = yield* ReadOutcome.fromNullable(threads.getThreadShell(occurrence.threadId));
+  if (worker._tag === "unreadable") return true;
+  if (
+    worker._tag === "absent" ||
+    worker.value.deletedAt !== null ||
+    worker.value.archivedAt !== null
+  )
+    return false;
+  if ((worker.value.pendingBackgroundTasks ?? []).some(({ awaited }) => awaited === true))
+    return true;
+  const last = runs.reduce((latest, next) => (next.ordinal > latest.ordinal ? next : latest), run);
+  return (
+    !ThreadManagementService.isTerminalRunStatus(last.status) ||
+    (yield* nukoResumeIsDue(sql, last.id))
+  );
 });
 
 export const waitingEventsMayRun = Effect.fn("RoutineKeptEvents.mayRun")(function* (
   sql: SqlClient.SqlClient,
-  threads: Parameters<typeof stillRunning>[0],
+  threads: Parameters<typeof stillRunning>[1],
   owner: RoutineOwnerRow,
 ) {
   const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
   if ((yield* waitingEvents(sql, owner.taskId)).length === 0) return false;
   for (const occurrence of yield* activeOccurrences(sql, owner.taskId))
-    if (yield* stillRunning(threads, occurrence, nowMs)) return false;
+    if (yield* stillRunning(sql, threads, occurrence, nowMs)) return false;
   const last = yield* lastStartedAt(sql, owner.taskId);
   if (last !== null && nowMs - Date.parse(last) < webhookEveryMs(owner.approvedTrigger))
     return false;
