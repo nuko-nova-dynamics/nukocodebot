@@ -11,6 +11,7 @@ import { followLinkedWorker } from "./linkedWorkerWatches.ts";
 import { botThreadId, run, scope, target, worker } from "./linkedWorkerWatches.testkit.ts";
 import {
   bot,
+  botRun,
   openWorkOf,
   provideSql,
   remote,
@@ -409,11 +410,12 @@ it.effect("a told end drops its worker's stall alert still waiting in the batch 
   }).pipe(provideBots(orchestration, 15_000));
 });
 
-it.effect("open work does not remind a Bot of a run whose end already reached it", () =>
+it.effect("open work nobody asked for brings no reminder once its end reached the Bot", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* ensureBotWakeBatch(sql);
     const w = world();
+    w.wakeRuns.add(botRun);
     yield* TestClock.setTime(START);
     const told = { botThreadId: bot, environmentId: remote, threadId: ThreadId.make("told") };
     const untold = { botThreadId: bot, environmentId: remote, threadId: ThreadId.make("untold") };
@@ -430,7 +432,7 @@ it.effect("open work does not remind a Bot of a run whose end already reached it
             runId,
             title: at.threadId,
             machine: "hopper",
-            callerRun: null,
+            callerRun: { id: botRun, enteredAt: START },
             kind: "assignment",
           });
           yield* service.linkedEnded({ ...at, runId, outcome: "completed" });
@@ -443,7 +445,6 @@ it.effect("open work does not remind a Bot of a run whose end already reached it
     );
     assert.lengthOf(w.wakes, 1);
     assert.include(w.wakes[0]!.text, "untold");
-    const listed = openWorkOf(w.shells.get(bot)).filter((item) => item.unreported === true);
-    assert.lengthOf(listed, 2);
+    assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
   }).pipe(provideSql),
 );
