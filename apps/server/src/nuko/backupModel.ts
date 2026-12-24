@@ -205,7 +205,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
   ) {
     const thread = yield* projections.findThread(threadId);
     if (!nukoIsBot<NukoChainConfig>(thread)) return;
-    const { backupModel: backup, onBackup } = thread.botConfig;
+    const backup = thread.botConfig.backupModel;
     if (backup === undefined) return;
     // Only what the decision needs: the runs that bear on which ran last, and this run's items.
     const { runs, turnItems } = yield* projections.getThreadRecords(
@@ -269,10 +269,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       dispatchMode: { type: "start_immediately" },
     });
     yield* setOnBackup(threadId, runId, {
-      main:
-        onBackup !== undefined && modelSelectionsEqual(thread.modelSelection, onBackup.backup)
-          ? onBackup.main
-          : thread.modelSelection,
+      main: thread.botConfig.onBackup?.main ?? run.modelSelection,
       backup,
       reason: trouble,
       since: DateTime.formatIso(yield* DateTime.now),
@@ -345,8 +342,8 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       commandId: CommandId.make(`nuko-main-model:${threadId}:${key}`),
       threadId,
       modelSelection: onBackup.main,
-      nukoOnBackupSince: onBackup.since,
     });
+    yield* setOnBackup(threadId, `${key}:main`, undefined);
     yield* Effect.logInfo("A Bot went back to its main model.", { threadId });
   });
 

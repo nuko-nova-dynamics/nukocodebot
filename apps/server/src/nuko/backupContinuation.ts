@@ -1,11 +1,4 @@
-import {
-  applyNukoBotChainUpdate,
-  type ModelSelection,
-  nukoIsBot,
-  type NukoChainConfig,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+import type { ModelSelection, OrchestrationV2Run } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 /**
@@ -21,11 +14,3 @@ export const nukoContinuesOnAnotherModel = (
   source?.status === "failed" &&
   modelSelection !== undefined &&
   !modelSelectionsEqual(source.modelSelection, modelSelection);
-
-export const nukoStillOnBackup = (thread: OrchestrationV2AppThread, since: string) =>
-  nukoIsBot<NukoChainConfig>(thread) && thread.botConfig.onBackup?.since === since;
-
-export const nukoOffBackup = (thread: OrchestrationV2AppThread): OrchestrationV2AppThread =>
-  nukoIsBot<NukoChainConfig>(thread) && thread.botConfig.onBackup !== undefined
-    ? { ...thread, botConfig: applyNukoBotChainUpdate(thread.botConfig, { onBackup: null }) }
-    : thread;
