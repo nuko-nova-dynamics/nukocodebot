@@ -1620,6 +1620,23 @@ describe("Nuko constitution authority and lineage", () => {
           3_000,
         );
         expect(reconciled?.payload.taskGrant?.mergeWithheld).toBe(true);
+
+        const bothHolds = mergeTaskGrants(localHold, withheldGrant)!;
+        expect(bothHolds.earlierHolds?.map((hold) => hold.originRunId)).toEqual(["run-grant-1"]);
+        const sent = signPeerTaskGrantHeader(
+          bothHolds,
+          {
+            senderEnvironmentId: EnvironmentId.make("env-home"),
+            senderThreadId: botId,
+            tool: "t3_thread_send",
+            clientRequestId: "req-both-holds",
+            issuedAtMs: 3_000,
+          },
+          "bearer-secret-token",
+        )!;
+        const received = JSON.parse(Buffer.from(sent, "base64url").toString("utf8"));
+        expect(received.taskGrant.mergeWithheld).toBe(true);
+        expect(received.taskGrant).not.toHaveProperty("earlierHolds");
       }),
   );
 
