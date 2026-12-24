@@ -8,16 +8,23 @@ import * as TestClock from "effect/testing/TestClock";
 import { BotService, TOLD_QUEUED_WAIT_MS, TOLD_WAIT_MS } from "../bots/BotService.ts";
 import { setupWorker } from "../bots/BotService.testkit.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
-import { ensureBotWakeBatch } from "./botWakeBatch.ts";
+import { ensureBotWakeBatch, makeBotWakeBatch } from "./botWakeBatch.ts";
 import { followLinkedWorker } from "./linkedWorkerWatches.ts";
 import { botThreadId, run, scope, target, worker } from "./linkedWorkerWatches.testkit.ts";
 import {
   bot,
   botRun,
+  iso,
+  linkedAt,
+  MINUTE,
   openWorkOf,
   provideSql,
   remote,
+  sendMessage,
+  settled,
   START,
+  worker as localWorker,
+  workerRun,
   world,
 } from "./openWork/OpenWorkService.testkit.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
@@ -141,7 +148,8 @@ const linkedWorld = () => {
 const watching = Effect.gen(function* () {
   const bots = yield* BotService;
   return (yield* bots.watches(botThreadId)).some(
-    (watch) => "threadId" in watch && watch.threadId === target.threadId,
+    (watch) =>
+      "threadId" in watch && watch.threadId === target.threadId && watch.endedRunId === undefined,
   );
 });
 
@@ -517,6 +525,121 @@ it.effect("open work nobody asked for brings no reminder once its end reached th
     );
     assert.lengthOf(w.wakes, 1);
     assert.include(w.wakes[0]!.text, "untold");
+    assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+  }).pipe(provideSql),
+);
+
+const saveWakeTurn = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  batchId: string,
+  runId: string,
+  ordinal: number,
+  status: string,
+) {
+  const at = iso(START);
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+    VALUES (${runId}, ${bot}, ${ordinal}, 'claudeAgent', ${status}, ${at},
+      ${JSON.stringify({ startedAt: at })})
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_messages
+      (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+    VALUES (${`bot-wake:${batchId}`}, ${bot}, ${runId}, 'user', 0, ${at}, ${at}, '{}')
+  `;
+});
+
+it.effect.each([
+  { turn: "completed", reminders: 0 },
+  { turn: "running", reminders: 0 },
+  { turn: "failed", reminders: 1 },
+] as const)(
+  "open work nobody asked for: the Bot's turn about its end $turn, so it gets $reminders reminders",
+  ({ turn, reminders }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotWakeBatch(sql);
+      const w = world();
+      w.wakeRuns.add(botRun);
+      yield* TestClock.setTime(START);
+      const key = `run:${workerRun}:${bot}`;
+      yield* sql`
+        INSERT INTO nuko_bot_wakes
+          (wake_key, bot_thread_id, text, notification_json, queued_at, sent_at, batch_id)
+        VALUES (${key}, ${bot}, 'turn completed', '{}', ${START}, ${START}, ${key})
+      `;
+      yield* saveWakeTurn(sql, key, "run-of-the-wake", 9, turn);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, localWorker, workerRun));
+          w.runs.set(`${localWorker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          w.shells.get(localWorker)!.activeRunId = null;
+          yield* service.onMilestone(settled(localWorker, workerRun));
+          w.shells.get(bot)!.activeRunId = null;
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* service.sweep;
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+          yield* service.sweep;
+        }),
+      );
+      assert.lengthOf(w.wakes, reminders);
+    }).pipe(provideSql),
+);
+
+it.effect("an end told again after a failed turn needs no reminder once the owner heard it", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureBotWakeBatch(sql);
+    const wakes = makeBotWakeBatch(sql);
+    const w = world();
+    w.ownerRuns.add(botRun);
+    yield* TestClock.setTime(START);
+    yield* wakes.queue(
+      bot,
+      {
+        key: workerEndWakeKey({ ...linkedAt, local: false }),
+        text: "Linked worker's turn completed.",
+        notification: { source: { kind: "system" }, outcome: "completed", summary: "Audit" },
+      },
+      START,
+    );
+    const first = yield* wakes.next(bot, "first", new Set());
+    yield* wakes.sent(first!.id, START);
+    yield* saveWakeTurn(sql, first!.id, "run-that-failed", 8, "failed");
+    w.runs.set(`${bot}:run-that-failed`, { ordinal: 8, status: "failed" });
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.linkedOpened({
+          ...linkedAt,
+          title: "Audit",
+          machine: "mac",
+          callerRun: { id: botRun, enteredAt: START },
+          kind: "assignment",
+        });
+        yield* service.linkedEnded({ ...linkedAt, outcome: "completed" });
+        w.shells.get(bot)!.activeRunId = null;
+
+        yield* TestClock.adjust(2 * MINUTE);
+        for (const { batchId, tries } of yield* wakes.toTellAgain(START + 2 * MINUTE))
+          yield* wakes.tellAgain(batchId, tries);
+        const second = yield* wakes.next(bot, "second", new Set());
+        yield* wakes.sent(second!.id, START + 2 * MINUTE);
+        const ownersTurn = RunId.make("run-of-the-owner");
+        yield* saveWakeTurn(sql, second!.id, ownersTurn, 9, "completed");
+        w.ownerRuns.add(ownersTurn);
+        w.runs.set(`${bot}:${ownersTurn}`, { ordinal: 9, status: "completed" });
+        w.replies.set(`${bot}:${ownersTurn}`, [
+          { text: "The audit is done.", at: START + 3 * MINUTE },
+        ]);
+
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* service.sweep;
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* service.sweep;
+      }),
+    );
+    assert.deepStrictEqual(w.wakes, []);
     assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
   }).pipe(provideSql),
 );

@@ -38,6 +38,8 @@ export interface BoxLifetimeRow {
   readonly kept_by_owner: number;
   readonly delete_reason: string | null;
   readonly archive_path: string | null;
+  readonly answer_read_item: string | null;
+  readonly unread_answer: string | null;
   readonly final_cost_usd: number | null;
   readonly last_error: string | null;
 }
@@ -92,6 +94,9 @@ export const ensureLifetimeTables = Effect.fn("Nuko.boxLifetimeTables")(function
     yield* sql`ALTER TABLE nuko_box_lifetime ADD COLUMN reopen INTEGER NOT NULL DEFAULT 0`;
     yield* sql`UPDATE nuko_box_lifetime SET reopen = 1 WHERE held_reason IS NOT NULL`;
   }
+  for (const column of ["answer_read_item", "unread_answer"])
+    if (!columns.has(column))
+      yield* sql`ALTER TABLE nuko_box_lifetime ADD COLUMN ${sql(column)} TEXT`;
   // A box with no ledger row gets one card for its life, across restarts.
   yield* sql`
       CREATE TABLE IF NOT EXISTS nuko_box_orphan_cards (

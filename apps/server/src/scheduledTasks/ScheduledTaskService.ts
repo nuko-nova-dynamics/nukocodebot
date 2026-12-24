@@ -60,6 +60,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoReleasedTasks } from "../nuko/restartPause.ts"; // nuko:
 import { dropRefusedEvent, saveAcceptedEvent } from "../nuko/routines/acceptedEvents.ts"; // nuko:
+import { nukoOwedRoutineSlot } from "../nuko/routines/missedSlot.ts"; // nuko:
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -2001,12 +2002,15 @@ export const layer = Layer.effect(
         yield* Effect.forEach(
           due,
           ({ task, dueAt }) =>
-            Effect.suspend(() => {
+            // nuko: a generator, so a routine's missed slot can be read below.
+            Effect.gen(function* () {
               // A missed slot does not skip a later one the server is back in time for.
               const slot = isMissedFixedTimeRun(task.schedule, dueAt, now)
-                ? currentFixedTimeSlot(task.schedule, now)
+                ? (currentFixedTimeSlot(task.schedule, now) ??
+                  (yield* nukoOwedRoutineSlot(sql, task, now))) // nuko: its launch decides
                 : dueAt;
-              return slot === null
+              // nuko: yielded, not returned.
+              yield* slot === null
                 ? rescheduleMissedRun(
                     task,
                     now,
@@ -2046,7 +2050,10 @@ export const layer = Layer.effect(
               const recoveryTime = Option.isSome(startedAt)
                 ? DateTime.max(DateTime.setZone(startedAt.value, now.zone), now)
                 : now;
-              const slot = task.enabled ? currentFixedTimeSlot(task.schedule, recoveryTime) : null;
+              const slot = task.enabled
+                ? (currentFixedTimeSlot(task.schedule, recoveryTime) ??
+                  (yield* nukoOwedRoutineSlot(sql, task, recoveryTime))) // nuko:
+                : null;
               const scheduledNext =
                 task.nextRunAt === null ? Option.none() : DateTime.make(task.nextRunAt);
               // A slot still on time that came after the interrupted run started was never sent,
