@@ -442,6 +442,9 @@ export interface TurnRecallStats {
   readonly sessionDuplicatesChars?: number | undefined;
 }
 
+const anotherServerCanChange = (recalls: ReadonlyArray<EngineRecall>) =>
+  recalls.some(({ groups }) => groups.flat().some(({ memory }) => memory === "shared"));
+
 const isOwnersRule = (
   store: ConstitutionStore,
   memory: TurnRecallMatch["memory"],
@@ -1616,7 +1619,8 @@ export function makeTurnMemory(
       cacheKey !== undefined &&
       cachedEntry?.recalls !== recalls &&
       freshRecalls.length > 0 &&
-      freshRecalls.every((entry) => !entry.down && entry.unavailable.length === 0)
+      freshRecalls.every((entry) => !entry.down && entry.unavailable.length === 0) &&
+      !anotherServerCanChange(freshRecalls)
     ) {
       let expiresAt = settledNowMs + cacheTtlMs;
       for (const recall of freshRecalls) {
