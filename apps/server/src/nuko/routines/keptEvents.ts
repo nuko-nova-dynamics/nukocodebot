@@ -1,4 +1,8 @@
-import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS, type ScheduledTaskId } from "@t3tools/contracts";
+import {
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  type ScheduledTaskId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -220,7 +224,12 @@ export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function
     ThreadManagementService.ThreadManagementService["Service"],
     "getThreadRecords" | "getThreadShell"
   >,
-  continuationEnd: Effect.Success<typeof makeRestartContinuationEnd>,
+  goesOn: {
+    readonly continuationEnd: Effect.Success<typeof makeRestartContinuationEnd>;
+    readonly reportTurns: {
+      readonly settled?: (threadId: ThreadId) => Effect.Effect<void> | undefined;
+    };
+  },
   occurrence: Occurrence,
   nowMs: number,
 ) {
@@ -228,21 +237,27 @@ export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function
   const launching = occurrence.state === "launching";
   const justStarted = nowMs - Date.parse(occurrence.startedAt) < LAUNCH_DIED_WITH_ITS_SERVER_MS;
   if (threadId === null || (launching && justStarted)) return justStarted;
-  const worker = yield* ReadOutcome.fromNullable(threads.getThreadShell(threadId));
-  if (worker._tag === "unreadable") return true;
-  if (worker._tag === "absent" || worker.value.deletedAt !== null) return false;
+  const reportIsComing = () => goesOn.reportTurns.settled?.(threadId) !== undefined;
+  const reportWasComing = reportIsComing();
   const records = yield* threads
     .getThreadRecords(threadId, ["runs"])
     .pipe(Effect.orElseSucceed(() => null));
-  if (records === null) return true;
+  const worker = yield* ReadOutcome.fromNullable(threads.getThreadShell(threadId));
+  if (records === null || worker._tag === "unreadable") return true;
+  if (worker._tag === "absent" || worker.value.deletedAt !== null) return false;
   const { runs } = records;
   const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
   if (run === undefined) return !launching;
   if (!ThreadManagementService.isTerminalRunStatus(run.status)) return true;
   if (worker.value.archivedAt !== null) return false;
-  if ((worker.value.pendingBackgroundTasks ?? []).some(({ awaited }) => awaited === true))
+  if (
+    reportWasComing ||
+    reportIsComing() ||
+    worker.value.activeRunId != null ||
+    (worker.value.pendingBackgroundTasks ?? []).some(({ awaited }) => awaited === true) ||
+    runs.some(({ status }) => !ThreadManagementService.isTerminalRunStatus(status))
+  )
     return true;
-  if (runs.some(({ status }) => !ThreadManagementService.isTerminalRunStatus(status))) return true;
   const { id, status } = runs.reduce(
     (latest, next) => (!neverStarted(next) && runRanAfter(next, latest) ? next : latest),
     run,
@@ -251,19 +266,19 @@ export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function
     status === "completed" || status === "interrupted" || status === "cancelled"
       ? status
       : "failed";
-  return (yield* continuationEnd(threadId, id, outcome)).state === "waiting";
+  return (yield* goesOn.continuationEnd(threadId, id, outcome)).state === "waiting";
 });
 
 export const waitingEventsMayRun = Effect.fn("RoutineKeptEvents.mayRun")(function* (
   sql: SqlClient.SqlClient,
   threads: Parameters<typeof stillRunning>[0],
-  continuationEnd: Parameters<typeof stillRunning>[1],
+  goesOn: Parameters<typeof stillRunning>[1],
   owner: RoutineOwnerRow,
 ) {
   const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
   if ((yield* waitingEvents(sql, owner.taskId)).length === 0) return false;
   for (const occurrence of yield* activeOccurrences(sql, owner.taskId))
-    if (yield* stillRunning(threads, continuationEnd, occurrence, nowMs)) return false;
+    if (yield* stillRunning(threads, goesOn, occurrence, nowMs)) return false;
   const last = yield* lastStartedAt(sql, owner.taskId);
   if (last !== null && nowMs - Date.parse(last) < webhookEveryMs(owner.approvedTrigger))
     return false;

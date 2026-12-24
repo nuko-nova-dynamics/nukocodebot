@@ -2404,7 +2404,7 @@ const make = Effect.gen(function* () {
         function* (taskId) {
           const owner = yield* findRoutineOwner(sql, taskId);
           if (owner === null || owner.disabledReason !== null) return;
-          const mayRun = waitingEventsMayRun(sql, threads, continuationEnd, owner);
+          const mayRun = waitingEventsMayRun(sql, threads, { continuationEnd, reportTurns }, owner);
           if (scheduledTasks.nukoRunWaitingEvents !== undefined && (yield* mayRun))
             yield* scheduledTasks.nukoRunWaitingEvents(taskId, mayRun);
         },

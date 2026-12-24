@@ -104,16 +104,31 @@ it.effect.each([
   );
 });
 
-const answerFor = (state: "launching" | "running", runs: ReadonlyArray<object>, goesOn?: string) =>
-  stillRunning(
+const answerFor = (
+  state: "launching" | "running",
+  runs: ReadonlyArray<object>,
+  more: { goesOn?: string; startsToWait?: boolean; reportIsComing?: boolean } = {},
+) => {
+  let pendingBackgroundTasks: ReadonlyArray<object> = [];
+  return stillRunning(
     {
-      getThreadShell: () => Effect.succeed({ deletedAt: null, archivedAt: null } as never),
-      getThreadRecords: () => Effect.succeed({ runs } as never),
+      getThreadShell: () =>
+        Effect.sync(() => ({ deletedAt: null, archivedAt: null, pendingBackgroundTasks }) as never),
+      getThreadRecords: () =>
+        Effect.sync(() => {
+          if (more.startsToWait === true) pendingBackgroundTasks = [{ awaited: true }];
+          return { runs } as never;
+        }),
     },
-    (_, runId) =>
-      Effect.succeed(
-        runId === goesOn ? { state: "waiting" } : { state: "ended", runId, outcome: "completed" },
-      ),
+    {
+      continuationEnd: (_, runId) =>
+        Effect.succeed(
+          runId === more.goesOn
+            ? { state: "waiting" }
+            : { state: "ended", runId, outcome: "completed" },
+        ),
+      reportTurns: { settled: () => (more.reportIsComing === true ? Effect.void : undefined) },
+    },
     {
       threadId: ThreadId.make("worker"),
       messageId: "start",
@@ -122,6 +137,7 @@ const answerFor = (state: "launching" | "running", runs: ReadonlyArray<object>, 
     } as never,
     Date.parse("2026-01-01T00:11:00.000Z"),
   );
+};
 
 const turn = (ordinal: number, status: string, endedAt: number) => ({
   id: `run:${ordinal}`,
@@ -146,7 +162,16 @@ it.effect.each([
 it.effect("a worker goes on although a newer message ran before the turn a restart cut", () =>
   Effect.gen(function* () {
     const runs = [turn(1, "completed", 2), turn(2, "cancelled", 4), turn(3, "completed", 3)];
-    assert.isTrue(yield* answerFor("running", runs, "run:2"));
+    assert.isTrue(yield* answerFor("running", runs, { goesOn: "run:2" }));
     assert.isFalse(yield* answerFor("running", runs));
   }),
+);
+
+it.effect.each(["startsToWait", "reportIsComing"] as const)(
+  "a worker whose turn just ended still counts: %s",
+  (sign) =>
+    Effect.gen(function* () {
+      const runs = [turn(1, "completed", 2)];
+      assert.isTrue(yield* answerFor("running", runs, { [sign]: true }));
+    }),
 );

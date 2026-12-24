@@ -11,6 +11,7 @@ import {
   ScheduledTaskError,
   ThreadId,
 } from "@t3tools/contracts";
+import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -391,7 +392,10 @@ export const routineLaunches = Layer.effect(
     const projects = yield* ProjectService.ProjectService;
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const events = yield* RoutineEvents.RoutineEvents;
-    const continuationEnd = yield* makeRestartContinuationEnd;
+    const goesOn = {
+      continuationEnd: yield* makeRestartContinuationEnd,
+      reportTurns: yield* ProviderContinuationRequests,
+    };
     const serverStartedAt = DateTime.formatIso(yield* DateTime.now);
     const random = yield* SecureRandom.SecureRandom;
     const models = {
@@ -825,7 +829,7 @@ export const routineLaunches = Layer.effect(
         const started = leftLaunching.includes(occurrence)
           ? { ...occurrence, state: "running" as const }
           : occurrence;
-        if (yield* stillRunning(threads, continuationEnd, started, nowMs)) {
+        if (yield* stillRunning(threads, goesOn, started, nowMs)) {
           const reason = `The last run was still working.${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
