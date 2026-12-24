@@ -27,7 +27,7 @@ const MERGES_IT = new RegExp(
 );
 const ASKS_TO_MERGE = new RegExp(String.raw`\b${MERGE_VERB}\s+(${REFERENCES})`, "giu");
 const ONLY_MENTIONS = new RegExp(
-  String.raw`\b(?:after|once|until|before|when|needs?|requires?|depends\s+on|waits?\s+for|blocked\s+by|except|excluding|but\s+not|without|instead\s+of)\s+(?:[^\s.?!]+\s+){0,2}(${REFERENCES})`,
+  String.raw`\b(?:after|once|until|before|when|needs?|requires?|depends\s+on|waits?\s+for|blocked\s+by|except|excluding|but\s+not|without|instead\s+of|hold|skip|(?:don't|dont|do\s+not|not|never)\s+${MERGE_VERB})\s+(?:[^\s.?!]+\s+){0,2}(${REFERENCES})`,
   "giu",
 );
 const CLAUSES = new RegExp(

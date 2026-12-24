@@ -165,6 +165,8 @@ it.effect("#413 a card's yes ends a wait only for the pull requests it names", (
       [[card(`Merge ${other} after ${url} passes?`, yes)], "withheld"],
       [[card("Merge acme/web#87 tonight?", "A. Yes, merge #87 and #88")], "owner_task"],
       [[card("Merge acme/web#87 and #88?", yes)], "owner_task"],
+      [[card("Merge acme/web#87, but don't merge acme/web#88?", yes)], "withheld"],
+      [[card("Merge acme/web#87 and hold #88?", yes)], "withheld"],
       [[card("Merge acme/api#87 and #88?", yes)], "withheld"],
       [[card("Merge these?", "A. Yes, merge #87 and #88")], "withheld"],
       [[card(`Merge the totals? They need ${url} first.`, yes)], "withheld"],
