@@ -33,6 +33,16 @@ describe("routineRunStatus", () => {
       { status: "skipped", attention: false, summary: "Previous catch-up still running." },
     ],
     [
+      "quiet run on a mailbox that could not be seen",
+      { resultKind: "blind" as const, text: "Couldn't see alex@work.example since Dec 5." },
+      undefined,
+      {
+        status: "blind",
+        attention: false,
+        summary: "Couldn't see alex@work.example since Dec 5.",
+      },
+    ],
+    [
       "unhandled non-marker attention",
       { resultKind: "attention" as const, text: "Nothing changed.", handled: false },
       undefined,

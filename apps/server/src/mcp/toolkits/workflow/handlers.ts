@@ -3,7 +3,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
 import * as BotService from "../../../bots/BotService.ts";
-import { nukoWakeForEndedRun, UNWATCHED_RUN_NOTE } from "../../../nuko/workflowEndWake.ts";
+import { nukoWakeForRunState, UNWATCHED_RUN_NOTE } from "../../../nuko/workflowEndWake.ts"; // nuko:
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -95,7 +95,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             );
           const started = yield* workflows.get(runId).pipe(Effect.mapError(refused));
           if (!watched) return { ...started, note: UNWATCHED_RUN_NOTE };
-          yield* nukoWakeForEndedRun(bots, started.run);
+          yield* nukoWakeForRunState(bots, started); // nuko:
           return started;
         }
         if (input.action === "signal") {

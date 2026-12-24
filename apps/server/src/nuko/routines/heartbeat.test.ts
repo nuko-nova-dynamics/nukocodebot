@@ -1046,6 +1046,25 @@ it("injects localWorkers, peerLinks, and projectPullRequests into heartbeatRunTe
   );
   assert.strictEqual(hash1, hashNoisyTick);
 
+  const blindAt = (at: string) =>
+    heartbeatSnapshotFingerprint(
+      {
+        ...base,
+        routines: [
+          {
+            title: "Work mail",
+            result: { kind: "blind", text: "Couldn't see alex@work.example since Dec 5.", at },
+          },
+        ],
+      },
+      NUKO_HEARTBEAT_CHECKLIST,
+    );
+  assert.strictEqual(
+    blindAt("2026-12-08T10:00:00.000Z"),
+    blindAt("2026-12-08T11:00:00.000Z"),
+    "an hour later a blind check is no change",
+  );
+
   // For routines with outcome === "attention", routine.result.at MUST stay in the fingerprint!
   const attentionAt1 = heartbeatSnapshotFingerprint(
     {

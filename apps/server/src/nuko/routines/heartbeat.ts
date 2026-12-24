@@ -933,8 +933,11 @@ export const heartbeatSnapshotFingerprint = (
         title: routine.title,
         kind: routine.result?.kind ?? null,
         text: routine.result?.text ?? null,
-        // Scrub result.at ONLY when outcome === "nothing"; preserve it for attention/failed runs.
-        at: routine.result === null || routine.result.kind === "nothing" ? null : routine.result.at,
+        // Scrub result.at ONLY for a quiet outcome; preserve it for attention/failed runs.
+        at:
+          routine.result === null || ["nothing", "blind"].includes(routine.result.kind)
+            ? null
+            : routine.result.at,
         consecutiveFailures: routine.consecutiveFailures ?? 0,
       }))
       .sort((a, b) => a.title.localeCompare(b.title)),

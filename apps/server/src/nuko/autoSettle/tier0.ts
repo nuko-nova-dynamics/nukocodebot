@@ -349,7 +349,10 @@ export const evaluateTier0 = (
   }
 
   // Deterministic quiet routine runs (`NOTHING TO REPORT`) need no Tier 1 text check.
-  if (candidate.deliveryKind === "routine" && candidate.routineResultKind === "nothing") {
+  if (
+    candidate.deliveryKind === "routine" &&
+    (candidate.routineResultKind === "nothing" || candidate.routineResultKind === "blind")
+  ) {
     return {
       action: "settle",
       tier: 0,
