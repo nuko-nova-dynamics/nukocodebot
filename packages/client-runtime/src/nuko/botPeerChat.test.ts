@@ -776,6 +776,11 @@ describe("nukoExtractPeerChat", () => {
     });
 
     it("shows what follows the owner's next message, also a note", () => {
+      const note = says("progress", "commentary");
+      expect(shown(says("answer", "final_answer"), note, tool, steer, says("next"))).toEqual([
+        "answer",
+        "next",
+      ]);
       expect(shown(says("answer", "final_answer"), steer, says("note", "commentary"))).toEqual([
         "answer",
         "note",

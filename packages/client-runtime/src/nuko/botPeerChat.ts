@@ -622,6 +622,8 @@ export function nukoExtractPeerChat(
           pendingAnswerByRun.delete(runId);
         }
         const peerKey = peerKeyByEntryId.get(entry.id);
+        const answeredFinal = lastHumanFinalAnswerByRun.get(runId);
+        if (answeredFinal !== undefined) humanAnsweredReplyIds.add(answeredFinal);
         if (isBotChatReplyInput({ ...entry, id: entry.messageId })) {
           if (finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
             const answerId = wasPrivate(runId) ? undefined : settledFinalAnswerId(runId);
@@ -643,8 +645,6 @@ export function nukoExtractPeerChat(
           // answer only through a tool, and the closing text is the human's.
           const showsFromItsStart =
             options.knownHumanChatRunIds?.has(runId) === true && !finalAnswerOnly(runId);
-          const answeredFinal = lastHumanFinalAnswerByRun.get(runId);
-          if (answeredFinal !== undefined) humanAnsweredReplyIds.add(answeredFinal);
           if (ownerByRun.get(runId)?.kind !== "human") {
             ownerByRun.set(
               runId,
