@@ -210,6 +210,14 @@ export function stripWebhookData(prompt: string): string {
   return body.replace(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`, "gu"), "");
 }
 
+export function webhookDataIn(prompt: string): string {
+  const match = WEBHOOK_TRAILER.exec(prompt);
+  if (match === null) return "";
+  const tag = match[1]!;
+  const data = prompt.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "gu"));
+  return [...data].map((part) => part[1]).join(" ");
+}
+
 const stripCodeFences = (text: string): ReadonlyArray<string> => {
   const kept: Array<string> = [];
   let inFence = false;

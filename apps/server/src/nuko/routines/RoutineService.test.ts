@@ -577,10 +577,13 @@ it.effect.each(["completed", "failed"] as const)(
         assert.include(byQuery, "?project=docs");
         assert.include(byQuery, "blog build 7");
         if (outcome === "failed") return;
+        const [masked] = yield* told('{"password":"hunter22","build":9}');
+        assert.include(masked, "build:9");
+        assert.notInclude(masked!, "hunter22");
         const log = "x".repeat(70_000);
         assert.lengthOf(yield* told(`${log}1`), 1);
         assert.lengthOf(yield* told(`${log}2`), 1);
-        assert.lengthOf(world.launched, 6);
+        assert.lengthOf(world.launched, 7);
       }),
     ).pipe(Effect.provide(SqlitePersistence.layerMemory));
   },

@@ -6,7 +6,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
-import { contentHash } from "./checklist.ts";
+import { contentHash, webhookDataIn } from "./checklist.ts";
 import { ACCEPTED } from "./acceptedEvents.ts";
 import type { RoutineOwnerRow } from "./routineStore.ts";
 import {
@@ -130,15 +130,17 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
     readonly body: string | null;
     readonly body_bytes: number | null;
     readonly body_truncated: number | null;
+    readonly prompt: string | null;
   }>`
     WITH kept AS (
-      SELECT occurrence_id, received_at FROM nuko_routine_kept_events WHERE run_id = ${run.id}
+      SELECT occurrence_id, received_at, text FROM nuko_routine_kept_events
+      WHERE run_id = ${run.id}
     ), event AS (
       SELECT * FROM kept
-      UNION ALL SELECT ${run.id}, ${run.startedAt} WHERE NOT EXISTS (SELECT 1 FROM kept)
+      UNION ALL SELECT ${run.id}, ${run.startedAt}, NULL WHERE NOT EXISTS (SELECT 1 FROM kept)
     )
     SELECT event.occurrence_id, event.received_at, log.query, log.body, log.body_bytes,
-      log.body_truncated
+      log.body_truncated, COALESCE(event.text, log.rendered_prompt) AS prompt
     FROM event LEFT JOIN scheduled_task_webhook_deliveries log
       ON log.task_id = ${run.taskId}
         AND event.occurrence_id = 'scheduled-task:' || log.task_id || ':webhook:' || log.delivery_id
@@ -150,8 +152,11 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
       : `${event.query}\n${event.body_bytes}\n${event.body}`,
   );
   const named = events.slice(0, EVENTS_NAMED_IN_A_WAKE).map((event) => {
+    const chosen = webhookDataIn(event.prompt ?? "")
+      .replaceAll('\\"', '"')
+      .replace(/"([\w.-]+)"\s*:/gu, "$1:");
     const query = nukoClip(maskSecretsIn(event.query ?? "").text, EVENT_QUERY_MAX_CHARS);
-    const data = [query && `?${query}`, maskSecretsIn(event.body ?? "").text]
+    const data = [query && `?${query}`, maskSecretsIn(chosen).text]
       .filter(Boolean)
       .join(" ")
       .replace(/\s+/gu, " ")
