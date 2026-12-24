@@ -473,7 +473,7 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
         if (!told)
           yield* deps.wake({
             threadId: row.caller_thread_id as ThreadId,
-            key: `nuko-box:${row.id}:kept`,
+            key: `nuko-box:${row.id}:failed`,
             outcome: "failed",
             text: [
               `${failureOf(row)}. The box ${row.box_name} was kept, not deleted: ${settled.reason}. Save the work there, or delete the box by hand (instabox rm ${boxId}); Nuko deletes it once nothing runs there and nothing is unsaved.`,
@@ -1158,11 +1158,12 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
   });
 
   const sweep = Effect.fn("Nuko.boxSweep")(function* () {
+    const interrupted = yield* boxesIn(sql, "creating");
     const readyUntold = (yield* boxesIn(sql, "ready")).filter(
       (row) => row.kind === "launch" && row.step === "launch",
     );
     for (const row of readyUntold) yield* tellReady(row);
-    for (const listed of yield* boxesIn(sql, "creating"))
+    for (const listed of interrupted)
       yield* rowLocks.withLock(
         listed.id,
         Effect.gen(function* () {

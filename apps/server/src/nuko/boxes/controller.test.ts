@@ -1140,8 +1140,58 @@ it.effect("a failed launch whose box was kept is told so when the server stops f
       instabox,
       gitAnswering(instabox, () => dirtyCheck),
     );
-    expect(heard).toEqual([["nuko-box:box-req-1:kept", expect.any(String)]]);
+    expect(heard).toEqual([["nuko-box:box-req-1:failed", expect.stringContaining("was kept")]]);
     assert.notInclude(instabox.ops(), "remove");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a kept box that is clean after the restart is deleted without a second message", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    let checks = 0;
+    const { heard, row } = yield* launchCutAt(
+      "after the wake lands",
+      true,
+      instabox,
+      gitAnswering(instabox, () => (checks++ === 0 ? dirtyCheck : cleanCheck)),
+    );
+    expect(heard).toEqual([["nuko-box:box-req-1:failed", expect.stringContaining("was kept")]]);
+    expect(instabox.ops()).toContain("remove");
+    assert.isNotNull(row?.ended_at ?? null);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a launch made while the start sweep tells an earlier one is not failed by it", () =>
+  Effect.gen(function* () {
+    const telling = yield* Deferred.make<void>();
+    const told = yield* Deferred.make<void>();
+    const { controller, sql } = yield* harness(fakeInstabox().client, {
+      fork: () => Effect.void,
+      wake: (land) =>
+        Deferred.succeed(telling, undefined).pipe(
+          Effect.andThen(Deferred.await(told)),
+          Effect.andThen(land),
+        ),
+    });
+    yield* insertBox(sql, {
+      id: "earlier",
+      box_name: "earlier",
+      size: 4,
+      owner_environment: owner,
+      caller_thread_id: caller,
+      parent_thread_id: null,
+      depth: 1,
+      expires_at: "2099-01-01T00:00:00.000Z",
+      created_at: "2026-12-09T00:00:00.000Z",
+    });
+    yield* sql`UPDATE nuko_boxes SET state = 'ready', step = 'launch', environment_id = 'env-1',
+      thread_id = 'thread-1' WHERE id = 'earlier'`;
+    const sweeping = yield* controller.sweep().pipe(Effect.forkChild);
+    yield* Deferred.await(telling);
+    yield* controller.launch(request());
+    yield* Deferred.succeed(told, undefined);
+    yield* Fiber.join(sweeping);
+    assert.equal((yield* readBox(sql, "box-req-1"))?.state, "creating");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -1248,7 +1298,7 @@ it.effect(
         "kept: deleting it would lose 1 uncommitted or untracked file(s)",
       );
       // Told once, that the box was kept and how to delete it, not that it was deleted.
-      expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:kept"]);
+      expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:failed"]);
       assert.include(wakes[0]?.text ?? "", "was kept");
       assert.include(wakes[0]?.text ?? "", `instabox rm ${boxId}`);
       assert.notInclude(wakes[0]?.text ?? "", "was deleted");
@@ -1279,7 +1329,7 @@ it.effect("a git check that does not finish keeps the box, until the box is gone
     assert.isNull(kept?.ended_at ?? null);
     assert.include(kept?.last_error ?? "", "kept: ");
     assert.include(kept?.last_error ?? "", "did not finish");
-    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:kept"]);
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:failed"]);
 
     // Deleted by hand: the next pass finds no box and closes the row.
     yield* instabox.client.remove(boxId);
@@ -1305,7 +1355,7 @@ it.effect(
       assert.equal(row?.state, "failed");
       assert.isNull(row?.ended_at ?? null);
       assert.include(row?.last_error ?? "", "kept: deleting it would lose");
-      expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:kept"]);
+      expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:failed"]);
       assert.include(wakes[0]?.text ?? "", 'failed at step "launch"');
       managedBoxes.clear();
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -1329,7 +1379,7 @@ it.effect("a cut-short box is kept while a thread runs there or starts as it clo
     yield* controller.sweep();
     assert.notInclude(instabox.ops(), "remove");
     assert.equal((yield* readBox(sql, "cut"))?.last_error, "kept: a thread there is still running");
-    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:kept"]);
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:failed"]);
 
     // Idle and clean at the first look, then a reply starts a run once the box is being closed.
     threads = "@@THREAD\tbox-thread\t2026-12-09T00:00:00.000Z\t0\n@@THREADSDONE\n";
@@ -1376,7 +1426,7 @@ it.effect("a kept nested box is told to the caller here, not only to its parent 
     yield* sql`UPDATE nuko_boxes SET box_id = ${made.id}, step = 'attach' WHERE id = 'box-nested-9'`;
     yield* controller.sweep();
     assert.notInclude(instabox.ops(), "remove");
-    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-nested-9:kept"]);
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-nested-9:failed"]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
