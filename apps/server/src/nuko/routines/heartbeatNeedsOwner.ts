@@ -31,7 +31,11 @@ const newsIn = Effect.fn("Heartbeat.ownerNewsIn")(function* (
   const reports = yield* sql<{ readonly at: string | null }>`
     SELECT max(settled_at) AS at FROM nuko_routine_runs
     WHERE task_id = ${taskId} AND ${checkedForOwner(sql)}
-      AND (occurrence_id IS NOT ${occurrenceId} OR wake_state <> 'pending')
+      AND settled_at < COALESCE((
+        SELECT settled_at FROM nuko_routine_runs
+        WHERE occurrence_id = ${occurrenceId} AND state = 'settled'
+          AND wake_state = 'pending' AND needs_owner_now = 1
+      ), '9999')
   `;
   const lastCheck = reports[0]?.at ?? null;
   const since = lastCheck === null ? "" : beforeWriteLag(lastCheck);

@@ -477,6 +477,12 @@ it.effect("a heartbeat needs Alex now once for a Bot that waits on him with no o
       );
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+
+      yield* sql`UPDATE nuko_routine_runs SET wake_state = 'pending' WHERE thread_id = ${threadId}`;
+      const late = world.startReportRun(threadId, "delegated");
+      world.finishRun(threadId, "completed", "NOTHING TO REPORT");
+      yield* routines.handleRunSettled({ threadId, runId: late.id, outcome: "completed" });
+      assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
     }),
   );
 });
