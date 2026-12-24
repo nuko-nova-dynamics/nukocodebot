@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- finds the repository root for the real test commands
 import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
