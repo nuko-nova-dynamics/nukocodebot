@@ -34,6 +34,7 @@ import {
 } from "./memory/controlRules.ts";
 import { maskSecretsIn } from "./memory/secrets.ts";
 import { renderOwnerText } from "./owner.ts";
+import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { ensurePromisesTable } from "./promises/store.ts";
 
 // Claude Code reads text after `/compact` as instructions for its summary. The stored message
@@ -127,8 +128,8 @@ export const isServerPreCompactionFlushMessage = (message: {
   message.text.trim().startsWith(PRE_COMPACT_FLUSH_HEADER);
 
 /**
- * Blocks `send_to_user` during a server-attested pre-compaction flush turn (including continuations),
- * and downgrades `urgent` to list-only during a nightly dream wake turn.
+ * Blocks `send_to_user` during a server-attested pre-compaction flush turn (including continuations)
+ * the owner did not write in, and downgrades `urgent` to list-only during a nightly dream wake turn.
  */
 export const nukoGuardSendToUser = Effect.gen(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -143,7 +144,7 @@ export const nukoGuardSendToUser = Effect.gen(function* () {
   const { messages } = yield* threads
     .getThreadRecords(threadId, ["messages"], { messageRunIds: chainIds, messageRoles: ["user"] })
     .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-  if (messages.some(isServerPreCompactionFlushMessage)) {
+  if (messages.some(isServerPreCompactionFlushMessage) && !messages.some(nukoIsOwnerMessage)) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: "Pre-compaction memory flush turns are silent and cannot message the user.",
