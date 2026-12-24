@@ -32,7 +32,6 @@ type Nested = Steps | ReadonlyArray<Nested>;
 const flat = (steps: Nested): ReadonlyArray<Step> =>
   Array.isArray(steps) ? steps.flatMap(flat) : [steps as Step];
 
-const createsChief = Thread.create(chief, { title: chief, bot: true });
 const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
   Story.make({
     name,
@@ -41,16 +40,7 @@ const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
   })(
     ...flat([
       createsBots(asks),
-      Story.when({
-        ...createsChief,
-        build: (...input) =>
-          createsChief.build(...input).pipe(
-            Effect.map((command) => ({
-              ...command,
-              botConfig: { enabled: true, chief: true, muteChildren: false },
-            })),
-          ),
-      }),
+      Story.when(Thread.create(chief, { title: chief, bot: "chief" })),
       linkedTurnEnds(asks, "WORKER_DONE"),
       Story.turnStarts(asks, /WORKER_DONE/),
       linkedTurnEnds(chief, "OTHER_DONE"),
@@ -134,9 +124,9 @@ const chiefQueue = (assertQueue: (texts: ReadonlyArray<string>) => void) =>
     ),
   );
 
-// Regression for #409
+// Regression for #410
 describe("a card for a chief whose turn runs long", () => {
-  it.effect("#409 joins that turn, and its 15 minutes start when the chief reads it", () =>
+  it.effect("#410 joins that turn, and its 15 minutes start when the chief reads it", () =>
     story(
       "joins",
       messagesBot(asks, chief, "ONE", QUEUE),
@@ -159,18 +149,24 @@ describe("a card for a chief whose turn runs long", () => {
     ),
   );
 
-  it.effect("#409 gets a turn of its own when that turn ends before the chief read it", () =>
+  it.effect("#410 gets a turn of its own when that turn ends before the chief read it", () =>
     story(
       "turn-ends",
       noticeJoins,
       answers(chief, "Finishing."),
       Story.call(Provider.startTurn, { threadId: chief, text: notice }),
       cardIsWith("chief"),
+      Story.projection(chief, ({ messages }) =>
+        assert.lengthOf(
+          messages.filter(({ id }) => nukoIsChiefQuestionWake(id)),
+          1,
+        ),
+      ),
     ),
   );
 
   it.effect(
-    "#409 goes to the owner after 60 minutes unread, and the chief can still take it back",
+    "#410 goes to the owner after 60 minutes unread, and the chief can still take it back",
     () =>
       story(
         "unread",
@@ -189,7 +185,7 @@ describe("a card for a chief whose turn runs long", () => {
       ),
   );
 
-  it.effect("#409 cannot be taken back once the owner answered it", () =>
+  it.effect("#410 cannot be taken back once the owner answered it", () =>
     story(
       "owner-first",
       noticeJoins,
@@ -208,7 +204,7 @@ describe("a card for a chief whose turn runs long", () => {
     ),
   );
 
-  it.effect("#409 stays the owner's when the chief passed it on", () =>
+  it.effect("#410 stays the owner's when the chief passed it on", () =>
     story(
       "passed-on",
       noticeJoins,
@@ -223,7 +219,7 @@ describe("a card for a chief whose turn runs long", () => {
     ),
   );
 
-  it.effect("#409 waits right behind the owner's message when the turn takes no messages", () =>
+  it.effect("#410 waits right behind the owner's message when the turn takes no messages", () =>
     story(
       "waits",
       messagesBot(asks, chief, "ONE", QUEUE),
@@ -264,7 +260,7 @@ describe("a card for a chief whose turn runs long", () => {
         ),
       ],
     },
-  ])("#409 leaves the chief's queue once it $how", ({ how, settles }) =>
+  ])("#410 leaves the chief's queue once it $how", ({ how, settles }) =>
     story(
       how,
       messagesBot(asks, chief, "ONE", QUEUE),
