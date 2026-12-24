@@ -8,8 +8,14 @@ import { AudioPreview } from "./AudioPreview";
 describe("AudioPreview", () => {
   it("cancels the metadata request when an audio chip closes", async () => {
     const session = cdp();
-    const paused = vi.fn<(event: { networkId?: string }) => void>();
-    const failed = vi.fn();
+    // nuko: these events come through the test server, which can be busy for seconds in a full run.
+    const requested = Promise.withResolvers<string | undefined>();
+    const cancelled = Promise.withResolvers<void>();
+    const paused = vi.fn((event: { networkId?: string }) => requested.resolve(event.networkId));
+    let requestId: string | undefined;
+    const failed = (event: { requestId: string; canceled?: boolean }) => {
+      if (event.canceled && event.requestId === requestId) cancelled.resolve();
+    };
     session.on("Fetch.requestPaused", paused);
     session.on("Network.loadingFailed", failed);
     await session.send("Network.enable");
@@ -20,13 +26,11 @@ describe("AudioPreview", () => {
           <AudioPreview src="/pending-audio.mp3" name="pending-audio.mp3" compact />
         </StrictMode>,
       );
-      await vi.waitFor(() => expect(paused).toHaveBeenCalledTimes(1));
-      const requestId = paused.mock.calls[0]![0].networkId;
+      requestId = await requested.promise;
       expect(requestId).toBeDefined();
       await screen.unmount();
-      await vi.waitFor(() =>
-        expect(failed).toHaveBeenCalledWith(expect.objectContaining({ requestId, canceled: true })),
-      );
+      await cancelled.promise;
+      expect(paused).toHaveBeenCalledTimes(1);
     } finally {
       session.off("Fetch.requestPaused", paused);
       session.off("Network.loadingFailed", failed);

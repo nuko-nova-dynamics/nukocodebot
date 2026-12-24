@@ -172,6 +172,11 @@ export interface NukoAskSourcePort {
     answers: ProviderUserInputAnswers,
     sender?: { readonly botThreadId: ThreadId; readonly name: string },
   ) => Effect.Effect<void, NukoAskSourceFailure>;
+  readonly launcherOf?: (
+    botThreadId: ThreadId,
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) => Effect.Effect<ThreadId | undefined>;
   /**
    * Each linked machine's card about a subject (open, or answered within the hold), and the
    * machines that did not answer. Never fails: a machine it cannot reach is listed as such.

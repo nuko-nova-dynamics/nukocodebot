@@ -60,6 +60,7 @@ function makeFakeClaudeCliSource(options: {
   readonly getSettings?: unknown;
   readonly getSettingsError?: string;
   readonly capturePath?: string;
+  readonly hooksPolicy?: unknown;
 }): string {
   return [
     "#!/usr/bin/env node",
@@ -87,6 +88,13 @@ function makeFakeClaudeCliSource(options: {
     "  }",
     '  if (subtype === "get_usage") {',
     '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "synthetic" } }) + "\\n");',
+    "    return;",
+    "  }",
+    '  if (subtype === "get_hooks_listing") {',
+    "    const response = config.hooksPolicy",
+    '      ? { subtype: "success", request_id: message.request_id, response: { events: [], hooks: [], eventCatalog: [], policy: config.hooksPolicy } }',
+    '      : { subtype: "error", request_id: message.request_id, error: "Unsupported control request" };',
+    '    process.stdout.write(JSON.stringify({ type: "control_response", response }) + "\\n");',
     "    return;",
     "  }",
     '  if (subtype === "get_settings") {',
@@ -285,5 +293,35 @@ it.effect("drops a launch that has not started as soon as the probe is interrupt
     yield* Deferred.await(waiting);
     yield* Fiber.interrupt(probe);
     assert.isTrue(dropped);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  { name: "none", hooksPolicy: { policyHookCount: 0, disabledByPolicy: false }, managed: false },
+  // Delivered by MDM or the admin console: no settings file on this machine names it.
+  { name: "one hook", hooksPolicy: { policyHookCount: 1, disabledByPolicy: false }, managed: true },
+  { name: "all off", hooksPolicy: { policyHookCount: 1, disabledByPolicy: true }, managed: false },
+  {
+    name: "unreadable",
+    hooksPolicy: { policyHookCount: 0, disabledByPolicy: false, policyUnreadable: true },
+    managed: undefined,
+  },
+  { name: "an older Claude", hooksPolicy: undefined, managed: undefined },
+])("nuko: reads the administrator's hooks from Claude itself ($name)", ({ hooksPolicy, managed }) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const workspace = yield* fileSystem.makeTempDirectoryScoped();
+    const binaryPath = yield* writeFakeClaudeCli(
+      workspace,
+      "claude-hooks",
+      makeFakeClaudeCliSource({ hooksPolicy }),
+    );
+    const probed = yield* probeClaudeCapabilities(
+      yield* decodeClaudeSettings({ binaryPath }),
+      { PATH: hostPath, HOME: workspace },
+      workspace,
+      "nukoHooks",
+    );
+    assert.strictEqual(probed.nukoManagedHooks, managed);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

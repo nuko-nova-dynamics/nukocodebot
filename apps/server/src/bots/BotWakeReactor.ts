@@ -35,6 +35,8 @@ import { nukoFollowBotToolsNeedYou } from "../nuko/botTools/needYouFollower.ts";
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
 import { NukoQuestionDelivery } from "../nuko/botChat/questions.ts"; // nuko:
 import { nukoIsPluginUserInput } from "../nuko/pluginUserInput.ts"; // nuko:
+import { nukoRecoverWorkflowEnds } from "../nuko/workflowEndWake.ts";
+import * as Workflows from "../workflows/Workflows.ts";
 import * as BotService from "./BotService.ts";
 
 /**
@@ -120,6 +122,8 @@ const make = Effect.gen(function* () {
   const nukoOpenWorkOn = (
     run: (service: NukoOpenWork.OpenWork["Service"]) => Effect.Effect<void>,
   ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });
+
+  const workflows = yield* Effect.serviceOption(Workflows.Workflows);
 
   // nuko: the owner's answers to question cards reach their Bots. Optional, for the same tests.
   const nukoQuestions = yield* Effect.serviceOption(NukoQuestionDelivery);
@@ -246,6 +250,8 @@ const make = Effect.gen(function* () {
       );
     }
     yield* forkParked(bots.recoverWorkerEnds(applyWorkerEnd));
+    if (Option.isSome(workflows))
+      yield* forkParked(nukoRecoverWorkflowEnds(bots, projections, workflows.value));
     yield* forkParked(
       Effect.forever(
         Effect.sleep("5 seconds").pipe(

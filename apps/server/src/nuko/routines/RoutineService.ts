@@ -71,6 +71,7 @@ import { nukoBotRoster } from "../botRoster.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
+import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import {
   DREAM_FAILED_TEXT,
   DREAM_MANAGED_HOOKS_REASON,
@@ -81,9 +82,10 @@ import {
   recordDreamSettlementOutcome,
   verifyDreamReplyAtSettlement,
 } from "../memory/dream.ts";
-import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
+import { nukoClaudeManaged } from "../promises/claudeManagedHooks.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
 import { invalidatePreCheckBindingsForDefinitionChange } from "../rsi/store.ts";
+import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ensureVoiceCheck, ensureVoiceCheckTable, isVoiceCheck } from "../voice/check.ts";
 import {
@@ -218,6 +220,7 @@ const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
 
 const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const ROUTINE_AUTO_PAUSE_FAILURES = 5;
+const CONTINUATION_LOOK_AGAIN = Duration.seconds(5);
 const ROUTINE_ATTENTION_DEDUP_WINDOW_MS = 6 * 60 * 60_000;
 
 const BACKGROUND_REPORT_SOURCES = new Set<OrchestrationV2Notification["source"]["kind"]>([
@@ -341,18 +344,9 @@ const make = Effect.gen(function* () {
   });
   const providers = yield* Effect.serviceOption(ProviderRegistry);
   const settings = yield* Effect.serviceOption(ServerSettingsService);
-  const hookFiles = Option.all({
-    fs: yield* Effect.serviceOption(FileSystem.FileSystem),
-    path: yield* Effect.serviceOption(Path.Path),
-  });
-  const managedHooks = Option.isNone(hookFiles)
-    ? Effect.succeed(true)
-    : nukoClaudeManagedHooks().pipe(
-        Effect.provideService(FileSystem.FileSystem, hookFiles.value.fs),
-        Effect.provideService(Path.Path, hookFiles.value.path),
-        Effect.orElseSucceed(() => true),
-      );
+  const managedHooks = nukoClaudeManaged(yield* Effect.serviceOption(ProviderInstanceRegistry));
 
+  const continuationEnd = yield* makeRestartContinuationEnd;
   yield* ensureRoutineTables(sql);
   yield* ensureAwayState(sql, DateTime.formatIso(yield* DateTime.now)).pipe(Effect.ignore);
   yield* ensureDreamTable(sql);
@@ -1047,11 +1041,11 @@ const make = Effect.gen(function* () {
         own.push(run);
         continue;
       }
-      if (run.startedAt === null) continue;
       if (own.some((mine) => mine.id === run.restartContinuationOfRunId)) {
         own.push(run);
         continue;
       }
+      if (run.startedAt === null) continue;
       const start = starts.get(run.userMessageId);
       const source = start?.notification?.source.kind;
       if (
@@ -1107,7 +1101,8 @@ const make = Effect.gen(function* () {
       const providerList = yield* providers.value.getProviders;
       // nuko: hooks are Claude's; the fallback shares the failed run's instance.
       const hooks =
-        nukoDreamIsolation(providerList, run.modelSelection) === "claude" && (yield* managedHooks);
+        nukoDreamIsolation(providerList, run.modelSelection) === "claude" &&
+        (yield* managedHooks(run.modelSelection));
       const instanceConfig = Option.isSome(settings)
         ? (yield* settings.value.getSettings).providerInstances[run.modelSelection.instanceId]
             ?.config
@@ -1180,10 +1175,14 @@ const make = Effect.gen(function* () {
   ) {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
-    if (awaitLaterTurns && (yield* engine.restartContinuationPending(run))) {
+    if (
+      awaitLaterTurns &&
+      (yield* continuationEnd(threadId, run.id, outcome)).state === "waiting"
+    ) {
       yield* engine
         .awaitRestartContinuation(run)
         .pipe(
+          Effect.andThen(cutByRestart ? Effect.sleep(CONTINUATION_LOOK_AGAIN) : Effect.void),
           Effect.andThen(Effect.suspend(() => settleAfterRestart(occurrence, run, outcome))),
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(serviceScope),
@@ -1290,9 +1289,24 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => null),
     );
     const isBuiltIn = owner?.kind !== null || brief || voiceCheck || isCatchUp;
+    const failedStart =
+      outcome === "failed" &&
+      run.startedAt === null &&
+      run.restartContinuationOfRunId !== undefined;
+    const { turnItems: errors } =
+      outcome === "failed"
+        ? yield* threads
+            .getThreadRecords(threadId, ["turnItems"], {
+              turnItemRunId: run.id,
+              turnItemTypes: ["error"],
+              turnItemStatuses: ["failed"],
+            })
+            .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })))
+        : { turnItems: [] };
+    const providerError = latestRootProviderFailure(run, errors ?? [])?.message.trim() ?? "";
     const rawClassified = classifyRoutineRun({
       outcome,
-      finalReply,
+      finalReply: failedStart ? providerError : finalReply,
       checklistParts: isBuiltIn ? [] : (occurrence.checklistParts ?? undefined),
       prompt:
         !isBuiltIn && occurrence.checklistParts === null
@@ -1303,14 +1317,6 @@ const make = Effect.gen(function* () {
       rawClassified.kind === "failed" && outcome !== "interrupted" && outcome !== "cancelled";
     let failureSig: string | null = null;
     if (countableFailure) {
-      const { turnItems } = yield* threads
-        .getThreadRecords(threadId, ["turnItems"], {
-          turnItemRunId: run.id,
-          turnItemTypes: ["error"],
-          turnItemStatuses: ["failed"],
-        })
-        .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })));
-      const providerError = latestRootProviderFailure(run, turnItems ?? [])?.message.trim() ?? "";
       const unclippedReply = stripModelFallback((finalReply ?? "").trim(), runPromptText).trim();
       const rawDiagnostic =
         [providerError, unclippedReply].filter((part) => part !== "").join("\n") ||
@@ -1371,7 +1377,7 @@ const make = Effect.gen(function* () {
         threadId,
         occurrence.startedAt,
         result.text || "The routine ended without a catch-up result.",
-        cutByRestart ||
+        (cutByRestart && !failedStart) ||
           outcome === "interrupted" ||
           outcome === "cancelled" ||
           (outcome === "completed" &&
@@ -1635,6 +1641,7 @@ const make = Effect.gen(function* () {
       if (handedOff) yield* abandonHandedOff(occurrence);
       const run = own.find((candidate) => candidate.id === runId);
       if (run === undefined) return false;
+      if (own.some((later) => later.restartContinuationOfRunId === run.id)) return true;
       const fallbackMessageId = nukoDreamFallbackMessageId(occurrence.occurrenceId);
       if (
         run.userMessageId === occurrence.messageId &&
@@ -1853,7 +1860,10 @@ const make = Effect.gen(function* () {
                 : null;
               if (isolation === null) {
                 dreamRecovery = { abandonReason: DREAM_NEEDS_ISOLATING_PROVIDER_REASON };
-              } else if (isolation === "claude" && (yield* managedHooks)) {
+              } else if (
+                isolation === "claude" &&
+                (yield* managedHooks(persisted.modelSelection))
+              ) {
                 dreamRecovery = { abandonReason: DREAM_MANAGED_HOOKS_REASON };
               } else {
                 const marked = yield* markToolFreeThread(
@@ -2317,15 +2327,21 @@ const make = Effect.gen(function* () {
       }
       if (
         event.type === "run.updated" &&
-        isDreamFallbackStatus(event.payload.status) &&
+        ThreadManagementService.isTerminalRunStatus(event.payload.status) &&
         event.payload.startedAt === null &&
         event.payload.completedAt !== null
       ) {
-        const outcome = event.payload.status;
-        return isDreamRunThread(sql, event.threadId).pipe(
+        const outcome = terminalOutcome(event.payload.status);
+        const told =
+          event.payload.restartContinuationOfRunId !== undefined
+            ? Effect.succeed(true)
+            : isDreamFallbackStatus(event.payload.status)
+              ? isDreamRunThread(sql, event.threadId)
+              : Effect.succeed(false);
+        return told.pipe(
           Effect.orElseSucceed(() => false),
-          Effect.flatMap((dream) =>
-            dream
+          Effect.flatMap((settles) =>
+            settles
               ? handleRunSettled({
                   threadId: event.threadId,
                   runId: event.payload.id,

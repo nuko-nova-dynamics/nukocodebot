@@ -88,6 +88,8 @@ const SPACE_ACTIVATED_SELECTOR = [
 const SCROLLBAR_HIT_PX = 16;
 // Native scrolling can start several frames after a passive wheel listener runs.
 const WHEEL_SCROLL_WINDOW_MS = 150;
+// nuko: a busy page can paint its next frame after that window, so a few frames must pass too.
+const WHEEL_SCROLL_WINDOW_FRAMES = 3;
 
 /**
  * Owns the timeline scroll node's input listeners for as long as the node is
@@ -114,14 +116,27 @@ export function attachTimelineViewport(
   const cancelMiddleScroll = () => {
     middleScrollPending = false;
   };
-  let lastDiagonalWheel = -Infinity;
+  // nuko: the frame callback that ends the wait for a diagonal wheel's scroll; null when none waits.
+  let diagonalWheelFrame: number | null = null;
+  const forgetDiagonalWheel = () => {
+    if (diagonalWheelFrame !== null) view.cancelAnimationFrame(diagonalWheelFrame);
+    diagonalWheelFrame = null;
+  };
+  const awaitDiagonalScroll = (wheelAt: number, frames = 0) => {
+    // nuko: a frame's scroll events come before its animation callbacks.
+    diagonalWheelFrame = view.requestAnimationFrame((now) => {
+      if (frames + 1 >= WHEEL_SCROLL_WINDOW_FRAMES && now - wheelAt >= WHEEL_SCROLL_WINDOW_MS)
+        diagonalWheelFrame = null;
+      else awaitDiagonalScroll(wheelAt, frames + 1);
+    });
+  };
   const handleWheel = (event: WheelEvent) => {
     cancelMiddleScroll();
-    lastDiagonalWheel = -Infinity;
+    forgetDiagonalWheel(); // nuko:
     if (event.ctrlKey || event.shiftKey) return;
     // A sideways swipe can scroll a table or move the timeline up. Wait for the native scroll.
     if (event.deltaY < 0 && isHorizontalWheel(event.deltaY, event)) {
-      lastDiagonalWheel = event.timeStamp;
+      awaitDiagonalScroll(event.timeStamp); // nuko:
       return;
     }
     if (!isTimelineScrollTarget(event.target, scrollNode, event.deltaY, event)) return;
@@ -200,7 +215,8 @@ export function attachTimelineViewport(
   const frameHasInput = () =>
     scrollNode.querySelector("iframe:hover") !== null ||
     (doc.activeElement?.localName === "iframe" && scrollNode.contains(doc.activeElement));
-  const handleScroll = (event: Event) => {
+  // nuko: takes no event; the wheel wait above replaces its timestamp.
+  const handleScroll = () => {
     if (
       scrolledUp({
         top: scrollNode.scrollTop,
@@ -208,7 +224,7 @@ export function attachTimelineViewport(
         programmatic: programmaticHolds > 0,
       }) &&
       (middleScrollPending ||
-        event.timeStamp - lastDiagonalWheel < WHEEL_SCROLL_WINDOW_MS ||
+        diagonalWheelFrame !== null || // nuko:
         selectingText() ||
         frameHasInput()) &&
       // LegendList updates its scroll state on the next animation frame.
@@ -273,6 +289,7 @@ export function attachTimelineViewport(
       return () => followReleasedListeners.delete(listener);
     },
     dispose: () => {
+      forgetDiagonalWheel(); // nuko:
       view.removeEventListener("message", handleFrameResize, true);
       listeners.clear();
       followReleasedListeners.clear();

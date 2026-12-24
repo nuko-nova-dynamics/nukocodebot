@@ -24,6 +24,7 @@ import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { InstaboxClient } from "../boxes/instabox.ts";
 import { NUKO_BOT_RULES } from "../botRules.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
+import type { ClaudeManaged } from "../promises/claudeManagedHooks.ts";
 import { readBotCopyFiles } from "../standby/botFiles.ts";
 import { sharedStandingRules } from "../standingRules.ts";
 import type { LinkedReader } from "./collector.ts";
@@ -53,11 +54,13 @@ export const withoutClaudeUnderManagedHooks =
   (
     generate: DayReviewGenerate,
     isClaude: (selection: ModelSelection) => Effect.Effect<boolean>,
-    managedHooks: Effect.Effect<boolean>,
+    managedHooks: ClaudeManaged,
   ): DayReviewGenerate =>
   (call) =>
     isClaude(call.modelSelection).pipe(
-      Effect.flatMap((claude) => (claude ? managedHooks : Effect.succeed(false))),
+      Effect.flatMap((claude) =>
+        claude ? managedHooks(call.modelSelection) : Effect.succeed(false),
+      ),
       Effect.flatMap((blocked) =>
         blocked
           ? Effect.fail(
@@ -175,7 +178,7 @@ export const makeDayReviewRunner = Effect.gen(function* () {
     readonly primary: ModelSelection | null;
     readonly fallback: ModelSelection | null;
     readonly isClaude: (selection: ModelSelection) => Effect.Effect<boolean>;
-    readonly managedHooks: Effect.Effect<boolean>;
+    readonly managedHooks: ClaudeManaged;
   }): Effect.Effect<string> =>
     capDayReviewStage(
       Effect.fnUntraced(function* (stageStartedMs: number) {

@@ -133,11 +133,20 @@ const withFakeSystemd = <A, E>(
             if (path === "/proc/meminfo") {
               return `MemTotal:       16384 kB\nSwapTotal:      ${memory.swapKb} kB\n`;
             }
-            const target = path.replace("/sys/fs/cgroup", cgroupRoot);
+            const target = path
+              .replace("/sys/fs/cgroup", cgroupRoot)
+              .replace(/^\/proc\/(?=\d)/, `${cgroupRoot}/proc/`);
             return NodeFS.existsSync(target) ? NodeFS.readFileSync(target, "utf8") : "";
           }),
         readDirectory: (path, options) =>
-          fileSystem.readDirectory(path.replace("/sys/fs/cgroup", cgroupRoot), options),
+          fileSystem.readDirectory(
+            path
+              .replace("/sys/fs/cgroup", cgroupRoot)
+              .replace(/^\/proc\/(?=\d)/, `${cgroupRoot}/proc/`),
+            options,
+          ),
+        readLink: (path) =>
+          fileSystem.readLink(path.replace(/^\/proc\/(?=\d)/, `${cgroupRoot}/proc/`)),
         writeFileString: (path, data, options) =>
           fileSystem.writeFileString(path.replace("/sys/fs/cgroup", cgroupRoot), data, options),
       }),
@@ -296,6 +305,79 @@ describe("AgentScope service", () => {
           ).toEqual([]);
         }),
       ),
+  );
+
+  it.effect("lists the commands exited shells left running, not what the agent still runs", () =>
+    withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>
+      Effect.gen(function* () {
+        const [agent, child, detached, childOfDetached, outside] = [100, 101, 102, 103, 1];
+        const unit = unitOf(
+          yield* scope.wrap({ command: "agent", args: [], name: "claude", threadId: "worker" }),
+        );
+        yield* scope.hold(unit, agent);
+        units.set("app-t3code-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/agents",
+        });
+        const controlGroup = NodePath.join(cgroupRoot, "agents", ownedAgentSlice(stateDir), unit);
+        NodeFS.mkdirSync(controlGroup, { recursive: true });
+        const runs = (processes: ReadonlyArray<readonly [number, number, string]>) => {
+          NodeFS.writeFileSync(
+            NodePath.join(controlGroup, "cgroup.procs"),
+            processes.map(([pid]) => `${pid}\n`).join(""),
+          );
+          for (const [pid, parent, command] of processes) {
+            const directory = NodePath.join(cgroupRoot, "proc", String(pid));
+            NodeFS.mkdirSync(directory, { recursive: true });
+            NodeFS.writeFileSync(
+              NodePath.join(directory, "stat"),
+              `${pid} (a (odd) name) S ${parent} ${pid} ${pid} 0`,
+            );
+            NodeFS.writeFileSync(
+              NodePath.join(directory, "cmdline"),
+              `${command.split(" ").join("\0")}\0`,
+            );
+          }
+        };
+        const own = [
+          [agent, outside, "claude"],
+          [child, agent, "node mcp-server.js"],
+        ] as const;
+        runs([
+          ...own,
+          [detached, outside, "bash eval-run.sh"],
+          [childOfDetached, detached, "python3 eval.py"],
+        ]);
+        const listed = () =>
+          Effect.map(scope.detachedCommands!("worker"), (found) => found?.commands);
+        const evalRun = { pid: detached, command: "bash eval-run.sh" };
+        expect(yield* listed()).toEqual([{ ...evalRun, listening: [] }]);
+
+        // A server is often a child of the command that was detached. 0A is listening, 01 connected.
+        const proc = NodePath.join(cgroupRoot, "proc");
+        NodeFS.mkdirSync(NodePath.join(proc, String(agent), "net"));
+        NodeFS.writeFileSync(
+          NodePath.join(proc, String(agent), "net", "tcp"),
+          "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+            "   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 555 1\n" +
+            "   1: 0100007F:0BB9 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 556 1\n",
+        );
+        const files = NodePath.join(proc, String(childOfDetached), "fd");
+        NodeFS.mkdirSync(files);
+        NodeFS.symlinkSync("socket:[555]", NodePath.join(files, "3"));
+        NodeFS.symlinkSync("socket:[556]", NodePath.join(files, "4"));
+        expect(yield* listed()).toEqual([{ ...evalRun, listening: ["socket:[555]"] }]);
+        expect(yield* scope.detachedCommands!("another thread")).toBeUndefined();
+
+        runs(own);
+        expect(yield* listed()).toEqual([]);
+
+        // The agent died, so what it left is ending with it.
+        runs([[detached, outside, "bash eval-run.sh"]]);
+        expect(yield* listed()).toBeUndefined();
+      }),
+    ),
   );
 
   it.effect("labels a continuing scope only for the agent's own OOM kill", () =>

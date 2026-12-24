@@ -32,6 +32,7 @@ import { describe } from "vite-plus/test";
 import * as CheckpointRollbackService from "../../../orchestration-v2/CheckpointRollbackService.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../../orchestration-v2/EventStore.ts";
 import * as ProjectionMaintenance from "../../../orchestration-v2/ProjectionMaintenance.ts";
@@ -1267,6 +1268,8 @@ describe("a Bot's owed answer across a restart", () => {
           Layer.mock(ThreadTitleRegenerationService.ThreadTitleRegenerationService)({}),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
           Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
+          Layer.mock(EventSink.EventSinkV2)({}),
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
           ServerSettings.layerTest(),
         ),
       ),

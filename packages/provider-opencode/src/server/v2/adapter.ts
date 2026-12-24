@@ -6219,6 +6219,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             : threads.get(providerThread.nativeThreadRef.nativeId ?? "");
         if (state === undefined) return;
         const sessions = sessionsOf(state);
+        // nuko: an image job looks like a script in the list, but nothing here can stop one.
+        if (sessions.some((session) => session.imageJobs.has(taskId)))
+          return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+            driver,
+            detail: "OpenCode cannot stop an image that is being made.",
+          });
         const script = sessions.find((session) => session.scriptJobs.has(taskId));
         if (!script && (shell === undefined || !sessions.includes(shell.state))) return;
         yield* lock.withPermit(script ? stopScript(script, taskId) : stopShell(taskId)).pipe(

@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Builds a fake cgroup tree on disk for the synchronous reader the sandbox uses.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -29,6 +30,11 @@ const runMeasured = (code: string, extra?: Partial<ScriptRunInput<never>>) =>
     return { outcome, loopMaxMs: delay.max / 1e6 };
   });
 
+const hasMemory = (pid: number) =>
+  NodeChildProcess.spawnSync("ps", ["-o", "rss=", "-p", String(pid)], {
+    encoding: "utf8",
+  }).stdout.trim() > "0";
+
 const failedKind = (outcome: ScriptOutcome) =>
   outcome._tag === "Failed" ? outcome.kind : `not failed: ${outcome._tag}`;
 
@@ -55,6 +61,31 @@ describe("NukoScript sandbox", () => {
       assert.strictEqual(outcome.stats.hostCalls, 1);
       // The worker started under Node's permission model, not without it.
       assert.isTrue(scriptPermissionsActive());
+    }),
+  );
+
+  it.live("keeps the result of a worker that ended before the server read its memory", () =>
+    Effect.gen(function* () {
+      const block = new Int32Array(new SharedArrayBuffer(4));
+      let calls = 0;
+      let ended = false;
+      const outcome = yield* runScript(
+        {
+          code: "await nuko.go(); nuko.go(); const end = Date.now() + 500; while (Date.now() < end); return 1",
+          functions: [{ name: "nuko.go", handle: () => Effect.sync(() => void (calls += 1)) }],
+          state: null,
+        },
+        {
+          residentBytes: (_platform, pid) => {
+            for (let i = 0; calls === 2 && !ended && i < 300; i++) {
+              Atomics.wait(block, 0, 0, 10);
+              ended = !hasMemory(pid);
+            }
+            return Promise.resolve(ended ? null : 1);
+          },
+        },
+      );
+      assert.strictEqual(outcome._tag, "Returned");
     }),
   );
 

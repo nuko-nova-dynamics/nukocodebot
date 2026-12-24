@@ -331,7 +331,13 @@ export function runOrchestratorV2Scenario(
         Effect.gen(function* () {
           const projection = yield* orchestrator.getThreadProjection(threadId);
           const request = findPendingRuntimeRequest(projection);
-          if (request !== undefined) {
+          // nuko: a request is stored just before its questions, and answers are filtered by them.
+          const hasItsQuestions =
+            request?.kind !== "user_input" ||
+            projection.turnItems.some(
+              (item) => item.type === "user_input_request" && item.requestId === request.id,
+            );
+          if (request !== undefined && hasItsQuestions) {
             return request;
           }
           if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {

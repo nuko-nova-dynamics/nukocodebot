@@ -295,6 +295,9 @@ export const orchestratorMcpThreadMovedTo = ({
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
+// nuko: the child reported, and work it started still runs. `summary` holds the report.
+export const ORCHESTRATOR_MCP_BACKGROUND_WORK_NEXT =
+  "The child reported (see `summary`), but the listed background work still runs in its thread. You are told if it is stopped early, and not when it ends normally. Do not poll. Settling the thread ends it.";
 // A string, not a literal: linked environments on other versions send their own wording.
 const OrchestratorMcpRunningTaskNext = Schema.String;
 
@@ -344,6 +347,10 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",
   }),
+  /** nuko: work the child left running after its report. */
+  pendingBackgroundTasks: Schema.optional(
+    Schema.Array(Schema.suspend(() => OrchestratorMcpThreadBackgroundTask)),
+  ),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
