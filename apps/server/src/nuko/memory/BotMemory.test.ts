@@ -1049,6 +1049,30 @@ it.effect("a save Hindsight is slow to take gets minutes in the queue, as the sa
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.live("fifty chat lines queued after a save do not push it out", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const settings = { graphiti: graphiti.config };
+    const memory = BotMemory.make(settings, () => Effect.succeed(bot), { background: inline });
+    const [engine] = BotMemory.memoryEngines(settings);
+    const line = (index: number) =>
+      engine!.observe!(threadId, [
+        { id: `line-${index}`, author: "owner", text: `Chat line ${index}.` },
+      ]);
+    graphiti.setMode("down");
+    yield* memory.remember(threadId, "The spare key is with Marta.");
+    yield* Effect.forEach(
+      Array.from({ length: 60 }, (_, index) => index),
+      line,
+    );
+    graphiti.setMode("up");
+    yield* line(60);
+    const sent = graphiti.episodes.map(({ body }) => body);
+    expect(sent).toContain("The spare key is with Marta.");
+    expect(sent.length).toBeLessThanOrEqual(50);
+  }),
+);
+
 it.effect("a queued save that is undone or forgotten is never sent", () =>
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;
@@ -1063,16 +1087,31 @@ it.effect("a queued save that is undone or forgotten is never sent", () =>
     yield* memory.remember(threadId, "The alarm code changed in May.");
     yield* memory.remember(threadId, "Marta works on Fridays.");
 
-    yield* engine!.forget!({
-      saveId: "save-1",
-      bot: threadId,
-      memory: "own",
-      text: "The spare key is with Marta.",
-      hindsightBank: "acme",
-    });
-    yield* memory.forget(threadId, "The alarm code changed in May.", "wrong", {
-      quoteMayOmitScope: true,
-    });
+    const untilNotBeingSent = <A>(attempt: Effect.Effect<A>, beingSent: (result: A) => boolean) =>
+      attempt.pipe(
+        Effect.filterOrFail(
+          (result) => !beingSent(result),
+          () => "Still being sent",
+        ),
+        Effect.retry({ times: 200, schedule: Schedule.spaced("20 millis") }),
+        TestClock.withLive,
+      );
+    yield* untilNotBeingSent(
+      engine!.forget!({
+        saveId: "save-1",
+        bot: threadId,
+        memory: "own",
+        text: "The spare key is with Marta.",
+        hindsightBank: "acme",
+      }),
+      (result) => !result.removed && result.reason.includes("on its way"),
+    );
+    yield* untilNotBeingSent(
+      memory
+        .forget(threadId, "The alarm code changed in May.", "wrong", { quoteMayOmitScope: true })
+        .pipe(Effect.orDie),
+      ({ unavailable }) => unavailable.some((reason) => reason.includes("still be reading")),
+    );
     hindsight.setAvailable(true);
     yield* TestClock.adjust("30 seconds");
     yield* untilSent(hindsight, "Marta works on Fridays.");
