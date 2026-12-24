@@ -45,6 +45,7 @@ import { RsiService } from "../rsi/RsiService.ts";
 import { nukoBriefForBots } from "../morningBrief.ts";
 import { ownerWords } from "../owner.ts";
 import { ACTIVE_RUN_STATUSES, WORKER_STALL_THRESHOLD_MS } from "../workerStallWatch.ts";
+import { heartbeatNeedsOwner } from "./heartbeatNeedsOwner.ts";
 
 // Each line of the snapshot is cut here, so one long title cannot crowd out the rest.
 const LINE_MAX_CHARS = 200;
@@ -1314,7 +1315,16 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
     workerStates: workerResult.states,
     linkStates: linkResult.states,
   });
+  const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+  const ownerNews = yield* heartbeatNeedsOwner(input.sql, input.projections, {
+    botThreadId: input.botThreadId,
+    taskId: input.taskId,
+    startedAt: now,
+    checkedAt: now,
+  });
+  const nothingForOwner = ownerNews?.length === 0;
   if (
+    nothingForOwner &&
     canSkipUnchangedHeartbeat({
       isManual: input.isManual ?? true,
       checklistPrompt,
@@ -1386,6 +1396,7 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
       // The snapshot covers the default checklist; a custom one can ask for checks it lacks
       // (a shell command, another tool), so a program for it only ever runs in shadow.
       !isCustomChecklist &&
+      nothingForOwner &&
       // Without the Bot, its projects are unknown, so their pull request coverage is too.
       bot !== null &&
       // Whether a goal's written criteria are met is not in the snapshot.

@@ -1415,27 +1415,15 @@ const make = Effect.gen(function* () {
     const marked = routineNeedsOwnerNow(result.text, ownerName);
     const settledAt = DateTime.formatIso(yield* DateTime.now);
     let ownerNews: ReadonlyArray<string> | null = owner === null ? null : [];
-    let checkAgain = owner === null;
     if (owner?.kind === "heartbeat") {
       if (marked)
         result = { ...result, text: result.text.trim().split("\n").slice(1).join("\n").trim() };
-      const checked = yield* nukoBotRoster(projections).pipe(
-        Effect.flatMap((roster) => {
-          const bot = roster.find((candidate) => candidate.id === owner.botThreadId);
-          return bot === undefined
-            ? Effect.succeed(null)
-            : heartbeatNeedsOwner(sql, {
-                bot,
-                roster,
-                taskId: occurrence.taskId,
-                startedAt: occurrence.startedAt,
-                checkedAt: settledAt,
-              });
-        }),
-        Effect.orElseSucceed(() => null),
-      );
-      ownerNews = checked?.reasons ?? null;
-      checkAgain = checked?.checkAgain ?? true;
+      ownerNews = yield* heartbeatNeedsOwner(sql, projections, {
+        botThreadId: owner.botThreadId,
+        taskId: occurrence.taskId,
+        startedAt: occurrence.startedAt,
+        checkedAt: settledAt,
+      });
       if (ownerNews !== null && ownerNews.length > 0 && result.kind === "nothing")
         result = { kind: "attention", text: "The heartbeat itself found nothing new." };
     }
@@ -1510,7 +1498,6 @@ const make = Effect.gen(function* () {
                   : `Routine ${title} needs attention`,
           listOnly: text !== null && (heartbeat === "listOnly" || owner?.kind === "dream"),
           needsOwnerNow: ownerNews === null ? null : needsOwnerNow,
-          checkAgain,
           dream: owner?.kind === "dream",
           failureSig,
           autoPauseAt: !isBuiltIn && owner !== null ? ROUTINE_AUTO_PAUSE_FAILURES : null,
