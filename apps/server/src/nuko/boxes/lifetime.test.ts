@@ -1,4 +1,8 @@
-import { EnvironmentId, type OrchestratorMcpThreadReadResult } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts";
 import { assert, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -6,6 +10,7 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { linkedReadEnded } from "../linkedWorkerWatches.ts";
 import { type InstaboxBox, type InstaboxClientShape, InstaboxError } from "./instabox.ts";
 import {
   BOT_DECIDES_MS,
@@ -15,7 +20,13 @@ import {
   makeBoxLifetime,
 } from "./lifetime.ts";
 import { readLifetime, pullRequestsOf, updateLifetime } from "./lifetimeStore.ts";
-import { boxClosing, isManagedBox, managedBoxes, nukoBoxForward } from "./registry.ts";
+import {
+  boxClosing,
+  isManagedBox,
+  managedBoxes,
+  nukoBoxForward,
+  setSavedThreadLookup,
+} from "./registry.ts";
 import { boxStore, insertBox, readBox, updateBox } from "./store.ts";
 import { upperBoundCostUsd } from "./lifetimeRules.ts";
 import { ensureUsageTables } from "./usage.ts";
@@ -1941,4 +1952,34 @@ it.effect.each(["pending", "keep"] as const)(
       assert.equal(cards.length, 1);
       yield* furtherPassesChangeNothing(world, restarted);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("reading the thread of a deleted box names the saved copy with its final answer", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, sql, archives } = yield* setup();
+    const url = "https://github.com/o/r/pull/529";
+    state.pullRequests = [{ url, state: null }];
+    yield* lifetime.watchTick();
+    state.running = false;
+    state.ghStates[url] = "MERGED";
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    yield* lifetime.prTick();
+    assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "merged");
+    assert.include(archives[0]?.files["thread.json"] ?? "", "hello");
+    setSavedThreadLookup(lifetime.savedThread);
+    yield* Effect.addFinalizer(() => Effect.sync(() => setSavedThreadLookup(undefined)));
+    const notLinked = "This environment is not linked to box-env.";
+    const read = (threadId: string) =>
+      nukoBoxForward(
+        "box-env",
+        "t3_thread_read",
+        { threadId },
+        Effect.fail(new OrchestratorMcpFailure({ code: "invalid_request", message: notLinked })),
+      ).pipe(Effect.flip);
+    const told = yield* read("box-thread");
+    assert.isTrue(linkedReadEnded(told));
+    assert.include(told.message, "/base/boxes/archive/nuko-box-1/thread.json");
+    assert.equal((yield* read("another-thread")).message, notLinked);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

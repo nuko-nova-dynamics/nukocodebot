@@ -1113,8 +1113,20 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const childBoxesOf = (parentThreadId: string) =>
     sql<BoxRow>`SELECT * FROM nuko_boxes WHERE parent_thread_id = ${parentThreadId}`;
 
+  const savedThread = (environmentId: string, threadId: string) =>
+    sql<{ readonly archive_path: string }>`
+      SELECT life.archive_path FROM nuko_boxes box
+      JOIN nuko_box_lifetime life ON life.box_row_id = box.id
+      WHERE box.environment_id = ${environmentId} AND box.thread_id = ${threadId}
+        AND life.archive_path IS NOT NULL
+    `.pipe(
+      Effect.map((rows) => rows[0]?.archive_path ?? null),
+      Effect.orElseSucceed(() => null),
+    );
+
   return {
     init: ensureLifetimeTables(sql),
+    savedThread,
     watchTick,
     readTick,
     ruleTick,

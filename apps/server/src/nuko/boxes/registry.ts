@@ -55,6 +55,34 @@ export const setBoxForwardedListener = (listener: ForwardedListener | undefined)
   forwardedListener = listener;
 };
 
+type SavedThreadLookup = (environmentId: string, threadId: string) => Effect.Effect<string | null>;
+
+let savedThreadLookup: SavedThreadLookup | undefined;
+
+export const setSavedThreadLookup = (lookup: SavedThreadLookup | undefined) => {
+  savedThreadLookup = lookup;
+};
+
+const nameSavedThread = Effect.fn("Nuko.boxNameSavedThread")(function* (
+  environmentId: string,
+  params: unknown,
+  failure: OrchestratorMcpFailure,
+) {
+  const { threadId } = (params ?? {}) as { readonly threadId?: unknown };
+  if (
+    savedThreadLookup === undefined ||
+    typeof threadId !== "string" ||
+    !failure.message.startsWith("This environment is not linked to ")
+  )
+    return yield* failure;
+  const folder = yield* savedThreadLookup(environmentId, threadId);
+  if (folder === null) return yield* failure;
+  return yield* new OrchestratorMcpFailure({
+    code: failure.code,
+    message: `${failure.message} It was a cloud box, and Nuko deleted it once its thread was done. The thread, with its final answer in the last items, is saved on this machine in ${folder}/thread.json.`,
+  });
+});
+
 /** Tools that only read: they may reach a box while it is being deleted. */
 const READ_ONLY_TOOLS = new Set([
   "t3_thread_read",
@@ -96,6 +124,8 @@ export const nukoBoxForward = <A, R>(
   const told = call.pipe(
     Effect.tap((result) => nukoBoxForwarded(environmentId, tool, params, result)),
   );
+  if (tool === "t3_thread_read" || tool === "t3_thread_wait")
+    return told.pipe(Effect.catch((failure) => nameSavedThread(environmentId, params, failure)));
   if (READ_ONLY_TOOLS.has(tool)) return told;
   // Checked when the call runs, with the count taken in the same step, and before the box is
   // known to be managed: a delete forgets that before it unlinks and removes the box.

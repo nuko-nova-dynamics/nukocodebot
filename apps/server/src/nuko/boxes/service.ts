@@ -64,7 +64,7 @@ import {
 } from "./lifetime.ts";
 import { boxCardAnswer } from "./lifetimeRules.ts";
 import { boxLimits } from "./limits.ts";
-import { managedBoxes, setBoxForwardedListener } from "./registry.ts";
+import { managedBoxes, setBoxForwardedListener, setSavedThreadLookup } from "./registry.ts";
 import { NukoGh } from "../pullRequests/github.ts";
 import { BoxPairingCode } from "./pairing.ts";
 import {
@@ -817,6 +817,8 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         : lifetime.noteForwarded(environmentId, tool, params, result),
     );
     yield* Effect.addFinalizer(() => Effect.sync(() => setBoxForwardedListener(undefined)));
+    setSavedThreadLookup(lifetime.savedThread);
+    yield* Effect.addFinalizer(() => Effect.sync(() => setSavedThreadLookup(undefined)));
 
     lifetimeRef = lifetime;
     yield* Effect.addFinalizer(() =>
