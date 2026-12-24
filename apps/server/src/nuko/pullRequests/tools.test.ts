@@ -73,6 +73,61 @@ it.effect(
     }),
 );
 
+const ci = (
+  number: number,
+  conclusion: string | null,
+  change: { readonly event?: string; readonly attempt?: number; readonly done?: string } = {},
+) => ({
+  __typename: "CheckRun",
+  name: "lint",
+  status: conclusion === null ? "IN_PROGRESS" : "COMPLETED",
+  conclusion,
+  completedAt: conclusion === null ? null : (change.done ?? `2026-12-24T0${number}:30:00Z`),
+  checkSuite: {
+    createdAt: `2026-12-24T0${number}:00:00Z`,
+    workflowRun: {
+      runNumber: number,
+      runAttempt: change.attempt ?? 1,
+      event: change.event ?? "pull_request",
+      workflow: { databaseId: 7 },
+    },
+  },
+});
+const status = { __typename: "StatusContext", context: "lint", state: "FAILURE" };
+
+it.effect.each([
+  ["a newer pass after a cancelled run", [ci(1, "CANCELLED"), ci(2, "SUCCESS")], true],
+  ["a newer pass after a failed run", [ci(2, "SUCCESS"), ci(1, "FAILURE")], true],
+  ["a newer pass after a failed rerun", [ci(1, "FAILURE", { attempt: 2 }), ci(2, "SUCCESS")], true],
+  ["a rerun, which GitHub lists once", [ci(1, "SUCCESS", { attempt: 2 })], true],
+  ["one pass", [ci(1, "SUCCESS")], true],
+  ["one failure", [ci(1, "FAILURE")], false],
+  ["a newer failure", [ci(1, "SUCCESS"), ci(2, "FAILURE")], false],
+  ["a newer cancelled run", [ci(1, "SUCCESS"), ci(2, "CANCELLED")], false],
+  ["a newer run still going", [ci(1, "SUCCESS"), ci(2, null)], false],
+  ["a newer skipped run after a failure", [ci(1, "FAILURE"), ci(2, "SKIPPED")], false],
+  [
+    "an old run rerun after the newer one",
+    [ci(1, "FAILURE", { attempt: 2, done: "2026-12-24T05:00:00Z" }), ci(2, "SUCCESS")],
+    false,
+  ],
+  ["two results of one run", [ci(1, "FAILURE"), ci(1, "SUCCESS")], false],
+  ["runs of different events", [ci(1, "FAILURE", { event: "push" }), ci(2, "SUCCESS")], false],
+  ["a commit status by the same name", [status, ci(2, "SUCCESS")], false],
+] as const)("reads the newest result of a check: %s", ([, nodes, merges]) =>
+  Effect.gen(function* () {
+    const parsed = JSON.parse(facts);
+    parsed.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes =
+      nodes;
+    const gh = withGh((args) =>
+      args[1] === "graphql" && !args.some((arg) => arg.startsWith("expression="))
+        ? JSON.stringify(parsed)
+        : answers("apps/web/src/components/Footer.tsx")(args),
+    );
+    assert.strictEqual((yield* nukoBotMergeCheckAction(input).pipe(gh.provide)).autoMerge, merges);
+  }),
+);
+
 it.effect("reads checks past the first page at the head commit, as gh pr view did", () =>
   Effect.gen(function* () {
     const firstPage = JSON.parse(facts) as {
