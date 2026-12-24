@@ -20,7 +20,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import { PullRequestService } from "../../pullRequest/PullRequestService.ts";
 import { nukoClip } from "../botChat/clip.ts";
-import { nukoAttestedTurn, nukoCallerRunFor } from "../botTurnNote.ts";
+import { nukoAttestedTurn, nukoCallerRunFor, nukoOpenAnswersOwnTurn } from "../botTurnNote.ts";
 import { nukoBotCheckBackHandler } from "../checkBacks/tool.ts";
 import { heartbeatMaintenanceView } from "../maintenanceStatus.ts";
 import { nukoBotHistorySearchHandler } from "../memory/historySearch.ts";
@@ -93,7 +93,12 @@ const botActor = Effect.fn("RoutineTools.botActor")(function* (botThreadId: Thre
   const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
   const ownerMessageId = turn?.ownerMessageId ?? null;
   return ownerMessageId === null
-    ? { kind: "bot" as const }
+    ? {
+        kind: "bot" as const,
+        answerCountsNext: nukoOpenAnswersOwnTurn(threads, botThreadId, run).pipe(
+          Effect.provideContext(yield* Effect.context<never>()),
+        ),
+      }
     : { kind: "bot" as const, ownerMessageId };
 });
 

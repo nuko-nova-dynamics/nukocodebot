@@ -839,14 +839,14 @@ it.effect(
           yield* service.linkedEnded({ ...launch, outcome: "completed" });
           yield* list;
           const [shown] = openWorkOf(w.shells.get(bot));
-          const [first] = yield* service.linkedEndedItems;
           const request = { threadId: bot, itemId: shown!.id, round: shown!.dismissRound! };
           assert.throws(() => decodeListedDismiss({ threadId: bot, itemId: request.itemId }));
           assert.deepStrictEqual(decodeListedDismiss(request), request);
 
-          assert.isTrue(yield* service.linkedResumed({ id: first!.id, round: first!.round }));
+          const again = { ...launch, runId: RunId.make("run-worker-2") };
+          yield* service.linkedResumed(again);
           assert.deepStrictEqual(yield* dismiss(request), unavailable);
-          yield* service.linkedEnded({ ...launch, outcome: "completed" });
+          yield* service.linkedEnded({ ...again, outcome: "completed" });
           yield* list;
           const nextRequest = { ...request, round: request.round + 1 };
           assert.deepStrictEqual(yield* dismiss(request), unavailable);
@@ -1243,9 +1243,7 @@ it.effect(
           yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
           yield* service.sweep;
           assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.unreported, true);
-          const [ended] = yield* service.linkedEndedItems;
-          assert.isTrue(yield* service.linkedResumed({ id: ended!.id, round: ended!.round }));
-          assert.deepStrictEqual(yield* service.linkedEndedItems, []);
+          yield* service.linkedResumed({ ...at, runId: RunId.make("run-remote-2") });
           const [item] = openWorkOf(w.shells.get(bot));
           assert.deepStrictEqual(
             [item?.state, item?.unreported, item?.outcome],

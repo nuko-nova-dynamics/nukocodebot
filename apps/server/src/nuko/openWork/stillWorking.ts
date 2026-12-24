@@ -14,17 +14,3 @@ export const workerStillWorking = (thread: {
   thread.pendingBackgroundTasks === undefined
     ? undefined
     : thread.activeRunId != null || backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks);
-
-/**
- * An ended item whose worker works again after the run it was last seen to end at: background
- * work holds it, or another run is active. A run that started and ended while nobody watched is
- * not new work: the item keeps its reminder. False for a peer that does not report background
- * work.
- */
-export const workerResumed = (
-  thread: Parameters<typeof workerStillWorking>[0],
-  endedRunId: string | null,
-) =>
-  thread.pendingBackgroundTasks !== undefined &&
-  (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) ||
-    (thread.activeRunId != null && thread.activeRunId !== endedRunId));

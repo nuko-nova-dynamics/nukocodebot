@@ -141,7 +141,8 @@ const linkedWorld = () => {
 const watching = Effect.gen(function* () {
   const bots = yield* BotService;
   return (yield* bots.watches(botThreadId)).some(
-    (watch) => "threadId" in watch && watch.threadId === target.threadId,
+    (watch) =>
+      "threadId" in watch && watch.threadId === target.threadId && watch.endedRunId === undefined,
   );
 });
 
