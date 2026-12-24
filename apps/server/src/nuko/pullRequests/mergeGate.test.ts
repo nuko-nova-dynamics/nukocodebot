@@ -153,7 +153,7 @@ describe("nukoMergeGate", () => {
       "src/auth/login.spec.tsx",
       "src/billing/stripeWebhook.test.ts",
       "docs/specs/RefundLogin.tla",
-      "docs/specs/RefundLoginRetry.cfg",
+      "docs/formal/gift/LoginRetry.cfg",
     ].map((path) => ({ path, additions: 1, deletions: 0 }));
     expect(nukoMergeGate({ ...lowRisk, files: models, changedFiles: 5 })).toEqual({
       autoMerge: true,

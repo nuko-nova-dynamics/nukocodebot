@@ -308,7 +308,7 @@ export const nukoIsVisualProof = (reference: string) => {
 };
 
 const TEST_ONLY_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/iu;
-const TLA_MODEL = /[^/]\.tla$/u;
+const TLA_MODEL = /\.tla$|(?:^|\/)(?:specs?|formal)\/.*\.cfg$/iu;
 const ACCEPTANCE_PROOF_SCRIPT = /^scripts\/nuko\/acceptance\/[a-z0-9_.-]+proof\.ts$/iu;
 const DOCS_ONLY_FILE = /\.(?:md|rst)$/iu;
 const CONVEX_SCHEMA_FILE = /(^|\/)convex\/schema\.ts$/iu;
@@ -334,16 +334,9 @@ const checkMentionsHeadSha = (name: string, fullHead: string): boolean => {
   return hexTokens.length > 0 && hexTokens.every((token) => fullHead.startsWith(token));
 };
 
-const isTestOrModel = (path: string, models: ReadonlyArray<string>): boolean =>
-  TEST_ONLY_FILE.test(path) ||
-  TLA_MODEL.test(path) ||
-  (path.endsWith(".cfg") &&
-    models.some((model) => path.startsWith(model) && !path.slice(model.length).includes("/")));
+const isTestOrModel = (path: string): boolean => TEST_ONLY_FILE.test(path) || TLA_MODEL.test(path);
 
-const sensitiveAreasFor = (
-  path: string,
-  models: ReadonlyArray<string> = [],
-): ReadonlyArray<Area> => {
+const sensitiveAreasFor = (path: string): ReadonlyArray<Area> => {
   const lower = path.toLowerCase();
   const areas = new Set<Area>();
   if (isProtectedRsiPath(path)) areas.add("safety controls");
@@ -358,7 +351,7 @@ const sensitiveAreasFor = (
       areas.add(area.area);
     }
   }
-  if (isTestOrModel(path, models)) {
+  if (isTestOrModel(path)) {
     areas.delete("auth");
     areas.delete("billing");
   }
@@ -626,11 +619,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // Executable `.github/workflows/*.yml` files always stay gated behind manual approval because
   // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
-  const models = input.files
-    .flatMap((file) => [file.path, file.previousPath ?? ""])
-    .filter((path) => TLA_MODEL.test(path))
-    .map((path) => path.slice(0, -".tla".length));
-  const namesMoney = (path: string) => !isTestOrModel(path, models) && moneyNamesIn(path) > 0;
+  const namesMoney = (path: string) => !isTestOrModel(path) && moneyNamesIn(path) > 0;
   const touched = input.files.flatMap((file) => {
     const paths = [file.path, file.previousPath ?? ""].filter((path) => path !== "");
     if (!paths.some(namesMoney)) {
@@ -645,8 +634,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       }
     }
     return paths.flatMap((path) => {
-      const area =
-        sensitiveAreasFor(path, models)[0] ?? (namesMoney(path) ? MONEY_OR_GIVING : null);
+      const area = sensitiveAreasFor(path)[0] ?? (namesMoney(path) ? MONEY_OR_GIVING : null);
       return area === null ? [] : [{ path, area }];
     });
   });
