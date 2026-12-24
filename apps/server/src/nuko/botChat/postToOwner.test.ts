@@ -4,7 +4,9 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  MessageId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationV2TurnItem,
@@ -19,7 +21,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { makeScriptedProviderAdapter } from "../../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -34,7 +38,16 @@ import { makePostToOwner } from "./postToOwner.ts";
 const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
 const layerServer = ProviderReplayHarness.layerWithRegistry(
   { name: "post-to-owner" },
-  ProviderAdapterRegistry.layerFromAdapters([]),
+  ProviderAdapterRegistry.layerFromAdapters([
+    makeScriptedProviderAdapter({
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      model: "gpt-5",
+      cwd: "/tmp",
+      capabilities: CodexProviderCapabilities,
+      turns: [],
+    }),
+  ]),
   { databaseLayer: layerDatabase, runEffectWorker: false },
 ).pipe(
   Layer.provideMerge(Layer.mergeAll(ProjectionStore.layer, IdAllocator.layer)),
@@ -44,7 +57,15 @@ const layerServer = ProviderReplayHarness.layerWithRegistry(
 
 const bot = ThreadId.make("thread:chief");
 const shown = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
-  items.flatMap((item) => (item.type === "dynamic_tool" ? [sentMessageFromToolItem(item)] : []));
+  items
+    .toSorted((left, right) => left.ordinal - right.ordinal)
+    .flatMap((item) =>
+      item.type === "dynamic_tool"
+        ? [sentMessageFromToolItem(item)]
+        : item.type === "user_message"
+          ? [item.text]
+          : [],
+    );
 
 it.effect("shows, marks unread, lists and pushes one message to Alex, without a turn", () =>
   Effect.gen(function* () {
@@ -77,6 +98,17 @@ it.effect("shows, marks unread, lists and pushes one message to Alex, without a 
       visitedAt,
     });
     yield* TestClock.setTime(Date.parse(postedAt));
+    yield* engine.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("ask-chief"),
+      threadId: bot,
+      messageId: MessageId.make("ask-chief"),
+      text: "What did you do yesterday?",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
     const processor = makeNukoUserDeliveryProcessor({ sql, engine, projections });
     const seen = yield* Deferred.make<void>();
     yield* engine.streamDomainEvents.pipe(
@@ -85,7 +117,9 @@ it.effect("shows, marks unread, lists and pushes one message to Alex, without a 
           .onDomainEvent(event)
           .pipe(
             Effect.andThen(
-              event.type === "turn-item.updated" ? Deferred.succeed(seen, undefined) : Effect.void,
+              event.type === "turn-item.updated" && event.payload.type === "dynamic_tool"
+                ? Deferred.succeed(seen, undefined)
+                : Effect.void,
             ),
           ),
       ),
@@ -100,8 +134,11 @@ it.effect("shows, marks unread, lists and pushes one message to Alex, without a 
       rowLimit: 50,
       userTurnLimit: 5,
     });
-    assert.deepStrictEqual(shown(chat.projection.turnItems), ["Needs you: pick a domain."]);
-    assert.lengthOf(chat.projection.runs, 0);
+    assert.deepStrictEqual(shown(chat.projection.turnItems), [
+      "What did you do yesterday?",
+      "Needs you: pick a domain.",
+    ]);
+    assert.lengthOf(chat.projection.runs, 1);
 
     yield* Deferred.await(seen);
     const shell = (yield* projections.getThreadShell(bot))!;

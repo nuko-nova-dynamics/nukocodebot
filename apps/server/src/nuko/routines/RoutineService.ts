@@ -991,8 +991,8 @@ const make = Effect.gen(function* () {
     const wakeId = occurrence.wakeId;
     if (brief !== null) {
       yield* postToOwner(owner.botThreadId, wakeId, brief);
-      yield* markWake(sql, occurrence, "sent");
       yield* markHandled(sql, occurrence, DateTime.formatIso(yield* DateTime.now));
+      yield* markWake(sql, occurrence, "sent");
       yield* notify;
       return;
     }
