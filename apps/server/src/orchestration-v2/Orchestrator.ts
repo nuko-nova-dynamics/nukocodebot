@@ -2050,10 +2050,10 @@ const nukoClearedQueueHold = (run: OrchestrationV2Run): OrchestrationV2Run => ({
   queueHeld: false,
 }); // nuko: releasing any hold also clears the workspace reason
 
-const nukoManualQueueHold = (run: OrchestrationV2Run, at: DateTime.Utc): OrchestrationV2Run => ({
+const nukoManualQueueHold = (run: OrchestrationV2Run, at?: DateTime.Utc): OrchestrationV2Run => ({
   ...nukoWithoutWorkspaceHold(run),
   queueHeld: true,
-  ...(run.queueHeld !== true || run.nukoWorkspaceHeld === true
+  ...(at !== undefined && (run.queueHeld !== true || run.nukoWorkspaceHeld === true)
     ? { nukoHeldSince: DateTime.formatIso(at) }
     : run.nukoHeldSince === undefined
       ? {}
@@ -22497,7 +22497,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       providerInstanceId: run.providerInstanceId,
                       occurredAt: now,
                       payload: {
-                        ...nukoManualQueueHold(run, now),
+                        ...nukoManualQueueHold(run),
                         nukoHeldByRestart: true as const,
                       }, // nuko:
                     })),

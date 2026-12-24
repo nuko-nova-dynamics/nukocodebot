@@ -1,5 +1,7 @@
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
 import { backgroundWorkReports, createsBots } from "./ownerChat.testkit.ts";
@@ -93,6 +95,35 @@ describe("a Bot whose message waits in a paused queue", () => {
       backgroundWorkReports(worker, "Check the deploy", "BUILD_DONE"),
       ...fails,
       assertTold(/And the footer/u),
+    ),
+  );
+
+  it.effect("#313 hears only of the restart when that took over the hold of a moved folder", () =>
+    Story.make({ name: "restart-takes-over", openEnded: true })(
+      ...createsBots(lead).flat(),
+      ...Story.runningTurn(worker, "Build the page"),
+      Story.when(Thread.queue(worker, "And the footer", fromLead)),
+      Story.perform(
+        "the message waits for the old folder",
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            UPDATE orchestration_v2_projection_runs
+            SET payload_json = json_set(
+              payload_json, '$.queueHeld', json('true'), '$.nukoWorkspaceHeld', json('true')
+            )
+            WHERE status = 'queued'
+          `,
+        ),
+      ),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.advance("5 seconds"),
+      assertTold(/server restarted.*And the footer/su),
+      Story.when(Thread.send(worker, "Check the deploy", { ...fromLead, senderThreadId: other })),
+      ...Story.turnStarts(worker),
+      backgroundWorkReports(worker, "Check the deploy", "BUILD_DONE"),
+      ...fails,
+      assertTold(/server restarted/u),
     ),
   );
 
