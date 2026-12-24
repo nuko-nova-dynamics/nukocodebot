@@ -119,10 +119,15 @@ it.effect("counts a linked lead's own workers as the lead's work, and no one els
 const ci = (
   number: number,
   conclusion: string | null,
-  change: { readonly event?: string; readonly attempt?: number; readonly done?: string } = {},
+  change: {
+    readonly name?: string;
+    readonly event?: string;
+    readonly attempt?: number;
+    readonly done?: string;
+  } = {},
 ) => ({
   __typename: "CheckRun",
-  name: "lint",
+  name: change.name ?? "lint",
   status: conclusion === null ? "IN_PROGRESS" : "COMPLETED",
   conclusion,
   completedAt: conclusion === null ? null : (change.done ?? `2026-12-24T0${number}:30:00Z`),
@@ -137,6 +142,8 @@ const ci = (
   },
 });
 const status = { __typename: "StatusContext", context: "lint", state: "FAILURE" };
+const rust = { name: "Rust" };
+const shard = { name: "Test Web ${{ matrix.shard }}" };
 
 it.effect.each([
   ["a newer pass after a cancelled run", [ci(1, "CANCELLED"), ci(2, "SUCCESS")], true],
@@ -168,6 +175,48 @@ it.effect.each([
   [
     "two real results in the newer run",
     [ci(1, "FAILURE"), ci(2, "SUCCESS"), ci(2, "SUCCESS")],
+    false,
+  ],
+  [
+    "a replaced run, whose cancelled jobs the complete run skipped or named otherwise",
+    [
+      ci(1, "CANCELLED"),
+      ci(1, "CANCELLED", rust),
+      ci(1, "CANCELLED", shard),
+      ci(2, "SUCCESS"),
+      ci(2, "SKIPPED", rust),
+      ci(2, "SUCCESS", { name: "Test Web 1" }),
+    ],
+    true,
+  ],
+  [
+    "a newest run that was cancelled",
+    [ci(1, "SUCCESS"), ci(1, "SKIPPED", rust), ci(2, "CANCELLED"), ci(2, "CANCELLED", rust)],
+    false,
+  ],
+  [
+    "a newest run in which one job was cancelled",
+    [ci(1, "CANCELLED", rust), ci(2, "SUCCESS"), ci(2, "CANCELLED", rust)],
+    false,
+  ],
+  [
+    "a cancelled run after which a run skipped every job",
+    [ci(1, "CANCELLED"), ci(1, "CANCELLED", rust), ci(2, "SKIPPED"), ci(2, "SKIPPED", rust)],
+    false,
+  ],
+  [
+    "a cancelled run whose finished job the newer run skipped",
+    [ci(1, "SUCCESS"), ci(1, "CANCELLED", rust), ci(2, "SKIPPED"), ci(2, "SUCCESS", shard)],
+    false,
+  ],
+  [
+    "a replaced run in which a job had failed that the newer run skipped",
+    [ci(1, "FAILURE", rust), ci(1, "CANCELLED"), ci(2, "SKIPPED", rust), ci(2, "SUCCESS")],
+    false,
+  ],
+  [
+    "a cancelled run of another event",
+    [ci(1, "CANCELLED", { ...rust, event: "push" }), ci(2, "SUCCESS")],
     false,
   ],
   ["runs of different events", [ci(1, "FAILURE", { event: "push" }), ci(2, "SUCCESS")], false],

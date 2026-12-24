@@ -37,11 +37,38 @@ const replaces = (newer: ReportedCheck, older: ReportedCheck): boolean =>
       newer.createdAt !== undefined &&
       older.completedAt <= newer.createdAt));
 
+const isCancelled = ({ outcome }: ReportedCheck) => outcome.toLowerCase() === "cancelled";
+const isResult = ({ outcome }: ReportedCheck) => !NOT_A_RESULT.has(outcome.toLowerCase());
+
+const isOfReplacedRun = (older: ReportedCheck, checks: ReadonlyArray<ReportedCheck>): boolean => {
+  const olderRun = older.run;
+  if (olderRun === undefined || olderRun.event !== "pull_request" || !isCancelled(older))
+    return false;
+  const ofWorkflow = checks.filter(
+    ({ run }) => run?.workflow === olderRun.workflow && run.event === olderRun.event,
+  );
+  const jobsOf = (number: number) => ofWorkflow.filter(({ run }) => run?.number === number);
+  const finished = jobsOf(olderRun.number).filter((job) => isResult(job) && !isCancelled(job));
+  const newerRuns = new Set(
+    ofWorkflow.flatMap(({ run }) =>
+      run !== undefined && run.number > olderRun.number ? [run.number] : [],
+    ),
+  );
+  return [...newerRuns].some((number) => {
+    const jobs = jobsOf(number);
+    const names = new Set(jobs.filter(isResult).map(({ name }) => name));
+    return (
+      names.size > 0 && !jobs.some(isCancelled) && finished.every(({ name }) => names.has(name))
+    );
+  });
+};
+
 export const newestChecks = <Check extends ReportedCheck>(
   checks: ReadonlyArray<Check>,
 ): ReadonlyArray<Check> =>
   checks.filter(
     (older) =>
-      resultsInRun(older, checks) > 1 ||
-      !checks.some((newer) => replaces(newer, older) && resultsInRun(newer, checks) === 1),
+      !isOfReplacedRun(older, checks) &&
+      (resultsInRun(older, checks) > 1 ||
+        !checks.some((newer) => replaces(newer, older) && resultsInRun(newer, checks) === 1)),
   );
