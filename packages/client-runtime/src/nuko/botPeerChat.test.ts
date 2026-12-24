@@ -823,6 +823,22 @@ describe("nukoExtractPeerChat", () => {
       expect(shown(sent("Yes."), relay, says("answer"), tool, closing)).toEqual(["answer"]);
     });
 
+    it("shows the full answer too when only a note was saved before a shorter closing line", () => {
+      const note: NukoPeerScanEntry = { ...tool, bookkeeping: true };
+      const answer = says("answer", "commentary", "The plumber comes on Tuesday at 9.");
+      const closing = says("closing", "final_answer", "Saved that.");
+      const longer = says(
+        "longer",
+        "final_answer",
+        "The plumber comes on Tuesday at 9, for the sink.",
+      );
+      expect(shown(answer, note, closing)).toEqual(["answer", "closing"]);
+      expect(shown(answer, note, tool, closing)).toEqual(["closing"]);
+      const first = says("first", "final_answer");
+      expect(shown(first, answer, note, says("done"))).toEqual(["first"]);
+      expect(shown(answer, note, longer)).toEqual(["longer"]);
+    });
+
     it("shows a turn's last text when it gave no final answer and sent nothing", () => {
       expect(shown(says("only", "commentary"), tool)).toEqual(["only"]);
     });
