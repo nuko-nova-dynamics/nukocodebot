@@ -1159,23 +1159,27 @@ export const routineLaunches = Layer.effect(
         const taskId = input.initialMessage?.scheduledTaskId;
         if (taskId === undefined) return;
         const at = DateTime.formatIso(yield* DateTime.now);
-        if ((yield* findOccurrence(sql, input.commandId)) === null) {
-          yield* insertOccurrence(sql, {
-            occurrenceId: input.commandId,
-            taskId,
-            threadId: null,
-            messageId: null,
-            state: "launching",
-            startedAt: at,
-          });
-        }
-        const recorded = yield* recordLaunchFailure(sql, {
-          occurrenceId: input.commandId,
-          title: input.title,
-          reason,
-          at,
-          wakeAtOnce,
-        });
+        const recorded = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            if ((yield* findOccurrence(sql, input.commandId)) === null) {
+              yield* insertOccurrence(sql, {
+                occurrenceId: input.commandId,
+                taskId,
+                threadId: null,
+                messageId: null,
+                state: "launching",
+                startedAt: at,
+              });
+            }
+            return yield* recordLaunchFailure(sql, {
+              occurrenceId: input.commandId,
+              title: input.title,
+              reason,
+              at,
+              wakeAtOnce,
+            });
+          }),
+        );
         if (recorded.wake) yield* PubSub.publish(events.launchFailureWakes, input.commandId);
         yield* PubSub.publish(events.changed, undefined);
       },

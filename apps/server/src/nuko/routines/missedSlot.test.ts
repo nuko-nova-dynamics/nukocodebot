@@ -230,6 +230,31 @@ it.effect("a reminder whose failed start could not be saved is told once it can 
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
 
+it.effect("a reminder whose failed start was being saved when the server stopped runs once", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const at = yield* clockTimes;
+    yield* TestClock.setTime(at(1, "07:00"));
+    const writesWork = yield* serve(
+      world,
+      Effect.gen(function* () {
+        const runAt = DateTime.formatIso(DateTime.makeUnsafe(at(1, "08:00")));
+        yield* saved("Call the bank", { type: "once", runAt });
+        yield* TestClock.adjust("59 minutes");
+        world.failNextBotProjectionRead();
+        const drop = yield* failRunWrites("every update");
+        yield* TestClock.adjust("2 minutes");
+        return drop;
+      }),
+    );
+    yield* writesWork;
+    assert.lengthOf(world.launched, 0);
+    yield* TestClock.setTime(at(1, "08:03"));
+    yield* serve(world, TestClock.adjust("1 hour"));
+    assert.lengthOf(world.launched, 1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
 it.effect(
   "a worker whose start could not be marked keeps the next slot from starting another",
   () => {
