@@ -324,6 +324,7 @@ export interface RoutineRunView {
   readonly summary: string | null;
 }
 
+const ANY_NEEDS_NOW_LINE = /^NEEDS [A-Z]+(?: [A-Z]+)* NOW$/u;
 const MARKDOWN_LEAD = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/u;
 
 /**
@@ -344,7 +345,8 @@ function routineRunSummary(run: RoutineRun): string | null {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "");
-  const lines = (runNeedsOwnerNow(run) ? nonEmpty.slice(1) : nonEmpty).filter(
+  const marked = runNeedsOwnerNow(run) && ANY_NEEDS_NOW_LINE.test(nonEmpty[0] ?? "");
+  const lines = (marked ? nonEmpty.slice(1) : nonEmpty).filter(
     (line) => !isRoutineNeedsNowLine(line, null),
   );
   const line = lines.find((candidate) => !candidate.startsWith("#")) ?? lines[0];

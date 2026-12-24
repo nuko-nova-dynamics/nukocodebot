@@ -1004,7 +1004,10 @@ export const settleOccurrence = (
             failure_sig = ${failureSig},
             needs_owner_now = CASE
               WHEN ${result.needsOwnerNow === null ? 1 : 0} = 1 THEN NULL
-              WHEN state = 'settled' AND needs_owner_now = 1 THEN 1
+              WHEN state = 'settled' AND needs_owner_now = 1 AND EXISTS (
+                SELECT 1 FROM nuko_routines AS owner
+                WHERE owner.task_id = nuko_routine_runs.task_id AND owner.kind = 'heartbeat'
+              ) THEN 1
               ELSE ${result.needsOwnerNow === true ? 1 : 0} END,
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
