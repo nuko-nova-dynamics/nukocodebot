@@ -6339,11 +6339,10 @@ Check the login screen.
       "mode": {
         "type": "string",
         "enum": [
-          "auto",
           "queue",
           "steer"
         ],
-        "description": "`steer` puts the message into the Bot's running turn, read at its next tool call, ahead of messages queued there; an idle Bot starts a turn with it. Use it for an urgent correction, to make the Bot stop or change course, or for a reply it is blocked on. A steer never answers the Bot's pending approval or question: while the Bot waits on the user's answer to a question, nothing is sent and the call fails with `thread_not_sendable`. `queue` waits until the Bot's current turn ends; use it for anything that can wait. `auto` (default) joins a running turn when it can and otherwise queues, for example behind your own earlier queued message to that Bot."
+        "description": "Required. `steer` sends it now: an idle thread starts a turn with it, a running turn reads it at its next tool call. Use it for an answer, a correction, a stop, or anything the other side needs for what it is doing. `queue` gives it a turn of its own after the current one: use it for new, separate work. While the thread waits on the user's answer or approval, `steer` sends nothing and says so. The result says what happened."
       },
       "ifLatestMessageId": {
         "type": "string",
@@ -6359,7 +6358,8 @@ Check the login screen.
     },
     "required": [
       "bot",
-      "message"
+      "message",
+      "mode"
     ]
   },
   "outputSchema": {
@@ -6416,6 +6416,16 @@ Check the login screen.
           "queued",
           "steered",
           "restarted"
+        ]
+      },
+      "happened": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
         ]
       },
       "nukoChat": {
@@ -6614,9 +6624,10 @@ Check the login screen.
       "mode": {
         "type": "string",
         "enum": [
-          "auto",
-          "queue"
-        ]
+          "queue",
+          "steer"
+        ],
+        "description": "Required. `steer` sends it now: idle members start a turn with it, and a turn this group opened reads it at its next tool call. `queue` gives it a turn of its own after a member's current one."
       },
       "ifLatestMessageId": {
         "type": "string",
@@ -6632,7 +6643,8 @@ Check the login screen.
     },
     "required": [
       "group",
-      "message"
+      "message",
+      "mode"
     ]
   },
   "outputSchema": {
@@ -6854,6 +6866,16 @@ Check the login screen.
     "properties": {
       "delivered": {
         "type": "boolean"
+      },
+      "happened": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [

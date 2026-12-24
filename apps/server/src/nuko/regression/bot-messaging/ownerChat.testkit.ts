@@ -158,7 +158,12 @@ export const linkedTurnEnds = (bot: ThreadId, there: string, thread = linkedBot(
     ),
   );
 
-export const postsToGroup = (bot: ThreadId, to: ThreadId, message: string): Steps =>
+export const postsToGroup = (
+  bot: ThreadId,
+  to: ThreadId,
+  message: string,
+  mode: SendMode = QUEUE,
+): Steps =>
   Story.perform(
     `${bot} posts to a group with ${to}: ${message}`,
     Effect.gen(function* () {
@@ -166,7 +171,7 @@ export const postsToGroup = (bot: ThreadId, to: ThreadId, message: string): Step
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       yield* service.sendToThread(
         scope,
-        { threadId: to, message, mode: QUEUE },
+        { threadId: to, message, mode },
         {
           nukoBotGroup: {
             groupId: "group:opening",
@@ -190,6 +195,38 @@ export const messagesBot = (
   Story.advance("1 second"),
   Story.perform(`${bot} messages ${to}: ${message}`, sendToBot(bot, to, message, mode)),
 ];
+
+export const assertSent = (
+  bot: ThreadId,
+  to: ThreadId,
+  message: string,
+  mode: SendMode,
+  expected: { readonly delivery: string; readonly happened: RegExp },
+): Steps =>
+  Story.perform(
+    `${bot} sends ${to}: ${message}`,
+    sendToBot(bot, to, message, mode).pipe(
+      Effect.map((sent) => {
+        assert.strictEqual(sent.delivery, expected.delivery);
+        assert.match(sent.happened ?? "", expected.happened);
+      }),
+    ),
+  );
+
+export const assertNotSent = (
+  bot: ThreadId,
+  to: ThreadId,
+  message: string,
+  mode: SendMode,
+  why: RegExp,
+): Steps =>
+  Story.perform(
+    `${bot} cannot send ${to}: ${message}`,
+    sendToBot(bot, to, message, mode).pipe(
+      Effect.flip,
+      Effect.map((error) => assert.match((error as { readonly message: string }).message, why)),
+    ),
+  );
 
 export const createsBots = (...bots: ReadonlyArray<ThreadId>): ReadonlyArray<Steps> =>
   bots.map((bot) => Story.when(Thread.create(bot, { title: bot, bot: true })));

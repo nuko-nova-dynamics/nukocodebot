@@ -195,6 +195,7 @@ describe("nukoSendGroupMessage", () => {
         });
         const result = yield* nukoSendGroupMessage({
           group: "Life chat",
+          mode: "steer",
           members: [{ bot: "Acme" }, { bot: "Acme Web" }],
           message: "Sunday lunch at 1pm?",
           clientRequestId: "x".repeat(256),
@@ -299,6 +300,7 @@ describe("nukoSendGroupMessage", () => {
 
         const result = yield* nukoSendGroupMessage({
           group: "Life chat",
+          mode: "steer",
           message: "1pm works great!",
         }).pipe(Effect.provide(layer));
 
@@ -363,6 +365,7 @@ describe("nukoSendGroupMessage", () => {
 
       const result = yield* nukoSendGroupMessage({
         group: "Life chat",
+        mode: "steer",
         message: "Replying back!",
       }).pipe(Effect.provide(layer));
 
@@ -411,6 +414,7 @@ describe("nukoSendGroupMessage", () => {
 
       const result = yield* nukoSendGroupMessage({
         group: "Life chat",
+        mode: "steer",
         message: "@Nico can you confirm the restaurant?",
       }).pipe(Effect.provide(layer));
 
@@ -489,6 +493,7 @@ describe("nukoSendGroupMessage", () => {
 
         const result = yield* nukoSendGroupMessage({
           group: "Life chat",
+          mode: "steer",
           message: "Sounds good!",
         }).pipe(Effect.provide(layer));
 

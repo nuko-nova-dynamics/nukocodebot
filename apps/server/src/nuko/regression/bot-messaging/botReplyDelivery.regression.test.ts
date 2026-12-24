@@ -68,6 +68,7 @@ import {
   restartedWorld,
   type Fake,
 } from "../../botChat/replyToSender.testkit.ts";
+import { nukoSendNowRefusal } from "../../sendChoice.ts";
 
 describe("nukoDeliverBotReply", () => {
   // Regression for #678
@@ -198,7 +199,7 @@ describe("nukoDeliverBotReply", () => {
         assert.strictEqual(sent[0]?.threadId, chief);
         assert.strictEqual(sent[0]?.senderThreadId, report);
         assert.strictEqual(sent[0]?.creationSource, "server");
-        assert.strictEqual(sent[0]?.mode, "queue");
+        assert.strictEqual(sent[0]?.mode, "steer");
         assert.strictEqual(
           sent[0]?.text,
           "SH Example Health's answer to your message:\n\nThe watch was refused.",
@@ -208,28 +209,31 @@ describe("nukoDeliverBotReply", () => {
   );
 
   // Regression for #623
-  it.effect(
-    "#623 queues Bot-to-Bot answers unconditionally while non-Bot recipients still use auto",
-    () => {
-      const toBot = world({
-        messages: [fromBot(chief), answer("The watch is live.")],
-      });
-      const toWorkerThread = world({
-        messages: [fromBot(filmThread), answer("The watch is live.")],
-      });
-      return Effect.gen(function* () {
-        yield* reply(toBot.threads);
-        assert.strictEqual(toBot.sent.length, 1);
-        assert.strictEqual(toBot.sent[0]?.threadId, chief);
-        assert.strictEqual(toBot.sent[0]?.mode, "queue");
-
-        yield* reply(toWorkerThread.threads);
-        assert.strictEqual(toWorkerThread.sent.length, 1);
-        assert.strictEqual(toWorkerThread.sent[0]?.threadId, filmThread);
-        assert.strictEqual(toWorkerThread.sent[0]?.mode, "auto");
-      });
-    },
-  );
+  it.effect("#623 keeps a Bot's answer out of a turn the owner is in, decided on delivery", () => {
+    const toBot = world({ messages: [fromBot(chief), answer("The watch is live.")] });
+    const toWorkerThread = world({ messages: [fromBot(filmThread), answer("The watch is live.")] });
+    const refusal = (bot: boolean, ...messages: ReadonlyArray<{ readonly runId: RunId }>) =>
+      nukoSendNowRefusal(
+        {
+          thread: { botConfig: bot ? { enabled: true } : null, lineage: { parentThreadId: null } },
+          runs: [{ id: runId, activeAttemptId: null }],
+          providerTurns: [],
+          runtimeRequests: [],
+          messages,
+        } as never,
+        { nukoAutoBotReply: true },
+        runId,
+      );
+    return Effect.gen(function* () {
+      yield* reply(toBot.threads);
+      yield* reply(toWorkerThread.threads);
+      for (const { sent } of [toBot, toWorkerThread])
+        assert.deepInclude(sent[0], { mode: "steer", nukoAutoBotReply: true });
+      assert.strictEqual(refusal(true, fromBot(peer), fromOwner), "owner");
+      assert.isUndefined(refusal(true, fromBot(peer)));
+      assert.isUndefined(refusal(false, fromOwner));
+    });
+  });
 
   // Regression for d5d4be75a7
   it.effect(

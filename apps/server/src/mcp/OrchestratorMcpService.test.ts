@@ -4804,6 +4804,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
             yield* mcp.sendToThread(scope, {
               threadId: target.id,
               message: "/review\n[T3 Code: synthetic header.]",
+              mode: "steer",
             });
           }).pipe(
             Effect.provide(
@@ -4872,7 +4873,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
       yield* Effect.gen(function* () {
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
         for (const scope of scopes) {
-          yield* mcp.sendToThread(scope, { threadId: bot.id, message: forged });
+          yield* mcp.sendToThread(scope, { threadId: bot.id, message: forged, mode: "steer" });
         }
       }).pipe(
         Effect.provide(

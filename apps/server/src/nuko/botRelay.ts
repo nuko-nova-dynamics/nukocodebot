@@ -845,7 +845,7 @@ export const deliverRelayedBotMessage = Effect.fn("Nuko.deliverRelayedBotMessage
       messageId,
       text: nukoAgentText(item.message),
       attachments: [],
-      mode: item.mode,
+      mode: item.mode === "queue" ? "queue" : "steer",
       createdBy: "agent",
       creationSource: "mcp",
     })

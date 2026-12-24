@@ -154,6 +154,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts"; // nuko:
 import { nukoActiveRunActivity } from "../nuko/workerStallWatch.ts"; // nuko:
+import { nukoDeliveryNote, nukoSendChoice } from "../nuko/sendChoice.ts"; // nuko:
 import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -321,7 +322,7 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
     case "ThreadManagementNoSteerableRunError":
       return failure(
         "thread_not_sendable",
-        `${error.message} Send with mode: "auto" or "queue" to start a new turn there.`,
+        `${error.message} Send with mode: "steer" or "queue" to start a new turn there.`, // nuko:
       );
     case "ThreadManagementRunOutputRejectedError":
       return failure("invalid_request", error.message);
@@ -4435,7 +4436,7 @@ const make = Effect.gen(function* () {
           }
         }
 
-        const mode = input.mode ?? "auto";
+        const mode = yield* nukoSendChoice(scope, input.mode); // nuko:
         const key = yield* requestKey(input.clientRequestId);
         const messageId = stableOperationMessageId({
           scope,
@@ -4525,6 +4526,7 @@ const make = Effect.gen(function* () {
             : { taskId: result.run.delegatedTaskId }),
           status: result.run.status,
           delivery: result.delivery,
+          happened: nukoDeliveryNote(result.delivery, result.run), // nuko:
           ...(result.read === undefined ? {} : { read: result.read }),
         } satisfies OrchestratorMcpThreadSendResult;
       },

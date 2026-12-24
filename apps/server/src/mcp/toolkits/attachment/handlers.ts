@@ -1,4 +1,5 @@
 import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
+import { NUKO_ALREADY_SENT, nukoDeliveryNote, nukoSendChoice } from "../../../nuko/sendChoice.ts"; // nuko:
 import { type ChatAttachment, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Digest from "effect/crypto/Digest";
@@ -132,6 +133,7 @@ export const layer = McpToolAccess.toLayer(
                 code: "invalid_request",
                 message: "Unarchive the target thread before sending attachments.",
               });
+            const mode = yield* nukoSendChoice(scope, input.mode); // nuko:
             const attachments = yield* resolveAttachmentReferences(
               input.attachments,
               projection.messages.flatMap((message) => message.attachments),
@@ -159,7 +161,7 @@ export const layer = McpToolAccess.toLayer(
                 projection.thread,
               )), // nuko:
               attachments,
-              mode: "auto",
+              mode, // nuko:
               createdBy: "agent",
               creationSource: "mcp",
             }).pipe(
@@ -187,6 +189,10 @@ export const layer = McpToolAccess.toLayer(
               messageId,
               runId: result.run.id,
               status: result.run.status,
+              happened:
+                "delivery" in result
+                  ? nukoDeliveryNote(result.delivery, result.run)
+                  : NUKO_ALREADY_SENT, // nuko:
             };
           }),
       ),

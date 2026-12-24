@@ -262,6 +262,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         // 1. Nico on env-home starts "Ops chat" with local Acme and remote Acme on env-mac.
         const opener = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops chat",
           members: [{ bot: "Acme" }, { bot: "Acme Web" }],
           message: "Who can check the webhook deploy?",
@@ -312,6 +313,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         const [churchExit, acmeWebExit] = yield* Effect.all(
           [
             nukoSendGroupMessage({
+              mode: "steer",
               group: "Ops chat",
               message: churchText,
               ifLatestMessageId: opener.messageId,
@@ -324,6 +326,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               Effect.exit,
             ),
             nukoSendGroupMessage({
+              mode: "steer",
               group: "Ops chat",
               message: acmeWebText,
               ifLatestMessageId: opener.messageId,
@@ -373,6 +376,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // 3. After seeing the winner's reply, the loser can intentionally reply with the new ifLatestMessageId.
         const loserReply = Exit.isFailure(acmeWebExit)
           ? nukoSendGroupMessage({
+              mode: "steer",
               group: "Ops chat",
               message: "Got it, standing by.",
               ifLatestMessageId: winner.messageId,
@@ -384,6 +388,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               ),
             )
           : nukoSendGroupMessage({
+              mode: "steer",
               group: "Ops chat",
               message: "Got it, standing by.",
               ifLatestMessageId: winner.messageId,
@@ -438,7 +443,11 @@ describe("Bot chat compare-and-swap (B2)", () => {
         }
         const [legacyChurch, legacyAcmeWeb] = yield* Effect.all(
           [
-            nukoSendGroupMessage({ group: "Legacy Ops", message: "Acme legacy reply" }).pipe(
+            nukoSendGroupMessage({
+              mode: "steer",
+              group: "Legacy Ops",
+              message: "Acme legacy reply",
+            }).pipe(
               Effect.provide(homeLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
@@ -446,7 +455,11 @@ describe("Bot chat compare-and-swap (B2)", () => {
               ),
               Effect.exit,
             ),
-            nukoSendGroupMessage({ group: "Legacy Ops", message: "Acme Web legacy reply" }).pipe(
+            nukoSendGroupMessage({
+              mode: "steer",
+              group: "Legacy Ops",
+              message: "Acme Web legacy reply",
+            }).pipe(
               Effect.provide(macLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
@@ -661,6 +674,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         // 1. Nico opens "Ops" with Acme and pre-B2 peer Acme (S6 fallback succeeds).
         const opener = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops",
           members: [{ bot: "Acme" }, { bot: "Acme Web" }],
           message: "Initial opener",
@@ -676,6 +690,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         // 2. S9: Nico can immediately send a guarded follow-up using opener.messageId without re-listing members.
         const openerFollowUp = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops",
           message: "Opener follow-up",
           ifLatestMessageId: opener.messageId,
@@ -754,6 +769,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         const crossed = [openerFollowUp.messageId];
         for (const n of [2, 3, 4, 5, 6]) {
           const post = yield* nukoSendGroupMessage({
+            mode: "steer",
             group: "Ops",
             message: `Opener follow-up ${n}`,
             ifLatestMessageId: crossed.at(-1)!,
@@ -771,6 +787,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // An explicit precondition on the opener still refuses to cross the newer follow-up.
         const staleConflict = yield* Effect.flip(
           nukoSendGroupMessage({
+            mode: "steer",
             group: "Ops",
             message: "Claiming the opener",
             ifLatestMessageId: opener.messageId,
@@ -786,6 +803,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // Helper from the unrelated passive update (S4), and lists every follow-up it crossed.
         localDeliveries.length = 0;
         const unguarded = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops",
           message: "Replying to opener",
         }).pipe(
@@ -805,6 +823,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
       const runSend = (bot: string, remote: boolean) =>
         nukoSendToBot({
+          mode: "steer",
           bot,
           message: "Taking this task.",
           ifLatestMessageId: "m-42",
@@ -1014,6 +1033,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         );
 
         const firstAttempt = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops",
           message: "I will handle it.",
           clientRequestId: "acme-ack-req-1",
@@ -1051,6 +1071,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // Retrying with the same clientRequestId replays the committed head and reuses the exact
         // same deliveryId so the linked peer deduplicates if it already stored the first delivery.
         const retryAttempt = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops",
           message: "I will handle it.",
           clientRequestId: "acme-ack-req-1",
@@ -1243,6 +1264,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         // 1) Guarded reply with remote messageId routes to `conv-remote-ops` on `mac` (not local).
         const ok = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops",
           message: "Replying to remote Ops",
           ifLatestMessageId: "grpmsg_remote_1",
@@ -1262,6 +1284,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // 2) Unresolved ifLatestMessageId is rejected WITHOUT suggesting `grpmsg_local_head`.
         const unresolved = yield* Effect.flip(
           nukoSendGroupMessage({
+            mode: "steer",
             group: "Ops",
             message: "Replying to unknown ID",
             ifLatestMessageId: "grpmsg_does_not_exist",
@@ -1281,6 +1304,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         peerCasNotFound = true;
         const preB2 = yield* Effect.flip(
           nukoSendGroupMessage({
+            mode: "steer",
             group: "Ops",
             message: "Another reply",
             ifLatestMessageId: "grpmsg_remote_1",
@@ -1642,6 +1666,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         // Guarded reply to conv-intended MUST succeed and deliver to Nico (not get hijacked by conv-other-ops).
         const sent = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops",
           message: "Deploy looks good.",
           ifLatestMessageId: "grpmsg_intended_1",
@@ -1658,6 +1683,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // Remote newer_message whose quoted chat text contains "Unknown tool" MUST remain newer_message.
         const quotedConflict = yield* Effect.flip(
           nukoSendGroupMessage({
+            mode: "steer",
             group: "Ops",
             message: "Checking remote logs",
             ifLatestMessageId: "grpmsg_remote_quote",
@@ -1781,6 +1807,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         );
 
         const steerReply = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops",
           message: "Got it, thanks.",
           ifLatestMessageId: "grpmsg_other_steered",
@@ -1799,6 +1826,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // Retrying the exact same clientRequestId in a later ordinary turn (where Helper would
         // otherwise be selected for wake) MUST deduplicate against Helper's passive record and NOT wake Helper.
         const retryInOrdinaryTurn = yield* nukoSendGroupMessage({
+          mode: "steer",
           group: "Ops",
           message: "Got it, thanks.",
           ifLatestMessageId: "grpmsg_other_steered",

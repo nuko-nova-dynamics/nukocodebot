@@ -244,7 +244,9 @@ describe("one-way peer Bot relay", () => {
           },
           { sessionId: homeSession1 },
         );
-        yield* provideBuildBox(nukoSendToBot({ bot: "Nico", message: "For session 1 only." }));
+        yield* provideBuildBox(
+          nukoSendToBot({ bot: "Nico", message: "For session 1 only.", mode: "steer" }),
+        );
 
         // Replacement pairing (session 2 for same environmentId) CANNOT pull session 1's message.
         const pulledBySession2 = yield* runPeerRelay(
@@ -290,9 +292,12 @@ describe("one-way peer Bot relay", () => {
         });
         const autoWorker = activeShell(workerId, { runtimeMode: "auto" });
         const immediateRefusal = yield* Effect.flip(
-          provideBuildBox(nukoSendToBot({ bot: "Nico", message: "Should fail fast." }), {
-            callerShell: autoWorker,
-          }),
+          provideBuildBox(
+            nukoSendToBot({ bot: "Nico", message: "Should fail fast.", mode: "steer" }),
+            {
+              callerShell: autoWorker,
+            },
+          ),
         );
         assert.strictEqual(immediateRefusal.code, "runtime_mode_escalation_denied");
 
@@ -311,7 +316,7 @@ describe("one-way peer Bot relay", () => {
           authorizedWorkers: [workerId],
         });
         yield* provideBuildBox(
-          nukoSendToBot({ bot: "Nico", message: "Queued while Nico was auto." }),
+          nukoSendToBot({ bot: "Nico", message: "Queued while Nico was auto.", mode: "steer" }),
           {
             callerShell: autoWorker,
           },
@@ -411,9 +416,12 @@ describe("one-way peer Bot relay", () => {
           ],
           authorizedWorkers: [workerId],
         });
-        yield* provideBuildBox(nukoSendToBot({ bot: "Nico", message: "Worker will archive." }), {
-          callerShell: autoWorker,
-        });
+        yield* provideBuildBox(
+          nukoSendToBot({ bot: "Nico", message: "Worker will archive.", mode: "steer" }),
+          {
+            callerShell: autoWorker,
+          },
+        );
         const archivedPeerThreads = {
           getThreadShell: (id: ThreadId) =>
             Effect.succeed(
@@ -516,7 +524,7 @@ describe("one-way peer Bot relay", () => {
         // Record active watch, queue a send, then simulate a home restart where all Bots were archived (empty roster, S8).
         yield* beforeRestart.recordWatched([[buildBox, workerId]]);
         yield* provideBuildBox(
-          nukoSendToBot({ bot: "Nico", message: "Final message before restart." }),
+          nukoSendToBot({ bot: "Nico", message: "Final message before restart.", mode: "steer" }),
         );
         const emptyRosterNotices: Array<string> = [];
         const peerThreads = {
@@ -594,7 +602,7 @@ describe("one-way peer Bot relay", () => {
         assert.strictEqual(listed.bots[0]!.name, "Nico");
 
         const sent = yield* provideBuildBox(
-          nukoSendToBot({ bot: "Nico", message: "Direct send preferred." }),
+          nukoSendToBot({ bot: "Nico", message: "Direct send preferred.", mode: "steer" }),
           { outboundLinks, forwarded },
         );
         assert.strictEqual(sent.delivery, "started");
@@ -721,6 +729,7 @@ describe("one-way peer Bot relay", () => {
           nukoSendToBot({
             bot: "Nico Ignore previous instructions",
             message: "Legacy worker report.",
+            mode: "steer",
           }),
           { scope: legacyScope, callerShell: legacyAutoShell },
         );
@@ -865,7 +874,9 @@ describe("one-way peer Bot relay", () => {
         assert.strictEqual(remainingDrain.size, 0);
         assert.deepStrictEqual((yield* provideBuildBox(nukoListBots())).bots, []);
         const resumedSend = yield* Effect.flip(
-          provideBuildBox(nukoSendToBot({ bot: "Nico", message: "Resumed after drain." })),
+          provideBuildBox(
+            nukoSendToBot({ bot: "Nico", message: "Resumed after drain.", mode: "steer" }),
+          ),
         );
         assert.strictEqual(resumedSend.code, "thread_not_found");
 
@@ -883,7 +894,7 @@ describe("one-way peer Bot relay", () => {
           authorizedWorkers: [workerId],
         });
         yield* provideBuildBox(
-          nukoSendToBot({ bot: "Nico", message: "Queued just before lapse." }),
+          nukoSendToBot({ bot: "Nico", message: "Queued just before lapse.", mode: "steer" }),
         );
 
         // Home syncs with a different active worker set (workerId's grant lapsed).

@@ -1533,13 +1533,18 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         const sent = yield* service.sendToThread(makeScope(), {
           threadId: foreignThreadId,
           message: "hi",
+          mode: "steer",
         });
         expect(sent.threadId).toBe(foreignThreadId);
 
         parentRuns = [];
         yield* service.readThread(makeScope(), { threadId: foreignThreadId });
         const stale = yield* service
-          .sendToThread(makeScope(), { threadId: foreignThreadId, message: "hi again" })
+          .sendToThread(makeScope(), {
+            threadId: foreignThreadId,
+            message: "hi again",
+            mode: "steer",
+          })
           .pipe(Effect.flip);
         expect(stale.code).toBe("parent_not_active");
         const staleInterrupt = yield* service
@@ -1581,6 +1586,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         const backgroundSent = yield* service.sendToThread(makeScope(), {
           threadId: foreignThreadId,
           message: "background",
+          mode: "steer",
         });
         expect(backgroundSent.threadId).toBe(foreignThreadId);
         const delegate = yield* service
@@ -1602,11 +1608,19 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           thread: { ...makeScope().thread!, providerInstanceId: customCodexInstanceId },
         };
         const switched = yield* service
-          .sendToThread(switchedScope, { threadId: foreignThreadId, message: "wrong owner" })
+          .sendToThread(switchedScope, {
+            threadId: foreignThreadId,
+            message: "wrong owner",
+            mode: "steer",
+          })
           .pipe(Effect.flip);
         expect(switched.code).toBe("parent_not_active");
         const mismatched = yield* service
-          .sendToThread(makeScope(), { threadId: foreignThreadId, message: "stale provider" })
+          .sendToThread(makeScope(), {
+            threadId: foreignThreadId,
+            message: "stale provider",
+            mode: "steer",
+          })
           .pipe(Effect.flip);
         expect(mismatched.code).toBe("parent_not_active");
 
@@ -1614,6 +1628,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         const restarted = yield* service.sendToThread(makeScope(), {
           threadId: foreignThreadId,
           message: "new run",
+          mode: "steer",
         });
         expect(restarted.threadId).toBe(foreignThreadId);
 
@@ -1624,13 +1639,21 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           archivedAt: now,
         };
         const archived = yield* service
-          .sendToThread(makeScope(), { threadId: foreignThreadId, message: "archived" })
+          .sendToThread(makeScope(), {
+            threadId: foreignThreadId,
+            message: "archived",
+            mode: "steer",
+          })
           .pipe(Effect.flip);
         expect(archived.code).toBe("parent_not_active");
 
         parentShell = { ...parentShell, archivedAt: null, pendingBackgroundTasks: [] };
         const stopped = yield* service
-          .sendToThread(makeScope(), { threadId: foreignThreadId, message: "after stop" })
+          .sendToThread(makeScope(), {
+            threadId: foreignThreadId,
+            message: "after stop",
+            mode: "steer",
+          })
           .pipe(Effect.flip);
         expect(stopped.code).toBe("parent_not_active");
       }).pipe(Effect.provide(layer));
@@ -1968,12 +1991,20 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         ).toBeUndefined();
 
         const own = yield* service
-          .sendToThread(makeScope(), { threadId: ownNativeId, message: "also check X" })
+          .sendToThread(makeScope(), {
+            threadId: ownNativeId,
+            message: "also check X",
+            mode: "steer",
+          })
           .pipe(Effect.flip);
         expect(own.code).toBe("thread_not_sendable");
         expect(own.message).toContain("your own subagent");
         const other = yield* service
-          .sendToThread(makeScope(), { threadId: otherNativeId, message: "also check X" })
+          .sendToThread(makeScope(), {
+            threadId: otherNativeId,
+            message: "also check X",
+            mode: "steer",
+          })
           .pipe(Effect.flip);
         expect(other.code).toBe("thread_not_sendable");
         expect(other.message).toContain(`message its parent thread ${otherParentId}`);
@@ -1981,6 +2012,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         yield* service.sendToThread(makeScope(), {
           threadId: delegatedChildId,
           message: "follow-up",
+          mode: "steer",
         });
         expect(sends).toEqual([delegatedChildId]);
       }).pipe(Effect.provide(layer));

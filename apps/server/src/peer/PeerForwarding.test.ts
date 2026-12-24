@@ -650,6 +650,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
         environmentId: box.environmentId,
         threadId: boxThread,
         message: "Carry on there.",
+        mode: "steer",
         clientRequestId: "send-1",
       });
       expect(sent.isError).toBe(false);
@@ -667,6 +668,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
         environmentId: box.environmentId,
         threadId: boxThread,
         message: "Change course.",
+        mode: "steer",
       });
       expect(failureOf(planned)).toMatchObject({ code: "interaction_mode_escalation_denied" });
       expect((yield* Ref.get(seen)).sends).toHaveLength(1);
@@ -796,6 +798,7 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
           environmentId: box.environmentId,
           threadId: boxThread,
           message: "Once.",
+          mode: "queue",
           clientRequestId,
         });
       yield* send("thread:laptop-full", "same-key");
@@ -1008,7 +1011,12 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
         ["t3_thread_wait", { environmentId: box.environmentId, threadId: boxThread }],
         [
           "t3_thread_send",
-          { environmentId: box.environmentId, threadId: boxThread, message: "Carry on there." },
+          {
+            environmentId: box.environmentId,
+            threadId: boxThread,
+            message: "Carry on there.",
+            mode: "steer",
+          },
         ],
         [
           "t3_thread_organize",
@@ -1036,7 +1044,12 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
         ["t3_thread_read", { environmentId: box.environmentId, threadId: boxThread }],
         [
           "t3_thread_send",
-          { environmentId: box.environmentId, threadId: boxThread, message: "From the desk." },
+          {
+            environmentId: box.environmentId,
+            threadId: boxThread,
+            message: "From the desk.",
+            mode: "steer",
+          },
         ],
         [
           "t3_thread_launch",

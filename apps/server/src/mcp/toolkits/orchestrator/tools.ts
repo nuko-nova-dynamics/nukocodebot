@@ -297,7 +297,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: read between tool calls. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. In your reply, name it as its `link` verbatim.",
+    "Message a thread whose modes are within yours; if `readOnly`, message its parent. Choose `mode`. `steer`: send now, starting an idle thread or read by the running turn between tool calls; for answers, corrections and stops. `queue`: a turn of its own after the current one; for separate work. `restart`: interrupt, restart. `happened` says what became of it. A send to a finished child thread starts a new task; returns its `taskId`. In your reply, name it as its `link` verbatim.", // nuko:
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

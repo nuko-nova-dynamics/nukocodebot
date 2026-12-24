@@ -27,6 +27,7 @@ import {
 import { nukoBotThreadReadParams } from "../nuko/botThreadRead.ts"; // nuko:
 import { nukoGuardAlreadyHandledLaunch } from "../nuko/alreadyHandled/hooks.ts"; // nuko:
 import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
+import { nukoSendChoice } from "../nuko/sendChoice.ts"; // nuko:
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -552,6 +553,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
+        if (name === "t3_thread_send")
+          yield* nukoSendChoice(scope, (params as { readonly mode?: "auto" }).mode); // nuko:
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         const launchReplayKey =
           name === "t3_thread_launch" &&
