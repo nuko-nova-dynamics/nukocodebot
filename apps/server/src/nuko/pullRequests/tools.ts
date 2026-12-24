@@ -20,7 +20,7 @@ import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
-import { type MergeTaskGrant, nukoMergeGate } from "./mergeGate.ts";
+import { type MergeTaskGrant, nukoMergeGate, OWNER_ONLY_EFFECTS } from "./mergeGate.ts";
 import { mergeRecheck } from "./recheck.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 
@@ -84,9 +84,10 @@ const MergeCheckParameters = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId).annotate({
     description: "That worker's linked machine environmentId, when it ran on another machine.",
   }),
-  changesDonorCostOrGivingSwitch: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "Whether it changes what donors pay or turns giving on or off, read from the diff or asked of the worker, never assumed. Needed when work {{owner}} asked for touches giving, money, refund or donor files. true goes to {{owner}}.",
+  ownerOnlyEffects: Schema.optional(
+    Schema.Array(Schema.Literals(["none", ...OWNER_ONLY_EFFECTS])).check(Schema.isMaxLength(7)),
+  ).annotate({
+    description: `What merging or releasing it does that only {{owner}} decides, or ["none"]. Needed for all work {{owner}} asked for. Go by the worker's report, and read the diff only when the report leaves it open. A destructive database change deletes data. Code that handles payments, or a sign-in change that leaves who has access as it is, is none of these.`,
   }),
   bugFix: Schema.optional(
     Schema.Struct({
@@ -106,7 +107,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Giving, money, refund or donor code merges too when {{owner}} asked for the work, unless it changes what donors pay or turns giving on or off (changesDonorCostOrGivingSwitch); otherwise it waits. Test files and TLA+ models never count as auth or money. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No.`,
+  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, money or giving, DNS, database schema or production config. In work {{owner}} asked for, those merge too, except what ownerOnlyEffects names, key files, CI workflows, Nuko's safety files, .github/nuko-merge.json and a convex/schema.ts change that does more than add. Test files and TLA+ models never count as auth or money. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -619,7 +620,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     openShould: input.openShould,
     proof: input.proof,
     ...(input.verifiedFlake === undefined ? {} : { verifiedFlake: input.verifiedFlake }),
-    changesDonorCostOrGivingSwitch: input.changesDonorCostOrGivingSwitch,
+    ownerOnlyEffects: input.ownerOnlyEffects,
     ...(taskGrant === undefined ? {} : { taskGrant }),
   });
   return {
@@ -649,9 +650,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
               ? " Then release it the project's usual way without asking: deploy it to production, publish it by OTA, or submit a store build when an OTA cannot carry it. Your reply to whoever reported the bug still waits for {{their}} Send, and changes to accounts, billing, DNS, payment settings or database migrations still wait for {{them}}."
               : ""
           } Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.${
-            gate.orderedGiving === true
-              ? " It touches giving or money code, so tell {{owner}} afterwards in plain words what changed."
-              : ""
+            gate.released === undefined
+              ? ""
+              : ` It touches ${gate.released.join(", ")}, so tell {{owner}} afterwards in plain words what changed.`
           }`,
         )
       : gate.toFix !== undefined

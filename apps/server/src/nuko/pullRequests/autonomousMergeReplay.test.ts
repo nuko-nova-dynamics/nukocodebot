@@ -55,6 +55,7 @@ const baseGate = (overrides: Partial<MergeGateInput> = {}): MergeGateInput => ({
     screenshots: [],
   },
   taskGrant: OWNER_GRANT,
+  ownerOnlyEffects: ["none"],
   ...overrides,
 });
 
@@ -178,6 +179,8 @@ export default defineSchema({
       "note: v.optional(v.string()),\n    ...auditFields",
     );
     expect(classifyConvexSchemaDiff(donations, noted)).toBe("unsafe");
+    expect(classifyConvexSchemaDiff(donations, noted, true)).toBe("additive");
+    expect(classifyConvexSchemaDiff(noted, donations, true)).toBe("unsafe");
   });
 
   it("holds a new index on a table whose index names cannot be read", () => {
@@ -376,6 +379,7 @@ type CardDisposition =
   | "non_pr_merge_card"
   | "already_fixed_prior"
   | "removed_by_pr1_pr2"
+  | "released_in_approved_job"
   | "kept_gated_risky";
 
 interface CorpusCard {
@@ -400,11 +404,11 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 5,
     bot: "Nico",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [{ path: "apps/server/src/auth/mcpSignIn.ts", additions: 30, deletions: 8 }],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   { id: 6, bot: "Nico", disposition: "already_fixed_prior" },
   { id: 7, bot: "Nico", disposition: "already_fixed_prior" },
@@ -414,21 +418,21 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 11,
     bot: "Nico",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [{ path: "apps/server/src/persistence/Migrations.ts", additions: 18, deletions: 4 }],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   { id: 12, bot: "Acme", disposition: "non_pr_merge_card" },
   {
     id: 13,
     bot: "Nico",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [{ path: "apps/server/src/persistence/Migrations.ts", additions: 90, deletions: 20 }],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 14,
@@ -534,7 +538,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 25,
     bot: "Nico",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [
         {
@@ -544,23 +548,23 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
         },
       ],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   { id: 26, bot: "Nico", disposition: "non_pr_merge_card" },
   { id: 27, bot: "Acme", disposition: "non_pr_merge_card" },
   {
     id: 28,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [{ path: "convex/training/payments.ts", additions: 15, deletions: 3 }],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 29,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [
         { path: "mobile/app.config.ts", additions: 8, deletions: 1 },
@@ -569,17 +573,17 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
       changedFiles: 2,
       bodyVisualProofs: [SHOT_UUID],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   { id: 30, bot: "Acme", disposition: "already_fixed_prior" },
   {
     id: 31,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [{ path: "workers/video-gate/wrangler.toml", additions: 3, deletions: 1 }],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 32,
@@ -616,28 +620,28 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 34,
     bot: "Nico",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [{ path: "apps/server/src/mcp/McpToolAccess.ts", additions: 14, deletions: 2 }],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 35,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [{ path: "convex/training/payments.ts", additions: 8, deletions: 2 }],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   { id: 36, bot: "Acme", disposition: "already_fixed_prior" },
   {
     id: 37,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 12, deletions: 2 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 38,
@@ -681,7 +685,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 41,
     bot: "Nico",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [
         {
@@ -694,7 +698,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
       repositoryHasCi: false,
       localChecksPolicy: ReadOutcome.absent,
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 42,
@@ -726,16 +730,16 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 45,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 20, deletions: 4 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 46,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({ files: [{ path: "convex/crm/oauth.ts", additions: 18, deletions: 6 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 47,
@@ -840,34 +844,34 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 62,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 25, deletions: 4 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 63,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 10, deletions: 2 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 64,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [{ path: "workers/video-gate/wrangler.toml", additions: 12, deletions: 0 }],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 65,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "released_in_approved_job",
     gateCase: baseGate({
       files: [{ path: "media/deploy/acme-media.env.example", additions: 4, deletions: 0 }],
     }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 66,
@@ -1030,11 +1034,12 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       non_pr_merge_card: 0,
       already_fixed_prior: 0,
       removed_by_pr1_pr2: 0,
+      released_in_approved_job: 0,
       kept_gated_risky: 0,
     };
     for (const card of DEC_5_TO_9_CORPUS) {
       counts[card.disposition] += 1;
-      if (card.disposition === "removed_by_pr1_pr2" || card.disposition === "kept_gated_risky") {
+      if (card.disposition !== "non_pr_merge_card" && card.disposition !== "already_fixed_prior") {
         expect(
           card.gateCase !== undefined || card.askAllowedCase !== undefined,
           `card ${card.id} must have a real production fixture`,
@@ -1094,15 +1099,20 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       non_pr_merge_card: 16,
       already_fixed_prior: 10,
       removed_by_pr1_pr2: 13,
-      kept_gated_risky: 41,
+      released_in_approved_job: 17,
+      kept_gated_risky: 24,
     });
   });
 
   it("enforces fail-closed invariants for release-consumed .env.example, no-CI test pinning, and grants", () => {
-    // Release-consumed root .env.example stays gated.
+    // Release-consumed root .env.example stays gated outside an approved job.
     expect(
-      nukoMergeGate(baseGate({ files: [{ path: ".env.example", additions: 2, deletions: 1 }] }))
-        .autoMerge,
+      nukoMergeGate(
+        baseGate({
+          files: [{ path: ".env.example", additions: 2, deletions: 1 }],
+          taskGrant: undefined,
+        }),
+      ).autoMerge,
     ).toBe(false);
 
     // Comment-only convex/schema.ts auto-merges cleanly.
@@ -1230,7 +1240,7 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       ).autoMerge,
     ).toBe(false);
 
-    // Unrequested, withheld, auth-dir migration, destructive schema, and ungranted additive schema stay gated.
+    // Unrequested, withheld, ungranted auth-dir migration, destructive schema, and ungranted additive schema stay gated.
     expect(
       nukoMergeGate(
         baseGate({
@@ -1251,6 +1261,7 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       nukoMergeGate(
         baseGate({
           files: [{ path: "apps/server/src/auth/authMigration.ts", additions: 5, deletions: 1 }],
+          taskGrant: undefined,
         }),
       ).autoMerge,
     ).toBe(false);
@@ -1531,7 +1542,7 @@ it.effect(
 
         const addedTableSchema = BASE_CONVEX_SCHEMA.replace(
           "});",
-          `  panelPrefs: defineTable({ userId: v.string() }).index("by_user", ["userId"]),\n});`,
+          `  pledgePrefs: defineTable({ userId: v.string() }).index("by_user", ["userId"]),\n});`,
         );
         const result = yield* nukoBotMergeCheckAction({
           pullRequestUrl: "https://github.com/nuko-nova-dynamics/example-church-website/pull/390",
@@ -1541,6 +1552,7 @@ it.effect(
           reviewRound: 2,
           openBlockers: 0,
           openShould: 0,
+          ownerOnlyEffects: ["none"],
           workerThreadId: WORKER_ID,
           proof: {
             checks: [{ name: "vp test run (7,218 tests)", result: "passed" }],

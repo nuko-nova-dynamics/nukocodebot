@@ -13,6 +13,16 @@ export interface ReportedCheck {
 
 const NOT_A_RESULT = new Set(["skipped", "neutral"]);
 
+const resultsInRun = (check: ReportedCheck, checks: ReadonlyArray<ReportedCheck>): number =>
+  checks.filter(
+    ({ name, outcome, run }) =>
+      name === check.name &&
+      run?.workflow === check.run?.workflow &&
+      run?.event === check.run?.event &&
+      run?.number === check.run?.number &&
+      !NOT_A_RESULT.has(outcome.toLowerCase()),
+  ).length;
+
 const replaces = (newer: ReportedCheck, older: ReportedCheck): boolean =>
   newer.name === older.name &&
   newer.run !== undefined &&
@@ -30,4 +40,8 @@ const replaces = (newer: ReportedCheck, older: ReportedCheck): boolean =>
 export const newestChecks = <Check extends ReportedCheck>(
   checks: ReadonlyArray<Check>,
 ): ReadonlyArray<Check> =>
-  checks.filter((older) => !checks.some((newer) => replaces(newer, older)));
+  checks.filter(
+    (older) =>
+      resultsInRun(older, checks) > 1 ||
+      !checks.some((newer) => replaces(newer, older) && resultsInRun(newer, checks) === 1),
+  );
