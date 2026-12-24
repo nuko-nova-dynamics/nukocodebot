@@ -85,9 +85,7 @@ export const heartbeatNeedsOwner = (
   nukoBotRoster(projections).pipe(
     Effect.flatMap((roster) => {
       const bot = roster.find((candidate) => candidate.id === heartbeat.botThreadId);
-      return bot === undefined
-        ? Effect.succeed(null)
-        : newsIn(sql, { ...heartbeat, bot, roster });
+      return bot === undefined ? Effect.succeed(null) : newsIn(sql, { ...heartbeat, bot, roster });
     }),
     Effect.orElseSucceed(() => null),
   );
