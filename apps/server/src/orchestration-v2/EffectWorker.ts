@@ -863,6 +863,7 @@ export const layerExecutor: Layer.Layer<
           case "nuko.bot-reply": // nuko:
             return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId, {
               quiet: nukoQuiet,
+              // nuko: a turn that did not complete may still be continued.
               look: nukoLookAgain(eventSink, effect, {
                 runId: effect.request.runId,
                 threadId: effect.threadId,
