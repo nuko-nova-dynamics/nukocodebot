@@ -484,6 +484,11 @@ const startedWorker = (sql: SqlClient.SqlClient) => sql`(
   OR (state = 'abandoned' AND skip_reason = ${HANDED_OFF_REASON})
 )`;
 
+export const checkedForOwner = (sql: SqlClient.SqlClient) => sql`(
+  state = 'settled'
+  AND (needs_owner_now = 1 OR (needs_owner_now = 0 AND result_kind = 'attention'))
+)`;
+
 export type OccurrenceState = "launching" | "running" | "settled" | "skipped" | "abandoned";
 export type WakeState = "none" | "pending" | "sent" | "dropped";
 
@@ -600,6 +605,11 @@ const pruneOccurrences = (
       SELECT occurrence_id FROM nuko_routine_runs
       WHERE task_id = ${taskId} AND ${startedWorker(sql)}
       ORDER BY started_at DESC LIMIT 1
+    )
+    AND occurrence_id NOT IN (
+      SELECT occurrence_id FROM nuko_routine_runs
+      WHERE task_id = ${taskId} AND ${checkedForOwner(sql)}
+      ORDER BY settled_at DESC LIMIT 1
     )
     AND occurrence_id NOT IN (
       SELECT run_id FROM nuko_routine_kept_events WHERE run_id IS NOT NULL

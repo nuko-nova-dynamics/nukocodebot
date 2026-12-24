@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { OPEN_WORK_BY_OWNER } from "../openWork/openWorkStore.ts";
+import { checkedForOwner } from "./routineStore.ts";
 
 const WRITE_LAG_MS = 60_000;
 
@@ -27,8 +28,7 @@ export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
   const { bot, roster, taskId, startedAt, checkedAt } = heartbeat;
   const reports = yield* sql<{ readonly at: string | null }>`
     SELECT max(settled_at) AS at FROM nuko_routine_runs
-    WHERE task_id = ${taskId} AND state = 'settled' AND started_at < ${startedAt}
-      AND (needs_owner_now = 1 OR (needs_owner_now = 0 AND result_kind = 'attention'))
+    WHERE task_id = ${taskId} AND started_at < ${startedAt} AND ${checkedForOwner(sql)}
   `;
   const lastCheck = reports[0]?.at ?? null;
   const since = lastCheck === null ? "" : beforeWriteLag(lastCheck);

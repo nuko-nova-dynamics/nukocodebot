@@ -44,7 +44,7 @@ import {
 } from "../openWork/openWorkStore.ts";
 import { type ProjectOpenPullRequest } from "../pullRequests/github.ts";
 import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
-import { findRoutineOwner } from "./routineStore.ts";
+import { findRoutineOwner, insertOccurrence } from "./routineStore.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { RoutineToolkit, routineToolHandlers, routineMemoryCheck } from "./mcp.ts";
 import { botId, makeRoutineWorld, model } from "./RoutineTestkit.ts";
@@ -449,6 +449,19 @@ it.effect("a heartbeat needs Alex now once for a Bot that waits on him with no o
       const [listed] = (yield* routines.list()).routines;
       assert.isTrue(listed!.recentRuns?.[0]?.needsOwnerNow);
 
+      yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
+      yield* TestClock.adjust("1 second");
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* Effect.forEach(Array.from({ length: 100 }), (_, tick) =>
+        insertOccurrence(sql, {
+          occurrenceId: `skipped-${tick}`,
+          taskId: heartbeat.task.id,
+          threadId: null,
+          messageId: null,
+          state: "skipped",
+          startedAt,
+        }),
+      );
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
     }),
