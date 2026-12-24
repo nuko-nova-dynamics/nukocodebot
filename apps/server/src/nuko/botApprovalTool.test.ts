@@ -206,6 +206,20 @@ const makeWorld = (
             .filter((shell) => shell.groupedUnderThreadId === threadId)
             .map((shell) => shell.id),
         ),
+      listApprovalQuestions: () =>
+        Effect.succeed(
+          [...shells.values()].flatMap((shell) =>
+            (shell.botConfig?.approvalQuestions ?? []).map((asked) => ({
+              ...asked,
+              botId: shell.id,
+            })),
+          ),
+        ),
+      getRuntimeRequest: (threadId, requestId) =>
+        Effect.succeed(
+          approvals.get(threadId)?.find(({ request }) => request.id === requestId)
+            ?.request as never,
+        ),
     }),
     Layer.mock(Project.ProjectService)({
       getById: (id) =>
@@ -453,6 +467,38 @@ it.effect("4. once it asks Alex, the request is his: the Bot may decline, never 
       false,
     );
     yield* respond(world, { requestId: "req-push", decision: "decline" });
+    expect(questionsOf(world)).toEqual([]);
+  }),
+);
+
+it.effect("4. a question holds for the worker's next Bot, and closes only with its request", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    const push = command("req-push", "git push origin fix/login");
+    world.pending(workerId, [push], botId);
+    const question = "Push the login fix? Yes / No";
+    const asked = {
+      threadId: workerId,
+      requestId: push.request.id,
+      question,
+      askedAt: DateTime.formatIso(at),
+    };
+    const other = world.shells.get(otherBotId)!;
+    other.botConfig = { ...other.botConfig!, approvalQuestions: [asked] };
+    const listed = yield* world.asBot(nukoApprovalActions.list());
+    expect(listed.approvals[0]).toMatchObject({ decisions: ["decline"], askedOwner: question });
+    const refused = yield* Effect.flip(
+      respond(world, { requestId: "req-push", decision: "accept" }),
+    );
+    expect(refused.message).toContain("can accept it");
+    other.botConfig = { ...other.botConfig!, approvalQuestions: [] };
+    const bot = world.shells.get(botId)!;
+    bot.botConfig = { ...bot.botConfig!, approvalQuestions: [asked] };
+    world.pending(workerId, [push], otherBotId);
+    yield* world.asBot(nukoApprovalActions.list());
+    expect(questionsOf(world)).toEqual([asked]);
+    world.pending(workerId, [command("req-next", "vp test run")], otherBotId);
+    yield* world.asBot(nukoApprovalActions.list());
     expect(questionsOf(world)).toEqual([]);
   }),
 );

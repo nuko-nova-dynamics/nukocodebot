@@ -56,6 +56,7 @@ import {
   nukoSameTools,
   nukoToolsAfterUpdate,
 } from "./botHome.ts";
+import { nukoAsksAbout } from "./approvalQuestions.ts";
 import { nukoBotRoster } from "./botRoster.ts";
 import {
   NukoMemoryReadGoalFields,
@@ -643,8 +644,8 @@ const approvingBot = (command: OrchestrationV2ServerCommand) => {
 };
 
 /**
- * Why a Bot's answer cannot go through now: the worker left it, the Bot is gone, or the Bot asked
- * The owner about this request, which makes accepting it his alone. Null when it can.
+ * Why a Bot's answer cannot go through now: the worker left it, the Bot is gone, or a Bot asked
+ * the owner about this request, which makes accepting it his alone. Null when it can.
  */
 const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
   command: Extract<OrchestrationV2ServerCommand, { readonly type: "runtime-request.respond" }>,
@@ -699,9 +700,6 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
       return `This worker's project is no longer on this Bot's project list, so its secrets approvals cannot be accepted.`;
     }
   }
-  const asked = (bot.botConfig.approvalQuestions ?? []).some(
-    (open) => open.threadId === command.threadId && open.requestId === command.requestId,
-  );
   if (
     isAccept &&
     command.commandId.startsWith(`${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:authority:`) &&
@@ -709,10 +707,15 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
   ) {
     return renderOwnerText("{{Owner}} turned off Acts for me before this approval was accepted.");
   }
-  if (isAccept && asked) {
-    return renderOwnerText(
-      "The Bot asked {{owner}} about this approval, so only {{they}} can accept it.",
-    );
+  if (isAccept) {
+    const questions = yield* projectionStore
+      .listApprovalQuestions()
+      .pipe(Effect.orElseSucceed(() => null));
+    if (questions === null) return unreadable();
+    if (questions.some(nukoAsksAbout(command)))
+      return renderOwnerText(
+        "The Bot asked {{owner}} about this approval, so only {{they}} can accept it.",
+      );
   }
   // the owner's rules may have changed while they were checked: an accept stands only under the set
   // it was decided with. One decided before any rule existed carries no stamp.

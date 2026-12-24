@@ -180,7 +180,7 @@
   "apps/server/src/nuko/botApprovalLock.test.ts": 8,
   "apps/server/src/nuko/botApprovalTool.test.ts": 12,
   "apps/server/src/nuko/botApprovalTool.testkit.ts": 1,
-  "apps/server/src/nuko/botApprovalTool.ts": 27,
+  "apps/server/src/nuko/botApprovalTool.ts": 26,
   "apps/server/src/nuko/botCallsInFlight.testkit.ts": 1,
   "apps/server/src/nuko/botCallsInFlight.ts": 30,
   "apps/server/src/nuko/botChain.test.ts": 11,

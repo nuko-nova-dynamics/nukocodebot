@@ -1,10 +1,15 @@
-import type { NukoApprovalQuestion } from "@t3tools/contracts";
+import type { NukoApprovalQuestion, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 // Every change to a Bot's approval questions reads the list and writes it back whole. One lock in
 // this server keeps two changes at once (two asks, an ask and a clean-up) from losing either.
 const lock = Semaphore.makeUnsafe(1);
+
+export const nukoAsksAbout =
+  (request: { readonly threadId: ThreadId; readonly requestId: RuntimeRequestId }) =>
+  (question: { readonly threadId: ThreadId; readonly requestId: RuntimeRequestId }) =>
+    question.threadId === request.threadId && question.requestId === request.requestId;
 
 /**
  * Reads a Bot's open questions, applies `change`, and writes the result when it differs, all under

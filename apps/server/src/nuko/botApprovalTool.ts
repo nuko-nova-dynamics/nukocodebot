@@ -61,7 +61,7 @@ import {
 } from "./approvalClassifier.ts";
 import { approvalPathIsUnaliased } from "./approvalPathScope.ts";
 import { nukoCachedRuleDecision, type NukoRuleDecision } from "./approvalRules.ts";
-import { nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
+import { nukoAsksAbout, nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
 import {
   collectAttestedTargets,
   evaluateApprovalTaint,
@@ -850,6 +850,11 @@ const changeQuestions = (
 ) =>
   nukoChangeApprovalQuestions(openQuestions(botId), (next) => saveQuestions(botId, next), change);
 
+const questionsOfEveryBot = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  return yield* store.listApprovalQuestions().pipe(Effect.mapError(unreadable));
+});
+
 const firstTask = Effect.fn("Nuko.approvalTask")(function* (worker: OrchestrationV2ThreadShell) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const { messages } = yield* threads
@@ -1208,7 +1213,6 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
       "orchestration_error",
     );
   }
-  const startedAt = DateTime.formatIso(yield* DateTime.now);
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const workerIds = yield* store.listGroupedWorkerIds(botId).pipe(Effect.mapError(unreadable));
@@ -1216,7 +1220,7 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
   const projectIds = yield* localApprovalProjects(config);
   const ownedProjectIds = yield* localOwnedProjects(config);
   const rules = yield* rulesFor(botId);
-  let questions = config?.approvalQuestions ?? [];
+  const questions = yield* questionsOfEveryBot;
   const approvals: Array<Approval> = [];
   const autoApproved: Array<NonNullable<ListResult["autoApproved"]>[number]> = [];
   const random = yield* SecureRandom.SecureRandom;
@@ -1241,12 +1245,8 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
       outsideOnlyTargets,
       rule,
     } of pending) {
-      let asked = questions.find(
-        (open) =>
-          open.environmentId === undefined &&
-          open.threadId === worker!.id &&
-          open.requestId === request.id,
-      );
+      const asksAboutIt = nukoAsksAbout({ threadId: worker!.id, requestId: request.id });
+      let asked = questions.find(asksAboutIt)?.question;
       // An Allow rule answers it here, only where the Bot could answer it itself, and the
       // orchestrator checks the modes and the rule set again under its lock. Anything that stops
       // it leaves the approval listed as before.
@@ -1305,15 +1305,9 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
           ),
           askedAt: DateTime.formatIso(yield* DateTime.now),
         };
-        questions = yield* changeQuestions(botId, (open) =>
+        asked = (yield* changeQuestions(botId, (open) =>
           isOpen(open, request.id) ? open : withQuestion(open, question),
-        );
-        asked = questions.find(
-          (open) =>
-            open.environmentId === undefined &&
-            open.threadId === worker!.id &&
-            open.requestId === request.id,
-        );
+        )).find(asksAboutIt)?.question;
       }
       const command =
         pluginSecrets !== undefined
@@ -1345,22 +1339,25 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
           pluginSecrets === undefined && verdict.kind !== "person" && supportsFeedback(request),
         ...(verdict.kind === "owner" ? { onlyOwner: ownerReason(verdict) } : {}),
         ...(verdict.kind === "person" ? { forOwner: verdict.reason } : {}),
-        ...(asked === undefined ? {} : { askedOwner: asked.question }),
+        ...(asked === undefined ? {} : { askedOwner: asked }),
         ...(outsideOnlyTargets.length === 0 ? {} : { outsideOnlyTargets: [...outsideOnlyTargets] }),
       });
     }
   }
-  // Questions whose approval was answered elsewhere, lapsed, or left this Bot close here.
-  const live = new Set(approvals.map((approval) => `${approval.threadId}\n${approval.requestId}`));
-  // A question asked after this read began is about a request the read may have missed: it stays.
-  yield* changeQuestions(botId, (open) =>
-    open.filter(
-      (question) =>
-        question.environmentId !== undefined ||
-        question.askedAt >= startedAt ||
-        live.has(`${question.threadId}\n${question.requestId}`),
-    ),
+  // A question closes only once its request ended. While that waits, the question keeps it the
+  // owner's, also when the worker has left this Bot.
+  const ended = yield* Effect.filter(
+    (config?.approvalQuestions ?? []).filter((question) => question.environmentId === undefined),
+    (question) =>
+      store.getRuntimeRequest(question.threadId, question.requestId).pipe(
+        Effect.map((request) => request?.status !== "pending"),
+        Effect.orElseSucceed(() => false),
+      ),
   );
+  if (ended.length > 0)
+    yield* changeQuestions(botId, (open) =>
+      open.filter((question) => !ended.some(nukoAsksAbout(question))),
+    );
   return {
     approvals,
     ...(autoApproved.length === 0
@@ -1420,17 +1417,13 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
     input,
   );
   if (verdict.kind === "person") return yield* forPerson(verdict);
-  const questions = yield* openQuestions(botId);
-  const asked = questions.some(
-    (open) =>
-      open.environmentId === undefined &&
-      open.threadId === worker.id &&
-      open.requestId === request.id,
+  const asked = (yield* questionsOfEveryBot).some(
+    nukoAsksAbout({ threadId: worker.id, requestId: request.id }),
   );
   if (decision === "accept" && asked) {
     return yield* failure(
       renderOwnerText(
-        "You asked {{owner}} about this approval, so only {{they}} can accept it. Wait for {{their}} answer, or decline it with what {{they}} said.",
+        "{{Owner}} was asked about this approval, so only {{they}} can accept it. Wait for {{their}} answer, or decline it with what {{they}} said.",
       ),
       "capability_denied",
     );
