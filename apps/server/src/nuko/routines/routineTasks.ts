@@ -43,6 +43,7 @@ import {
   isMorningBrief,
   lastBriefAt,
   MORNING_BRIEF_PROMPT,
+  BRIEF_FACTS_UNREAD,
   morningBriefRunText,
   nukoBriefReadsMail,
   BRIEF_MAIL_MANAGED_HOOKS,
@@ -513,7 +514,7 @@ export const routineLaunches = Layer.effect(
         },
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not read the morning brief's facts.", { cause }).pipe(
-            Effect.as(prompt),
+            Effect.as(`${prompt}\n\n${BRIEF_FACTS_UNREAD}`),
           ),
         ),
       );

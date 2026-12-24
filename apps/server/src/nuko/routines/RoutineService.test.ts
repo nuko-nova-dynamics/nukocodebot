@@ -20,6 +20,7 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import { nukoIsOwnerMessage } from "../botCreateTool.ts";
+import { morningBriefText } from "../morningBrief.ts";
 import { nukoDreamFallbackMessageId } from "./dreamFallback.ts";
 import { routineChatEvent } from "./handlers.ts";
 import { routineRunCheck } from "./routineQuiet.ts";
@@ -53,6 +54,33 @@ import {
   routineOf,
   catchUpCycleAfterSkip,
 } from "./RoutineService.testkit.ts";
+
+it.effect("a brief whose facts cannot be read says that sent mail is missing", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const brief = yield* routines.save(
+        { botThreadId: botId, title: "Morning brief", prompt: "Write the brief." },
+        { kind: "bot" },
+      );
+      yield* sql`INSERT INTO nuko_morning_brief (id, task_id, created_at) VALUES (1, ${brief.task.id}, 'now')`;
+      world.bot.botConfig = {
+        enabled: true,
+        muteChildren: false,
+        approvalQuestions: "damaged" as never,
+      };
+      yield* scheduled.runNow({ id: brief.task.id });
+      const prompt = world.launched[0]!.initialMessage!.text;
+      assert.strictEqual(
+        morningBriefText({ kind: "attention", text: "Good morning." }, prompt),
+        "Good morning.\nGap: nothing could be read for this brief, sent mail included",
+      );
+    }),
+  );
+});
 
 it.effect("runs each time in a fresh worker under its Bot, told how to report", () => {
   const world = makeRoutineWorld();

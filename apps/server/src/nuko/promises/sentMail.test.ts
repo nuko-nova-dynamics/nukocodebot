@@ -155,59 +155,95 @@ it.effect(
     }).pipe(withBehest(behest)),
 );
 
-it.effect(
-  "caps brief mail text, honors the 45s deadline, and reads calendars when search fails",
-  () =>
-    Effect.gen(function* () {
-      const capped = yield* readSentMail(access).pipe(withBehest(busy(20, 20)));
-      assert.deepStrictEqual(
-        capped.threads.map((t) => t.messages.length),
-        [12, 12, 12, 12, 12],
-      );
-      assert.isTrue(capped.threads[0]?.messages[0]?.text.startsWith("8 "));
-      assert.lengthOf(capped.notes ?? [], 3);
+it.effect("caps brief mail text, honors the deadline, and reads calendars when search fails", () =>
+  Effect.gen(function* () {
+    const capped = yield* readSentMail(access).pipe(withBehest(busy(20, 20)));
+    assert.deepStrictEqual(
+      capped.threads.map((t) => t.messages.length),
+      [12, 12, 12, 12, 12],
+    );
+    assert.isTrue(capped.threads[0]?.messages[0]?.text.startsWith("8 "));
+    assert.lengthOf(capped.notes ?? [], 3);
 
-      const fiber = yield* readSentMail(access).pipe(
-        Effect.provide(
-          Layer.succeed(HttpClient.HttpClient)(
-            HttpClient.make((request) =>
-              Effect.sleep("14 seconds").pipe(
-                Effect.as(HttpClientResponse.fromWeb(request, busy(20, 1)(request))),
-              ),
+    const fiber = yield* readSentMail(access).pipe(
+      Effect.provide(
+        Layer.succeed(HttpClient.HttpClient)(
+          HttpClient.make((request) =>
+            Effect.sleep("19 seconds").pipe(
+              Effect.as(HttpClientResponse.fromWeb(request, busy(60, 1)(request))),
             ),
           ),
         ),
-        Effect.forkChild,
-      );
-      yield* TestClock.adjust("60 seconds");
-      const timedOut = yield* Fiber.join(fiber);
-      assert.strictEqual(timedOut.threads.length, 8);
-      assert.isNull(timedOut.gap);
-      assert.deepStrictEqual(timedOut.events, [{ title: "Call", start: "2026-12-01" }]);
-      assert.include(timedOut.notes ?? [], "Behest did not finish within 45 seconds.");
+      ),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("5 minutes");
+    const timedOut = yield* Fiber.join(fiber);
+    assert.strictEqual(timedOut.threads.length, 44);
+    assert.isNull(timedOut.gap);
+    assert.deepStrictEqual(timedOut.events, [{ title: "Call", start: "2026-12-01" }]);
+    assert.include(timedOut.notes ?? [], "Behest did not finish within 240 seconds.");
 
-      const failedSearch = yield* readSentMail(access).pipe(
-        withBehest((request) =>
-          (bodyOf(request) as { action?: Record<string, unknown> }).action?.type === "search"
-            ? new Response("down", { status: 503 })
-            : busy(1, 1)(request),
-        ),
-      );
-      assert.strictEqual(failedSearch.gap, "Behest could not be read (Behest answered 503.)");
-      assert.deepStrictEqual(failedSearch.events, [{ title: "Call", start: "2026-12-01" }]);
+    const failedSearch = yield* readSentMail(access).pipe(
+      withBehest((request) =>
+        (bodyOf(request) as { action?: Record<string, unknown> }).action?.type === "search"
+          ? new Response("down", { status: 503 })
+          : busy(1, 1)(request),
+      ),
+    );
+    assert.strictEqual(failedSearch.gap, "Behest could not be read (Behest answered 503.)");
+    assert.deepStrictEqual(failedSearch.events, [{ title: "Call", start: "2026-12-01" }]);
 
-      const crowd = Array.from({ length: 100 }, (_, i) => ({ address: `person${i}@acme.test` }));
-      const replyAll = yield* readSentMail(access).pipe(
-        withBehest((request) =>
-          (bodyOf(request) as { action?: Record<string, unknown> }).action?.type === "read-thread"
-            ? executed({
-                messages: [{ isSent: true, date: 1, cc: crowd, body: { content: "Thanks" } }],
-              })
-            : busy(1, 1)(request),
+    const crowd = Array.from({ length: 100 }, (_, i) => ({ address: `person${i}@acme.test` }));
+    const replyAll = yield* readSentMail(access).pipe(
+      withBehest((request) =>
+        (bodyOf(request) as { action?: Record<string, unknown> }).action?.type === "read-thread"
+          ? executed({
+              messages: [{ isSent: true, date: 1, cc: crowd, body: { content: "Thanks" } }],
+            })
+          : busy(1, 1)(request),
+      ),
+    );
+    assert.isAtMost(replyAll.threads[0]!.messages[0]!.to.length, 300);
+  }),
+);
+
+it.effect.each([
+  { search: "70 seconds" as const, read: 2 },
+  { search: "1 hour" as const, read: 0 },
+])("when each page of a mail search takes $search, $read threads are read", (expected) =>
+  Effect.gen(function* () {
+    const fiber = yield* readSentMail(access).pipe(
+      Effect.provide(
+        Layer.succeed(HttpClient.HttpClient)(
+          HttpClient.make((request) => {
+            const { action } = bodyOf(request) as { action?: { type: string; cursor?: string } };
+            const page = Number(action?.cursor ?? 0);
+            return action?.type === "search"
+              ? Effect.sleep(expected.search).pipe(
+                  Effect.as(
+                    HttpClientResponse.fromWeb(
+                      request,
+                      executed({
+                        threads: [{ id: `thr_${page}`, subject: "Lease", lastMessageAt: 10 }],
+                        nextCursor: String(page + 1),
+                      }),
+                    ),
+                  ),
+                )
+              : Effect.succeed(HttpClientResponse.fromWeb(request, busy(1, 1)(request)));
+          }),
         ),
-      );
-      assert.isAtMost(replyAll.threads[0]!.messages[0]!.to.length, 300);
-    }),
+      ),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("5 minutes");
+    const mail = yield* Fiber.join(fiber);
+    assert.strictEqual(mail.threads.length, expected.read);
+    if (expected.read === 0) assert.include(mail.gap, "Behest did not answer within 180 seconds");
+    else assert.include(mail.notes ?? [], "Only the newest 2 sent threads were read.");
+    assert.deepStrictEqual(mail.events, [{ title: "Call", start: "2026-12-01" }]);
+  }),
 );
 
 it.effect("merges calendars that failed the same way into one note with a count", () =>
