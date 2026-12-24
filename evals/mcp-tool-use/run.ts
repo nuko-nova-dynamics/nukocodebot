@@ -52,6 +52,7 @@ import {
   PullRequestState,
   StandbyHandBack, // nuko:
   ThreadId,
+  withMessageSenderNote, // nuko:
 } from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
@@ -464,6 +465,9 @@ export const McpToolUseCase = Schema.Struct({
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
     nukoBotTurn: Schema.optional(NukoBotTurn), // nuko: The server's record on a Bot's message.
+    nukoWorkerMessage: Schema.optional(
+      Schema.Struct({ threadId: Schema.String, environmentId: Schema.optional(Schema.String) }),
+    ), // nuko: The Bot's own worker that sent `prompt`.
     nukoWorkerInstructions: Schema.optional(Schema.Literal(true)), // nuko:
     precedingScheduledResponse: Schema.optional(Schema.String),
     remoteQuestion: Schema.optional(
@@ -1605,11 +1609,30 @@ export const buildMessages = (sample: Sample) => {
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "") {
     const message = role === "delegated-child" ? childPrompt() : prompt;
+    const worker = testCase.setup.nukoWorkerMessage; // nuko:
     push(
       "user",
       text(
         testCase.setup.nukoBotTurn === undefined
-          ? message
+          ? worker === undefined
+            ? message
+            : withMessageSenderNote(
+                {
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  nukoOwnWorker: true,
+                  ...(worker.environmentId === undefined
+                    ? { senderThreadId: ThreadId.make(worker.threadId) }
+                    : {
+                        linkedSender: {
+                          environmentId: EnvironmentId.make(worker.environmentId),
+                          threadId: ThreadId.make(worker.threadId),
+                          title: "Worker",
+                        },
+                      }),
+                },
+                message,
+              )
           : (nukoRenderBotTurnNote(
               {
                 nukoBotTurn: testCase.setup.nukoBotTurn,
