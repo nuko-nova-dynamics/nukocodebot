@@ -308,7 +308,7 @@ describe("the owner's yes to a pull request", () => {
   );
 });
 
-// Regression for #268
+// Regression for #330
 describe("work the owner ordered", () => {
   const FOOTER = "apps/web/src/components/Footer.tsx";
   const wakes = Effect.fnUntraced(function* (batch: string, worker: ThreadId) {
@@ -326,7 +326,7 @@ describe("work the owner ordered", () => {
       .says("owner", harbor, "turn-1", "Audit the panel and fix what you find.", pm(3))
       .pipe(Effect.andThen(world.messages(checkout, "Panel audit", pm(3, 1))));
 
-  it.effect("#268 goes on in a turn that only its workers' updates started", () =>
+  it.effect("#330 goes on in a turn that only its workers' updates started", () =>
     Effect.forEach(["message", "wake"], (how) =>
       story((world) =>
         Effect.gen(function* () {
@@ -349,7 +349,7 @@ describe("work the owner ordered", () => {
     ),
   );
 
-  it.effect("#268 does not cover what the Bot starts on its own idea", () =>
+  it.effect("#330 does not cover what the Bot starts on its own idea", () =>
     Effect.forEach(["routine", "own worker", "mixed", "follow-up"], (how) =>
       story((world) =>
         Effect.gen(function* () {
@@ -374,7 +374,7 @@ describe("work the owner ordered", () => {
     ),
   );
 
-  it.effect("#268 stays held when the owner held the job", () =>
+  it.effect("#330 stays held when the owner held the job", () =>
     story((world) =>
       Effect.gen(function* () {
         yield* ordered(world);
