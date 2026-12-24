@@ -79,7 +79,7 @@ const nameSavedThread = Effect.fn("Nuko.boxNameSavedThread")(function* (
   if (folder === null) return yield* failure;
   return yield* new OrchestratorMcpFailure({
     code: failure.code,
-    message: `${failure.message} It was a cloud box, and Nuko deleted it once its thread was done. The thread, with its final answer in the last items, is saved on this machine in ${folder}/thread.json.`,
+    message: `${failure.message} It was a cloud box that Nuko closed once its thread was done. The thread, with its final answer in the last items, is saved on this machine in ${folder}/thread.json.`,
   });
 });
 

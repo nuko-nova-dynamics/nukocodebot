@@ -72,6 +72,7 @@ const world = () => {
     /** Runs when the delete closes the box to clients. */
     onClose: () => {},
     onGitCheck: () => {},
+    items: [{ text: "hello" }] as Array<{ text: string; type?: string; itemId?: string }>,
     closeFails: false,
     openFails: false,
     closed: false,
@@ -158,7 +159,7 @@ const world = () => {
         link: "t3-thread://box-thread",
       },
       recentRuns: [{ completedAt: state.running ? null : "2026-12-09T18:04:00.000Z" }],
-      items: [{ text: "hello" }],
+      items: state.items,
       nextPosition: null,
       hasMore: false,
     }) as unknown as OrchestratorMcpThreadReadResult;
@@ -1982,4 +1983,35 @@ it.effect("reading the thread of a deleted box names the saved copy with its fin
     assert.include(told.message, "/base/boxes/archive/nuko-box-1/thread.json");
     assert.equal((yield* read("another-thread")).message, notLinked);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["unread", "read"] as const)(
+  "a deleted box's caller gets the final answer in a wake only when no Bot read it: %s",
+  (answer) =>
+    Effect.gen(function* () {
+      const { lifetime, state, wakes } = yield* setup();
+      yield* lifetime.watchTick();
+      state.running = false;
+      state.items = [{ itemId: "item-1", type: "assistant_message", text: "Still on it." }];
+      const read = () =>
+        lifetime.noteForwarded(
+          "box-env",
+          "t3_thread_read",
+          { threadId: "box-thread" },
+          { items: state.items, hasMore: false },
+        );
+      yield* read();
+      state.items.push({ itemId: "item-2", type: "assistant_message", text: "Merged and live." });
+      if (answer === "read") yield* read();
+      state.settled = true;
+      yield* lifetime.watchTick();
+      yield* lifetime.watchTick();
+      yield* lifetime.watchTick();
+      const told = wakes.filter((wake) => wake.key === "nuko-box:row-1:answer");
+      assert.lengthOf(told, answer === "read" ? 0 : 1);
+      if (answer === "unread") {
+        assert.include(told[0]!.text, "Merged and live.");
+        assert.include(told[0]!.text, "/base/boxes/archive/nuko-box-1/thread.json");
+      }
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
