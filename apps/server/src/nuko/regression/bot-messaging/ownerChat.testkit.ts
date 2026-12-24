@@ -267,6 +267,26 @@ const runOfReply = Effect.fnUntraced(function* (bot: ThreadId, reply: string) {
   return { projection, run };
 });
 
+export const workflowEnds = (bot: ThreadId, launchedBy: string, name: string): Steps =>
+  Story.perform(
+    `workflow ${name} of ${bot} ends`,
+    Effect.gen(function* () {
+      const { run } = yield* runOfReply(bot, launchedBy);
+      const bots = yield* BotService.BotService;
+      yield* bots.wakeLinkedLaunch({
+        botThreadId: bot,
+        key: `workflow.run_ended:${name}:${bot}`,
+        text: `Watch update. Workflow ${name}: completed.`,
+        notification: { source: { kind: "system" }, outcome: "completed", summary: name },
+        ends: [{ workflowRunId: name, originRunId: run.id }],
+      });
+    }).pipe(
+      Effect.provide(layerBots),
+      Effect.provideService(BotWakeBatchWindowMs, 0),
+      Effect.scoped,
+    ),
+  );
+
 const placesOf = Effect.fn("OwnerChat.placesOf")(function* (bot: ThreadId, reply: string) {
   const { projection, run } = yield* runOfReply(bot, reply);
   const starter = projection.messages.find((message) => message.id === run.userMessageId);

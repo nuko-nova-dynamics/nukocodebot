@@ -336,6 +336,8 @@ export interface EffectOutboxV2Shape {
   readonly awaitRestartContinuations: (
     threadId: ThreadId,
   ) => Effect.Effect<void, EffectOutboxError>;
+  readonly nukoRestartContinuationDue: (threadId: ThreadId) => Effect.Effect<boolean>;
+  readonly nukoResumeNow: (threadId: ThreadId) => Effect.Effect<void>;
   readonly reconcileAfterProcessLoss: Effect.Effect<
     { readonly requeued: number; readonly cancelled: number },
     EffectOutboxError
@@ -773,6 +775,33 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             ? cause
             : new EffectOutboxError({ operation: "await-restart-continuations", cause }),
         ),
+      ),
+      nukoRestartContinuationDue: (threadId) =>
+        // nuko: pending and running both count: until it settles, nobody knows whether the turn resumes.
+        sql`
+          SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId}
+            AND status IN ('pending', 'running')
+            AND effect_type = 'provider-runtime.continue'
+          LIMIT 1
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length > 0),
+          Effect.orElseSucceed(() => false),
+        ),
+      nukoResumeNow: Effect.fnUntraced(
+        function* (threadId) {
+          // nuko: a retry can be minutes away, and after a Stop it only has to see that Stop.
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const rows = yield* sql`
+          UPDATE orchestration_v2_effect_outbox SET available_at = ${now}, updated_at = ${now}
+          WHERE thread_id = ${threadId} AND status = 'pending'
+            AND effect_type = 'provider-runtime.continue' AND available_at > ${now}
+          RETURNING effect_id
+        `;
+          if (rows.length > 0) yield* notifyAvailable(["turns"], rows.length);
+        },
+        Effect.ignoreCause({ log: true }),
       ),
       reconcileAfterProcessLoss: Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);

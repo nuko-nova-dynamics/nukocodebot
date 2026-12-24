@@ -24,6 +24,7 @@ import {
   SEND_NOW,
   shown,
   assertStaysPrivate,
+  workflowEnds,
 } from "./ownerChat.testkit.ts";
 
 const guide = Thread.ref("bot-guide");
@@ -129,9 +130,23 @@ const channels: Record<string, Channel> = {
   },
 };
 const sentBackToItsSender = "another Bot's own message";
-const pairs = Object.keys(channels).flatMap((one) =>
-  Object.keys(channels).map((two) => [one, two] as const),
-);
+const pairs = [
+  ...Object.keys(channels).flatMap((one) =>
+    Object.keys(channels).map((two) => [one, two] as const),
+  ),
+  ["a workflow", "a workflow"],
+  ["a workflow", "another Bot's closing text"],
+  ["another Bot's closing text", "a workflow"],
+] as const;
+const everyChannel: Record<string, Channel> = {
+  ...channels,
+  "a workflow": (bot, n, late) => [
+    late,
+    answers(bot, `Started ${n}.`),
+    workflowEnds(bot, `Started ${n}.`, `WORKFLOW_${n}`),
+    Story.turnReached(bot, new RegExp(`WORKFLOW_${n}`)),
+  ],
+};
 
 const owners = [
   { owner: "started turn 1", joins: 0, late: 0, sees: "yes yes yes" },
@@ -158,9 +173,9 @@ describe("a turn started by a result follows the turn that launched the work", (
           createsBots(bot),
           starts(bot, "Plan the opening week"),
           comes(1, joins),
-          channels[one]!(bot, 1, comes(1, late)),
+          everyChannel[one]!(bot, 1, comes(1, late)),
           comes(2, joins),
-          channels[two]!(bot, 2, comes(2, late)),
+          everyChannel[two]!(bot, 2, comes(2, late)),
           comes(3, joins),
           answers(bot, "All done."),
           Story.perform(
