@@ -151,6 +151,13 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     type: Schema.Literal("nuko.bot-reply"),
     runId: RunId,
   }),
+  // nuko: a session took this thread's background work with it; the thread that delegated it hears.
+  Schema.Struct({
+    type: Schema.Literal("nuko.lost-work"),
+    key: Schema.String,
+    message: Schema.String,
+    continues: Schema.Boolean,
+  }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
@@ -167,6 +174,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "thread-title.generate",
   "delegated-tasks.stop",
   "nuko.bot-reply", // nuko: each send replays under its fixed message id
+  "nuko.lost-work", // nuko: as above
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export const PROCESS_BOUND_EFFECT_TYPES = [
@@ -203,6 +211,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "attachment.cleanup": "housekeeping",
   "thread-content.purge": "housekeeping",
   "nuko.bot-reply": "turns",
+  "nuko.lost-work": "turns", // nuko:
 };
 
 const EFFECT_TYPES_BY_LANE: Record<

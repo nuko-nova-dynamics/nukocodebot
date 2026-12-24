@@ -103,6 +103,7 @@ export const makeHoldWorld = () => {
     turn: string,
     text: string,
     atMs: number,
+    fields: Partial<Pick<Said, "id" | "senderThreadId">> = {},
   ) {
     yield* TestClock.setTime(atMs + 1);
     const message: Said = {
@@ -115,6 +116,7 @@ export const makeHoldWorld = () => {
       createdBy: by === "owner" ? "user" : "agent",
       creationSource: by === "owner" ? "web" : by === "bot" ? "mcp" : "server",
       ...(by === "bot" ? { senderThreadId: harbor } : {}),
+      ...fields,
     };
     said.push(message);
     shells.get(chat)!.activeRunId = message.runId;

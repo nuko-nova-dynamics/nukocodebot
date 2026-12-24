@@ -244,6 +244,9 @@ const botDecisions = (
   return decisions.filter(offered);
 };
 
+const ownerReason = (verdict: Extract<BotApprovalVerdict, { readonly kind: "owner" }>) =>
+  verdict.advice === undefined ? verdict.reason : `${verdict.reason} ${verdict.advice}`;
+
 const supportsFeedback = (request: OrchestrationV2RuntimeRequest) =>
   request.responseCapability.type === "live" &&
   request.responseCapability.supportsFeedback === true;
@@ -1340,7 +1343,7 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
         decisions: botDecisions(verdict, item, asked !== undefined),
         feedback:
           pluginSecrets === undefined && verdict.kind !== "person" && supportsFeedback(request),
-        ...(verdict.kind === "owner" ? { onlyOwner: verdict.reason } : {}),
+        ...(verdict.kind === "owner" ? { onlyOwner: ownerReason(verdict) } : {}),
         ...(verdict.kind === "person" ? { forOwner: verdict.reason } : {}),
         ...(asked === undefined ? {} : { askedOwner: asked.question }),
         ...(outsideOnlyTargets.length === 0 ? {} : { outsideOnlyTargets: [...outsideOnlyTargets] }),
@@ -1653,7 +1656,7 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
             ...(asked === undefined ? {} : { askedOwner: asked }),
             feedback:
               pluginSecrets === undefined && verdict.kind !== "person" && supportsFeedback(request),
-            ...(verdict.kind === "owner" ? { onlyOwner: verdict.reason } : {}),
+            ...(verdict.kind === "owner" ? { onlyOwner: ownerReason(verdict) } : {}),
             ...(verdict.kind === "person" ? { forOwner: verdict.reason } : {}),
             ...(outsideOnlyTargets.length === 0
               ? {}

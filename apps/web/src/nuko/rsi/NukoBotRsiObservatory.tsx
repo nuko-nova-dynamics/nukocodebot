@@ -1,5 +1,6 @@
 import {
   canApproveOrRejectImprovement,
+  canRollbackRsiImprovement,
   formatRsiDelta,
   formatRsiPercent,
   groupPolicyCheckpoints,
@@ -1611,7 +1612,7 @@ function ImprovementsPanel(props: {
             const awaiting = isRsiAwaitingOwnerDecision(item);
             const busy = actions.busyIds.has(item.id);
             const canDecideItem = canApproveOrRejectImprovement(item);
-            const canRollbackItem = item.stage === "adopted";
+            const canRollbackItem = canRollbackRsiImprovement(item, snapshot);
             return (
               <li
                 key={item.id}

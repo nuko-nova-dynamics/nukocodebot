@@ -33,6 +33,7 @@ import {
   type NukoAnswerHistoryOptions,
 } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
+import { nukoQueuedNewsIsOver } from "../nuko/queuedNews.ts"; // nuko:
 import { nukoTakesUpdates } from "../nuko/waitingUpdate.ts"; // nuko:
 import {
   nukoPostFlushFallbackSafe,
@@ -194,6 +195,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql/SqlClient"; // nuko:
 import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
@@ -2217,6 +2219,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const path = yield* Path.Path;
   // nuko: a Bot's page save refuses a skill its home project already has.
   const nukoScanContext = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const nukoSql = yield* SqlClient; // nuko: finds queued news the thread learned meanwhile
   const nukoEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const nukoLocalEnvironmentId = Option.isNone(nukoEnvironment)
     ? Effect.succeed<string | undefined>(undefined)
@@ -2457,8 +2460,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     providerThreads: OrchestrationV2ThreadProjection["providerThreads"],
     options?: { readonly includeDetachedCommands?: boolean },
   ) {
+    // nuko: settlement sweeps probe every minute, which must not keep an idle session open.
     const session = yield* providerSessions
-      .get(detaching.id)
+      .get(detaching.id, { touchActivity: false })
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isNone(session)) return false;
     const runtime = session.value;
@@ -2480,6 +2484,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
     }
     return false;
+  });
+
+  const hasDetachedWork = (threadId: ThreadId) => providerSessions.hasDetachedWork(threadId); // nuko:
+  /** nuko: the rule idle release follows, for every other close no person asked for. */
+  const threadRunsWork = Effect.fn("Orchestrator.threadRunsWork")(function* (threadId: ThreadId) {
+    const records = yield* projectionStore
+      .getThreadRecords(threadId, ["providerSessions", "providerThreads"])
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    for (const session of records.providerSessions) {
+      if (yield* sessionHasBackgroundWork(session, records.providerThreads)) return true;
+    }
+    return yield* hasDetachedWork(threadId);
   });
 
   // A delegate can deliver its result while a silent command still runs in the provider.
@@ -3419,7 +3435,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       while (
         storedQueuedRun !== undefined &&
         (isStalePullRequestWatchWake(projection, storedQueuedRun) ||
-          (yield* isStaleQueuedReminder(projection, storedQueuedRun)))
+          (yield* isStaleQueuedReminder(projection, storedQueuedRun)) ||
+          (yield* nukoQueuedNewsIsOver(nukoSql, storedQueuedRun, projection.messages))) // nuko:
       ) {
         yield* writeSystemEvents(
           queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
@@ -6409,7 +6426,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       if (
         origin === "auto-settle" &&
-        (yield* delegateCommandHoldsSettlement(thread, projection).pipe(mapDispatchError(command)))
+        ((yield* delegateCommandHoldsSettlement(thread, projection).pipe(
+          mapDispatchError(command),
+        )) ||
+          (yield* threadRunsWork(command.threadId))) // nuko:
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -19531,7 +19551,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // timer keeps their process pinned.
           if (
             progress.state !== "result_available" ||
-            child.providerThreads.some((thread) => (thread.pendingBackgroundTasks ?? []).length > 0)
+            child.providerThreads.some(
+              (thread) => (thread.pendingBackgroundTasks ?? []).length > 0,
+            ) ||
+            (yield* hasDetachedWork(childThreadId)) // nuko:
           )
             return;
           const { providerSessions } = yield* projectionStore.getThreadRecords(childThreadId, [
@@ -23319,6 +23342,7 @@ export const layer: Layer.Layer<
   | ProjectionStoreV2
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
+  | SqlClient // nuko:
   | TaskFolderStore.TaskFolderStore
   | ThreadForkServiceV2
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(

@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 import { attachTimelineViewport, navigationReleasesFollow } from "./timelineViewport";
 
 describe("attachTimelineViewport", () => {
@@ -94,6 +94,41 @@ describe("attachTimelineViewport", () => {
     timeline.scrollTop -= timeline.clientHeight;
     await scrolled;
     expect(releases).toEqual([false, true]);
+  });
+
+  // nuko: the wheel's own time is long past in both; only the frames painted since differ.
+  it.each([
+    { name: "hears a diagonal wheel's scroll that a busy page paints late", waitMs: 0 },
+    { name: "does not blame a diagonal wheel for a scroll long after it", waitMs: 300 },
+  ])("$name", async ({ waitMs }) => {
+    await using screen = await render(
+      <div data-testid="timeline" style={{ height: 300, width: 400, overflowY: "auto" }}>
+        <div style={{ height: 1200 }} />
+      </div>,
+      { router: false },
+    );
+    const timeline = screen.getByTestId("timeline").element() as HTMLElement;
+    const scrollTo = async (top: number) => {
+      const scrolled = new Promise((resolve) =>
+        timeline.addEventListener("scroll", resolve, { once: true }),
+      );
+      timeline.scrollTop = top;
+      await scrolled;
+    };
+    await scrollTo(900);
+    using _timers = fakeTimers();
+    const viewport = attachTimelineViewport(timeline);
+    using _viewport = { [Symbol.dispose]: viewport.dispose };
+    const navigations: unknown[] = [];
+    viewport.subscribe((navigation) => navigations.push(navigation));
+
+    const wheel = new WheelEvent("wheel", { bubbles: true, deltaX: 180, deltaY: -100 });
+    Object.defineProperty(wheel, "timeStamp", { value: 0 });
+    timeline.dispatchEvent(wheel);
+    vi.advanceTimersByTime(waitMs);
+    await scrollTo(800);
+
+    expect(navigations).toEqual(waitMs === 0 ? [{ source: "scroll" }] : []);
   });
 
   it("reports Shift+Space, Ctrl+Home, and Ctrl+End as key navigation without firing on space-activated controls", async () => {

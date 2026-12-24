@@ -942,6 +942,8 @@ export const OrchestrationV2RestartCancelledBackgroundWork = Schema.Struct({
   awaited: Schema.optional(Schema.Literal(true)),
   /** The run that started this work, which can be earlier than the run this note is recorded on. */
   runId: Schema.optional(RunId),
+  /** nuko: someone closed the session it ran in; absent after a restart or a crash. */
+  nukoSessionClosed: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2RestartCancelledBackgroundWork =
   typeof OrchestrationV2RestartCancelledBackgroundWork.Type;

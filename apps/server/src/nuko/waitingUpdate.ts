@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 
-const NUKO_UPDATE_PREFIX = "bot-wake:";
+export const NUKO_UPDATE_PREFIX = "bot-wake:";
 
 const waitsInPrivate = (run: OrchestrationV2Run) =>
   run.userMessageId.startsWith(NUKO_UPDATE_PREFIX) &&

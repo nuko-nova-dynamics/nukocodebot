@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { nukoClip } from "../botChat/clip.ts";
 import { ownerWords } from "../owner.ts";
 import { DAY_MS, ensureTold, tellChief } from "../tellChief.ts";
 import { CORRECTION_CAUSES } from "./lessons.ts";
@@ -32,12 +33,20 @@ interface WaitingRow extends LinkedIdea {
   readonly target_artifact: string;
 }
 
+export interface DroppedRule {
+  readonly ideaId: string;
+  readonly bot: string | null;
+  readonly id: string;
+  readonly rule: string;
+}
+
 export interface ApprovedRule {
   readonly title: string;
   readonly rule: string;
   readonly why: string | null;
   readonly bots: ReadonlyArray<string>;
   readonly ideas: ReadonlyArray<LinkedIdea>;
+  readonly drops: ReadonlyArray<DroppedRule>;
 }
 
 const fromIdeas = (sql: SqlClient.SqlClient) => sql`
@@ -62,6 +71,10 @@ const whyOf = ({ target_artifact }: WaitingRow) => {
   return found === undefined ? null : `a Bot ${found[1]}`;
 };
 
+const botNames = (ideas: ReadonlyArray<LinkedIdea>) => [
+  ...new Set(ideas.map(({ bot }) => oneLine(bot ?? "") || "a Bot")),
+];
+
 export const waitingRules = Effect.fn("RsiLoop.waitingRules")(function* (
   sql: SqlClient.SqlClient,
   without: ReadonlySet<string> = new Set(),
@@ -80,31 +93,57 @@ export const waitingRules = Effect.fn("RsiLoop.waitingRules")(function* (
   );
   return [...groups.values()].map((same): ApprovedRule => {
     const [first] = same as [WaitingRow, ...Array<WaitingRow>];
-    const bots = [...new Set(same.map(({ bot }) => oneLine(bot ?? "") || "a Bot"))];
     return {
       title: oneLine(first.title),
       rule: ruleOf(first),
       why: whyOf(first),
-      bots,
+      bots: botNames(same),
       ideas: same,
+      drops: [],
     };
   });
 });
 
-export const rulesQuestion = (rules: ReadonlyArray<ApprovedRule>): string | null => {
+const dropsOf = ({ drops }: ApprovedRule, maxChars = Infinity) =>
+  [...Map.groupBy(drops, ({ bot }) => bot ?? "a Bot")]
+    .map(([bot, dropped]) => {
+      const texts = dropped.map(({ rule }) => `"${nukoClip(oneLine(rule), maxChars)}"`);
+      return ` ${bot} has no room for more rules, so it drops ${texts.join(" and ")} for this one.`;
+    })
+    .join("");
+
+const rulesQuestion = (rules: ReadonlyArray<ApprovedRule>): string | null => {
   const one = rules.length === 1;
   const corrected = rules.every(({ why }) => why !== null)
     ? ` ${one ? "It comes" : "They come"} from things you corrected.`
     : "";
   const head = `Should your Bots follow ${one ? "this rule" : `these ${rules.length} rules`} from now on?${corrected}`;
-  const short = ({ title, bots }: ApprovedRule) => `• ${title} (${bots.join(", ")})`;
-  const full = ({ rule, bots, why }: ApprovedRule) =>
-    `• ${rule} (${bots.join(", ")})${why === null ? "" : ` Why: ${why}.`}`;
+  const named = ({ title, bots }: ApprovedRule) => `• ${title} (${bots.join(", ")})`;
+  const full = (one: ApprovedRule) =>
+    `• ${one.rule} (${one.bots.join(", ")})${one.why === null ? "" : ` Why: ${one.why}.`}${dropsOf(one)}`;
+  const short = (one: ApprovedRule) => `${named(one)}${dropsOf(one)}`;
+  const shortest = (one: ApprovedRule) => `${named(one)}${dropsOf(one, 60)}`;
   return (
-    [full, short]
+    [full, short, shortest]
       .map((line) => [head, ...rules.map(line)].join("\n"))
       .find((text) => text.length <= NUKO_BOT_QUESTION_MAX_CHARS) ?? null
   );
+};
+
+const withoutItsLastBot = (rule: ApprovedRule): ApprovedRule => {
+  const ideas = rule.ideas.slice(0, -1);
+  const drops = rule.drops.filter(({ ideaId }) => ideas.some(({ id }) => id === ideaId));
+  return { ...rule, ideas, drops, bots: botNames(ideas) };
+};
+
+export const rulesCard = (
+  rules: ReadonlyArray<ApprovedRule>,
+): { readonly question: string; readonly asked: ReadonlyArray<ApprovedRule> } | null => {
+  const question = rulesQuestion(rules);
+  if (question !== null) return { question, asked: rules };
+  const [only, ...others] = rules;
+  if (only === undefined || others.length > 0 || only.ideas.length < 2) return null;
+  return rulesCard([withoutItsLastBot(only)]);
 };
 
 export const linkedIdeas = (sql: SqlClient.SqlClient, questionId: string) =>
@@ -117,6 +156,34 @@ export const linkedCards = (sql: SqlClient.SqlClient) =>
   sql<{ readonly id: string }>`
     SELECT DISTINCT approval_question_id AS id FROM nuko_rsi_improvements
     WHERE stage = 'verified' AND approval_question_id IS NOT NULL`;
+
+export const ensureDroppedRules = (sql: SqlClient.SqlClient) => sql`
+  CREATE TABLE IF NOT EXISTS nuko_rsi_card_dropped_rules (
+    question_id TEXT NOT NULL,
+    improvement_id TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    PRIMARY KEY (question_id, improvement_id, rule_id)
+  )`;
+
+export const saveDroppedRules = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  rules: ReadonlyArray<ApprovedRule>,
+) =>
+  Effect.forEach(
+    rules.flatMap(({ drops }) => drops),
+    ({ ideaId, id }) => sql`
+      INSERT INTO nuko_rsi_card_dropped_rules (question_id, improvement_id, rule_id)
+      VALUES (${questionId}, ${ideaId}, ${id})`,
+    { discard: true },
+  );
+
+export const droppedRulesOnCard = (sql: SqlClient.SqlClient, questionId: string, ideaId: string) =>
+  sql<{ readonly rule_id: string }>`
+    SELECT rule_id FROM nuko_rsi_card_dropped_rules
+    WHERE question_id = ${questionId} AND improvement_id = ${ideaId}`.pipe(
+    Effect.map((rows) => rows.map(({ rule_id }) => rule_id)),
+  );
 
 export const unlinkIdeas = (sql: SqlClient.SqlClient, questionId: string) =>
   sql`UPDATE nuko_rsi_improvements SET approval_question_id = NULL
@@ -150,8 +217,8 @@ const approvedRulesMessage = (
         : `${some(rules.length, "tested rule")} for ${owner.name} to decide.`,
     details: [
       ...rules.map(
-        ({ title, rule, why, bots }) =>
-          `- "${title}" for ${bots.join(", ")}: ${rule}${why === null ? "" : ` (why: ${why})`}`,
+        (one) =>
+          `- "${one.title}" for ${one.bots.join(", ")}: ${one.rule}${one.why === null ? "" : ` (why: ${one.why})`}${dropsOf(one)}`,
       ),
       ...(rules.length === 0
         ? []
