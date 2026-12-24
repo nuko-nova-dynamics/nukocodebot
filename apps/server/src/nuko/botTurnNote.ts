@@ -30,6 +30,7 @@ import * as Schema from "effect/Schema";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { nukoTakesBack } from "./takesBack.ts";
+import { ownerMessageWithholdsMerge } from "./constitution/lineage.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { nukoImageResult } from "./fileRead/imageResult.ts";
 import {
@@ -88,7 +89,7 @@ export interface NukoOwnerQuoteChoice {
 const NUKO_OWNER_CARRY_WINDOW_MS = 30 * 60_000;
 /** Enough of the Bot's newest user messages to reach the owner's latest across a busy half hour. */
 const OWNER_CARRY_SCAN_LIMIT = 64;
-const OWN_TURN_SCAN_LIMIT = 256;
+const SINCE_ANSWER_SCAN_LIMIT = 256;
 
 /**
  * the owner's messages as one verbatim quote, or nothing when it is empty, too long or shows a secret.
@@ -189,6 +190,15 @@ const carriedOwnerQuote = Effect.fn("Nuko.carriedOwnerQuote")(function* (
     !nukoIsOwnerMessage(starter) ||
     !nukoIsQuestionAnswerMessage(starter.id)
   )
+    return undefined;
+  const since = yield* wordsSinceAnswer(
+    threads,
+    threadId,
+    starter,
+    call.enteredAt,
+    "in its own turn",
+  ).pipe(Effect.orElseSucceed(() => undefined));
+  if (since === undefined || since.said.some((message) => message.runId !== runId))
     return undefined;
   // The window runs from when he answered: neither a later steer nor a resend renews it.
   const answeredAt = yield* cardAnsweredAt(threadId, starter);
@@ -703,27 +713,36 @@ const MAX_ATTESTED_CONTINUATION_HOPS = 20;
 
 type Input = Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>;
 
-const wordsSinceOwnTurnsAnswer = Effect.fn("Nuko.wordsSinceOwnTurnsAnswer")(function* (
+const wordsSinceAnswer = Effect.fn("Nuko.wordsSinceAnswer")(function* (
   threads: BotTurnThreads,
   threadId: ThreadId,
-  opener: OrchestrationV2ConversationMessage,
+  answer: OrchestrationV2ConversationMessage,
   enteredAt: number,
+  asks: "always" | "in its own turn",
 ) {
-  const none = { said: [], takenBack: false };
-  const questionId = nukoQuestionAnswerQuestionId(opener.id);
-  const chat = yield* Effect.serviceOption(NukoBotChat);
-  if (questionId === null || Option.isNone(chat)) return none;
-  const card = yield* chat.value.delivery.find(questionId);
-  if (card?.ownTurn !== true) return none;
-  const answeredAt = card.answeredAt === null ? Number.NaN : Date.parse(card.answeredAt);
+  const chat = Option.getOrUndefined(yield* Effect.serviceOption(NukoBotChat));
+  const cardOf = Effect.fnUntraced(function* (message: OrchestrationV2ConversationMessage) {
+    const questionId = nukoQuestionAnswerQuestionId(message.id);
+    return questionId === null || chat === undefined ? null : yield* chat.delivery.find(questionId);
+  });
+  const card = yield* cardOf(answer);
+  if (asks === "in its own turn" && card?.ownTurn !== true) return { said: [], takenBack: false };
+  const answeredAt =
+    card === null
+      ? DateTime.toEpochMillis(answer.createdAt)
+      : Date.parse(card.answeredAt ?? "unknown");
   if (Number.isNaN(answeredAt)) return undefined;
   const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
     messageRoles: ["user"],
-    recentMessageLimit: OWN_TURN_SCAN_LIMIT,
+    recentMessageLimit: SINCE_ANSWER_SCAN_LIMIT,
   });
-  if (messages.length >= OWN_TURN_SCAN_LIMIT && !messages.some((said) => before(said, answeredAt)))
+  if (
+    messages.length >= SINCE_ANSWER_SCAN_LIMIT &&
+    !messages.some((message) => before(message, answeredAt))
+  )
     return undefined;
-  const said = messages
+  const questionId = nukoQuestionAnswerQuestionId(answer.id);
+  const written = messages
     .filter(
       (message) =>
         message.threadId === threadId &&
@@ -736,17 +755,38 @@ const wordsSinceOwnTurnsAnswer = Effect.fn("Nuko.wordsSinceOwnTurnsAnswer")(func
       (left, right) =>
         DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
     );
-  const isAboutAnother = Effect.fnUntraced(function* (message: OrchestrationV2ConversationMessage) {
-    const otherId = nukoQuestionAnswerQuestionId(message.id);
-    const other = otherId === null ? null : yield* chat.value.delivery.find(otherId);
-    return (
-      card.subjectKey !== null && other?.subjectKey != null && other.subjectKey !== card.subjectKey
-    );
-  });
-  const about = yield* Effect.filter(said, (message) =>
-    Effect.map(isAboutAnother(message), (another) => !another),
+  const said = yield* Effect.filter(written, (message) =>
+    Effect.map(
+      cardOf(message),
+      (other) =>
+        card?.subjectKey == null ||
+        other?.subjectKey == null ||
+        other.subjectKey === card.subjectKey,
+    ),
   );
-  return { said: about, takenBack: about.some(nukoTakesBack) };
+  return { said, takenBack: said.some(nukoTakesBack) };
+});
+
+const waitingHolds = Effect.fn("Nuko.waitingHolds")(function* (
+  threads: BotTurnThreads,
+  threadId: ThreadId,
+  enteredAt: number,
+) {
+  const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+    runStatuses: ["queued"],
+  });
+  const ids = runs.filter((run) => run.status === "queued").map((run) => run.userMessageId);
+  if (ids.length === 0) return [];
+  const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+    messageIds: ids,
+  });
+  return messages.filter(
+    (message) =>
+      ids.includes(message.id) &&
+      nukoIsOwnerMessage(message) &&
+      before(message, enteredAt) &&
+      ownerMessageWithholdsMerge(message.text),
+  );
 });
 
 const trustedContinuationSourceRunId = (
@@ -940,7 +980,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
   const since =
     opener === undefined || !nukoIsQuestionAnswerMessage(opener.id)
       ? { said: [], takenBack: false }
-      : yield* wordsSinceOwnTurnsAnswer(threads, threadId, opener, enteredAt).pipe(
+      : yield* wordsSinceAnswer(threads, threadId, opener, enteredAt, "in its own turn").pipe(
           Effect.orElseSucceed(() => undefined),
         );
   const starter = since?.takenBack === false ? opener : undefined;
@@ -957,6 +997,9 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     ...(opener === undefined ? [] : [opener]),
     ...(since?.said ?? []),
     ...steers,
+    ...(result.runs.some((candidate) => candidate.status === "queued")
+      ? yield* waitingHolds(threads, threadId, enteredAt).pipe(Effect.orElseSucceed(() => []))
+      : []),
   ].filter((message, at, all) => all.findIndex(({ id }) => id === message.id) === at);
   // the owner's turn: his own message started the run, and every other message in it (if any) is only
   // a server-generated status notice (such as a Bot reply notice, delegated completion, or system
@@ -982,6 +1025,25 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     )
       ? original.senderThreadId
       : null;
+  const readAnswers = byOwner
+    ? []
+    : steers.filter(
+        (message) =>
+          nukoIsQuestionAnswerMessage(message.id) &&
+          read.some(
+            (item) =>
+              item.messageId === message.id &&
+              item.status === "completed" &&
+              item.completedAt != null &&
+              DateTime.toEpochMillis(item.completedAt) < enteredAt,
+          ),
+      );
+  const cardAnswers = yield* Effect.filter(readAnswers, (answer) =>
+    wordsSinceAnswer(threads, threadId, answer, enteredAt, "always").pipe(
+      Effect.map((words) => words?.takenBack === false),
+      Effect.orElseSucceed(() => false),
+    ),
+  );
   if ((yield* activeRun(threads, threadId)) !== runId) return undefined;
   return {
     runId,
@@ -992,19 +1054,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     steers,
     approvingSteers: byOwner ? steers : steers.filter(({ id }) => !nukoIsQuestionAnswerMessage(id)),
     ownerWords,
-    cardAnswers: byOwner
-      ? []
-      : steers.filter(
-          (message) =>
-            nukoIsQuestionAnswerMessage(message.id) &&
-            read.some(
-              (item) =>
-                item.messageId === message.id &&
-                item.status === "completed" &&
-                item.completedAt != null &&
-                DateTime.toEpochMillis(item.completedAt) < enteredAt,
-            ),
-        ),
+    cardAnswers,
     /** the owner's own message started the run, before the call, and he typed every message in it. */
     byOwner,
     messages: effectiveUserMessages,
@@ -1036,6 +1086,48 @@ export const nukoCallerRunFor = Effect.fn("Nuko.callerRunFor")(function* (
   return runId == null ? null : { id: runId, enteredAt: yield* Clock.currentTimeMillis };
 });
 
+const latestJoinedAnswer = Effect.fn("Nuko.latestJoinedAnswer")(function* (
+  threads: BotTurnThreads,
+  threadId: ThreadId,
+  call: { readonly id: RunId; readonly enteredAt: number },
+) {
+  const recent = yield* threads.getThreadRecords(threadId, ["messages"], {
+    messageRoles: ["user"],
+    recentMessageLimit: OWNER_CARRY_SCAN_LIMIT,
+  });
+  const latest = recent.messages
+    .filter(
+      (message) =>
+        message.threadId === threadId &&
+        nukoIsOwnerMessage(message) &&
+        before(message, call.enteredAt),
+    )
+    .toSorted(
+      (left, right) =>
+        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+    )
+    .at(-1);
+  if (
+    latest === undefined ||
+    latest.runId === null ||
+    !nukoIsQuestionAnswerMessage(latest.id) ||
+    before(latest, call.enteredAt - NUKO_OWNER_CARRY_WINDOW_MS)
+  )
+    return [];
+  const { runs, turnItems } = yield* threads.getThreadRecords(threadId, ["runs", "turnItems"], {
+    runIds: [latest.runId],
+    turnItemRunId: latest.runId,
+    turnItemTypes: ["user_message"],
+  });
+  const joined =
+    runs.some((run) => run.id === latest.runId && run.userMessageId !== latest.id) &&
+    turnItems.some(
+      (item) =>
+        item.type === "user_message" && item.messageId === latest.id && item.status === "completed",
+    );
+  return joined ? [latest] : [];
+});
+
 export const nukoOpenAnswersOwnTurn = Effect.fn("Nuko.openAnswersOwnTurn")(
   function* (
     threads: BotTurnThreads,
@@ -1048,7 +1140,10 @@ export const nukoOpenAnswersOwnTurn = Effect.fn("Nuko.openAnswersOwnTurn")(
     if (run === null) return false;
     const turn = yield* nukoAttestedTurn(threads, botThreadId, run);
     if (turn === undefined || turn.byOwner) return false;
-    const opened = yield* Effect.forEach(turn.cardAnswers, (answer) => {
+    const answers = turn.someByOwner
+      ? turn.cardAnswers
+      : yield* latestJoinedAnswer(threads, botThreadId, run);
+    const opened = yield* Effect.forEach(answers, (answer) => {
       const questionId = nukoQuestionAnswerQuestionId(answer.id);
       return questionId === null
         ? Effect.succeed(false)

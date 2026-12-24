@@ -316,6 +316,11 @@ export const evaluateSingleOwnerMessage = (
   };
 };
 
+export const ownerSaid = (text: string): string => {
+  const { pickedOptions, replyText } = splitCardAnswer(text);
+  return [...pickedOptions, replyText].join("\n");
+};
+
 /** Returns true when an owner message or card reply withholds automatic merging. */
 export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;

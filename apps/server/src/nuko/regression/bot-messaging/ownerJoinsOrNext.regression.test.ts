@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderInstanceId, ScheduledTaskId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, ScheduledTaskId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -11,6 +11,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as ServerConfig from "../../../config.ts";
+import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -20,7 +21,12 @@ import { nukoSubjectKey } from "../../botChat/askSource.ts";
 import * as NukoBotChat from "../../botChat/BotChatService.ts";
 import { makeNukoQuestionDelivery } from "../../botChat/questions.ts";
 import { nukoStopRequestedSince } from "../../botChat/stopHeld.ts";
-import { nukoAttestedTurn, nukoBotTurnOwnerMessage, nukoCallerRunFor } from "../../botTurnNote.ts";
+import {
+  nukoAttestedTurn,
+  nukoBotTurn,
+  nukoBotTurnOwnerMessage,
+  nukoCallerRunFor,
+} from "../../botTurnNote.ts";
 import { nukoCallerTurn } from "../../callerTurn.ts";
 import {
   nukoCardGrantFor,
@@ -249,7 +255,7 @@ describe("what the owner sends to a busy Bot", () => {
         const { questionId } = yield* chat.ask({
           botThreadId: bot,
           question,
-          options: [{ label: "Yes" }, { label: "No" }],
+          options: [{ label: "Yes" }, { label: "No" }, { label: "Don't create it" }],
           runId: null,
           ...(subject === undefined ? {} : { subject: nukoSubjectKey(subject)! }),
         });
@@ -344,7 +350,11 @@ describe("what the owner sends to a busy Bot", () => {
           const derived =
             (yield* nukoDeriveBotTurnTaskGrant(bot, { threads })) ??
             (yield* nukoCardGrantFor(bot, url, () => false));
-          return derived === undefined ? "ask" : derived.grant.mergeWithheld ? "held" : "yes";
+          return derived === undefined || derived === "counts next"
+            ? "ask"
+            : derived.grant.mergeWithheld
+              ? "held"
+              : "yes";
         });
         for (const [url, answer] of Object.entries(expected))
           assert.equal(yield* covers(url), answer, url);
@@ -532,9 +542,10 @@ describe("what the owner sends to a busy Bot", () => {
 
   // Regression for #404
   it.effect.each([
-    { name: "a No about something else leaves", subject: theirs, byOwner: true },
-    { name: "a No about the same or an unknown thing cancels", subject: undefined, byOwner: false },
-  ])("#404 $name the yes in the answer's own turn", ({ name, subject, byOwner }) =>
+    { name: "a No about something else leaves", option: 1, subject: theirs, byOwner: true },
+    { name: "a No about an unknown thing cancels", option: 1, subject: undefined, byOwner: false },
+    { name: "a Don't cancels", option: 2, subject: undefined, byOwner: false },
+  ])("#404 $name the yes in the answer's own turn", ({ name, option, subject, byOwner }) =>
     story(
       name,
       botWorks,
@@ -542,7 +553,7 @@ describe("what the owner sends to a busy Bot", () => {
       joins(/Create the Bot/),
       later,
       needsTheOwnersTurn(countsNext),
-      ownerAnswers("Go on with it?", 1, subject),
+      ownerAnswers("Go on with it?", option, subject),
       joins(/Go on with it/),
       later,
       answers(bot, "One done."),
@@ -576,6 +587,121 @@ describe("what the owner sends to a busy Bot", () => {
           }),
         ),
       ),
+  );
+
+  // Regression for #404
+  it.effect.each([
+    { turn: "a turn others wrote in", before: [botWorks, joinsWithTheMerge] },
+    {
+      turn: "the owner's own turn",
+      before: [ownerWorks, joinsWithTheMerge],
+    },
+  ])('#404 a "don\'t merge" counts in $turn while it waits in the queue', ({ turn, before }) =>
+    story(
+      turn,
+      before,
+      assertMerge({ [mine]: "yes" }),
+      Story.when(
+        Thread.send(bot, "And the poster?", {
+          deliveryIntent: "auto",
+          modelSelection: codex("other"),
+          creationSource: "mobile",
+        }),
+      ),
+      ownerSends("Don't merge it"),
+      later,
+      Story.projection(bot, ({ runs }) =>
+        assert.lengthOf(
+          runs.filter(({ status }) => status === "queued"),
+          2,
+        ),
+      ),
+      assertMerge({ [mine]: "held" }),
+    ),
+  );
+
+  // Regression for #404
+  it.effect(
+    "#404 a card that gives only a number opens its own turn instead of a new question",
+    () =>
+      story(
+        "card-by-number",
+        botWorks,
+        ownerAnswers("Merge #7?"),
+        joins(/Merge #7/),
+        later,
+        withCards("the merge check asks for the next turn", () =>
+          Effect.gen(function* () {
+            const means = (text: string) => text.includes("#7");
+            assert.equal(yield* nukoCardGrantFor(bot, mine, means), "counts next");
+            assert.isUndefined(yield* nukoCardGrantFor(bot, mine, () => false));
+          }),
+        ),
+      ),
+  );
+
+  const assertQuoted = (quoted: boolean) =>
+    withCards("the Bot quotes the owner to a worker", ({ delivery }) =>
+      Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const shell = (yield* threads.getThreadShell(bot))!;
+        const nukoCallerRun = yield* nukoCallerRunFor(threads, bot);
+        const { nukoBotTurn: turn } = yield* nukoBotTurn(threads, shell, true, {
+          includeOwnerMessage: true,
+        }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env:here"),
+            requestNamespace: "session:bot",
+            capabilities: new Set(["orchestration" as const]),
+            issuedAt: 1,
+            client: undefined,
+            thread: undefined,
+            nukoCallerRun,
+          }),
+        );
+        assert.equal(turn?.ownerMessage !== undefined, quoted);
+        yield* delivery.reconcile;
+      }),
+    );
+  const twoWaits = [messagesBot(other, bot, "TWO", QUEUE), answers(bot, "One done.")];
+
+  // Regression for #404
+  it.effect("#404 opens its own turn also from a later turn that relays it to a worker", () =>
+    story(
+      "card-relayed-later",
+      botWorks,
+      answerJoins,
+      twoWaits,
+      Story.turnReached(bot, /TWO/),
+      later,
+      assertQuoted(false),
+      assertCard("sent", 2),
+      answers(bot, "Two done."),
+      starts(/already read this answer/),
+      later,
+      assertQuoted(true),
+    ),
+  );
+
+  // Regression for #404
+  it.effect("#404 is no longer quoted to a worker once the owner took it back", () =>
+    story(
+      "card-withdrawn-quote",
+      botWorks,
+      answerJoins,
+      needsTheOwnersTurn(countsNext),
+      ownerSends("Wait, not that one"),
+      joins(/not that one/),
+      later,
+      twoWaits,
+      starts(/already read this answer/),
+      later,
+      assertQuoted(false),
+      answers(bot, "Nothing done."),
+      Story.turnReached(bot, /TWO/),
+      later,
+      assertQuoted(false),
+    ),
   );
 
   // Regression for #404
