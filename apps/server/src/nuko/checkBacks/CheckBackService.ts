@@ -27,6 +27,7 @@ import {
   CHECK_BACK_LATE_THRESHOLD_MS,
   CHECK_BACK_MAX_DELAY_MS,
   CHECK_BACK_MIN_DELAY_MS,
+  CHECK_BACK_NOTE_MAX_CHARS,
   type CheckBackRecord,
   claimCheckBack,
   claimMetCheckBack,
@@ -218,7 +219,7 @@ const formatCheckBackWakeText = (row: CheckBackRecord, nowMs: number): string =>
         "Silent reminder (noSync): stay on this thread and do not message {{owner}} unless something needs {{them}}.",
       )
     : null;
-  const safeNote = maskSecretsIn(nukoClip(row.note, 500)).text;
+  const safeNote = maskSecretsIn(nukoClip(row.note, CHECK_BACK_NOTE_MAX_CHARS)).text;
   return [
     header,
     ...(lateLine === null ? [] : [lateLine]),
@@ -543,7 +544,7 @@ const make = Effect.gen(function* () {
           botThreadId: input.botThreadId,
           targetThreadId: input.targetThreadId ?? null,
           runAt,
-          note: nukoClip(input.note, 500),
+          note: nukoClip(input.note, CHECK_BACK_NOTE_MAX_CHARS),
           noSync,
           setBy: input.setBy,
           createdAt: nowIso,
