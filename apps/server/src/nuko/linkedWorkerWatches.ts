@@ -20,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -41,7 +42,7 @@ import { NukoAskSourceHolder } from "./botChat/askSource.ts";
 import { makeNukoAskSourcePort } from "./askSourcePort.ts";
 import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
-import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
+import { awaitedWorkActivityAt, OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
 import { isManagedBox } from "./boxes/registry.ts";
@@ -280,12 +281,10 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       : run !== undefined && ACTIVE_RUN_STATUSES.has(run.status)
         ? run
         : undefined;
-  const activeRunAwaitingBackground =
-    activeRun !== undefined &&
-    ACTIVE_RUN_STATUSES.has(activeRun.status) &&
-    (thread.nukoAwaitingBackgroundWork === true ||
-      thread.blockedOnThreadWait === true ||
-      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []));
+  const awaitingBackground =
+    thread.nukoAwaitingBackgroundWork === true ||
+    thread.blockedOnThreadWait === true ||
+    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []);
   const reportedActivityAtMs =
     thread.nukoLastActivityAt === undefined ? undefined : Date.parse(thread.nukoLastActivityAt);
   const effectiveActivityAtMs =
@@ -295,16 +294,22 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
         ? activityAtMs
         : undefined;
   // Every successful read counts as the machine answering; input comes from the thread's state.
-  // An active run awaiting declared background work counts as activity for OpenWork's sweep too.
+  // Awaited background work counts as activity for OpenWork's sweep too, for a few hours.
   if (openWork !== undefined) {
+    const lastStepAtMs = Math.max(
+      effectiveActivityAtMs ?? 0,
+      ...first.recentRuns.map(
+        (entry) => Date.parse(entry.completedAt ?? entry.startedAt ?? "") || 0,
+      ),
+    );
     yield* openWork.linkedRead({
       botThreadId,
       environmentId: target.environmentId,
       threadId: target.threadId,
       runId: target.runId ?? null,
       title: thread.title,
-      activityAtMs: activeRunAwaitingBackground
-        ? Math.max(effectiveActivityAtMs ?? 0, nowMs)
+      activityAtMs: awaitingBackground
+        ? awaitedWorkActivityAt(lastStepAtMs, nowMs)
         : effectiveActivityAtMs,
       waitingForInput: thread.pendingRequestCount > 0,
     });
@@ -396,7 +401,8 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       activityAtMs: effectiveActivityAtMs,
       lastItem: thread.nukoLastItem ?? newestItem,
       waitingForInput: thread.pendingRequestCount > 0,
-      awaitingBackgroundWork: activeRunAwaitingBackground,
+      awaitingBackgroundWork: awaitingBackground,
+      commandRunning: thread.nukoCommandRunning,
       nowMs,
       recentToolOutcomes: thread.nukoRecentToolOutcomes,
     });
@@ -686,7 +692,7 @@ export const linkedReadEnded = (failure: OrchestratorMcpFailure) =>
     )) ||
   (failure.code === "capability_denied" && /^The link to .* expired\./u.test(failure.message));
 
-/** How often owed answers to linked threads are tried again, each on its own backoff. */
+/** How often owed answers to linked threads are tried again. */
 const LINKED_REPLY_RETRY_EVERY = "30 seconds";
 
 const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerForwarding, E, R>) =>
@@ -753,9 +759,10 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               ),
               requestNamespace: `${NUKO_BOT_REPLY_NAMESPACE}${reply.botThreadId}`,
             },
-            OrchestratorToolkit.tools.t3_thread_send,
+            OrchestratorToolkit.tools.t3_thread_send.setSuccess(Schema.Unknown),
             reply.environmentId,
-            // Its fixed request id makes a repeat one message there.
+            // Its fixed request id makes a repeat one message there. The result is not decoded: one
+            // this version does not know would make an answer that arrived hold up the later ones.
             {
               threadId: reply.threadId,
               message: reply.text,
@@ -784,7 +791,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           Effect.andThen(
             nukoTellLostRelays(moveSql, threads).pipe(Effect.ignoreCause({ log: true })),
           ),
-          Effect.andThen(replies.retryDue()),
+          Effect.andThen(replies.retryDue().pipe(Effect.forkIn(replyScope))),
         ),
       ).pipe(Effect.forkScoped);
       linkedReply.ownsLinkedWorker = Effect.fn("ownsLinkedWorker")(

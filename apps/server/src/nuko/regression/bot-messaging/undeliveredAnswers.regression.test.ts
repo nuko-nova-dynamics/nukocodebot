@@ -321,8 +321,8 @@ describe("a Bot whose answer cannot be delivered", () => {
     "Skipped automatic Bot reply: thread film is already settled or owned by this Bot.";
   it.effect.each([
     { code: "thread_not_found", message: "No.", needsAnswer: false },
-    { code: "runtime_mode_escalation_denied", message: "No.", needsAnswer: false },
-    { code: "interaction_mode_escalation_denied", message: "No.", needsAnswer: false },
+    { code: "runtime_mode_escalation_denied", message: "No.", needsAnswer: true },
+    { code: "interaction_mode_escalation_denied", message: "No.", needsAnswer: true },
     { code: "thread_not_sendable", message: skipped, needsAnswer: false },
     { code: "thread_not_sendable", message: "Its worktree is gone.", needsAnswer: true },
   ] as const)(
