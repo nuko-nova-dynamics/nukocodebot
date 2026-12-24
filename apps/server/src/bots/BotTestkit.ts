@@ -249,6 +249,17 @@ export const makeOrchestration = () => {
         Effect.succeed(runsFor(threadId).find(({ run }) => run.id === runId)?.run as never),
       getRunMessage: () => Effect.undefined,
       hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(stops.has(runId)),
+      listApprovalQuestions: () =>
+        Effect.succeed(
+          [...threads.values()].flatMap((thread) =>
+            (thread.botConfig?.approvalQuestions ?? [])
+              .filter((asked) => asked.environmentId === undefined)
+              .map((asked) => ({
+                ...asked,
+                botId: thread.id,
+              })),
+          ),
+        ),
       listBots: () =>
         Effect.succeed(
           [...threads.values()]
