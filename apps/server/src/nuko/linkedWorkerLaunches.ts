@@ -13,6 +13,7 @@ import {
   OrchestratorMcpFailure,
   type ProviderInstanceId,
   ThreadId,
+  type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
 } from "@t3tools/contracts";
 import type * as Tool from "effect/ai/Tool";
@@ -404,7 +405,12 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
     }
     if (tool.name === "t3_thread_send") {
       const result = yield* forwarding.call(scope, tool, environmentId, params);
-      const { threadId, runId } = result as OrchestratorMcpThreadSendResult;
+      const { threadId, runId, nukoChat } = result as OrchestratorMcpThreadSendResult;
+      if (
+        (params as OrchestratorMcpThreadSendInput).needsAnswer === false &&
+        nukoChat?.kind === "handoff"
+      )
+        return result;
       // The new round exists before the watch moves to its run.
       yield* recordOpenWork({
         botThreadId,
