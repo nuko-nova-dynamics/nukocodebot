@@ -205,10 +205,7 @@ const failRunWrites = Effect.fn(function* (when: "every update" | "marked runnin
   return sql`DROP TRIGGER busy`;
 });
 
-it.effect.each([
-  { name: "is told once the database can save it", busyFor: "10 seconds", runs: 0, told: 1 },
-  { name: "runs once recovery looks again", busyFor: "2 minutes", runs: 1, told: 0 },
-] as const)("a reminder whose failed start could not be saved $name", ({ busyFor, runs, told }) => {
+it.effect("a reminder whose failed start could not be saved is told once it can be", () => {
   const world = makeRoutineWorld();
   return Effect.gen(function* () {
     const at = yield* clockTimes;
@@ -216,20 +213,18 @@ it.effect.each([
     yield* serve(
       world,
       Effect.gen(function* () {
-        const { routines } = yield* services;
         const runAt = DateTime.formatIso(DateTime.makeUnsafe(at(1, "08:00")));
         yield* saved("Call the bank", { type: "once", runAt });
         yield* TestClock.adjust("59 minutes");
         world.failLaunches("The database is busy.");
         const writesWork = yield* failRunWrites("every update");
-        yield* TestClock.adjust("1 minute");
-        yield* TestClock.adjust(busyFor);
+        yield* TestClock.adjust("10 minutes");
+        assert.lengthOf(world.sent, 0);
         yield* writesWork;
-        world.failLaunches(null);
         yield* TestClock.adjust("1 minute");
-        if (told === 0) yield* routines.reconcile();
-        assert.lengthOf(world.launched, runs);
-        assert.lengthOf(world.sent, told);
+        assert.lengthOf(world.launched, 0);
+        assert.lengthOf(world.sent, 1);
+        assert.include(world.sent[0]!.text, dueText(at(1, "08:00")));
       }),
     );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));

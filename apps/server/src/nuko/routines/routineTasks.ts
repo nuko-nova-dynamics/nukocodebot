@@ -141,7 +141,7 @@ const isWebhookFire = (commandId: string) => commandId.includes(":webhook:");
 const isManualFire = (commandId: string) => commandId.endsWith(":manual");
 const isTimedFire = (commandId: string) => commandId.endsWith(":scheduled");
 
-const FAILURE_WRITE_RETRIES = { times: 5, schedule: Schedule.spaced("5 seconds") };
+const HALF_MINUTES_IN_A_DAY = 24 * 60 * 2;
 
 class RoutineOwnerUnreadableError extends Schema.TaggedError<RoutineOwnerUnreadableError>()(
   "RoutineOwnerUnreadableError",
@@ -1179,8 +1179,18 @@ export const routineLaunches = Layer.effect(
         if (recorded.wake) yield* PubSub.publish(events.launchFailureWakes, input.commandId);
         yield* PubSub.publish(events.changed, undefined);
       },
-      Effect.retry(FAILURE_WRITE_RETRIES),
-      Effect.ignoreCause({ log: true }),
+      (write, { commandId }) =>
+        write.pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Could not save a routine's failed start.", { commandId, cause }),
+          ),
+          Effect.retry({
+            while: () => isTimedFire(commandId),
+            schedule: Schedule.spaced("30 seconds"),
+            times: HALF_MINUTES_IN_A_DAY,
+          }),
+          Effect.ignoreCause({ log: true }),
+        ),
     );
 
     const couldNotPrepare = (
