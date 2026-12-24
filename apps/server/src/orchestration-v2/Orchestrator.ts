@@ -15,7 +15,10 @@ import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
-import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import {
+  nukoCardAnswerPosition,
+  nukoIsQuestionAnswerMessage,
+} from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
@@ -10723,7 +10726,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
               })
               .pipe(mapDispatchError(command)));
-      let steerFollowUpQueuePosition: number | undefined;
+      let steerFollowUpQueuePosition = nukoCardAnswerPosition(projection, command); // nuko:
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
         const steerOrdinal = existingItem?.ordinal ?? -1;

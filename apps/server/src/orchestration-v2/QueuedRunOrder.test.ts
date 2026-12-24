@@ -155,6 +155,41 @@ describe("queued run delivery order", () => {
     ]);
   });
 
+  // nuko: only an answer that can run passes the lanes, and only itself
+  it.each([
+    ["puts the owner's card answer before an older wake, but not what is behind it", false],
+    ["keeps an older wake before the owner's card answer while that is on hold", true],
+  ])("%s", (_, queueHeld) => {
+    const run = (id: string, queuePosition: number, time: string) => ({
+      id: `run:${id}`,
+      ordinal: queuePosition,
+      queuePosition,
+      requestedAt: at(time),
+      status: "queued",
+      userMessageId: id,
+    });
+    const answer = "nuko-question-answer:merge-it";
+    const projection = {
+      messages: [
+        { id: "wake", notification },
+        { id: "completion", delegatedCompletion },
+        { id: "bot", createdBy: "agent", creationSource: "mcp" },
+        { id: answer, createdBy: "user", creationSource: "web" },
+      ],
+      runs: [
+        run("wake", 1, "10:00:00"),
+        run("completion", 2, "10:01:00"),
+        { ...run(answer, 3, "10:05:00"), queueHeld },
+        run("bot", 4, "10:02:00"),
+      ],
+    } as never;
+    const older = ["run:wake", "run:completion"];
+
+    expect(queuedRunsInDeliveryOrder(projection).map(({ id }) => id)).toEqual(
+      queueHeld ? [...older, `run:${answer}`, "run:bot"] : [`run:${answer}`, ...older, "run:bot"],
+    );
+  });
+
   it("keeps a requeued wake ahead of the later wakes it was placed before", () => {
     const projection = {
       messages: [
