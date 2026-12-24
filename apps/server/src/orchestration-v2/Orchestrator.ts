@@ -5880,6 +5880,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     origin: "direct" | "side-chat" | "auto-settle" = "direct",
   ) {
     let thread = yield* projectionStore.getThread(command.threadId).pipe(
+      // nuko:
       Effect.mapError(
         (cause) =>
           new OrchestratorProjectionError({

@@ -27,7 +27,7 @@ export type ThreadListStatusInput = Pick<
   | "connectionPhase"
   | "remoteWorking"
   | "waitingForBot"
-  | "restingSince"
+  | "restingSince" // nuko:
 > & {
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;

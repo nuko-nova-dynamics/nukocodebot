@@ -17,7 +17,7 @@ type WorkingThreadInput = Pick<
   | "pendingGuestMessageCount"
   | "interactionMode"
   | "latestRun"
-  | "restingSince"
+  | "restingSince" // nuko:
   | "runtime"
   | "remoteWorking"
   | "waitingForBot"
@@ -69,7 +69,7 @@ export function asLaunchingThread<T extends EnvironmentThreadShell>(thread: T): 
 
 type InboxThreadInput = Pick<
   EnvironmentThreadShell,
-  "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun" | "restingSince"
+  "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun" | "restingSince" // nuko:
 > &
   Partial<
     Pick<EnvironmentThreadShell, "activeOrderKey" | "activeOrderAt" | "archivedAt" | "group">
@@ -92,7 +92,7 @@ function computeInboxThreadSortKey(thread: InboxThreadInput, observedReturnAt?: 
   const returnedAt = Math.max(
     toSortableTimestamp(thread.createdAt) ?? 0,
     toSortableTimestamp(thread.unsettledAt ?? undefined) ?? 0,
-    toSortableTimestamp(thread.restingSince ?? thread.latestRun?.requestedAt ?? undefined) ?? 0,
+    toSortableTimestamp(thread.restingSince ?? thread.latestRun?.requestedAt ?? undefined) ?? 0, // nuko:
     toSortableTimestamp(thread.restingSince ?? thread.latestRun?.completedAt ?? undefined) ?? 0,
   );
   // The tracker drops an observed return when it sees a later move, so one still here is newer

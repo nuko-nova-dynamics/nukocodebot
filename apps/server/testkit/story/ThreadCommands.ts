@@ -6,7 +6,7 @@ import {
   type ModelSelection,
   type NukoBotTurn,
   type OrchestrationV2Command,
-  type OrchestrationV2ServerCommand,
+  type OrchestrationV2ServerCommand, // nuko:
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Notification,
   type OrchestrationV2StoredEvent,
@@ -36,7 +36,7 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>;
+type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>; // nuko:
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";

@@ -52,7 +52,7 @@ export function resolveBackgroundThreadRunStatus(thread: {
     SidebarThreadSummary["source"],
     | "latestRunBackgroundWake"
     | "latestRunQuiet"
-    | "latestRunRestingSince"
+    | "latestRunRestingSince" // nuko:
     | "latestRunStopRequested"
     | "pendingBackgroundTasks"
   >;
