@@ -21,10 +21,10 @@ export const nukoIsChiefQuestionWake = (messageId: string) =>
 
 export const nukoDraftReplyPrefix = (questionId: string) => `nuko-draft-reply:${questionId}:`;
 
-export const nukoDraftReplyMessageId = (questionId: string, atMs: number) =>
-  MessageId.make(`${nukoDraftReplyPrefix(questionId)}${atMs}`);
+export const nukoDraftReplyMessageId = (questionId: string, replyId: string | number) =>
+  MessageId.make(`${nukoDraftReplyPrefix(questionId)}${replyId}`);
 
 export const nukoCardOfMessage = (messageId: string): string | null =>
   nukoQuestionAnswerQuestionId(messageId) ??
-  /^nuko-draft-reply:(.+):\d+$/u.exec(messageId)?.[1] ??
+  /^nuko-draft-reply:(.+):[\w-]+$/u.exec(messageId)?.[1] ??
   null;

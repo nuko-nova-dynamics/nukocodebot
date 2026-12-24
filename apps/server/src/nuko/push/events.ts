@@ -13,6 +13,7 @@ import {
   nukoBotMessagePreview,
   nukoBotMessageUrgent,
   nukoBreaksQuietHours,
+  nukoCardCameWithMessage,
   nukoInQuietHours,
   type NukoInterruptionLevel,
   type NukoNotifyKind,
@@ -136,6 +137,12 @@ type Candidate =
     }
   | { readonly type: "card"; readonly threadId: ThreadId; readonly requestId: RuntimeRequestId }
   | {
+      readonly type: "linkedApproval";
+      readonly threadId: ThreadId;
+      readonly requestId: RuntimeRequestId;
+      readonly at: string;
+    }
+  | {
       readonly type: "routine";
       readonly threadId: ThreadId;
       readonly taskId: ScheduledTaskId;
@@ -252,6 +259,15 @@ function eventCandidates(
       }
       for (const asked of config.approvalQuestions ?? []) {
         if (!isRecent(Date.parse(asked.askedAt), startedAt, now)) continue;
+        if (asked.environmentId !== undefined) {
+          candidates.push({
+            type: "linkedApproval",
+            threadId: event.threadId,
+            requestId: asked.requestId,
+            at: asked.askedAt,
+          });
+          continue;
+        }
         candidates.push({
           type: "request",
           threadId: asked.threadId,
@@ -410,8 +426,14 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       if (!isRecent(at, startedAt, now)) return null;
       if (thread.lastVisitedAt != null && DateTime.toEpochMillis(thread.lastVisitedAt) >= at)
         return null;
-      const pending = thread.pendingRuntimeRequest;
-      if (pending !== null && isUserRequest(pending.kind)) return null;
+      if (
+        nukoCardCameWithMessage(
+          thread.pendingRuntimeRequest,
+          thread.latestRunStartedAt,
+          candidate.at,
+        )
+      )
+        return null;
       return {
         bot: thread,
         threadId: thread.id,
@@ -423,6 +445,23 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
             ? { priority: "reply" as const }
             : {}),
         text: thread.botConfig.messagePreview,
+      };
+    }
+    if (candidate.type === "linkedApproval") {
+      if (!isActiveBot(thread) || !isRecent(Date.parse(candidate.at), startedAt, now)) return null;
+      const asked = thread.botConfig.approvalQuestions?.some(
+        (question) =>
+          question.environmentId !== undefined &&
+          question.requestId === candidate.requestId &&
+          question.askedAt === candidate.at,
+      );
+      if (asked !== true) return null;
+      return {
+        bot: thread,
+        threadId: thread.id,
+        kind: "approval",
+        routeKind: "message",
+        requestId: candidate.requestId,
       };
     }
     if (candidate.type === "openWork") {
@@ -562,15 +601,15 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       kind: "approval",
       text: item.prompt ?? item.reason,
       ...(canApprove ? { canApprove: true } : {}),
-      ...(parent.id === bot.id
-        ? {}
-        : {
+      ...(thread.groupedUnderThreadId === bot.id
+        ? {
             surfacesAt: nukoApprovalSurfacesAt({
               asked: asked !== undefined,
               forPerson: nukoApprovalIsForPerson(request.kind, item),
               createdAt,
             }),
-          }),
+          }
+        : {}),
     };
   });
 

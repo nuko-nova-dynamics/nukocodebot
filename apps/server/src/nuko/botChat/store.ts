@@ -885,7 +885,8 @@ export const setMailStateRow = (
 
 /**
  * Closes an open question card (or, when the owner dismisses, a failed-delivery card) without sending
- * a message to the Bot. Returns false when the card is already settled.
+ * a message to the Bot. Returns false when the card is already settled. A Send whose email Nuko
+ * handled keeps its answer, so the card still says what became of the email.
  */
 export const closeQuestionRow = (
   sql: SqlClient.SqlClient,
@@ -899,7 +900,9 @@ export const closeQuestionRow = (
   input.by === "owner"
     ? sql<{ question_id: string }>`
         UPDATE nuko_bot_questions
-        SET status = 'closed', answer_json = NULL, answered_at = ${input.at},
+        SET status = CASE WHEN mail_state IS NULL THEN 'closed' ELSE status END,
+          answer_json = CASE WHEN mail_state IS NULL THEN NULL ELSE answer_json END,
+          answered_at = CASE WHEN mail_state IS NULL THEN ${input.at} ELSE answered_at END,
           delivery = NULL, closed_by = 'owner', closed_reason = ${input.reason},
           chief_review_bot_id = NULL, chief_review_until = NULL
         WHERE question_id = ${input.questionId}
@@ -995,12 +998,16 @@ export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
     ORDER BY created_at ASC
   `;
 
-/** Per Bot, the cards that wait on the owner: open ones, and answers that did not reach the Bot. */
+/**
+ * Per Bot, the cards that wait on the owner: open ones, and answers that did not reach the Bot.
+ * `since` is the oldest open card's time; each failed answer is listed with its own.
+ */
 export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; count: number; failed: number; since: string }>`
     SELECT bot_thread_id, COUNT(*) AS count,
       SUM(CASE WHEN delivery = 'failed' THEN 1 ELSE 0 END) AS failed,
-      MIN(CASE WHEN status = 'open' THEN COALESCE(escalated_at, created_at) ELSE answered_at END) AS since
+      COALESCE(MIN(CASE WHEN status = 'open' THEN COALESCE(escalated_at, created_at) END),
+        MIN(answered_at)) AS since
     FROM nuko_bot_questions
     WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL)
       OR (status IN ('answered', 'shared') AND delivery = 'failed')
@@ -1028,12 +1035,12 @@ export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
     GROUP BY bot_thread_id
   `;
 
-/** Per Bot, its newest failed-delivery card, so Needs you names and can dismiss it when no open card exists. */
-export const listNewestFailedQuestions = (sql: SqlClient.SqlClient) =>
+/** Every answer that did not reach its Bot, newest first, so Needs you lists each one. */
+export const listFailedQuestions = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; question_id: string; question: string; answered_at: string }>`
-    SELECT bot_thread_id, question_id, question, MAX(answered_at) AS answered_at
+    SELECT bot_thread_id, question_id, question, answered_at
     FROM nuko_bot_questions WHERE status IN ('answered', 'shared') AND delivery = 'failed'
-    GROUP BY bot_thread_id
+    ORDER BY answered_at DESC
   `;
 
 /** A Bot's open question cards, oldest first, for `t3_bot_memory_read`. */

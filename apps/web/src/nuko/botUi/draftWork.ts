@@ -9,6 +9,7 @@ export interface DraftWork {
   readonly typed: Readonly<Record<"to" | "cc" | "bcc", string>>;
   readonly replying: boolean;
   readonly replyText: string;
+  readonly triedReply: { readonly id: string; readonly text: string } | null;
   readonly replied: boolean;
   readonly busy: boolean;
   readonly error: string | null;

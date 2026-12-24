@@ -388,7 +388,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
       continue;
     }
     if (entry.type === "sent-message") {
-      result.push({ kind: "sent-to-user", runId: entry.runId ?? null });
+      result.push({ kind: "sent-to-user", runId: entry.runId ?? null, text: entry.text });
       continue;
     }
     const workRunId =
