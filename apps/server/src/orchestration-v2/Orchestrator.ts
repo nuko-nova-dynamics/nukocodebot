@@ -2124,6 +2124,18 @@ function lastDeliveredRunForProviderThread(
   );
 }
 
+// nuko: only then can this session have missed a turn.
+const nukoSharesThread = (
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "providerThreads">,
+  reader: OrchestrationV2ProviderThread,
+) =>
+  projection.providerThreads.some(
+    (other) =>
+      other.appThreadId === projection.thread.id &&
+      other.ownerNodeId === null &&
+      other.providerInstanceId !== reader.providerInstanceId,
+  );
+
 // nuko: what other providers did here since this session last read a prompt. A schedule's side
 // conversation is not part of it.
 const nukoMissedWork = (
@@ -3619,6 +3631,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         !nukoReport &&
         !freshContext &&
         activeProviderThread !== undefined &&
+        nukoSharesThread(projection, activeProviderThread) &&
         (yield* projectionStore.nukoWorkedElsewhere(activeProviderThread, threadId));
       if (nukoMayMiss) projection = yield* readCommandProjection(threadId);
       const nukoMissedTurns = nukoMayMiss && nukoMissedWork(projection, activeProviderThread); // nuko:
@@ -9719,6 +9732,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.nukoHolder === undefined &&
       command.freshContext !== true &&
       nukoReader !== undefined &&
+      nukoSharesThread(projection, nukoReader) &&
       (yield* projectionStore
         .nukoWorkedElsewhere(nukoReader, command.threadId)
         .pipe(mapDispatchError(command)));
