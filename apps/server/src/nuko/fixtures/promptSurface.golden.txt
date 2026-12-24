@@ -5552,7 +5552,7 @@ Check the login screen.
       },
       "subject": {
         "type": "string",
-        "description": "When the question is about an email, message, issue or PR: its id, such as the mail's Behest thread id, a WhatsApp message id, or the issue or PR URL. If another Bot, here or on a linked machine, already asks Alex about it, your card is refused and his answer on that card comes to you too."
+        "description": "When the question is about an email, message, issue or PR: its id, such as the mail's Behest thread id, a WhatsApp message id, or the issue or PR URL. The card does not show it, so link an issue or PR in the question too. If another Bot, here or on a linked machine, already asks Alex about it, your card is refused and his answer on that card comes to you too."
       },
       "draft": {
         "type": "object",

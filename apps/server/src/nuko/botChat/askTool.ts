@@ -140,7 +140,7 @@ const Parameters = Schema.Struct({
   }),
   subject: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(500))).annotate({
     description:
-      "When the question is about an email, message, issue or PR: its id, such as the mail's Behest thread id, a WhatsApp message id, or the issue or PR URL. If another Bot, here or on a linked machine, already asks {{owner}} about it, your card is refused and {{their}} answer on that card comes to you too.",
+      "When the question is about an email, message, issue or PR: its id, such as the mail's Behest thread id, a WhatsApp message id, or the issue or PR URL. The card does not show it, so link an issue or PR in the question too. If another Bot, here or on a linked machine, already asks {{owner}} about it, your card is refused and {{their}} answer on that card comes to you too.",
   }),
   draft: Schema.optional(AskDraft).annotate({
     description:
