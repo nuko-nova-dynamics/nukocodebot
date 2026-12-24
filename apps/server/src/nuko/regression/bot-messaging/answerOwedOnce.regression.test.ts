@@ -198,6 +198,7 @@ describe("a Bot that waits for another Bot's answer", () => {
   const endsWith = (
     nukoAskingRuns: ReadonlyArray<typeof nico>,
     noted: ReadonlyArray<typeof nico>,
+    early = "",
   ) => {
     const turn = world({
       messages: [{ ...continuePrompt, runId }, answer("Friday, and the hall costs 40.")],
@@ -214,7 +215,7 @@ describe("a Bot that waits for another Bot's answer", () => {
         (asking) =>
           ({
             threadId: report,
-            messageId: `nuko-list-only:shared-turn:${asking.originRunId}:${asking.botThreadId}`,
+            messageId: `nuko-list-only:shared-turn${early}:${asking.originRunId}:${asking.botThreadId}`,
             nukoAskingRuns: [asking],
           }) as never,
       ),
@@ -462,19 +463,28 @@ describe("a Bot that waits for another Bot's answer", () => {
   it.effect("#270 waits for the end of the work, and its answer then comes by itself", () =>
     Effect.gen(function* () {
       const { first, second, input } = waitsFromEarlier([]);
-      const turn = world({ ...input, ...working });
-      for (const run of [first, second]) yield* reply(turn.threads, run);
-      assert.lengthOf(turn.sent, 0);
-      assert.deepEqual(
-        turn.toldBot.map((note) => note.messageId),
-        [earlyNote],
-      );
-      const end = world({ ...input, toldBot: turn.toldBot });
+      const wroteNothing = input.messages.filter((message) => message.id !== first);
+      for (const messages of [input.messages, wroteNothing]) {
+        const turn = world({ ...input, messages, ...working });
+        for (const run of [first, second]) yield* reply(turn.threads, run);
+        assert.lengthOf(turn.sent, 0);
+        assert.lengthOf(turn.toldBot, 0);
+      }
+      const end = world(input);
       yield* reply(end.threads);
       assert.lengthOf(end.sent, 1);
       assert.strictEqual(end.sent[0]!.threadId, chief);
       assert.include(end.sent[0]!.text, "Friday works.");
-      assert.lengthOf(end.toldBot, 1);
+      assert.lengthOf(end.toldBot, 0);
+    }),
+  );
+
+  it.effect("#270 never gets the text as well when its Bot was told to send it", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* endsWith([nico], [nico], "-working"), {
+        answered: [],
+        noted: [lastNote],
+      });
     }),
   );
 

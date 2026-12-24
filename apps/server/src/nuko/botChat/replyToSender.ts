@@ -521,7 +521,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const sharedTurn =
       shared ||
       runShows ||
-      !lastAnswer ||
+      (!lastAnswer && !stillWorking) ||
       waiting.size + recipients.length > 1 ||
       run.nukoMixedWork === true;
     const worthANote = Boolean(wrote) || stillWorking;
@@ -597,6 +597,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const notNoted = Effect.fn("Nuko.questionsNotNoted")(function* (
       asker: NukoAsker,
       askingRuns: ReadonlyArray<NukoAskingRun>,
+      early = stillWorking,
     ) {
       const { messages: notes } = yield* threads.getThreadRecords(bot.id, ["messages"], {
         messageIds: askingRuns.map(
@@ -605,7 +606,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
               botThreadId: bot.id,
               turnId: run.id,
               asker,
-              stillWorking,
+              stillWorking: early,
               shared,
               question,
             }).messageId,
@@ -742,9 +743,10 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         recipient.settledAt != null
       )
         return;
-      const tooEarly = inherited && stillWorking;
-      if (sharedTurn || tooEarly) yield* tellBotUnsent(asker, askingRuns, sharedTurn);
-      if (tooEarly || (sharedTurn && (inherited || (yield* toldOfEnd(recipientId))))) return;
+      const sendsItself =
+        inherited && (yield* notNoted(asker, askingRuns, true)).length < askingRuns.length;
+      if (sharedTurn || sendsItself) yield* tellBotUnsent(asker, askingRuns, sharedTurn);
+      if (sendsItself || (sharedTurn && (inherited || (yield* toldOfEnd(recipientId))))) return;
       if (inherited && (yield* notNoted(asker, askingRuns)).length === 0) return;
       // The Bot's own workers hear from it through its own sends, and it hears them through
       // watches, so an answer pushed after each of their messages would only repeat itself.
@@ -836,7 +838,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     // Each recipient's send fails on its own; the effect fails afterwards so the outbox retries.
     const failed: Array<string> = [];
     const sentInRun = sendsIn(ownItems);
-    const owedToWaiting = worthANote
+    const owedToWaiting = (stillWorking ? sharedTurn : wrote)
       ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
       : [];
     for (const request of [
