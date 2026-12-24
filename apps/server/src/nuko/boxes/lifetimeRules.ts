@@ -1,4 +1,4 @@
-import type { NukoBotQuestion } from "@t3tools/contracts";
+import type { NukoBotQuestion, OrchestratorMcpThreadListItem } from "@t3tools/contracts";
 
 import { hourlyCostUsd } from "./limits.ts";
 import type { BoxLifetimeRow, BoxPullRequestRow } from "./lifetimeStore.ts";
@@ -43,6 +43,10 @@ export const deleteReason = (input: {
     return "merged";
   return null;
 };
+
+export const threadOpen = (
+  thread: Pick<OrchestratorMcpThreadListItem, "settled" | "relationshipToParent" | "movedTo">,
+) => !thread.settled && thread.relationshipToParent !== "subagent" && thread.movedTo === undefined;
 
 /**
  * The box's cost from creation to `endMs`, priced as running the whole time: an upper bound, the

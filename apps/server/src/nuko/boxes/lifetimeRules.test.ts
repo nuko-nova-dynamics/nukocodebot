@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 
 import { formatGitState, gitCheckCommand, lostWork, parseGitCheck } from "./boxGit.ts";
@@ -12,6 +13,7 @@ import {
   CHILD_GRACE_MS,
   deleteReason,
   pullRequestUrl,
+  threadOpen,
 } from "./lifetimeRules.ts";
 import {
   git,
@@ -21,6 +23,20 @@ import {
   unsavedRepo,
   untrackedIn,
 } from "./lifetimeRules.testkit.ts";
+
+it("counts an unsettled top-level thread as open, not a subagent or a moved copy", () => {
+  const thread = { settled: false, relationshipToParent: null, movedTo: undefined };
+  const movedTo = {
+    environmentId: EnvironmentId.make("elsewhere"),
+    label: "Elsewhere",
+    threadId: ThreadId.make("moved"),
+  };
+  assert.isTrue(threadOpen(thread));
+  assert.isTrue(threadOpen({ ...thread, relationshipToParent: "fork" }));
+  assert.isFalse(threadOpen({ ...thread, settled: true }));
+  assert.isFalse(threadOpen({ ...thread, relationshipToParent: "subagent" }));
+  assert.isFalse(threadOpen({ ...thread, movedTo }));
+});
 
 it("ties a child box to its parent and gives it two hours after its run", () => {
   const child = { parent_thread_id: "parent" };

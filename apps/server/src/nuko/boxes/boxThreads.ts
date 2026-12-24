@@ -9,7 +9,7 @@ import type { BoxThreadState } from "./lifetime.ts";
 const BOX_SSH_TIMEOUT_MS = 60_000;
 const GIT_CHECK_TIMEOUT_MS = 2 * 60_000;
 /** A box kept for its work is probed again at most this often, so it can still pause when idle. */
-const KEPT_RECHECK_MS = 30 * 60_000;
+export const KEPT_RECHECK_MS = 30 * 60_000;
 
 /**
  * Every thread on the box, side chats included, read over `instabox ssh` from the box server's

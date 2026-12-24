@@ -57,12 +57,13 @@ import { boxRequestId, makeDeliver, switchSizeFor } from "./delegate.ts";
 import { InstaboxClient } from "./instabox.ts";
 import {
   type BoxLifetime,
+  type ListedBoxThread,
   makeBoxLifetime,
   NEEDS_OWNER_OPTIONS,
   PR_CHECK_EVERY_MS,
   WATCH_EVERY_MS,
 } from "./lifetime.ts";
-import { boxCardAnswer } from "./lifetimeRules.ts";
+import { boxCardAnswer, threadOpen } from "./lifetimeRules.ts";
 import { boxLimits } from "./limits.ts";
 import { managedBoxes, setBoxForwardedListener } from "./registry.ts";
 import { NukoGh } from "../pullRequests/github.ts";
@@ -693,7 +694,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           ),
         ),
       listThreads: Effect.fn("Nuko.boxListThreads")(function* (environmentId) {
-        const all: Array<{ threadId: string; updatedAt: string; busy: boolean }> = [];
+        const all: Array<ListedBoxThread> = [];
         let cursor: number | null = null;
         for (let page = 0; page < 20; page++) {
           const result: OrchestratorMcpThreadListResult = yield* callBox(
@@ -714,6 +715,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
               busy:
                 BOX_THREAD_LIVE.has(thread.status) ||
                 (thread.pendingBackgroundTasks ?? []).length > 0,
+              open: threadOpen(thread),
             });
           cursor = result.nextCursor;
           if (cursor === null) break;
