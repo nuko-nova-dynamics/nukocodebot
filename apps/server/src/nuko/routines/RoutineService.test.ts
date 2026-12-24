@@ -1036,6 +1036,7 @@ it.effect(
           class: "provider_error",
           message: "Provider timed out.",
         });
+        failed.completedAt = yield* DateTime.now;
         yield* routines.handleRunSettled({ threadId: worker, runId: failed.id, outcome: "failed" });
         assert.isNull(yield* lastResult, "the retry is not written yet");
         const retry = world.holdRestart(failed.id);
@@ -1048,6 +1049,8 @@ it.effect(
         yield* TestClock.adjust("1 minute");
         assert.isNull(yield* lastResult, "the retry runs");
         world.finishRun(worker, "completed", "CI on main is red.");
+        yield* routines.handleRunSettled({ threadId: worker, runId: failed.id, outcome: "failed" });
+        assert.isNull(yield* lastResult, "a late event of the failed start settles nothing");
         yield* routines.handleRunSettled({
           threadId: worker,
           runId: retried.id,

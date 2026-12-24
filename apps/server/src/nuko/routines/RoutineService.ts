@@ -1649,6 +1649,7 @@ const make = Effect.gen(function* () {
       if (handedOff) yield* abandonHandedOff(occurrence);
       const run = own.find((candidate) => candidate.id === runId);
       if (run === undefined) return false;
+      if (own.some((later) => later.restartContinuationOfRunId === run.id)) return true;
       const fallbackMessageId = nukoDreamFallbackMessageId(occurrence.occurrenceId);
       if (
         run.userMessageId === occurrence.messageId &&
