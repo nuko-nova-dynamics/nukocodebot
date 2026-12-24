@@ -17,6 +17,7 @@ import {
 } from "./memory/controlRules.ts";
 import { nearDuplicate } from "./memory/hygiene.ts";
 import { holdsSecret } from "./memory/secrets.ts";
+import { turnRuns } from "./notifications/listOnlySend.ts";
 import { ownerWords } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
@@ -67,20 +68,8 @@ const notRemoved = (sql: SqlClient.SqlClient) => sql`NOT EXISTS (
   WHERE r.run_id = m.run_id AND r.status = 'rolled_back'
 )`;
 
-const askedInTurn = (sql: SqlClient.SqlClient) => {
-  const continued = sql`COALESCE(
-    json_extract(r.payload_json, '$.restartContinuationOfRunId'),
-    json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-    json_extract(r.payload_json, '$.manualContinuationOfRunId'),
-    json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
-  )`;
-  return sql`(
-    WITH RECURSIVE turn(run_id) AS (
-      SELECT m.run_id
-      UNION
-      SELECT ${continued} FROM orchestration_v2_projection_runs r
-      JOIN turn ON r.run_id = turn.run_id WHERE ${continued} IS NOT NULL
-    )
+const askedInTurn = (sql: SqlClient.SqlClient) => sql`(
+    ${turnRuns(sql, sql`m.run_id`)}
     SELECT CASE WHEN EXISTS (
       SELECT 1 FROM orchestration_v2_projection_runs r JOIN turn ON r.run_id = turn.run_id
       WHERE json_extract(r.payload_json, '$.nukoMixedOriginWake') = 1
@@ -91,7 +80,6 @@ const askedInTurn = (sql: SqlClient.SqlClient) => {
       WHERE a.role = 'user' AND a.run_id IN (SELECT run_id FROM turn)
     ) END
   )`;
-};
 
 export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
   function* (sql: SqlClient.SqlClient, threadId: ThreadId, messageId: MessageId) {
