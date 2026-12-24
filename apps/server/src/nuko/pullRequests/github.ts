@@ -823,8 +823,11 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
       );
       if (baseText === null || headText === null) return "unsafe";
       const verdict = classifyConvexSchemaDiff(baseText, headText);
-      if (verdict === "unsafe") return "unsafe";
-      if (verdict === "additive") overall = "additive";
+      if (verdict === "unsafe") {
+        if (classifyConvexSchemaDiff(baseText, headText, true) !== "additive") return "unsafe";
+        overall = "additive_money";
+      }
+      if (verdict === "additive" && overall === "comment_only") overall = "additive";
     }
     return overall;
   });

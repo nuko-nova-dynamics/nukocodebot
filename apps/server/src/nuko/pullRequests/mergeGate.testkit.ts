@@ -25,6 +25,7 @@ export const lowRisk: MergeGateInput = {
   reviewRound: 1,
   openBlockers: 0,
   openShould: 0,
+  ownerOnlyEffects: ["none"],
   proof: {
     checks: [{ name: "vp run check:changed", result: "passed" }],
     screenshots: ["https://github.com/user-attachments/assets/footer-before-after.png"],
