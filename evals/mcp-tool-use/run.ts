@@ -3776,7 +3776,7 @@ export const summarize = (
     `- Pass: ${percent(passRate(rows))} of ${finished} samples.`,
     ...(errors.length > 0 ? [errorNote] : []),
     // nuko: Codex runs have a cost too, so they can be compared.
-    `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.${codex ? " These are API prices; a Codex model provider on a subscription (see README) does not bill them." : ""}`,
+    `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.${codex || !isPricedModel(options.shellModel) ? " GPT tokens are at API prices; a Codex model provider on a subscription (see README) does not bill them." : ""}`,
     `- Agent tokens: ${agent.tokens} ($${agent.cost.toFixed(2)}).`,
     `- Shell simulator (${options.shellModel}) tokens: ${shell.tokens} (API-price estimate $${shell.cost.toFixed(2)}).`,
     ...(codex
