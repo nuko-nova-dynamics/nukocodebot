@@ -330,6 +330,7 @@ import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import { nukoStampCommandSenderDevice, resolveNukoSessionDevice } from "./nuko/clientDevice.ts"; // nuko:
+import { nukoWithTypedApproval } from "./nuko/typedApproval.ts"; // nuko:
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -3313,6 +3314,8 @@ export const layerOrchestrationDispatchWsRpc = (options: {
         | ServerConfig.ServerConfig
         | ServerSettings.ServerSettingsService
         | DocumentText.DocumentText
+        | SqlClient.SqlClient // nuko:
+        | SecureRandom.SecureRandom // nuko:
       >();
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
@@ -3364,29 +3367,32 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                 .enqueueCommand(
                   (command.type === "prepared-run.retry"
                     ? threadLaunch.retryPreparation(command)
-                    : ThreadMessageIntake.dispatchCommand(
-                        nukoStampCommandSenderDevice(
-                          ThreadManagementService.withCreationProvenance(command, {
-                            createdBy: "user",
-                            creationSource:
-                              ("creationSource" in command ? command.creationSource : undefined) ??
-                              "web",
-                          }),
-                          nukoResolveSenderDevice,
-                        ), // nuko:
-                        {
-                          managesProviders:
-                            currentSession.scopes.includes(AuthProvidersManageScope),
-                        },
+                    : nukoWithTypedApproval(command, (each) =>
+                        ThreadMessageIntake.dispatchCommand(
+                          nukoStampCommandSenderDevice(
+                            ThreadManagementService.withCreationProvenance(each, {
+                              createdBy: "user",
+                              creationSource:
+                                ("creationSource" in each ? each.creationSource : undefined) ??
+                                "web",
+                            }),
+                            nukoResolveSenderDevice,
+                          ),
+                          {
+                            managesProviders:
+                              currentSession.scopes.includes(AuthProvidersManageScope),
+                          },
+                        ),
                       )
-                  ).pipe(
-                    nukoClientAuthorityEditor(currentSession.scopes), // nuko:
-                    Effect.provide(intakeContext),
-                    Effect.provideService(
-                      CanRememberProjectApproval,
-                      currentSession.scopes.includes(AuthSettingsWriteScope),
+                  ) // nuko: an exact "Yes" or "No" also presses the one open approval's button
+                    .pipe(
+                      nukoClientAuthorityEditor(currentSession.scopes), // nuko:
+                      Effect.provide(intakeContext),
+                      Effect.provideService(
+                        CanRememberProjectApproval,
+                        currentSession.scopes.includes(AuthSettingsWriteScope),
+                      ),
                     ),
-                  ),
                 )
                 .pipe(
                   Effect.tap((result) =>

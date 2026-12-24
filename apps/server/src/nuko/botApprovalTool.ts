@@ -60,6 +60,7 @@ import {
   type BotApprovalVerdict,
   classifyBotApproval,
 } from "./approvalClassifier.ts";
+import { nukoApprovalButton } from "./approvalButton.ts";
 import { approvalPathIsUnaliased } from "./approvalPathScope.ts";
 import { nukoCachedRuleDecision, type NukoRuleDecision } from "./approvalRules.ts";
 import { nukoAsksAbout, nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
@@ -960,6 +961,7 @@ const PeerParameters = Schema.Struct({
       Schema.isMaxLength(64),
     ),
   ),
+  ownerAnswered: Schema.optional(Schema.Literal(true)),
 });
 type PeerParameters = typeof PeerParameters.Type;
 
@@ -1702,11 +1704,33 @@ export const pruneLinkedApprovalQuestions = (
     ),
   );
 
+const passOnOwnersAnswer = Effect.fn("Nuko.passOnOwnersApprovalAnswer")(function* (
+  input: PeerParameters,
+  threadId: ThreadId,
+  commandId: CommandId,
+) {
+  const requestId = yield* required(input.requestId, "requestId");
+  const decision = yield* required(input.decision, "decision");
+  const button = yield* nukoApprovalButton(threadId, requestId, decision).pipe(
+    Effect.mapError(unreadable),
+  );
+  if (button === "ended") return yield* failure("This approval is no longer pending.");
+  if (button === "hidden") return yield* failure(`This approval does not offer ${decision}.`);
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  yield* threads
+    .dispatch({ type: "runtime-request.respond", commandId, threadId, requestId, decision })
+    .pipe(Effect.mapError(dispatchFailure));
+  const question = yield* linkedApprovalQuestion(threadId, requestId);
+  yield* question.clear.pipe(Effect.ignore);
+  return { answered: true as const };
+});
+
 const peerApprovalActionLocked = Effect.fn("Nuko.handlePeerWorkerApproval")(function* (
   input: PeerParameters,
   commandId: CommandId,
 ) {
   const worker = yield* peerWorker(yield* required(input.threadId, "threadId"));
+  if (input.ownerAnswered === true) return yield* passOnOwnersAnswer(input, worker.id, commandId);
   const pending = yield* pendingApprovals(
     worker,
     input.approvalProjectIds,

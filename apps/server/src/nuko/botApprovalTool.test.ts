@@ -163,6 +163,8 @@ const makeWorld = (
       awaitAnswerTaken: () => Effect.suspend(() => agent.takesAnswer),
       getThreadRecords: (id) =>
         Effect.succeed({
+          runtimeRequests: (approvals.get(id) ?? []).map((entry) => entry.request),
+          turnItems: (approvals.get(id) ?? []).map((entry) => entry.item),
           messages:
             id === botId
               ? botMessages
@@ -691,6 +693,49 @@ it.effect("enforces launch ownership, the credential floor, and handoff on the l
       yield* world.asPeer(accept("assigned", workerId, [ProjectId.make("assigned-project")])),
     ).toEqual({ answered: true });
     expect(world.dispatched).toHaveLength(2);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("on a linked machine the owner's own answer is given where the Bot's is refused", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true);
+    world.pending(
+      workerId,
+      [
+        command("req-secret", "cat ~/.aws/credentials"),
+        command("req-always", "vp test run", { options: ["acceptAlways", "decline"] }),
+      ],
+      botId,
+    );
+    const answer = (requestId: string, ownerAnswered?: true, sender = botId) =>
+      world
+        .asPeer(
+          nukoPeerApprovalAction({
+            action: "respond",
+            threadId: workerId,
+            requestId: RuntimeRequestId.make(requestId),
+            decision: "accept",
+            ...(ownerAnswered === undefined ? {} : { ownerAnswered }),
+          }),
+          sender,
+        )
+        .pipe(Effect.result);
+    expect(yield* answer("req-secret")).toMatchObject({ failure: { code: "capability_denied" } });
+    expect(yield* answer("req-secret", true, otherBotId)).toMatchObject({
+      failure: { code: "capability_denied" },
+    });
+    expect(yield* answer("req-always", true)).toMatchObject({
+      failure: { message: "This approval does not offer accept." },
+    });
+    expect(world.dispatched).toEqual([]);
+    expect(yield* answer("req-secret", true)).toMatchObject({ success: { answered: true } });
+    expect(world.dispatched).toMatchObject([
+      { type: "runtime-request.respond", threadId: workerId, requestId: "req-secret" },
+    ]);
+    expect(yield* answer("req-secret", true)).toMatchObject({
+      failure: { message: "This approval is no longer pending." },
+    });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

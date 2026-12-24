@@ -24,16 +24,21 @@ const RETRIED_FOR_MS = 15 * 60_000;
 const NOT_REACHED = /did not reach ([^\n(]+) \(/u;
 const isNotDelivered = Schema.is(NukoBotReplyNotDeliveredError);
 
-const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
-  function* (
-    threads: Threads,
-    botThreadId: ThreadId,
-    id: string,
-    what: string,
-    kind: "answer" | "message" = "answer",
-    next = "If it still matters, check there with t3_thread_read whether it arrived before you send it with t3_thread_send.",
-  ) {
-    const summary = `Your ${kind} may not have arrived`;
+const tellBot = (
+  threads: Threads,
+  botThreadId: ThreadId,
+  id: string,
+  what: string,
+  kind: "answer" | "message" = "answer",
+  next = "If it still matters, check there with t3_thread_read whether it arrived before you send it with t3_thread_send.",
+) => {
+  const summary = `Your ${kind} may not have arrived`;
+  const text = `${summary}: ${what} Nothing sends it again by itself. ${next}`;
+  return nukoLeaveNotice(threads, botThreadId, id, summary, text);
+};
+
+export const nukoLeaveNotice = Effect.fn("Nuko.tellBotOfLostAnswer")(
+  function* (threads: Threads, botThreadId: ThreadId, id: string, summary: string, text: string) {
     const bot = yield* threads.getThreadShell(botThreadId);
     if (bot === null || bot.deletedAt !== null || bot.archivedAt !== null) return true;
     const { runs } = yield* threads.getThreadRecords(botThreadId, ["runs"], {
@@ -46,7 +51,7 @@ const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
       commandId: CommandId.make(id),
       threadId: botThreadId,
       messageId: MessageId.make(id),
-      text: `${summary}: ${what} Nothing sends it again by itself. ${next}`,
+      text,
       attachments: [],
       createdBy: "agent",
       creationSource: "server",

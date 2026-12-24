@@ -158,6 +158,37 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
 });
 
 describe("V2 environment commands", () => {
+  // nuko: the server compares it with when the owner was asked something.
+  it.effect("says how long ago a message was written, also when it waited to be sent", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      yield* TestClock.setTime(Date.parse("2026-12-24T10:05:00.000Z"));
+      const send = (createdAt?: string) =>
+        startThreadTurn({
+          commandId: CommandId.make(`written:${createdAt}`),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make(`written:${createdAt}`),
+            role: "user",
+            text: "Yes",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          ...(createdAt === undefined ? {} : { createdAt }),
+        });
+      yield* Effect.all([send("2026-12-24T10:00:00.000Z"), send()]).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      expect(
+        commands.map((command) =>
+          command.type === "message.dispatch" ? command.nukoWrittenMsAgo : command.type,
+        ),
+      ).toEqual([300_000, undefined]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect("distinguishes sending a selected queued message from resuming queue order", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];

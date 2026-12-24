@@ -179,6 +179,11 @@ export interface NukoAskSourcePort {
     answers: ProviderUserInputAnswers,
     sender?: { readonly botThreadId: ThreadId; readonly name: string },
   ) => Effect.Effect<void, NukoAskSourceFailure>;
+  readonly answerApproval?: (
+    botThreadId: ThreadId,
+    approval: NukoAskSource,
+    decision: "accept" | "decline",
+  ) => Effect.Effect<void, NukoAskSourceFailure>;
   readonly launcherOf?: (
     botThreadId: ThreadId,
     environmentId: EnvironmentId,

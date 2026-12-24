@@ -11,6 +11,7 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import type * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { NukoPeerWorkerApproval } from "./botApprovalTool.ts";
 import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
 import type {
   NukoAskSource,
@@ -252,6 +253,22 @@ export const makeNukoAskSourcePort = (deps: {
     },
   );
 
+  const answerApproval: NonNullable<NukoAskSourcePort["answerApproval"]> = Effect.fn(
+    "Nuko.askSource.answerApproval",
+  )(function* (botThreadId, { environmentId, threadId, requestId }, decision) {
+    const scope = yield* deps.scopeFor(botThreadId);
+    if (scope === undefined) return yield* Effect.fail("unreachable" as const);
+    yield* forwarding
+      .call(scope, NukoPeerWorkerApproval, environmentId, {
+        action: "respond",
+        threadId,
+        requestId,
+        decision,
+        ownerAnswered: true,
+      })
+      .pipe(Effect.mapError(linkedFailure));
+  });
+
   const launcherOf: NonNullable<NukoAskSourcePort["launcherOf"]> = Effect.fn(
     "Nuko.askSource.launcherOf",
   )(
@@ -386,6 +403,7 @@ export const makeNukoAskSourcePort = (deps: {
     environmentId: deps.environmentId,
     read,
     respond,
+    answerApproval,
     launcherOf,
     findSubject,
     readSubjectCard,
