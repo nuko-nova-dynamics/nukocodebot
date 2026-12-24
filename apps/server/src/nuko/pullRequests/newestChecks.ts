@@ -13,6 +13,9 @@ export interface ReportedCheck {
 
 const NOT_A_RESULT = new Set(["skipped", "neutral"]);
 
+const isCancelled = ({ outcome }: ReportedCheck) => outcome.toLowerCase() === "cancelled";
+const isResult = ({ outcome }: ReportedCheck) => !NOT_A_RESULT.has(outcome.toLowerCase());
+
 const resultsInRun = (check: ReportedCheck, checks: ReadonlyArray<ReportedCheck>): number =>
   checks.filter(
     ({ name, outcome, run }) =>
@@ -37,11 +40,9 @@ const replaces = (newer: ReportedCheck, older: ReportedCheck): boolean =>
   older.run.event === "pull_request" &&
   newer.run.workflow === older.run.workflow &&
   newer.run.number > older.run.number &&
-  !NOT_A_RESULT.has(newer.outcome.toLowerCase()) &&
+  isResult(newer) &&
+  !isCancelled(newer) &&
   startedAfter(newer, older);
-
-const isCancelled = ({ outcome }: ReportedCheck) => outcome.toLowerCase() === "cancelled";
-const isResult = ({ outcome }: ReportedCheck) => !NOT_A_RESULT.has(outcome.toLowerCase());
 
 const isOfReplacedRun = (older: ReportedCheck, checks: ReadonlyArray<ReportedCheck>): boolean => {
   const olderRun = older.run;

@@ -225,6 +225,23 @@ it.effect.each([
     false,
   ],
   [
+    "a failure before a cancelled run, both followed by a run that skipped the job",
+    [
+      ci(1, "SUCCESS"),
+      ci(1, "FAILURE", rust),
+      ci(2, "SUCCESS"),
+      ci(2, "CANCELLED", rust),
+      ci(3, "SUCCESS"),
+      ci(3, "SKIPPED", rust),
+    ],
+    false,
+  ],
+  [
+    "a pass after a failed and a cancelled run",
+    [ci(1, "FAILURE"), ci(2, "CANCELLED"), ci(3, "SUCCESS")],
+    true,
+  ],
+  [
     "a cancelled run of another event",
     [ci(1, "CANCELLED", { ...rust, event: "push" }), ci(2, "SUCCESS")],
     false,
