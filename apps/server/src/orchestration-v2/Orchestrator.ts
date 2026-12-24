@@ -9,6 +9,7 @@ import {
   nukoWaitsAfterRestart,
   nukoWaitsNotice,
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
+import { nukoPausedQueueNotices, nukoWaitsInPausedQueue } from "../nuko/pausedQueue.ts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
@@ -21862,7 +21863,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const waiting = queuedRunsInDeliveryOrder({ runs, messages: [...messages.values()] }).filter(
       nukoWaitsAfterRestart,
     );
-    const run = latestExecutedRun(runs) ?? waiting[0];
+    const run = latestExecutedRun(runs) ?? runs[0]; // nuko:
     if (run === undefined || thread.archivedAt !== null || thread.deletedAt !== null) return [];
     const id = idAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "restart-holds" });
     if (
@@ -21897,7 +21898,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       ]);
     }
-    return waiting.flatMap((held) => {
+    const paused = nukoPausedQueueNotices(
+      thread,
+      queuedRunsInDeliveryOrder({ runs, messages: [...messages.values()] }),
+      messages,
+      latestExecutedRun(runs),
+    ); // nuko:
+    const restarted = waiting.flatMap((held) => {
       const message = messages.get(held.userMessageId);
       return message?.senderThreadId === undefined || message.senderThreadId === threadId
         ? []
@@ -21908,6 +21915,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           ];
     });
+    return [...paused, ...restarted]; // nuko:
   });
   const nukoTellBot = Effect.fn("Orchestrator.nukoTellBot")(function* (
     notice: Extract<DispatchCommand, { readonly type: "message.dispatch" }>,
@@ -21923,8 +21931,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       yield* dispatchWithReceiptEffect(notice);
   });
   const nukoSayWhatWaits = (threadId: ThreadId) => {
-    const logged = Effect.catchCause((cause: Cause.Cause<unknown>) =>
-      Effect.logWarning("Could not say that a message waits after a restart", { threadId, cause }),
+    const logged = Effect.catchCause(
+      (cause: Cause.Cause<unknown>) =>
+        Effect.logWarning("Could not say that a message waits", { threadId, cause }), // nuko:
     );
     return threadDispatch
       .withLock(threadId, nukoNoteWhatWaits(threadId))
@@ -21976,6 +21985,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (stored.event.type !== "run.updated") return;
       const threadId = stored.event.threadId;
       const run = stored.event.payload;
+      if (nukoWaitsInPausedQueue(run)) yield* nukoSayWhatWaits(threadId); // nuko:
       // Take parent and child locks sequentially, never nested: delegation holds the parent
       // while writing child events, so nesting parent inside child would invert the order.
       // The keyed semaphores are neither reentrant nor deadlock-aware.
