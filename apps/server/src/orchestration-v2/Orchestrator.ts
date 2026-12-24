@@ -21972,7 +21972,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           notice.threadId,
           Effect.gen(function* () {
             const held = yield* projectionStore.getHeldQueuedRuns(notice.threadId);
-            if (held.length === 0) yield* nukoTellBot(notice);
+            if (held.length === 0) yield* nukoTellBot(notice); // nuko:
           }),
         );
     },
