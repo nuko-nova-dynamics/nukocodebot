@@ -1,0 +1,103 @@
+import type {
+  PullRequestCheck,
+  PullRequestComment,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import type {
+  PullRequestWatchChange,
+  PullRequestWatchReport,
+} from "../orchestration-v2/pullRequestWatch.ts";
+
+export const PULL_REQUEST_PASS_HOLD_LIMIT_MS = 15 * 60_000;
+
+type PassNews = Extract<PullRequestWatchChange, { readonly kind: "checks-passed" }>;
+
+const Review = Schema.Struct({
+  commit_sha: Schema.NullOr(Schema.String),
+  status: Schema.NullOr(Schema.String),
+});
+const decodeReviewState = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      code_review: Schema.optional(Schema.NullOr(Review)),
+      security_review: Schema.optional(Schema.NullOr(Review)),
+    }),
+  ),
+);
+const REVIEW_STATE =
+  /^<!-- codex-pull-request-review-summary -->\s*<!-- codex-review-state:v1 ([^\r\n]+) -->/u;
+
+const reviewRunningOn = (
+  remarks: ReadonlyArray<PullRequestComment> | null,
+  before: string | null,
+): string | null => {
+  const summary = remarks?.findLast(
+    (remark) =>
+      remark.author?.login.toLowerCase().replace(/\[bot\]$/u, "") === "chatgpt-codex-connector" &&
+      REVIEW_STATE.test(remark.body),
+  );
+  if (summary === undefined) return before;
+  const state = Option.getOrUndefined(
+    decodeReviewState(REVIEW_STATE.exec(summary.body)?.[1] ?? ""),
+  );
+  return (
+    [state?.code_review, state?.security_review].find((review) => review?.status === "running")
+      ?.commit_sha ?? null
+  );
+};
+
+const isPassNews = (change: PullRequestWatchChange): change is PassNews =>
+  change.kind === "checks-passed";
+
+export const isPullRequestPassHoldDue = (watch: ThreadPullRequestWatch, now: number) =>
+  watch.nukoHeldPass != null &&
+  now - Date.parse(watch.nukoHeldPass.since) >= PULL_REQUEST_PASS_HOLD_LIMIT_MS;
+
+export const holdPassUntilAllFinished = (
+  watch: ThreadPullRequestWatch,
+  report: PullRequestWatchReport,
+  checks: ReadonlyArray<PullRequestCheck>,
+  remarks: ReadonlyArray<PullRequestComment> | null,
+  now: number,
+): PullRequestWatchReport => {
+  const { headSha } = report.next;
+  const reviewedSha = reviewRunningOn(remarks, watch.nukoReviewRunningOn ?? null);
+  const reviewRuns = reviewedSha !== null && reviewedSha === headSha;
+  const othersRun = reviewRuns || checks.some((check) => check.status === "pending");
+
+  const sameHead = watch.headSha === null || watch.headSha === headSha;
+  const stillTold = report.next.passed || report.next.passedChecks.length > 0;
+  const heldBefore = sameHead && stillTold ? (watch.nukoHeldPass ?? undefined) : undefined;
+  const freshPass = report.changes.find(isPassNews);
+  const passedBeforeWatching =
+    watch.awaitingBaseline !== undefined && report.next.passed && reviewRuns
+      ? { count: checks.length, required: false }
+      : undefined;
+  const pass = freshPass ?? heldBefore ?? passedBeforeWatching;
+
+  const next = { ...report.next, nukoReviewRunningOn: reviewedSha };
+  if (pass === undefined) return { ...report, next: { ...next, nukoHeldPass: null } };
+
+  const since = heldBefore?.since ?? DateTime.formatIso(DateTime.makeUnsafe(now));
+  const { count, required } = pass;
+  const mayWait = now - Date.parse(since) < PULL_REQUEST_PASS_HOLD_LIMIT_MS;
+  if (!report.next.passed || (othersRun && mayWait)) {
+    return {
+      ...report,
+      changes: report.changes.filter((change) => !isPassNews(change)),
+      next: { ...next, checksPending: true, nukoHeldPass: { since, count, required } },
+    };
+  }
+  return {
+    ...report,
+    changes:
+      freshPass === undefined
+        ? [...report.changes, { kind: "checks-passed", count, required }]
+        : report.changes,
+    next: { ...next, nukoHeldPass: null },
+  };
+};
