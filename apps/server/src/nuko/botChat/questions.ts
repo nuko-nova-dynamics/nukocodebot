@@ -3,6 +3,7 @@ import {
   nukoIsBot,
   NukoBotChatError,
   type NukoBotDraft,
+  type MessageId,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type NukoQuestionAnswerInput,
@@ -38,6 +39,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
@@ -47,6 +49,7 @@ import {
   nukoDraftReplyMessageId,
   nukoQuestionAnswerMessageId,
 } from "./answerMessage.ts";
+import type { NukoQueuedChiefNotice } from "./chiefNotice.ts";
 import { earlierAnswersText } from "./earlierAnswers.ts";
 import {
   NukoAskSourceHolder,
@@ -283,6 +286,7 @@ function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
 
 type Projections = Pick<
   ProjectionStore.ProjectionStoreV2["Service"],
+  | "getTurnItem"
   | "findThread"
   | "getMessagesById"
   | "getRun"
@@ -822,6 +826,30 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
   });
 
+  const noticeSeen = Effect.fnUntraced(function* (
+    chiefId: ThreadId,
+    wakeId: MessageId,
+    run: OrchestrationV2Run,
+  ) {
+    if (run.status === "queued") return "waiting" as const;
+    if (run.userMessageId === wakeId)
+      return (yield* nukoAnswerTaken(projections, chiefId, undefined, run)) ? "read" : "starting";
+    const joined = yield* projections.getTurnItem({
+      threadId: chiefId,
+      itemId: derive.userTurnItem({ messageId: wakeId }),
+    });
+    if (joined?.status === "completed") return "read" as const;
+    return joined?.status === "pending" ? "waiting" : "starting";
+  });
+
+  const withdrawNotice = ({ chiefId, runId }: NukoQueuedChiefNotice) =>
+    dispatch({
+      type: "queued-run.cancel",
+      commandId: CommandId.make(`nuko-chief-question-withdraw:${runId}`),
+      threadId: chiefId,
+      runId,
+    });
+
   const reviewForChief = Effect.fn("Nuko.questionDelivery.reviewForChief")(function* (
     question: NukoStoredQuestion,
   ) {
@@ -845,7 +873,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       question.chiefReviewUntil === null ? 0 : Date.parse(question.chiefReviewUntil);
     const now = yield* Clock.currentTimeMillis;
     if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
-      yield* chat.escalateToOwner(question.questionId);
+      yield* chat.escalateToOwner(question.questionId, "time");
       return;
     }
     const wakeId = nukoChiefQuestionWakeMessageId(question.questionId);
@@ -861,7 +889,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           messageId: wakeId,
           text: nukoChiefQuestionWakeText(botName, question, earlier),
           notification: {
-            source: { kind: "system" },
+            source: { kind: "system", launchedThreadId: question.botThreadId },
             outcome: "updated",
             summary: `${botName} posted a decision card for your review.`,
           },
@@ -880,6 +908,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const initialRun =
       existing.runId === null ? undefined : yield* projections.getRun(chiefId, existing.runId);
     if (initialRun === undefined) return;
+    const notice = yield* noticeSeen(chiefId, wakeId, initialRun);
+    if (notice === "read" && question.chiefReceivedAt === null)
+      yield* chat.chiefReceived(question.questionId);
+    if (notice === "waiting" && initialRun.status !== "queued") return;
     let run: OrchestrationV2Run = initialRun;
     const seen = new Set<RunId>([run.id]);
     while (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
@@ -951,6 +983,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     for (const question of work.unplaced) yield* quietly(place(question), question.questionId);
     for (const question of work.chiefReview)
       yield* quietly(reviewForChief(question), question.questionId);
+    for (const notice of (yield* chat.delivery.work).noticesNoLongerInReview)
+      yield* quietly(withdrawNotice(notice), notice.runId);
   }).pipe(
     lock.withPermits(1),
     Effect.catchCause((cause) => Effect.logWarning("Could not look at question cards.", { cause })),

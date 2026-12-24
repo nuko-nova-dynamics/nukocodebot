@@ -63,6 +63,7 @@ import {
   type NukoSubjectCard,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
+import { listNoticesNoLongerInReview, type NukoQueuedChiefNotice } from "./chiefNotice.ts";
 import { withholdIncognitoAnswer } from "./heldCards.ts";
 import { nukoStartingVoice, nukoVoicePath } from "../voice/store.ts";
 import { ownerWords } from "../owner.ts";
@@ -101,6 +102,9 @@ import {
   repointSharedRows,
   clearAnnounceRow,
   escalateQuestionRow,
+  isOwnersToDecideRow,
+  markChiefReceivedRow,
+  type QuestionEscalatedBy,
   listChiefReviewQuestions,
   listUnannouncedRows,
   yieldSubjectCardRow,
@@ -199,9 +203,12 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly chiefReviewBotId: ThreadId | null;
   readonly chiefReviewUntil: string | null;
   readonly escalatedAt: string | null;
+  readonly chiefReceivedAt: string | null;
+  readonly escalatedBy: QuestionEscalatedBy | null;
 }
 
 export const NUKO_CHIEF_REVIEW_STALL_MS = 15 * 60_000;
+export const NUKO_CHIEF_REVIEW_UNREAD_MS = 60 * 60_000;
 
 export const nukoQuestionHoldsSecret = (
   question: string,
@@ -288,7 +295,11 @@ export class NukoBotChat extends Context.Service<
     readonly announce: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
     /** Announces cards held longer than two minutes, such as by an ask that was cut off. */
     readonly announceStale: Effect.Effect<void, NukoBotChatError>;
-    readonly escalateToOwner: (questionId: string) => Effect.Effect<boolean, NukoBotChatError>;
+    readonly escalateToOwner: (
+      questionId: string,
+      by?: QuestionEscalatedBy,
+    ) => Effect.Effect<boolean, NukoBotChatError>;
+    readonly chiefReceived: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
     readonly findQuestion: (
       questionId: string,
     ) => Effect.Effect<NukoAskedQuestion | null, NukoBotChatError>;
@@ -360,6 +371,7 @@ export class NukoBotChat extends Context.Service<
           readonly answers: ReadonlyArray<NukoStoredQuestion>;
           readonly unplaced: ReadonlyArray<NukoStoredQuestion>;
           readonly chiefReview: ReadonlyArray<NukoStoredQuestion>;
+          readonly noticesNoLongerInReview: ReadonlyArray<NukoQueuedChiefNotice>;
         },
         NukoBotChatError
       >;
@@ -907,6 +919,8 @@ const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
     row.chief_review_bot_id === null ? null : ThreadId.make(row.chief_review_bot_id),
   chiefReviewUntil: row.chief_review_until,
   escalatedAt: row.escalated_at,
+  chiefReceivedAt: row.chief_received_at,
+  escalatedBy: row.escalated_by,
 });
 
 const parseMailRecord = (json: string | null): QuestionMailRecord => {
@@ -1258,9 +1272,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
             botThreadId: ThreadId.make(relayed.bot_thread_id),
             answered: relayed.status !== "open",
             ...(answeredBy === undefined ? {} : { answeredBy }),
-            ...(isOwnerOnlyCardRow(relayed) || relayed.escalated_at !== null
-              ? { ownerOnly: true }
-              : {}),
+            ...(isOwnersToDecideRow(relayed) ? { ownerOnly: true } : {}),
           },
         };
       }
@@ -1302,7 +1314,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const chiefReviewUntil =
       chiefReviewBotId === null || input.holdAnnounce === true
         ? null
-        : DateTime.formatIso(DateTime.add(nowTime, { milliseconds: NUKO_CHIEF_REVIEW_STALL_MS }));
+        : DateTime.formatIso(DateTime.add(nowTime, { milliseconds: NUKO_CHIEF_REVIEW_UNREAD_MS }));
     const inserted = yield* sql
       .withTransaction(
         Effect.gen(function* () {
@@ -1387,7 +1399,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const announce = Effect.fn("NukoBotChat.announce")(function* (questionId: string) {
     const nowTime = yield* DateTime.now;
     const chiefUntil = DateTime.formatIso(
-      DateTime.add(nowTime, { milliseconds: NUKO_CHIEF_REVIEW_STALL_MS }),
+      DateTime.add(nowTime, { milliseconds: NUKO_CHIEF_REVIEW_UNREAD_MS }),
     );
     const announced = yield* sql
       .withTransaction(
@@ -1418,12 +1430,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
 
   const escalateToOwner: NukoBotChat["Service"]["escalateToOwner"] = Effect.fn(
     "NukoBotChat.escalateToOwner",
-  )(function* (questionId: string) {
+  )(function* (questionId: string, by?: QuestionEscalatedBy) {
     const at = yield* now;
     const escalated = yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          const row = yield* escalateQuestionRow(sql, questionId, at);
+          const row = yield* escalateQuestionRow(sql, questionId, at, by ?? null);
           if (row === null) return null;
           yield* stageQuestionUserDelivery(sql, {
             botThreadId: ThreadId.make(row.bot_thread_id),
@@ -1438,6 +1450,17 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     yield* notify(ThreadId.make(escalated.bot_thread_id));
     yield* PubSub.publish(askedHub, { ...askedOf(escalated), createdAt: at });
     return true;
+  });
+
+  const chiefReceived = Effect.fn("NukoBotChat.chiefReceived")(function* (questionId: string) {
+    const receivedAt = yield* DateTime.now;
+    const until = DateTime.add(receivedAt, { milliseconds: NUKO_CHIEF_REVIEW_STALL_MS });
+    yield* markChiefReceivedRow(
+      sql,
+      questionId,
+      DateTime.formatIso(receivedAt),
+      DateTime.formatIso(until),
+    ).pipe(Effect.mapError(unreadable));
   });
 
   const subjectHeldSince = DateTime.now.pipe(
@@ -1603,7 +1626,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if (row === null || row.bot_thread_id !== input.threadId) {
       return yield* failure("That question is not this Bot's.");
     }
-    if (input.answeredBy !== undefined && (isOwnerOnlyCardRow(row) || row.escalated_at !== null)) {
+    if (input.answeredBy !== undefined && isOwnersToDecideRow(row)) {
       return yield* failure(`Only ${ownerWords().name} can answer this card.`);
     }
     if (input.answeredBy !== undefined && row.announce_pending === 1) {
@@ -1714,7 +1737,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         question: row.question,
         options: parseList<NukoBotQuestionOption>(row.options_json),
         multiSelect: row.multi_select === 1,
-        ownerOnly: isOwnerOnlyCardRow(row) || row.escalated_at !== null,
+        ownerOnly: isOwnersToDecideRow(row),
         createdAt: row.created_at,
       }))
       .filter((card) => !nukoQuestionHoldsSecret(card.question, card.options));
@@ -1789,11 +1812,13 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       listUndeliveredQuestions(sql),
       listUnanchoredQuestions(sql),
       listChiefReviewQuestions(sql),
+      listNoticesNoLongerInReview(sql),
     ]).pipe(
-      Effect.map(([answers, unplaced, chiefReview]) => ({
+      Effect.map(([answers, unplaced, chiefReview, noticesNoLongerInReview]) => ({
         answers: answers.map(storedOf),
         unplaced: unplaced.map(storedOf),
         chiefReview: chiefReview.map(storedOf),
+        noticesNoLongerInReview,
       })),
       Effect.mapError(unreadable),
     ),
@@ -1994,6 +2019,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       for (const row of rows) yield* announce(row.question_id);
     }),
     escalateToOwner,
+    chiefReceived,
     findQuestion: Effect.fn("NukoBotChat.findQuestion")(function* (questionId: string) {
       const row = yield* readQuestion(questionId);
       return row === null ? null : askedOf(row);

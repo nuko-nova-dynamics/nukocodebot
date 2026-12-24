@@ -11,8 +11,13 @@ export { nukoIsQuestionAnswerMessage };
 export const nukoQuestionAnswerMessageId = (questionId: string, attempt: number) =>
   MessageId.make(answerMessageId(questionId, attempt));
 
+const CHIEF_QUESTION_WAKE = "nuko-chief-question:";
+
 export const nukoChiefQuestionWakeMessageId = (questionId: string) =>
-  MessageId.make(`nuko-chief-question:${questionId}`);
+  MessageId.make(`${CHIEF_QUESTION_WAKE}${questionId}`);
+
+export const nukoIsChiefQuestionWake = (messageId: string) =>
+  messageId.startsWith(CHIEF_QUESTION_WAKE);
 
 export const nukoDraftReplyPrefix = (questionId: string) => `nuko-draft-reply:${questionId}:`;
 
