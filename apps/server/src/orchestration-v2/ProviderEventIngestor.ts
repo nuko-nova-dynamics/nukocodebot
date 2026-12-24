@@ -899,7 +899,7 @@ export const layer: Layer.Layer<
                   threadId: item.threadId,
                   payload: {
                     ...item,
-                    status,
+                    status, // nuko: "pending" again for what the owner wrote
                     completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },

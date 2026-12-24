@@ -1111,7 +1111,7 @@ export const ProviderEvents = {
         const { thread, turnItems, messages, runs } = yield* projectionOf(
           ctx.orchestrator,
           turn.threadId,
-        );
+        ); // nuko: the thread says whether the message is sent again
         const run = runs.find((candidate) => candidate.id === turn.runId);
         const steer = turnItems.findLast(
           (item) =>
@@ -1142,11 +1142,13 @@ export const ProviderEvents = {
               ...(input.atPromptStart === undefined ? {} : { atPromptStart: input.atPromptStart }),
             },
           ],
-          // A repeated status, or a message dropped unread that is sent again, changes nothing.
+          // A repeated status, or a launch notice dropped unread, changes nothing.
           ...(steer.status === input.status ||
-          (input.status === "cancelled" &&
-            (steer.type === "notification" ||
-              (steer.type === "user_message" && nukoRunsNextHoweverTheTurnEnds(thread, steer))))
+          (steer.type === "notification" && input.status === "cancelled") ||
+          // nuko: nor does what the owner wrote to a Bot, dropped unread
+          (steer.type === "user_message" &&
+            input.status === "cancelled" &&
+            nukoRunsNextHoweverTheTurnEnds(thread, steer))
             ? {}
             : {
                 ingested: (event: OrchestrationV2DomainEvent) =>

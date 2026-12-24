@@ -12,7 +12,7 @@ import {
 import { queuedRunsInDeliveryOrder } from "../orchestration-v2/QueuedRunOrder.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
-export const FORCE_STOP_REASON = "Force stopped by user";
+export const NUKO_FORCE_STOP_REASON = "Force stopped by user";
 
 export const nukoRunsNextHoweverTheTurnEnds = (
   thread: Parameters<typeof nukoIsBot>[0],
@@ -26,7 +26,7 @@ type Stop = Pick<
 
 export const nukoIsOwnersOwnStop = ({ stoppedBy, message }: Stop) =>
   stoppedBy === undefined &&
-  (message === RUN_STOPPED_BY_USER_REASON || message === FORCE_STOP_REASON);
+  (message === RUN_STOPPED_BY_USER_REASON || message === NUKO_FORCE_STOP_REASON);
 
 export const nukoIsOwnersNextMessage = (stop: Stop) =>
   stop.stoppedBy === undefined && !nukoIsOwnersOwnStop(stop);
