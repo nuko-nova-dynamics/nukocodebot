@@ -492,6 +492,43 @@ describe("deriveBotTimelineRows", () => {
     });
   });
 
+  it("#55 keeps text from before a card's answer out of the status line", () => {
+    const presence = (...after: TimelineEntry[]) =>
+      presenceOf(
+        deriveBotTimelineRows(
+          {
+            timelineEntries: [
+              work("q-card", 2, {
+                projectedItem: {
+                  item: {
+                    type: "user_input_request",
+                    id: "q-card",
+                    status: "completed",
+                    runId,
+                    requestId: "req-2",
+                    responseMode: "message",
+                    questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
+                    completedAt: DateTime.makeUnsafe(at(5)),
+                  },
+                } as never,
+              }),
+              message("private", "assistant", 3, "Not telling Alex about the fee yet."),
+              work("mail-check", 6, { toolTitle: "Read mail", toolLifecycleStatus: "completed" }),
+              ...after,
+            ],
+            ...running,
+          },
+          null,
+          new Set([runId]),
+        ),
+      )?.presence;
+    expect(presence()).toEqual({ kind: "working", action: "Read mail" });
+    expect(presence(message("public", "assistant", 7, "Comparing the fees."))).toEqual({
+      kind: "working",
+      action: "Comparing the fees.",
+    });
+  });
+
   it("#184 keeps a mixed-origin wake private while the answer to its question card waits in the queue", () => {
     const queuedRun = RunId.make("turn-queued");
     const record = (id: string, second: number, fields: object) => ({

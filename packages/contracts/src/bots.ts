@@ -409,28 +409,39 @@ export function botChatRunIds(projection: BotChatRunProjection): Set<string> {
     ...(projection.runs ?? []).flatMap((run) =>
       run.nukoVisibility === undefined || run.nukoVisibility === "private" ? [] : [run.id],
     ),
-    ...projection.messages.flatMap((message) =>
-      message.role === "user" && message.runId !== null && isBotChatReplyInput(message)
-        ? [message.runId]
-        : [],
-    ),
+    ...ownerWroteInRunIds(projection),
   ]);
 }
+
+const ownerWroteInRunIds = ({ messages }: BotChatRunProjection) =>
+  messages.flatMap((message) =>
+    message.role === "user" && message.runId !== null && isBotChatReplyInput(message)
+      ? [message.runId]
+      : [],
+  );
 
 /**
  * Runs that show only their final answer until the owner writes in them: ones that also report
  * private work, and ones that began without him.
  */
 export function botFinalAnswerOnlyRunIds(projection: BotChatRunProjection): Set<string> {
+  const ownerWroteIn = new Set(ownerWroteInRunIds(projection));
   return new Set([
     ...(projection.nukoFinalAnswerOnlyRunIds ?? []),
     ...(projection.runs ?? []).flatMap((run) =>
-      run.nukoVisibility === "owner_final_only" || run.nukoOwnerJoinedItemId !== undefined
+      run.nukoVisibility === "owner_final_only"
         ? [run.id]
-        : [],
+        : run.nukoOwnerJoinedItemId !== undefined ||
+            (run.nukoVisibility === "private" && ownerWroteIn.has(run.id))
+          ? [run.id, nukoPrivateUntilJoined(run.id)]
+          : [],
     ),
   ]);
 }
+
+/** Stands next to a run in that list when the run was private: its answer from before is, too. */
+export const nukoPrivateUntilJoined = <Id extends string>(runId: Id) =>
+  `${runId}:private-until-joined` as Id;
 
 export const BOT_FILE_MAX_CHARS = 64_000;
 export const BOT_NOTE_MAX_COUNT = 200;
