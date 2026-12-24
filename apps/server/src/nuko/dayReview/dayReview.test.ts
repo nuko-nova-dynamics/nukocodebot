@@ -1069,7 +1069,7 @@ describe("day review model pass", () => {
             return { findings: [] };
           }),
         (selection) => Effect.succeed(selection.instanceId === "claude"),
-        Effect.succeed(true),
+        () => Effect.succeed(true),
       );
       const claude = { instanceId: ProviderInstanceId.make("claude"), model: "claude-opus-5-5" };
       const failed = yield* generate({
@@ -1228,7 +1228,7 @@ describe("day review stage", () => {
         primary: ember,
         fallback: null,
         isClaude: () => Effect.succeed(false),
-        managedHooks: Effect.succeed(false),
+        managedHooks: () => Effect.succeed(false),
       });
       assert.notInclude(section, "unavailable");
       const saved = yield* findDayReview(sql, "occ:1");
