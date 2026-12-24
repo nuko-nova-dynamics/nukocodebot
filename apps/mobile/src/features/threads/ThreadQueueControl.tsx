@@ -383,7 +383,11 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         <BotUpdateRow
           key={run.id}
           open={openBotRunId === run.id}
-          onToggle={() => setOpenBotRunId((open) => (open === run.id ? null : run.id))}
+          onToggle={() => {
+            // The group stays open around a row being read when the owner's message arrives.
+            setBotsToggled(true);
+            setOpenBotRunId((open) => (open === run.id ? null : run.id));
+          }}
           environmentId={target.environmentId}
           message={message}
           text={title}
