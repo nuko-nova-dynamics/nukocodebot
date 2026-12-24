@@ -197,6 +197,27 @@ describe("one wake for a watched pull request", () => {
     ]);
   });
 
+  it("still reports the end of all checks after a held required check failed", () => {
+    const pullRequest = watcher();
+    pullRequest.read(1, [required("success"), optional("pending")]);
+    assert.deepEqual(pullRequest.read(3, [required("failure"), optional("pending")]), [
+      "checks-failed",
+    ]);
+    assert.deepEqual(pullRequest.read(6, [required("failure"), optional("success")]), [
+      "checks-finished",
+    ]);
+  });
+
+  it("tells a worker that asked for a review after the pass when that review ends", () => {
+    const pullRequest = watcher();
+    const green = [required("success")];
+    assert.deepEqual(pullRequest.read(1, green, []), ["checks-passed"]);
+    assert.deepEqual(pullRequest.read(5, green, [codexReview("running")]), []);
+    assert.isTrue(pullRequest.waits());
+    assert.deepEqual(pullRequest.read(9, green, [codexReview("completed")]), ["checks-passed"]);
+    assert.deepEqual(pullRequest.read(11, green, [codexReview("completed")]), []);
+  });
+
   it("forgets the held pass when a push replaces the commit", () => {
     const pullRequest = watcher();
     pullRequest.read(1, [required("success"), optional("pending")]);

@@ -73,7 +73,7 @@ export const holdPassUntilAllFinished = (
   const sameHead = watch.headSha === null || watch.headSha === headSha;
   const heldBefore = sameHead ? (watch.nukoHeldPass ?? undefined) : undefined;
   if (heldBefore !== undefined && !report.next.passed)
-    return { ...report, next: { ...next, passedChecks: [], owedChecks: [] } };
+    return { ...report, next: { ...next, passedChecks: [] } };
 
   const reviewJustSeen = reviewRuns && watch.nukoReviewRunningOn !== headSha;
   const startedWhileOthersRun = watch.awaitingBaseline !== undefined && othersRun;
