@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { ThreadId } from "@t3tools/contracts";
+import { type OrchestrationV2ConversationMessage, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -16,6 +16,7 @@ import * as ServerConfig from "../../config.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
+import { orderBehindMessages } from "./carriedOrder.ts";
 import {
   type AttestationSource,
   type AttestedRuleRecord,
@@ -145,6 +146,10 @@ export interface ConstitutionStore {
     incomingPeerIssuedAtMs: number,
   ) => Effect.Effect<SignedLineageBundle | null, SqlError.SqlError>;
   /** Synchronously reconciles a local worker's (and its descendants') task grant when its Bot sends a follow-up. */
+  readonly orderBehind: (
+    botThreadId: ThreadId,
+    messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  ) => Effect.Effect<LineageTaskGrant | undefined>;
   readonly reconcileLocalTaskGrant: (
     threadId: ThreadId,
     originBotThreadId: ThreadId,
@@ -1064,6 +1069,12 @@ function makeInternalConstitutionStore(
         : childPayload(callerThreadId, true),
     issueChildBundle,
     reconcilePeerThreadBundle,
+    orderBehind: (botThreadId, messages) =>
+      sql === undefined
+        ? Effect.undefined
+        : orderBehindMessages(sql, botThreadId, messages).pipe(
+            Effect.catchCause(() => Effect.undefined),
+          ),
     reconcileLocalTaskGrant,
     claimPeerBundleSignature,
     getVerifiedThreadBundle,

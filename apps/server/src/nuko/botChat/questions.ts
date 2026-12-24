@@ -813,6 +813,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             answer: card.answer,
             answerSource: card.answerSource ?? "web",
             ...(card.answeredBy === undefined ? {} : { answeredBy: card.answeredBy }),
+            ...(card.answeredAt === undefined ? {} : { answeredAt: card.answeredAt }),
           });
         },
         (effect, row) => quietly(effect, row.questionId),

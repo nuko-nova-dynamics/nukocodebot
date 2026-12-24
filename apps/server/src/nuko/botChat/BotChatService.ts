@@ -40,6 +40,7 @@ import * as BotService from "../../bots/BotService.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerConfig from "../../config.ts";
 import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
+import { askedBefore } from "../constitution/pullRequestYes.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoInstructionsRemoval, nukoRemovesMost } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
@@ -57,6 +58,7 @@ import {
 import { nukoClip } from "./clip.ts";
 import {
   NUKO_SUBJECT_ANSWER_HOLD_MS,
+  NukoAskedBeforeHolder,
   nukoAskSourceKey,
   type NukoSharedCard,
   type NukoStoredAskSource,
@@ -441,6 +443,7 @@ export class NukoBotChat extends Context.Service<
           readonly answer: NukoBotQuestionAnswer;
           readonly answerSource: "web" | "mobile";
           readonly answeredBy?: { readonly botThreadId: ThreadId; readonly name: string };
+          readonly answeredAt?: string;
         },
       ) => Effect.Effect<boolean, NukoBotChatError>;
       /** Closes an open card whose Bot was archived or removed, so it no longer holds its subject. */
@@ -1439,6 +1442,10 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     yield* PubSub.publish(askedHub, { ...askedOf(escalated), createdAt: at });
     return true;
   });
+
+  const askedHolder = yield* NukoAskedBeforeHolder;
+  askedHolder.askedBefore = (threads, botThreadId, atMs) =>
+    askedBefore(sql, threads, botThreadId, atMs);
 
   const subjectHeldSince = DateTime.now.pipe(
     Effect.map((at) =>

@@ -5,20 +5,24 @@ import {
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards";
 
+import { isClearYes } from "../constitution/yesText.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 
 export { nukoIsQuestionAnswerMessage };
 
 type Written = Parameters<typeof nukoIsOwnerMessage>[0];
 
-export const nukoIsOwnersCardAnswer = (message: Written & { readonly id: MessageId }) =>
-  nukoIsQuestionAnswerMessage(message.id) && nukoIsOwnerMessage(message);
+export const nukoIsOwnersAnswer = (
+  message: Written & { readonly id: MessageId; readonly text?: string | undefined },
+) =>
+  nukoIsOwnerMessage(message) &&
+  (nukoIsQuestionAnswerMessage(message.id) || isClearYes(message.text ?? ""));
 
-export const nukoCardAnswerPosition = (
+export const nukoAnswerPosition = (
   { runs, messages }: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
-  answer: Written & { readonly messageId: MessageId },
+  answer: Written & { readonly messageId: MessageId; readonly text?: string | undefined },
 ): number | undefined => {
-  if (!nukoIsOwnersCardAnswer({ ...answer, id: answer.messageId })) return undefined;
+  if (!nukoIsOwnersAnswer({ ...answer, id: answer.messageId })) return undefined;
   const others = messages
     .filter((message) => !message.notification && !message.delegatedCompletion)
     .filter((message) => !nukoIsOwnerMessage(message))

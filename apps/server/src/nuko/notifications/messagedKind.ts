@@ -394,8 +394,8 @@ export const nukoRunChat = Effect.fnUntraced(function* <E>(
   };
 });
 
-export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
-  projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
+export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* <E>(
+  projectionStore: ContinuationRecordsReader<E>,
   threadId: ThreadId,
   runId: RunId,
   startedBy?: OrchestrationV2ConversationMessage | undefined,

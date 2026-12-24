@@ -630,7 +630,7 @@ const nukoIsAttestedOwnerBotMessage = (
  * notice or a system notification without peer-authored reply content). Peer Bot reply bodies
  * (`nuko-bot-reply:...`), MCP messages, guest messages, and group messages never qualify.
  */
-const isServerNoticeMessage = (
+export const isServerNoticeMessage = (
   message: Pick<
     OrchestrationV2ConversationMessage,
     | "id"
@@ -903,6 +903,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     steers,
     /** the owner's own message started the run, before the call, and he typed every message in it. */
     byOwner,
+    messages: effectiveUserMessages,
     someByOwner: ownerMessages.length > 0,
     /** When he typed them all: his latest. */
     ownerMessageId: byOwner ? (ownerMessages.at(-1)?.id ?? null) : null,

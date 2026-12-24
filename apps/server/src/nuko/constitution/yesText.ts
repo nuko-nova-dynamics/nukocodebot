@@ -1,0 +1,364 @@
+export interface PullRequestId {
+  readonly repository: string;
+  readonly number: number;
+}
+
+interface Named {
+  readonly repository: string | null;
+  readonly number: number;
+  readonly at: number;
+}
+
+const LINK = String.raw`(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)`;
+const NAMED = new RegExp(
+  [
+    String.raw`${LINK}(?:\/[a-z]+)?`,
+    String.raw`(?<![\w./-])([a-z0-9-]+\/[\w.-]+)#(\d+)\b`,
+    String.raw`(?<![\w/&])#(\d+)\b`,
+    String.raw`\b(?:prs|pull requests)\s+((?:#?\d+(?:,\s*and\s+|,\s*|\s+and\s+|\s*&\s*))*#?\d+)\b`,
+    String.raw`\b(?:pr|pull request)\s*(\d+)\b`,
+  ].join("|"),
+  "giu",
+);
+
+const namedIn = (text: string): ReadonlyArray<Named> =>
+  [...text.matchAll(NAMED)].flatMap((match): ReadonlyArray<Named> => {
+    const [, linkRepo, linkNumber, repo, number, bare, list, single] = match;
+    const at = match.index;
+    if (linkRepo !== undefined)
+      return [{ repository: linkRepo.toLowerCase(), number: Number(linkNumber), at }];
+    if (repo !== undefined) return [{ repository: repo.toLowerCase(), number: Number(number), at }];
+    if (list !== undefined)
+      return [...list.matchAll(/\d+/gu)].map(([one]) => ({
+        repository: null,
+        number: Number(one),
+        at,
+      }));
+    return [{ repository: null, number: Number(bare ?? single), at }];
+  });
+
+const withoutNames = (text: string) => text.replace(NAMED, " ");
+
+export const parsePullRequestId = (url: string): PullRequestId | null => {
+  const match = new RegExp(`^${LINK}(?:[/?#].*)?$`, "iu").exec(url.trim());
+  return match === null ? null : { repository: match[1]!.toLowerCase(), number: Number(match[2]) };
+};
+
+const plain = (text: string) => text.replace(/[\u2018\u2019\u201B\u2032\u02BC]/gu, "'");
+
+export const ownWords = (text: string): string =>
+  plain(text)
+    .replace(/<assistant_citations>[\s\S]*$/u, "")
+    .replace(/```[\s\S]*?(?:```|$)/gu, " ")
+    .replace(/\[assistant-quote-\d+\]/gu, " ")
+    .split(/\r?\n/u)
+    .filter((line) => !/^\s*>/u.test(line))
+    .join("\n")
+    .trim();
+
+const FINISHED = String.raw`(?:finish(?:es|ed)?|done|ready|green|pass(?:es|ed)?|approve[sd]?(?:\s+(?:it|them))?|complete[sd]?)`;
+const WHEN_FINISHED = new RegExp(
+  String.raw`\b(?:as soon as|as|when|once|after|if)\s+(?:(?:they|it|each(?:\s+one)?|all|both|everything|(?:the\s+|all\s+)?(?:checks|tests)|ci|codex)(?:'s|'re|\s+is|\s+are|\s+has|\s+have)?\s+)?(?:all\s+)?${FINISHED}(?:\s+and\s+(?:codex\s+)?${FINISHED})*\b`,
+  "giu",
+);
+const coversFinishing = (text: string) => plain(text).search(WHEN_FINISHED) !== -1;
+const withoutFinishing = (text: string) => plain(text).replace(WHEN_FINISHED, " ");
+
+const MERGE_VERB = /\b(?:merge|ship|land|release|deploy|approve|go\s+live)\b/iu;
+const NOT_THE_VERB =
+  /\b(?:not|never|without|wait|hold|holding|stop|delay|before|until|after|instead\s+of|rather\s+than|n't)\b[^.?!\n]{0,24}\b(?:merge|ship|land|release|deploy|approve|go\s+live)\b|n't\s+(?:\w+\s+){0,3}(?:merge|ship|land|release|deploy|approve|go\s+live)\b/iu;
+const asksTo = (sentence: string) => {
+  const text = withoutFinishing(sentence);
+  return MERGE_VERB.test(text) && !NOT_THE_VERB.test(text);
+};
+const REQUEST =
+  /\?|\b(?:your\s+(?:yes|ok(?:ay)?|go(?:[- ]ahead)?|approval)|say\s+(?:yes|the\s+word|go)|want\s+me\s+to|shall\s+i|should\s+i|may\s+i|can\s+i)\b/iu;
+
+const sentencesOf = (text: string) =>
+  plain(text)
+    .split(/\r?\n|(?<=[.!?])\s+/u)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence !== "");
+
+export const asksForAnswer = (text: string): boolean =>
+  sentencesOf(text).some((sentence) => REQUEST.test(sentence));
+
+const ONLY_REFERS =
+  /\b(?:after|before|follow(?:s|ing)?|since|like|unlike|from|fix(?:es)?|closes?|supersedes?|replaces?|contains?|includes?|based\s+on|on\s+top\s+of|behind|blocked\s+by|depends\s+on|needs|see|merged|not|except|without|than|until|than\s+in|as\s+in)\s+(?:the\s+|of\s+)?(?:pr\s+|prs\s+|pull\s+requests?\s+)?$/iu;
+const asked = (text: string): ReadonlyArray<Named> =>
+  namedIn(text).filter(
+    ({ at }) =>
+      !ONLY_REFERS.test(text.slice(0, at)) &&
+      !/^\S+\s+(?:(?:is|was|has|have|are|were|been|already)\s+)*(?:merged|closed|live)\b/iu.test(
+        text.slice(at),
+      ),
+  );
+
+const COUNTS: Readonly<Record<string, number>> = {
+  both: 2,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+};
+const countIn = (text: string): number | "any" | undefined => {
+  const words = withoutNames(text)
+    .toLowerCase()
+    .split(/[^a-z0-9]+/u);
+  for (const word of words) if (COUNTS[word] !== undefined) return COUNTS[word];
+  if (words.some((word) => ["them", "these", "those", "all", "prs"].includes(word))) return "any";
+  return words.some((word) => ["it", "this", "that"].includes(word)) ? 1 : undefined;
+};
+
+const keyOf = ({ repository, number }: Named) => `${repository ?? ""}#${number}`;
+const distinct = (names: ReadonlyArray<Named>) => [
+  ...new Map(names.map((name) => [keyOf(name), name])).values(),
+];
+
+const askedToMerge = (
+  question: string,
+  picked: string,
+): { readonly names: ReadonlyArray<Named>; readonly subject: boolean } | null => {
+  const asking = sentencesOf(question).filter(asksTo);
+  const questions = asking.filter((sentence) => REQUEST.test(sentence));
+  const chosen = questions.length > 0 ? questions : asking;
+  const request = [...chosen, ...(asksTo(picked) ? [picked] : [])];
+  if (request.length === 0) return null;
+  const direct = distinct(chosen.flatMap(asked));
+  if (direct.length > 0) return { names: direct, subject: true };
+  const all = distinct(sentencesOf(question).flatMap(asked));
+  const count = request.map(countIn).find((one) => one !== undefined);
+  return {
+    names: count === "any" || count === all.length ? all : [],
+    subject: count === undefined || count === "any" || count === 1 || all.length === 0,
+  };
+};
+
+export const pullRequestsAskedIn = (question: string) =>
+  askedToMerge(plain(question), "")?.names.map(({ repository, number }) => ({
+    repository: repository ?? (reposIn(question).size === 1 ? [...reposIn(question)][0]! : null),
+    number,
+  })) ?? [];
+
+const splitLeftOut = (text: string) => {
+  const match =
+    /\b(all\s+(?:but|except)|except(?:\s+for)?|but(?:\s+not)?|not|without|besides|other\s+than|hold|wait\s+with)\b/iu.exec(
+      text,
+    );
+  if (match === null) return { kept: text, leftOut: [] };
+  const leftOut = namedIn(text.slice(match.index));
+  if (leftOut.length === 0) return { kept: text, leftOut };
+  const all = /^all/iu.test(match[0]) ? " all" : "";
+  return { kept: `${text.slice(0, match.index)}${all}`.replace(/[\s,;:]+$/u, ""), leftOut };
+};
+
+const PICKED_YES =
+  /^\W*(?:yes|yep|yeah|sure|ok(?:ay)?|s[ií]|go\s+ahead|go\s+for\s+it|do\s+it|merge|ship|land|release|deploy|approved?|proceed|all|both|only|just)\b/iu;
+const PICKED_LIMITS =
+  /\b(?:no|not|never|without|but|except|unless|until|after|before|first|second|third|last|wait|hold|later|tonight|tomorrow|instead|draft|test|testing|review|check|ask|show|if|when|once|maybe|rather|close|part|half|some|one|former|latter)\b|n't\b|\?/iu;
+
+const pickedYes = (label: string) => {
+  const names = namedIn(label);
+  const text = withoutNames(withoutFinishing(label));
+  if (!PICKED_YES.test(text) || PICKED_LIMITS.test(text)) return false;
+  return !/^\W*(?:only|just)\b/iu.test(text) || names.length > 0;
+};
+
+const TYPED_WORDS = new Set(
+  "yes yep yeah yup sure ok okay si sí dale please pls go ahead do it that this them these those all both ones of and the two three four five six pr prs pull request requests merge ship land release deploy approve approved proceed now sounds good great perfect thanks thank you lgtm can i too as well".split(
+    " ",
+  ),
+);
+const TYPED_YES =
+  /\b(?:yes|yep|yeah|yup|sure|ok|okay|dale|merge|ship|deploy|go ahead|do it|approved?|lgtm|proceed)\b|(?:^|\s)s[ií](?:\s|$)/u;
+
+const typedYes = (text: string) => {
+  if (text.includes("?") || text.length > 400) return false;
+  const words = withoutNames(withoutFinishing(text))
+    .toLowerCase()
+    .replace(/[\u{1F44D}\u2705][\u{1F3FB}-\u{1F3FF}\uFE0F]?/gu, " yes ")
+    .replace(/[^\p{L}\p{N}']+/gu, " ")
+    .trim();
+  return TYPED_YES.test(words) && words.split(" ").every((word) => TYPED_WORDS.has(word));
+};
+
+export const isClearYes = (text: string): boolean => typedYes(splitLeftOut(ownWords(text)).kept);
+
+export const namesItsMerge = (text: string): boolean => {
+  const { kept } = splitLeftOut(ownWords(text));
+  return namedIn(kept).length > 0 && MERGE_VERB.test(withoutNames(kept));
+};
+
+const BARE_STOP =
+  /^\W*(?:no|nope|stop|wait|hold(?:\s+(?:on|off|it))?|not\s+(?:yet|now)|don't)\W*$/iu;
+const HOLDS_MERGING =
+  /\b(?:don't|do\s+not|never|stop|hold(?:\s+off)?(?:\s+on)?|no|not|wait\s+(?:to|before|with))\s+(?:(?:the|any|to|you|auto)[\s-]+)*(?:merg|ship|deploy|releas)/iu;
+const NEGATIVE = /\b(?:no|not|don't|never|stop|wait|hold|cancel|close|drop|leave|revert)\b/iu;
+
+export type Verdict = "yes" | "no";
+
+export interface TextDecision {
+  readonly verdict: Verdict;
+  readonly coversLater: boolean;
+  readonly bare: boolean;
+}
+
+interface Target {
+  readonly pullRequest: PullRequestId;
+  readonly isSubject?: boolean;
+}
+
+const reposIn = (text: string) =>
+  new Set(namedIn(text).flatMap(({ repository }) => (repository === null ? [] : [repository])));
+
+const mentionsRepo = (text: string, repository: string) => {
+  const name = repository.split("/")[1]!.replace(/[^\w]/gu, "\\$&");
+  return new RegExp(String.raw`(?<![\w-])${name}(?![\w-])`, "iu").test(text);
+};
+
+const naming = (
+  names: ReadonlyArray<Named>,
+  { repository, number }: PullRequestId,
+  context: string,
+): "full" | "bare" | undefined => {
+  const same = names.filter((name) => name.number === number);
+  if (same.some((name) => name.repository === repository)) return "full";
+  if (!same.some((name) => name.repository === null)) return undefined;
+  const repos = reposIn(context);
+  if (repos.size > 0) return repos.size === 1 && repos.has(repository) ? "full" : undefined;
+  return mentionsRepo(context, repository) ? "full" : "bare";
+};
+
+export interface CardAnswer {
+  readonly question: string;
+  readonly labels: ReadonlyArray<string>;
+  readonly picked: ReadonlyArray<{ readonly label: string; readonly detail?: string | undefined }>;
+  readonly typed: string;
+  readonly withheld: boolean;
+}
+
+export const readCardAnswer = (card: CardAnswer, target: Target): TextDecision | undefined => {
+  const question = plain(card.question);
+  const labels = card.picked.map(({ label }) => splitLeftOut(plain(label)));
+  const typed = splitLeftOut(plain(card.typed));
+  const context = [question, ...card.labels, card.typed].join("\n");
+  const how = (names: ReadonlyArray<Named>) => naming(names, target.pullRequest, context);
+  const decide = (verdict: Verdict, named: "full" | "bare"): TextDecision => ({
+    verdict,
+    coversLater: coversFinishing(
+      [question, ...labels.map(({ kept }) => kept), typed.kept].join("\n"),
+    ),
+    bare: named === "bare",
+  });
+  const out = how([...labels.flatMap(({ leftOut }) => leftOut), ...typed.leftOut]);
+  if (out !== undefined) return decide("no", out);
+
+  const kept = labels.map((label) => label.kept).join("\n");
+  const request = askedToMerge(question, [kept, typed.kept].join("\n"));
+  if (card.withheld) {
+    const asks = request !== null || card.labels.some(asksTo) || HOLDS_MERGING.test(card.typed);
+    const named = target.isSubject === true ? "full" : how(namedIn(context));
+    return asks && named !== undefined ? decide("no", named) : undefined;
+  }
+  if (request === null) return undefined;
+  const which = /\bwh(?:ich|at)\b/iu.test(question);
+  const saysYes =
+    labels.length > 0
+      ? labels.every(
+          (label) => pickedYes(label.kept) || (which && namedIn(label.kept).length > 0),
+        ) &&
+        (typed.kept === "" || typedYes(typed.kept))
+      : typedYes(typed.kept);
+  if (!saysYes) return undefined;
+  const chosen = namedIn([kept, typed.kept].join("\n"));
+  if (chosen.length > 0) {
+    const named = how(chosen);
+    return named === undefined ? undefined : decide("yes", named);
+  }
+  const plainYes = !MERGE_VERB.test([kept, typed.kept].join("\n"));
+  if (plainYes && sentencesOf(question).some((one) => asksTo(one) && /\bor\b/iu.test(one)))
+    return undefined;
+  if (which) return undefined;
+  const named =
+    target.isSubject === true && (request.subject || how(request.names) !== undefined)
+      ? "full"
+      : how(request.names);
+  return named === undefined ? undefined : decide("yes", named);
+};
+
+export const readTypedAnswer = (
+  message: string,
+  before: ReadonlyArray<string>,
+  pullRequest: PullRequestId,
+): TextDecision | "hold" | "stop" | undefined => {
+  const words = ownWords(message);
+  const { kept, leftOut } = splitLeftOut(words);
+  const how = (names: ReadonlyArray<Named>, context: string) => naming(names, pullRequest, context);
+  const decide = (verdict: Verdict, named: "full" | "bare", text: string): TextDecision => ({
+    verdict,
+    coversLater: coversFinishing(text),
+    bare: named === "bare",
+  });
+  const out = how(leftOut, words);
+  if (out !== undefined) return decide("no", out, words);
+  const own = namedIn(kept);
+  if (typedYes(kept)) {
+    if (own.length > 0) {
+      const named = how(own, words);
+      if (named === undefined) return undefined;
+      if (MERGE_VERB.test(withoutNames(kept))) return decide("yes", named, words);
+    }
+    const all = /\b(?:all|them|both|these|those)\b/iu.test(kept);
+    const asks = before.flatMap((text) => {
+      const request = askedToMerge(text, "");
+      return request === null ? [] : [{ text, names: request.names }];
+    });
+    const says = MERGE_VERB.test(withoutNames(kept)) ? asks.length : before.length;
+    if (asks.length === 0 || (says > 1 && !all)) return undefined;
+    for (const { text, names } of asks) {
+      if (sentencesOf(text).some((one) => asksTo(one) && /\bor\b/iu.test(one))) continue;
+      const named = how(names, text);
+      if (named !== undefined && (own.length === 0 || how(own, `${text}\n${words}`) !== undefined))
+        return decide("yes", named, `${text}\n${words}`);
+    }
+    return undefined;
+  }
+  const named = how(namedIn(words), words);
+  if (named !== undefined)
+    return NEGATIVE.test(withoutNames(words)) ? decide("no", named, words) : undefined;
+  if (namedIn(words).length > 0) return undefined;
+  if (HOLDS_MERGING.test(words)) return "hold";
+  return BARE_STOP.test(words) ? "stop" : undefined;
+};
+
+export const asksAbout = (text: string, pullRequest: PullRequestId): boolean =>
+  naming(namedIn(text), pullRequest, text) !== undefined;
+
+const EFFECT_WORDS = {
+  charges_or_refunds_real_money: /\b(?:charg(?:e|es|ing)|refund(?:s|ing)?)\b/iu,
+  changes_what_people_pay:
+    /\b(?:prices?|pricing|fees?|pay(?:s|ing)?\s+(?:more|less)|what\s+[^.?!]{0,30}\bpays?)\b/iu,
+  turns_payments_or_giving_on_or_off:
+    /\b(?:turn|switch|start|stop|enabl|disabl|open|clos|paus)\w*\b[^.?!]{0,40}\b(?:payments?|giving|donations?|checkout|billing)\b|\b(?:payments?|giving|donations?|checkout|billing)\b[^.?!]{0,20}\b(?:on|off|live)\b/iu,
+  deletes_data:
+    /\b(?:delet(?:e|es|ing)|eras(?:e|es|ing)|wip(?:e|es|ing)|purg(?:e|es|ing)|drop(?:s|ping)?)\b|\bremov(?:e|es|ing)\b[^.?!]{0,40}\b(?:data|records?|rows?|tables?|accounts?|history)\b/iu,
+  spends_new_money:
+    /\b(?:spend(?:s|ing)?|buy(?:s|ing)?|purchas(?:e|es|ing)|paid\s+plan)\b|\$\s?\d/iu,
+  changes_accounts_or_who_has_access:
+    /\b(?:access|permissions?|accounts?|invit(?:e|es|ing)|roles?|admins?)\b/iu,
+} as const;
+export type NamedEffect = keyof typeof EFFECT_WORDS;
+
+export const effectsNamedIn = (text: string): ReadonlyArray<NamedEffect> => {
+  const stated = sentencesOf(text).filter(
+    (sentence) => !/\b(?:no|not|never|without|none|nothing|neither|nor)\b|n't\b/iu.test(sentence),
+  );
+  return (Object.keys(EFFECT_WORDS) as Array<NamedEffect>).filter((effect) =>
+    stated.some((sentence) => EFFECT_WORDS[effect].test(sentence)),
+  );
+};

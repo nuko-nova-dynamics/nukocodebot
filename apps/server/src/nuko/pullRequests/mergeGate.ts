@@ -48,6 +48,11 @@ export type MergeTaskGrant =
       readonly allowedBaseBranches?: ReadonlyArray<string> | undefined;
       readonly grantedAtMs?: number | undefined;
     }
+  | {
+      readonly kind: "pull_request";
+      readonly allowedBaseBranches?: ReadonlyArray<string> | undefined;
+      readonly named: ReadonlyArray<OwnerOnlyEffect>;
+    }
   | { readonly kind: "chief" }
   | { readonly kind: "bugfix" }
   | { readonly kind: "unrequested"; readonly botStarted?: true | undefined }
@@ -425,7 +430,7 @@ const requiredStatusState = (
   return outcomes.find((outcome) => outcome !== "success" && !WAITING.has(outcome)) ?? "pending";
 };
 
-const holdReason = ({ atMs, chat, words, private: isPrivate }: ShownHold): string => {
+export const holdReason = ({ atMs, chat, words, private: isPrivate }: ShownHold): string => {
   const at = `on ${formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(atMs)))}`;
   if (isPrivate === true)
     return renderOwnerText(`{{They}} wrote that ${at}, in a private message.`);
@@ -484,8 +489,10 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // A base moved since the review (a stacked pull request retargeted) brings changes nobody reviewed.
   // GitHub's merge pins the head commit but not the base, so only the default branch—or a release/hotfix
   // branch explicitly targeted in the owner's granted task lineage—qualifies.
+  const approvedPullRequest = input.taskGrant?.kind === "pull_request";
+  const byOwner = input.taskGrant?.kind === "owner" || input.taskGrant?.kind === "pull_request";
   const grantedBaseBranch =
-    input.taskGrant?.kind === "owner" &&
+    (input.taskGrant?.kind === "owner" || input.taskGrant?.kind === "pull_request") &&
     input.baseRef !== "" &&
     (input.taskGrant.allowedBaseBranches ?? []).includes(input.baseRef);
   if (!grantedBaseBranch && (input.defaultBranch === "" || input.baseRef !== input.defaultBranch)) {
@@ -562,8 +569,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   const allDocsOnly = input.files.length > 0 && input.files.every(isDocsOnlyFile);
   if (input.repositoryHasCi === false) {
     if (input.localChecksPolicy._tag === "absent") {
-      const grantedNoCiSafe =
-        input.taskGrant?.kind === "owner" && (allDocsOnly || hasHeadPinnedTestProof);
+      const grantedNoCiSafe = byOwner && (allDocsOnly || hasHeadPinnedTestProof);
       if (!grantedNoCiSafe) {
         reasons.push(
           "The repository has no CI and no .github/nuko-merge.json naming the local checks that stand in for it.",
@@ -660,19 +666,29 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     sensitiveAreasFor(path).some((area) => area === "keys" || area === "safety controls") ||
     CI_FILE.test(path) ||
     (CONVEX_SCHEMA_FILE.test(path) && !schemaOnlyAdds);
-  const sensitive = approvedJob ? touched.filter(staysWithOwner) : touched;
+  const sensitive = approvedPullRequest
+    ? []
+    : approvedJob
+      ? touched.filter(staysWithOwner)
+      : touched;
   const released = [
     ...new Set(touched.filter((file) => !sensitive.includes(file)).map((file) => file.area)),
   ];
   const stated = input.ownerOnlyEffects ?? [];
-  const effects = OWNER_ONLY_EFFECTS.filter((effect) => stated.includes(effect));
+  const named = input.taskGrant?.kind === "pull_request" ? input.taskGrant.named : [];
+  const effects = OWNER_ONLY_EFFECTS.filter(
+    (effect) => stated.includes(effect) && !named.includes(effect),
+  );
   if (effects.length > 0) {
+    const does = effects.map((effect) => effect.replaceAll("_", " ")).join(", ");
     reasons.push(
       renderOwnerText(
-        `The Bot says it ${effects.map((effect) => effect.replaceAll("_", " ")).join(", ")}, so {{owner}} decides.`,
+        approvedPullRequest
+          ? `The Bot says it ${does}, and the question {{owner}} said yes to did not say so.`
+          : `The Bot says it ${does}, so {{owner}} decides.`,
       ),
     );
-  } else if (approvedJob && stated.length === 0) {
+  } else if (byOwner && stated.length === 0) {
     fix(
       renderOwnerText(
         `Pass ownerOnlyEffects: what it does that only {{owner}} decides, or ["none"]. Go by the worker's report, and read the diff only when the report leaves it open.`,

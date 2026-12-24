@@ -64,7 +64,7 @@ const readHoldTurn = Effect.fn("NukoMergeHold.readTurn")(function* (
   return recent.filter(({ runId }) => runId !== null && runId === last?.runId);
 });
 
-const isPrivateTurn = Effect.fn("NukoMergeHold.isPrivateTurn")(
+export const isPrivateTurn = Effect.fn("NukoMergeHold.isPrivateTurn")(
   function* (sql: SqlClient.SqlClient, botThreadId: ThreadId, messages: ReadonlyArray<Message>) {
     const rules = yield* readActiveControlRules(sql, botThreadId);
     const withheld = new Set(

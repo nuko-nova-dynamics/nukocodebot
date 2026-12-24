@@ -9,6 +9,8 @@ import type {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as SqlError from "effect/sql/SqlError";
+import type { ContinuationRecordsReader } from "../notifications/messagedKind.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 
 /** A worker's pending question that a Bot's card relays to the owner. */
@@ -172,6 +174,11 @@ export interface NukoAskSourcePort {
     answers: ProviderUserInputAnswers,
     sender?: { readonly botThreadId: ThreadId; readonly name: string },
   ) => Effect.Effect<void, NukoAskSourceFailure>;
+  readonly launcherOf?: (
+    botThreadId: ThreadId,
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) => Effect.Effect<ThreadId | undefined>;
   /**
    * Each linked machine's card about a subject (open, or answered within the hold), and the
    * machines that did not answer. Never fails: a machine it cannot reach is listed as such.
@@ -228,6 +235,14 @@ export const NukoAskSourceHolder = Context.Reference<{ port?: NukoAskSourcePort 
   "t3/nuko/NukoAskSource",
   { defaultValue: () => ({}) },
 );
+
+export const NukoAskedBeforeHolder = Context.Reference<{
+  askedBefore?: <E>(
+    threads: ContinuationRecordsReader<E>,
+    botThreadId: ThreadId,
+    atMs: number,
+  ) => Effect.Effect<ReadonlyArray<string>, E | SqlError.SqlError>;
+}>("t3/nuko/NukoAskedBefore", { defaultValue: () => ({}) });
 
 /** One open card per worker question on this server. */
 export const nukoAskSourceKey = (source: NukoAskSource) =>

@@ -553,6 +553,7 @@ export const shareAnswerRow = (
     readonly answer: NukoBotQuestionAnswer;
     readonly answerSource: "web" | "mobile";
     readonly answeredBy?: { readonly botThreadId: string; readonly name: string } | undefined;
+    readonly answeredAt?: string | undefined;
     readonly at: string;
   },
 ) =>
@@ -560,7 +561,7 @@ export const shareAnswerRow = (
     UPDATE nuko_bot_questions
     SET question = ${card.question}, options_json = ${JSON.stringify(card.options)},
       multi_select = ${card.multiSelect ? 1 : 0}, answer_json = ${JSON.stringify(card.answer)},
-      answered_at = ${card.at}, answer_source = ${card.answerSource}, delivery = 'pending',
+      answered_at = ${card.answeredAt ?? card.at}, answer_source = ${card.answerSource}, delivery = 'pending',
       delivery_attempt = 0, delivery_since = ${card.at}, source_state = 'settled',
       answered_by_bot_id = ${card.answeredBy?.botThreadId ?? null},
       answered_by_name = ${card.answeredBy?.name ?? null}

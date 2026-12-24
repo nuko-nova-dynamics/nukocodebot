@@ -8,8 +8,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as BotService from "../../../bots/BotService.ts";
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -43,6 +46,8 @@ interface Said {
   readonly creationSource: "web" | "server" | "mcp";
   readonly senderThreadId?: ThreadId;
 }
+
+const toJson = (value: unknown) => JSON.stringify(value);
 
 const shellOf = (id: ThreadId, title: string, botConfig: object | null) => ({
   id,
@@ -103,6 +108,7 @@ export const makeHoldWorld = () => {
     turn: string,
     text: string,
     atMs: number,
+    fields: Partial<Pick<Said, "id" | "senderThreadId">> = {},
   ) {
     yield* TestClock.setTime(atMs + 1);
     const message: Said = {
@@ -115,8 +121,18 @@ export const makeHoldWorld = () => {
       createdBy: by === "owner" ? "user" : "agent",
       creationSource: by === "owner" ? "web" : by === "bot" ? "mcp" : "server",
       ...(by === "bot" ? { senderThreadId: harbor } : {}),
+      ...fields,
     };
     said.push(message);
+    const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+    if (Option.isSome(sql))
+      yield* sql.value`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${message.id}, ${chat}, ${message.runId}, 'user', 0,
+          ${DateTime.formatIso(message.createdAt)}, ${DateTime.formatIso(message.createdAt)},
+          ${toJson(message)})
+      `.pipe(Effect.orDie);
     shells.get(chat)!.activeRunId = message.runId;
     return message.id;
   });
@@ -174,10 +190,39 @@ export const makeHoldWorld = () => {
     } as unknown as OrchestrationV2DomainEvent);
   }, asBot(harbor));
 
-  const check = (worker: ThreadId, path = "apps/web/src/components/Footer.tsx") =>
-    nukoBotMergeCheckAction({ ...input, workerThreadId: worker }).pipe(
-      withGh(answers(path)).provide,
-      asBot(harbor),
+  const addBot = (id: ThreadId, title: string) => {
+    const shell = shellOf(id, title, { enabled: true });
+    shells.set(id, shell);
+    openWork.shells.set(id, shell as never);
+  };
+
+  const check = (
+    worker: ThreadId | undefined,
+    path = "apps/web/src/components/Footer.tsx",
+    {
+      bot = harbor,
+      gh = answers(path),
+      ...asked
+    }: Partial<Parameters<typeof nukoBotMergeCheckAction>[0]> & {
+      readonly bot?: ThreadId;
+      readonly gh?: ReturnType<typeof answers>;
+    } = {},
+  ) =>
+    nukoBotMergeCheckAction({
+      ...input,
+      ...(worker === undefined ? {} : { workerThreadId: worker }),
+      ...asked,
+    }).pipe(
+      withGh(gh).provide,
+      Effect.provideService(BotService.BotService, {
+        otherBots: (self: ThreadId) =>
+          Effect.succeed(
+            [...shells.values()]
+              .filter(({ id, botConfig }) => botConfig !== null && id !== self)
+              .map(({ id, title }) => ({ threadId: id, name: title })),
+          ),
+      } as unknown as BotService.BotService["Service"]),
+      asBot(bot),
     );
 
   const endTurn = Effect.sync(() => {
@@ -195,7 +240,7 @@ export const makeHoldWorld = () => {
       ),
     );
 
-  return { says, messages, check, endTurn, play };
+  return { addBot, says, messages, check, endTurn, play };
 };
 
 export const withHoldStore = <A, E, R>(effect: Effect.Effect<A, E, R>) =>

@@ -17,10 +17,8 @@ import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoRestingSince, nukoUnsettled } from "../nuko/restingRun.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
-import {
-  nukoCardAnswerPosition,
-  nukoIsQuestionAnswerMessage,
-} from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoAnswerPosition, nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoYesNeedsOwnTurn } from "../nuko/botChat/ownYesTurn.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
@@ -10112,6 +10110,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
+    // nuko: a clear yes to what the Bot asked carries an approval only in a turn of its own.
+    if (
+      dispatchMode.type === "steer_active" &&
+      (yield* nukoYesNeedsOwnTurn(projection, command, dispatchMode.targetRunId, projectionStore))
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
     // explicitly queued as a later turn is no such barrier until it has waited too long:
@@ -10923,7 +10928,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
               })
               .pipe(mapDispatchError(command)));
-      let steerFollowUpQueuePosition = nukoCardAnswerPosition(projection, command); // nuko:
+      let steerFollowUpQueuePosition = nukoAnswerPosition(projection, command); // nuko:
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
         const steerOrdinal = existingItem?.ordinal ?? -1;
