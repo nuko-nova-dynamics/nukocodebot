@@ -1182,6 +1182,23 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     if (question.draft === null) {
       return yield* new NukoBotChatError({ message: "Only a draft card takes a reply." });
     }
+    const current = chat.questionState(input.questionId).pipe(
+      Effect.filterOrFail(
+        (state) => state !== null,
+        () => new NukoBotChatError({ message: "That question is gone." }),
+      ),
+    );
+    const now = yield* Clock.currentTimeMillis;
+    const messageId = nukoDraftReplyMessageId(question.questionId, input.replyId ?? now);
+    if (input.replyId !== undefined) {
+      const arrived = yield* projections.getMessagesById(question.botThreadId, [messageId]).pipe(
+        Effect.mapError(
+          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
+          () => new NukoBotChatError({ message: "Your reply did not go through. Try again." }),
+        ),
+      );
+      if (arrived.has(messageId)) return yield* current;
+    }
     if (question.answer !== null || question.closed) {
       return yield* new NukoBotChatError({ message: "That draft card is no longer open." });
     }
@@ -1189,27 +1206,29 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       .findThread(input.threadId)
       .pipe(Effect.orElseSucceed(() => null));
     if (gone(thread)) return yield* cannotAnswer();
-    const messageId = nukoDraftReplyMessageId(question.questionId, yield* Clock.currentTimeMillis);
-    yield* dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make(messageId),
-      threadId: question.botThreadId,
-      messageId,
-      text: nukoDraftReplyText(question.question, question.questionId, input.text),
-      attachments: [],
-      dispatchMode: { type: "queue_after_active" },
-      explicitQueue: true,
-      createdBy: "user",
-      creationSource: input.client === "ios" || input.client === "android" ? "mobile" : "web",
-    }).pipe(
+    const send = (commandId: string) =>
+      dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(commandId),
+        threadId: question.botThreadId,
+        messageId,
+        text: nukoDraftReplyText(question.question, question.questionId, input.text),
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        explicitQueue: true,
+        createdBy: "user",
+        creationSource: input.client === "ios" || input.client === "android" ? "mobile" : "web",
+      });
+    yield* send(messageId).pipe(
+      Effect.catchTags({
+        OrchestratorCommandPreviouslyRejectedError: () => send(`${messageId}:${now}`),
+      }),
       Effect.mapError(
         // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
         () => new NukoBotChatError({ message: "Your reply did not go through. Try again." }),
       ),
     );
-    const state = yield* chat.questionState(input.questionId);
-    if (state === null) return yield* new NukoBotChatError({ message: "That question is gone." });
-    return state;
+    return yield* current;
   });
 
   const onDomainEvent = (event: OrchestrationV2DomainEvent) =>

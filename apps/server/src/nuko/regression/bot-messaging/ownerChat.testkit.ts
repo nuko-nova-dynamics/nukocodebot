@@ -121,7 +121,7 @@ const sendToBot = Effect.fn("OwnerChat.sendToBot")(function* (
 
 const mac = EnvironmentId.make("env:linked-mac");
 const linkedBot = (bot: ThreadId) => ThreadId.make(`${bot}-on-the-mac`);
-const layerBots = BotService.layer.pipe(
+export const layerBots = BotService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({

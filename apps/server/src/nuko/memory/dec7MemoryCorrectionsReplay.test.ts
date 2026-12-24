@@ -23,17 +23,12 @@ import {
   SERVICE_ACCOUNTS_NOTE_SLUG,
 } from "../serviceAccounts.ts";
 import * as BotMemory from "./BotMemory.ts";
-import {
-  clearRecentRecallsForTest,
-  getRecentAutoRetirements,
-  memoryContradictsCorrection,
-  parseMemoryCorrection,
-  reconcileOwnerMemoryCorrection,
-  restoreAutoRetiredMemory,
-} from "./corrections.ts";
+import { resetMemoryControlStoreForTest } from "./controlRules.ts";
+import { parseMemoryCorrection, saveOwnerCorrection } from "./corrections.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
-import { MemoryUnavailable, retireInBank } from "./hindsight.ts";
+import { retireInBank } from "./hindsight.ts";
 import { supportsObservationSummary } from "./hygiene.ts";
+import { resetMemoryProvenanceForTest } from "./provenance.ts";
 import { resetRetiredObservationsForTest } from "./retiredObservations.ts";
 import { evaluateMemoryScope, formatMemoryWithScope, parseScopedMemory } from "./scope.ts";
 import { appendRecall, makeTurnMemory, nukoPrepareTurnPrompt } from "./turnMemory.ts";
@@ -82,7 +77,8 @@ const seedOwnerInstall = () => {
 seedOwnerInstall();
 
 afterEach(() => {
-  clearRecentRecallsForTest();
+  resetMemoryControlStoreForTest();
+  resetMemoryProvenanceForTest();
   resetRetiredObservationsForTest();
   seedOwnerInstall();
 });
@@ -343,7 +339,7 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
   );
 
   it.live(
-    "automatic correction retires contradicted Graphiti fact AND Hindsight observation summary (through its source facts) and saves the right scoped fact",
+    "the owner's Dec 7 correction reaches later Clerk turns in the owner's words, stays out of Gmail turns, and ends no memory",
     () =>
       Effect.gen(function* () {
         const graphiti = yield* graphitiFixture;
@@ -406,121 +402,56 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
         const ownerCorrection =
           "> I can't see yet whether Clerk's text reached you. Its delivery log is only in Clerk's dashboard, the ops@ Chrome profile isn't signed in to dashboard.clerk.com, and the Clerk connector lacks log access.\n\nwhy ops ? i think we are still in exs clerk kaccount use ardia";
 
-        // Even during Turn 2's pre-turn recall, the contradicted blanket line is suppressed.
+        // The Bot sees the wrong lines beside the correction, so it can forget them.
         const turn2Prompt = yield* turnMemory(
           churchBotId,
           ownerMsg("dec7-2", ownerCorrection),
           [],
           "Prompt",
         );
-        expect(turn2Prompt).not.toContain(blanketGraphitiFact);
-        expect(turn2Prompt).not.toContain(hindsightSummary);
+        expect(turn2Prompt).toContain("ops@ Chrome profile");
 
-        // Automatic correction feedback runs without the Bot calling t3_bot_forget.
-        const receipt = yield* reconcileOwnerMemoryCorrection({
+        yield* saveOwnerCorrection({
           botThreadId: churchBotId,
           messageText: ownerCorrection,
           messageId: "dec7-2",
           memory,
         });
 
-        expect(receipt.applied).toBe(true);
-        // Graphiti ended the blanket fact.
-        expect(graphiti.ends.map((e) => e.uuid)).toContain("edge-blanket-ops");
-        // Hindsight followed the observation summary back to its supporting source fact
-        // and left the unrelated source fact untouched!
-        expect(hindsight.invalidated).toContain("src-ops-verbose");
-        expect(hindsight.invalidated).not.toContain("src-unrelated");
-        // The corrected scoped fact for Clerk -> Ardia was saved.
-        expect(receipt.saved).toHaveLength(1);
-        expect(receipt.saved[0]).toContain(
-          "[Scope: service=Clerk; account=EXS; machine=laptop | Source: Alex]",
+        expect(graphiti.ends).toEqual([]);
+        expect(hindsight.invalidated).toEqual([]);
+        const clerkTurn = yield* turnMemory(
+          churchBotId,
+          ownerMsg("dec7-3", "Check Clerk SMS log in browser on the laptop."),
+          [],
+          "Prompt",
         );
-        expect(receipt.saved[0]).toContain("Ardia");
-        expect(
-          hindsight.retained.some(
-            (text) => text.includes("service=Clerk") && text.includes("Ardia"),
-          ),
-        ).toBe(true);
-        expect(
-          graphiti.episodes.some(
-            (ep) => ep.body.includes("service=Clerk") && ep.body.includes("Ardia"),
-          ),
-        ).toBe(true);
+        expect(clerkTurn).toContain("[Scope: service=Clerk; account=EXS | Source: Alex]");
+        expect(clerkTurn).toContain("use ardia");
+        const gmailTurn = yield* turnMemory(
+          churchBotId,
+          ownerMsg("dec7-4", "Check Gmail in browser on the laptop."),
+          [],
+          "Prompt",
+        );
+        expect(gmailTurn).not.toContain("use ardia");
       }),
   );
 
-  it.live(
-    "narrowing correction retires blanket line, re-saves it scoped to its real service, and leaves already-narrowed rules alone",
-    () =>
-      Effect.gen(function* () {
-        const graphiti = yield* graphitiFixture;
-        const group = `nuko-bot-${churchBotId}`;
-        const blanket =
-          "Run cua.getState() before browser actions and select the ops@ Chrome profile.";
-        graphiti.facts.set("nuko-shared", []);
-        graphiti.facts.set(group, [
-          {
-            uuid: "edge-blanket",
-            fact: blanket,
-            valid_at: "2026-12-06T12:00:00+00:00",
-            invalid_at: null,
-            created_at: "2026-12-06T12:00:00+00:00",
-          },
-        ]);
-
-        const memory = BotMemory.make(
-          { graphiti: graphiti.config },
-          () => Effect.succeed(botConfig),
-          { background: inline },
-        );
-
-        const receipt = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText:
-            "ops@ Chrome is only for Google, YouTube and Gmail on the laptop; for Clerk use Ardia.",
-          messageId: "narrow-1",
-          memory,
-        });
-
-        expect(receipt.applied).toBe(true);
-        expect(graphiti.ends.map((e) => e.uuid)).toEqual(["edge-blanket"]);
-        expect(receipt.narrowed).toHaveLength(1);
-        expect(receipt.narrowed[0]).toContain("Scope: service=Google, YouTube, Gmail");
-        expect(receipt.narrowed[0]).toContain("Source: Alex");
-        expect(receipt.saved).toHaveLength(1);
-        expect(receipt.saved[0]).toContain("Scope: service=Clerk");
-        expect(receipt.saved[0]).toContain("Ardia");
-
-        // An already-narrowed rule for Google/YouTube/Gmail must NOT be contradicted by a Clerk correction.
-        const clerkCorrection = parseMemoryCorrection("why ops? Clerk uses Ardia");
-        expect(clerkCorrection).not.toBeNull();
-        expect(memoryContradictsCorrection(receipt.narrowed[0]!, clerkCorrection!)).toBe(false);
-      }),
-  );
-
-  it.live("credits a correction's saved and narrowed facts to the owner by name, as written", () =>
+  it.live("credits a saved correction to the owner by name, as written", () =>
     Effect.gen(function* () {
       const restore = swapNukoOwner({ name: "alex", pronouns: "they" });
       try {
         const graphiti = yield* graphitiFixture;
         graphiti.facts.set("nuko-shared", []);
-        graphiti.facts.set(`nuko-bot-${churchBotId}`, [
-          {
-            uuid: "edge-blanket",
-            fact: "Run cua.getState() before browser actions and select the ops@ Chrome profile.",
-            valid_at: "2026-12-06T12:00:00+00:00",
-            invalid_at: null,
-            created_at: "2026-12-06T12:00:00+00:00",
-          },
-        ]);
+        graphiti.facts.set(`nuko-bot-${churchBotId}`, []);
         const memory = BotMemory.make(
           { graphiti: graphiti.config },
           () => Effect.succeed(botConfig),
           { background: inline },
         );
 
-        const receipt = yield* reconcileOwnerMemoryCorrection({
+        yield* saveOwnerCorrection({
           botThreadId: churchBotId,
           messageText:
             "ops@ Chrome is only for Google, YouTube and Gmail on the laptop; for Clerk use Ardia.",
@@ -528,9 +459,9 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
           memory,
         });
 
-        expect(receipt.narrowed[0]).toContain("Source: alex");
-        expect(receipt.saved[0]).toContain("Source: alex");
-        expect([...receipt.narrowed, ...receipt.saved].join("\n")).not.toContain("Alex");
+        expect(graphiti.episodes.map(({ body }) => body)).toEqual([
+          "[Scope: service=Clerk; machine=laptop | Source: alex] ops@ Chrome is only for Google, YouTube and Gmail on the laptop; for Clerk use Ardia.",
+        ]);
       } finally {
         restore();
       }
@@ -659,7 +590,7 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
   );
 
   it.live(
-    "nukoPrepareTurnPrompt runs automatic memory correction on turn acceptance and does not mutate on dropped turns",
+    "nukoPrepareTurnPrompt saves a correction once the turn is accepted, not on a dropped turn, and ends no memory",
     () =>
       Effect.gen(function* () {
         const graphiti = yield* graphitiFixture;
@@ -694,13 +625,11 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
           Effect.provide(memoryLayer),
         );
 
-        // Before onTurnAccepted runs, nothing is retired or saved yet.
-        expect(graphiti.ends).toHaveLength(0);
+        // Before onTurnAccepted runs, nothing is saved yet.
         expect(graphiti.episodes).toHaveLength(0);
 
-        // Accepting the turn retires the blanket fact and saves the scoped Clerk -> Ardia fact.
         yield* prepared.onTurnAccepted.pipe(Effect.provide(memoryLayer));
-        expect(graphiti.ends.map((e) => e.uuid)).toContain("edge-turn-blanket");
+        expect(graphiti.ends).toEqual([]);
         expect(
           graphiti.episodes.some(
             (ep) => ep.body.includes("service=Clerk") && ep.body.includes("Ardia"),
@@ -803,116 +732,35 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
       }),
   );
 
-  it.live(
-    "S2/S3/S4/S5/S6/S7/S8: preserves full profile names, scope boundaries, observation sources, account/purpose precision, affirmative durability, retry on transient failure, and shared-bank narrowing",
-    () =>
-      Effect.gen(function* () {
-        // S2: "ops@ Chrome is only for..." parses "ops@ Chrome" (not "Chrome") and does not touch unrelated Chrome rules or re-save Clerk rules under Google.
-        const narrowParsed = parseMemoryCorrection(
-          "ops@ Chrome is only for Google, YouTube and Gmail; for Clerk use Ardia.",
-        );
-        expect(narrowParsed?.rejected).toBe("ops@ Chrome");
-        const unrelatedClerkChrome =
-          "[Scope: service=Clerk] Open dashboard.clerk.com in Chrome on the old laptop.";
-        expect(memoryContradictsCorrection(unrelatedClerkChrome, narrowParsed!)).toBe(false);
+  it("S4/S5/S6: preserves observation sources, account/purpose precision, and affirmative durability", () => {
+    // S4: Retiring a Clerk observation must NOT invalidate a Gmail source with otherwise identical wording.
+    expect(
+      supportsObservationSummary(
+        "On the laptop, use the ops@ Chrome profile for Gmail dashboard tasks.",
+        "On the laptop, use the ops@ Chrome profile for Clerk dashboard tasks.",
+      ),
+    ).toBe(false);
 
-        // S3: Clerk correction for EXS on laptop must NOT retire a EC/old laptop rule or a prose Gmail-only rule.
-        const clerkStudioLaptop = parseMemoryCorrection(
-          "why ops? Clerk is in the EXS account on the laptop, use Ardia",
-        );
-        expect(clerkStudioLaptop).not.toBeNull();
-        expect(
-          memoryContradictsCorrection(
-            "[Scope: service=Clerk; account=EC; machine=old laptop] Use ops@ Chrome for Clerk.",
-            clerkStudioLaptop!,
-          ),
-        ).toBe(false);
-        expect(
-          memoryContradictsCorrection(
-            "Use the ops@ Chrome profile for Gmail and YouTube.",
-            clerkStudioLaptop!,
-          ),
-        ).toBe(false);
+    // S5: Complete emails must match exactly (`ops@other.example.com` != `ops@example.com`), bare handles match prefix, and purpose mismatch flags out_of_scope.
+    const opsRule =
+      "[Scope: service=Gmail; account=ops@example.com; machine=laptop] Use ops@ Chrome.";
+    expect(evaluateMemoryScope(opsRule, "Check Gmail for ops@other.example.com").status).toBe(
+      "out_of_scope",
+    );
+    expect(evaluateMemoryScope(opsRule, "Check Gmail for ops@").status).toBe("in_scope");
+    const smsRule = "[Scope: service=Clerk; purpose=SMS delivery] Check ~/sms-logs in Ardia.";
+    expect(evaluateMemoryScope(smsRule, "Check Clerk billing and invoices").status).toBe(
+      "out_of_scope",
+    );
+    expect(evaluateMemoryScope(smsRule, "Check Clerk SMS delivery code").status).toBe("in_scope");
 
-        // S4: Retiring a Clerk observation must NOT invalidate a Gmail source with otherwise identical wording.
-        expect(
-          supportsObservationSummary(
-            "On the laptop, use the ops@ Chrome profile for Gmail dashboard tasks.",
-            "On the laptop, use the ops@ Chrome profile for Clerk dashboard tasks.",
-          ),
-        ).toBe(false);
-
-        // S5: Complete emails must match exactly (`ops@other.example.com` != `ops@example.com`), bare handles match prefix, and purpose mismatch flags out_of_scope.
-        const opsRule =
-          "[Scope: service=Gmail; account=ops@example.com; machine=laptop] Use ops@ Chrome.";
-        expect(evaluateMemoryScope(opsRule, "Check Gmail for ops@other.example.com").status).toBe(
-          "out_of_scope",
-        );
-        expect(evaluateMemoryScope(opsRule, "Check Gmail for ops@").status).toBe("in_scope");
-        const smsRule = "[Scope: service=Clerk; purpose=SMS delivery] Check ~/sms-logs in Ardia.";
-        expect(evaluateMemoryScope(smsRule, "Check Clerk billing and invoices").status).toBe(
-          "out_of_scope",
-        );
-        expect(evaluateMemoryScope(smsRule, "Check Clerk SMS delivery code").status).toBe(
-          "in_scope",
-        );
-
-        // S6: Questions and one-off overrides must NOT mutate memory.
-        expect(parseMemoryCorrection("Should we use Ardia instead of ops@?")).toBeNull();
-        expect(parseMemoryCorrection("Use Ardia instead of ops@ for this one check.")).toBeNull();
-
-        // S7: Transient engine failure must NOT consume messageId so retry succeeds after recovery.
-        const graphiti = yield* graphitiFixture;
-        const group = `nuko-bot-${churchBotId}`;
-        const sharedBlanket =
-          "Before any browser action on the laptop, select the ops@ Chrome profile.";
-        graphiti.facts.set(group, []);
-        graphiti.facts.set("nuko-shared", [
-          {
-            uuid: "edge-shared-blanket",
-            fact: sharedBlanket,
-            valid_at: "2026-12-06T12:00:00+00:00",
-            invalid_at: null,
-            created_at: "2026-12-06T12:00:00+00:00",
-          },
-        ]);
-        const memory = BotMemory.make(
-          { graphiti: graphiti.config },
-          () => Effect.succeed(botConfig),
-          { background: inline },
-        );
-
-        graphiti.setMode("down");
-        const failedAttempt = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText: "ops@ Chrome is only for Google, YouTube and Gmail; for Clerk use Ardia.",
-          messageId: "retry-msg-1",
-          memory,
-        });
-        expect(failedAttempt.retired).toEqual([]);
-
-        // S8: Recover engine, replay SAME messageId -> retires shared blanket AND writes narrowed rule back to SHARED bank!
-        graphiti.setMode("up");
-        const recovered = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText: "ops@ Chrome is only for Google, YouTube and Gmail; for Clerk use Ardia.",
-          messageId: "retry-msg-1",
-          memory,
-        });
-        expect(recovered.applied).toBe(true);
-        expect(graphiti.ends.map((e) => e.uuid)).toContain("edge-shared-blanket");
-        expect(recovered.narrowed).toHaveLength(1);
-        expect(
-          graphiti.episodes.some(
-            (ep) =>
-              ep.group === "nuko-shared" && ep.body.includes("service=Google, YouTube, Gmail"),
-          ),
-        ).toBe(true);
-      }),
-  );
+    // S6: Questions and one-off overrides must NOT mutate memory.
+    expect(parseMemoryCorrection("Should we use Ardia instead of ops@?")).toBeNull();
+    expect(parseMemoryCorrection("Use Ardia instead of ops@ for this one check.")).toBeNull();
+  });
 
   it.live(
-    "Round 2 regressions (S1-S8, S10): multi-machine consensus scope, contiguous profile match, retire-only scope, metadata source isolation, named account mismatch, 'For now' guard, post-retire save retry, dual-bank narrowing, and unscoped-vs-scoped retirement isolation",
+    "Round 2 regressions (S1, S3-S6, S10): multi-machine consensus scope, retire-only scope, metadata source isolation, named account mismatch, 'For now' guard, and unscoped-vs-scoped retirement isolation",
     () =>
       Effect.gen(function* () {
         // S1: Hindsight summary from two Gmail facts on different machines keeps `service: Gmail`.
@@ -1005,26 +853,8 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
         expect(hsMetaSrc.invalidated).toContain("src-clerk");
         expect(hsMetaSrc.invalidated).not.toContain("src-gmail-meta");
 
-        // S2: Contiguous multi-word profile match does not retire scattered "Use ops@ in Ardia and open Chrome".
-        const narrowOpsChrome = parseMemoryCorrection(
-          "ops@ Chrome is only for Google, YouTube and Gmail.",
-        );
-        expect(
-          memoryContradictsCorrection(
-            "Use ops@ in Ardia and open Chrome for dashboards.",
-            narrowOpsChrome!,
-          ),
-        ).toBe(false);
-
-        // S3: Retire-only "Don't use ops@ for Clerk" keeps Clerk scope and never retires a Gmail-only rule.
-        const dontUseClerk = parseMemoryCorrection("Don't use ops@ for Clerk.");
-        expect(dontUseClerk?.replacementScope?.service).toBe("Clerk");
-        expect(
-          memoryContradictsCorrection(
-            "[Scope: service=Gmail] Use ops@ Chrome for Gmail.",
-            dontUseClerk!,
-          ),
-        ).toBe(false);
+        // S3: Retire-only "Don't use ops@ for Clerk" keeps Clerk scope.
+        expect(parseMemoryCorrection("Don't use ops@ for Clerk.")?.scope?.service).toBe("Clerk");
 
         // S5: Named account mismatch ("EC account" vs EXS-scoped Clerk rule) flags out_of_scope.
         const studioClerkRule =
@@ -1038,84 +868,11 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
 
         // S6: "For now, use Ardia instead of ops@" is temporary and rejected.
         expect(parseMemoryCorrection("For now, use Ardia instead of ops@.")).toBeNull();
-
-        // S7 + S8: When BOTH own and shared hold the blanket rule, each bank retires independently
-        // and writes its narrowed rule back to its own bank; a failed narrowed save retries on replay.
-        const ownRetired: string[] = [];
-        const sharedRetired: string[] = [];
-        const ownSaved: string[] = [];
-        const sharedSaved: string[] = [];
-        let failFirstSharedSave = true;
-        const blanketText =
-          "Before any browser action on the laptop, select the ops@ Chrome profile.";
-        const dualMemory = {
-          recall: () =>
-            Effect.succeed({
-              matches: [
-                ...(sharedRetired.length === 0
-                  ? [{ engine: "graphiti" as const, memory: "shared" as const, text: blanketText }]
-                  : []),
-                ...(ownRetired.length === 0
-                  ? [{ engine: "graphiti" as const, memory: "own" as const, text: blanketText }]
-                  : []),
-              ],
-              unavailable: [],
-            }),
-          forget: (_caller: ThreadId, text: string, _reason: string) => {
-            const forgotten: Array<{ readonly memory: "own" | "shared"; readonly text: string }> =
-              [];
-            if (sharedRetired.length === 0) {
-              sharedRetired.push(text);
-              forgotten.push({ memory: "shared", text });
-            }
-            if (ownRetired.length === 0) {
-              ownRetired.push(text);
-              forgotten.push({ memory: "own", text });
-            }
-            return Effect.succeed({ forgotten, unavailable: [] });
-          },
-          remember: (_caller: ThreadId, text: string) => {
-            ownSaved.push(text);
-            return Effect.succeed({ saved: true });
-          },
-          share: (_caller: ThreadId, text: string) => {
-            if (failFirstSharedSave) {
-              failFirstSharedSave = false;
-              return Effect.fail(new MemoryUnavailable());
-            }
-            sharedSaved.push(text);
-            return Effect.succeed({ saved: true });
-          },
-        };
-
-        const attempt1 = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText: "ops@ Chrome is only for Google, YouTube and Gmail.",
-          messageId: "r2-s7-s8",
-          memory: dualMemory,
-        });
-        expect(sharedRetired).toHaveLength(1);
-        expect(ownRetired).toHaveLength(1);
-        expect(ownSaved).toHaveLength(1);
-        expect(sharedSaved).toHaveLength(0);
-        expect(attempt1.narrowed).toHaveLength(1);
-
-        // Replay SAME messageId after shared save recovers -> retries the pending shared narrowed write!
-        const attempt2 = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText: "ops@ Chrome is only for Google, YouTube and Gmail.",
-          messageId: "r2-s7-s8",
-          memory: dualMemory,
-        });
-        expect(attempt2.narrowed).toHaveLength(1);
-        expect(sharedSaved).toHaveLength(1);
-        expect(sharedSaved[0]).toContain("Scope: service=Google, YouTube, Gmail");
-        expect(ownSaved).toHaveLength(1);
       }),
   );
 
   it.live(
-    "Round 3 regressions (S1, S3, S4, S5, S8, S10, S11): source-only headers, EC retirement scope, body-only observation overlap, action-verb account queries, real BotMemory dual-bank narrowing, and symmetric scoped-vs-unscoped retirement",
+    "Round 3 regressions (S1, S3, S4, S5, S10, S11): source-only headers, EC correction scope, body-only observation overlap, action-verb account queries, and symmetric scoped-vs-unscoped retirement",
     () =>
       Effect.gen(function* () {
         const graphiti = yield* graphitiFixture;
@@ -1264,21 +1021,10 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
         );
         expect(hsObsProtect.invalidated).toEqual(["src-clerk-real"]);
 
-        // S3: Retire-only correction with named account ("Don't use ops@ for Clerk in the EC account")
-        // keeps `account: "EC"` and protects an EXS-scoped Clerk rule.
-        const churchRetireOnly = parseMemoryCorrection(
-          "Don't use ops@ for Clerk in the EC account.",
-        );
-        expect(churchRetireOnly?.replacementScope).toMatchObject({
-          service: "Clerk",
-          account: "EC",
-        });
+        // S3: Retire-only correction with a named account keeps `account: "EC"`.
         expect(
-          memoryContradictsCorrection(
-            "[Scope: service=Clerk; account=Example Studio (EXS)] Use ops@ Chrome for Clerk.",
-            churchRetireOnly!,
-          ),
-        ).toBe(false);
+          parseMemoryCorrection("Don't use ops@ for Clerk in the EC account.")?.scope,
+        ).toMatchObject({ service: "Clerk", account: "EC" });
 
         // S5: "Check Clerk account settings" does NOT treat "Check" as an account name.
         const studioClerk =
@@ -1290,72 +1036,11 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
           "out_of_scope",
         );
 
-        // S8: Real `BotMemory` + `graphitiFixture` with identical blanket rule in BOTH own and shared banks:
-        // despite production recall deduplication, BOTH copies are retired and BOTH banks get the narrowed rule.
-        const dualGraphiti = yield* graphitiFixture;
-        const dualBlanket =
-          "Before any browser action on the laptop, select the ops@ Chrome profile.";
-        dualGraphiti.facts.set(group, [
-          {
-            uuid: "edge-own-dup",
-            fact: dualBlanket,
-            valid_at: "2026-12-06T12:00:00+00:00",
-            invalid_at: null,
-            created_at: "2026-12-06T12:00:00+00:00",
-          },
-        ]);
-        dualGraphiti.facts.set("nuko-shared", [
-          {
-            uuid: "edge-shared-dup",
-            fact: dualBlanket,
-            valid_at: "2026-12-06T12:00:00+00:00",
-            invalid_at: null,
-            created_at: "2026-12-06T12:00:00+00:00",
-          },
-        ]);
-        const realDualMemory = BotMemory.make(
-          { graphiti: dualGraphiti.config },
-          () => Effect.succeed(botConfig),
-          { background: inline },
-        );
-        const dualReceipt = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText: "ops@ Chrome is only for Google, YouTube and Gmail.",
-          messageId: "r3-s8-real",
-          memory: realDualMemory,
-        });
-        expect(dualReceipt.applied).toBe(true);
-        expect(dualGraphiti.ends.map((e) => e.uuid).toSorted()).toEqual([
-          "edge-own-dup",
-          "edge-shared-dup",
-        ]);
-        expect(
-          dualGraphiti.episodes.some(
-            (ep) => ep.group === group && ep.body.includes("service=Google, YouTube, Gmail"),
-          ),
-        ).toBe(true);
-        expect(
-          dualGraphiti.episodes.some(
-            (ep) =>
-              ep.group === "nuko-shared" && ep.body.includes("service=Google, YouTube, Gmail"),
-          ),
-        ).toBe(true);
-
         // Round 4 fixes (S3, S4, S5, S10):
-        // S3: `Don't use church@ for Clerk in the EC account` keeps `account: "EC"` and protects EXS Clerk rules.
-        const churchHandleCorr = parseMemoryCorrection(
-          "Don't use church@ for Clerk in the EC account.",
-        );
-        expect(churchHandleCorr?.replacementScope).toMatchObject({
-          service: "Clerk",
-          account: "EC",
-        });
+        // S3: `Don't use church@ for Clerk in the EC account` keeps `account: "EC"`.
         expect(
-          memoryContradictsCorrection(
-            "[Scope: service=Clerk; account=Example Studio (EXS)] Use church@ for Clerk.",
-            churchHandleCorr!,
-          ),
-        ).toBe(false);
+          parseMemoryCorrection("Don't use church@ for Clerk in the EC account.")?.scope,
+        ).toMatchObject({ service: "Clerk", account: "EC" });
 
         // S5: Multi-word service names ("App Store Connect account settings") do not extract "Connect" as an account.
         const ascStudio =
@@ -1557,202 +1242,6 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
         expect(appended).not.toContain("sync --once");
         expect(appended).not.toContain("launchctl remove");
         expect(appended).toContain("Do not run `wacli sync`");
-      }),
-  );
-
-  it.live(
-    "automatic correction keeps valid wacli prohibition on continuous-sync updates, saves new facts beside it when unsure, and supports undo of auto-retirements",
-    () =>
-      Effect.gen(function* () {
-        const graphiti = yield* graphitiFixture;
-        const group = `nuko-bot-${churchBotId}`;
-        const validProhibition =
-          "Do not run `wacli sync` in any form on Alex's laptop, including through `launchctl submit -l nuko.wacli-sync`.";
-        const oldPrescriptive =
-          "To sync wacli on Alex's MacBook Pro laptop, submit the nuko.wacli-sync job with `launchctl submit -l nuko.wacli-sync -- /opt/homebrew/bin/wacli sync --once`.";
-
-        graphiti.facts.set("nuko-shared", []);
-        graphiti.facts.set(group, [
-          {
-            uuid: "edge-no-wacli-sync",
-            fact: validProhibition,
-            valid_at: "2026-12-07T00:00:00+00:00",
-            invalid_at: null,
-            created_at: "2026-12-07T00:00:00+00:00",
-          },
-          {
-            uuid: "edge-old-submit-job",
-            fact: oldPrescriptive,
-            valid_at: "2026-12-02T17:13:00+00:00",
-            invalid_at: null,
-            created_at: "2026-12-02T17:13:00+00:00",
-          },
-        ]);
-
-        const memory = BotMemory.make(
-          { graphiti: graphiti.config },
-          () => Effect.succeed(botConfig),
-          { background: inline },
-        );
-
-        // 1. A related fact change ("continuous sync started") does NOT retire the rule.
-        const statusUpdate = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText:
-            "Since December 7, 2026, at 4 PM ET, continuous wacli sync has started on Alex's laptop.",
-          messageId: "wacli-fact-1",
-          memory,
-        });
-        expect(statusUpdate.applied).toBe(false);
-        expect(graphiti.ends).toEqual([]);
-
-        // 2. A vague mode-change ("switched from manual to continuous") does NOT retire anything.
-        const vagueSwitch = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText: "We switched wacli sync from manual to continuous on Alex's laptop.",
-          messageId: "wacli-fact-2",
-          memory,
-        });
-        expect(vagueSwitch.applied).toBe(false);
-        expect(graphiti.ends).toEqual([]);
-
-        // 3. When unsure about the rejected term ("manual") but given a concrete new service,
-        //    keep the old lines intact and save the new fact beside them.
-        const unsureKeepOld = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText:
-            "We switched wacli sync from manual to com.user.wacli-sync on Alex's laptop.",
-          messageId: "wacli-fact-3",
-          memory,
-        });
-        expect(unsureKeepOld.retired).toEqual([]);
-        expect(graphiti.ends).toEqual([]);
-        expect(unsureKeepOld.saved).toHaveLength(1);
-        expect(unsureKeepOld.saved[0]).toContain("com.user.wacli-sync");
-
-        // 4. Even an explicit replacement of `nuko.wacli-sync` retires ONLY the old prescriptive
-        //    `submit nuko.wacli-sync` rule and NEVER retires the `"Do not run wacli sync..."` prohibition!
-        const explicitReplace = yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText: "Don't use nuko.wacli-sync, use com.user.wacli-sync on the laptop.",
-          messageId: "wacli-fact-4",
-          memory,
-        });
-        expect(explicitReplace.applied).toBe(true);
-        expect(graphiti.ends.map((e) => e.uuid)).toEqual(["edge-old-submit-job"]);
-        expect(graphiti.ends.map((e) => e.uuid)).not.toContain("edge-no-wacli-sync");
-
-        // 5. Cheap undo (F3 + F4): automatic retirement records the line, refuses to clear when the
-        //    engine still recalls it as ended (F4), and clears once verified current.
-        const retiredLog = getRecentAutoRetirements(churchBotId);
-        expect(retiredLog).toHaveLength(1);
-        expect(retiredLog[0]?.memory).toBe("own");
-        expect(retiredLog[0]?.text).toContain("launchctl submit -l nuko.wacli-sync");
-
-        // Simulate Graphiti keeping the edge ended while Hindsight still holds an older un-ended copy ->
-        // dual-engine recall must apply the same ended-suppression rules as turn recall, so undo
-        // reports false & keeps the record instead of letting the old Hindsight copy mask Graphiti's end!
-        graphiti.facts.set(group, [
-          {
-            uuid: "edge-old-submit-job",
-            fact: oldPrescriptive,
-            valid_at: "2026-12-02T17:13:00+00:00",
-            invalid_at: "2026-12-07T21:29:00+00:00",
-            created_at: "2026-12-02T17:13:00+00:00",
-          },
-        ]);
-        const hsDualRestore = yield* Effect.acquireDisposable(
-          Effect.promise(() =>
-            startHindsightObservationServer({
-              results: [
-                {
-                  id: "hs-old-pre-end",
-                  text: oldPrescriptive,
-                  type: "world",
-                  mentioned_at: "2026-12-04T15:57:00+00:00",
-                },
-              ],
-              sources: {},
-            }),
-          ),
-        );
-        const dualRestoreMemory = BotMemory.make(
-          { graphiti: graphiti.config, hindsight: hsDualRestore.config },
-          () => Effect.succeed(botConfig),
-          { background: inline },
-        );
-        // Simulate neither engine's search returning the new save on recall (Hindsight holds only the
-        // old pre-end copy; Graphiti acknowledges the save but its search misses the new fact).
-        const originalPush = hsDualRestore.results.push.bind(hsDualRestore.results);
-        hsDualRestore.results.push = () => hsDualRestore.results.length;
-        graphiti.setIndexing(false);
-        const episodesBeforeBlocked = graphiti.episodes.length;
-        const blockedRestore = yield* restoreAutoRetiredMemory({
-          botThreadId: churchBotId,
-          retirementId: retiredLog[0]!.id,
-          memory: dualRestoreMemory,
-        });
-        expect(blockedRestore.restored).toBe(false);
-        expect(getRecentAutoRetirements(churchBotId)).toHaveLength(1);
-        // The blocked attempt still delivered the restored line to Graphiti.
-        expect(graphiti.episodes.length).toBe(episodesBeforeBlocked + 1);
-        const restoredEpisode = graphiti.episodes.at(-1)!.id;
-        hsDualRestore.results.push = originalPush;
-        graphiti.setIndexing(true);
-
-        // Once search returns the restored line as current, from the episode the blocked attempt
-        // delivered, undo succeeds and clears its record.
-        graphiti.facts.set(group, [
-          {
-            uuid: "edge-old-submit-job-restored",
-            fact: oldPrescriptive,
-            valid_at: "2026-12-08T01:00:00+00:00",
-            invalid_at: null,
-            created_at: "2026-12-08T01:00:00+00:00",
-            episodes: [restoredEpisode],
-          },
-        ]);
-        const episodesBeforeRestore = graphiti.episodes.length;
-        const restored = yield* restoreAutoRetiredMemory({
-          botThreadId: churchBotId,
-          retirementId: retiredLog[0]!.id,
-          memory,
-        });
-        expect(restored.restored).toBe(true);
-        // The blocked attempt already delivered the line, so the retry sends no duplicate episode.
-        expect(graphiti.episodes.length).toBe(episodesBeforeRestore);
-        expect(
-          graphiti.episodes.filter(({ body }) =>
-            body.includes("launchctl submit -l nuko.wacli-sync"),
-          ),
-        ).toHaveLength(1);
-        expect(getRecentAutoRetirements(churchBotId)).toEqual([]);
-
-        // F3: Metadata-scoped shared rule retired by correction keeps its recovered scope in the undo log & restore.
-        graphiti.facts.set(group, []);
-        graphiti.facts.set("nuko-shared", [
-          {
-            uuid: "edge-shared-meta-clerk",
-            fact: "Use the ops@ Chrome profile for dashboard checks.",
-            valid_at: "2026-12-07T00:00:00+00:00",
-            invalid_at: null,
-            created_at: "2026-12-07T00:00:00+00:00",
-            episodes: ["ep-meta-1"],
-            scopes: [{ service: "Clerk", machine: "laptop" }],
-            sources: ["Alex"],
-          },
-        ]);
-        yield* reconcileOwnerMemoryCorrection({
-          botThreadId: churchBotId,
-          messageText: "For Clerk on the laptop, use Ardia instead of ops@ Chrome.",
-          messageId: "wacli-f3-meta-undo",
-          memory,
-        });
-        const metaRetired = getRecentAutoRetirements(churchBotId);
-        expect(metaRetired).toHaveLength(1);
-        expect(metaRetired[0]?.memory).toBe("shared");
-        expect(metaRetired[0]?.text).toContain("Scope: service=Clerk; machine=laptop");
-        expect(metaRetired[0]?.text).toContain("Source: Alex");
       }),
   );
 });
