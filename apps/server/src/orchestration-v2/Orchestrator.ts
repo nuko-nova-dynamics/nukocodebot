@@ -16016,7 +16016,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: nukoIsCardAnswer
-          ? "This answer counts only in a turn of its own, so it runs when this turn ends."
+          ? "This answer counts only in a turn of its own, so it runs when this turn ends." // nuko:
           : "This turn holds an approval, so the message stays queued and runs after it.",
       });
     // A compacting turn cannot take steering input, so steering skips the compaction instead.
