@@ -216,8 +216,11 @@ it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () 
         pm(6, 1),
       );
       const cannot = "Looks good. We can't lift the hold yet.";
-      const no = "The menu design looks good. No, leave it open.";
-      const leaveOpen = yield* world.says("owner", studio, "studio-8", no, pm(6, 4));
+      const refusals = yield* Effect.forEach(
+        ["The menu design looks good. No, leave it open.", "Leave\nit open.", "Not\nyet"],
+        (words, index) =>
+          world.says("owner", studio, `studio-no-${index}`, words, pm(6, 4 + index)),
+      );
       const notYet = yield* world.says("owner", studio, "studio-7", cannot, pm(6, 3));
       const card = "> Merge the menu design?\n>\n> B. Please wait\n\nB";
       const waitCard = yield* world.says("owner", studio, "studio-5", card, pm(6, 2));
@@ -237,7 +240,7 @@ it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () 
         [wait, "asks to wait"],
         [waitCard, "asks to wait"],
         [notYet, "asks to wait"],
-        [leaveOpen, "asks to wait"],
+        ...refusals.map((messageId) => [messageId, "asks to wait"] as const),
       ] as const) {
         const refused = yield* lift(messageId);
         assert.strictEqual(refused.grantStatus, "withheld", why);
