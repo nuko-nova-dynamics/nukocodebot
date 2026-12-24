@@ -9269,6 +9269,41 @@ Check the login screen.
   }
 }
 
+=== tool t3_bot_memory_removals ===
+{
+  "name": "t3_bot_memory_removals",
+  "description": "What the nightly cleanup removed from your own and the shared memory in the last 14 nights, newest first. Pass `undo` with a line's id to put that line back.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "undo": {
+        "type": "string"
+      }
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "lines": {
+        "type": "array"
+      },
+      "notListed": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "lines",
+      "notListed"
+    ]
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+  }
+}
+
 === tool t3_thread_move ===
 {
   "name": "t3_thread_move",

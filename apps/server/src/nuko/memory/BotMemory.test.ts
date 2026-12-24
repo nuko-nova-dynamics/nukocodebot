@@ -662,6 +662,7 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
       const server = yield* McpServer.McpServer;
       expect(server.tools.map(({ tool }) => tool.name).toSorted()).toEqual([
         "t3_bot_forget",
+        "t3_bot_memory_removals",
         "t3_bot_recall",
         "t3_bot_remember",
         "t3_bot_share",
@@ -713,7 +714,7 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
         unavailable: [expect.stringContaining("were not deleted because the text is too general")],
       });
       resetRecallPromotionStoreForTest();
-    }).pipe(Effect.provide(Layer.mergeAll(layer, SqlitePersistence.layerMemory)));
+    }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
   }),
 );
 

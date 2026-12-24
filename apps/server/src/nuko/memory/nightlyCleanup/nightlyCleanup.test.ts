@@ -24,6 +24,7 @@ import {
   makeProjectTitleResolver,
   partitionCleanupBots,
 } from "./routine.ts";
+import { memoryRemovals } from "./removals.ts";
 import { GRAPHITI_NOT_CLEANED, runNightlyCleanup, undoCleanupRemoval } from "./stage.ts";
 import {
   acquireCleanupLease,
@@ -692,6 +693,30 @@ describe("nightly memory cleanup", () => {
 
       yield* TestClock.setTime(NOW + 20 * DAY);
       assert.deepStrictEqual(yield* recent, []);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  });
+
+  it.effect("a Bot lists its removals and puts one back, but never another Bot's", () => {
+    const text = "The Vercel release freeze is on (until 2026-12-05)";
+    const stored = [own("h1", text, NOW - 8 * DAY)];
+    const world = makeWorld(stored);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const removals = (bot: ThreadId, undo?: string) =>
+        memoryRemovals({ sql, memory: world.memory, botThreadId: bot, undo });
+      yield* TestClock.setTime(NOW);
+      yield* run(world.memory);
+      const [line] = (yield* removals(nico.id)).lines;
+      assert.deepInclude(line!, { text, reason: "until-passed", backInMemory: false });
+
+      const other = ThreadId.make("bot:other");
+      assert.deepStrictEqual((yield* removals(other)).lines, []);
+      const refused = yield* removals(other, line!.id).pipe(Effect.flip);
+      assert.strictEqual(refused.code, "invalid_request");
+      assert.strictEqual(stored[0]!.state, "invalidated");
+
+      assert.isTrue((yield* removals(nico.id, line!.id)).lines[0]!.backInMemory);
+      assert.strictEqual(stored[0]!.state, "valid");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory));
   });
 
