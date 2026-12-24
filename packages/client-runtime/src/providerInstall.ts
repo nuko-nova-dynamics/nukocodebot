@@ -238,12 +238,12 @@ export function managedCodexStatus(
   }
   const version = installation?.installedVersion;
   if (version == null) {
-    return installation?.message ?? resolve(msg("T3 Code downloads and manages Codex for you."));
+    return installation?.message ?? resolve(msg("Nuko downloads and manages Codex for you."));
   }
   return resolve(
     installation?.source === "local"
       ? msg`Using your installed Codex · v${{ version }}.`
-      : msg`Managed by T3 Code · v${{ version }}.`,
+      : msg`Managed by Nuko · v${{ version }}.`,
   );
 }
 
@@ -329,7 +329,7 @@ export function providerProgram(
     notes: customBinary
       ? [resolve(msg("Uses the custom binary path below."))]
       : !runtime.installed && provider.setup?.canInstall !== true
-        ? [resolve(msg("T3 Code can't install it here."))]
+        ? [resolve(msg("Nuko can't install it here."))]
         : [],
     action:
       runtime.install === null || signInInstalls || (runtime.install.isUpdate && updateOffered)

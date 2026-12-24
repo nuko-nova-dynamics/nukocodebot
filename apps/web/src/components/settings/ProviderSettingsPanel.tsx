@@ -201,7 +201,7 @@ function ProviderLastChecked({ environmentId }: { environmentId: EnvironmentId }
   );
 }
 
-const T3_CONNECT_NAME = "T3 Connect";
+const T3_CONNECT_NAME = "Nuko Connect";
 
 function providerEnvironmentDetail(
   environment: EnvironmentPresentation,
@@ -1198,7 +1198,7 @@ function ProviderInstanceRow({
         effectiveEnabled: projectOverrideEffectiveEnabled,
         disabled: projectOverrideDisabled,
         denial: projectOverrideDenied
-          ? gt`This environment does not support this setting. Update T3 Code on it.`
+          ? gt`This environment does not support this setting. Update Nuko on it.`
           : undefined,
         onChange: (next: boolean) => actions.writeProjectOverride(instanceId, next),
         onReset: () => actions.writeProjectOverride(instanceId, undefined),

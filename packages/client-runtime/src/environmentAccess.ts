@@ -355,7 +355,7 @@ export function revokeClientConsequence(
   }
   const otherDevice = proofKeyThumbprint !== undefined && deviceKey !== null;
   const scope = otherDevice
-    ? resolve(msg("This also ends any other sessions here that T3 Code recognizes as this client."))
+    ? resolve(msg("This also ends any other sessions here that Nuko recognizes as this client."))
     : session.method === "dpop-access-token"
       ? // An older host doesn't say which sessions share a device.
         resolve(msg("If it is another device, its other sessions here can end too."))
@@ -393,7 +393,7 @@ export function revokeOtherClientsConsequence(
 export const connectDeviceReturnsWarning = (resolve: M) =>
   resolve(
     msg(
-      "Approval for new devices is off, so a revoked device signed in to your T3 Connect account can connect again on its own.",
+      "Approval for new devices is off, so a revoked device signed in to your Nuko Connect account can connect again on its own.",
     ),
   );
 

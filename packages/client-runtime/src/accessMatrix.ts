@@ -293,7 +293,7 @@ export function clientPageNote(
   const unanswered = row.places.filter(isUnanswered).map(({ environment }) => environment);
   if (unanswered.length > 0) {
     lines.push(
-      msg`It may still have access to ${{ environments: labels([...new Set(unanswered)]) }}. T3 Code can't check until the connection is back.`,
+      msg`It may still have access to ${{ environments: labels([...new Set(unanswered)]) }}. Nuko can't check until the connection is back.`,
     );
   }
   const locked =
@@ -307,7 +307,7 @@ export function clientPageNote(
     // A browser without secure storage or a secure address has no key to compare with.
     lines.push(
       msg(
-        "T3 Code can't tell whether this is the device you're using. To revoke it, open one of these environments.",
+        "Nuko can't tell whether this is the device you're using. To revoke it, open one of these environments.",
       ),
     );
   } else if (row.kind === "self") {
@@ -850,7 +850,7 @@ export function deviceRevocationCopy(
         ? []
         : [
             resolve(
-              msg`Any access it has to ${{ environments: labels(offline) }} stays, because T3 Code can't reach that now.`,
+              msg`Any access it has to ${{ environments: labels(offline) }} stays, because Nuko can't reach that now.`,
             ),
           ]),
       ...(unread.length === 0
