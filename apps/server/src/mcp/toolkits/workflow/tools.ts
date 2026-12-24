@@ -55,6 +55,7 @@ const WorkflowTool = Tool.make("t3_workflow", {
   success: Schema.Struct({
     run: Schema.optional(WorkflowRun),
     steps: Schema.optional(Schema.Array(WorkflowStep)),
+    note: Schema.optional(Schema.String),
     runs: Schema.optional(Schema.Array(WorkflowRun)),
     more: Schema.optional(Schema.Boolean),
     questions: Schema.optional(Schema.Array(Workflows.WorkflowQuestion)),
