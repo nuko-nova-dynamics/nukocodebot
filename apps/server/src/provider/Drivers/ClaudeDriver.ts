@@ -594,7 +594,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       orchestrationAdapter,
       textGeneration,
       investigatesCheckout: true,
-      // Asked fresh each time: a policy can change while the server runs.
+      // nuko: asked fresh each time: a policy can change while the server runs.
       nukoManaged: hasClaudeManagedMcpConfig().pipe(
         Effect.flatMap((managedMcp) =>
           managedMcp

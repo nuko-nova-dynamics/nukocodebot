@@ -3261,6 +3261,7 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    // nuko: Claude refuses to start in strict mode beside an administrator's managed-mcp.json.
     ...(input.strictMcpConfig === true && input.nukoManagedMcpConfig !== true
       ? { strictMcpConfig: true }
       : {}),
@@ -3418,7 +3419,7 @@ export function claudeMcpQueryOverrides(input: {
   readonly sdkSettings?: ClaudeSdkSettings;
   readonly strictMcpConfig?: true;
   readonly tools?: ClaudeAgentSdkQueryToolList;
-  readonly disallowedTools?: ReadonlyArray<string>;
+  readonly disallowedTools?: ReadonlyArray<string>; // nuko:
 } {
   const session = input.mcpSession;
   if (session === undefined) {
@@ -3429,7 +3430,7 @@ export function claudeMcpQueryOverrides(input: {
   if (tools.nukoNoTools === true) {
     return {
       tools: [],
-      // An administrator's servers start even so; this keeps their tools from the model.
+      // nuko: an administrator's servers start even so; this keeps their tools from the model.
       disallowedTools: ["mcp__*"],
       strictMcpConfig: true,
       sdkSettings: { disableAllHooks: true },
@@ -17822,6 +17823,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
+            // nuko: no MCP tool for a brief run, and no strict mode beside managed-mcp.json.
             ...(mcpOverrides.disallowedTools === undefined
               ? {}
               : { disallowedTools: mcpOverrides.disallowedTools }),

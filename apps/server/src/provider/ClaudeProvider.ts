@@ -545,7 +545,7 @@ export function claudeGatewayDiscoveryGraceMs(
 class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilitiesProbeSdkError>()(
   "ClaudeCapabilitiesProbeSdkError",
   {
-    operation: Schema.Literals(["initialize", "usage", "settings", "hooks"]),
+    operation: Schema.Literals(["initialize", "usage", "settings", "hooks"]), // nuko: "hooks"
     cause: Schema.Defect(),
   },
 ) {
@@ -605,7 +605,7 @@ const probeClaudeCapabilities = (
   claudeSettings: ClaudeSettings,
   environment?: NodeJS.ProcessEnv,
   cwd?: string,
-  includeStatus: boolean | "usageOnly" | "nukoHooks" = true,
+  includeStatus: boolean | "usageOnly" | "nukoHooks" = true, // nuko: "nukoHooks"
 ) => {
   const includeUsage = includeStatus === true || includeStatus === "usageOnly";
   const includeSettings = includeStatus === true;
@@ -713,6 +713,7 @@ const probeClaudeCapabilities = (
                     new ClaudeCapabilitiesProbeSdkError({ operation: "settings", cause }),
                 }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
               : Effect.undefined,
+            // nuko:
             includeStatus === "nukoHooks" && getHooksListing
               ? Effect.tryPromise({
                   try: () => getHooksListing.call(q),
@@ -733,6 +734,7 @@ const probeClaudeCapabilities = (
         const settings =
           settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined;
         const effortCapSources = parseClaudeEffortCapSources(settings);
+        // nuko:
         const managedHooks =
           hooksResult && Result.isSuccess(hooksResult)
             ? parseClaudeManagedHooks(hooksResult.success)
@@ -759,7 +761,7 @@ const probeClaudeCapabilities = (
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
           ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
-          ...(managedHooks === undefined ? {} : { nukoManagedHooks: managedHooks }),
+          ...(managedHooks === undefined ? {} : { nukoManagedHooks: managedHooks }), // nuko:
         } satisfies ClaudeCapabilitiesProbe;
       }).pipe(
         Effect.tap(() =>
