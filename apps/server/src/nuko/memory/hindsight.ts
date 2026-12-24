@@ -833,7 +833,7 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     // No bank recorded: Hindsight was not configured when it was saved, so it holds nothing.
     const bank = save.hindsightBank;
     if (bank === undefined) return { removed: true } as ForgetResult;
-    const documentId = hindsightSaveDocumentId(save.saveId);
+    const documentId = save.hindsightDocument ?? hindsightSaveDocumentId(save.saveId);
     return yield* sendJson({
       url: new URL(
         `v1/default/banks/${encodeURIComponent(bank)}/documents/${encodeURIComponent(documentId)}`,

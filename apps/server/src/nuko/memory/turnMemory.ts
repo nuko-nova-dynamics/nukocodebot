@@ -51,7 +51,13 @@ import {
   type RecallBudget,
   turnRecallGeneration,
 } from "./engines.ts";
-import { carriesDates, clipMemoryText, expiryFromText, staleness } from "./hygiene.ts";
+import {
+  carriesDates,
+  clipMemoryText,
+  expiryFromText,
+  recalledWords,
+  staleness,
+} from "./hygiene.ts";
 import { compareSubjects, hasDomainSubject } from "./stateTransition.ts";
 import {
   type ActiveRecallSynthesizer,
@@ -436,6 +442,20 @@ export interface TurnRecallStats {
   readonly sessionDuplicatesChars?: number | undefined;
 }
 
+const isOwnersRule = (
+  store: ConstitutionStore,
+  memory: TurnRecallMatch["memory"],
+  text: string,
+  botThreadId: ThreadId | undefined,
+) => {
+  const says = recalledWords(text);
+  return (
+    (memory === "shared" && store.isAttestedSharedRule(says)) ||
+    store.isTombstonedRule(says, botThreadId) ||
+    store.isRetiredRuleCopy(says)
+  );
+};
+
 function recallSections(
   unavailable: readonly string[],
   options?: {
@@ -471,8 +491,7 @@ function recallSections(
   let budgetOverflowed = false;
 
   const excluded = ({ memory: scope, text }: TurnRecallMatch) =>
-    (scope === "shared" && store.isAttestedSharedRule(text)) ||
-    store.isTombstonedRule(text, botThreadId) ||
+    isOwnersRule(store, scope, text, botThreadId) ||
     (query !== undefined && evaluateMemoryScope(text, query).status === "out_of_scope") ||
     (correction !== null && memoryContradictsCorrection(text, correction));
   const held = (text: string, encoded: string) =>
@@ -676,8 +695,7 @@ export function appendRecall(
 
   for (let index = 0; index < matches.length; index += 1) {
     const match = matches[index]!;
-    if (match.memory === "shared" && store.isAttestedSharedRule(match.text)) continue;
-    if (store.isTombstonedRule(match.text, botThreadId)) continue;
+    if (isOwnersRule(store, match.memory, match.text, botThreadId)) continue;
     if (
       filterQuery !== undefined &&
       evaluateMemoryScope(match.text, filterQuery).status === "out_of_scope"

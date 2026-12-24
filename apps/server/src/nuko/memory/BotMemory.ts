@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { BankDenied, banksForBot, invalidBanks, isChiefBot } from "./banks.ts";
 import type { MemorySettings } from "./config.ts";
+import { activeConstitutionStore } from "../constitution/store.ts";
 import {
   type EngineName,
   guardSecrets,
@@ -39,7 +40,7 @@ import {
 import { recordMemoryExpiry } from "./expiries.ts";
 import { recordRecentRecall } from "./corrections.ts";
 import { graphitiEngine, graphitiSaveEpisodeId } from "./graphiti.ts";
-import { isoDayEndMs, staleness, stripQuoteContext } from "./hygiene.ts";
+import { isoDayEndMs, recalledWords, staleness, stripQuoteContext } from "./hygiene.ts";
 import {
   hindsightDocumentId,
   hindsightEngine,
@@ -459,6 +460,7 @@ export function make(
     );
     const everyRule = [...rulesByBot.values()].flat();
     const isVisible = (match: RecallResult["matches"][number]) => {
+      if (activeConstitutionStore().isRetiredRuleCopy(recalledWords(match.text))) return false;
       const rules =
         match.memory === "own" && match.bot !== undefined
           ? [caller, match.bot].flatMap((id) => rulesByBot.get(id) ?? [])

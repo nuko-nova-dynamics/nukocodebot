@@ -11,7 +11,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
-import { memoryFolderName } from "../../bots/BotService.ts";
+import { memoryFolderName } from "../memoryFolder.ts";
 import * as ServerConfig from "../../config.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { holdsSecret } from "../memory/secrets.ts";
@@ -118,6 +118,7 @@ export interface ConstitutionStore {
     botThreadId?: ThreadId | undefined,
   ) => ReadonlyArray<LineageTombstoneEntry>;
   readonly isAttestedSharedRule: (text: string) => boolean;
+  readonly isRetiredRuleCopy: (text: string) => boolean;
   readonly retiresAttestedSharedRule: (removedLines: ReadonlyArray<string>) => boolean;
   /** True only for an active the owner-attested shared rule or a line of the Bot's attested preferences. */
   readonly hasOwnerAttestedRule: (text: string, botThreadId?: ThreadId | undefined) => boolean;
@@ -402,6 +403,21 @@ function makeInternalConstitutionStore(
     }
     return false;
   };
+
+  const sharedRulesIn = (text: string): ReadonlyArray<AttestedRuleRecord> | undefined => {
+    const left = ruleKey(text);
+    if (left === "") return [];
+    for (const record of rules.values()) {
+      if (record.scope !== "shared" || !`${left} `.startsWith(`${record.text} `)) continue;
+      const rest = sharedRulesIn(left.slice(record.text.length));
+      if (rest !== undefined) return [record, ...rest];
+    }
+    return undefined;
+  };
+
+  const isRetiredRuleCopy = (text: string): boolean =>
+    !isAttestedSharedRule(text) &&
+    sharedRulesIn(text)?.some(({ status }) => status === "tombstoned") === true;
 
   const readPreferenceLines = (
     botThreadId: ThreadId,
@@ -1055,6 +1071,7 @@ function makeInternalConstitutionStore(
     listActiveSharedRules,
     listTombstones: (botThreadId) => allTombstones(botThreadId).slice(0, MAX_BUNDLE_TOMBSTONES),
     isAttestedSharedRule,
+    isRetiredRuleCopy,
     retiresAttestedSharedRule: (removedLines) =>
       removedLines.some((line) => isRuleLine(line) && isAttestedSharedRule(line)),
     hasOwnerAttestedRule,

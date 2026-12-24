@@ -1245,6 +1245,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         ),
       ),
     );
+    yield* Effect.forkScoped(
+      Effect.forever(chat.forgetRetiredRules.pipe(Effect.andThen(Effect.sleep(SCAN_EVERY_MS)))),
+    );
     return yield* Effect.forever(
       reconcile.pipe(
         Effect.andThen(Effect.sleep(LOOK_SPACING_MS)),
