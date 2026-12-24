@@ -120,6 +120,7 @@ import {
   JOIN_COMMAND_PREFIX,
   makeBotWakeBatch,
   type WakeBatch,
+  WITHDRAW_COMMAND_PREFIX,
 } from "../nuko/botWakeBatch.ts"; // nuko:
 import { nukoWaitingUpdate } from "../nuko/waitingUpdate.ts";
 import { type WorkerRun, workerRunTold } from "../nuko/workerRunTold.ts";
@@ -1084,6 +1085,20 @@ const make = Effect.gen(function* () {
       } else skip.add(batch.keys[0]!);
     }
   });
+
+  const tellAgain = Effect.fn("BotService.tellAgain")(
+    function* (threadId: ThreadId) {
+      for (const { batchId, runId } of yield* wakeBatch.heldByFailedTurns(threadId))
+        yield* threads.dispatch({
+          type: "queued-run.cancel",
+          commandId: CommandId.make(`${WITHDRAW_COMMAND_PREFIX}${batchId}`),
+          threadId,
+          runId,
+        });
+      yield* wakeBatch.tellAgain(threadId);
+    },
+    Effect.ignoreCause({ log: true }),
+  );
 
   // nuko: a batch-watched worker's successful end waits for the rest of its batch. Its last end,
   // a failure, a stop or a question lets what the batch held go out at once.
@@ -2212,7 +2227,7 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         yield* wakeBatch.overdue(now - BATCH_WATCH_HOLD_MS);
         for (const botThreadId of yield* wakeBatch.toTellAgain(now))
-          if (yield* wakeable(botThreadId)) yield* wakeBatch.tellAgain(botThreadId); // nuko:
+          if (yield* wakeable(botThreadId)) yield* tellAgain(botThreadId);
         for (const botThreadId of yield* wakeBatch.due(now - wakeWindowMs)) {
           yield* flushWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
         }

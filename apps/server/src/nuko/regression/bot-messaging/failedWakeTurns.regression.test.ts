@@ -1,4 +1,6 @@
+import { CommandId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import {
@@ -8,6 +10,9 @@ import {
   type StoryOptions,
   Thread,
 } from "../../../../testkit/story/Story.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import { WITHDRAW_COMMAND_PREFIX } from "../../botWakeBatch.ts";
+import { NUKO_UPDATE_PREFIX } from "../../waitingUpdate.ts";
 import {
   answers,
   createsBots,
@@ -61,6 +66,10 @@ const cannotStart = (text: RegExp) => [
 const assertTurns = (expected: number) =>
   Story.projection(bot, ({ runs }) =>
     assert.lengthOf(runs, expected, runs.map(({ status }) => status).join()),
+  );
+const assertRuns = (expected: string) =>
+  Story.projection(bot, ({ runs }) =>
+    assert.strictEqual(runs.map(({ status }) => status).join(), expected),
   );
 const assertTold = (times: number) =>
   Story.projection(bot, ({ messages }) =>
@@ -167,6 +176,72 @@ describe("a worker's news in a Bot turn that did not complete", () => {
         after(600),
         assertTold(1),
       ]),
+    ),
+  );
+
+  const newsWaits = (name: string, ...steps: ReadonlyArray<Nested>) =>
+    Story.make({ name, openEnded: true })(
+      ...flat([
+        createsBots(bot),
+        Story.when(Thread.send(bot, "Check the deploy")),
+        Story.turnStarts(bot, /Check the deploy/),
+        failure,
+        steps,
+      ]),
+    );
+
+  it.effect("1f2d2e4ec1 news held behind a turn that failed starts a turn of its own, once", () =>
+    newsWaits(
+      "held-by-a-failure",
+      turnFails,
+      after(1),
+      assertRuns("failed,queued"),
+      after(1),
+      Story.turnStarts(bot, /ONE failed/),
+      turnFails,
+      after(3),
+      assertRuns("failed,cancelled,failed"),
+      after(1),
+      Story.turnStarts(bot, /ONE failed/),
+      answers(bot, "Read."),
+      after(600),
+      assertRuns("failed,cancelled,failed,completed"),
+    ),
+  );
+
+  it.effect("1f2d2e4ec1 held news survives a server that stops right after it withdrew it", () =>
+    newsWaits(
+      "withdrawn-then-stopped",
+      turnFails,
+      Story.perform(
+        "the server withdraws the held update and stops",
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const held = (yield* orchestrator.getThreadProjection(bot)).runs.at(-1)!;
+          const batchId = held.userMessageId.slice(NUKO_UPDATE_PREFIX.length);
+          yield* orchestrator.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make(`${WITHDRAW_COMMAND_PREFIX}${batchId}`),
+            threadId: bot,
+            runId: held.id,
+          });
+        }),
+      ),
+      after(2),
+      Story.turnStarts(bot, /ONE failed/),
+      answers(bot, "Read."),
+      after(600),
+      assertRuns("failed,cancelled,completed"),
+    ),
+  );
+
+  it.effect("1f2d2e4ec1 news that Stop holds stays held", () =>
+    newsWaits(
+      "held-by-a-stop",
+      Story.when(Thread.interrupt(bot, { holdQueue: true })),
+      Story.turnInterrupts(bot),
+      after(600),
+      assertRuns("interrupted,queued"),
     ),
   );
 

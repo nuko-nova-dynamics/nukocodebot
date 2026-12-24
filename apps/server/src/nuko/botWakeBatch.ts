@@ -34,6 +34,7 @@ const TELL_AGAIN_FIRST_MS = 2 * 60_000;
 const TELL_AGAIN_MAX_MS = 4 * 60 * 60_000;
 
 export const JOIN_COMMAND_PREFIX = "bot-wake-join:";
+export const WITHDRAW_COMMAND_PREFIX = "bot-wake-withdraw:";
 
 export const ensureBotWakeBatch = (sql: SqlClient) =>
   sql`
@@ -365,11 +366,25 @@ const workerKey = (member: BatchMember) => JSON.stringify([member.environmentId,
 /** A worker whose end was queued this recently, before its batch watch began, counts as done. */
 const ENDED_BEFORE_WATCH_MS = 10 * 60_000;
 
+const heldByAFailedTurn = (sql: SqlClient) => sql`(
+  run.status = 'queued' AND json_extract(run.payload_json, '$.queueHeld') IS 1
+  AND json_extract(run.payload_json, '$.nukoHeldByRestart') IS NULL
+  AND json_extract(run.payload_json, '$.nukoWorkspaceHeld') IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_turn_items AS stop
+    WHERE stop.thread_id = run.thread_id AND stop.type = 'run_interrupt_request'
+      AND stop.status <> 'cancelled'
+      AND json_extract(stop.payload_json, '$.startedAt') >= (
+        SELECT min(held.requested_at) FROM orchestration_v2_projection_runs AS held
+        WHERE held.thread_id = run.thread_id AND held.status = 'queued'
+          AND json_extract(held.payload_json, '$.queueHeld') IS 1
+      )
+  )
+)`;
+
 /**
- * Sent batches no completed turn has carried. A turn is the run the batch's message started and
- * every run that continues it: after a restart, a usage limit, or on the backup model. `over` is 1
- * once all of them ended and none is still to come. An update taken out of the queue before it ran
- * is not listed: whoever took it out knew it.
+ * Sent batches whose turn, with the runs that continue it, has not completed. `over`: nothing will
+ * complete it. An update someone took out of the queue counts as known, unless the server did it.
  */
 export const untoldBatches = (sql: SqlClient, wakes = sql`wake.text <> ''`) => sql`
   WITH RECURSIVE carrying(batch_id, run_id) AS (
@@ -392,12 +407,15 @@ export const untoldBatches = (sql: SqlClient, wakes = sql`wake.text <> ''`) => s
       )
   )
   SELECT carrying.batch_id,
-    min(run.status IN ${toldNothing(sql)} AND NOT EXISTS (
+    min(${heldByAFailedTurn(sql)} OR run.status IN ${toldNothing(sql)} AND NOT EXISTS (
       SELECT 1 FROM orchestration_v2_effect_outbox AS resume
       WHERE resume.effect_id = 'effect:restart-continuation:' || run.run_id
         AND resume.status IN ('pending', 'running')
     )) AS over,
-    max(COALESCE(run.completed_at, run.requested_at)) AS ended_at,
+    max(CASE WHEN ${heldByAFailedTurn(sql)} THEN run.run_id END) AS held_run_id,
+    max(COALESCE(
+      run.completed_at, json_extract(run.payload_json, '$.nukoHeldSince'), run.requested_at
+    )) AS ended_at,
     max(EXISTS (
       SELECT 1 FROM orchestration_v2_projection_turn_items AS stop
       WHERE stop.thread_id = run.thread_id AND stop.run_id = run.run_id
@@ -407,7 +425,13 @@ export const untoldBatches = (sql: SqlClient, wakes = sql`wake.text <> ''`) => s
   JOIN orchestration_v2_projection_runs AS run ON run.run_id = carrying.run_id
   GROUP BY carrying.batch_id
   HAVING max(run.status IN ('completed', 'rolled_back')) = 0
-    AND max(run.status <> 'cancelled' OR json_extract(run.payload_json, '$.startedAt') IS NOT NULL)
+    AND max(
+      run.status <> 'cancelled' OR json_extract(run.payload_json, '$.startedAt') IS NOT NULL
+      OR EXISTS (
+        SELECT 1 FROM orchestration_command_receipts
+        WHERE command_id = ${WITHDRAW_COMMAND_PREFIX} || carrying.batch_id AND status = 'accepted'
+      )
+    )
 `;
 
 /**
@@ -590,6 +614,13 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
       })
       .map(({ botThreadId }) => botThreadId);
   }),
+  heldByFailedTurns: (botThreadId: ThreadId) =>
+    sql<{ readonly batchId: string; readonly runId: RunId }>`
+      SELECT DISTINCT untold.batch_id AS batchId, untold.held_run_id AS runId
+      FROM (${untoldBatches(sql)}) AS untold
+      JOIN nuko_bot_wakes AS wake ON wake.batch_id = untold.batch_id
+      WHERE wake.bot_thread_id = ${botThreadId} AND untold.held_run_id IS NOT NULL
+    `,
   tellAgain: (botThreadId: ThreadId) =>
     sql`
       UPDATE nuko_bot_wakes AS wake SET
@@ -600,7 +631,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
             AND ended.subject_key = wake.subject_key AND ended.rowid > wake.rowid
         ) THEN sent_at END
       WHERE bot_thread_id = ${botThreadId}
-        AND batch_id IN (SELECT batch_id FROM (${untoldBatches(sql)}) WHERE over = 1)
+        AND batch_id IN (SELECT batch_id FROM (${untoldBatches(sql)}) WHERE over = 1 AND held_run_id IS NULL)
     `.pipe(Effect.asVoid),
   extended: Effect.fn("Nuko.extendedBotWakeBatch")(function* (waitingId: string, batchId: string) {
     const rows = yield* sql<Row>`
