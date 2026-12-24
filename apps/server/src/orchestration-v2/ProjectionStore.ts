@@ -264,7 +264,8 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
-  | "unread-steers";
+  | "unread-steers"
+  | "nuko-restart-holds"; // nuko:
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -7719,6 +7720,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND active.status IN ('preparing', 'starting', 'running', 'waiting')
                   )
               `;
+            // nuko: a thread whose own prompt is sent again also has messages on hold.
+            case "nuko-restart-holds":
+              return sql`
+                SELECT thread_id FROM (${recoveryRuns}) AS held
+                WHERE status = 'queued' AND json_extract(payload_json, '$.nukoHeldByRestart') IS 1
+              `;
             case "unread-steers":
               return sql`
                 SELECT item.thread_id
@@ -9971,7 +9978,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND json_extract(payload_json, '$.queueHeld') IS NOT 1)
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId}
-                AND status IN ('preparing', 'starting', 'running', 'waiting'))`;
+                AND status IN ('preparing', 'starting', 'running', 'waiting'))
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox
+              WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
+                AND effect_type = 'provider-runtime.continue')`; // nuko: nothing starts past a turn a restart cut until it resumed or will not
             return rows.length > 0;
           }),
         )
