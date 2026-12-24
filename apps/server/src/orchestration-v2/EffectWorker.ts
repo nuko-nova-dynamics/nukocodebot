@@ -3,6 +3,7 @@ import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
 import { nukoLookAgain, nukoResumeIsDue } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
+import type { MessageId } from "@t3tools/contracts"; // nuko:
 import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
@@ -147,6 +148,23 @@ export const layerExecutor: Layer.Layer<
     const settings = yield* ServerSettings.ServerSettingsService;
     const eventSink = yield* EventSink.EventSinkV2; // nuko:
     const idAllocator = yield* IdAllocator.IdAllocatorV2; // nuko:
+    // nuko: until this is recorded, a restart or the end of the turn sends the message again.
+    const confirmTaken = (effect: EffectOutbox.OrchestrationEffectV2, messageId: MessageId) =>
+      threads
+        .dispatch({
+          type: "message.delivery.confirm",
+          commandId: CommandId.make(`command:message-taken:${effect.id}`),
+          threadId: effect.threadId,
+          messageId,
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to record that the agent took a message", {
+              effectId: effect.id,
+              cause,
+            }),
+          ),
+        );
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -451,7 +469,8 @@ export const layerExecutor: Layer.Layer<
                   : { modelSelection: effect.request.modelSelection }),
               })
               .pipe(
-                Effect.tap(() =>
+                Effect.tap((outcome) =>
+                  // nuko:
                   Effect.gen(function* () {
                     if (effect.request.type !== "provider-turn.steer") return;
                     const messageId = effect.request.messageId;
@@ -461,7 +480,10 @@ export const layerExecutor: Layer.Layer<
                       { messageIds: [effect.request.messageId] },
                     );
                     const message = projection.messages.find((row) => row.id === messageId);
-                    if (message?.delegatedCompletion === undefined) return;
+                    if (message?.delegatedCompletion === undefined) {
+                      if (outcome?.taken === true) yield* confirmTaken(effect, messageId);
+                      return;
+                    } // nuko:
                     yield* threads.dispatch({
                       type: "notification.delivery.accept",
                       commandId: CommandId.make(`command:mailbox-accepted:${effect.id}`),
@@ -605,6 +627,7 @@ export const layerExecutor: Layer.Layer<
               );
           case "runtime-request.respond": {
             const requestId = effect.request.requestId;
+            const replyMessageId = effect.request.messageId; // nuko:
             return runtimeRequests
               .respond({
                 threadId: effect.threadId,
@@ -643,6 +666,9 @@ export const layerExecutor: Layer.Layer<
                           ),
                         ),
                 ),
+                Effect.tap(() =>
+                  replyMessageId === undefined ? Effect.void : confirmTaken(effect, replyMessageId),
+                ), // nuko:
                 Effect.tap((delivery) =>
                   // nuko: confirm delivery only on the adapter's delivery acknowledgment
                   delivery !== ProviderAdapter.RuntimeRequestDelivered

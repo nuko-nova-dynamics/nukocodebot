@@ -38,7 +38,7 @@ type RowProps = Omit<Parameters<typeof NukoBotMessageRow>[0], "speech">;
 const NONE: ReadonlyArray<string> = [];
 const EMPTY_LINE = "\u00a0";
 
-function AskingBotRow(props: RowProps & { readonly ask: BotAsk }) {
+export function AskingBotRow(props: RowProps & { readonly ask: BotAsk }) {
   const { ask, ...row } = props;
   const statement = useAskLine(ask.first);
   useReadyChat(ask.first.bot);
@@ -53,6 +53,14 @@ function AskingBotRow(props: RowProps & { readonly ask: BotAsk }) {
       <NukoBotMessageRow {...row} speech={{ text, more: ask.more }} />
     </View>
   );
+}
+
+export function useAskOf(): (row: HomeBotRow) => BotAsk | null {
+  const lost = useLostMachines();
+  const asks = asksByBot(
+    homeDecisions(useNukoDecisions().queue, NONE).filter(({ bot }) => !lost.has(bot.environmentId)),
+  );
+  return (row) => asks.find((ask) => row.memberKeys.includes(ask.key)) ?? null;
 }
 
 function StoppedBotRow(props: RowProps & { readonly speech: NukoBotSpeech }) {
@@ -120,10 +128,7 @@ export function NukoBotList(props: {
     openRowRef.current = row;
   });
   const lost = useLostMachines();
-  const asks = asksByBot(
-    homeDecisions(useNukoDecisions().queue, NONE).filter(({ bot }) => !lost.has(bot.environmentId)),
-  );
-  const askOf = (row: HomeBotRow) => asks.find((ask) => row.memberKeys.includes(ask.key)) ?? null;
+  const askOf = useAskOf();
   const stopped: NukoBotSpeech = {
     text: gt`Stopped. Open its chat to see what failed.`,
     more: 0,

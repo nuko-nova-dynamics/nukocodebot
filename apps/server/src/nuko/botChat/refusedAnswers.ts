@@ -24,6 +24,9 @@ const ENDED: ReadonlyArray<OrchestrationV2Run["status"]> = ["failed", "interrupt
 
 type HistoryItem = OrchestrationV2TurnItem | ProviderSwitchHistoryItem;
 
+const isStillToCome = (item: HistoryItem) =>
+  "inputIntent" in item && item.inputIntent === "queued_turn" && item.status === "pending";
+
 export interface NukoAnswerHistoryOptions {
   readonly sameSession?: boolean;
   readonly restartedRunId?: RunId;
@@ -39,9 +42,12 @@ export interface NukoAnswerHistoryOptions {
 const nukoWithoutRefusedAnswersImpl = Effect.fn("Nuko.withoutRefusedAnswers")(function* (
   projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "findFirstManualContinuation">,
   threadId: ThreadId,
-  items: ReadonlyArray<HistoryItem>,
+  history: ReadonlyArray<HistoryItem>,
   options?: NukoAnswerHistoryOptions,
 ): Effect.fn.Return<ReadonlyArray<HistoryItem>, ProjectionStoreV2Error> {
+  const items = history.some(isStillToCome)
+    ? history.filter((item) => !isStillToCome(item))
+    : history;
   const answers = items.flatMap((item) =>
     !("skipped" in item) &&
     !("unread" in item) &&
