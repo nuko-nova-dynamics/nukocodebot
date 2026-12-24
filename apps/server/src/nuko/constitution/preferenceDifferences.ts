@@ -18,6 +18,11 @@ export const reportPreferenceDifferences = Effect.fn("NukoConstitution.reportDif
         AND json_extract(payload_json, '$.botConfig.enabled') = 1
       ORDER BY title, thread_id
     `;
+    yield* Effect.forEach(
+      bots,
+      ({ thread_id }) => store.pinUnrecordedPreferences(ThreadId.make(thread_id)),
+      { discard: true },
+    );
     const found = bots.flatMap(({ thread_id, title }) => {
       const { botSaved, gone, retired, unreadable } = store.comparePreferences(
         ThreadId.make(thread_id),

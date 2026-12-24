@@ -99,7 +99,7 @@ export interface ConstitutionStore {
     readonly forAllBots: boolean;
     readonly onCommitInTransaction?: Effect.Effect<void, SqlError.SqlError> | undefined;
   }) => Effect.Effect<void, SqlError.SqlError>;
-  /** Before a Bot edits preferences.md itself, keep the pre-edit text as the attested snapshot. */
+  /** Without a record yet, record the text as attested only if the owner created the Bot with it. */
   readonly freezeAttestedPreferencesIfUnset: (
     botThreadId: ThreadId,
     preEditText: string,
@@ -404,17 +404,13 @@ function makeInternalConstitutionStore(
     botThreadId: ThreadId,
     file = readDiskPreferences(botThreadId),
   ): ReadonlyArray<PreferenceLine> => {
-    const attested = attestedPreferences.get(botThreadId);
-    const current = file ?? attested ?? "";
-    const approved =
-      attested === undefined ? undefined : new Set(preferenceTextLines(attested).map(ruleKey));
-    return preferenceTextLines(current)
+    const attested = attestedPreferences.get(botThreadId) ?? "";
+    const approved = new Set(preferenceTextLines(attested).map(ruleKey));
+    return preferenceTextLines(file ?? attested)
       .filter((text) => !isRuleLine(text) || !isTombstonedRule(text))
       .map((text) => ({
         text,
-        byOwner:
-          (approved === undefined || approved.has(ruleKey(text))) &&
-          !isTombstonedRule(text, botThreadId),
+        byOwner: approved.has(ruleKey(text)) && !isTombstonedRule(text, botThreadId),
       }));
   };
 
@@ -434,7 +430,7 @@ function makeInternalConstitutionStore(
     ];
     const file = readDiskPreferences(botThreadId);
     if (file === null) return { botSaved: 0, gone: 0, retired: 0, unreadable: true };
-    const attested = attestedPreferences.get(botThreadId) ?? file;
+    const attested = attestedPreferences.get(botThreadId) ?? "";
     const approved = keys(attested).filter((rule) => !isTombstonedRule(rule));
     const current = keys(file);
     const live = current.filter((rule) => !isTombstonedRule(rule));
@@ -652,11 +648,8 @@ function makeInternalConstitutionStore(
     input,
   ) => {
     const { removed, added } = lineDiff(lines(input.baseText), lines(input.proposedText));
-    const attested = attestedPreferences.get(input.botThreadId);
-    const applied =
-      attested === undefined
-        ? { nextText: input.proposedText, removedAttested: [] }
-        : applyCardDiff(attested, removed, added, input.proposedText);
+    const attested = attestedPreferences.get(input.botThreadId) ?? "";
+    const applied = applyCardDiff(attested, removed, added, input.proposedText);
     return attestPreferences({
       botThreadId: input.botThreadId,
       nextText: applied.nextText,
@@ -668,20 +661,46 @@ function makeInternalConstitutionStore(
     });
   };
 
+  const instructionsAuthor = Effect.fn("NukoConstitution.instructionsAuthor")(function* (
+    botThreadId: ThreadId,
+  ) {
+    if (sql === undefined) return undefined;
+    const [created] = yield* sql<{
+      readonly command_id: string | null;
+      readonly reports_to: string | null;
+      readonly started_blank: number | null;
+    }>`
+      SELECT command_id,
+        json_extract(payload_json, '$.botConfig.reportsTo') AS reports_to,
+        json_extract(payload_json, '$.botConfig.greets') AS started_blank
+      FROM orchestration_events
+      WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+        AND event_type = 'thread.created' AND stream_id = ${botThreadId}
+      ORDER BY sequence LIMIT 1
+    `.pipe(Effect.orElseSucceed(() => []));
+    if (created === undefined) return undefined;
+    if (created.reports_to !== null) return "bot" as const;
+    return created.command_id?.startsWith("bot-create:") === true && created.started_blank !== 1
+      ? ("owner" as const)
+      : undefined;
+  });
+
   const freezeAttestedPreferencesIfUnset: ConstitutionStore["freezeAttestedPreferencesIfUnset"] =
     Effect.fn("NukoConstitution.freezeAttestedPreferencesIfUnset")(
       function* (botThreadId, preEditText) {
         if (attestedPreferences.has(botThreadId)) return;
+        const author = preEditText.trim() === "" ? "bot" : yield* instructionsAuthor(botThreadId);
+        if (author === undefined) return;
+        const approved = author === "owner" ? preEditText : "";
         const nowMs = yield* Clock.currentTimeMillis;
         yield* write(
           (db) => db`
           INSERT INTO nuko_attested_preferences (bot_thread_id, text, updated_at_ms)
-          VALUES (${botThreadId}, ${preEditText}, ${nowMs})
+          VALUES (${botThreadId}, ${approved}, ${nowMs})
           ON CONFLICT (bot_thread_id) DO NOTHING
         `,
         );
-        if (!attestedPreferences.has(botThreadId))
-          attestedPreferences.set(botThreadId, preEditText);
+        if (!attestedPreferences.has(botThreadId)) attestedPreferences.set(botThreadId, approved);
       },
     );
 

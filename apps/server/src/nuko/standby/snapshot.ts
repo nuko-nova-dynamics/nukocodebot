@@ -148,6 +148,8 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
     (yield* ServerConfig).baseDir,
     botThreadId,
   );
+  const store = activeConstitutionStore();
+  yield* store.pinUnrecordedPreferences(botThreadId);
   const watches = yield* (yield* BotService).watches(botThreadId);
   const grouped = yield* projection.listGroupedWorkerIds(botThreadId);
   const shells = yield* Effect.forEach([...grouped].sort(), (id) => projection.getThreadShell(id), {
@@ -183,10 +185,7 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
     },
     ...files,
     preferences: tagPreferenceLines(
-      activeConstitutionStore().readPreferenceLines(
-        botThreadId,
-        hasPreferences ? files.preferences : null,
-      ),
+      store.readPreferenceLines(botThreadId, hasPreferences ? files.preferences : null),
     ),
     watches: watches.map((watch) => ({
       ...watch,

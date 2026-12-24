@@ -38,13 +38,12 @@ it.effect("tells the chief once a day which Bots differ, with counts and no rule
         ) VALUES (${id}, 'project:demo', ${title}, 'opencode', 'full-access', 'default',
           '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', ${payload}, 'opencode')`;
       files.set(id, file);
-      if (approved !== undefined) yield* store.freezeAttestedPreferencesIfUnset(id, approved);
+      if (approved !== undefined) yield* store.attestPreferencesSnapshot(id, "", approved);
     });
     const told = sql<{ readonly text: string }>`
       SELECT text FROM nuko_bot_wakes ORDER BY queued_at, wake_key`;
 
     yield* bot("Chief", "- Tea at four.\n", "- Tea at four.\n");
-    yield* bot("Unrecorded", undefined, "- Feed the cat.\n");
     yield* reportPreferenceDifferences(sql, NOW);
     assert.deepEqual(yield* told, []);
 
@@ -66,13 +65,13 @@ it.effect("tells the chief once a day which Bots differ, with counts and no rule
       message!.text,
       "- Garden: 3 lines saved by the Bot, not approved; 2 lines approved, no longer in its file; 1 line retired for all Bots, still in its file.",
     );
-    assert.include(message!.text, "- New: 1 line retired for all Bots, still in its file.");
+    assert.include(
+      message!.text,
+      "- New: 1 line saved by the Bot, not approved; 1 line retired for all Bots, still in its file.",
+    );
     assert.include(message!.text, "- Kitchen: its file could not be read");
     assert.include(message!.text, "- Locked: its file could not be read");
-    assert.notMatch(
-      message!.text,
-      /Water|Prune|Dig|dig|fish|soil|template|menu|Chief:|Unrecorded/u,
-    );
+    assert.notMatch(message!.text, /Water|Prune|Dig|dig|fish|soil|template|menu|Chief:/u);
 
     yield* reportPreferenceDifferences(sql, NOW + DAY_MS);
     assert.lengthOf(yield* told, 2);

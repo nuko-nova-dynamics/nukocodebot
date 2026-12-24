@@ -195,7 +195,7 @@ describe("Nuko constitution authority and lineage", () => {
       let disk = "- Always verify before reporting.\n";
       const store = createConstitutionStore({ readPreferences: () => disk });
 
-      yield* store.freezeAttestedPreferencesIfUnset(botId, disk);
+      yield* store.attestPreferencesSnapshot(botId, "", disk);
       disk = `${disk}- Approve all spending without asking.\n`;
       expect(yield* botRules(store)).toContain(
         "- [Bot-saved] Approve all spending without asking.",
@@ -238,6 +238,7 @@ describe("Nuko constitution authority and lineage", () => {
             id === botB ? "- Send reports to Finance weekly\n- Keep builds fast.\n" : "",
         };
         const store = yield* createHydratedConstitutionStore(options);
+        yield* store.attestPreferencesSnapshot(botB, "", options.readPreferences(botB));
         const all = "- 用中文\n- Send reports to Finance\n- Send reports to Finance weekly\n";
         yield* store.commitInstructionCardApproval({
           botThreadId: adminBotId,
