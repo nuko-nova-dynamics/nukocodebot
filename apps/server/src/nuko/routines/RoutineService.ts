@@ -1061,7 +1061,9 @@ const make = Effect.gen(function* () {
         messageIds: [MessageId.make(wakeId)],
       })
       .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-    if (messages.length > 0) yield* markWake(sql, occurrence, "sent");
+    if (messages.length === 0) return;
+    yield* markWake(sql, occurrence, "sent");
+    yield* settleHandledWakes(owner.botThreadId).pipe(Effect.ignoreCause({ log: true }));
   });
 
   const turnEnd = Effect.fn("RoutineService.turnEnd")(function* (

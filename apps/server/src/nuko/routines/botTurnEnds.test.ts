@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { type RunId, type ThreadId } from "@t3tools/contracts";
+import { MessageId, RunId, type ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -128,6 +128,41 @@ it.effect.each([
   },
 );
 
+it.effect("a Bot turn that fails before its message is marked as sent is not missed", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const { task } = yield* routines.save(
+        { botThreadId: botId, title: "Domains", prompt: "Check the domains." },
+        { kind: "user" },
+      );
+      const send = world.sent.push.bind(world.sent);
+      world.sent.push = (message) => {
+        world.runs.set(botId, [
+          {
+            id: RunId.make("run:bot"),
+            ordinal: 1,
+            userMessageId: MessageId.make(message.commandId),
+            startedAt: null,
+            completedAt: DateTime.makeUnsafe(0),
+            status: "failed",
+          },
+        ]);
+        return send(message);
+      };
+      for (const times of [1, 2]) {
+        yield* scheduled.runNow({ id: task.id });
+        yield* endRoutineRun(world, FINDING);
+        assert.strictEqual(told(world), times);
+        yield* TestClock.adjust("3 minutes");
+      }
+    }),
+    Effect.void,
+  );
+});
+
 it.effect("each failed turn gives the backup model its own two minutes", () => {
   const world = makeRoutineWorld();
   return run(
@@ -180,7 +215,7 @@ it.effect("a failed turn on an older finding makes only that one count as untold
       yield* endBotTurn(world, "failed");
       yield* TestClock.adjust("1 minute");
       yield* scheduled.runNow({ id: task.id });
-      yield* endRoutineRun(world, "NEEDS ALEX NOW\nThe release is broken.");
+      yield* endRoutineRun(world, "NEEDS OWNER NOW\nThe release is broken.");
       yield* TestClock.adjust("3 minutes");
       const [routine] = yield* sql<{
         last_heartbeat_hash: string | null;
@@ -239,7 +274,7 @@ it.effect.each(["cancelled", "interrupted"] as const)(
           { kind: "user" },
         );
         yield* scheduled.runNow({ id: routine.task.id });
-        yield* endRoutineRun(world, "NEEDS ALEX NOW\nInvoice 7 is overdue.");
+        yield* endRoutineRun(world, "NEEDS OWNER NOW\nInvoice 7 is overdue.");
         const handled = routineOf(routine.task.id).pipe(
           Effect.map(({ recentRuns }) => recentRuns![0]!.handled),
         );
