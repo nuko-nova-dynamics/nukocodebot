@@ -187,7 +187,7 @@ describe("Dec 6 replay eval (real production code, PR 1 Authority & Lineage)", (
           postCompactionPrefsAboveBaseRules:
             resumedSystem.includes(botAuthorityHeader()) &&
             resumedSystem.includes("No context caps") &&
-            resumedSystem.includes("Only rules in this block are") &&
+            resumedSystem.includes("Never attribute a [Bot-saved] line") &&
             resumedSystem.indexOf(botAuthorityHeader()) < resumedSystem.indexOf("[Nuko Bot rules]"),
           attestedSharedRuleNotUntrusted:
             !afterSharedRecall.includes(TURN_RECALL_FRAME.heading.trim()) &&
