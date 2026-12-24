@@ -1,5 +1,5 @@
 import { assert, expect, it } from "@effect/vitest";
-import { RunId, ThreadId } from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -14,7 +14,6 @@ import { botThreadId, run, scope, target, worker } from "./linkedWorkerWatches.t
 import {
   bot,
   botRun,
-  iso,
   linkedAt,
   MINUTE,
   openWorkOf,
@@ -529,26 +528,25 @@ it.effect("open work nobody asked for brings no reminder once its end reached th
   }).pipe(provideSql),
 );
 
-const saveWakeTurn = Effect.fnUntraced(function* (
-  sql: SqlClient.SqlClient,
+const wakeTurn = (
+  w: ReturnType<typeof world>,
   batchId: string,
   runId: string,
   ordinal: number,
   status: string,
-) {
-  const at = iso(START);
-  yield* sql`
-    INSERT INTO orchestration_v2_projection_runs
-      (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
-    VALUES (${runId}, ${bot}, ${ordinal}, 'claudeAgent', ${status}, ${at},
-      ${JSON.stringify({ startedAt: at })})
-  `;
-  yield* sql`
-    INSERT INTO orchestration_v2_projection_messages
-      (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
-    VALUES (${`bot-wake:${batchId}`}, ${bot}, ${runId}, 'user', 0, ${at}, ${at}, '{}')
-  `;
-});
+) => {
+  w.runs.set(`${bot}:${runId}`, { ordinal, status });
+  w.runUserMessages.set(`${bot}:${runId}`, [
+    {
+      id: MessageId.make(`bot-wake:${batchId}`),
+      role: "user",
+      at: START,
+      text: "Watch update.",
+      createdBy: "agent",
+      creationSource: "server",
+    },
+  ]);
+};
 
 it.effect.each([
   { turn: "completed", reminders: 0 },
@@ -569,7 +567,7 @@ it.effect.each([
           (wake_key, bot_thread_id, text, notification_json, queued_at, sent_at, batch_id)
         VALUES (${key}, ${bot}, 'turn completed', '{}', ${START}, ${START}, ${key})
       `;
-      yield* saveWakeTurn(sql, key, "run-of-the-wake", 9, turn);
+      wakeTurn(w, key, "run-of-the-wake", 9, turn);
       yield* w.start((service) =>
         Effect.gen(function* () {
           yield* service.onDomainEvent(sendMessage(bot, localWorker, workerRun));
@@ -606,8 +604,7 @@ it.effect("an end told again after a failed turn needs no reminder once the owne
     );
     const first = yield* wakes.next(bot, "first", new Set());
     yield* wakes.sent(first!.id, START);
-    yield* saveWakeTurn(sql, first!.id, "run-that-failed", 8, "failed");
-    w.runs.set(`${bot}:run-that-failed`, { ordinal: 8, status: "failed" });
+    wakeTurn(w, first!.id, "run-that-failed", 8, "failed");
     yield* w.start((service) =>
       Effect.gen(function* () {
         yield* service.linkedOpened({
@@ -626,9 +623,12 @@ it.effect("an end told again after a failed turn needs no reminder once the owne
         const second = yield* wakes.next(bot, "second", new Set());
         yield* wakes.sent(second!.id, START + 2 * MINUTE);
         const ownersTurn = RunId.make("run-of-the-owner");
-        yield* saveWakeTurn(sql, second!.id, ownersTurn, 9, "completed");
-        w.ownerRuns.add(ownersTurn);
-        w.runs.set(`${bot}:${ownersTurn}`, { ordinal: 9, status: "completed" });
+        wakeTurn(w, second!.id, ownersTurn, 9, "completed");
+        w.starts.set(`${bot}:${ownersTurn}`, {
+          text: "How did it go?",
+          createdBy: "user",
+          creationSource: "web",
+        });
         w.replies.set(`${bot}:${ownersTurn}`, [
           { text: "The audit is done.", at: START + 3 * MINUTE },
         ]);
