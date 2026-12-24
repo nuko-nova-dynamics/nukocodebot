@@ -290,14 +290,10 @@ export const evaluateSingleOwnerMessage = (
       explicitLift: false,
       allowedBaseBranches: [],
       holds: sentences.map((sentence) => {
-        const asksToSeeFirst = !isCardAnswer && !/\bmerg|\bpr\b|\bstaging\b/iu.test(sentence);
+        const asksToSeeFirst = !/\bmerg|\bpr\b|\bstaging\b/iu.test(sentence);
         return {
           sentence,
-          names: isCardAnswer
-            ? quotedQuestion
-            : asksToSeeFirst
-              ? typedReply
-              : (MERGE_OBJECT_RE.exec(sentence)?.[1] ?? ""),
+          names: asksToSeeFirst ? typedReply : (MERGE_OBJECT_RE.exec(sentence)?.[1] ?? ""),
           asksToSeeFirst,
           ...(isCardAnswer
             ? {

@@ -204,6 +204,8 @@ it.effect("#281 a real don't merge still holds the work it means", () =>
       "Menu design next. Don't merge yet.",
       "New menu design. Show me first. Don't merge anything yet.",
       "Don't merge the menu design. Wait for me on the other one.",
+      "Don't merge the menu design. Don't\nmerge anything yet.",
+      "> Merge the menu design?\n>\n> A. No, don't merge anything yet\n\nA\nDon't merge the menu design.",
     ],
     (words) =>
       story((world) =>

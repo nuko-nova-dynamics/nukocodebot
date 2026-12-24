@@ -207,12 +207,20 @@ const standingInTurn = Effect.fn("NukoMergeHold.standingInTurn")(function* (
   if (messages.length === 0) return unread;
   const { work } = input;
   const others = input.works.filter((other) => other.id !== work?.id);
+  const isOwnersLastWord = (message: HoldMessage) =>
+    !turn.messages.some(
+      (later) =>
+        nukoIsOwnerMessage(later) && DateTime.toEpochMillis(later.createdAt) > message.atMs,
+    );
   const meansOtherWork = (message: HoldMessage) =>
     turn.wholeTurn &&
+    isOwnersLastWord(message) &&
     work !== undefined &&
     !work.reassigned &&
     work.startedAtMs < message.atMs &&
-    !COVERS_ALL_WORK_RE.test(message.sentence) &&
+    message.card === undefined &&
+    !message.text.trim().includes("\n") &&
+    !COVERS_ALL_WORK_RE.test(message.text) &&
     wordsOf(work.title).size > 0 &&
     !mayMean(message, work) &&
     others.some((other) => clearlyNames(message, other) && isHeldBy(other, hold, message));
