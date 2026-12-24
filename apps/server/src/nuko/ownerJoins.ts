@@ -12,6 +12,17 @@ import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 type Dispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
 type Projection = Pick<OrchestrationV2ThreadProjection, "runs" | "messages" | "providerTurns">;
 
+export const nukoPhoneSendIsAuto = (command: Dispatch): Dispatch =>
+  command.creationSource === "mobile" &&
+  nukoIsOwnerMessage(command) &&
+  command.dispatchMode.type === "start_immediately" &&
+  command.deliveryIntent === undefined &&
+  command.manualContinuationOfRunId === undefined &&
+  command.freshContext !== true &&
+  parseGoalCommand(command) === null
+    ? { ...command, deliveryIntent: "auto" }
+    : command;
+
 export const nukoOwnerSends = (command: Dispatch) =>
   nukoIsOwnerMessage(command) &&
   command.idleCompaction === undefined &&
@@ -37,6 +48,14 @@ export const nukoOwnerPosition = (
   return positions.length === 0 ? undefined : Math.min(...positions);
 };
 
+export const nukoHoldsCardAnswer = ({ messages }: Pick<Projection, "messages">, runId: string) =>
+  messages.some(
+    (message) =>
+      message.runId === runId &&
+      nukoIsQuestionAnswerMessage(message.id) &&
+      nukoIsOwnerMessage(message),
+  );
+
 const approvalCountsIn = ({ runs, messages }: Projection, runId: string) => {
   const written = messages.filter((message) => message.runId === runId && message.role === "user");
   const opener = runs.find((run) => run.id === runId)?.userMessageId;
@@ -53,8 +72,9 @@ export const nukoOwnerMode = (
   mode: Dispatch["dispatchMode"],
 ): Dispatch["dispatchMode"] => {
   const active = projection.runs.findLast(isActiveRun);
-  if (message.deliveryIntent !== "auto" || !nukoIsOwnerMessage(message) || active === undefined)
-    return mode;
+  if (message.deliveryIntent !== "auto" || active === undefined) return mode;
+  if (!nukoIsOwnerMessage(message))
+    return nukoHoldsCardAnswer(projection, active.id) ? { type: "queue_after_active" } : mode;
   if (message.messageId !== undefined && nukoIsQuestionAnswerMessage(message.messageId))
     return mode.type === "steer_active" && approvalCountsIn(projection, active.id)
       ? mode

@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { ProviderInstanceId, ScheduledTaskId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -38,6 +39,8 @@ const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
   );
 
 const ownerSends = (text: string) => Story.when(Thread.send(bot, text, { deliveryIntent: "auto" }));
+const phoneSends = (text: string) =>
+  Story.when(Thread.send(bot, text, { creationSource: "mobile" }));
 const ownerQueues = (text: string) => Story.when(Thread.queue(bot, text));
 const later = Story.advance("1 second");
 const starts = (text: RegExp) => Story.turnStarts(bot, text);
@@ -51,14 +54,14 @@ const twoFromTheOther = [
   messagesBot(other, bot, "ONE", QUEUE),
   messagesBot(other, bot, "TWO", QUEUE),
 ];
-const inTheGapBeforeOne = [
+const oneStarts = [
   ownerWorks,
   twoFromTheOther,
   answers(bot, "Checked."),
   Story.call(Provider.startTurn, { threadId: bot, text: /ONE/ }),
   later,
-  ownerSends("And the poster?"),
 ];
+const inTheGapBeforeOne = [oneStarts, ownerSends("And the poster?")];
 const assertDone = (...expected: ReadonlyArray<string>) =>
   Story.projection(bot, ({ runs }) =>
     assert.deepEqual(
@@ -70,18 +73,6 @@ const oneRuns = [Story.succeed(Provider.startTurn), Story.emit(Provider.turnRunn
 
 // Regression for #335
 describe("what the owner sends to a busy Bot", () => {
-  it.effect("#335 joins a turn that was only starting as soon as it runs", () =>
-    story(
-      "gap",
-      inTheGapBeforeOne,
-      oneRuns,
-      joins(/And the poster/),
-      assertDone("completed", "running", "queued"),
-      answers(bot, "Both done."),
-      starts(/TWO/),
-    ),
-  );
-
   it.effect("#335 joins a turn that another Bot's message started", () =>
     story(
       "bot-turn",
@@ -91,6 +82,22 @@ describe("what the owner sends to a busy Bot", () => {
       ownerSends("And the poster?"),
       joins(/And the poster/),
       assertDone("running"),
+    ),
+  );
+
+  it.effect.each([
+    { from: "any app", sends: ownerSends },
+    { from: "a phone that still shows the Bot as idle", sends: phoneSends },
+  ])("#335 joins a turn that was only starting as soon as it runs, from $from", ({ from, sends }) =>
+    story(
+      from,
+      oneStarts,
+      sends("And the poster?"),
+      oneRuns,
+      joins(/And the poster/),
+      assertDone("completed", "running", "queued"),
+      answers(bot, "Both done."),
+      starts(/TWO/),
     ),
   );
 
@@ -106,6 +113,39 @@ describe("what the owner sends to a busy Bot", () => {
       answers(bot, "Poster done."),
       starts(/TWO/),
       assertDone("completed", "completed", "completed", "running"),
+    ),
+  );
+
+  it.effect("#335 with another model runs next and leaves the starting turn alone", () =>
+    story(
+      "other-model",
+      oneStarts,
+      Story.when(
+        Thread.send(bot, "And the poster?", {
+          deliveryIntent: "auto",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "newest" },
+        }),
+      ),
+      oneRuns,
+      answers(bot, "One done."),
+      Story.turnStarts(bot, /And the poster/, { model: "newest" }),
+      assertDone("completed", "completed", "queued", "running"),
+    ),
+  );
+
+  it.effect("#335 a schedule of the owner still waits for a turn that a Bot started", () =>
+    story(
+      "schedule",
+      messagesBot(other, bot, "ONE", QUEUE),
+      starts(/ONE/),
+      later,
+      Story.when(
+        Thread.send(bot, "Nightly check", {
+          deliveryIntent: "auto",
+          scheduledTaskId: ScheduledTaskId.make("scheduled-task:nightly"),
+        }),
+      ),
+      assertDone("running", "queued"),
     ),
   );
 
@@ -177,9 +217,12 @@ describe("what the owner sends to a busy Bot", () => {
       later,
       ownerAnswersACard,
       joins(answered),
+      messagesBot(other, bot, "TWO", "steer"),
       later,
       assertApproved,
-      assertDone("running"),
+      answers(bot, "Merged."),
+      starts(/TWO/),
+      assertDone("completed", "running"),
     ),
   );
 

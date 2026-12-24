@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 
 import { nukoRunsAsCommand, type NukoSkillMessage } from "../nuko/messageSkills.ts"; // nuko:
 import { nukoOwnerMode } from "../nuko/ownerJoins.ts"; // nuko:
+import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts"; // nuko:
 
 export const CanRememberProjectApproval = Context.Reference<boolean>(
   "t3/orchestration-v2/CanRememberProjectApproval",
@@ -126,14 +127,23 @@ export function resolveMessageDispatch(
     message,
     resolveMessageDispatchIntent(projection, message.dispatchMode, message.deliveryIntent),
   ); // nuko:
-  // Give a Bot request its own answer by default. nuko: the owner's message joins any turn.
+  // Give a Bot request its own answer by default. The owner can still explicitly steer.
   if (
     message.deliveryIntent === "auto" &&
     (mode.type === "steer_active" || mode.type === "restart_active") &&
-    nukoIsBot(projection.thread) &&
-    message.nukoBotTurn !== undefined
-  )
-    return { type: "queue_after_active" };
+    !nukoIsOwnerMessage(message) && // nuko: what the owner writes joins any turn
+    nukoIsBot(projection.thread)
+  ) {
+    const active = projection.runs.find((run) => run.id === mode.targetRunId);
+    if (
+      message.nukoBotTurn !== undefined ||
+      (message.createdBy === "user" &&
+        projection.messages.some(
+          (input) => input.id === active?.userMessageId && input.nukoBotTurn !== undefined,
+        ))
+    )
+      return { type: "queue_after_active" };
+  }
   // A provider runs a steered command in place of the turn's task, so commands wait.
   return mode.type === "steer_active" && nukoRunsAsCommand(projection.thread, message) // nuko:
     ? { type: "queue_after_active" }
