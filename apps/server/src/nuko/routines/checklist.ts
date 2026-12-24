@@ -351,14 +351,16 @@ export function openRoutineParts(
 
 export function reportsBlockedPart(reply: string): boolean {
   const lines = stripCodeFences(reply)
+    .filter((raw) => !/^\s*>/u.test(raw))
     .map(stripInlineFormatting)
     .filter((line) => line !== "");
   return lines.some((line, index) => {
     const answer = NUMBERED_PREFIX.exec(line)?.[2] ?? line;
-    const status = [...answer.matchAll(STATUS_START)]
-      .map((start) => answer.slice(start.index + start[0].length))
-      .find((text) => STATUS_AT_START.test(text));
-    return status !== undefined && BLOCKED_ANSWER.test(`${status}\n${lines[index + 1] ?? ""}`);
+    return [...answer.matchAll(STATUS_START)].some((start) =>
+      BLOCKED_ANSWER.test(
+        `${answer.slice(start.index + start[0].length)}\n${lines[index + 1] ?? ""}`,
+      ),
+    );
   });
 }
 
