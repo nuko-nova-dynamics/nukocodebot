@@ -217,6 +217,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-1"),
       startMs: NOW_MS + HOUR_MS - LEAD_MS,
       endMs: NOW_MS + HOUR_MS,
+      hasNativeBackgroundWork: false,
     });
     expect(getCarriedPromptCacheTtl(threadId)).toBe(HOUR_MS);
 
@@ -243,6 +244,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-2"),
       startMs: t2Start + HOUR_MS - LEAD_MS,
       endMs: t2Start + HOUR_MS,
+      hasNativeBackgroundWork: false,
     });
 
     // Turn 3 (another 15m later): second consecutive 100% cache hit still carries forward 1h TTL.
@@ -267,6 +269,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-3"),
       startMs: t3Start + HOUR_MS - LEAD_MS,
       endMs: t3Start + HOUR_MS,
+      hasNativeBackgroundWork: false,
     });
   });
 

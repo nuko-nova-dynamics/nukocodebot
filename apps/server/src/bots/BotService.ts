@@ -1839,10 +1839,10 @@ const make = Effect.gen(function* () {
     const items =
       lastRun === undefined
         ? []
-        : yield* readForkHistoryItems(projectionStore, source, lastRun, {
+        : (yield* readForkHistoryItems(projectionStore, lastRun, {
             ...thread,
             lineage: { ...thread.lineage, sideChat: true },
-          }).pipe(Effect.mapError(ioError(threadId)));
+          }).pipe(Effect.mapError(ioError(threadId)))).items;
     const environmentId = yield* environment.getEnvironmentId;
     const id = yield* newId;
     const botThreadId = ThreadId.make(id);

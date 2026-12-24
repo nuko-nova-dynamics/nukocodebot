@@ -509,7 +509,7 @@ describe("CLIProxyAPI upstream usage reads", () => {
       const first = yield* api.readAccounts(config);
       expect(first.accounts[0]?.usageLimits.unavailable).toEqual({
         reason: "probeFailed",
-        message: "The provider refused the hub request (HTTP 429).",
+        message: "The provider is rate limiting usage reads; this account is read again later.",
       });
       status = 200;
       yield* TestClock.adjust("59 minutes");

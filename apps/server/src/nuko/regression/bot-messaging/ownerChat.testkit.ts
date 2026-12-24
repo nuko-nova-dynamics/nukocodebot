@@ -55,9 +55,14 @@ export const QUEUE = "queue" satisfies SendMode;
 
 const home = EnvironmentId.make("env:owner-chat");
 
+const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+  prefix: "nuko-owner-chat-",
+}).pipe(Layer.provide(NodeServices.layer));
+
 const layerMcpService = OrchestratorMcpService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerServerConfig,
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -124,9 +129,7 @@ const layerBots = BotService.layer.pipe(
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getEnvironmentId: Effect.succeed(home),
       }),
-      ServerConfig.layerTest(process.cwd(), { prefix: "nuko-owner-chat-" }).pipe(
-        Layer.provide(NodeServices.layer),
-      ),
+      layerServerConfig,
       NodeServices.layer,
       NodeCrypto.layer,
     ),

@@ -965,7 +965,8 @@ describe("evaluatePullRequestWatch", () => {
       watching = report.next;
       return report.changes.length;
     });
-    assert.deepEqual(wakes, [1, 0, 1, 0, 1, 1]);
+    // nuko: a bot's summary without review findings stays quiet, failed pre-merge checks included.
+    assert.deepEqual(wakes, [0, 0, 0, 0, 0, 0]);
   });
 
   it("keeps other replies and outcomes actionable beside CodeRabbit progress and limit notices", () => {

@@ -11895,17 +11895,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const nativeForkHistoryItems =
       forkExecution !== "native_fork" || sourceProjection === null || sourceRun === null
         ? []
-        : yield* readForkHistoryItems(
-            projectionStore,
-            sourceProjection,
-            sourceRun,
-            projection.thread,
-          ).pipe(
+        : (yield* readForkHistoryItems(projectionStore, sourceRun, projection.thread).pipe(
             Effect.mapError(
               (cause) =>
                 new OrchestratorProjectionError({ threadId: sourceProjection.thread.id, cause }),
             ),
-          );
+          )).items;
     // nuko: a native fork inherits the provider session's raw Bot authority lines.
     const forcedPortableFork = nukoForcePortableFork({
       execution: forkExecution,

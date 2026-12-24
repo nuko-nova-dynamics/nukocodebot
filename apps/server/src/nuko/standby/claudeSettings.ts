@@ -1,3 +1,4 @@
+import type { ClaudeSettings } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -15,7 +16,9 @@ const gatewayEnvKeys = [
   "ANTHROPIC_CUSTOM_HEADERS",
 ];
 
-type LaunchSettingsInput = Parameters<typeof readClaudeLaunchArgSettings>[0];
+type LaunchSettingsInput = Omit<Parameters<typeof readClaudeLaunchArgSettings>[0], "settings"> & {
+  readonly settings: Pick<ClaudeSettings, "homePath" | "launchArgs"> | undefined;
+};
 type LaunchSettingsError = Effect.Error<ReturnType<typeof readClaudeLaunchArgSettings>>;
 
 const readStandbySettings = Effect.fn("Standby.claudeSettings")(function* (

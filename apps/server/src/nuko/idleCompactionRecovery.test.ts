@@ -117,7 +117,9 @@ const setup = Effect.fn("test.setupIdleCompaction")(function* (
       lastRunOrdinal: 1,
       handoffIds: [],
       forkedFrom: null,
-      pendingBackgroundTasks: options.backgroundWork ? [{ taskId: "bg", kind: "command" }] : [],
+      pendingBackgroundTasks: options.backgroundWork
+        ? [{ taskId: "bg", kind: "background_task" }]
+        : [],
       createdAt: startedAt,
       updatedAt: completedAt,
     },

@@ -1,7 +1,7 @@
 import { nukoWorkerTurnInstructions } from "../nuko/workerInstructions.ts"; // nuko:
 export { type NukoOwnerWords, setNukoOwnerWords } from "../nuko/workerInstructions.ts"; // nuko:
 import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2"; // nuko: parseGoalCommand
-import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy"; // nuko: parseGoalCommand
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import { SLASH_COMMAND_PATTERN } from "@t3tools/shared/model"; // nuko:
 import type { McpToolExposureMode } from "./mcpSession.ts";
 import { AGENT_FEEDBACK_INSTRUCTIONS } from "./runtimeInstructions.ts";

@@ -160,7 +160,6 @@ it.layer(layerTest)("ContextHandoffService Bot authority", (it) => {
       } as OrchestrationV2TurnItem;
       const handoff = yield* service.prepareProviderHandoff({
         threadId: ThreadId.make("thread:worker-fork"),
-        sourceThreadId,
         targetRunId: RunId.make("run:fork"),
         transferId: null,
         fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],

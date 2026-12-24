@@ -141,12 +141,13 @@ export function idleCompactionWindow(
     nowMs,
     leadMs: LEAD_MS,
   }); // nuko:
-  if (carried !== null) return carried; // nuko:
+  const hasNativeBackgroundWork = pendingNativeBackgroundWork.length > 0;
+  if (carried !== null) return { ...carried, hasNativeBackgroundWork }; // nuko:
   if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
   return {
     runId: latestRun.id,
     startMs: endMs - LEAD_MS,
     endMs,
-    hasNativeBackgroundWork: pendingNativeBackgroundWork.length > 0,
+    hasNativeBackgroundWork,
   };
 }

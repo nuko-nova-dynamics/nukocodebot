@@ -35,7 +35,7 @@ const NO_BANNER = { items: [], quietedError: null } as const;
 
 export function useNukoBackupBanner(
   environmentId: EnvironmentId,
-  projection: ThreadStructure | null,
+  projection: Pick<ThreadStructure, "thread" | "runs" | "turnItems"> | null,
 ): {
   readonly items: ReadonlyArray<ComposerBannerStackItem>;
   /** The failed run's error the switch line explains; the general banner leaves that one out. */

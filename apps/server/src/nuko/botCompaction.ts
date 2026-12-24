@@ -329,6 +329,7 @@ interface CompactionWindow {
   readonly runId: RunId;
   readonly startMs: number;
   readonly endMs: number;
+  readonly hasNativeBackgroundWork: boolean;
 }
 
 interface ThreadCompactionState {
@@ -766,6 +767,7 @@ function makeNukoCompactionState(
           runId: flushRun.id,
           startMs: state.deadlineMs ?? nowMs,
           endMs: state.lastKnownEndMs,
+          hasNativeBackgroundWork: false,
         };
       });
     },

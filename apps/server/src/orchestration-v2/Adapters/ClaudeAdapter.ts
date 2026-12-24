@@ -18287,45 +18287,56 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Effect.tap(() => Effect.sync(() => (context.streamEnded = true))),
             Effect.flatMap(
               Effect.fnUntraced(function* (exit: ClaudeQueryStreamExit) {
-                if (exit._tag === "Failure") {
-                  context.exitCause = exit.cause;
-                  if (isClaudeConversationNotFound(exit.cause)) {
-                    missingNativeThreads.add(context.nativeThreadId);
-                  }
-                }
-                const heldContext = yield* Ref.get(activeTurn);
-                if (
-                  (yield* Ref.get(queryContext))?.query === querySession &&
-                  heldContext !== null &&
-                  heldContext.heldRootFrames.length > 0
-                ) {
-                  yield* releaseHeldRootFrames(heldContext);
-                }
-                const ownsLiveQuery = yield* Ref.modify(queryContext, (current) =>
-                  current?.query === querySession ? [true, null] : [false, current],
+                // A continuation can still be replaying buffered frames, which may include its result.
+                const ownsLiveQuery = yield* sdkMessageLock.withPermits(1)(
+                  Effect.gen(function* () {
+                    if (exit._tag === "Failure") {
+                      context.exitCause = exit.cause;
+                      if (isClaudeConversationNotFound(exit.cause)) {
+                        missingNativeThreads.add(context.nativeThreadId);
+                      }
+                    }
+                    const heldContext = yield* Ref.get(activeTurn);
+                    if (
+                      (yield* Ref.get(queryContext))?.query === querySession &&
+                      heldContext !== null &&
+                      heldContext.heldRootFrames.length > 0
+                    ) {
+                      yield* releaseHeldRootFrames(heldContext);
+                    }
+                    return yield* Ref.modify(queryContext, (current) =>
+                      current?.query === querySession ? [true, null] : [false, current],
+                    );
+                  }),
                 );
-                if (ownsLiveQuery) {
-                  yield* finalizeActiveTurnAfterQueryExit(
-                    context,
-                    exit._tag === "Failure" ? exit.cause : undefined,
-                    // nuko: the process exits right after its stream ends; a wait past that is
-                    // not proof the CLI stopped.
-                    querySession.nukoProcessExited === undefined
-                      ? exit._tag === "Success" ||
-                          claudeProcessExitFailure(exit.cause) !== undefined
-                      : Option.isSome(
-                          yield* querySession.nukoProcessExited.pipe(
-                            Effect.timeoutOption("2 seconds"),
-                          ),
+                // nuko: the process exits right after its stream ends; a wait past that is not proof
+                // the CLI stopped. Wait without the lock, which a replacement's messages need.
+                const provenExit =
+                  ownsLiveQuery &&
+                  (querySession.nukoProcessExited === undefined
+                    ? exit._tag === "Success" || claudeProcessExitFailure(exit.cause) !== undefined
+                    : Option.isSome(
+                        yield* querySession.nukoProcessExited.pipe(
+                          Effect.timeoutOption("2 seconds"),
                         ),
-                  );
-                  yield* endSubagentCallsOfClosedQuery(
-                    context.nativeThreadId,
-                    context.stopping ? "interrupted" : "failed",
-                  );
-                } else {
-                  yield* endSubagentsOfReplacedQuery(context);
-                }
+                      ));
+                yield* sdkMessageLock.withPermits(1)(
+                  Effect.gen(function* () {
+                    if (ownsLiveQuery) {
+                      yield* finalizeActiveTurnAfterQueryExit(
+                        context,
+                        exit._tag === "Failure" ? exit.cause : undefined,
+                        provenExit, // nuko:
+                      );
+                      yield* endSubagentCallsOfClosedQuery(
+                        context.nativeThreadId,
+                        context.stopping ? "interrupted" : "failed",
+                      );
+                    } else {
+                      yield* endSubagentsOfReplacedQuery(context);
+                    }
+                  }),
+                );
                 // nuko: the process's own turn ends with the process, once its exit is proven.
                 const exited =
                   querySession.nukoProcessExited ??
@@ -18336,8 +18347,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   Effect.andThen(nukoOwnTurn(context.nativeThreadId, false, querySession)),
                   Effect.forkIn(sessionScope),
                 );
-                // A continuation can still be replaying buffered frames, which may include its result.
-              }, sdkMessageLock.withPermits(1)),
+              }),
             ),
             Effect.ensuring(Deferred.succeed(closed, undefined)),
             Effect.forkIn(sessionScope),
@@ -18840,12 +18850,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       | ProviderContinuationRequests.ProviderBackgroundContinuationSource
                       | undefined;
                   }> = [];
+                  // nuko: a task this wake started itself is its own work, not another report.
+                  const startedInWake = new Set<string>();
                   for (const entry of drained) {
+                    if (entry.type === "system" && entry.subtype === "task_started")
+                      startedInWake.add(entry.task_id);
                     if (
                       entry.type === "system" &&
                       entry.subtype === "task_notification" &&
                       Reflect.get(entry, "owned_by_subagent") !== true &&
                       !latch.offeredReports.has(entry.task_id) &&
+                      !startedInWake.has(entry.task_id) &&
                       !(yield* isNestedSubagentTask(entry.task_id))
                     ) {
                       const pendingReport = (yield* Ref.get(wakeReportsByNativeThread)).reports
