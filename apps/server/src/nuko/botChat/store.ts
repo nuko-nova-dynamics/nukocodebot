@@ -151,6 +151,8 @@ export interface SaveRow {
   readonly removed_json: string | null;
   readonly kept_json: string | null;
   readonly knowledge_id?: string | null | undefined;
+  readonly rule_proposal_id?: string | null | undefined;
+  readonly hindsight_document?: string | null | undefined;
 }
 
 /** The diff is worked out once here; every card update reads it back. */
@@ -247,15 +249,23 @@ export const insertSave = (
   sql: SqlClient.SqlClient,
   row: Pick<
     SaveRow,
-    "save_id" | "bot_thread_id" | "created_at" | "memory" | "text" | "hindsight_bank"
+    | "save_id"
+    | "bot_thread_id"
+    | "created_at"
+    | "memory"
+    | "text"
+    | "hindsight_bank"
+    | "rule_proposal_id"
+    | "hindsight_document"
   > & { readonly destinations: ReadonlyArray<string>; readonly knowledge_id: string | null },
 ) =>
   sql`
     INSERT INTO nuko_memory_saves
       (save_id, bot_thread_id, created_at, memory, text, hindsight_bank, destinations_json,
-       knowledge_id)
+       knowledge_id, rule_proposal_id, hindsight_document)
     VALUES (${row.save_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.memory}, ${row.text},
-      ${row.hindsight_bank}, ${JSON.stringify(row.destinations)}, ${row.knowledge_id})
+      ${row.hindsight_bank}, ${JSON.stringify(row.destinations)}, ${row.knowledge_id},
+      ${row.rule_proposal_id ?? null}, ${row.hindsight_document ?? null})
   `.pipe(Effect.asVoid);
 
 export const findSave = (sql: SqlClient.SqlClient, saveId: string) =>
@@ -277,7 +287,7 @@ export const updateSave = (
 
 export const listSaves = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<SaveRow>`
-    SELECT * FROM nuko_memory_saves WHERE bot_thread_id = ${bot}
+    SELECT * FROM nuko_memory_saves WHERE bot_thread_id = ${bot} AND rule_proposal_id IS NULL
     ORDER BY created_at DESC LIMIT ${CARD_LIMIT}
   `;
 
