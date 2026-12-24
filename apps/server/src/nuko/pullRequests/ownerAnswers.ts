@@ -9,6 +9,7 @@ import {
   quoteHold,
 } from "../constitution/lineage.ts";
 import type { ShownHold } from "../constitution/mergeHold.ts";
+import { nukoTakesBack } from "../takesBack.ts";
 
 export const OWNER_MEANINGS = ["holds", "allows", "otherJob", "nothing"] as const;
 
@@ -23,6 +24,8 @@ export interface OwnerMessage {
   readonly threadId: ThreadId;
   readonly turnRunIds: ReadonlyArray<string>;
   readonly atMs: number;
+  readonly sentAtMs: number;
+  readonly isCardAnswer: boolean;
   readonly text: string;
   readonly chat?: string | undefined;
   readonly isPrivate: boolean;
@@ -37,10 +40,10 @@ export interface OwnerMessagesOfJob {
 
 export const isRefusalOf = (
   hold: LineageHold,
-  { threadId, turnRunIds, atMs, text }: OwnerMessage,
+  { threadId, turnRunIds, sentAtMs, text }: OwnerMessage,
 ): boolean =>
   threadId === hold.originBotThreadId &&
-  (turnRunIds.includes(hold.originRunId) || atMs === hold.grantedAtMs) &&
+  (turnRunIds.includes(hold.originRunId) || sentAtMs === hold.grantedAtMs) &&
   ownerMessageWithholdsMerge(text);
 
 export interface OwnerDecision {
@@ -62,19 +65,25 @@ export const decideByOwnerAnswers = (
   if (unanswered.length > 0) return { unanswered, holds: [], elsewhere: [] };
 
   let holds: Array<OwnerMessage> = [];
+  let heldBeforeTheYes: Array<OwnerMessage> = [];
   let allows: OwnerMessage | undefined;
   const elsewhere: Array<OwnerMessage> = [];
   for (const message of messages) {
     const { means, job } = answerTo.get(message.id)!;
     const refuses = ownerMessageWithholdsMerge(message.text);
-    const isElsewhere =
-      means === "otherJob" && (!refuses || (job !== undefined && isOtherJob(job)));
+    const isKnownElsewhere = means === "otherJob" && job !== undefined && isOtherJob(job);
+    const isElsewhere = isKnownElsewhere || (means === "otherJob" && !refuses);
     const isAllowed = means === "allows" && ownerMessageMayAllowMerge(message.text);
+    if (allows?.isCardAnswer === true && !isKnownElsewhere && nukoTakesBack(message)) {
+      holds = heldBeforeTheYes;
+      allows = undefined;
+    }
     if (isElsewhere) elsewhere.push(message);
     else if (means === "holds" || (refuses && !isAllowed)) {
       holds.push(message);
       allows = undefined;
     } else if (isAllowed && holds.every(({ atMs }) => atMs < message.atMs)) {
+      heldBeforeTheYes = holds;
       holds = [];
       allows = message;
     }

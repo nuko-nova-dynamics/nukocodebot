@@ -167,6 +167,7 @@ export const makeHoldWorld = () => {
     const bot = shells.get(harbor)!;
     if (launching) {
       shells.set(worker, shellOf(worker, title, null));
+      openWork.shells.set(worker, shells.get(worker) as never);
       yield* nukoPropagateRuleBundleAroundLaunch(
         bot as never,
         worker,
@@ -179,7 +180,9 @@ export const makeHoldWorld = () => {
     const runId = (whileItRuns && workerRun.get(worker)) || RunId.make(`run-${worker}-${atMs}`);
     workerRun.set(worker, runId);
     openWork.runs.set(`${worker}:${runId}`, {
-      ordinal: launching || whileItRuns ? 1 : 2,
+      ordinal:
+        openWork.runs.get(`${worker}:${runId}`)?.ordinal ??
+        1 + [...openWork.runs.keys()].filter((key) => key.startsWith(`${worker}:`)).length,
       status: "running",
     });
     const startedIn = bot.activeRunId === null ? null : continues.get(bot.activeRunId);

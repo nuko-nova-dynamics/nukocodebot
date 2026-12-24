@@ -16,13 +16,15 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { NukoAskSourceHolder } from "../botChat/askSource.ts";
+import { nukoAnswerCountsNext } from "../answersOwnTurn.ts";
 import {
   holdsOfGrant,
   type LineageHold,
   type LineageTaskGrant,
   ownerMessageWithholdsMerge,
+  quoteHold,
 } from "../constitution/lineage.ts";
-import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
+import { nukoCardGrantFor, nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
@@ -315,6 +317,11 @@ const isCallerChief = Effect.fn("Nuko.isMergeCheckCallerChief")(function* (
 
 const MAX_LEAD_HOPS = 4;
 
+const cardGrantFor = (callerId: ThreadId, pullRequestUrl: string) =>
+  nukoCardGrantFor(callerId, pullRequestUrl, (ownerText) =>
+    ownerTurnMatchesPullRequest(ownerText, pullRequestUrl),
+  );
+
 const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (input: {
   readonly pullRequestUrl: string;
   readonly workerThreadId?: ThreadId | undefined;
@@ -333,7 +340,10 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
     grant?.mergeWithheld === true && !holdsOfGrant(grant).every(input.isSettled);
 
   // 1. Active Bot turn started by the owner: an explicit hold always wins immediately.
-  const activeDerived = yield* nukoDeriveBotTurnTaskGrant(callerId);
+  const fromTurn = yield* nukoDeriveBotTurnTaskGrant(callerId);
+  const fromCard =
+    fromTurn === undefined ? yield* cardGrantFor(callerId, input.pullRequestUrl) : undefined;
+  const activeDerived = fromTurn ?? (fromCard === "counts next" ? undefined : fromCard);
   const activeTurnGrant = activeDerived?.grant;
 
   // 2. Canonical PR binding (and OpenWork lookup) checked FIRST so an unrelated workerThreadId
@@ -555,6 +565,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       kind: "owner",
       allowedBaseBranches: activeDerived.grant.allowedBaseBranches,
       grantedAtMs: activeDerived.grant.grantedAtMs,
+      saidNow: activeDerived.ownerText,
     };
   }
   return undefined;
@@ -774,17 +785,27 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     ...(hasNoOrderLeft ? [orderedElsewhere()] : []),
   ];
   const toFix = [...answer, ...(gate.toFix ?? [])];
-  const jobUnknown = gate.autoMerge && !ofJob.isJobKnown ? [whichJob()] : [];
+  const saidNow = taskGrant?.kind === "owner" ? taskGrant.saidNow : undefined;
+  const jobUnknown =
+    gate.autoMerge && !ofJob.isJobKnown && saidNow === undefined ? [whichJob()] : [];
   const autoMerge = gate.autoMerge && answer.length === 0 && jobUnknown.length === 0;
   const quoted = (messages: typeof restsOn) =>
     messages.map((message) => holdReason(showOwnerMessage(message))).join(" ");
   const refusedElsewhere = said.elsewhere.filter(({ text }) => ownerMessageWithholdsMerge(text));
   const quotes = [
     ...(restsOn.length === 0 ? [] : [`It rests on this: ${quoted(restsOn)}`]),
+    ...(restsOn.length > 0 || saidNow === undefined
+      ? []
+      : [`It rests on this turn's words: "${quoteHold(saidNow)}"`]),
     ...(refusedElsewhere.length === 0
       ? []
       : [`You read this as another job's: ${quoted(refusedElsewhere)}`]),
   ];
+  const answerCountsNext =
+    callerId !== undefined &&
+    (!gate.autoMerge || jobUnknown.length > 0) &&
+    taskGrant?.kind !== "withheld" &&
+    (yield* cardGrantFor(callerId, facts.url || input.pullRequestUrl)) === "counts next";
   return {
     pullRequest: {
       url: facts.url || input.pullRequestUrl,
@@ -826,7 +847,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
         ) + quotes.map((quote) => ` ${quote}`).join("")
       : toFix.length > 0
         ? fixFirst()
-        : waitsForOwner(),
+        : answerCountsNext
+          ? nukoAnswerCountsNext()
+          : waitsForOwner(),
   };
 });
 

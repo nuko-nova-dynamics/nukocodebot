@@ -47,6 +47,7 @@ export type MergeTaskGrant =
       readonly kind: "owner";
       readonly allowedBaseBranches?: ReadonlyArray<string> | undefined;
       readonly grantedAtMs?: number | undefined;
+      readonly saidNow?: string | undefined;
     }
   | { readonly kind: "chief" }
   | { readonly kind: "bugfix" }

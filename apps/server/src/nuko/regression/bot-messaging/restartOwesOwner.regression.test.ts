@@ -108,4 +108,55 @@ describe("an owner message a restart left without an answer", () => {
       Story.projection(bot, (projection) => assert.include(noticesInTheChat(projection)[0], FIRST)),
     ),
   );
+
+  // Regression for 1d2ced608a
+  it.effect.each([
+    { asked: "drew no card", output: { next: "No longer pending." }, notices: 1 },
+    {
+      asked: "drew a card",
+      output: {
+        next: "The card is in your chat.",
+        nukoChat: {
+          kind: "question",
+          questionId: "question-1",
+          question: "Monthly or yearly?",
+          options: [{ label: "Monthly" }, { label: "Yearly" }],
+        },
+      },
+      notices: 0,
+    },
+  ])("1d2ced608a counts a question to the owner only when it $asked", ({ output, notices }) =>
+    story("owes-question")(
+      ...ownerAsks,
+      ...restarts,
+      ...Story.turnStarts(bot, /Continue where you left off/),
+      Story.emit(
+        Provider.toolCompleted(bot, {
+          toolName: "mcp__t3-code__t3_bot_ask",
+          input: { question: "Monthly or yearly?" },
+          output: { structuredContent: output },
+        }),
+      ),
+      ends,
+      Story.projection(bot, (projection) => assert.lengthOf(noticesInTheChat(projection), notices)),
+    ),
+  );
+
+  // Regression for 1d2ced608a
+  it.effect("1d2ced608a stays open when only text sent during the turn came before the cut", () =>
+    story("owes-async")(
+      ...ownerAsks,
+      Story.emit(
+        Provider.assistantMessage(bot, "Looking at the plans.", {
+          phase: "final_answer",
+          delivery: "async",
+        }),
+      ),
+      ...restarts,
+      ...Story.turnStarts(bot, /cheaper\?/su),
+      answers("The small plan."),
+      ends,
+      Story.projection(bot, (projection) => assert.deepEqual(noticesInTheChat(projection), [])),
+    ),
+  );
 });

@@ -127,6 +127,7 @@ export const makeRoutineWorld = () => {
   let failProjectRead = false;
   /** When set, every launch fails creating its thread with this cause. */
   let launchFailure: unknown = null;
+  let launchHold: Promise<void> | null = null;
   let launchesHang = false;
   const threadShellFaults = new Map<ThreadId, { limit: number; used: number }>();
 
@@ -231,7 +232,9 @@ export const makeRoutineWorld = () => {
           );
         }
         if (launchesHang) return Effect.never;
-        return Effect.sync(() => launchSync(input));
+        const launch = Effect.sync(() => launchSync(input));
+        const hold = launchHold;
+        return hold === null ? launch : Effect.promise(() => hold).pipe(Effect.andThen(launch));
       }),
     isNonGitProject: () => Effect.succeed(false),
   });
@@ -534,6 +537,16 @@ export const makeRoutineWorld = () => {
     },
     failLaunches: (cause: unknown) => {
       launchFailure = cause;
+    },
+    holdLaunches: () => {
+      let release = () => {};
+      launchHold = new Promise((resolve) => {
+        release = () => {
+          launchHold = null;
+          resolve();
+        };
+      });
+      return release;
     },
     hangLaunches: (hang: boolean) => {
       launchesHang = hang;
