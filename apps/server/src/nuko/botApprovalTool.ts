@@ -1344,13 +1344,19 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
       });
     }
   }
-  // A question closes only once its request ended. While that waits, the question keeps it the
-  // owner's, also when the worker has left this Bot.
+  // An open question keeps its request the owner's, also once the worker left this Bot, so only an
+  // ended request closes it. The wake closes it as it tells the Bot; this clears what a wake missed.
+  const missedBefore = (yield* DateTime.now).pipe(DateTime.subtractDuration("1 minute"));
   const ended = yield* Effect.filter(
     (config?.approvalQuestions ?? []).filter((question) => question.environmentId === undefined),
     (question) =>
       store.getRuntimeRequest(question.threadId, question.requestId).pipe(
-        Effect.map((request) => request?.status !== "pending"),
+        Effect.map(
+          (request) =>
+            request?.status !== "pending" &&
+            (request?.resolvedAt == null ||
+              DateTime.isLessThanOrEqualTo(request.resolvedAt, missedBefore)),
+        ),
         Effect.orElseSucceed(() => false),
       ),
   );

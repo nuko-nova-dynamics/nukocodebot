@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import * as Schema from "effect/Schema";
 
 import * as BotService from "../bots/BotService.ts";
@@ -70,6 +71,7 @@ const command = (
       status: "pending",
       responseCapability: { type: "live", providerSessionId: "session-1", supportsFeedback: true },
       createdAt: at,
+      resolvedAt: null,
     },
     item: {
       type: "approval_request",
@@ -497,7 +499,12 @@ it.effect("4. a question holds for the worker's next Bot, and closes only with i
     world.pending(workerId, [push], otherBotId);
     yield* world.asBot(nukoApprovalActions.list());
     expect(questionsOf(world)).toEqual([asked]);
-    world.pending(workerId, [command("req-next", "vp test run")], otherBotId);
+    const answered = { status: "resolved", resolvedAt: yield* DateTime.now };
+    const { request } = push;
+    world.pending(workerId, [{ ...push, request: { ...request, ...answered } }], otherBotId);
+    yield* world.asBot(nukoApprovalActions.list());
+    expect(questionsOf(world)).toEqual([asked]);
+    yield* TestClock.adjust("1 minute");
     yield* world.asBot(nukoApprovalActions.list());
     expect(questionsOf(world)).toEqual([]);
   }),
