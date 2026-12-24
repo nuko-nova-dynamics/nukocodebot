@@ -87,6 +87,7 @@ function pointer(type: string, values: PointerEventInit = {}) {
 
 function Harness(props: {
   readonly roster: NukoRoster<EnvironmentThreadShell>;
+  readonly whole?: NukoRoster<EnvironmentThreadShell>;
   readonly canEdit?: boolean;
   readonly speaking?: ReadonlySet<string>;
   readonly onDrop: (refs: ReadonlyArray<ThreadContextDropRef>) => void;
@@ -101,6 +102,7 @@ function Harness(props: {
       <div style={{ width: 140 }}>
         <NukoBotRoster
           roster={props.roster}
+          {...(props.whole === undefined ? {} : { whole: props.whole })}
           canEdit={props.canEdit ?? true}
           {...(props.speaking === undefined ? {} : { speaking: props.speaking })}
           render={{
@@ -163,6 +165,40 @@ describe("NukoBotRoster thread context drag", () => {
       <Harness roster={roster} speaking={new Set([bo!.key, di!.key])} onDrop={() => undefined} />,
     );
     expect(names()).toEqual(["Bo", "Cy", "Di"]);
+  });
+
+  it("keeps the place of a Bot that leads the list for now when another is moved", async () => {
+    const [ada, bo, cy] = ["Ada", "Bo", "Cy"].map((name) =>
+      makeEntry(makeBot(name.toLowerCase(), name)),
+    );
+    const rest = { pinned: [], sections: [], hidden: [] };
+    await using screen = await render(
+      <Harness
+        roster={{ ...rest, unassigned: [bo!, cy!] }}
+        whole={{ ...rest, unassigned: [ada!, bo!, cy!] }}
+        onDrop={() => undefined}
+      />,
+    );
+    mocks.moveBotThenUnpin.mockReset();
+    const middle = (name: string) => {
+      const rect = screen.getByRole("button", { name }).element().getBoundingClientRect();
+      return { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    };
+    const from = middle("Cy");
+    await act(() => {
+      screen
+        .getByRole("button", { name: "Cy" })
+        .element()
+        .dispatchEvent(pointer("pointerdown", from));
+      document.dispatchEvent(pointer("pointermove", { ...from, clientY: from.clientY - 12 }));
+    });
+    const over = middle("Bo");
+    await act(() => document.dispatchEvent(pointer("pointermove", over)));
+    await releaseAt({ x: over.clientX, y: over.clientY });
+    const edit = mocks.moveBotThenUnpin.mock.calls[0]![1];
+    const now = "2026-12-24T00:00:00.000Z";
+    const before = { ...nukoEmptySidebarLayout(now), unassigned: [ada!.key, bo!.key, cy!.key] };
+    expect(edit(before, now).unassigned).toEqual([ada!.key, cy!.key, bo!.key]);
   });
 
   it("drops the same ScopedThreadRef payload as a thread row for a Bot row", async () => {

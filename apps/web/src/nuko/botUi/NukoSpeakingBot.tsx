@@ -21,9 +21,10 @@ interface BubbleProps {
   readonly awayFrom?: EnvironmentThreadShell | null;
 }
 
-function Bubble(props: BubbleProps & { readonly text: string; readonly others: string | null }) {
+function Bubble(props: BubbleProps & { readonly text: string; readonly more?: number }) {
   const gt = useGT();
   const awayFrom = props.awayFrom ?? null;
+  const more = props.more ?? 0;
   const small = props.nested === true || awayFrom !== null;
   return (
     <>
@@ -55,6 +56,11 @@ function Bubble(props: BubbleProps & { readonly text: string; readonly others: s
             small && (awayFrom === null ? "line-clamp-3" : "line-clamp-2"),
           )}
         >
+          {more === 0 ? null : (
+            <span aria-hidden className="float-end ms-1.5 font-normal text-sidebar-foreground/80">
+              {`+${more}`}
+            </span>
+          )}
           {awayFrom === null ? (
             <span className="me-1.5 inline-block max-w-20 truncate align-bottom font-normal text-sidebar-foreground/80">
               {props.bot.title}
@@ -62,7 +68,13 @@ function Bubble(props: BubbleProps & { readonly text: string; readonly others: s
           ) : null}
           <span className="sr-only">{gt`Needs you`}</span>
           <span>{props.text}</span>
-          {props.others === null ? null : <span className="sr-only">{props.others}</span>}
+          {more === 0 ? null : (
+            <span className="sr-only">
+              {gt({
+                context: "a Bot's row: how many further things it needs from the user",
+              })`and ${{ count: more }} more`}
+            </span>
+          )}
         </span>
       </SharedTooltipTrigger>
     </>
@@ -70,25 +82,11 @@ function Bubble(props: BubbleProps & { readonly text: string; readonly others: s
 }
 
 export function NukoAskingBot(props: BubbleProps & { readonly ask: BotAsk }) {
-  const gt = useGT();
   const { ask, ...bubble } = props;
-  const statement = useAskLine(ask.first);
-  return (
-    <Bubble
-      {...bubble}
-      text={statement}
-      others={
-        ask.more === 0
-          ? null
-          : gt({
-              context: "a Bot's row: how many further things it needs from the user",
-            })`and ${{ count: ask.more }} more`
-      }
-    />
-  );
+  return <Bubble {...bubble} text={useAskLine(ask.first)} more={ask.more} />;
 }
 
 export function NukoStoppedBot(props: BubbleProps) {
   const gt = useGT();
-  return <Bubble {...props} text={gt`Stopped. Open its chat to see what failed.`} others={null} />;
+  return <Bubble {...props} text={gt`Stopped. Open its chat to see what failed.`} />;
 }

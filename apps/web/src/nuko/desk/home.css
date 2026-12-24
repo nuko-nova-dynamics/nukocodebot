@@ -117,6 +117,10 @@ button[data-nuko-option][data-recommended]:hover {
   background-color: color-mix(in srgb, var(--sidebar-foreground) 14%, transparent);
 }
 
+.dark [data-nuko-speaking] {
+  background-color: color-mix(in srgb, var(--sidebar-foreground) 24%, transparent);
+}
+
 :root[data-nuko-glass]:not(.dark) [data-nuko-speaking] {
   background-color: rgb(255 255 255 / 75%);
 }
