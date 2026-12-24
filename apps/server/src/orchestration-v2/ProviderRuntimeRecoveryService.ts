@@ -217,7 +217,7 @@ export const make = Effect.gen(function* () {
   const rewindUnacceptedRuns = Effect.fn("ProviderRuntimeRecoveryService.rewindUnacceptedRuns")(
     function* (
       projection: ProjectionStore.ProjectionRuntimeRecoveryState,
-      continueAfterRestart: boolean,
+      continueAfterRestart: boolean, // nuko:
     ) {
       const runIdByAttempt = new Map(
         projection.runs.flatMap((run) =>
@@ -288,7 +288,7 @@ export const make = Effect.gen(function* () {
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
     ) {
       const now = yield* DateTime.now;
-      const projection = yield* rewindUnacceptedRuns(stored, continueAfterRestart);
+      const projection = yield* rewindUnacceptedRuns(stored, continueAfterRestart); // nuko:
       let runs = [] as Array<OrchestrationV2ThreadProjection["runs"][number]>;
       for (const run of nonterminalRuns(projection)) {
         if (run.status === "waiting") {
@@ -1015,7 +1015,7 @@ export const make = Effect.gen(function* () {
         });
       }
       const recoveredNonterminalRunIds = new Set(
-        [...runs, ...nukoStoppedTurns].map((run) => run.id),
+        [...runs, ...nukoStoppedTurns].map((run) => run.id), // nuko:
       );
       // Past this point nothing belongs to a run this pass cut: the rest ends leftover state.
       const cutRunEventCount = events.length;
@@ -1465,7 +1465,7 @@ export const make = Effect.gen(function* () {
           )
             return;
           const run = restartContinuationRun(
-            yield* rewindUnacceptedRuns(projection, true),
+            yield* rewindUnacceptedRuns(projection, true), // nuko:
             yield* DateTime.now,
           );
           if (!run) return;
