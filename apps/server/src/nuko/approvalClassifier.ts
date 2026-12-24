@@ -311,6 +311,24 @@ function sendsData(program: string, words: ReadonlyArray<string>) {
   );
 }
 
+const SHARED_BRANCH =
+  /^(?:refs\/heads\/)?(?:main|master|trunk|develop|development|staging|production|release(?:[/-].+)?)$/u;
+
+function rewritesSharedBranch(program: string, words: ReadonlyArray<string>) {
+  const push = program === "git" ? words.indexOf("push") : -1;
+  if (push === -1) return false;
+  const args = words.slice(push + 1);
+  if (args.includes("--mirror")) return true;
+  const forced = args.some((word) =>
+    /^(?:--force(?:-with-lease(?:=.*)?)?|-[A-Za-z]*f[A-Za-z]*)$/u.test(word),
+  );
+  return args.some(
+    (word) =>
+      (forced || word.startsWith("+")) &&
+      SHARED_BRANCH.test(word.replace(/^\+/u, "").split(":").at(-1)!),
+  );
+}
+
 // Short options can attach an absolute path. A relative path with a slash can be ambiguous
 // with a cluster of short flags, so require a known form before treating it as a path.
 function optionPath(program: string, word: string) {
@@ -460,6 +478,8 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
           words.some((word) => /^-c|^--(?:config-env|exec-path)(?:=|$)/u.test(word)))
       )
         return ownerOnly("It can run code the server cannot check.");
+      if (rewritesSharedBranch(program, words))
+        return ownerOnly("It rewrites the history of a shared branch.");
       // In a plain `git push <remote> <branch>`, branch names are refs, not file operands.
       const plainGitPush =
         program === "git" &&
