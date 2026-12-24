@@ -76,8 +76,9 @@ export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(funct
   sql: SqlClient,
   threads: Threads,
 ) {
-  const now = yield* Clock.currentTimeMillis;
-  const since = DateTime.formatIso(DateTime.makeUnsafe(now - TOLD_FOR_MS));
+  const since = DateTime.formatIso(
+    DateTime.makeUnsafe((yield* Clock.currentTimeMillis) - TOLD_FOR_MS),
+  );
   const failed = yield* sql<{
     readonly effect_id: string;
     readonly thread_id: string;
@@ -97,13 +98,13 @@ export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(funct
   for (const { effect_id, thread_id, run_id, completed_at, last_error } of failed) {
     const botThreadId = ThreadId.make(thread_id);
     const runId = RunId.make(run_id);
-    if (now - Date.parse(completed_at) >= RETRIED_FOR_MS) {
-      const who = NOT_REACHED.exec(last_error ?? "")?.[1] ?? "those who asked";
+    const who = NOT_REACHED.exec(last_error ?? "")?.[1] ?? "those who asked";
+    if ((yield* Clock.currentTimeMillis) - Date.parse(completed_at) >= RETRIED_FOR_MS) {
       yield* tellBot(
         threads,
         botThreadId,
         run_id,
-        `sending the answer of your run ${runId} to ${who} failed for 15 minutes. Answers of that run to linked machines are sent separately and are not meant here.`,
+        `sending the answer of your run ${runId} to ${who} failed for 15 minutes. Answers of that run that already wait for a linked machine are sent separately.`,
       );
       continue;
     }
@@ -118,7 +119,7 @@ export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(funct
     const error = Cause.squash(sent.cause);
     yield* sql`
       UPDATE orchestration_v2_effect_outbox
-      SET last_error = ${isNotDelivered(error) ? error.message : nukoErrorReason(error)}
+      SET last_error = ${isNotDelivered(error) ? error.message : `The answer did not reach ${who} (${nukoErrorReason(error)}).`}
       WHERE effect_id = ${effect_id} AND status = 'failed'
     `;
   }
