@@ -131,6 +131,15 @@ export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(functi
       welcome_back_pending INTEGER NOT NULL DEFAULT 0
     )
   `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_routine_kept_events (
+      occurrence_id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      received_at TEXT NOT NULL,
+      run_id TEXT
+    )
+  `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_task ON nuko_routine_runs (task_id, started_at)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_thread ON nuko_routine_runs (thread_id)`;
 });

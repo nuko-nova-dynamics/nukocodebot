@@ -359,6 +359,11 @@ export class ScheduledTaskService extends Context.Service<
     readonly triggerWebhook: (
       request: WebhookTriggerRequest,
     ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>;
+    // nuko: a webhook run for events its routine kept, if `mayRun` holds once no delivery runs.
+    readonly nukoRunWaitingEvents?: <E>(
+      id: ScheduledTaskId,
+      mayRun: Effect.Effect<boolean, E>,
+    ) => Effect.Effect<void, ScheduledTaskError | E>;
   }
 >()("t3/scheduledTasks/ScheduledTaskService") {}
 
@@ -2965,6 +2970,25 @@ export const layer = Layer.effect(
       );
     });
 
+    // nuko: behind the same lock as deliveries, so none starts between `mayRun` and the run.
+    const nukoRunWaitingEvents: NonNullable<
+      ScheduledTaskService["Service"]["nukoRunWaitingEvents"]
+    > = (id, mayRun) =>
+      webhookPermit(id).pipe(
+        Effect.flatMap((permit) =>
+          Effect.gen(function* () {
+            const task = yield* findTask(id);
+            if (task?.enabled !== true || !(yield* mayRun)) return;
+            const key = yield* random
+              .uuidV4()
+              .pipe(
+                Effect.mapError((cause) => taskError("Could not generate delivery id.", { cause })),
+              );
+            yield* runWebhookDelivery(task, `delivery:nuko-kept:${key}`, task.prompt);
+          }).pipe(permit.withPermits(1)),
+        ),
+      );
+
     // Delivery attributes belong to the enclosing triggerWebhook span.
     const observeDelivery = Effect.fnUntraced(function* (
       request: WebhookTriggerRequest,
@@ -3571,6 +3595,7 @@ export const layer = Layer.effect(
       listWebhookDeliveries,
       getWebhookDelivery,
       triggerWebhook,
+      nukoRunWaitingEvents, // nuko:
     });
   }),
 );

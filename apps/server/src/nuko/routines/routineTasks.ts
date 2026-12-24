@@ -100,7 +100,6 @@ import {
   lastStartedAt,
   markOccurrence,
   launchFailureReason,
-  type Occurrence,
   recordLaunchFailure,
   resetRoutineFailures,
   type RoutineOwnerRow,
@@ -121,9 +120,13 @@ import {
 } from "../voice/check.ts";
 import { nukoReadVoice } from "../voice/store.ts";
 import { isRenderedForKnownOwner, renderOwnerText } from "../owner.ts";
-
-// A launch claimed this long ago that never reached a worker died with its server.
-const STALE_LAUNCH_MS = 10 * 60_000;
+import {
+  isRunForWaitingEvents,
+  keepEvent,
+  stillRunning,
+  takenEventsText,
+  takeWaitingEvents,
+} from "./keptEvents.ts";
 
 /** Upstream fires a webhook run with command `scheduled-task:<task>:webhook:<delivery>`. */
 const isWebhookFire = (commandId: string) => commandId.includes(":webhook:");
@@ -418,21 +421,6 @@ export const routineLaunches = Layer.effect(
       return null;
     });
 
-    /** A run still in progress, judged by its worker's turn, not only by the row. */
-    const stillRunning = Effect.fn("RoutineLaunch.stillRunning")(function* (
-      occurrence: Occurrence,
-      nowMs: number,
-    ) {
-      if (occurrence.threadId === null || occurrence.state === "launching") {
-        return nowMs - Date.parse(occurrence.startedAt) < STALE_LAUNCH_MS;
-      }
-      const { runs } = yield* threads
-        .getThreadRecords(occurrence.threadId, ["runs"])
-        .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-      const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
-      return run === undefined || !ThreadManagementService.isTerminalRunStatus(run.status);
-    });
-
     const skip = Effect.fn("RoutineLaunch.skip")(function* (
       input: ThreadLaunchService.ThreadLaunchInput,
       owner: RoutineOwnerRow,
@@ -637,7 +625,7 @@ export const routineLaunches = Layer.effect(
           ? yield* briefText(modelSelection)
           : voice
             ? yield* voiceText(modelSelection, preloadedVoice?.replies)
-            : catchUpRunText(prompt);
+            : catchUpRunText((yield* takenEventsText(sql, input.commandId)) ?? prompt);
         const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },
           {
@@ -767,10 +755,20 @@ export const routineLaunches = Layer.effect(
         yield* PubSub.publish(events.ownersChanged, undefined);
         return yield* skip(input, owner, startedAt, problem);
       }
+      const kept =
+        isRunForWaitingEvents(input.commandId) ||
+        (isWebhookFire(input.commandId) &&
+          (yield* keepEvent(sql, {
+            occurrenceId: input.commandId,
+            taskId,
+            text: message.text,
+            receivedAt: startedAt,
+          })));
+      const waits = kept ? " Its event waits for the next run." : "";
       const active = yield* activeOccurrences(sql, taskId);
       for (const occurrence of active) {
-        if (yield* stillRunning(occurrence, nowMs)) {
-          const reason = "The last run was still working.";
+        if (yield* stillRunning(threads, occurrence, nowMs)) {
+          const reason = `The last run was still working.${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
         }
@@ -779,10 +777,11 @@ export const routineLaunches = Layer.effect(
       if (isWebhookFire(input.commandId) && everyMs > 0) {
         const last = yield* lastStartedAt(sql, taskId);
         if (last !== null && nowMs - Date.parse(last) < everyMs) {
-          const reason =
+          const limit =
             everyMs >= ROUTINE_UNAPPROVED_MIN_INTERVAL_MS
               ? "It ran less than an hour ago. A webhook routine runs at most hourly unless the user allows more."
               : `It ran less than ${Math.round(everyMs / 60_000)} minutes ago, the fastest rate the user allowed.`;
+          const reason = `${limit}${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
         }
@@ -1058,6 +1057,7 @@ export const routineLaunches = Layer.effect(
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
         memoryTools: owner.memoryTools && !brief && !voice && owner.kind !== "dream",
       });
+      if (kept) yield* takeWaitingEvents(sql, taskId, input.commandId);
       yield* PubSub.publish(events.changed, undefined);
       return yield* routine(
         threadId,
