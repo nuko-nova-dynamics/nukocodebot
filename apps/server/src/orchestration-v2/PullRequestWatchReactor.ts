@@ -287,7 +287,7 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.awaitingBaseline === right.awaitingBaseline &&
     left.checksAwaitedSince === right.checksAwaitedSince &&
     left.checksPending === right.checksPending &&
-    (left.nukoReviewRunningOn ?? null) === (right.nukoReviewRunningOn ?? null) &&
+    (left.nukoReviewRunningOn ?? null) === (right.nukoReviewRunningOn ?? null) && // nuko:
     (left.nukoHeldPass?.since ?? null) === (right.nukoHeldPass?.since ?? null) &&
     left.until === right.until
   );
