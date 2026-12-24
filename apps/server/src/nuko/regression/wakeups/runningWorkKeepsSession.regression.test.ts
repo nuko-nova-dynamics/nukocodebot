@@ -168,6 +168,34 @@ it.effect("#329 a crash of the agent takes its detached command, and each thread
 );
 
 // Regression for #329
+it.effect(
+  "#329 a crash is told once with everything it took, also when storing it fails first",
+  () =>
+    withDatabase((dbPath) => {
+      const detached = new Map<ThreadId, ReadonlyArray<string>>();
+      const crashed = new Set<ThreadId>();
+      return withWorkServer({ dbPath, restarted: false, detached, crashed }, (server) =>
+        Effect.gen(function* () {
+          yield* server.startLead;
+          const { workerId } = yield* server.delegate;
+          detached.set(workerId, ["bash eval-run.sh"]);
+          yield* server.leaveRunning(workerId, ["count votes"]);
+          yield* server.finishTurn(workerId);
+          yield* server.finishTurn(leadId);
+          crashed.add(workerId);
+          yield* server.crashWhileWritesFail(workerId);
+          for (const threadId of [workerId, leadId]) {
+            const told = yield* server.told(threadId);
+            assert.strictEqual(told.length, 1, threadId);
+            assert.include(told[0], "bash eval-run.sh");
+            assert.include(told[0], "count votes");
+          }
+        }),
+      );
+    }),
+);
+
+// Regression for #329
 it.effect("#329 a shared thread that does not unload keeps its commands listed, not lost", () =>
   withDatabase((dbPath) =>
     withWorkServer({ dbPath, restarted: false, process: "shared and stuck" }, (server) =>

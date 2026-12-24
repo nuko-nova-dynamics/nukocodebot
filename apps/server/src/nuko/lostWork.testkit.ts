@@ -49,6 +49,7 @@ interface LiveTurn {
   readonly finish: Effect.Effect<void>;
   readonly interrupt: Effect.Effect<void>;
   readonly fail: Effect.Effect<void>;
+  readonly crash: Effect.Effect<void>;
   readonly runCommands: (commands: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
@@ -228,6 +229,20 @@ function makeAdapter(kind: ProcessKind, refusals: Queue.Queue<string>) {
                   active.delete(input.threadId);
                   return turnEvents(input, "interrupted");
                 }),
+                crash: Effect.suspend(() => {
+                  const tasks = (running.get(input.threadId) ?? []).map((description) => ({
+                    taskId: `task:${description}`,
+                    kind: "command" as const,
+                    description,
+                  }));
+                  return Queue.offer(events, {
+                    type: "background_work.lost",
+                    driver,
+                    threadId: input.threadId,
+                    providerThreadId: input.providerThread.id,
+                    tasks,
+                  }).pipe(Effect.andThen(turns.get(input.threadId)!.runCommands([])));
+                }),
                 runCommands: (commands) =>
                   Effect.gen(function* () {
                     running.set(input.threadId, commands);
@@ -351,7 +366,11 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
   const commandId = () => CommandId.make(`command:lost-work:${process}:${(commands += 1)}`);
   const after = (
     threadId: ThreadId,
-    event: "run.updated" | "provider-thread.updated" | "provider-session.updated",
+    event:
+      | "run.updated"
+      | "provider-thread.updated"
+      | "provider-session.updated"
+      | "turn-item.updated",
     during: Effect.Effect<void>,
   ) =>
     Effect.gen(function* () {
@@ -426,6 +445,18 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
     drain,
     leaveRunning: (threadId: ThreadId, running: ReadonlyArray<string>) =>
       after(threadId, "provider-thread.updated", turns.get(threadId)!.runCommands(running)),
+    crashWhileWritesFail: (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TRIGGER refuse_loss BEFORE INSERT ON orchestration_events
+          WHEN NEW.event_type = 'run.background-work-cancelled'
+          BEGIN SELECT RAISE(ABORT, 'refused'); END
+        `;
+        yield* after(threadId, "provider-thread.updated", turns.get(threadId)!.crash);
+        yield* sql`DROP TRIGGER refuse_loss`;
+        yield* after(threadId, "turn-item.updated", TestClock.adjust("2 seconds"));
+        yield* drain;
+      }),
     finishTurn: (threadId: ThreadId) =>
       after(threadId, "run.updated", turns.get(threadId)!.finish).pipe(
         Effect.andThen(worker.drain()),

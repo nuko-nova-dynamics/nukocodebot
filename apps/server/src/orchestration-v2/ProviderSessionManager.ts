@@ -4191,27 +4191,15 @@ export const layerWithOptions = (
             }
             // A query process can exit under a live session, after the run's last event.
             if (nativeEvent.type === "background_work.lost") {
+              // nuko: one notice for both kinds, tried again until it is stored.
               return takeDetachedCommands(entry, nativeEvent.threadId).pipe(
                 Effect.flatMap((detached) =>
-                  writeReleasedWorkNote({
-                    threadId: nativeEvent.threadId,
-                    providerSessionId: entry.runtime.providerSessionId,
-                    providerThreadId: nativeEvent.providerThreadId,
-                    lostTasks: [...nativeEvent.tasks, ...detached], // nuko: one notice for both
-                    lostItems: [],
-                    reason: "runtime_error", // nuko:
-                    detail: undefined,
-                  }),
+                  recordCrashedCommands(entry, nativeEvent.threadId, nativeEvent.providerThreadId, [
+                    ...nativeEvent.tasks,
+                    ...detached,
+                  ]),
                 ),
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterEventStreamError({
-                      driver: entry.runtime.driver,
-                      providerSessionId: entry.runtime.providerSessionId,
-                      raisedByT3: true,
-                      cause,
-                    }),
-                ),
+                Effect.uninterruptible,
               );
             }
             // nuko: a Bot keeps its servers' reports, to show and to leave out a crashing one.
