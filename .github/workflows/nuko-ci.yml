@@ -12,8 +12,9 @@
 # The full tests run in upstream's ci.yml, on every PR and on main. Its `Check` job passes only when
 # every job there passed or was not needed, and .github/nuko-merge.json holds a merge without it.
 #
-# Runners: GitHub-hosted ubuntu-latest, as the runner's non-root user with the image's git. Run as
-# root in a container, the suite's ownership and git checks fail.
+# Runners: the label in the repository variable NUKO_CI_RUNS_ON, here and in ci.yml's Linux jobs.
+# Unset, or for a pull request from a fork, GitHub-hosted ubuntu-latest. Jobs run as a non-root user
+# with the image's git: as root in a container, the suite's ownership and git checks fail.
 name: Nuko CI
 
 on:
@@ -44,7 +45,7 @@ jobs:
     name: lint
     # A draft cannot merge; ready_for_review starts its run.
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }}
     # A normal PR takes a few minutes. A catch-up changes thousands of files: #312 measured 65
     # minutes for 5,885, of which the tests took 59.
     timeout-minutes: 100
@@ -103,7 +104,7 @@ jobs:
   regression-suite:
     name: nuko/regression-suite
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
