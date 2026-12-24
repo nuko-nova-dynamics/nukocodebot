@@ -145,7 +145,7 @@ const readPrivate = Effect.fn("DayReview.readPrivate")(function* (
     inPrivateTurn: (at: number, lateMs = 0) =>
       turns.some(({ from, to }) => from <= at && at <= to + lateMs),
     repeats: [repeatsOf(secrets)],
-    chatsUnread: false,
+    chatsReadSince: -Infinity,
   };
 });
 
@@ -159,7 +159,7 @@ export interface PrivateThreads {
   readonly hiddenBy: (thread: ReviewedThread) => HiddenBy | null;
   readonly onLinkedMachine: (
     said: ReadonlyArray<SaidMessage>,
-    chatsUnread?: boolean,
+    chatsReadSince?: number,
   ) => PrivateThreads;
 }
 
@@ -169,14 +169,14 @@ const judge = (known: Effect.Success<ReturnType<typeof readPrivate>>): PrivateTh
     if (said === null || read.length < said.length) return "unread";
     if (read.some(({ byOwner, text }) => byOwner && isKeptPrivate(text))) return "own_words";
     const received = read.filter(({ fromAgent }) => fromAgent).map(({ at }) => at);
-    if (known.chatsUnread && received.length > 0) return "unread";
+    if (received.some((at) => at < known.chatsReadSince)) return "unread";
     if ([createdAt, ...received].some((at) => known.inPrivateTurn(at))) return "private_time";
     const all = [...texts, ...read.map(({ text }) => text)];
     if (read.some(known.isWithheld) || all.some((text) => isClaimForgotten(known.rules, text)))
       return "forgotten";
     return all.some((text) => isRepeated(known.repeats, text)) ? "repeated" : null;
   },
-  onLinkedMachine: (said, chatsUnread = false) => {
+  onLinkedMachine: (said, chatsReadSince = -Infinity) => {
     const secrets = said.filter(known.isPrivate);
     return judge({
       ...known,
@@ -187,7 +187,7 @@ const judge = (known: Effect.Success<ReturnType<typeof readPrivate>>): PrivateTh
             turnEnd !== undefined && from <= at && at <= turnEnd + LINKED_LATE_MS,
         ),
       repeats: [...known.repeats, repeatsOf(secrets.map(({ text }) => text))],
-      chatsUnread,
+      chatsReadSince,
     });
   },
 });

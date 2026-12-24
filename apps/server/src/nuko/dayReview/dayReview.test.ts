@@ -1470,28 +1470,36 @@ describe("day review stage", () => {
     },
     peerItem("item:report", "The tank is booked."),
   ]);
-  const linkedBot = (readChat: LinkedReader["readChat"], archivedBot = false): LinkedReader => ({
+  const linkedBot = (
+    readChat: LinkedReader["readChat"],
+    where: "active" | "archived" | "archive unread" = "active",
+  ): LinkedReader => ({
     ...linkedTo(() => Effect.succeed(briefed)),
-    listThreads: (_environmentId, _cursor, archived = false) =>
-      Effect.succeed({
-        currentThreadId: null,
-        projectId: null,
-        threads: [
-          ...(archived ? [] : [peerThread]),
-          ...(archived === archivedBot
-            ? [{ ...peerThread, threadId: botChat, title: "Scout", nukoBot: true }]
-            : []),
-        ],
-        nextCursor: null,
-        total: 2,
-      }),
+    listThreads: (_environmentId, cursor, archived = false) => {
+      const bot = { ...peerThread, threadId: botChat, title: "Scout", nukoBot: true };
+      const page = (threads: ReadonlyArray<OrchestratorMcpThreadListItem>, next: number | null) =>
+        Effect.succeed({
+          currentThreadId: null,
+          projectId: null,
+          threads,
+          nextCursor: next,
+          total: threads.length,
+        });
+      if (!archived) return page(where === "active" ? [peerThread, bot] : [peerThread], null);
+      if (where === "active") return page([], null);
+      if (cursor === 0) return page([{ ...peerThread, updatedAt: UNTIL }], 1);
+      return where === "archived"
+        ? page([bot], null)
+        : Effect.fail({ message: "the peer went away" });
+    },
     readChat,
   });
 
   it.effect.each([
     { chat: "holds the private words on an older page", shown: false },
     { chat: "holds a private turn that the brief rewords", shown: false },
-    { chat: "was archived after the brief", shown: false },
+    { chat: "is on the second page of the archive", shown: false },
+    { chat: "may be in an archive that cannot be read", shown: false },
     { chat: "cannot be read", shown: false },
     { chat: "stops before its older page", shown: false },
     { chat: "holds the private words from three weeks ago", shown: true },
@@ -1501,29 +1509,36 @@ describe("day review stage", () => {
     ({ chat, shown }) =>
       Effect.gen(function* () {
         const prompts = yield* promptsWith(
-          linkedBot((_environmentId, threadId, before) => {
-            assert.strictEqual(threadId, botChat);
-            if (
-              chat === "cannot be read" ||
-              (chat === "stops before its older page" && before === 40)
-            )
-              return Effect.fail({ message: "the peer went away" });
-            if (before === undefined) return Effect.succeed(peerPage([ownerSaid("Thanks!")], 40));
-            return Effect.succeed(
-              peerPage([
-                chat === "holds nothing private"
-                  ? ownerSaid("What is on for today?")
-                  : chat === "holds a private turn that the brief rewords"
-                    ? ownerSaid("Keep this private: Mira needs the aquarium.")
-                    : ownerSaid(
-                        "Keep this private: book the zebrafish tank for Mira on Friday.",
-                        chat === "holds the private words from three weeks ago"
-                          ? "2026-11-18T12:00:00.000Z"
-                          : "2026-12-06T12:00:00.000Z",
-                      ),
-              ]),
-            );
-          }, chat === "was archived after the brief"),
+          linkedBot(
+            (_environmentId, threadId, before) => {
+              assert.strictEqual(threadId, botChat);
+              if (
+                chat === "cannot be read" ||
+                (chat === "stops before its older page" && before === 40)
+              )
+                return Effect.fail({ message: "the peer went away" });
+              if (before === undefined) return Effect.succeed(peerPage([ownerSaid("Thanks!")], 40));
+              return Effect.succeed(
+                peerPage([
+                  chat === "holds nothing private"
+                    ? ownerSaid("What is on for today?")
+                    : chat === "holds a private turn that the brief rewords"
+                      ? ownerSaid("Keep this private: Mira needs the aquarium.")
+                      : ownerSaid(
+                          "Keep this private: book the zebrafish tank for Mira on Friday.",
+                          chat === "holds the private words from three weeks ago"
+                            ? "2026-11-18T12:00:00.000Z"
+                            : "2026-12-06T12:00:00.000Z",
+                        ),
+                ]),
+              );
+            },
+            chat === "is on the second page of the archive"
+              ? "archived"
+              : chat === "may be in an archive that cannot be read"
+                ? "archive unread"
+                : "active",
+          ),
         );
         assert.strictEqual(prompts.includes("zebrafish"), shown);
         assert.notInclude(prompts, "Keep this private");

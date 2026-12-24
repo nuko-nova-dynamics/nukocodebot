@@ -750,7 +750,8 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       ),
     );
   let cursor: number | null = 0;
-  let listedAll = true;
+  let listedSince = Infinity;
+  const saidSinceMs = sinceMs - LOOKBACK_MS;
   for (let page = 0; page < LINKED_LIST_PAGES && cursor !== null; page += 1) {
     const pageResult: Option.Option<
       Result.Result<OrchestratorMcpThreadListResult, LinkedReadError>
@@ -767,7 +768,6 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
         } satisfies DayReviewMachine;
       }
       gap("older threads", capReached, true);
-      listedAll = false;
       cursor = null;
       break;
     }
@@ -776,18 +776,16 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
     if (result._tag === "Failure") {
       if (page === 0) return unreachable(failureText(result.failure));
       gap("older threads", `a thread list page failed: ${failureText(result.failure)}`);
-      listedAll = false;
       cursor = null;
       break;
     }
     listed.push(...result.success.threads);
     const oldest = Math.min(...result.success.threads.map((item) => Date.parse(item.updatedAt)));
-    cursor = oldest > sinceMs ? result.success.nextCursor : null;
+    cursor = oldest > saidSinceMs ? result.success.nextCursor : null;
+    listedSince = cursor === null ? -Infinity : oldest;
   }
-  if (cursor !== null) {
+  if (cursor !== null && listedSince > sinceMs)
     gap("older threads", `only the newest ${LINKED_LIST_PAGES} pages of threads were listed`);
-    listedAll = false;
-  }
   const inWindow = listed.filter((item) => {
     const updated = Date.parse(item.updatedAt);
     return item.nukoBot !== true && updated > sinceMs && updated <= untilMs;
@@ -825,7 +823,6 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       }),
     { concurrency: 4 },
   );
-  const saidSinceMs = sinceMs - LOOKBACK_MS;
   const readBotChat = Effect.fnUntraced(function* (threadId: string) {
     const items: Array<LinkedItem> = [];
     let before: number | undefined;
@@ -860,28 +857,31 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       before = earlierPosition;
     }
   });
-  const archived = yield* withinBudget(
-    reader.listThreads(link.environmentId, 0, true).pipe(Effect.option),
-  ).pipe(Effect.map(Option.flatten));
-  const archivedAll = Option.exists(
-    archived,
-    ({ threads, nextCursor }) =>
-      nextCursor === null || threads.some(({ updatedAt }) => Date.parse(updatedAt) <= sinceMs),
-  );
+  let archivedSince = Infinity;
+  let archiveCursor: number | null = 0;
+  for (let page = 0; page < LINKED_LIST_PAGES && archiveCursor !== null; page += 1) {
+    const read: Option.Option<OrchestratorMcpThreadListResult> = yield* withinBudget(
+      reader.listThreads(link.environmentId, archiveCursor, true).pipe(Effect.option),
+    ).pipe(Effect.map(Option.flatten));
+    if (Option.isNone(read)) break;
+    listed.push(...read.value.threads);
+    const oldest = Math.min(...read.value.threads.map((item) => Date.parse(item.updatedAt)));
+    archiveCursor = oldest > saidSinceMs ? read.value.nextCursor : null;
+    archivedSince = archiveCursor === null ? -Infinity : oldest;
+  }
   const chats = yield* Effect.forEach(
-    [
-      ...listed,
-      ...Option.match(archived, { onNone: () => [], onSome: ({ threads }) => threads }),
-    ].filter(({ nukoBot, updatedAt }) => nukoBot === true && Date.parse(updatedAt) > saidSinceMs),
+    listed.filter(
+      ({ nukoBot, updatedAt }) => nukoBot === true && Date.parse(updatedAt) > saidSinceMs,
+    ),
     ({ threadId }) => readBotChat(threadId),
     { concurrency: 4 },
   );
-  const chatsUnread = !listedAll || !archivedAll || chats.includes(null);
-  if (chatsUnread)
-    gap("Bot chats", "not all could be read, so threads an agent wrote to were left out");
+  const chatsReadSince = chats.includes(null) ? Infinity : Math.max(listedSince, archivedSince);
+  if (chatsReadSince > -Infinity)
+    gap("Bot chats", "not all could be read, so threads that may quote one were left out");
   const privateThreads = privateHere.onLinkedMachine(
     [...details.flatMap(({ read }) => read.said), ...chats.flatMap((said) => said ?? [])],
-    chatsUnread,
+    chatsReadSince,
   );
   const threads = details.map(({ item, start, end, read }) => {
     const firstUser = start?.items.find(
