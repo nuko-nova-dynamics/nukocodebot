@@ -51,7 +51,6 @@ import {
   type LineageHold,
   type LineageTaskGrant,
   mergeTaskGrants,
-  ownerMessageWithholdsMerge,
 } from "../constitution/lineage.ts";
 import {
   explainHolds as explainHoldsOf,
@@ -1899,20 +1898,13 @@ const make = Effect.gen(function* () {
             Effect.gen(function* () {
               const sentAtMs = DateTime.toEpochMillis(message.createdAt);
               const isCardAnswer = nukoIsQuestionAnswerMessage(message.id);
-              const answeredAtMs = isCardAnswer
-                ? yield* cardAnsweredAt(threadId, message)
-                : sentAtMs;
-              const atMs = ownerMessageWithholdsMerge(message.text)
-                ? sentAtMs
-                : (answeredAtMs ?? sentAtMs);
               return {
                 id: message.id,
                 threadId,
                 turnRunIds,
-                atMs,
                 sentAtMs,
+                tappedAtMs: isCardAnswer ? yield* cardAnsweredAt(threadId, message) : sentAtMs,
                 isCardAnswer,
-                isTimeKnown: answeredAtMs !== undefined,
                 text: message.text,
                 chat,
                 isPrivate: isPrivate(message) || turnRunIds.some((id) => privateRunIds.has(id)),
@@ -1926,7 +1918,7 @@ const make = Effect.gen(function* () {
         ...ours.map((job) => job.thread_id),
         ...origins.flatMap(({ threadIds }) => threadIds),
       ]);
-      const messages = chats.flat().toSorted((left, right) => left.atMs - right.atMs);
+      const messages = chats.flat().toSorted((left, right) => left.sentAtMs - right.sentAtMs);
       const startOf = (job: (typeof jobs)[number]) =>
         cameFrom(job.came_from_json)?.startedAtMs ?? ms(job.started_at);
       const orderedJobs = ours
@@ -1936,7 +1928,7 @@ const make = Effect.gen(function* () {
         const inChat = messages.filter(({ threadId }) => threadId === job.bot_thread_id);
         const first =
           inChat.find(({ turnRunIds }) => turnRunIds.some((id) => id === job.ordered_run_id)) ??
-          inChat.find(({ atMs }) => atMs <= startOf(job));
+          inChat.find(({ sentAtMs }) => sentAtMs <= startOf(job));
         return first === undefined
           ? []
           : inChat.filter(({ turnRunIds }) =>

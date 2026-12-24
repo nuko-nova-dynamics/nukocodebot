@@ -744,7 +744,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   if (said.holds.length > 0)
     taskGrant = {
       kind: "withheld",
-      grantedAtMs: said.holds.at(-1)!.atMs,
+      grantedAtMs: said.holds.at(-1)!.sentAtMs,
       holds:
         taskGrant?.kind === "withheld"
           ? (taskGrant.holds ?? []).filter((hold) => !isAnswered(hold))

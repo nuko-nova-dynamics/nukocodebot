@@ -23,10 +23,9 @@ export interface OwnerMessage {
   readonly id: MessageId;
   readonly threadId: ThreadId;
   readonly turnRunIds: ReadonlyArray<string>;
-  readonly atMs: number;
   readonly sentAtMs: number;
+  readonly tappedAtMs: number | undefined;
   readonly isCardAnswer: boolean;
-  readonly isTimeKnown: boolean;
   readonly text: string;
   readonly chat?: string | undefined;
   readonly isPrivate: boolean;
@@ -65,35 +64,60 @@ export const decideByOwnerAnswers = (
     : messages;
   if (unanswered.length > 0) return { unanswered, holds: [], elsewhere: [] };
 
+  const readings = messages
+    .map((message) => {
+      const { means, job } = answerTo.get(message.id)!;
+      const { sentAtMs, tappedAtMs, text } = message;
+      const refuses = ownerMessageWithholdsMerge(text);
+      const isKnownElsewhere = means === "otherJob" && job !== undefined && isOtherJob(job);
+      const isElsewhere = isKnownElsewhere || (means === "otherJob" && !refuses);
+      const latestMs = Math.max(sentAtMs, tappedAtMs ?? sentAtMs);
+      if (means === "allows" && tappedAtMs !== undefined && ownerMessageMayAllowMerge(text))
+        return { message, isKnownElsewhere, counts: "allows" as const, atMs: tappedAtMs };
+      const counts = isElsewhere
+        ? ("elsewhere" as const)
+        : means === "holds" || refuses
+          ? ("holds" as const)
+          : ("nothing" as const);
+      return { message, isKnownElsewhere, counts, atMs: latestMs };
+    })
+    .toSorted(
+      (left, right) =>
+        left.atMs - right.atMs ||
+        Number(right.counts === "allows") - Number(left.counts === "allows"),
+    );
+
   let holds: Array<OwnerMessage> = [];
   let heldBeforeTheYes: Array<OwnerMessage> = [];
   let allows: OwnerMessage | undefined;
-  const elsewhere: Array<OwnerMessage> = [];
-  for (const message of messages) {
-    const { means, job } = answerTo.get(message.id)!;
-    const refuses = ownerMessageWithholdsMerge(message.text);
-    const isKnownElsewhere = means === "otherJob" && job !== undefined && isOtherJob(job);
-    const isElsewhere = isKnownElsewhere || (means === "otherJob" && !refuses);
-    const isAllowed =
-      means === "allows" && message.isTimeKnown && ownerMessageMayAllowMerge(message.text);
+  for (const { message, isKnownElsewhere, counts } of readings) {
     if (allows?.isCardAnswer === true && !isKnownElsewhere && nukoTakesBack(message)) {
       holds = heldBeforeTheYes;
       allows = undefined;
     }
-    if (isElsewhere) elsewhere.push(message);
-    else if (means === "holds" || (refuses && !isAllowed)) {
+    if (counts === "holds") {
       holds.push(message);
       allows = undefined;
-    } else if (isAllowed && holds.every(({ atMs }) => atMs < message.atMs)) {
+    }
+    if (counts === "allows") {
       heldBeforeTheYes = [...(allows?.isCardAnswer === true ? heldBeforeTheYes : []), ...holds];
       holds = [];
       allows = message;
     }
   }
+  const elsewhere = readings.flatMap(({ message, counts }) =>
+    counts === "elsewhere" ? [message] : [],
+  );
   return { unanswered: [], holds, elsewhere, ...(allows === undefined ? {} : { allows }) };
 };
 
-export const showOwnerMessage = ({ atMs, chat, isPrivate, text }: OwnerMessage): ShownHold =>
+export const showOwnerMessage = ({
+  sentAtMs,
+  tappedAtMs: atMs = sentAtMs,
+  chat,
+  isPrivate,
+  text,
+}: OwnerMessage): ShownHold =>
   isPrivate
     ? { atMs, private: true }
     : {
@@ -117,9 +141,9 @@ export const listForBot = (
 ): ReadonlyArray<ListedOwnerMessage> => {
   let room = LISTED_CHARS;
   const fitting = messages.filter(({ text }, index) => (room -= text.length) >= 0 || index === 0);
-  return fitting.map(({ id, atMs, chat, isPrivate, text }) => ({
+  return fitting.map(({ id, sentAtMs, tappedAtMs = sentAtMs, chat, isPrivate, text }) => ({
     messageId: id,
-    at: DateTime.formatIso(DateTime.makeUnsafe(atMs)),
+    at: DateTime.formatIso(DateTime.makeUnsafe(tappedAtMs)),
     ...(chat === undefined ? {} : { chat }),
     ...(isPrivate ? { private: true } : { text }),
   }));

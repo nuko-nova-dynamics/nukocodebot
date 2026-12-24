@@ -419,26 +419,54 @@ it.effect("d991b7afd64 an older message still in the queue is not taken for the 
 );
 
 // Regression for d991b7afd64
-it.effect("d991b7afd64 a card's yes counts from the tap, and later words take it back", () =>
+it.effect("d991b7afd64 a card's yes counts from its tap, and its refusal from its arrival", () =>
   Effect.gen(function* () {
+    type Step = readonly [words: string, tappedAtMs?: number | "unknown"];
     const yes = "> Merge the checkout totals?\n>\n> A. Yes, merge it\n\nA";
-    const status = (tappedAtMs: number | undefined, later?: string, yeses = 1) =>
+    const squash = "> Merge the checkout totals?\n\nMerge it. Use squash merge only.";
+    const no = "> Merge the checkout totals?\n>\n> B. No, not yet\n\nB";
+    const cancel = "Actually, cancel that.";
+    const typedYes = "Fine now, go.";
+    const read = reading({
+      [REFUSAL]: { means: "holds" },
+      [no]: { means: "holds" },
+      [yes]: { means: "allows" },
+      [squash]: { means: "allows" },
+      [typedYes]: { means: "allows" },
+    });
+    const statusAfterSteps = (steps: ReadonlyArray<Step>) =>
       ordered((world) =>
         Effect.gen(function* () {
-          yield* world.says("owner", harbor, "turn-3", REFUSAL, pm(5));
-          for (let nth = 0; nth < yeses; nth += 1)
-            yield* world.taps(`card-${nth}`, `turn-4-${nth}`, yes, tappedAtMs, pm(6, nth));
-          if (later !== undefined) yield* world.says("owner", harbor, "turn-5", later, pm(7));
-          yield* wakes(world);
-          const read = reading({ [REFUSAL]: { means: "holds" }, [yes]: { means: "allows" } });
+          for (const [index, [words, tap]] of steps.entries()) {
+            const arrivesAtMs = pm(5 + index);
+            yield* tap === undefined
+              ? world.says("owner", harbor, `turn-step-${index}`, words, arrivesAtMs)
+              : world.taps(
+                  `card-${index}`,
+                  `turn-step-${index}`,
+                  words,
+                  tap === "unknown" ? undefined : tap,
+                  arrivesAtMs,
+                );
+          }
+          yield* wakes(world, 10);
           return (yield* world.check(checkout, undefined, read)).grantStatus;
         }),
       );
-    assert.strictEqual(yield* status(pm(5, 30)), "owner_task");
-    assert.strictEqual(yield* status(pm(4, 30)), "withheld");
-    assert.strictEqual(yield* status(pm(5, 30), "Actually, cancel that."), "withheld");
-    assert.strictEqual(yield* status(pm(5, 30), "Actually, cancel that.", 2), "withheld");
-    assert.strictEqual(yield* status(undefined), "withheld");
+    const cases: ReadonlyArray<readonly [ReadonlyArray<Step>, "owner_task" | "withheld"]> = [
+      [[[REFUSAL], [yes, pm(5, 30)]], "owner_task"],
+      [[[REFUSAL], [squash, pm(5, 30)]], "owner_task"],
+      [[[REFUSAL], [yes, pm(4, 30)]], "withheld"],
+      [[[REFUSAL], [squash, pm(4, 30)]], "withheld"],
+      [[[REFUSAL], [yes, "unknown"]], "withheld"],
+      [[[typedYes], [no, pm(4, 30)]], "withheld"],
+      [[[REFUSAL], [yes, pm(5, 30)], [cancel]], "withheld"],
+      [[[REFUSAL], [yes, pm(5, 30)], [yes, pm(6, 30)], [cancel]], "withheld"],
+    ];
+    assert.deepStrictEqual(
+      yield* Effect.forEach(cases, ([steps]) => statusAfterSteps(steps)),
+      cases.map(([, status]) => status),
+    );
   }),
 );
 
