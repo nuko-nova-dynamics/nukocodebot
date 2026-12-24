@@ -227,6 +227,21 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     "nc example.invalid 1234",
     "git push https://x.example/r.git",
     "git push git@example.invalid:r.git",
+    "git push --force origin main",
+    "git push origin main -f",
+    "git push --force-with-lease=main:abc origin HEAD:main",
+    "git push origin +feature/auth:refs/heads/main",
+    "git -C . push -uf origin release/2.4",
+    "git push --mirror origin",
+    "git push --force --all origin",
+    "git push origin '+refs/heads/*:refs/heads/*'",
+    "git push --force-with-l origin main",
+    "git push origin '+refs/heads/release*:refs/heads/release*'",
+    "git push --force-with-lease=refs/heads/main:abc origin HEAD",
+    "git push -fofoo=bar origin main",
+    "git push -o ci.skip --force origin heads/main",
+    "git push --force origin :",
+    "bash -lc 'git fetch && git push --force origin main'",
     "cp -t/Users/j/.config/autostart evil.desktop",
     "cp -t/Users/j/.nuko/userdata x",
     "cp --target-directory=/Users/j/Desktop x",
@@ -294,12 +309,21 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     ).toBe("owner");
   });
 
-  it.each(["pnpm test", "git push origin feature/auth", "rm -rf ./build", "cp -t./build x"])(
-    "still accepts %s in the workspace",
-    (input) => {
-      expect(verdict({ ...commandFacts(input), ...scope })).toBe("bot");
-    },
-  );
+  it.each([
+    "pnpm test",
+    "git push origin feature/auth",
+    "git push origin main",
+    "git push --force-with-lease origin feature/main",
+    "git push --force",
+    "git push --force production feature/auth",
+    "git push --force-with-lease=feature/auth:abc origin HEAD",
+    "git push -of origin main",
+    "git push --all origin",
+    "rm -rf ./build",
+    "cp -t./build x",
+  ])("still accepts %s in the workspace", (input) => {
+    expect(verdict({ ...commandFacts(input), ...scope })).toBe("bot");
+  });
 });
 
 describe.each([false, true])("protected approvals with Acts for me %s", (actsForMe) => {

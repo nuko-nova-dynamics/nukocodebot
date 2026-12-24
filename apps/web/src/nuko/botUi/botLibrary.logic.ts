@@ -44,18 +44,8 @@ export function nukoBotLibrarySources(
   chatRunIds?: ReadonlySet<string>,
   finalAnswerOnlyRunIds?: ReadonlySet<string>,
 ): NukoLibrarySource[] {
-  // As in both chats, a card's answer that joined the card's own turn is folded into the card.
-  const foldedAnswerRunIds = new Map<string, string | null>();
-  for (const { item } of items) {
-    if (item.type === "user_input_request" && item.questionAnswer) {
-      foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
-    }
-  }
   const lines: BotChatEntry[] = [];
   for (const { item } of items) {
-    if (item.type === "user_message" && foldedAnswerRunIds.get(item.messageId) === item.runId) {
-      continue;
-    }
     if (item.type === "user_message") {
       lines.push({
         id: item.messageId,
@@ -67,6 +57,18 @@ export function nukoBotLibrarySources(
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
         inputIntent: item.inputIntent,
+      });
+    } else if (
+      item.type === "user_input_request" &&
+      item.questionAnswer !== undefined &&
+      item.responseMode !== "message"
+    ) {
+      lines.push({
+        id: `async-answer:${item.questionAnswer.requestId}`,
+        role: "user",
+        runId: item.runId,
+        text: "",
+        createdBy: "user",
       });
     } else if (item.type === "assistant_message") {
       lines.push({

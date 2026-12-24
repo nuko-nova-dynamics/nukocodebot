@@ -1,11 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EventId, type OrchestrationV2Run, type ThreadId } from "@t3tools/contracts";
+import {
+  EventId,
+  nukoPrivateUntilJoined,
+  type OrchestrationV2Run,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import {
   answers,
   assertSearchMisses,
@@ -510,6 +516,30 @@ it.effect.each([
         assertSearchMisses(guide, "The card was declined again."),
       ]),
     ),
+);
+
+// Regression for #55
+it.effect("#55 tells the apps what a turn wrote while it was private", () =>
+  story(
+    "private-until-joined",
+    createsBots(guide),
+    routineStarts(guide, "Check the prices"),
+    Story.emit(Provider.assistantMessage(guide, "The card was declined again.")),
+    ownerJoins(guide, "Any news?"),
+    Story.emit(Provider.turnCompleted(guide)),
+    Story.perform(
+      "the apps get the turn as private until the owner joined",
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const { projection } = yield* store.getThreadSnapshotWindow(guide, { rowLimit: 200 });
+        const turn = projection.runs[0]!.id;
+        assert.sameMembers(
+          [...(projection.nukoFinalAnswerOnlyRunIds ?? [])],
+          [turn, nukoPrivateUntilJoined(turn)],
+        );
+      }),
+    ),
+  ),
 );
 
 // Regression for #256

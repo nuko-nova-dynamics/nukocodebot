@@ -15,6 +15,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { NukoAskSourceHolder } from "../botChat/askSource.ts";
 import { holdsOfGrant, type LineageHold } from "../constitution/lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
@@ -277,6 +278,8 @@ const isCallerChief = Effect.fn("Nuko.isMergeCheckCallerChief")(function* (
   );
 });
 
+const MAX_LEAD_HOPS = 4;
+
 const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (input: {
   readonly pullRequestUrl: string;
   readonly workerThreadId?: ThreadId | undefined;
@@ -298,16 +301,32 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   //    cannot lend its grant to a PR bound to another task, and stale rows cannot lend approval.
   //    Chief checks inspect bindings and holds across all Bots so another Bot's hold is never missed.
   const openWorkOpt = yield* Effect.serviceOption(OpenWork);
-  const openWorkLookup =
+  const lookUp = (workerThreadId: ThreadId | undefined) =>
     Option.isSome(openWorkOpt) && openWorkOpt.value.resolveMergeGrant !== undefined
-      ? yield* openWorkOpt.value.resolveMergeGrant({
+      ? openWorkOpt.value.resolveMergeGrant({
           botThreadId: callerId,
-          workerThreadId: input.workerThreadId,
+          workerThreadId,
           environmentId: input.environmentId,
           pullRequestUrl: input.pullRequestUrl,
           ...(input.callerIsChief ? { includeAllBots: true } : {}),
         })
-      : null;
+      : Effect.succeed(null);
+  let openWorkLookup = yield* lookUp(input.workerThreadId);
+  const { port } = yield* NukoAskSourceHolder;
+  let launched = input.workerThreadId;
+  for (
+    let hop = 0;
+    hop < MAX_LEAD_HOPS &&
+    openWorkLookup?.source === "not_found" &&
+    input.environmentId !== undefined &&
+    launched !== undefined;
+    hop += 1
+  ) {
+    launched = yield* (
+      port?.launcherOf?.(callerId, input.environmentId, launched) ?? Effect.undefined
+    );
+    if (launched !== undefined) openWorkLookup = yield* lookUp(launched);
+  }
 
   const bundleHoldsOf = (threadIds: ReadonlyArray<ThreadId>): ReadonlyArray<LineageHold> =>
     threadIds.flatMap((threadId) => {

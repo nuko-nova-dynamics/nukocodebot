@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
@@ -46,35 +47,28 @@ const makeProvidersLayer = () =>
     ]),
   });
 
-const makeNoHooksFsLayer = () =>
-  Layer.merge(
-    FileSystem.layerNoop({
-      readFileString: () =>
-        Effect.fail({ _tag: "PlatformError", reason: { _tag: "NotFound" } } as never),
-    }),
-    Path.layer,
-  );
-
-export const makeManagedHooksFsLayer = () =>
-  Layer.merge(
-    FileSystem.layerNoop({
-      exists: () => Effect.succeed(true),
-      readDirectory: () => Effect.succeed([]),
-      readFileString: () => Effect.succeed(JSON.stringify({ hooks: { PreToolUse: [{}] } })),
-    }),
-    Path.layer,
-  );
+const noFiles = Layer.merge(
+  FileSystem.layerNoop({
+    readFileString: () =>
+      Effect.fail({ _tag: "PlatformError", reason: { _tag: "NotFound" } } as never),
+  }),
+  Path.layer,
+);
 
 export const dreamTestLayer = (
   world: ReturnType<typeof makeRoutineWorld>,
-  fsLayer: Layer.Layer<FileSystem.FileSystem | Path.Path> = makeNoHooksFsLayer(),
+  claudeManaged = false,
   activation: Effect.Effect<void> = Effect.never,
 ) =>
   world.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         makeProvidersLayer(),
-        fsLayer,
+        Layer.mock(ProviderInstanceRegistry)({
+          getInstance: () =>
+            Effect.succeed({ nukoManaged: Effect.succeed(claudeManaged) } as never),
+        }),
+        noFiles,
         Layer.succeed(ServerActivation, activation),
         SqlitePersistence.layerMemory,
       ),

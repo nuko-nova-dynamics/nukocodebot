@@ -655,7 +655,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
           occurrenceId: "occ-dream-skip-1",
           startedAt: "2026-12-08T02:30:00.000Z",
           isolationOf: () => "claude",
-          managedHooks: Effect.succeed(false),
+          managedHooks: () => Effect.succeed(false),
         });
         assert.isTrue("skipReason" in decision);
         if ("skipReason" in decision) {

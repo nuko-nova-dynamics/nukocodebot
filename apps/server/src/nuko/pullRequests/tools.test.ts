@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { NukoAskSourceHolder, type NukoAskSourcePort } from "../botChat/askSource.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 
 import { NukoGh, NukoGhError } from "./github.ts";
@@ -73,6 +74,46 @@ it.effect(
       assert.strictEqual(allowed.grantStatus, "owner_task");
       assert.include(allowed.next, "tell Alex afterwards in plain words what changed");
     }),
+);
+
+it.effect("counts a linked lead's own workers as the lead's work, and no one else's", () =>
+  Effect.gen(function* () {
+    const lead = ThreadId.make("lead-on-hopper");
+    const launchers = new Map([
+      ["fix-on-hopper", ThreadId.make("helper-on-hopper")],
+      ["helper-on-hopper", lead],
+    ]);
+    const check = (workerThreadId: ThreadId) =>
+      nukoBotMergeCheckAction({
+        ...input,
+        workerThreadId,
+        environmentId: EnvironmentId.make("env-hopper"),
+      }).pipe(
+        withGh(answers("apps/web/src/components/Footer.tsx")).provide,
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-home"),
+          requestNamespace: "mcp",
+          thread: { threadId: ThreadId.make("bot-harbor"), bot: true, subagent: false },
+        } as unknown as McpInvocationContext.McpInvocationScope),
+        Effect.provideService(OpenWork, {
+          resolveMergeGrant: ({ workerThreadId: asked }: { workerThreadId?: ThreadId }) =>
+            Effect.succeed(
+              asked === lead
+                ? { source: "worker" as const, grant: { kind: "owner" as const } }
+                : { source: "not_found" as const, grant: null },
+            ),
+        } as unknown as OpenWork["Service"]),
+        Effect.provideService(NukoAskSourceHolder, {
+          port: {
+            launcherOf: (_bot: ThreadId, _machine: EnvironmentId, id: ThreadId) =>
+              Effect.succeed(launchers.get(id)),
+          } as unknown as NukoAskSourcePort,
+        }),
+      );
+    assert.strictEqual((yield* check(ThreadId.make("fix-on-hopper"))).grantStatus, "owner_task");
+    const stranger = yield* check(ThreadId.make("stranger-on-hopper"));
+    assert.strictEqual(stranger.grantStatus, "unrequested");
+  }),
 );
 
 const ci = (
