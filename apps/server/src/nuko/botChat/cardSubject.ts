@@ -66,5 +66,5 @@ export const nukoEarlierCardText = (card: {
     card.answer == null
       ? `That card asks ${question}.`
       : `That card asked ${question} and the answer was ${JSON.stringify(nukoClip(answerOf(card.options, card.answer), 300))}.`;
-  return ` ${said} If yours is a different question, call t3_bot_ask again with overrideAlreadyHandled: true.`;
+  return ` ${said} If yours is a different question, call t3_bot_ask again with the same words and overrideAlreadyHandled: true.`;
 };
