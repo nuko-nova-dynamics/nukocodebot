@@ -1,0 +1,88 @@
+import {
+  EventId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
+  TurnItemId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type { SqlClient } from "effect/sql/SqlClient";
+
+import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+
+type TurnUpdate = Extract<OrchestrationV2DomainEvent, { readonly type: "provider-turn.updated" }>;
+
+export const nukoCameWithTheStart = (item: OrchestrationV2TurnItem | null | undefined): boolean =>
+  item?.type === "user_message" &&
+  item.inputIntent === "promoted_queued_to_steer" &&
+  item.status === "pending" &&
+  item.providerTurnId === null;
+
+export const makeNukoReadWithTheStart = (
+  sql: SqlClient,
+  store: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getTurnItem">,
+) => {
+  const unreadIds = ({ threadId, runId, payload }: TurnUpdate) =>
+    sql<{ readonly id: string }>`
+      SELECT item.turn_item_id AS id
+      FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+      WHERE item.thread_id = ${threadId} AND item.run_id = ${runId}
+        AND item.status IN ('pending', 'running', 'waiting')
+        AND item.status = 'pending' AND item.type = 'user_message'
+        AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_run_attempts AS attempt
+          WHERE attempt.attempt_id = ${payload.runAttemptId}
+            AND json_extract(attempt.payload_json, '$.reason') <> 'steering_restart'
+        )
+      ORDER BY item.ordinal
+    `;
+  const readBy = Effect.fnUntraced(
+    function* (event: TurnUpdate) {
+      const read: Array<OrchestrationV2DomainEvent> = [];
+      for (const { id } of yield* unreadIds(event)) {
+        const item = yield* store.getTurnItem({
+          threadId: event.threadId,
+          itemId: TurnItemId.make(id),
+        });
+        if (item === null || !nukoCameWithTheStart(item)) continue;
+        read.push({
+          id: EventId.make(`${event.id}:nuko-read:${id}`),
+          type: "turn-item.updated",
+          threadId: event.threadId,
+          ...(event.runId === undefined ? {} : { runId: event.runId }),
+          occurredAt: event.occurredAt,
+          payload: {
+            ...item,
+            status: "completed",
+            completedAt: event.occurredAt,
+            updatedAt: event.occurredAt,
+          },
+        });
+      }
+      return read;
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("The next update of this turn marks its messages as read.", {
+            cause,
+          }).pipe(Effect.as([])),
+        ),
+      ),
+  );
+  return Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
+    const out: Array<OrchestrationV2DomainEvent> = [];
+    for (const event of events) {
+      out.push(event);
+      if (
+        event.type === "provider-turn.updated" &&
+        event.runId !== undefined &&
+        event.payload.runAttemptId !== null &&
+        event.payload.status !== "pending" &&
+        event.payload.promptDropped !== true
+      )
+        out.push(...(yield* readBy(event)));
+    }
+    return out;
+  });
+};

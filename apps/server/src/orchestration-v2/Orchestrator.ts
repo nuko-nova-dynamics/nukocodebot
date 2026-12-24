@@ -35,11 +35,8 @@ import {
   nukoRunsNextHoweverTheTurnEnds,
   nukoUsageLimitResetMs,
 } from "../nuko/ownerRunsNext.ts"; // nuko:
-import {
-  nukoCameWithTheStart,
-  nukoEventsAlong,
-  nukoMessagesAlong,
-} from "../nuko/messagesTogether.ts"; // nuko:
+import { nukoEventsAlong, nukoMessagesAlong } from "../nuko/messagesTogether.ts"; // nuko:
+import { nukoCameWithTheStart } from "../nuko/readWithTheStart.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoBackupMayTake, nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {

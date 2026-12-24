@@ -1,5 +1,4 @@
 import {
-  EventId,
   nukoIsBot,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -23,13 +22,14 @@ import type { SqlClient } from "effect/sql/SqlClient";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { queuedRunsInDeliveryOrder } from "../orchestration-v2/QueuedRunOrder.ts";
 import { nukoAskerKey, nukoIsHandoff } from "./botChat/sharedTurn.ts";
-import { nukoCopyBotTurn } from "./botTurnNote.ts";
+import { nukoCopyBotTurn } from "./copyBotTurn.ts";
 import { orderBehindMessages } from "./constitution/carriedOrder.ts";
 import { formatOwnerTime } from "./dayReview/time.ts";
 import type { LineageTaskGrant } from "./constitution/lineage.ts";
 import { isPrivateText } from "./memory/privateText.ts";
 import { nukoMessagePrompt } from "./messageSkills.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { nukoCameWithTheStart } from "./readWithTheStart.ts";
 
 type Message = OrchestrationV2ConversationMessage;
 type Run = OrchestrationV2Run;
@@ -177,12 +177,6 @@ const unreadInput = (message: Message) => ({
   attachments: message.attachments,
   ...(message.context === undefined ? {} : { context: message.context }),
 });
-
-export const nukoCameWithTheStart = (item: OrchestrationV2TurnItem | null | undefined): boolean =>
-  item?.type === "user_message" &&
-  item.inputIntent === "promoted_queued_to_steer" &&
-  item.status === "pending" &&
-  item.providerTurnId === null;
 
 export const nukoEventsAlong = (
   { thread, nodes, attempts }: Queue,
@@ -336,43 +330,3 @@ export const nukoTogetherPrompt = (
     ].join("\n\n"),
   );
 };
-
-export const makeNukoReadWithTheStart = (store: Store) =>
-  Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
-    const out: Array<OrchestrationV2DomainEvent> = [];
-    for (const event of events) {
-      out.push(event);
-      if (
-        event.type !== "provider-turn.updated" ||
-        event.runId === undefined ||
-        event.payload.promptDropped === true
-      )
-        continue;
-      const unread = yield* nukoUnreadAlong(store, event.threadId, event.runId);
-      if (unread.length === 0) continue;
-      const { attempts } = yield* store.getThreadRecords(event.threadId, ["attempts"], {
-        runIds: [event.runId],
-      });
-      const attempt = attempts.find(({ id }) => id === event.payload.runAttemptId);
-      if (attempt === undefined || attempt.reason === "steering_restart") continue;
-      out.push(
-        ...unread.map((item) => ({
-          id: EventId.make(`${event.id}:nuko-read:${item.messageId}`),
-          type: "turn-item.updated" as const,
-          threadId: event.threadId,
-          runId: event.runId!,
-          ...(event.providerInstanceId === undefined
-            ? {}
-            : { providerInstanceId: event.providerInstanceId }),
-          occurredAt: event.occurredAt,
-          payload: {
-            ...item,
-            status: "completed" as const,
-            completedAt: event.occurredAt,
-            updatedAt: event.occurredAt,
-          },
-        })),
-      );
-    }
-    return out;
-  });

@@ -417,4 +417,46 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       assertTurns({ "Do the header first": "completed", "The change is green": "running" }),
     ),
   );
+
+  it.effect.each([
+    {
+      ends: "the turn fails",
+      steps: Story.emit(Provider.turnFailed(bot, { message: "Broken", class: "provider_error" })),
+    },
+    {
+      ends: "a restart cuts it",
+      steps: [
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+        Story.advance("5 seconds"),
+        starts(/Continue where you left off/),
+        answers(bot, "Good, merge it."),
+      ],
+    },
+  ])(
+    "1a8901abe is not sent again when the server missed that it was read and $ends",
+    ({ ends, steps }) =>
+      busyBot(
+        `missed-${ends}`,
+        threeUpdates,
+        finishes,
+        starts(allThree),
+        Story.perform(
+          "the mark that the Bot read them is lost",
+          Effect.flatMap(
+            SqlClient.SqlClient,
+            (sql) => sql`
+              UPDATE orchestration_v2_projection_turn_items
+              SET status = 'pending', payload_json = json_set(payload_json, '$.status', 'pending')
+              WHERE json_extract(payload_json, '$.inputIntent') = 'promoted_queued_to_steer'
+            `,
+          ),
+        ),
+        steps,
+        Story.advance("1 hour"),
+        Story.projection(bot, ({ runs, turnItems }) => {
+          assert.isFalse(runs.some(({ status }) => status === "queued"));
+          assert.isFalse(turnItems.some(({ status }) => status === "pending"));
+        }),
+      ),
+  );
 });
