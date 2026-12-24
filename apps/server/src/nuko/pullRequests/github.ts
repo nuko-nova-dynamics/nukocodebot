@@ -544,8 +544,8 @@ export const parsePullRequestUrl = (url: string) => {
 
 const PROGRESS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-    state
-    commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${CHECKS_PAGE}) {
+    state closedAt
+    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${CHECKS_PAGE}) {
       ${CHECK_FIELDS}
       checkRunCountsByState { state count }
       statusContextCountsByState { state count }
@@ -560,7 +560,40 @@ export interface PullRequestProgress {
   readonly checks: string | null;
   /** Every check on the head commit has finished, counted across all of them by state. */
   readonly checksDone: boolean;
+  readonly cancelledAt: string | null;
+  readonly endedAt: string | null;
 }
+
+const sameCheck = (left: ReportedCheck, right: ReportedCheck) =>
+  left.name === right.name && left.run?.workflow === right.run?.workflow;
+
+const isCancelled = ({ outcome }: ReportedCheck) => outcome.toLowerCase() === "cancelled";
+
+const resultsOf = (checks: ReadonlyArray<ReportedCheck>) => {
+  const counted = newestChecks(
+    checks.filter(
+      (check) =>
+        !isCancelled(check) ||
+        !checks.some((other) => sameCheck(other, check) && !isCancelled(other)),
+    ),
+  );
+  const outcomes = counted
+    .filter((check) => !isCancelled(check))
+    .map(({ outcome }) => outcome.toLowerCase());
+  const cancelled = counted.filter(isCancelled);
+  const failed = outcomes.some((outcome) => !PASSING.has(outcome) && !WAITING.has(outcome));
+  return {
+    checksDone: counted.length > 0 && !outcomes.some((outcome) => WAITING.has(outcome)),
+    checks: failed ? "FAILURE" : "SUCCESS",
+    cancelledAt:
+      failed || cancelled.length === 0
+        ? null
+        : cancelled.reduce(
+            (latest, { completedAt = "" }) => (completedAt > latest ? completedAt : latest),
+            "1970-01-01T00:00:00Z",
+          ),
+  };
+};
 
 // Check run and commit status states that still wait for a result.
 const UNFINISHED_CHECK_STATES = new Set([
@@ -572,14 +605,26 @@ const UNFINISHED_CHECK_STATES = new Set([
 ]);
 
 /** Reads PROGRESS_QUERY's answer; throws on a shape without the pull request's state. */
-const parsePullRequestProgress = (stdout: string): PullRequestProgress => {
+const parsePullRequestProgress = (
+  stdout: string,
+): {
+  readonly progress: PullRequestProgress;
+  readonly listed?: ReturnType<typeof readChecks> & { readonly headSha: string };
+} => {
   const pull = record(
     record(record(record(JSON.parse(stdout) as unknown).data).repository).pullRequest,
   );
   const state = text(pull.state);
   if (state === "") throw new Error("missing state");
-  const rollup = record(record(list(record(pull.commits).nodes)[0]).commit).statusCheckRollup;
-  if (rollup == null) return { state, checks: null, checksDone: false };
+  const commit = record(record(list(record(pull.commits).nodes)[0]).commit);
+  const rollup = commit.statusCheckRollup;
+  const endedAt = text(pull.closedAt) || null;
+  const none = { state, checks: null, checksDone: false, cancelledAt: null, endedAt };
+  if (rollup == null) return { progress: none };
+  const page = record(record(rollup).contexts);
+  const listed = readChecks(page);
+  if (record(page.pageInfo).hasNextPage === false && listed.checks.length > 0)
+    return { progress: { ...none, ...resultsOf(listed.checks) } };
   const checks = newestRollupState(record(rollup)) || null;
   // A failure sets the rollup while other checks still run, so count unfinished checks too.
   const contexts = record(record(rollup).contexts);
@@ -591,8 +636,58 @@ const parsePullRequestProgress = (stdout: string): PullRequestProgress => {
   const unfinished = counts
     .filter((entry) => UNFINISHED_CHECK_STATES.has(text(entry.state)))
     .reduce((sum, entry) => sum + count(entry.count), 0);
-  return { state, checks, checksDone: total > 0 && unfinished === 0 };
+  const checksDone = total > 0 && unfinished === 0;
+  return {
+    progress: { ...none, checks, checksDone },
+    ...(checksDone && checks !== "SUCCESS" && listed.checksAfter !== null
+      ? { listed: { ...listed, headSha: text(commit.oid) } }
+      : {}),
+  };
 };
+
+// Like `gh pr view`, read every page of checks; one GitHub could not list counts as not passed.
+const readEveryCheck = Effect.fn("Nuko.pullRequestChecks")(function* (
+  repository: { readonly owner: string; readonly repo: string },
+  headSha: string,
+  first: { readonly checks: ReadonlyArray<ReportedCheck>; readonly checksAfter: string | null },
+) {
+  const gh = yield* NukoGh;
+  const checks = [...first.checks];
+  let after = first.checksAfter;
+  if (headSha !== "") {
+    while (after !== null) {
+      const next = yield* gh
+        .run([
+          "api",
+          "graphql",
+          "-f",
+          `query=${CHECKS_PAGE_QUERY}`,
+          "-f",
+          `owner=${repository.owner}`,
+          "-f",
+          `repo=${repository.repo}`,
+          "-f",
+          `oid=${headSha}`,
+          "-f",
+          `after=${after}`,
+        ])
+        .pipe(
+          Effect.flatMap((stdout) =>
+            Effect.try({
+              try: () => parseCheckPage(stdout),
+              catch: readFailed("gh returned checks Nuko could not read."),
+            }),
+          ),
+        );
+      checks.push(...next.checks);
+      // A cursor that does not move would loop for ever: stop, and count the rest as unlisted.
+      if (next.checksAfter === after) break;
+      after = next.checksAfter;
+    }
+  }
+  if (after !== null) checks.push({ name: "checks GitHub did not list", outcome: "unlisted" });
+  return checks;
+});
 
 /** A pull request's state and check rollup in one small query, for conditions polled often. */
 export const pullRequestProgress = Effect.fn("Nuko.pullRequestProgress")(function* (url: string) {
@@ -615,10 +710,13 @@ export const pullRequestProgress = Effect.fn("Nuko.pullRequestProgress")(functio
     "-F",
     `number=${parsed.number}`,
   ]);
-  return yield* Effect.try({
+  const { progress, listed } = yield* Effect.try({
     try: () => parsePullRequestProgress(stdout),
     catch: readFailed("gh returned a pull request Nuko could not read."),
   });
+  return listed === undefined
+    ? progress
+    : { ...progress, ...resultsOf(yield* readEveryCheck(parsed, listed.headSha, listed)) };
 });
 
 export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (url: string) {
@@ -695,47 +793,6 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
         Effect.orElseSucceed(() => ReadOutcome.unreadable()),
       );
   };
-  // Like `gh pr view`, read every page of checks; one GitHub could not list counts as not passed.
-  const allChecks = Effect.fn("Nuko.pullRequestChecks")(function* (
-    headSha: string,
-    first: { readonly checks: ReadonlyArray<ReportedCheck>; readonly checksAfter: string | null },
-  ) {
-    const checks = [...first.checks];
-    let after = first.checksAfter;
-    if (headSha !== "") {
-      while (after !== null) {
-        const next = yield* gh
-          .run([
-            "api",
-            "graphql",
-            "-f",
-            `query=${CHECKS_PAGE_QUERY}`,
-            "-f",
-            `owner=${owner}`,
-            "-f",
-            `repo=${repo}`,
-            "-f",
-            `oid=${headSha}`,
-            "-f",
-            `after=${after}`,
-          ])
-          .pipe(
-            Effect.flatMap((stdout) =>
-              Effect.try({
-                try: () => parseCheckPage(stdout),
-                catch: readFailed("gh returned checks Nuko could not read."),
-              }),
-            ),
-          );
-        checks.push(...next.checks);
-        // A cursor that does not move would loop for ever: stop, and count the rest as unlisted.
-        if (next.checksAfter === after) break;
-        after = next.checksAfter;
-      }
-    }
-    if (after !== null) checks.push({ name: "checks GitHub did not list", outcome: "unlisted" });
-    return checks;
-  });
   const files = gh
     .run([
       "api",
@@ -838,7 +895,10 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
       Effect.all(
         [
           localChecksPolicy(facts.baseSha),
-          allChecks(facts.headSha, { checks: facts.checks, checksAfter }),
+          readEveryCheck({ owner: owner!, repo: repo! }, facts.headSha, {
+            checks: facts.checks,
+            checksAfter,
+          }).pipe(Effect.provideService(NukoGh, gh)),
           files,
         ],
         { concurrency: "unbounded" },
