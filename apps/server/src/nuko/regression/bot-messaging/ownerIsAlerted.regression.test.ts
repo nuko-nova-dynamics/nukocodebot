@@ -311,3 +311,20 @@ it.effect.each(["before", "after"] as const)(
     );
   },
 );
+
+// Regression for 568f772f18
+it.effect("568f772f18 alerts for an answer that only a listed finding follows", () =>
+  story(
+    "answer-then-finding",
+    createsBots(guide),
+    ownerStarts(guide, "When does the plumber come?"),
+    writes("commentary", "answer", "The plumber comes on Tuesday at 9."),
+    later,
+    listsFinding("The disk is 81% full."),
+    later,
+    ends,
+    assertPhoneAlerts(guide, ["The plumber comes on Tuesday at 9."]),
+    assertPreview(guide, "The plumber comes on Tuesday at 9."),
+    assertUnreadMark(guide, "alerts"),
+  ),
+);

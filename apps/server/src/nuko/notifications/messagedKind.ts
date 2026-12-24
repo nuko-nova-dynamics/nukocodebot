@@ -147,6 +147,9 @@ const isFinishedText = (
   item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>,
 ): boolean => item.status === "completed" && item.streaming !== true && item.delivery !== "async";
 
+const isListedFinding = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "dynamic_tool" && item.status === "completed" && sentListOnlyFromToolItem(item);
+
 const isWorkInChat = (item: OrchestrationV2TurnItem): boolean => {
   switch (item.type) {
     case "user_message":
@@ -251,6 +254,8 @@ function nukoRunHumanRepliesFromTurnItems(
       answered.add(textWithoutWorkAfter).add(labelledAnswer);
       textWithoutWorkAfter = undefined;
       answersSomeone ||= showsFromItsStart && isBotPeerMessage({ ...item, id: item.messageId });
+    } else if (isListedFinding(item)) {
+      if (lastText !== undefined) lastText.thenNoted = true;
     } else if (isWorkInChat(item)) {
       const text =
         item.type === "dynamic_tool" && item.status === "completed"
