@@ -11,7 +11,7 @@ type RunEnded = Extract<MilestoneEvent, { type: "workflow.run_ended" }>;
 const ENDED: ReadonlyArray<RunEnded["outcome"]> = ["completed", "stopped", "skipped", "cancelled"];
 
 export const UNWATCHED_RUN_NOTE =
-  "The run started, but your watch on it could not be saved, so you will not be woken when it ends or asks something. Add the watch with t3_bot_watch_add and this runId, or check the run with action read.";
+  "The run started, but your watch on it could not be saved, so you will not be woken when it ends or asks something. Add the watch with t3_bot_watch_add (workflowRunId), then check the run with action read: if it has already ended, no wake will come.";
 
 export const nukoWakeForEndedRun = (
   bots: Pick<BotService.BotService["Service"], "handleMilestone">,
