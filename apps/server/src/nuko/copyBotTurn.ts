@@ -1,0 +1,30 @@
+import type { NukoAskingRun, NukoBotGroupMeta, NukoBotTurn, NukoOwedTo } from "@t3tools/contracts";
+
+export const nukoCopyBotTurn = (source: {
+  readonly nukoBotTurn?: NukoBotTurn | undefined;
+  readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+  readonly nukoSenderDevice?: string | undefined;
+  readonly nukoAnswerBy?: "reply" | "tool" | undefined;
+  readonly nukoOwnWorker?: true | undefined;
+  readonly nukoNeedsAnswer?: boolean | undefined;
+  readonly nukoOwedTo?: NukoOwedTo | undefined;
+  readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
+}): {
+  readonly nukoBotTurn?: NukoBotTurn;
+  readonly nukoBotGroup?: NukoBotGroupMeta;
+  readonly nukoSenderDevice?: string;
+  readonly nukoAnswerBy?: "reply" | "tool";
+  readonly nukoOwnWorker?: true;
+  readonly nukoNeedsAnswer?: boolean;
+  readonly nukoOwedTo?: NukoOwedTo;
+  readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
+} => ({
+  ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
+  ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
+  ...(source.nukoSenderDevice === undefined ? {} : { nukoSenderDevice: source.nukoSenderDevice }),
+  ...(source.nukoAnswerBy === undefined ? {} : { nukoAnswerBy: source.nukoAnswerBy }),
+  ...(source.nukoOwnWorker === undefined ? {} : { nukoOwnWorker: source.nukoOwnWorker }),
+  ...(source.nukoNeedsAnswer === undefined ? {} : { nukoNeedsAnswer: source.nukoNeedsAnswer }),
+  ...(source.nukoOwedTo === undefined ? {} : { nukoOwedTo: source.nukoOwedTo }),
+  ...(source.nukoAskingRuns === undefined ? {} : { nukoAskingRuns: source.nukoAskingRuns }),
+});

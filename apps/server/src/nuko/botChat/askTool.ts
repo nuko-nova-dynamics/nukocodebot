@@ -1036,7 +1036,7 @@ export const nukoBotQuestionAnswerAction = Effect.fn("Nuko.botQuestionAnswer")(f
         : `${askingName}'s card (questionId ${input.questionId}) is already with ${owner.name}.`,
     };
   }
-  if (card.escalatedAt !== null) {
+  if (card.escalatedAt !== null && card.escalatedBy !== "time") {
     return yield* failure(
       `That card was already passed to ${owner.name}; only ${owner.name} can answer it now.`,
       "capability_denied",

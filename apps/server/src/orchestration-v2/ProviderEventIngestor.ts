@@ -884,10 +884,16 @@ export const layer: Layer.Layer<
               const status =
                 input.event.status === "cancelled" &&
                 item.type === "user_message" &&
-                nukoRunsNextHoweverTheTurnEnds(
+                (nukoRunsNextHoweverTheTurnEnds(
                   yield* projections.findThread(input.event.threadId),
                   item,
-                )
+                ) ||
+                  // A person's message elsewhere waits too, unless their Stop dropped it.
+                  (item.createdBy === "user" &&
+                    !(yield* projections.hasRunInterruptRequest(
+                      input.event.threadId,
+                      input.event.runId,
+                    ))))
                   ? "pending"
                   : input.event.status; // nuko:
               if (item.status === status) {

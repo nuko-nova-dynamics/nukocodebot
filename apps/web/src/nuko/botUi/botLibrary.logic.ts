@@ -1,6 +1,6 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
 import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -88,7 +88,12 @@ export function nukoBotLibrarySources(
         delivery: item.delivery,
       });
     } else if (sentText !== undefined) {
-      lines.push({ role: "sent-to-user", runId: item.runId, text: sentText });
+      lines.push({
+        role: "sent-to-user",
+        runId: item.runId,
+        text: sentText,
+        listOnly: item.type === "dynamic_tool" && sentListOnlyFromToolItem(item),
+      });
     } else if (
       item.type !== "reasoning" &&
       item.type !== "todo_list" &&
