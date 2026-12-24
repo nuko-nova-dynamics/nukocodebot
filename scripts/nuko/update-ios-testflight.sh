@@ -163,13 +163,14 @@ fi
 
 verifier="$HOME/.nuko/maintenance/acceptance.ts"
 if [[ ! -f "$verifier" ]]; then verifier="$state/verifier/acceptance.ts"; fi
-uploaded=""
-if [[ -f $record ]]; then uploaded=$(cut -d + -f 1 "$record"); fi
-if [[ $branch == main && $commit != "$uploaded" ]]; then
+if [[ $branch == main ]]; then
+  after=""
+  if [[ -f $record ]]; then after=$(cut -d + -f 1 "$record"); fi
+  if [[ $commit == "$after" ]]; then after="$commit^1"; fi
   reason="$state/newest-passed.log"
   status=0
   tip=$commit
-  commit=$(mise exec "node@$node_version" -- node "$verifier" newest-passed "$repo" "$uploaded" 2>"$reason") || status=$?
+  commit=$(mise exec "node@$node_version" -- node "$verifier" newest-passed "$repo" "$after" 2>"$reason") || status=$?
   cat "$reason"
   if [[ $status == 3 ]]; then exit 0; fi
   if [[ $status != 0 || ! $commit =~ ^[a-f0-9]{40}$ ]]; then

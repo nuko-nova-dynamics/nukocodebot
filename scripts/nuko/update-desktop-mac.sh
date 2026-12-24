@@ -129,7 +129,9 @@ verifier="$HOME/.nuko/maintenance/acceptance.ts"
 if [[ ! -f "$verifier" ]]; then verifier="$state/verifier/acceptance.ts"; fi
 reason="$work/reason"
 status=0
-commit=$(mise exec "node@$node_version" -- node "$verifier" newest-passed "$repo" "$published_commit" 2>"$reason") || status=$?
+after=$published_commit
+if [[ $commit == "$published_commit" ]]; then after="$commit^1"; fi
+commit=$(mise exec "node@$node_version" -- node "$verifier" newest-passed "$repo" "$after" 2>"$reason") || status=$?
 cat "$reason"
 if [[ $status == 3 ]]; then exit 0; fi
 if [[ $status != 0 || ! $commit =~ ^[a-f0-9]{40}$ ]]; then

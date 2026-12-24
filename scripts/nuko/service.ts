@@ -523,9 +523,9 @@ await job(
       }
       quietRun = gate.release === "quiet time";
     }
-    if (action === "update" && active && request === undefined && !pinned && !sandbox) {
+    if (action === "update" && request === undefined && !pinned && !sandbox) {
       step("Find the newest Nuko main whose checks passed");
-      const passed = newestPassed(repo, git(active, "rev-parse", "HEAD"));
+      const passed = newestPassed(repo, active && git(active, "rev-parse", "HEAD"));
       if (passed.reason) note(passed.reason);
       if (passed.commit === undefined) {
         deferred = true;

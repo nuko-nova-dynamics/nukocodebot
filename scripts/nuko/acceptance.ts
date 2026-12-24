@@ -329,15 +329,14 @@ export function readChecks(repo: string, commits: ReadonlyArray<string>) {
 }
 
 export function newestPassed(repo: string, installed: string | undefined, read = readChecks) {
-  const commits = git(
-    repo,
-    "rev-list",
-    "--first-parent",
-    "--max-count=30",
-    installed ? `${installed}..origin/main` : "origin/main",
-  )
-    .split("\n")
-    .filter(Boolean);
+  const list = (...args: Array<string>) =>
+    git(repo, "rev-list", ...args, installed ? `${installed}..origin/main` : "origin/main")
+      .split("\n")
+      .filter(Boolean);
+  const descendants = installed ? new Set(list("--ancestry-path")) : undefined;
+  const commits = list("--first-parent", "--max-count=200").filter(
+    (sha) => descendants?.has(sha) ?? true,
+  );
   if (commits.length === 0) return { reason: "Nuko main has nothing newer." };
   let required: unknown;
   let checks: ReadonlyArray<Contexts>;

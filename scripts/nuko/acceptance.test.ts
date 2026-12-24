@@ -47,6 +47,17 @@ describe("the newest Nuko main whose checks passed", () => {
     });
   });
 
+  it("never goes back to a commit without what a person installed by hand", () => {
+    git(repo, "checkout", "-q", "-b", "merged-later", green);
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "x");
+    const byHand = git(repo, "rev-parse", "HEAD");
+    const merged = new Map([...today, [running, checks("SUCCESS", "SUCCESS")]]);
+    const all = (_: string, commits: ReadonlyArray<string>) =>
+      commits.map((sha) => merged.get(sha) ?? []);
+    expect(newestPassed(repo, byHand, all).commit).toBeUndefined();
+    expect(newestPassed(repo, green, all).commit).toBe(running);
+  });
+
   it("installs nothing when nothing newer passed, or when GitHub can't be read", () => {
     expect(newestPassed(repo, green, read).commit).toBeUndefined();
     const unreadable = newestPassed(repo, installed, () => {
