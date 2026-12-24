@@ -2134,17 +2134,8 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
-      const nukoMayHaveMissedWork =
-        !compactionMessageIds().has(run.userMessageId) &&
-        projection.runs.some(
-          ({ nukoHolder, manualContinuationOfRunId }) =>
-            nukoHolder?.providerThreadId === run.providerThreadId ||
-            manualContinuationOfRunId !== undefined,
-        ); // nuko:
       const turnContext = [
-        nukoMayHaveMissedWork
-          ? nukoOtherAgentNote((yield* fullTurnRecords).runs, run, compactionMessageIds())
-          : "", // nuko:
+        yield* nukoOtherAgentNote(sql, run, compactionMessageIds()), // nuko:
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

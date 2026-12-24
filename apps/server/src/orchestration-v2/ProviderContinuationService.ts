@@ -330,7 +330,7 @@ export const layer = Layer.effectDiscard(
             ordinal: projection.messages.length + 1,
           }));
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
-        const nukoHolder = yield* nukoHolderOf(threads, request); // nuko:
+        const nukoHolder = yield* nukoHolderOf(sql, request); // nuko:
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
