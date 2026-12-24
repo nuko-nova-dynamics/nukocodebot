@@ -16,6 +16,7 @@ import {
 } from "./mac-verify.ts";
 import {
   baseUserSetupScript,
+  failureDetail,
   nodeArch,
   rootDepsScript,
   rootNode,
@@ -91,6 +92,45 @@ describe("macPassed", () => {
 
   it("does not pass a run that could not start its checks", () => {
     expect(macPassed({ steps: passed(), setupError: "no clone" })).toBe(false);
+  });
+});
+
+describe("failureDetail", () => {
+  it("names each failed test with its error when the last lines show neither", () => {
+    const log = [
+      " \u001b[32m✓\u001b[39m src/fine.test.ts (3 tests) 12ms",
+      "\u001b[31m⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Tests 3 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯\u001b[39m",
+      "",
+      "\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m src/merge.test.ts > merge > keeps both sides",
+      "AssertionError: expected 2 to be 1",
+      " ❯ src/merge.test.ts:12:3",
+      "",
+      " FAIL   t3  src/a.test.tsx > one",
+      " FAIL   t3  src/b.test.tsx > two",
+      "   ✓ a suite that runs beside it 24ms",
+      "TypeError: same cause",
+      ...Array.from({ length: 200 }, (_, index) => `coverage line ${index}`),
+      "check:changed summary",
+      "  FAIL  test (342 files)  1224.6s",
+    ].join("\n");
+    const lines = failureDetail("1", log).split("\n");
+    expect(lines.slice(0, 7)).toEqual([
+      "exit 1",
+      "FAIL src/merge.test.ts > merge > keeps both sides",
+      "  AssertionError: expected 2 to be 1",
+      "FAIL t3 src/a.test.tsx > one",
+      "  TypeError: same cause",
+      "FAIL t3 src/b.test.tsx > two",
+      "  TypeError: same cause",
+    ]);
+    expect(lines).toHaveLength(7 + 60);
+    expect(lines.at(-1)).toBe("  FAIL  test (342 files)  1224.6s");
+  });
+
+  it("masks a token before it cuts the error", () => {
+    const token = `ghp_${"a".repeat(36)}`;
+    const log = ` FAIL  src/a.test.ts > one\nError: ${"x".repeat(285)} ${token}`;
+    expect(failureDetail("1", log)).not.toContain("ghp_");
   });
 });
 

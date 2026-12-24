@@ -388,6 +388,33 @@ function maskSecrets(text: string) {
 
 const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-lines).join("\n");
 
+const maxFailedTestsNamed = 40;
+const linesBeforeAnError = 40;
+
+export function failureDetail(exit: string, log: string) {
+  const lines = maskSecrets(log.replace(/\u001b\[[0-9;]*m/g, "")).split("\n");
+  const isFailedTest = (line: string) => /^\s*FAIL\s.*\.(?:test|spec)\.[cm]?[jt]sx?\b/.test(line);
+  const errorByTest = new Map<string, string>();
+  for (const [index, line] of lines.entries()) {
+    if (!isFailedTest(line)) continue;
+    const test = line.trim().replace(/\s+/g, " ");
+    const errorAmongOutputOfParallelSuites = lines
+      .slice(index + 1, index + 1 + linesBeforeAnError)
+      .find((next) => /^\s*\w*(?:Error|Failure)\b/.test(next));
+    if (!errorByTest.has(test))
+      errorByTest.set(test, (errorAmongOutputOfParallelSuites ?? "").trim().slice(0, 300));
+  }
+  const unnamed = errorByTest.size - maxFailedTestsNamed;
+  return [
+    `exit ${maskSecrets(exit)}`,
+    ...[...errorByTest]
+      .slice(0, maxFailedTestsNamed)
+      .flatMap(([test, error]) => [test, `  ${error}`]),
+    ...(unnamed > 0 ? [`${unnamed} more failed tests`] : []),
+    tail(lines.join("\n"), 60),
+  ].join("\n");
+}
+
 /**
  * Docker for this run: the CLI alone on PATH, a config with only Docker Desktop's CLI plugins, and
  * its socket. With its keychain helpers on PATH the CLI asks the keychain for registry
@@ -790,11 +817,9 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     else {
       record.status = "failed";
       failed = check.name;
-      record.detail = maskSecrets(
-        [
-          `exit ${result.error ? String(result.error) : (result.status ?? result.signal)}`,
-          tail(NodeFS.readFileSync(log, "utf8"), 60),
-        ].join("\n"),
+      record.detail = failureDetail(
+        String(result.error ?? result.status ?? result.signal),
+        NodeFS.readFileSync(log, "utf8"),
       );
     }
     if (check.name === "upstream baseline" && record.status === "passed") {
