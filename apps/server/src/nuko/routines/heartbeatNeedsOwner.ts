@@ -43,9 +43,10 @@ export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
   const area = roster.filter(
     (other) => other.id === bot.id || owedHere.has(other.id) || directReports.includes(other),
   );
-  const waiting = yield* sql<{ readonly threadId: string }>`
-    SELECT DISTINCT thread_id AS threadId FROM orchestration_v2_projection_runtime_requests
-    WHERE status = 'pending' AND created_at > ${since} AND created_at <= ${until}
+  const waiting = yield* sql<{ readonly threadId: string; readonly tooRecent: number }>`
+    SELECT DISTINCT thread_id AS threadId, created_at > ${until} AS tooRecent
+    FROM orchestration_v2_projection_runtime_requests
+    WHERE status = 'pending' AND created_at > ${since}
       AND ${sql.in(
         "thread_id",
         area.map((other) => other.id),
@@ -56,16 +57,24 @@ export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
           AND json_extract(card.source_json, '$.requestId') = runtime_request_id
       )
   `;
-  const failed = yield* sql<{ readonly title: string }>`
-    SELECT title FROM nuko_open_work
+  const failed = yield* sql<{ readonly title: string; readonly tooRecent: number }>`
+    SELECT title, ended_at > ${until} AS tooRecent FROM nuko_open_work
     WHERE bot_thread_id = ${bot.id} AND by_owner = ${OPEN_WORK_BY_OWNER}
       AND state = 'ended' AND outcome = 'failed'
-      AND ended_at > ${since} AND ended_at <= ${until}
+      AND ended_at > ${since}
   `;
-  return [
-    ...area
-      .filter((other) => waiting.some(({ threadId }) => threadId === other.id))
-      .map(({ title }) => `"${title}" waits for {{their}} answer, and no open card shows it.`),
-    ...failed.map(({ title }) => `"${title}", which {{they}} asked for, failed.`),
-  ];
+  const waitingLongEnough = new Set(
+    waiting.filter(({ tooRecent }) => tooRecent === 0).map(({ threadId }) => threadId),
+  );
+  return {
+    reasons: [
+      ...area
+        .filter((other) => waitingLongEnough.has(other.id))
+        .map(({ title }) => `"${title}" waits for {{their}} answer, and no open card shows it.`),
+      ...failed
+        .filter(({ tooRecent }) => tooRecent === 0)
+        .map(({ title }) => `"${title}", which {{they}} asked for, failed.`),
+    ],
+    checkAgain: [...waiting, ...failed].some(({ tooRecent }) => tooRecent === 1),
+  };
 });

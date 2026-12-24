@@ -5,6 +5,7 @@ import {
   NUKO_HEARTBEAT_CHECKLIST,
   RunId,
   ProviderInstanceId,
+  type ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -428,6 +429,23 @@ const waitingBot = Effect.fnUntraced(function* (
     VALUES ('request-1', ${ana}, 'node', 'user_input', 'pending', ${at}, '{}')`;
 });
 
+const runWithSnapshot = Effect.fnUntraced(function* (
+  world: ReturnType<typeof makeRoutineWorld>,
+  sql: SqlClient.SqlClient,
+  taskId: ScheduledTaskId,
+  beforeSettle: () => void = () => {},
+) {
+  const { routines, scheduled } = yield* services;
+  yield* TestClock.adjust("1 second");
+  yield* scheduled.runNow({ id: taskId });
+  const threadId = world.launched.at(-1)!.threadId!;
+  const settled = world.finishRun(threadId, "completed", FINDING);
+  beforeSettle();
+  yield* sql`UPDATE nuko_routine_runs SET heartbeat_hash = 'same' WHERE thread_id = ${threadId}`;
+  yield* routines.handleRunSettled({ threadId, runId: settled.id, outcome: "completed" });
+  return (yield* findRoutineOwner(sql, taskId))!.lastHeartbeatHash;
+});
+
 it.effect("a heartbeat needs Alex now once for a Bot that waits on him with no open card", () => {
   const world = makeRoutineWorld();
   return run(
@@ -481,16 +499,11 @@ it.effect("a heartbeat whose record check failed leaves the news for the next on
       );
       yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
       yield* TestClock.adjust("2 minutes");
-      yield* TestClock.adjust("1 second");
-      const { scheduled } = yield* services;
-      yield* scheduled.runNow({ id: heartbeat.task.id });
-      const threadId = world.launched.at(-1)!.threadId!;
-      const settled = world.finishRun(threadId, "completed", FINDING);
-      world.failNextBotProjectionRead();
-      yield* sql`UPDATE nuko_routine_runs SET heartbeat_hash = 'same' WHERE thread_id = ${threadId}`;
-      yield* routines.handleRunSettled({ threadId, runId: settled.id, outcome: "completed" });
+      const snapshot = yield* runWithSnapshot(world, sql, heartbeat.task.id, () =>
+        world.failNextBotProjectionRead(),
+      );
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
-      assert.isNull((yield* findRoutineOwner(sql, heartbeat.task.id))!.lastHeartbeatHash);
+      assert.isNull(snapshot);
 
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
@@ -525,9 +538,12 @@ it.effect("a heartbeat leaves Alex alone about a question an open card already s
       yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
         (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
         VALUES ('request-2', 'thread:ana', 'node', 'user_input', 'pending', ${writtenLate}, '{}')`;
+      assert.isNull(yield* runWithSnapshot(world, sql, heartbeat.task.id));
+      assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
       yield* TestClock.adjust("2 minutes");
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
+      assert.strictEqual(yield* runWithSnapshot(world, sql, heartbeat.task.id), "same");
     }),
   );
 });

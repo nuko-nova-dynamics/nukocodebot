@@ -933,6 +933,7 @@ export const settleOccurrence = (
     readonly dream?: boolean;
     /** The result's first line is a needs-now marker for the owner; shown as "Needs you". */
     readonly needsOwnerNow?: boolean | null;
+    readonly checkAgain?: boolean;
     /** Normalized failure signature for countable failures; null for non-failures/interruptions. */
     readonly failureSig?: string | null;
     /** Auto-pause threshold for custom routines; null/undefined for built-in routines. */
@@ -1028,7 +1029,7 @@ export const settleOccurrence = (
             last_result_at = ${result.at}, last_result_thread_id = ${occurrence.threadId},
             last_result_started_at = ${occurrence.startedAt},
             last_heartbeat_hash = CASE
-              WHEN ${result.needsOwnerNow === null ? 1 : 0} = 1 THEN NULL
+              WHEN ${result.checkAgain === true ? 1 : 0} = 1 THEN NULL
               WHEN ${result.kind} <> 'failed' AND ${occurrence.heartbeatHash} IS NOT NULL
                 THEN ${occurrence.heartbeatHash}
               WHEN ${result.kind} = 'failed'
