@@ -621,7 +621,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       if (bot.archivedAt != null) return;
       const about = { botThreadId: bot.id, turnId: chain.at(-1)!.id, asker, shared: sharedTurn };
       if (askingRuns.length > 0) {
-        if (stillWorking || sendsIn(ownItems)(asker).length > 0) return;
+        if (stillWorking || !wrote || sendsIn(ownItems)(asker).length > 0) return;
         const question = (yield* notNoted(asker, askingRuns)).at(-1)?.originRunId;
         if (question !== undefined)
           yield* threads.sendToThread({
@@ -836,7 +836,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
       : [];
     for (const request of [
-      ...recipients,
+      ...recipients.map((asks) => (waiting.size > 0 ? { ...asks, sharedTurn, parts: [] } : asks)),
       ...owedToWaiting.map((waits) => ({
         ...waits,
         inherited: true,

@@ -263,10 +263,12 @@ describe("a Bot that waits for another Bot's answer", () => {
       Story.turnStarts(writer, /Who pays the invoice/),
       answers(writer, "Friday it is. The office pays the invoice."),
       later,
-      Story.projection(asker, (projection) =>
-        assert.isFalse(got(projection, notices).some((text) => text.includes("invoice"))),
+      ...[asker, third].map((thread) =>
+        Story.projection(thread, (projection) =>
+          assert.isFalse(got(projection, notices).some((text) => text.includes("The office pays"))),
+        ),
       ),
-      assertGot(writer, notes, 1),
+      assertGot(writer, notes, 2),
     ),
   );
 
@@ -383,6 +385,26 @@ describe("a Bot that waits for another Bot's answer", () => {
       yield* reply(turn.threads);
       assert.lengthOf(turn.toldBot, 0);
       assert.isTrue(turn.sent.every((send) => send.text.includes("still runs")));
+    }),
+  );
+
+  it.effect("#270 keeps the note for a turn that wrote something", () =>
+    Effect.gen(function* () {
+      const turn = world({
+        messages: [fromBot(chief, { nukoAskingRuns: [nico] }), fromOwner],
+        runs: [
+          {
+            id: runId,
+            status: "completed",
+            userMessageId: ask,
+            nukoVisibility: "owner",
+            nukoAskingRuns: [nico],
+          },
+        ],
+      });
+      yield* reply(turn.threads);
+      assert.lengthOf(turn.sent, 1);
+      assert.lengthOf(turn.toldBot, 0);
     }),
   );
 });
