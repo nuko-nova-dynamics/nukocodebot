@@ -470,7 +470,10 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     );
   const retire = (questionId: string) =>
     chat.value.subjects.retire(questionId).pipe(Effect.mapError((error) => failure(error.message)));
+  const foundThere = new Map<string, NukoSubjectCardThere & { readonly justFound: boolean }>();
   const cardThere = Effect.fnUntraced(function* (key: string) {
+    const known = foundThere.get(key);
+    if (known !== undefined) return known;
     // A linked machine's card: as it offered it here (it may have no link back), or found now.
     const offered = yield* chat.value.subjects
       .remote(key)
@@ -482,7 +485,10 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     // A machine that answered just now says what it holds; an offer is for those that did not.
     const unreached = offered.filter((there) => !found.reached.includes(there.environmentId));
     const first = firstOf([...unreached, ...found.cards]);
-    return first === undefined ? undefined : { ...first, justFound: found.cards.includes(first) };
+    if (first === undefined) return undefined;
+    const there = { ...first, justFound: found.cards.includes(first) };
+    foundThere.set(key, there);
+    return there;
   });
   const answeredAnotherQuestion = Effect.fnUntraced(function* (key: string) {
     const here = yield* chat.value.subjects
