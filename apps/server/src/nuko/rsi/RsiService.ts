@@ -62,7 +62,7 @@ import {
   ensureDroppedRules,
   judgeAgain,
   linkedIdeas,
-  rulesQuestion,
+  rulesCard,
   saveDroppedRules,
   unlinkIdeas,
   type ApprovedRule,
@@ -1186,8 +1186,8 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           message: `Name rules by their exact titles. These wait: ${waiting.map(({ title }) => `"${title}"`).join(", ") || "none"}.`,
         });
       }
-      const question = rulesQuestion(chosen);
-      if (question === null) {
+      const card = rulesCard(chosen);
+      if (card === null) {
         return yield* new NukoRsiError({
           message:
             "These rules do not fit on one card. Name fewer, and ask about the rest after this answer.",
@@ -1195,13 +1195,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       }
       const { questionId } = yield* botChatOpt.value.ask({
         botThreadId: chiefThreadId,
-        question,
+        question: card.question,
         options: RSI_APPROVAL_CARD_OPTIONS,
         runId: null,
         subject: rsiApprovalSourceKey(yield* makeId("rules")),
       });
-      yield* saveDroppedRules(sql, questionId, chosen);
-      for (const idea of chosen.flatMap(({ ideas }) => ideas)) {
+      yield* saveDroppedRules(sql, questionId, card.asked);
+      for (const idea of card.asked.flatMap(({ ideas }) => ideas)) {
         const linked = yield* setImprovementApprovalQuestionId(
           sql,
           botOf(idea),

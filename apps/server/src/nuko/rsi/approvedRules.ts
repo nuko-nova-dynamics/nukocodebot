@@ -71,6 +71,10 @@ const whyOf = ({ target_artifact }: WaitingRow) => {
   return found === undefined ? null : `a Bot ${found[1]}`;
 };
 
+const botNames = (ideas: ReadonlyArray<LinkedIdea>) => [
+  ...new Set(ideas.map(({ bot }) => oneLine(bot ?? "") || "a Bot")),
+];
+
 export const waitingRules = Effect.fn("RsiLoop.waitingRules")(function* (
   sql: SqlClient.SqlClient,
   without: ReadonlySet<string> = new Set(),
@@ -89,12 +93,11 @@ export const waitingRules = Effect.fn("RsiLoop.waitingRules")(function* (
   );
   return [...groups.values()].map((same): ApprovedRule => {
     const [first] = same as [WaitingRow, ...Array<WaitingRow>];
-    const bots = [...new Set(same.map(({ bot }) => oneLine(bot ?? "") || "a Bot"))];
     return {
       title: oneLine(first.title),
       rule: ruleOf(first),
       why: whyOf(first),
-      bots,
+      bots: botNames(same),
       ideas: same,
       drops: [],
     };
@@ -109,7 +112,7 @@ const dropsOf = ({ drops }: ApprovedRule, maxChars = Infinity) =>
     })
     .join("");
 
-export const rulesQuestion = (rules: ReadonlyArray<ApprovedRule>): string | null => {
+const rulesQuestion = (rules: ReadonlyArray<ApprovedRule>): string | null => {
   const one = rules.length === 1;
   const corrected = rules.every(({ why }) => why !== null)
     ? ` ${one ? "It comes" : "They come"} from things you corrected.`
@@ -125,6 +128,22 @@ export const rulesQuestion = (rules: ReadonlyArray<ApprovedRule>): string | null
       .map((line) => [head, ...rules.map(line)].join("\n"))
       .find((text) => text.length <= NUKO_BOT_QUESTION_MAX_CHARS) ?? null
   );
+};
+
+const withoutItsLastBot = (rule: ApprovedRule): ApprovedRule => {
+  const ideas = rule.ideas.slice(0, -1);
+  const drops = rule.drops.filter(({ ideaId }) => ideas.some(({ id }) => id === ideaId));
+  return { ...rule, ideas, drops, bots: botNames(ideas) };
+};
+
+export const rulesCard = (
+  rules: ReadonlyArray<ApprovedRule>,
+): { readonly question: string; readonly asked: ReadonlyArray<ApprovedRule> } | null => {
+  const question = rulesQuestion(rules);
+  if (question !== null) return { question, asked: rules };
+  const [only, ...others] = rules;
+  if (only === undefined || others.length > 0 || only.ideas.length < 2) return null;
+  return rulesCard([withoutItsLastBot(only)]);
 };
 
 export const linkedIdeas = (sql: SqlClient.SqlClient, questionId: string) =>
