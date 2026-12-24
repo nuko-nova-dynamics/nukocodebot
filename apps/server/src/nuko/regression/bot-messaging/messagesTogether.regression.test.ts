@@ -284,20 +284,22 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
     ),
   );
 
-  it.effect("1a8901abe waits in the queue when the owner stops the turn before the Bot read it", () =>
-    busyBot(
-      "stopped-before",
-      threeUpdates,
-      finishes,
-      Story.call(Provider.startTurn, { threadId: bot, text: allThree }),
-      Story.when(Thread.stop(bot)),
-      later,
-      assertTurns({
-        "Its browser check failed, I run it again": "queued:held",
-        "The change is green": "queued:held",
-      }),
-      assertHears(worker, "Steer delivery not confirmed", 0),
-    ),
+  it.effect(
+    "1a8901abe waits in the queue when the owner stops the turn before the Bot read it",
+    () =>
+      busyBot(
+        "stopped-before",
+        threeUpdates,
+        finishes,
+        Story.call(Provider.startTurn, { threadId: bot, text: allThree }),
+        Story.when(Thread.stop(bot)),
+        later,
+        assertTurns({
+          "Its browser check failed, I run it again": "queued:held",
+          "The change is green": "queued:held",
+        }),
+        assertHears(worker, "Steer delivery not confirmed", 0),
+      ),
   );
 
   it.effect("1a8901abe comes along once with the next turn when the agent dropped the prompt", () =>
