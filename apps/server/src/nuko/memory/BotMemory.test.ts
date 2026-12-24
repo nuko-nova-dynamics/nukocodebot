@@ -988,13 +988,16 @@ it.effect("keeps saves while Hindsight is down, across a restart, and sends them
     const hindsight = yield* hindsightFixture;
     const graphiti = yield* graphitiFixture;
     const store = yield* makeOutboxStore();
-    const startServer = Effect.gen(function* () {
-      const settings = { hindsight: hindsight.configure(), graphiti: graphiti.config };
+    const startServer = Effect.fnUntraced(function* (apiKey: string) {
+      const settings = {
+        hindsight: hindsight.configure({ NUKO_HINDSIGHT_API_KEY: apiKey }),
+        graphiti: graphiti.config,
+      };
       BotMemory.memoryEngines(settings);
       yield* attachOutboxStore(store);
       return BotMemory.make(settings, () => Effect.succeed(bot), { background: inline });
     });
-    const before = yield* startServer;
+    const before = yield* startServer("a-key-that-never-works");
     hindsight.setAvailable(false);
     const receipt = yield* before.remember(threadId, "Acme pays on the 5th.");
     expect(receipt.destinations).toEqual(["hindsight", "graphiti"]);
@@ -1002,7 +1005,7 @@ it.effect("keeps saves while Hindsight is down, across a restart, and sends them
     yield* before.share(threadId, "Invoices go out on Mondays.", "save-1");
     expect(sentSaves(hindsight)).toEqual([]);
 
-    yield* startServer;
+    yield* startServer("test-fixture");
     hindsight.setAvailable(true);
     yield* TestClock.adjust("30 seconds");
     yield* untilSent(hindsight, "Acme pays on the 5th.");
@@ -1038,7 +1041,9 @@ it.effect("a queued save that is undone or forgotten is never sent", () =>
       text: "The spare key is with Marta.",
       hindsightBank: "acme",
     });
-    yield* memory.forget(threadId, "The alarm code changed in May.", "wrong");
+    yield* memory.forget(threadId, "The alarm code changed in May.", "wrong", {
+      quoteMayOmitScope: true,
+    });
     hindsight.setAvailable(true);
     yield* TestClock.adjust("30 seconds");
     yield* untilSent(hindsight, "Marta works on Fridays.");

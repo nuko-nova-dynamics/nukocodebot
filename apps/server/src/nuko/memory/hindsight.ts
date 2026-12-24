@@ -883,7 +883,7 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     const says = (content: string, quote: string) =>
       nearDuplicate(content, quote) ||
       nearDuplicate(stripMemoryEnvelope(content), stripMemoryEnvelope(quote));
-    let quotedLine = options?.resolveQuote === undefined ? stripQuoteContext(text) : undefined;
+    let quotedLine: string | undefined = stripQuoteContext(text);
     const resolveQuote = options?.resolveQuote;
     const result = yield* retireInBank(config, bank, text, reason, undefined, {
       ...(resolveQuote === undefined
@@ -903,7 +903,8 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
               ).pipe(
                 Effect.tap((resolved) =>
                   Effect.sync(() => {
-                    if (resolved.kind === "quote") quotedLine = stripQuoteContext(resolved.text);
+                    quotedLine =
+                      resolved.kind === "quote" ? stripQuoteContext(resolved.text) : undefined;
                   }),
                 ),
               ),
