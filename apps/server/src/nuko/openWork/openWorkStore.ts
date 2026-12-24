@@ -37,6 +37,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["task_result", "TEXT"],
   ["launch_linked_at", "TEXT"],
   ["launch_owner_run", "TEXT"],
+  ["came_from_json", "TEXT"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -240,6 +241,7 @@ export interface OpenWorkRow {
   readonly block_kind: string | null;
   readonly block_reason: string | null;
   readonly task_result: string | null;
+  readonly came_from_json: string | null;
 }
 
 const OPEN: ReadonlyArray<string> = ["running", "needsInput", "ended"];
@@ -538,6 +540,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly machine: string | null;
       readonly byOwner: OpenWorkOrigin;
       readonly mergeGrantJson?: string | null | undefined;
+      readonly cameFromJson?: string | null | undefined;
       /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
       readonly reconcileGrant?:
         | ((existingJson: string | null) => string | null | undefined)
@@ -554,11 +557,11 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         const rows = yield* sql<{ id: string }>`
           INSERT INTO nuko_open_work (
             id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
-            merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at
+            merge_grant_json, came_from_json, assignment_generation, state, round, started_at, changed_at, last_activity_at
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
             ${input.runId}, ${input.title}, ${input.machine}, ${input.byOwner},
-            ${input.mergeGrantJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
+            ${input.mergeGrantJson ?? null}, ${input.cameFromJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
           RETURNING id
@@ -727,6 +730,18 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         WHERE lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) = ${pullRequestUrl}
         ORDER BY pr.linked_at DESC
         LIMIT 20
+      `,
+    jobsOfBots: (botThreadIds: ReadonlyArray<string>) =>
+      sql<
+        Pick<OpenWorkRow, "thread_id" | "started_at" | "merge_grant_json" | "came_from_json"> & {
+          readonly url: string | null;
+        }
+      >`
+        SELECT w.thread_id, w.started_at, w.merge_grant_json, w.came_from_json,
+          lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) AS url
+        FROM nuko_open_work w
+        LEFT JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id
+        WHERE ${sql.in("w.bot_thread_id", botThreadIds)} AND w.task_body IS NULL
       `,
     transition,
     forThread: (environmentId: string, threadId: string) =>

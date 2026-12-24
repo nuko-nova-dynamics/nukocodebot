@@ -116,10 +116,11 @@ const SAFE_BRANCH_RE = /^(?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*$/iu;
 /** Only explicit merge/port/target directives authorize a non-default release/hotfix base branch. */
 const TARGET_BRANCH_DIRECTIVE_RE =
   /\b(?:merge(?:d|s|ing)?\s+(?:(?:this|it|the\s+pr|pr\s+#?\d+)\s+)?into|port(?:ing)?\s+(?:(?:this|it|the\s+fix|the\s+change|the\s+prayer\s+fix)\s+)?(?:into|to)|backport(?:ing)?\s+(?:(?:this|it)\s+)?(?:into|to)|ship(?:ping)?\s+(?:(?:this|it|the\s+\S+\s+hotfix)\s+)?into|target(?:ing)?\s+(?:branch\s+)?|open\s+(?:(?:a|the)\s+)?pr\s+(?:into|against|targeting))\s+[`"']?((?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*)[`"']?/giu;
+const REPORTS_NOT_MERGED = String.raw`\bnot\s+merged\b|\bmerge\s+only\b`;
 const MERGE_WITHHELD_RE = ownerRegExp(
   (name) =>
     new RegExp(
-      String.raw`\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:after|until)\s+(?:i|${name})\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merged?\b|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b|\bmerge\s+only\b`,
+      String.raw`\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:after|until)\s+(?:i|${name})\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merge\b|${REPORTS_NOT_MERGED}|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b`,
       "iu",
     ),
 );
@@ -236,7 +237,7 @@ export interface OwnerHoldWords {
 
 const MAX_QUOTE_CHARS = 300;
 
-const quoteHold = (text: string): string => {
+export const quoteHold = (text: string): string => {
   const line = text.replace(/\s+/gu, " ").trim();
   if (line.length <= MAX_QUOTE_CHARS) return line;
   const at = (MERGE_WITHHELD_RE().exec(line) ?? ASKS_FIRST_RE.exec(line))?.index ?? 0;
@@ -319,6 +320,11 @@ export const evaluateSingleOwnerMessage = (
 /** Returns true when an owner message or card reply withholds automatic merging. */
 export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
+
+export const ownerMessageMayAllowMerge = (text: string): boolean =>
+  !ownerMessageWithholdsMerge(text) ||
+  evaluateSingleOwnerMessage(text.replace(new RegExp(REPORTS_NOT_MERGED, "giu"), " ").trim())
+    .explicitLift;
 
 /**
  * Derives a server-attested task merge grant from a Bot turn that the owner started (typed messages

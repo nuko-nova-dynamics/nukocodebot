@@ -425,7 +425,7 @@ const requiredStatusState = (
   return outcomes.find((outcome) => outcome !== "success" && !WAITING.has(outcome)) ?? "pending";
 };
 
-const holdReason = ({ atMs, chat, words, private: isPrivate }: ShownHold): string => {
+export const holdReason = ({ atMs, chat, words, private: isPrivate }: ShownHold): string => {
   const at = `on ${formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(atMs)))}`;
   if (isPrivate === true)
     return renderOwnerText(`{{They}} wrote that ${at}, in a private message.`);

@@ -64,29 +64,27 @@ const readHoldTurn = Effect.fn("NukoMergeHold.readTurn")(function* (
   return recent.filter(({ runId }) => runId !== null && runId === last?.runId);
 });
 
-const isPrivateTurn = Effect.fn("NukoMergeHold.isPrivateTurn")(
-  function* (sql: SqlClient.SqlClient, botThreadId: ThreadId, messages: ReadonlyArray<Message>) {
+export const privateMessagesOf = Effect.fn("NukoMergeHold.privateMessagesOf")(
+  function* (sql: SqlClient.SqlClient, botThreadId: ThreadId) {
     const rules = yield* readActiveControlRules(sql, botThreadId);
     const withheld = new Set(
       rules.flatMap(({ excludedMessageIds }) =>
         excludedMessageIds.map((id) => nukoCardOfMessage(id) ?? id),
       ),
     );
-    return messages.some(
-      ({ id, text }) =>
-        isPrivateText(text) ||
-        withheld.has(nukoCardOfMessage(id) ?? id) ||
-        isMessageSuppressedByControlRules(rules, id, text),
-    );
+    return ({ id, text }: Pick<Message, "id" | "text">): boolean =>
+      isPrivateText(text) ||
+      withheld.has(nukoCardOfMessage(id) ?? id) ||
+      isMessageSuppressedByControlRules(rules, id, text);
   },
-  Effect.catchCause(() => Effect.succeed(true)),
+  Effect.catchCause(() => Effect.succeed(() => true)),
 );
 
 const explainHold = Effect.fn("NukoMergeHold.explainHold")(
   function* (threads: Threads, sql: SqlClient.SqlClient, hold: LineageHold) {
     const said = yield* readHoldTurn(threads, hold);
     const holding = holdingMessages(said);
-    if (yield* isPrivateTurn(sql, hold.originBotThreadId, said))
+    if (said.some(yield* privateMessagesOf(sql, hold.originBotThreadId)))
       return [{ atMs: holding[0]?.atMs ?? hold.grantedAtMs, private: true as const }];
     const shell = yield* threads.getThreadShell(hold.originBotThreadId);
     return holding.map((one) => ({ ...one, ...(shell === null ? {} : { chat: shell.title }) }));

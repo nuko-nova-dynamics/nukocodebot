@@ -144,7 +144,11 @@ describe("a worker launched from a job's own updates", () => {
           const wake = yield* wakeOf("jobs", ...workers);
           yield* world.says("report", harbor, "turn-4", "Updates.", pm(4), wake);
           yield* world.messages(menu, "Fix the finding", pm(4, 1));
-          assert.strictEqual(yield* grantOf(world, menu), "withheld", workers.join());
+          yield* world.endTurn;
+          const { grantStatus } = yield* world.check(menu, undefined, (text) =>
+            text.startsWith("Don't merge") ? { means: "holds" } : { means: "otherJob", job: own },
+          );
+          assert.strictEqual(grantStatus, "withheld", workers.join());
         }),
       ),
     ),
