@@ -11,7 +11,9 @@ import { formatGitState, gitCheckCommand, lostWork, parseGitCheck } from "./boxG
 import {
   boxThreadsCommand,
   closeBoxCommand,
+  KEPT_RECHECK_MS,
   makeBoxSettle,
+  sharedBox,
   threadsUnchanged,
   openBoxCommand,
   parseBoxThreads,
@@ -92,7 +94,7 @@ export interface BoxLifetimeDeps {
    */
   readonly listThreads: (
     environmentId: EnvironmentId,
-  ) => Effect.Effect<ReadonlyArray<BoxThreadState>, Failure>;
+  ) => Effect.Effect<ReadonlyArray<Omit<BoxThreadState, "open">>, Failure>;
   /** Writes the files under `<base dir>/boxes/archive/<box>/`; answers the folder. */
   readonly writeArchive: (
     boxName: string,
@@ -139,6 +141,7 @@ export interface BoxThreadState {
   readonly updatedAt: string;
   /** A turn runs there, or background work that can start one. */
   readonly busy: boolean;
+  readonly open: boolean;
 }
 
 export const NEEDS_OWNER_OPTIONS = [
@@ -177,6 +180,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const { sql, instabox } = deps;
   const lock = Semaphore.makeUnsafe(1);
   const heldCheckedAt = new Map<string, number>();
+  const sharedCheckedAt = new Map<string, number>();
 
   const now = Clock.currentTimeMillis;
   const env = (row: BoxRow) => row.environment_id as EnvironmentId;
@@ -511,6 +515,18 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return threads;
   });
 
+  const keepShared = Effect.fn("Nuko.boxKeepShared")(function* (
+    row: BoxRow,
+    life: BoxLifetimeRow,
+    threads: ReadonlyArray<BoxThreadState>,
+  ) {
+    if (!sharedBox(threads, row.thread_id)) return false;
+    sharedCheckedAt.set(row.id, yield* now);
+    if (life.held_question_id === null)
+      yield* updateLifetime(sql, row.id, { held_reason: null, held_at: null });
+    return true;
+  });
+
   const closeAndFinish = (
     row: BoxRow & { readonly environment_id: string; readonly box_id: string },
     reason: DeleteReason,
@@ -616,6 +632,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         });
         return "retry" as Outcome;
       }
+      if (reason !== "owner" && (yield* keepShared(row, life, threadsBefore.success)))
+        return "skipped" as Outcome;
       const listedBefore = yield* deps.listThreads(env(row)).pipe(Effect.result);
       if (listedBefore._tag === "Failure") {
         yield* updateLifetime(sql, row.id, {
@@ -644,6 +662,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       }
       const lost = lostWork(git, true);
       if (lost !== null && reason !== "owner") {
+        const threadsNow = yield* boxThreads(row.box_id).pipe(Effect.result);
+        if (threadsNow._tag === "Failure") {
+          yield* updateLifetime(sql, row.id, { last_error: redact(threadsNow.failure.message) });
+          return "retry" as Outcome;
+        }
+        if (yield* keepShared(row, life, threadsNow.success)) return "skipped" as Outcome;
         yield* hold(row, lost, git.repositories, thread.link);
         return "held" as Outcome;
       }
@@ -720,6 +744,9 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     row: BoxRow,
     reason: DeleteReason,
   ) {
+    const sharedAt = sharedCheckedAt.get(row.id);
+    if (reason !== "owner" && sharedAt !== undefined && (yield* now) - sharedAt < KEPT_RECHECK_MS)
+      return "skipped" as Outcome;
     if (row.kind !== "nested") return yield* deleteBox(row, reason);
     const failedAt = nestedRetryAt.get(row.id);
     if (failedAt !== undefined && (yield* now) - failedAt < NESTED_RETRY_MS)
@@ -1019,7 +1046,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     environmentId: string,
     threadId: string | undefined,
   ) {
-    const row = yield* rowFor(environmentId, threadId);
+    const row =
+      (yield* rowFor(environmentId, threadId)) ?? (yield* rowFor(environmentId, undefined));
     if (row === undefined || row.thread_id === null) return;
     const life = yield* readLifetime(sql, row.id);
     const read = yield* readOnce(row).pipe(Effect.result);
@@ -1029,6 +1057,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     }
     yield* applyRead(row, life, read.success);
     heldCheckedAt.delete(row.id);
+    sharedCheckedAt.delete(row.id);
     yield* updateLifetime(sql, row.id, {
       tail_read: 0,
       finishing: life.held_question_id === null ? 0 : 1,
