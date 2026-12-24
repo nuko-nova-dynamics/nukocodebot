@@ -6,7 +6,7 @@ import { nukoMergedPullRequestItself } from "../wakeNews.ts";
 import type { CheckBackRecord } from "./store.ts";
 
 const WANTS_MORE_AFTER_IT =
-  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b|\bmerge\b[^.\n]*(?:\bthen\b|\band\b|[&+])/iu;
+  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b|\bmerge\b[\s\S]*(?:\bthen\b|\band\b|[&+])/iu;
 export const nukoWantsMoreAfterMerge = (note: string) => WANTS_MORE_AFTER_IT.test(note);
 
 export const nukoCheckBackCanWait = Effect.fn("Nuko.checkBackCanWait")(function* (

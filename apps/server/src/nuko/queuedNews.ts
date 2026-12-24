@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
 
-import { makeBotWakeBatch } from "./botWakeBatch.ts";
+import { foldedReplyLinesOf, makeBotWakeBatch } from "./botWakeBatch.ts";
 import { nukoCheckBackCanWait } from "./checkBacks/ended.ts";
 import { checkBackOfWake } from "./checkBacks/store.ts";
 import { nukoBotReadTheEnd, nukoEndedRunOf } from "./readAnswers.ts";
@@ -25,9 +25,9 @@ const botReadEveryEnd = Effect.fn("Nuko.botReadEveryEnd")(function* (
 ) {
   const updates = yield* makeBotWakeBatch(sql).delivers(batchId);
   const now = yield* Clock.currentTimeMillis;
-  for (const { key, worker, carriesOtherReplies } of updates) {
+  for (const { key, worker } of updates) {
     const runId = nukoEndedRunOf(key, botThreadId);
-    if (worker === null || runId === undefined || carriesOtherReplies) return false;
+    if (worker === null || runId === undefined) return false;
     const [, workerThreadId] = decodeWorkerKey(worker);
     if (!(yield* nukoBotReadTheEnd(sql, botThreadId, ThreadId.make(workerThreadId), runId, now)))
       return false;
@@ -44,10 +44,13 @@ export const nukoQueuedNewsIsOver = Effect.fn("Nuko.queuedNewsIsOver")(
     const message = messages.find(({ id }) => id === run.userMessageId);
     if (message?.notification === undefined) return false;
     if (nukoTakesUpdates(run, message))
-      return yield* botReadEveryEnd(
-        sql,
-        run.threadId,
-        run.userMessageId.slice(NUKO_UPDATE_PREFIX.length),
+      return (
+        foldedReplyLinesOf(message.text).length === 0 &&
+        (yield* botReadEveryEnd(
+          sql,
+          run.threadId,
+          run.userMessageId.slice(NUKO_UPDATE_PREFIX.length),
+        ))
       );
     const checkBack = yield* checkBackOfWake(sql, run.userMessageId);
     if (checkBack === undefined || !(yield* nukoCheckBackCanWait(sql, checkBack))) return false;

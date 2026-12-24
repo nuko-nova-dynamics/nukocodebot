@@ -169,7 +169,7 @@ const onlyCancelled = (checks: ReadonlyArray<CheckThen>) => {
 };
 
 const WANTS_MORE_AFTER_IT =
-  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b|\bmerge\b[^.\n]*(?:\bthen\b|\band\b|[&+])/iu;
+  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b|\bmerge\b[\s\S]*(?:\bthen\b|\band\b|[&+])/iu;
 function replayWakes(
   file: string,
   from: string,

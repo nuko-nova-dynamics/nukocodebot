@@ -274,7 +274,7 @@ it.effect.each([
         id: `bot-wake:${batch!.id}`,
         createdBy: "agent",
         notification: {},
-        text: "",
+        text: batch!.text,
       };
       const over = nukoQueuedNewsIsOver(
         sql,
@@ -284,6 +284,9 @@ it.effect.each([
       assert.isFalse(yield* over);
 
       yield* botHasRead(bot);
+      assert.strictEqual(yield* over, isOver);
+      yield* batches.sent(batch!.id, 3);
+      yield* batches.forgetSentExcept(bot, undefined);
       assert.strictEqual(yield* over, isOver);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

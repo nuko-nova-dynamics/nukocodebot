@@ -208,7 +208,7 @@ const extractRunIdFromWakeKey = (wakeKey: string): string | null => {
   return match !== null && match[1] ? match[1] : null;
 };
 
-const foldedReplyLinesOf = (text: string): ReadonlyArray<string> =>
+export const foldedReplyLinesOf = (text: string): ReadonlyArray<string> =>
   text
     .split(/\r?\n/u)
     .map((line) => line.trim())
@@ -516,7 +516,6 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
         filterSupersededRows(rows).map((row) => ({
           key: row.wake_key,
           worker: row.worker_key ?? null,
-          carriesOtherReplies: foldedReplyLinesOf(row.text).length > 0,
         })),
       ),
     ),
