@@ -51,20 +51,18 @@ export const nukoOtherAgentNote = (
   runs: ReadonlyArray<OrchestrationV2Run>,
   run: OrchestrationV2Run,
 ) => {
-  if (run.nukoHolder !== undefined || run.contextHandoffId !== null) return "";
+  if (run.nukoHolder !== undefined) return "";
+  const own = runs.filter(({ providerThreadId }) => providerThreadId === run.providerThreadId);
+  const reports = own.filter(({ nukoHolder, startedAt }) => nukoHolder && startedAt !== null);
   const lastRead = latestExecutedRun(
-    runs.filter(
-      ({ providerThreadId, status, nukoHolder }) =>
-        providerThreadId === run.providerThreadId &&
-        status === "completed" &&
-        nukoHolder === undefined,
-    ),
+    own.filter(({ status, nukoHolder }) => status === "completed" && nukoHolder === undefined),
   );
   const missed = runs.some(
     (other) =>
       other.startedAt !== null &&
       other.providerInstanceId !== run.providerInstanceId &&
-      (lastRead === null || runRanAfter(other, lastRead)),
+      (lastRead === null || runRanAfter(other, lastRead)) &&
+      reports.some((report) => runRanAfter(report, other)),
   );
   return missed
     ? "Note: another agent worked in this thread since your last message. Read the thread with t3_thread_read before you continue."

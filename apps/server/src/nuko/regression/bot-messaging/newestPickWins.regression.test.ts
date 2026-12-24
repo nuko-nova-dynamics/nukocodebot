@@ -518,17 +518,24 @@ describe("a report of background work", () => {
   );
 
   it.effect.each<{ readonly order: string; readonly steps: Nested }>([
-    { order: "arrived after the move", steps: [ends, moves, ends, reports, collects] },
-    { order: "waited while the thread moved", steps: [waitsWhileTheThreadMoves, ends, collects] },
+    { order: "arrived after the move", steps: [ends, moves, ends, reports, collects, ends] },
+    {
+      order: "waited while the thread moved",
+      steps: [waitsWhileTheThreadMoves, ends, collects, ends],
+    },
+    {
+      order: "came between two turns of the other agent",
+      steps: [ends, moves, ends, reports, collects, goesOnWithThePick, ends, later],
+    },
   ])(
     "#316 when the thread returns after a report that $order, the agent hears once that another worked",
     ({ order, steps }) =>
       story(
         order,
         steps,
-        ends,
         later,
         Story.when(Thread.send(bot, "Back again", model("test-model"))),
+        order.startsWith("came between") ? switchesProvider : [],
         Story.turnStarts(bot, /another agent worked in this thread.*Back again/su, {
           model: "test-model",
         }),
