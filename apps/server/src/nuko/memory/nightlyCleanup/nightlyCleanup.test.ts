@@ -29,6 +29,7 @@ import {
   acquireCleanupLease,
   CLEANUP_LEASE_MS,
   listCleanupEntries,
+  listRecentCleanupEntries,
   reserveCleanupEntry,
 } from "./store.ts";
 
@@ -656,6 +657,41 @@ describe("nightly memory cleanup", () => {
       yield* TestClock.setTime(NOW + DAY);
       const next = yield* run(world.memory, { startedAt: isoAt(NOW + DAY) });
       assert.strictEqual(next.removed, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  });
+
+  it.effect("a Bot's recent removals span its nights, and a restored line stays back", () => {
+    const first = "The Vercel release freeze is on (until 2026-12-05)";
+    const second = "The Netlify preview banner is on (until 2026-12-06)";
+    const stored = [own("h1", first, NOW - 8 * DAY)];
+    const world = makeWorld(stored);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const recent = Effect.map(listRecentCleanupEntries(sql, nico.id), (entries) =>
+        entries.map(({ text, status }) => [text, status]),
+      );
+      yield* TestClock.setTime(NOW);
+      yield* run(world.memory);
+      stored.push(own("h2", second, NOW - 8 * DAY));
+      yield* TestClock.setTime(NOW + DAY);
+      yield* run(world.memory, { startedAt: isoAt(NOW + DAY) });
+      assert.deepStrictEqual(yield* recent, [
+        [second, "removed"],
+        [first, "removed"],
+      ]);
+      assert.deepStrictEqual(yield* listRecentCleanupEntries(sql, "bot:other"), []);
+
+      const [entry] = yield* listRecentCleanupEntries(sql, nico.id);
+      yield* undoCleanupRemoval({ sql, memory: world.memory, entryId: entry!.id });
+      yield* TestClock.setTime(NOW + 2 * DAY);
+      yield* run(world.memory, { startedAt: isoAt(NOW + 2 * DAY) });
+      assert.deepStrictEqual(yield* recent, [
+        [second, "restored"],
+        [first, "removed"],
+      ]);
+
+      yield* TestClock.setTime(NOW + 20 * DAY);
+      assert.deepStrictEqual(yield* recent, []);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory));
   });
 
