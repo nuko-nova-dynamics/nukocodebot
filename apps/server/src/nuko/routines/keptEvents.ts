@@ -30,6 +30,7 @@ const LAUNCH_DIED_WITH_ITS_SERVER_MS = 10 * 60_000;
 const FAILED_LAUNCH_RETRY_MS = 15 * 60_000;
 const EVENTS_NAMED_IN_A_WAKE = 3;
 const EVENT_NAME_MAX_CHARS = 300;
+const EVENT_QUERY_MAX_CHARS = 100;
 const EVENTS_KEPT_PER_ROUTINE = 200;
 const EVENTS_TEXT_MAX_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2;
 
@@ -149,10 +150,11 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
       : `${event.query}\n${event.body_bytes}\n${event.body}`,
   );
   const named = events.slice(0, EVENTS_NAMED_IN_A_WAKE).map((event) => {
-    const data = maskSecretsIn(
-      [event.query && `?${event.query}`, event.body].filter(Boolean).join(" "),
-    )
-      .text.replace(/\s+/gu, " ")
+    const query = nukoClip(maskSecretsIn(event.query ?? "").text, EVENT_QUERY_MAX_CHARS);
+    const data = [query && `?${query}`, maskSecretsIn(event.body ?? "").text]
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s+/gu, " ")
       .replace(/[\p{Sc}@]|(?<=^|\s)\/(?=\S)|t3-context(?=:)/giu, "$&\u2060");
     return `> Received ${event.received_at}: ${nukoClip(data, EVENT_NAME_MAX_CHARS)}`;
   });

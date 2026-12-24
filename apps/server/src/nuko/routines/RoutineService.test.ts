@@ -573,7 +573,9 @@ it.effect.each(["completed", "failed"] as const)(
         assert.include(second[0], "blog build 7");
         assert.notInclude(second[0]!, "shop build 41");
         assert.lengthOf(yield* told("blog build 7"), 0);
-        assert.include((yield* told("blog build 7", "project=docs"))[0], "?project=docs");
+        const [byQuery] = yield* told("blog build 7", `project=docs&${"x".repeat(400)}`);
+        assert.include(byQuery, "?project=docs");
+        assert.include(byQuery, "blog build 7");
         if (outcome === "failed") return;
         const log = "x".repeat(70_000);
         assert.lengthOf(yield* told(`${log}1`), 1);
