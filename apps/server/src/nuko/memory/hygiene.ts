@@ -41,6 +41,10 @@ export function stripQuoteContext(text: string): string {
 }
 
 export const carriesDates = (text: string): boolean => DATE_SUFFIX.test(text.trim());
+
+export const recalledWords = (text: string): string =>
+  stripQuoteContext(text).replace(DATE_SUFFIX, "");
+
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
 /**
