@@ -625,6 +625,25 @@ describe("AgentScope service", () => {
     ),
   );
 
+  it.effect("a moved command counts as running until systemd says that it ended", () =>
+    withFakeSystemd(({ scope, units, calls, failingVerbs }) =>
+      Effect.gen(function* () {
+        const unit = "t3code-command-1a2b3c4d.scope";
+        units.set(unit, { activeState: "active", result: "success" });
+        expect(yield* scope.movedCommandRuns!(unit)).toBe(true);
+        units.delete(unit);
+        failingVerbs.add("show");
+        expect(yield* scope.movedCommandRuns!(unit)).toBe(true);
+        failingVerbs.delete("show");
+        expect(yield* scope.movedCommandRuns!(unit)).toBe(false);
+        yield* scope.stopMovedCommand!("t3code-claude-1a2b3c4d.scope");
+        expect(stopsOf(calls)).toEqual([]);
+        yield* scope.stopMovedCommand!(unit);
+        expect(stopsOf(calls)).toEqual([["--user", "stop", "--no-block", unit]]);
+      }),
+    ),
+  );
+
   it.effect("startup waits only for the cleanup of leftover agents", () =>
     withFakeSystemd(
       ({ completed }) =>
