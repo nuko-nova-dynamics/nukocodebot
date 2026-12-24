@@ -62,7 +62,7 @@ const Parameters = Schema.Struct({
   text: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(BOT_FILE_MAX_CHARS)).annotate({
       description:
-        "rewrite, propose: the whole new instructions in {{owner's}} terms, every line you keep included. To change some lines, send edits instead.",
+        "rewrite, propose: the whole new instructions as short rules, every line you keep included. To change some lines, send edits instead.",
     }),
   ),
   replaceAll: Schema.optional(
@@ -124,7 +124,7 @@ export const NukoBotInstructions = Tool.make("t3_bot_instructions", {
     Path.Path,
   ],
   description:
-    "Your instructions (preferences.md). rewrite saves a change now and keeps the replaced text as a version. propose shows {{owner}} the change as a card with Update and Not now and changes nothing until {{they}} {{verb:picks|pick}} Update. Both take edits or text. To change some lines, send edits: each oldText copied exactly from your instructions, with its newText. text replaces them whole, so send it only to merge or reword most of them, with every line you keep; a change that drops more than half the lines also needs replaceAll. When {{owner}} corrected you on the same point more than once, propose the lasting rule with {{their}} words in corrections. versions lists the saved versions, newest first; restore puts one back.",
+    "Your instructions (preferences.md). Each line is one short, exact rule; {{owner's}} quotes and the date go in your note `rule-sources`. rewrite saves a change now and keeps the replaced text as a version. propose shows {{owner}} the change as a card with Update and Not now and changes nothing until {{they}} {{verb:picks|pick}} Update. Both take edits or text. To change some lines, send edits: each oldText copied exactly from your instructions, with its newText. text replaces them whole, so send it only to merge or reword most of them, with every line you keep; a change that drops more than half the lines also needs replaceAll. When {{owner}} corrected you on the same point more than once, propose the lasting rule with {{their}} words in corrections. versions lists the saved versions, newest first; restore puts one back.",
   parameters: Parameters,
   success: Success,
 })
