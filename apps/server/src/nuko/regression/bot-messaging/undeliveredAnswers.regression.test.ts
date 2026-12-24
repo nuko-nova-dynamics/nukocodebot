@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
@@ -12,7 +13,7 @@ import { Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { nukoTellFailedReplies } from "../../undeliveredAnswer.ts";
 import { LINKED_REPLY_GIVE_UP_MS, makeLinkedReplyOutbox } from "../../botChat/linkedReplyOutbox.ts";
-import { notTold, offline, refused, reply } from "../../botChat/linkedReplyOutbox.testkit.ts";
+import { offline, refused, reply } from "../../botChat/linkedReplyOutbox.testkit.ts";
 import { answers, createsBots, messagesBot, QUEUE, routineStarts } from "./ownerChat.testkit.ts";
 
 const sender = Thread.ref("bot-guide");
@@ -139,25 +140,51 @@ describe("a Bot whose answer cannot be delivered", () => {
         yield* TestClock.adjust("15 minutes");
         yield* restarted.retryDue();
         yield* restarted.retryDue();
+        yield* restarted.attempt(yield* restarted.send(reply));
         assert.deepEqual(told, [[reply.requestId, gaveUp]]);
         assert.deepEqual(restarted.pending(), []);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect.each([
-    "thread_not_found",
-    "thread_not_sendable",
-    "runtime_mode_escalation_denied",
-    "interaction_mode_escalation_denied",
-  ] as const)("#320 hears nothing when the linked thread needs no answer (%s)", (code) =>
+  it.effect("#320 sends nothing while it tells the Bot", () =>
     Effect.gen(function* () {
+      const sent: Array<string> = [];
       const outbox = yield* makeLinkedReplyOutbox(
         undefined,
-        () => Effect.fail(new OrchestratorMcpFailure({ code, message: "No." })),
-        notTold,
+        () => Effect.suspend(() => (sent.push("tried"), Effect.fail(refused))),
+        () => Effect.as(Effect.sleep("1 minute"), true),
       );
-      yield* outbox.attempt(yield* outbox.send(reply));
-      assert.deepEqual(outbox.pending(), []);
+      const key = yield* outbox.send(reply);
+      const first = yield* Effect.forkChild(outbox.attempt(key));
+      yield* TestClock.adjust("30 seconds");
+      yield* outbox.retryDue();
+      yield* TestClock.adjust("1 minute");
+      yield* Fiber.join(first);
+      assert.deepEqual(sent, ["tried"]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  const skipped =
+    "Skipped automatic Bot reply: thread film is already settled or owned by this Bot.";
+  it.effect.each([
+    { code: "thread_not_found", message: "No.", needsAnswer: false },
+    { code: "runtime_mode_escalation_denied", message: "No.", needsAnswer: false },
+    { code: "interaction_mode_escalation_denied", message: "No.", needsAnswer: false },
+    { code: "thread_not_sendable", message: skipped, needsAnswer: false },
+    { code: "thread_not_sendable", message: "Its worktree is gone.", needsAnswer: true },
+  ] as const)(
+    "#320 hears of a refusal only when the linked thread needs the answer ($code, $needsAnswer)",
+    ({ code, message, needsAnswer }) =>
+      Effect.gen(function* () {
+        let told = false;
+        const outbox = yield* makeLinkedReplyOutbox(
+          undefined,
+          () => Effect.fail(new OrchestratorMcpFailure({ code, message })),
+          () => Effect.sync(() => (told = true)),
+        );
+        yield* outbox.attempt(yield* outbox.send(reply));
+        assert.equal(told, needsAnswer);
+        assert.deepEqual(outbox.pending(), []);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

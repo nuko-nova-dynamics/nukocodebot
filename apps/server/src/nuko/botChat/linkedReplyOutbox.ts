@@ -26,6 +26,7 @@ const Entry = Schema.Struct({
   attempts: Schema.Number,
   nextAt: Schema.Number,
   gaveUp: Schema.optional(Schema.Literals(["refused", "unreachable"])),
+  told: Schema.optional(Schema.Boolean),
 });
 type Entry = typeof Entry.Type;
 const File = Schema.fromJsonString(Schema.Record(Schema.String, Entry));
@@ -36,12 +37,11 @@ const encodeFile = Schema.encodeEffect(File);
 export const LINKED_REPLY_GIVE_UP_MS = 24 * 60 * 60_000;
 const FIRST_RETRY_MS = 10_000;
 const MAX_RETRY_MS = 15 * 60_000;
-const NEEDS_NO_ANSWER = new Set<OrchestratorMcpFailure["code"]>([
-  "thread_not_found",
-  "thread_not_sendable",
-  "runtime_mode_escalation_denied",
-  "interaction_mode_escalation_denied",
-]);
+const needsNoAnswer = ({ code, message }: OrchestratorMcpFailure) =>
+  code === "thread_not_found" ||
+  code === "runtime_mode_escalation_denied" ||
+  code === "interaction_mode_escalation_denied" ||
+  (code === "thread_not_sendable" && message.startsWith("Skipped automatic Bot reply:"));
 
 /**
  * Bot answers owed to threads on linked machines. Each is saved before delivery starts, so the
@@ -102,30 +102,35 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     );
   const put = (key: string, entry: Entry | undefined) => change(key, () => entry);
 
-  const tell = Effect.fn("Nuko.tellLinkedReplyLost")(function* (key: string, entry: Entry) {
-    if (entry.gaveUp !== undefined && !(yield* tellBot(entry, entry.gaveUp)))
-      return yield* put(key, {
-        ...entry,
-        nextAt: (yield* Clock.currentTimeMillis) + MAX_RETRY_MS,
-      });
-    yield* put(key, undefined);
+  const tell = Effect.fn("Nuko.tellLinkedReplyLost")(function* (
+    key: string,
+    entry: Entry,
+    gaveUp: NukoGaveUp,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const refusesASecondHandoverUntil = now + LINKED_REPLY_GIVE_UP_MS;
+    yield* put(
+      key,
+      (yield* tellBot(entry, gaveUp))
+        ? { ...entry, gaveUp, told: true, nextAt: refusesASecondHandoverUntil }
+        : { ...entry, gaveUp, nextAt: now + MAX_RETRY_MS },
+    );
   });
 
-  const attempt = Effect.fn("Nuko.deliverLinkedReply")(function* (key: string) {
-    const entry = entries.get(key);
-    if (entry === undefined || inFlight.has(key)) return;
-    if (entry.gaveUp !== undefined) return yield* tell(key, entry);
-    inFlight.add(key);
-    const result = yield* Effect.exit(deliver(entry)).pipe(
-      Effect.ensuring(Effect.sync(() => inFlight.delete(key))),
-    );
+  const attemptOnce = Effect.fn("Nuko.deliverLinkedReply")(function* (key: string, entry: Entry) {
+    if (entry.told === true) {
+      if (entry.nextAt <= (yield* Clock.currentTimeMillis)) yield* put(key, undefined);
+      return;
+    }
+    if (entry.gaveUp !== undefined) return yield* tell(key, entry, entry.gaveUp);
+    const result = yield* Effect.exit(deliver(entry));
     const now = yield* Clock.currentTimeMillis;
     if (result._tag === "Success") return yield* put(key, undefined);
     const failure = result.cause.reasons.find((reason) => reason._tag === "Fail")?.error;
     // Only an unreachable machine is worth asking again; a refusal there will not change.
     const transient = failure === undefined || failure.code === "orchestration_error";
     if (!transient || now - entry.firstAt >= LINKED_REPLY_GIVE_UP_MS) {
-      const unneeded = failure !== undefined && NEEDS_NO_ANSWER.has(failure.code);
+      const unneeded = failure !== undefined && needsNoAnswer(failure);
       yield* (unneeded ? Effect.logInfo : Effect.logWarning)(
         "A Bot's answer did not reach a thread on a linked machine.",
         {
@@ -135,12 +140,18 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
         },
       );
       if (unneeded) return yield* put(key, undefined);
-      const lost = { ...entry, gaveUp: transient ? "unreachable" : "refused" } as const;
-      yield* put(key, lost);
-      return yield* tell(key, lost);
+      const gaveUp = transient ? "unreachable" : "refused";
+      yield* put(key, { ...entry, gaveUp });
+      return yield* tell(key, entry, gaveUp);
     }
     const delay = Math.min(MAX_RETRY_MS, FIRST_RETRY_MS * 2 ** entry.attempts);
     yield* put(key, { ...entry, attempts: entry.attempts + 1, nextAt: now + delay });
+  });
+  const attempt = Effect.fn("Nuko.attemptLinkedReply")(function* (key: string) {
+    const entry = entries.get(key);
+    if (entry === undefined || inFlight.has(key)) return;
+    inFlight.add(key);
+    yield* attemptOnce(key, entry).pipe(Effect.ensuring(Effect.sync(() => inFlight.delete(key))));
   });
 
   return {
@@ -163,6 +174,6 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
         discard: true,
       });
     }),
-    pending: () => [...entries.values()],
+    pending: () => [...entries.values()].filter(({ told }) => told !== true),
   };
 });

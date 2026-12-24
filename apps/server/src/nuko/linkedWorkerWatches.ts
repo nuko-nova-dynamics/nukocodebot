@@ -778,10 +778,10 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         );
       yield* Effect.forever(
         Effect.sleep(LINKED_REPLY_RETRY_EVERY).pipe(
-          Effect.andThen(replies.retryDue()),
           Effect.andThen(
             nukoTellFailedReplies(moveSql, threads).pipe(Effect.ignoreCause({ log: true })),
           ),
+          Effect.andThen(replies.retryDue()),
         ),
       ).pipe(Effect.forkScoped);
       linkedReply.ownsLinkedWorker = Effect.fn("ownsLinkedWorker")(
