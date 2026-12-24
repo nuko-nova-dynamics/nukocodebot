@@ -10598,13 +10598,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (shouldQueue &&
           !followsCurrentConversation(incomingMessage) &&
           !isBufferedProviderNotification(incomingMessage)));
-    // nuko: naming the model the thread is on anyway is no pick, so a pick made since goes first.
+    // nuko: naming the thread's model is no pick while no other model waits. From then on only a
+    // newer pick or the server can put the thread on another one, and the message goes along.
     const nukoNoPick =
       shouldQueue &&
       command.modelSelection !== undefined &&
       command.notification === undefined &&
       modelSelectionsEqual(command.modelSelection, projection.thread.modelSelection) &&
-      modelSelectionsEqual(command.modelSelection, queueTailModelSelection(projection));
+      projection.runs.every(
+        (run) =>
+          run.status !== "queued" ||
+          modelSelectionsEqual(
+            queuedRunModelSelection(projection, run),
+            projection.thread.modelSelection,
+          ),
+      );
     if (
       shouldQueue &&
       // A steer whose run ended keeps the thread's selection, as it did before it queued.

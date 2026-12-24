@@ -56,6 +56,53 @@ const joins = (text: string, name: string) => [
   Story.call(Provider.steerTurn, { threadId: bot }),
 ];
 
+const since = "2026-12-01T00:00:00.000Z";
+const switchesProvider = [
+  Story.call(Provider.unloadThread, { threadId: bot }),
+  Story.succeed(Provider.unloadThread),
+];
+const goesToItsBackup = [
+  Story.emit(Provider.turnFailed(bot, { message: "Connection lost", class: "transport_error" })),
+  Story.perform(
+    "the Bot goes on with its backup",
+    Effect.gen(function* () {
+      const { dispatch, getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+      const { runs } = yield* getThreadProjection(bot);
+      yield* dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:backup"),
+        threadId: bot,
+        messageId: MessageId.make("message:backup"),
+        text: "",
+        attachments: [],
+        ...model("backup", "claudeAgent"),
+        nukoOntoBackup: { reason: "provider_down", since },
+        manualContinuationOfRunId: runs[0]!.id,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }),
+  ),
+  switchesProvider,
+  Story.turnStarts(bot, undefined, { model: "backup" }),
+  ends,
+];
+const returnsToMain = Story.perform(
+  "the main provider is back",
+  Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
+    dispatch({
+      type: "thread.model-selection.set",
+      commandId: CommandId.make("command:main-again"),
+      threadId: bot,
+      ...model("test-model"),
+      nukoOnBackupSince: since,
+    }),
+  ),
+);
+const waits = (...messages: ReadonlyArray<readonly [text: string, model: string]>) =>
+  messages.map(([text, name]) => [Story.when(Thread.queue(bot, text, model(name))), later]);
+
 // Regression for #292
 describe("the owner's newest model pick", () => {
   it.effect("#292 wins over the model a waiting message was sent with", () =>
@@ -162,70 +209,65 @@ describe("the owner's newest model pick", () => {
     ),
   );
 
-  it.effect(
-    "#292 stays through a Bot's backup, which a waiting message uses while it lasts",
-    () => {
-      const since = "2026-12-01T00:00:00.000Z";
-      const switchesProvider = [
-        Story.call(Provider.unloadThread, { threadId: bot }),
-        Story.succeed(Provider.unloadThread),
-      ];
-      return story(
-        "backup",
-        Story.when(Thread.queue(bot, "And the footer", model("test-model"))),
-        later,
-        Story.emit(
-          Provider.turnFailed(bot, { message: "Connection lost", class: "transport_error" }),
-        ),
-        Story.perform(
-          "the Bot goes on with its backup",
-          Effect.gen(function* () {
-            const { dispatch, getThreadProjection } = yield* Orchestrator.OrchestratorV2;
-            const { runs } = yield* getThreadProjection(bot);
-            yield* dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make("command:backup"),
-              threadId: bot,
-              messageId: MessageId.make("message:backup"),
-              text: "",
-              attachments: [],
-              ...model("backup", "claudeAgent"),
-              nukoOntoBackup: { reason: "provider_down", since },
-              manualContinuationOfRunId: runs[0]!.id,
-              dispatchMode: { type: "start_immediately" },
-              createdBy: "user",
-              creationSource: "web",
-            });
-          }),
-        ),
-        switchesProvider,
-        Story.turnStarts(bot, undefined, { model: "backup" }),
-        ends,
-        Story.when(Thread.resumeQueue(bot)),
-        Story.turnStarts(bot, /And the footer/, { model: "backup" }),
-        ends,
-        later,
-        Story.when(Thread.send(bot, "Thanks", model("backup", "claudeAgent"))),
-        Story.turnStarts(bot, /Thanks/, { model: "backup" }),
-        ends,
-        Story.perform(
-          "the main provider is back",
-          Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
-            dispatch({
-              type: "thread.model-selection.set",
-              commandId: CommandId.make("command:main-again"),
-              threadId: bot,
-              ...model("test-model"),
-              nukoOnBackupSince: since,
-            }),
-          ),
-        ),
-        Story.when(Thread.send(bot, "And the menu")),
-        switchesProvider,
-        Story.turnStarts(bot, /And the menu/, { model: "test-model" }),
-        assertRunsOn("test-model"),
-      );
-    },
+  it.effect("#292 stays through a Bot's backup, which a waiting message uses while it lasts", () =>
+    story(
+      "backup",
+      waits(["And the footer", "test-model"]),
+      goesToItsBackup,
+      Story.when(Thread.resumeQueue(bot)),
+      Story.turnStarts(bot, /And the footer/, { model: "backup" }),
+      ends,
+      later,
+      Story.when(Thread.send(bot, "Thanks", model("backup", "claudeAgent"))),
+      Story.turnStarts(bot, /Thanks/, { model: "backup" }),
+      ends,
+      returnsToMain,
+      Story.when(Thread.send(bot, "And the menu")),
+      switchesProvider,
+      Story.turnStarts(bot, /And the menu/, { model: "test-model" }),
+      assertRunsOn("test-model"),
+    ),
+  );
+
+  it.effect("#292 brings a Bot back from its backup when it names the main model", () =>
+    story(
+      "backup-with-another-model-waiting",
+      waits(["And the footer", "older"], ["Last", "test-model"]),
+      goesToItsBackup,
+      switchesProvider,
+      Story.turnStarts(bot, /And the footer/, { model: "older" }),
+      ends,
+      Story.turnStarts(bot, /Last/),
+      assertRunsOn("test-model"),
+    ),
+  );
+
+  it.effect("#292 still wins when a message between it and an older pick is cancelled", () =>
+    story(
+      "cancelled-between",
+      waits(["And the footer", "older"], ["And the menu", "test-model"], ["Last", "test-model"]),
+      Story.when(Thread.cancelQueued(bot, 1)),
+      ends,
+      Story.turnStarts(bot, /And the footer/, { model: "older" }),
+      ends,
+      Story.turnStarts(bot, /Last/),
+      assertRunsOn("test-model"),
+    ),
+  );
+
+  it.effect("#292 still wins when it is moved ahead of the messages it waited behind", () =>
+    story(
+      "moved-to-the-front",
+      waits(["And the footer", "older"], ["And the menu", "test-model"], ["Last", "test-model"]),
+      Story.when(Thread.reorderQueued(bot, 2, 0)),
+      ends,
+      Story.turnStarts(bot, /Last/, { model: "test-model" }),
+      ends,
+      Story.turnStarts(bot, /And the footer/, { model: "test-model" }),
+      ends,
+      Story.turnStarts(bot, /And the menu/),
+      assertRunsOn("test-model"),
+    ),
   );
 
   it.effect(
