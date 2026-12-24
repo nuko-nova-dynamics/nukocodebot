@@ -1,48 +1,51 @@
 import type {
   ModelSelection,
+  NukoOntoBackup,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
-  RunId,
 } from "@t3tools/contracts";
-import type { ProviderContinuationRequest } from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
-import * as Effect from "effect/Effect";
 
-import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
+import { nukoOnModel } from "./backupContinuation.ts";
 
-type Waiting = OrchestrationV2ConversationMessage | undefined;
+const isNewerThan = (thread: OrchestrationV2AppThread, pickedAt: DateTime.Utc) =>
+  thread.nukoModelPickedAt === undefined ||
+  DateTime.isGreaterThan(pickedAt, thread.nukoModelPickedAt);
 
-export const nukoPickTime = (message: OrchestrationV2ConversationMessage) =>
-  message.nukoPickedAt ?? message.createdAt;
+export const nukoPickTime = (
+  message: OrchestrationV2ConversationMessage,
+): DateTime.Utc | undefined => {
+  if (message.nukoPickedAt !== undefined) return message.nukoPickedAt ?? undefined;
+  const namesNoModel =
+    message.followsThreadSelection === true ||
+    message.notification !== undefined ||
+    message.delegatedCompletion !== undefined;
+  return namesNoModel ? undefined : message.createdAt;
+};
 
-export const nukoWorksElsewhere = (
+export const nukoFollowsModel = (
   thread: OrchestrationV2AppThread,
-  message: { readonly nukoWorkedOn?: ModelSelection | undefined } | undefined,
-) =>
-  message?.nukoWorkedOn?.instanceId === thread.modelSelection.instanceId
-    ? undefined
-    : message?.nukoWorkedOn;
+  message: OrchestrationV2ConversationMessage | undefined,
+) => {
+  if (message === undefined || message.notification !== undefined) return false;
+  const pickedAt = nukoPickTime(message);
+  return pickedAt === undefined
+    ? message.nukoPickedAt === null
+    : thread.nukoModelPickedAt !== undefined &&
+        DateTime.isGreaterThan(thread.nukoModelPickedAt, pickedAt);
+};
 
-export const nukoFollowsModel = (thread: OrchestrationV2AppThread, message: Waiting) =>
-  message !== undefined &&
-  (message.nukoWorkedOn === undefined
-    ? message.nukoPickedAt === null ||
-      (message.notification === undefined &&
-        thread.nukoModelPickedAt !== undefined &&
-        DateTime.isGreaterThan(thread.nukoModelPickedAt, nukoPickTime(message)))
-    : nukoWorksElsewhere(thread, message) === undefined);
-
-export const nukoWorkOrigin = Effect.fn("Nuko.workOrigin")(function* (
-  threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
-  request: Pick<ProviderContinuationRequest, "threadId" | "providerThreadId">,
-  sources: ReadonlyArray<{ readonly runId: RunId }>,
-) {
-  const runIds = sources.map(({ runId }) => runId);
-  const started = yield* threads.getThreadRecords(request.threadId, ["runs"], { runIds });
-  if (started.runs[0] !== undefined) return started.runs[0].modelSelection;
-  const { runs } = yield* threads.getThreadRecords(request.threadId, ["runs"], {
-    runStatuses: ["running"],
-    includeLatestExecutedRun: true,
-  });
-  return runs.find((run) => run.providerThreadId === request.providerThreadId)?.modelSelection;
-});
+export const nukoThreadAfter = (
+  thread: OrchestrationV2AppThread,
+  modelSelection: ModelSelection,
+  by: DateTime.Utc | NukoOntoBackup | undefined,
+): OrchestrationV2AppThread | undefined => {
+  const changes =
+    thread.providerInstanceId !== modelSelection.instanceId ||
+    !modelSelectionsEqual(thread.modelSelection, modelSelection);
+  if (changes) return nukoOnModel(thread, modelSelection, by);
+  return DateTime.isDateTime(by) && isNewerThan(thread, by)
+    ? { ...thread, nukoModelPickedAt: by }
+    : undefined;
+};

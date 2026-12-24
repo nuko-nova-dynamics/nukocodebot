@@ -286,7 +286,6 @@ export const backgroundWorkReports = (
   launchedBy: string | ReadonlyArray<string>,
   summary: string,
   outcome: OrchestrationV2Notification["outcome"] = "completed",
-  delivery: "adapter_buffered" | "message_text" = "adapter_buffered",
 ): Steps =>
   Story.perform(
     `background work of ${bot}: ${summary}`,
@@ -309,7 +308,6 @@ export const backgroundWorkReports = (
           providerThreadId: thread.activeProviderThreadId ?? ProviderThreadId.make("unknown"),
           driver: ProviderDriverKind.make("codex"),
           detail: summary,
-          delivery,
           notification: { source: { kind: "command" }, outcome, summary },
           backgroundContinuationSources: launchers.map((runId) => ({ runId })),
         });

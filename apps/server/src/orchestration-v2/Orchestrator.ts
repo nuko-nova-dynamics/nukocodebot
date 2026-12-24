@@ -344,7 +344,7 @@ import {
   nukoOnModel,
   nukoStillOnBackup,
 } from "../nuko/backupContinuation.ts"; // nuko:
-import { nukoFollowsModel, nukoPickTime, nukoWorksElsewhere } from "../nuko/modelPick.ts"; // nuko:
+import { nukoFollowsModel, nukoPickTime, nukoThreadAfter } from "../nuko/modelPick.ts"; // nuko:
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -1397,8 +1397,6 @@ function queuedRunModelSelection(
   run: OrchestrationV2Run,
 ): ModelSelection {
   const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
-  const workedOn = nukoWorksElsewhere(projection.thread, message); // nuko:
-  if (workedOn !== undefined) return workedOn; // nuko:
   return followsCurrentConversation(message) || nukoFollowsModel(projection.thread, message) // nuko:
     ? projection.thread.modelSelection
     : run.modelSelection;
@@ -1412,9 +1410,7 @@ function queueTailModelSelection(
     queuedRunsInDeliveryOrder(projection).findLast((run) => {
       const message = projection.messages.find(({ id }) => id === run.userMessageId);
       return !(
-        followsCurrentConversation(message) ||
-        message?.nukoWorkedOn !== undefined ||
-        nukoFollowsModel(projection.thread, message) // nuko:
+        followsCurrentConversation(message) || nukoFollowsModel(projection.thread, message) // nuko:
       );
     })?.modelSelection ?? projection.thread.modelSelection
   );
@@ -3543,9 +3539,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
-      const followsCurrent =
-        followsCurrentConversation(queuedMessage) &&
-        nukoWorksElsewhere(projection.thread, queuedMessage) === undefined; // nuko:
+      const followsCurrent = followsCurrentConversation(queuedMessage);
       const freshContext = queuedRun.freshContext === true;
       // A scheduled fresh run is a side conversation, so it must not drop the fork's context.
       const supersededForkTransfer =
@@ -4183,10 +4177,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const detachReason = freshContext
         ? FRESH_CONTEXT_DETACH_REASON
         : "Provider or model selection changed.";
+      const nukoThread = nukoThreadAfter(
+        projection.thread,
+        queuedRun.modelSelection,
+        nukoPickTime(queuedMessage),
+      ); // nuko:
       yield* writeSystemEvents(
         [
-          // nuko: a wake runs where its work was done, and leaves the thread on the owner's pick
-          ...(selectionChanged && queuedMessage.notification === undefined
+          ...(nukoThread !== undefined // nuko:
             ? [
                 {
                   type:
@@ -4197,11 +4195,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   providerInstanceId: queuedRun.providerInstanceId,
                   occurredAt: now,
                   payload: {
-                    ...nukoOnModel(
-                      projection.thread,
-                      queuedRun.modelSelection,
-                      nukoPickTime(queuedMessage),
-                    ), // nuko:
+                    ...nukoThread, // nuko:
                     updatedAt: now,
                   },
                 },
@@ -8531,7 +8525,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
     // nuko: a waiting message that joins now picked its model when it was sent
     readonly followsThreadSelection?: true | undefined;
-    readonly nukoPickedAt?: DateTime.Utc;
+    readonly nukoPickedAt: DateTime.Utc | undefined;
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly askingProviderThreadId?: OrchestrationV2ConversationMessage["askingProviderThreadId"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
@@ -8836,22 +8830,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         input.delegatedCompletion === undefined &&
         input.notification === undefined &&
         input.createdBy !== "agent";
-      if (
-        steerCarriesSelection &&
-        (instanceChanged ||
-          !modelSelectionsEqual(input.projection.thread.modelSelection, input.modelSelection))
-      ) {
+      const nukoThread = nukoThreadAfter(
+        input.projection.thread,
+        input.modelSelection,
+        input.nukoPickedAt,
+      ); // nuko:
+      if (steerCarriesSelection && nukoThread !== undefined) {
         yield* emitEvent({
           type: instanceChanged ? "thread.provider-switched" : "thread.model-selection-updated",
           threadId: input.command.threadId,
           providerInstanceId: input.modelSelection.instanceId,
           occurredAt: now,
           payload: {
-            ...nukoOnModel(
-              input.projection.thread,
-              input.modelSelection,
-              input.nukoPickedAt ?? now,
-            ), // nuko:
+            ...nukoThread, // nuko:
             updatedAt: now,
           },
         });
@@ -9185,7 +9176,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...currentRootNode, status: "interrupted", completedAt: now },
       });
     }
-    if (selectionChanged) {
+    const nukoThread = nukoThreadAfter(
+      input.projection.thread,
+      input.modelSelection,
+      input.nukoPickedAt,
+    ); // nuko:
+    if (nukoThread !== undefined) {
       yield* emitEvent({
         type: providerInstanceChanged
           ? "thread.provider-switched"
@@ -9194,7 +9190,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: input.modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          ...nukoOnModel(input.projection.thread, input.modelSelection, input.nukoPickedAt ?? now), // nuko:
+          ...nukoThread, // nuko:
           updatedAt: now,
         },
       });
@@ -9948,10 +9944,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
       projection = applyToProjection(projection, event);
     }
-    let modelSelection =
-      command.modelSelection ??
-      nukoWorksElsewhere(projection.thread, command) ?? // nuko:
-      projection.thread.modelSelection;
+    let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
     const goalCommand =
@@ -10506,6 +10499,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(namesNoModel && delegatedCompletion === undefined && notification === undefined
           ? { followsThreadSelection: true as const }
           : {}),
+        nukoPickedAt: command.modelSelection === undefined ? undefined : yield* DateTime.now, // nuko:
         modelSelection:
           delegatedCompletion === undefined &&
           notification === undefined &&
@@ -10617,7 +10611,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       queueBehindRun !== steerFollowUpSource &&
       steerWhenReadyRunId === undefined &&
       command.modelSelection === undefined &&
-      command.nukoWorkedOn === undefined && // nuko:
       queuedRunStop === undefined &&
       !followsCurrentConversation(incomingMessage) &&
       !isBufferedProviderNotification(incomingMessage)
@@ -10979,7 +10972,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         ...(nukoNoPick ? { nukoPickedAt: null } : {}), // nuko:
-        ...(command.nukoWorkedOn === undefined ? {} : { nukoWorkedOn: command.nukoWorkedOn }), // nuko:
         id: command.messageId,
         threadId: command.threadId,
         runId,
@@ -11175,11 +11167,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (transfer) => transfer.id !== pendingMergeBackTransfer?.id,
     );
     const now = yield* DateTime.now;
-    if (
-      command.notification === undefined && // nuko: only a pick changes the thread's model
-      (!modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
-        projection.thread.providerInstanceId !== modelSelection.instanceId)
-    ) {
+    const nukoThread = nukoThreadAfter(
+      projection.thread,
+      modelSelection,
+      command.nukoOntoBackup ?? (command.modelSelection === undefined ? undefined : now),
+    ); // nuko:
+    if (nukoThread !== undefined) {
       yield* emit(
         events,
         command,
@@ -11192,7 +11185,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          ...nukoOnModel(projection.thread, modelSelection, command.nukoOntoBackup ?? now), // nuko:
+          ...nukoThread, // nuko:
           updatedAt: now,
         },
       });
@@ -11471,7 +11464,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         ...(nukoNoPick ? { nukoPickedAt: null } : {}), // nuko:
-        ...(command.nukoWorkedOn === undefined ? {} : { nukoWorkedOn: command.nukoWorkedOn }), // nuko:
         id: command.messageId,
         threadId: command.threadId,
         runId,

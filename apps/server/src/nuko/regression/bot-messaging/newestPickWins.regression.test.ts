@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import { backgroundWorkReports, createsBots } from "./ownerChat.testkit.ts";
+import { createsBots } from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const model = (name: string, provider = "codex") => ({
@@ -51,11 +51,6 @@ const assertRunsOn = (run: string, thread = run) =>
       [run, thread],
     ),
   );
-const assertLatestStarted = (run: string) =>
-  Story.projection(bot, ({ runs, thread }) => {
-    assert.equal(runs.findLast(({ status }) => status === "running")?.modelSelection.model, run);
-    assert.equal(thread.modelSelection.model, "newest");
-  });
 const joins = (text: string, name: string) => [
   Story.when(Thread.steer(bot, text, model(name))),
   Story.call(Provider.steerTurn, { threadId: bot }),
@@ -103,17 +98,6 @@ describe("the owner's newest model pick", () => {
     ),
   );
 
-  it.effect("#292 stays after a wake from the agent's own background work", () =>
-    story(
-      "wake",
-      backgroundWorkReports(bot, "Check the deploy", "BUILD_DONE"),
-      ownerPicks("newest"),
-      ends,
-      Story.call(Provider.startTurn, { threadId: bot }),
-      assertRunsOn("newest"),
-    ),
-  );
-
   it.effect("#292 still wins after the owner edits the waiting message", () =>
     story(
       "edited",
@@ -126,17 +110,17 @@ describe("the owner's newest model pick", () => {
     ),
   );
 
-  const twoWait = [
-    Story.when(Thread.queue(bot, "And the footer", model("older"))),
+  const twoWait = (first: string, second: string) => [
+    Story.when(Thread.queue(bot, first, model("older"))),
     later,
-    Story.when(Thread.queue(bot, "And the menu", model("newest"))),
+    Story.when(Thread.queue(bot, second, model("newest"))),
     later,
   ];
 
   it.effect("#292 still wins when it waits too and the owner edits the older message", () =>
     story(
       "edited-before-a-newer-one",
-      twoWait,
+      twoWait("And the footer", "And the menu"),
       Story.when(Thread.editQueued(bot, 0, { text: "And the imprint", ...model("older") })),
       ends,
       Story.turnStarts(bot, /And the imprint/),
@@ -146,10 +130,28 @@ describe("the owner's newest model pick", () => {
     ),
   );
 
+  it.effect(
+    "#292 still wins when it names the thread's model and is moved ahead of an older one",
+    () =>
+      story(
+        "moved-ahead",
+        Story.when(Thread.queue(bot, "And the footer", model("newest"))),
+        twoWait("And the menu", "And the imprint"),
+        Story.when(Thread.reorderQueued(bot, 2, 1)),
+        ends,
+        Story.turnStarts(bot, /And the footer/),
+        ends,
+        Story.turnStarts(bot, /And the imprint/),
+        ends,
+        Story.turnStarts(bot, /And the menu/),
+        assertRunsOn("newest"),
+      ),
+  );
+
   it.effect("#292 still wins when it waits too and the older message joins the turn", () =>
     story(
       "promoted-before-a-newer-one",
-      twoWait,
+      twoWait("And the footer", "And the menu"),
       Story.when(Thread.promoteQueued(bot)),
       Story.call(Provider.steerTurn, { threadId: bot }),
       Story.succeed(Provider.steerTurn),
@@ -201,6 +203,10 @@ describe("the owner's newest model pick", () => {
         ends,
         Story.when(Thread.resumeQueue(bot)),
         Story.turnStarts(bot, /And the footer/, { model: "backup" }),
+        ends,
+        later,
+        Story.when(Thread.send(bot, "Thanks", model("backup", "claudeAgent"))),
+        Story.turnStarts(bot, /Thanks/, { model: "backup" }),
         ends,
         Story.perform(
           "the main provider is back",
@@ -308,46 +314,5 @@ describe("the owner's newest model pick", () => {
       Story.turnStarts(bot, /And the footer/),
       assertRunsOn("newest"),
     ),
-  );
-
-  it.effect.each([
-    { kind: "output", delivery: "adapter_buffered" },
-    { kind: "a report", delivery: "message_text" },
-  ] as const)(
-    "#292 stays on another provider after wakes with $kind, which run where the work was",
-    ({ delivery }) => {
-      const wakes = (summary: string) =>
-        backgroundWorkReports(bot, "Check the deploy", summary, "completed", delivery);
-      const runsWhereTheWorkWas = [
-        Story.call(Provider.startTurn, { threadId: bot }),
-        Story.succeed(Provider.startTurn),
-        Story.emit(Provider.turnRunning(bot)),
-        assertLatestStarted("test-model"),
-      ];
-      const switchesProvider = [
-        Story.call(Provider.unloadThread, { threadId: bot }),
-        Story.succeed(Provider.unloadThread),
-      ];
-      return story(
-        `wakes-${delivery}`,
-        Story.when(Thread.queue(bot, "And the footer", model("newest", "claudeAgent"))),
-        later,
-        wakes("BUILD_DONE"),
-        ends,
-        switchesProvider,
-        Story.turnStarts(bot, /And the footer/),
-        ends,
-        switchesProvider,
-        runsWhereTheWorkWas,
-        wakes("TESTS_DONE"),
-        ends,
-        runsWhereTheWorkWas,
-        ends,
-        Story.when(Thread.send(bot, "Now the menu")),
-        switchesProvider,
-        Story.turnStarts(bot, /Now the menu/),
-        assertRunsOn("newest"),
-      );
-    },
   );
 });
