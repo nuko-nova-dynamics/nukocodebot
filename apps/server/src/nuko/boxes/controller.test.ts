@@ -44,7 +44,7 @@ import {
   maxLiveBoxes,
 } from "./limits.ts";
 import { isManagedBox, managedBoxes } from "./registry.ts";
-import { boxStore, insertBox, readBox } from "./store.ts";
+import { boxStore, insertBox, readBox, updateBox } from "./store.ts";
 
 const decodeServerSettings = Schema.decodeSync(ServerSettings);
 
@@ -2060,14 +2060,14 @@ it.effect("a nested box with unsaved work is kept when its parent goes, and its 
 it.effect("a clean nested box is deleted when its parent goes, once nothing runs there", () =>
   Effect.gen(function* () {
     const instabox = fakeInstabox();
-    const threads = { busy: 0 };
+    const threads = { busy: 0, open: 0 };
     const clean: InstaboxClientShape = {
       ...instabox.client,
       ssh: fakeSsh((id, command, timeoutMs) =>
         command === boxThreadsCommand
           ? Effect.succeed({
               exitCode: 0,
-              stdout: `@@THREAD\tside-chat\t2026-12-09T20:00:00Z\t${threads.busy}\n@@THREADSDONE\n`,
+              stdout: `@@THREAD\tother-thread\t2026-12-09T20:00:00Z\t${threads.busy}\t${threads.open}\n@@THREADSDONE\n`,
             })
           : command.includes("@@DONE")
             ? Effect.succeed({ exitCode: 0, stdout: "@@REPO /data/home/work/x/app\n@@DONE\n" })
@@ -2087,12 +2087,17 @@ it.effect("a clean nested box is deleted when its parent goes, once nothing runs
       size: 4,
       repository: null,
     });
-    // A side chat runs there: git is clean, but the box waits for the next pass.
+    yield* updateBox(sql, "box-nested-4", { thread_id: "child-thread" });
+    // Another thread runs there, then sits idle and open: git is clean, but the box waits.
     threads.busy = 1;
     yield* controller.retireNested("box-nested-4");
     assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "ready");
     expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(0);
-    threads.busy = 0;
+    Object.assign(threads, { busy: 0, open: 1 });
+    yield* TestClock.adjust("30 minutes");
+    yield* controller.retireNested("box-nested-4");
+    assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "ready");
+    threads.open = 0;
     yield* TestClock.adjust("30 minutes");
     yield* controller.retireNested("box-nested-4");
     assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "deleted");
