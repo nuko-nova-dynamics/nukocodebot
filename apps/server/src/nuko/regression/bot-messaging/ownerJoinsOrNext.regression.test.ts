@@ -116,19 +116,32 @@ describe("what the owner sends to a busy Bot", () => {
     ),
   );
 
-  it.effect("#335 with another model runs next and leaves the starting turn alone", () =>
+  it.effect.each([
+    {
+      name: "with another model",
+      before: oneStarts,
+      options: { deliveryIntent: "auto" as const },
+      after: oneRuns,
+    },
+    {
+      name: "that the phone sent late with an older model",
+      before: [oneStarts, oneRuns],
+      options: { creationSource: "mobile" as const },
+      after: [],
+    },
+  ])("#335 $name runs next and leaves the running turn alone", ({ name, before, options, after }) =>
     story(
-      "other-model",
-      oneStarts,
+      name,
+      before,
       Story.when(
         Thread.send(bot, "And the poster?", {
-          deliveryIntent: "auto",
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "newest" },
+          ...options,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "other" },
         }),
       ),
-      oneRuns,
+      after,
       answers(bot, "One done."),
-      Story.turnStarts(bot, /And the poster/, { model: "newest" }),
+      Story.turnStarts(bot, /And the poster/, { model: "other" }),
       assertDone("completed", "completed", "queued", "running"),
     ),
   );
@@ -219,6 +232,8 @@ describe("what the owner sends to a busy Bot", () => {
       joins(answered),
       messagesBot(other, bot, "TWO", "steer"),
       later,
+      Story.when(Thread.promoteQueued(bot)),
+      Story.rejected("OrchestratorDispatchError", /holds an approval/),
       assertApproved,
       answers(bot, "Merged."),
       starts(/TWO/),

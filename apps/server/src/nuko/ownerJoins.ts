@@ -8,6 +8,7 @@ import { isActiveRun, isNativeMaintenanceCommand } from "../orchestration-v2/Com
 import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
 import { isServerNoticeMessage } from "./botTurnNote.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 type Dispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
 type Projection = Pick<OrchestrationV2ThreadProjection, "runs" | "messages" | "providerTurns">;
@@ -56,7 +57,7 @@ export const nukoHoldsCardAnswer = ({ messages }: Pick<Projection, "messages">, 
       nukoIsOwnerMessage(message),
   );
 
-const approvalCountsIn = ({ runs, messages }: Projection, runId: string) => {
+export const nukoApprovalCountsIn = ({ runs, messages }: Projection, runId: string) => {
   const written = messages.filter((message) => message.runId === runId && message.role === "user");
   const opener = runs.find((run) => run.id === runId)?.userMessageId;
   return (
@@ -67,7 +68,7 @@ const approvalCountsIn = ({ runs, messages }: Projection, runId: string) => {
 
 export const nukoOwnerMode = (
   projection: Projection,
-  message: Pick<Dispatch, "deliveryIntent" | "text" | "attachments"> &
+  message: Pick<Dispatch, "deliveryIntent" | "text" | "attachments" | "modelSelection"> &
     Parameters<typeof nukoIsOwnerMessage>[0] & { readonly messageId?: string },
   mode: Dispatch["dispatchMode"],
 ): Dispatch["dispatchMode"] => {
@@ -76,9 +77,16 @@ export const nukoOwnerMode = (
   if (!nukoIsOwnerMessage(message))
     return nukoHoldsCardAnswer(projection, active.id) ? { type: "queue_after_active" } : mode;
   if (message.messageId !== undefined && nukoIsQuestionAnswerMessage(message.messageId))
-    return mode.type === "steer_active" && approvalCountsIn(projection, active.id)
+    return mode.type === "steer_active" && nukoApprovalCountsIn(projection, active.id)
       ? mode
       : { type: "queue_after_active" };
+  const mayBeOlderThanTheTurn = message.creationSource === "mobile";
+  if (
+    mayBeOlderThanTheTurn &&
+    message.modelSelection !== undefined &&
+    !modelSelectionsEqual(message.modelSelection, active.modelSelection)
+  )
+    return { type: "queue_after_active" };
   const opener = projection.messages.find(({ id }) => id === active.userMessageId);
   const isStarting =
     active.status !== "waiting" &&

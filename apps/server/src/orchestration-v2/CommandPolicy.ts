@@ -118,7 +118,7 @@ export function resolveMessageDispatch(
   projection: OrchestrationV2ThreadProjection,
   message: Pick<
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
-    "dispatchMode" | "deliveryIntent"
+    "dispatchMode" | "deliveryIntent" | "modelSelection" // nuko:
   > &
     NukoSkillMessage & { readonly messageId?: string }, // nuko: who sent it
 ): MessageDispatchMode {

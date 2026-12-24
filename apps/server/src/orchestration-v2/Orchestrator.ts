@@ -18,7 +18,13 @@ import { nukoRestingSince, nukoUnsettled } from "../nuko/restingRun.ts"; // nuko
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
-import { nukoOwnerPosition, nukoOwnerSends, nukoPhoneSendIsAuto } from "../nuko/ownerJoins.ts"; // nuko:
+import {
+  nukoApprovalCountsIn,
+  nukoHoldsCardAnswer,
+  nukoOwnerPosition,
+  nukoOwnerSends,
+  nukoPhoneSendIsAuto,
+} from "../nuko/ownerJoins.ts"; // nuko:
 import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
@@ -9488,6 +9494,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return runs.toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? source;
   });
 
+  // nuko: only a receipt proves that the agent read a message in a running turn.
+  const nukoConfirmsReading = Effect.fnUntraced(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerThreads">,
+    runId: RunId,
+  ) {
+    const run = projection.runs.find((candidate) => candidate.id === runId);
+    const providerSessionId = projection.providerThreads.find(
+      (row) => row.id === run?.providerThreadId,
+    )?.providerSessionId;
+    if (providerSessionId == null) return false;
+    const session = yield* providerSessions
+      .get(providerSessionId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    return Option.isSome(session) && session.value.reportsSteerAcceptance === true;
+  });
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     sent: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>, // nuko:
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -10112,26 +10134,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
-    // nuko: only a receipt proves that the agent read a card's answer; elsewhere it runs next.
+    // nuko: a card's answer that nobody confirms to have read runs next instead.
     if (
       dispatchMode.type === "steer_active" &&
       nukoIsQuestionAnswerMessage(command.messageId) &&
-      nukoIsOwnerMessage(command)
-    ) {
-      const targetRunId = dispatchMode.targetRunId;
-      const target = projection.runs.find((run) => run.id === targetRunId);
-      const providerSessionId = projection.providerThreads.find(
-        (row) => row.id === target?.providerThreadId,
-      )?.providerSessionId;
-      const session =
-        providerSessionId == null
-          ? Option.none()
-          : yield* providerSessions
-              .get(providerSessionId)
-              .pipe(Effect.orElseSucceed(() => Option.none()));
-      if (Option.isNone(session) || !session.value.reportsSteerAcceptance)
-        dispatchMode = { type: "queue_after_active" };
-    }
+      nukoIsOwnerMessage(command) &&
+      !(yield* nukoConfirmsReading(projection, dispatchMode.targetRunId))
+    )
+      dispatchMode = { type: "queue_after_active" };
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
     // explicitly queued as a later turn is no such barrier until it has waited too long:
@@ -15858,6 +15868,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return yield* unattendedRefusal;
     }
+    // nuko: whoever sends it now, the approval of a card's answer stays in a turn of the owner's.
+    const nukoIsCardAnswer =
+      nukoIsQuestionAnswerMessage(queuedMessage.id) && nukoIsOwnerMessage(queuedMessage);
+    if (
+      target !== undefined &&
+      isActiveRun(target) &&
+      (nukoIsCardAnswer
+        ? !nukoApprovalCountsIn(projection, target.id) ||
+          !(yield* nukoConfirmsReading(projection, target.id))
+        : !nukoIsOwnerMessage(queuedMessage) && nukoHoldsCardAnswer(projection, target.id))
+    )
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: nukoIsCardAnswer
+          ? "The approval in this answer counts only in a turn of its own, so it runs when this turn ends."
+          : "This turn holds an approval, so the message stays queued and runs after it.",
+      });
     // A compacting turn cannot take steering input, so steering skips the compaction instead.
     if (
       target !== undefined &&
