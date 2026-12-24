@@ -2200,6 +2200,20 @@ export const layerWithOptions = (
           thread.deletedAt === null
         )
           return [];
+        const stillListed = (providerThreadId: ProviderThreadId, taskId: string) =>
+          projectionStore
+            .getThreadRecords(threadId, ["providerThreads"], {
+              providerThreadIds: [providerThreadId],
+            })
+            .pipe(
+              Effect.map((latest) =>
+                latest.providerThreads.some(
+                  (row) =>
+                    row.id === providerThreadId &&
+                    (row.pendingBackgroundTasks ?? []).some((task) => task.taskId === taskId),
+                ),
+              ),
+            );
         return yield* Effect.forEach(
           providerThreads.filter(
             (row) => row.providerSessionId === providerSessionId && row.appThreadId === threadId,
@@ -2210,9 +2224,14 @@ export const layerWithOptions = (
                 ({ kind }) => kind === "command" || kind === "background_task",
               ),
               ({ taskId }) =>
-                stopTask({ providerThread, taskId }).pipe(
+                stillListed(providerThread.id, taskId).pipe(
+                  // One that ended by itself meanwhile was not lost.
+                  Effect.flatMap((listed) =>
+                    listed
+                      ? stopTask({ providerThread, taskId }).pipe(Effect.as(true))
+                      : Effect.succeed(false),
+                  ),
                   Effect.retry({ times: 2, schedule: Schedule.spaced("2 seconds") }),
-                  Effect.as(true),
                   Effect.catchCause((cause) =>
                     Effect.logWarning("orchestration-v2.closed-thread-command-still-runs", {
                       threadId,
