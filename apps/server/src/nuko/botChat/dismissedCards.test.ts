@@ -88,10 +88,13 @@ it.effect("dismissing an answer that never arrived does not say there was none",
     });
     const answered = yield* chat.delivery.find(questionId);
     yield* chat.delivery.move(answered!, ["pending"], "failed");
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE nuko_bot_questions SET mail_state = 'sent'`;
     yield* chat.dismissQuestion({ threadId: leader.id, questionId });
     const read = yield* nextTurnReads(leader.id);
     assert.include(read, "did not reach you");
     assert.notInclude(read, "without answering");
+    assert.include(read, "Its email went out: do not send it again.");
   }).pipe(provideBots(orchestration));
 });
 
