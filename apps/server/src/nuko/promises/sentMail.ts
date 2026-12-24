@@ -31,8 +31,9 @@ const THREAD_MAX_MESSAGES = 12;
 /** All mail text a brief reads, so long threads never crowd the model's context. */
 const MAIL_MAX_CHARS = 40_000;
 const MAX_EVENTS = 50;
-/** The scheduler launches runs one at a time, so a slow Behest may hold the others this long at most. */
-const DEADLINE_SECONDS = 45;
+/** Behest's mail search can take minutes; a brief waits this long at most. */
+const DEADLINE_SECONDS = 240;
+const REQUEST_SECONDS = 20;
 /** Names on one message; a long reply-all list adds little to who a promise was made to. */
 const RECIPIENTS_MAX_CHARS = 300;
 
@@ -549,7 +550,11 @@ type ReadAction =
     };
 
 const request = Effect.fn("Nuko.behestRequest")(
-  function* (access: BehestAccess, built: HttpClientRequest.HttpClientRequest) {
+  function* (
+    access: BehestAccess,
+    built: HttpClientRequest.HttpClientRequest,
+    _seconds: number = REQUEST_SECONDS,
+  ) {
     const http = HttpClient.withScope(yield* HttpClient.HttpClient);
     const response = yield* http
       .execute(
@@ -580,20 +585,24 @@ const request = Effect.fn("Nuko.behestRequest")(
     );
   },
   Effect.scoped,
-  Effect.timeoutOrElse({
-    duration: "20 seconds",
-    orElse: () =>
-      Effect.fail(new BehestReadError({ message: "Behest did not answer within 20 seconds." })),
-  }),
+  (read, _access, _built, seconds = REQUEST_SECONDS) =>
+    Effect.timeoutOrElse(read, {
+      duration: `${seconds} seconds`,
+      orElse: () =>
+        Effect.fail(
+          new BehestReadError({ message: `Behest did not answer within ${seconds} seconds.` }),
+        ),
+    }),
 );
 
 /** One read action; anything but `executed` (held, refused, throttled) is a failure, not empty data. */
-const act = (access: BehestAccess, taskId: string, action: ReadAction) =>
+const act = (access: BehestAccess, taskId: string, action: ReadAction, seconds?: number) =>
   request(
     access,
     HttpClientRequest.post(`${access.apiBase}/v1/actions`).pipe(
       HttpClientRequest.bodyJsonUnsafe({ action, taskId }),
     ),
+    seconds,
   ).pipe(
     Effect.flatMap((answer) =>
       text(answer.status) === "executed"
@@ -645,13 +654,18 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
       const read = yield* inTime(
-        act(access, taskId, {
-          type: "search",
-          in: "SENT",
-          query: "",
-          limit: PAGE,
-          ...(cursor === undefined ? {} : { cursor }),
-        }).pipe(Effect.result),
+        act(
+          access,
+          taskId,
+          {
+            type: "search",
+            in: "SENT",
+            query: "",
+            limit: PAGE,
+            ...(cursor === undefined ? {} : { cursor }),
+          },
+          DEADLINE_SECONDS,
+        ).pipe(Effect.result),
       );
       if (Option.isNone(read)) {
         late = true;
