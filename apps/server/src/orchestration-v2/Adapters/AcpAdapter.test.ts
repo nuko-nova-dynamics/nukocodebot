@@ -1624,7 +1624,7 @@ describe("AcpAdapter", () => {
       const notices = acp
         .eventsOf("turn_item.updated")
         .flatMap(({ turnItem }) => (turnItem.type === "system_notice" ? [turnItem.title] : []));
-      assert.deepEqual(notices, ["The agent uses Current, not Beta"]);
+      assert.deepEqual(notices, ["The agent used Current, not Beta"]);
     }).pipe(Effect.provide(layerTest)),
   );
 

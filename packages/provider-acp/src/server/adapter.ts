@@ -10332,9 +10332,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             modelOption !== undefined &&
             modelOption.currentValue.length > 0 &&
             modelOption.currentValue !== selection.model &&
-            flattenSelectChoices(modelOption.options).some(
-              (choice) => choice.value === selection.model,
-            )
+            (flavor.customModels?.includes(selection.model) || // nuko: asked for as well
+              flattenSelectChoices(modelOption.options).some(
+                (choice) => choice.value === selection.model,
+              ))
               ? { from: selection.model, to: modelOption.currentValue }
               : undefined;
           // nuko: tell the owner once until the agent takes the pick or moves to another model.
@@ -10347,8 +10348,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ?.name ?? model;
             yield* emitNotice(context, {
               severity: "warning",
-              title: `The agent uses ${nameOf(modelChange!.to)}, not ${nameOf(modelChange!.from)}`,
-              description: `You picked ${nameOf(modelChange!.from)}, and this thread keeps that pick. Nuko asks the agent for it again with your next message. If you want ${nameOf(modelChange!.to)}, pick it in the model menu.`,
+              title: `The agent used ${nameOf(modelChange!.to)}, not ${nameOf(modelChange!.from)}`,
+              description: `This turn was meant to run on ${nameOf(modelChange!.from)}. With your next message, Nuko asks the agent for this thread's picked model again. If you want ${nameOf(modelChange!.to)}, pick it in the model menu.`,
             });
           }
           const configured = yield* Ref.get(configuredModes);
