@@ -12,7 +12,6 @@ import {
   fromBot,
   peer,
   reply,
-  report,
   restartedMessages,
   runId,
   world,
@@ -20,7 +19,7 @@ import {
 
 describe("Bot reply delivery gaps", () => {
   it.effect("keeps a wake that also reports private work from the asker, also once resumed", () => {
-    const { threads, sent } = world({
+    const { threads, sent, toldBot } = world({
       messages: restartedMessages,
       runs: [
         { id: runId, status: "interrupted", userMessageId: ask, nukoMixedOriginWake: true },
@@ -34,8 +33,8 @@ describe("Bot reply delivery gaps", () => {
     });
     return Effect.gen(function* () {
       yield* reply(threads, continued);
-      assert.lengthOf(sent, 1);
-      assert.notInclude(sent[0]!.text, "The watch was refused.");
+      assert.lengthOf(sent, 0);
+      assert.lengthOf(toldBot, 1);
     });
   });
 
@@ -64,9 +63,9 @@ describe("Bot reply delivery gaps", () => {
     });
   });
 
-  it.effect("#66 includes commentary progress in the still-working note", () => {
+  it.effect("#66 sends the asker no commentary while the work goes on, and tells the Bot", () => {
     const progress = answer("I've started a subagent to check the watch.", "message-progress");
-    const { threads, sent } = world({
+    const { threads, sent, toldBot } = world({
       messages: [fromBot(chief), progress],
       toolCalls: [
         {
@@ -81,12 +80,8 @@ describe("Bot reply delivery gaps", () => {
     });
     return Effect.gen(function* () {
       yield* reply(threads);
-      assert.deepStrictEqual(
-        sent.map((send) => send.text),
-        [
-          `SH Example Health ended the turn your message started while work it started still runs. What it wrote so far:\n\n${progress.text}`,
-        ],
-      );
+      assert.deepStrictEqual(sent, []);
+      assert.include(toldBot[0]!.text, "your turn ended without one");
     });
   });
 
@@ -139,67 +134,54 @@ describe("Bot reply delivery gaps", () => {
     });
   });
 
-  it.effect(
-    "#66 tells both askers when a background wake ends their turn, without its text",
-    () => {
-      const wakeRun = RunId.make("run-health-wake");
-      const askA = fromBot(chief, {
-        id: MessageId.make("ask-nico"),
-        nukoBotTurn: { bot: "Nico" },
-      });
-      const askB = fromBot(peer, {
-        id: MessageId.make("ask-peer"),
-        runId,
-        nukoBotTurn: { bot: "Peer" },
-      });
-      const wake = {
-        id: MessageId.make("message-wake"),
-        runId: wakeRun,
-        role: "user",
-        text: "Background task completed.",
-        createdBy: "agent",
-        creationSource: "server",
-      };
-      const final = answer("Peer's final answer.", "message-final", wakeRun);
-      const { threads, sent, toldBot } = world({
-        messages: [askA, answer("Nico's answer.", "message-answer-a"), askB, wake, final],
-        runs: [
-          { id: runId, status: "completed", userMessageId: askA.id },
-          {
-            id: wakeRun,
-            status: "completed",
-            userMessageId: wake.id,
-            backgroundContinuationOfRunId: runId,
-          },
-        ],
-      });
-      return Effect.gen(function* () {
-        yield* reply(threads, wakeRun);
-        assert.deepStrictEqual(
-          sent.map((send) => [send.threadId, send.messageId, send.text]),
-          [
-            [chief, "started"],
-            [peer, "joined"],
-          ].map(([asker, how]) => [
-            asker,
-            `nuko-bot-reply:${wakeRun}:${asker}`,
-            `SH Example Health finished the turn your message ${how}. It also answered other requests in it, so read it with t3_thread_read, threadId ${report}.`,
-          ]),
-        );
-        assert.strictEqual(toldBot.length, 2);
-      });
-    },
-  );
+  it.effect("#66 tells the Bot of both askers when a background wake ends their turn", () => {
+    const wakeRun = RunId.make("run-health-wake");
+    const askA = fromBot(chief, {
+      id: MessageId.make("ask-nico"),
+      nukoBotTurn: { bot: "Nico" },
+    });
+    const askB = fromBot(peer, {
+      id: MessageId.make("ask-peer"),
+      runId,
+      nukoBotTurn: { bot: "Peer" },
+    });
+    const wake = {
+      id: MessageId.make("message-wake"),
+      runId: wakeRun,
+      role: "user",
+      text: "Background task completed.",
+      createdBy: "agent",
+      creationSource: "server",
+    };
+    const final = answer("Peer's final answer.", "message-final", wakeRun);
+    const { threads, sent, toldBot } = world({
+      messages: [askA, answer("Nico's answer.", "message-answer-a"), askB, wake, final],
+      runs: [
+        { id: runId, status: "completed", userMessageId: askA.id },
+        {
+          id: wakeRun,
+          status: "completed",
+          userMessageId: wake.id,
+          backgroundContinuationOfRunId: runId,
+        },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads, wakeRun);
+      assert.deepStrictEqual(sent, []);
+      assert.strictEqual(toldBot.length, 2);
+    });
+  });
 
   it.effect.each([
     { sent: "after", sendOrdinal: 5, told: false },
     { sent: "before", sendOrdinal: 1, told: true },
   ])(
-    "tells a thread the shared turn ended unless the Bot messaged it $sent its message arrived",
+    "tells the Bot what it owes unless it messaged the thread $sent its message arrived",
     ({ sendOrdinal, told }) => {
       const other = fromBot(peer, { id: ask });
       const joined = fromBot(chief, { id: MessageId.make("ask-joined") });
-      const { threads, sent } = world({
+      const { threads, sent, toldBot } = world({
         messages: [other, joined, answer("Both handled.", "message-final")],
         toolCalls: [
           { type: "user_message", messageId: other.id, ordinal: 0 },
@@ -214,9 +196,12 @@ describe("Bot reply delivery gaps", () => {
       });
       return Effect.gen(function* () {
         yield* reply(threads);
+        assert.deepStrictEqual(sent, []);
         assert.deepStrictEqual(
-          sent.map((send) => send.threadId),
-          told ? [peer, chief] : [peer],
+          toldBot.map((note) => note.messageId),
+          (told ? [peer, chief] : [peer]).map((asker) =>
+            MessageId.make(`nuko-list-only:shared-turn:${runId}:${asker}`),
+          ),
         );
       });
     },
@@ -251,11 +236,8 @@ describe("Bot reply delivery gaps", () => {
     });
     return Effect.gen(function* () {
       yield* reply(threads, continued);
-      assert.deepStrictEqual(
-        sent.map((send) => send.threadId),
-        [peer],
-      );
-      assert.isTrue(toldBot.some((note) => note.text.includes(`(threadId ${chief})`)));
+      assert.deepStrictEqual(sent, []);
+      assert.isTrue(toldBot.some((note) => note.text.includes(`(threadId ${chief},`)));
     });
   });
 
@@ -318,11 +300,7 @@ describe("Bot reply delivery gaps", () => {
     });
     return Effect.gen(function* () {
       yield* reply(threads);
-      const byThread = new Map(sent.map((send) => [send.threadId, send.text]));
-      assert.notInclude(byThread.get(chief), "Checking the first ask.");
-      assert.notInclude(byThread.get(chief), "Checking the second ask.");
-      assert.notInclude(byThread.get(peer), "Checking the first ask.");
-      assert.notInclude(byThread.get(peer), "Checking the second ask.");
+      assert.deepStrictEqual(sent, []);
     });
   });
 });

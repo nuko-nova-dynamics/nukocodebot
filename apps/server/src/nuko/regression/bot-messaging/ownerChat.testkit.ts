@@ -97,13 +97,19 @@ const sendToBot = Effect.fn("OwnerChat.sendToBot")(function* (
   to: ThreadId,
   message: string,
   mode: SendMode,
+  needsAnswer?: boolean,
 ) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const shell = yield* threads.getThreadShell(bot);
   if (shell?.activeRunId != null) yield* nukoRunLive(bot, shell.activeRunId);
   return yield* nukoCaptureWithThreads(threads)(
     "t3_bot_message",
-    nukoSendToBot({ bot: to, message, ...(mode === undefined ? {} : { mode }) }),
+    nukoSendToBot({
+      bot: to,
+      message,
+      ...(mode === undefined ? {} : { mode }),
+      ...(needsAnswer === undefined ? {} : { needsAnswer }),
+    }),
   ).pipe(
     Effect.provideService(BotService.BotService, {
       otherBots: () => Effect.succeed([{ threadId: to, name: to }]),
@@ -249,9 +255,13 @@ export const messagesBot = (
   to: ThreadId,
   message: string,
   mode: SendMode,
+  needsAnswer?: boolean,
 ): ReadonlyArray<Steps> => [
   Story.advance("1 second"),
-  Story.perform(`${bot} messages ${to}: ${message}`, sendToBot(bot, to, message, mode)),
+  Story.perform(
+    `${bot} messages ${to}: ${message}`,
+    sendToBot(bot, to, message, mode, needsAnswer),
+  ),
 ];
 
 export const assertSent = (

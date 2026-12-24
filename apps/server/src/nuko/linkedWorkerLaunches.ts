@@ -406,7 +406,6 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
     if (tool.name === "t3_thread_send") {
       const result = yield* forwarding.call(scope, tool, environmentId, params);
       const { threadId, runId, nukoChat } = result as OrchestratorMcpThreadSendResult;
-      // The watch would wake this Bot when the other one's turn ends.
       if (
         (params as OrchestratorMcpThreadSendInput).needsAnswer === false &&
         nukoChat?.kind === "handoff"

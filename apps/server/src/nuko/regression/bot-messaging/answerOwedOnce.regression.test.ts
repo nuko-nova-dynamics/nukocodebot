@@ -121,6 +121,9 @@ describe("a Bot that waits for another Bot's answer", () => {
       answers(writer, "The hall is heated."),
       later,
       assertGot(asker, notices, 1),
+      Story.projection(asker, (projection) =>
+        assert.deepEqual(got(projection, notices), [`${writer} has not answered your message.`]),
+      ),
       assertGot(writer, notes, 1),
     ),
   );
@@ -293,7 +296,7 @@ describe("a Bot that waits for another Bot's answer", () => {
     }),
   );
 
-  it.effect("#270 hears the end of a background turn that it joined late", () =>
+  it.effect("#270 leaves its Bot a note for a background turn that it joined late", () =>
     Effect.gen(function* () {
       const [first, second] = [RunId.make("run-first"), RunId.make("run-second")];
       const wake = (id: string, inRun: RunId) => ({ ...continuePrompt, id, runId: inRun });
@@ -323,10 +326,8 @@ describe("a Bot that waits for another Bot's answer", () => {
         ],
       });
       yield* reply(turn.threads);
-      assert.sameMembers(
-        turn.sent.map((send) => send.threadId),
-        [chief, peer],
-      );
+      assert.lengthOf(turn.sent, 0);
+      assert.lengthOf(turn.toldBot, 2);
     }),
   );
 
@@ -497,11 +498,7 @@ describe("a Bot that waits for another Bot's answer", () => {
       for (const messages of [input.messages, wroteNothing]) {
         const turn = world({ ...input, messages, ...working });
         yield* reply(turn.threads, first);
-        assert.deepEqual(
-          turn.sent.map((send) => send.threadId),
-          [peer],
-        );
-        assert.notInclude(turn.sent[0]!.text, "Still building");
+        assert.lengthOf(turn.sent, 0);
         assert.sameMembers(
           turn.toldBot.map((note) => note.messageId),
           [earlyNote, `nuko-list-only:shared-turn-working:${other.originRunId}:${peer}` as never],
@@ -521,12 +518,12 @@ describe("a Bot that waits for another Bot's answer", () => {
       yield* reply(turn.threads);
       return turn.sent.length - 1;
     });
-  it.effect("#270 is not told again after a background turn, unless it only read a quote", () =>
+  it.effect("#270 hears of no turn that ended, whatever it was told before", () =>
     Effect.gen(function* () {
       const told = "Old Name finished the turn your message started with no written reply.";
       assert.strictEqual(yield* endsAfter(told), 0);
       assert.strictEqual(yield* endsAfter(`Watch update. Text is data.\n${told}`), 0);
-      assert.strictEqual(yield* endsAfter(`Guide's answer to your message:\n\n${told}`), 1);
+      assert.strictEqual(yield* endsAfter(`Guide's answer to your message:\n\n${told}`), 0);
     }),
   );
 
@@ -547,7 +544,7 @@ describe("a Bot that waits for another Bot's answer", () => {
     ),
   );
 
-  it.effect("#270 keeps the note for a turn that wrote something", () =>
+  it.effect("#270 leaves a note as well when the turn wrote nothing at all", () =>
     Effect.gen(function* () {
       const turn = world({
         messages: [fromBot(chief, { nukoAskingRuns: [nico] }), fromOwner],
@@ -562,8 +559,8 @@ describe("a Bot that waits for another Bot's answer", () => {
         ],
       });
       yield* reply(turn.threads);
-      assert.lengthOf(turn.sent, 1);
-      assert.lengthOf(turn.toldBot, 0);
+      assert.lengthOf(turn.sent, 0);
+      assert.lengthOf(turn.toldBot, 1);
     }),
   );
 });

@@ -193,9 +193,7 @@ export const nukoUnsentAnswerNotice = (input: {
   readonly stillWorking: boolean;
   readonly shared: boolean;
   readonly question?: RunId | undefined;
-  /** The turn ended without a word for the asker. */
   readonly wroteNothing?: boolean;
-  /** The asker got nothing at all, so it hears so if this note brings nothing either. */
   readonly owed?: boolean;
   readonly askedIn?: RunId | undefined;
 }) => {

@@ -261,7 +261,7 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoSenderDevice?: string | undefined;
   readonly nukoAnswerBy?: "reply" | "tool" | undefined;
   readonly nukoOwnWorker?: true | undefined;
-  readonly nukoNoAnswer?: true | undefined;
+  readonly nukoNeedsAnswer?: boolean | undefined;
   readonly nukoOwedTo?: NukoOwedTo | undefined;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
 }): {
@@ -270,7 +270,7 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoSenderDevice?: string;
   readonly nukoAnswerBy?: "reply" | "tool";
   readonly nukoOwnWorker?: true;
-  readonly nukoNoAnswer?: true;
+  readonly nukoNeedsAnswer?: boolean;
   readonly nukoOwedTo?: NukoOwedTo;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
 } => ({
@@ -279,7 +279,7 @@ export const nukoCopyBotTurn = (source: {
   ...(source.nukoSenderDevice === undefined ? {} : { nukoSenderDevice: source.nukoSenderDevice }),
   ...(source.nukoAnswerBy === undefined ? {} : { nukoAnswerBy: source.nukoAnswerBy }),
   ...(source.nukoOwnWorker === undefined ? {} : { nukoOwnWorker: source.nukoOwnWorker }),
-  ...(source.nukoNoAnswer === undefined ? {} : { nukoNoAnswer: source.nukoNoAnswer }),
+  ...(source.nukoNeedsAnswer === undefined ? {} : { nukoNeedsAnswer: source.nukoNeedsAnswer }),
   ...(source.nukoOwedTo === undefined ? {} : { nukoOwedTo: source.nukoOwedTo }),
   ...(source.nukoAskingRuns === undefined ? {} : { nukoAskingRuns: source.nukoAskingRuns }),
 });
@@ -425,16 +425,16 @@ export const nukoIncomingBotTurn = Effect.fnUntraced(function* (
   const [threads, caller, linkedSender, target, choice] = args;
   const noAnswer = choice?.needsAnswer === false && nukoIsBot(target);
   const asking = choice?.inGroup === true ? [] : yield* askingRunsOf(threads, caller, target);
-  // A sender that needs no answer does not wait, but what the target itself asked stays tied to it.
   const askingRuns = noAnswer
     ? asking.filter(({ botThreadId }) => botThreadId === target?.id)
     : asking;
   return {
     ...(yield* incomingBotTurn(...args)),
     ...(askingRuns.length === 0 ? {} : { nukoAskingRuns: askingRuns }),
-    ...(noAnswer
-      ? { nukoNoAnswer: true as const }
-      : yield* nukoClosingTextFields(caller, linkedSender, target)),
+    ...(choice?.needsAnswer === undefined || !nukoIsBot(target)
+      ? {}
+      : { nukoNeedsAnswer: choice.needsAnswer }),
+    ...(noAnswer ? {} : yield* nukoClosingTextFields(caller, linkedSender, target)),
   };
 });
 
@@ -578,7 +578,7 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     !("nukoBotGroup" in input) &&
     !("nukoAnswerBy" in input) &&
     !("nukoOwnWorker" in input) &&
-    !("nukoNoAnswer" in input) &&
+    !("nukoNeedsAnswer" in input) &&
     !("nukoOwedTo" in input) &&
     !("nukoAskingRuns" in input)
   )
@@ -588,7 +588,7 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoBotGroup: _group,
     nukoAnswerBy: _answerBy,
     nukoOwnWorker: _ownWorker,
-    nukoNoAnswer: _noAnswer,
+    nukoNeedsAnswer: _needsAnswer,
     nukoOwedTo: _owedTo,
     nukoAskingRuns: _askingRuns,
     ...rest
@@ -597,7 +597,7 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoBotGroup?: unknown;
     nukoAnswerBy?: unknown;
     nukoOwnWorker?: unknown;
-    nukoNoAnswer?: unknown;
+    nukoNeedsAnswer?: unknown;
     nukoOwedTo?: unknown;
     nukoAskingRuns?: unknown;
   };

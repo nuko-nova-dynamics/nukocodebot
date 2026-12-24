@@ -6373,6 +6373,10 @@ Check the login screen.
         "type": "boolean",
         "description": "Set true to pass on the owner's current message, or an approval, wait, limit or change of plan in it (attaches their attested verbatim quote); set false for unrelated messages. In a turn they did not start nothing is attached, so quote them."
       },
+      "needsAnswer": {
+        "type": "boolean",
+        "description": "To a Bot: true if you need something back, false for an answer, a report, thanks or news. With false, its closing text does not come back to you."
+      },
       "clientRequestId": {
         "type": "string"
       }
@@ -6380,7 +6384,8 @@ Check the login screen.
     "required": [
       "bot",
       "message",
-      "mode"
+      "mode",
+      "needsAnswer"
     ]
   },
   "outputSchema": {

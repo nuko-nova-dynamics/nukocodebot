@@ -682,7 +682,7 @@ export const NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION =
 
 /** nuko: t3_thread_send and t3_bot_message's `needsAnswer`. */
 export const NUKO_NEEDS_ANSWER_DESCRIPTION =
-  "To a Bot: false when you need nothing back, as for an answer, thanks or news. Then its closing text does not come back to you. Leave it out to ask something.";
+  "To a Bot: true if you need something back, false for an answer, a report, thanks or news. With false, its closing text does not come back to you.";
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,

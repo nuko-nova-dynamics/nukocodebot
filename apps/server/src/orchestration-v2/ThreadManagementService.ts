@@ -203,7 +203,7 @@ export interface ThreadManagementSendInput {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoAnswerBy?: "reply" | "tool"; // nuko: whether a closing text reaches the sender
   readonly nukoOwnWorker?: true; // nuko: the target Bot launched the sender
-  readonly nukoNoAnswer?: true; // nuko: the sender needs no answer
+  readonly nukoNeedsAnswer?: boolean; // nuko: what the sender said
   readonly nukoOwedTo?: NukoOwedTo; // nuko: who still waits for the answer this note asks for
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>; // nuko: whose question this answers or asks
   readonly nukoBotGroup?: NukoBotGroupMeta;
