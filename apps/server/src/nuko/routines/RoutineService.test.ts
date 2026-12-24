@@ -547,6 +547,38 @@ it.effect("a sender's retry of an event that waits is a duplicate", () => {
   ).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
 
+it.effect.each(["completed", "failed"] as const)(
+  "two events whose runs end in the same words are both told, the same event once: %s",
+  (outcome) => {
+    const world = makeRoutineWorld();
+    return onServer(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const { receive } = yield* inbox();
+        const told = Effect.fnUntraced(function* (event: string) {
+          const before = world.sent.length;
+          yield* receive(event);
+          const threadId = world.launched.at(-1)!.threadId!;
+          const ended = world.finishRun(threadId, outcome, "A deploy failed.");
+          yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome });
+          yield* TestClock.adjust("1 minute");
+          return world.sent.slice(before).map((wake) => wake.text);
+        });
+        const first = yield* told("shop build 41");
+        assert.lengthOf(first, 1);
+        assert.include(first[0], "shop build 41");
+        const second = yield* told("blog build 7");
+        assert.lengthOf(second, 1);
+        assert.include(second[0], "blog build 7");
+        assert.notInclude(second[0]!, "shop build 41");
+        assert.lengthOf(yield* told("blog build 7"), 0);
+        assert.lengthOf(world.launched, 3);
+      }),
+    ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
 it.effect("a launch the server gave up on leaves its event to one later run", () => {
   const world = makeRoutineWorld();
   return Effect.gen(function* () {
