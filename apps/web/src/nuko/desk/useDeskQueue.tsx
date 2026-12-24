@@ -26,7 +26,7 @@ import {
   mergeBotCards,
   pruneDeskConfirmations,
   withDeskQuestionRequests,
-} from "./desk.logic";
+} from "@t3tools/client-runtime/nuko/desk";
 import { recordDeskConfirmation, useDeskConfirmations } from "./deskDecisions";
 import { useDeskQuestionRequestsByThread } from "./DeskQuestion";
 import type { DeskCardItem } from "./deskParts";

@@ -14,9 +14,9 @@ import {
 import * as Effect from "effect/Effect";
 
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 import { CursorProviderCapabilities } from "@t3tools/provider-cursor/testing";
 import * as CommandPolicy from "./CommandPolicy.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 const commandId = CommandId.make("command-policy-test");
 const threadId = ThreadId.make("command-policy-thread");
@@ -210,7 +210,8 @@ it("queues a steer for a provider that cannot steer either way", () => {
   );
 });
 
-it("queues Bot requests and automatic owner follow-ups separately while preserving explicit steers", () => {
+// nuko: what the owner sends joins a turn that a Bot started
+it("queues Bot requests separately, and lets the owner join the turn", () => {
   const base = dispatchProjection(baseCapabilities);
   const projection = {
     ...base,
@@ -226,6 +227,7 @@ it("queues Bot requests and automatic owner follow-ups separately while preservi
     deliveryIntent: "auto",
     text: "Another question",
     attachments: [],
+    creationSource: "web",
   } as const;
   const owner = { ...input, createdBy: "user" as const };
   assert.deepEqual(
@@ -236,13 +238,11 @@ it("queues Bot requests and automatic owner follow-ups separately while preservi
     }),
     { type: "queue_after_active" },
   );
-  assert.deepEqual(CommandPolicy.resolveMessageDispatch(projection, owner), {
-    type: "queue_after_active",
-  });
-  assert.deepEqual(
-    CommandPolicy.resolveMessageDispatch(projection, { ...owner, deliveryIntent: "steer" }),
-    { type: "steer_active", targetRunId: activeRunId },
-  );
+  for (const deliveryIntent of ["auto", "steer"] as const)
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatch(projection, { ...owner, deliveryIntent }),
+      { type: "steer_active", targetRunId: activeRunId },
+    ); // nuko:
 });
 
 // regression: #32606 a slash command steered into a running turn replaced the task
@@ -255,6 +255,7 @@ it.each([
     assert.deepEqual(
       CommandPolicy.resolveMessageDispatch(projection, {
         createdBy: "user",
+        creationSource: "web",
         dispatchMode: { type: "start_immediately" },
         deliveryIntent,
         text,

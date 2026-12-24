@@ -10,6 +10,7 @@ import {
 } from "./electron-launcher.mjs";
 import * as DevAppCleanup from "./dev-app-cleanup.ts";
 import { waitForResources } from "./wait-for-resources.mjs";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv"; // nuko:
 
 const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
 if (!devServerUrl) {
@@ -86,6 +87,7 @@ await waitForResources({
 
 const childEnv = { ...process.env };
 delete childEnv.ELECTRON_RUN_AS_NODE;
+if (childEnv.T3CODE_DEV_MEMORY !== "1") dropMemoryEnv(childEnv); // nuko:
 const devProtocolClient = resolveDevProtocolClient();
 if (devProtocolClient) {
   childEnv.T3CODE_DESKTOP_APP_USER_MODEL_ID = devProtocolClient.appBundleId;
@@ -114,15 +116,18 @@ function log(message) {
   console.error(`[dev-electron] ${message}`);
 }
 
+// Side-by-side dev windows (each with its own T3CODE_DESKTOP_USER_DATA_DIR) keep each other.
+const keepOtherDevApps = process.env.T3CODE_DESKTOP_KEEP_OTHER_DEV_APPS === "1";
+
 // Checkout-scoped cleanup; Windows has no pgrep/pkill, as before.
 function findDevApps() {
-  return hostPlatform === "win32"
+  return hostPlatform === "win32" || keepOtherDevApps
     ? Promise.resolve([])
     : DevAppCleanup.runDevAppCleanup(DevAppCleanup.findDevApps(desktopDir));
 }
 
 function terminateDevApps() {
-  return hostPlatform === "win32"
+  return hostPlatform === "win32" || keepOtherDevApps
     ? Promise.resolve()
     : DevAppCleanup.runDevAppCleanup(DevAppCleanup.terminateDevApps(desktopDir));
 }
@@ -135,6 +140,8 @@ function startApp() {
   const electronArgs = [
     devSupervisedLaunchFlag,
     ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []),
+    // e.g. --use-mock-keychain, so a test instance never touches the login keychain.
+    ...(process.env.T3CODE_DESKTOP_EXTRA_ELECTRON_ARGS?.trim().split(/\s+/).filter(Boolean) ?? []),
   ];
   const launchArgs = devProtocolClient
     ? electronArgs

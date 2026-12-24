@@ -116,7 +116,6 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("earlier owner words in a B
         DETAILS,
         undefined,
         undefined,
-        "claudeAgent",
       );
       const skills = new Map([
         ["review", { path: "/skills/review/SKILL.md", userInvocationOnly: true }],

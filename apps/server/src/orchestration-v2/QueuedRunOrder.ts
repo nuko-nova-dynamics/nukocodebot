@@ -1,9 +1,12 @@
 import type {
+  MessageId,
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts"; // nuko:
 
 // Stored queue positions only order runs within one of these lanes; nothing keeps them comparable
 // across lanes, so each lane is ordered by itself.
@@ -29,24 +32,43 @@ export function isAutomaticCompletionRun(
 export function queuedRunsInDeliveryOrder(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
 ): ReadonlyArray<OrchestrationV2Run> {
-  const laneByMessageId = new Map(
-    projection.messages.map((message) => [message.id, queueLane(message)]),
+  const queued = projection.runs.filter((run) => run.status === "queued");
+  if (queued.length < 2) return queued;
+
+  const queuedIds = new Set(queued.map((run) => run.userMessageId));
+  const laneByMessageId = new Map<MessageId, (typeof LANES)[number]>();
+  for (const message of projection.messages) {
+    if (queuedIds.has(message.id)) laneByMessageId.set(message.id, queueLane(message));
+  }
+  queued.sort(
+    (left, right) =>
+      (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
+      left.ordinal - right.ordinal,
   );
-  const queued = projection.runs
-    .filter((run) => run.status === "queued")
-    .toSorted(
-      (left, right) =>
-        (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
-        left.ordinal - right.ordinal,
-    );
+  const laneOf = (run: OrchestrationV2Run) => laneByMessageId.get(run.userMessageId) ?? "message";
+  if (queued.every((run) => laneOf(run) === "message")) return queued;
+  const nukoOwners = new Set(
+    projection.messages.filter(nukoIsOwnerMessage).map((message) => message.id),
+  ); // nuko:
   const lanes = LANES.map((lane) => ({
-    runs: queued.filter((run) => (laneByMessageId.get(run.userMessageId) ?? "message") === lane),
+    runs: queued.filter((run) => laneOf(run) === lane),
     index: 0,
   }));
   // Each lane keeps its queue order and the lanes interleave by request time, so no kind can
   // hold another back while more of it keeps arriving.
   const ordered: Array<OrchestrationV2Run> = [];
   for (;;) {
+    // nuko: the lane with what the owner sent goes first until that is placed.
+    const nukoFirst = lanes.find((lane) =>
+      lane.runs
+        .slice(lane.index)
+        .some(
+          (run) =>
+            (run.nukoWaitsFor !== undefined || nukoIsQuestionAnswerMessage(run.userMessageId)) &&
+            nukoOwners.has(run.userMessageId) &&
+            run.queueHeld !== true,
+        ),
+    );
     let next:
       | { readonly lane: (typeof lanes)[number]; readonly run: OrchestrationV2Run }
       | undefined;
@@ -55,6 +77,7 @@ export function queuedRunsInDeliveryOrder(
       if (
         run !== undefined &&
         (next === undefined ||
+          lane === nukoFirst || // nuko:
           DateTime.toEpochMillis(run.requestedAt) < DateTime.toEpochMillis(next.run.requestedAt))
       ) {
         next = { lane, run };

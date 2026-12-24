@@ -9,19 +9,19 @@ import { useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
-  squashAtomCommandFailure,
+  atomCommandFailureMessage,
 } from "@t3tools/client-runtime/state/runtime";
 import { formatBytes } from "../../lib/formatBytes";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useDebouncedValue } from "../../state/queries";
 import { AnimatedHeight } from "../AnimatedHeight";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { mSource, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
+import { getMessages, mSource, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import type { MessageResolver } from "../../i18n/messages";
 
@@ -92,6 +92,7 @@ export function WorktreesDirectoryRow() {
           autoCapitalize="none"
           spellCheck={false}
           placeholder={mixed ? gt`Mixed` : gt`Default`}
+          dir="ltr"
           defaultValue={mixed ? "" : settings.worktreesDirectory}
           onFocus={(event) => {
             draft.current = event.target.value;
@@ -475,6 +476,7 @@ function CleanupSection() {
     return (
       settings.storageCleanup.browserArtifactsAfterDays !== null ||
       settings.storageCleanup.logsAfterDays !== null ||
+      settings.storageCleanup.worktreeBuildCachesAfterDays !== null || // nuko:
       enabled(resolveWorktreeCleanup(settings, null)) ||
       Object.values(settings.projectSettingsOverrides).some(
         (override) =>
@@ -500,11 +502,11 @@ function CleanupSection() {
           ? gt`${plural(
               { count: report.counts.failed },
               {
-                one: part`Last run ${{ when: formatRelativeTimeLabel(report.finishedAt, nowMs, messages) }}. ${{ bytes: formatBytes(report.bytesFreed) }} recovered. ${{ count: report.counts.failed }} item couldn't be removed.`,
-                other: part`Last run ${{ when: formatRelativeTimeLabel(report.finishedAt, nowMs, messages) }}. ${{ bytes: formatBytes(report.bytesFreed) }} recovered. ${{ count: report.counts.failed }} items couldn't be removed.`,
+                one: part`Last run ${{ when: formatRelativeTimeLabel(report.finishedAt, messages, nowMs) }}. ${{ bytes: formatBytes(report.bytesFreed) }} recovered. ${{ count: report.counts.failed }} item couldn't be removed.`,
+                other: part`Last run ${{ when: formatRelativeTimeLabel(report.finishedAt, messages, nowMs) }}. ${{ bytes: formatBytes(report.bytesFreed) }} recovered. ${{ count: report.counts.failed }} items couldn't be removed.`,
               },
             )}`
-          : gt`Last run ${{ when: formatRelativeTimeLabel(report.finishedAt, nowMs, messages) }}. ${{ bytes: formatBytes(report.bytesFreed) }} recovered.`
+          : gt`Last run ${{ when: formatRelativeTimeLabel(report.finishedAt, messages, nowMs) }}. ${{ bytes: formatBytes(report.bytesFreed) }} recovered.`
         : query?.failed
           ? gt`Could not load the last run.`
           : query?.loading
@@ -534,7 +536,7 @@ function CleanupSection() {
             toastManager.add({
               type: "error",
               title: gt`Could not run cleanup on ${{ label: environment.label }}`,
-              description: String(squashAtomCommandFailure(result)),
+              description: atomCommandFailureMessage(result, await getMessages()),
             });
           }
         }),
@@ -887,6 +889,41 @@ export function WorktreeCleanupSection() {
                 />
               )}
             </AdvancedSettings>
+          </>
+        )}
+        {!isProjectScope && ( // nuko:
+          <>
+            <SettingsRow
+              title={gt`Delete build caches in settled worktrees`}
+              status={ruleStatus("worktreeBuildCachesAfterDays")}
+              managedPaths={["storageCleanup.worktreeBuildCachesAfterDays"]}
+              description={gt`Remove ignored dependency and tool caches such as node_modules, .turbo, .vite, .next/cache and .parcel-cache from worktrees this many days after their thread settles or is archived. Local files, build output, uncommitted changes and branches are kept. Set 0 days to remove them at the next cleanup.`}
+              serverScoped
+              control={
+                <RetentionControl
+                  label={gt`Delete build caches in settled worktrees`}
+                  value={settings.worktreeBuildCachesAfterDays}
+                  minimum={0}
+                  onChange={(worktreeBuildCachesAfterDays, onFailed) =>
+                    update({ worktreeBuildCachesAfterDays }, { onFailed })
+                  }
+                />
+              }
+            />
+            <SettingsRow
+              title={gt`Also delete build output folders in settled worktrees`}
+              status={ruleStatus("worktreeBuildOutputs")}
+              managedPaths={["storageCleanup.worktreeBuildOutputs"]}
+              description={gt`Also remove ignored output folders such as dist, out, build, .next, coverage and .cache when build caches are cleaned. Folders containing tracked files or a nested Git repository are kept.`}
+              serverScoped
+              control={
+                <Switch
+                  aria-label={gt`Also delete build output folders in settled worktrees`}
+                  checked={settings.worktreeBuildOutputs}
+                  onCheckedChange={(worktreeBuildOutputs) => update({ worktreeBuildOutputs })}
+                />
+              }
+            />
           </>
         )}
       </>

@@ -1,5 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
 import { part as gtPart, plural, useGT } from "gt-react-native";
 import { memo, type ReactElement } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
@@ -11,6 +11,7 @@ import Animated, {
   ZoomOut,
 } from "react-native-reanimated";
 
+import { NUKO_GLASS_THEME_ID } from "@t3tools/shared/themePalettes";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import * as Dialog from "../../../components/ui/Dialog";
@@ -27,13 +28,18 @@ import { THREAD_LIST_ROW_CONTENT_CLASS_NAME } from "../../threads/thread-list-ro
 import { BotAvatar } from "../../bots/BotAvatar";
 import { botRowAppearance } from "../../bots/bot-row-appearance";
 import type { HomeBotRow } from "../../bots/homeBots";
+import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
 import { type BotAvatarStatus, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import { useBotAvatarReaction } from "../../bots/useBotAvatarReaction";
 import { useBotFidget, useBotPressGreet } from "../../bots/useBotFidget";
 import { NukoBotRowTime } from "../chat/NukoChatTime";
 import { type NukoBotRowMark, type NukoBotRowView, nukoBotRowView } from "./botHomeView";
+import { useNukoLayout } from "../layout/nukoLayout";
+import { useLostMachines } from "./lostMachines";
 import type { NukoRosterMenu, NukoSectionMenu } from "./useNukoBotRoster";
+import { NukoFoldSpace } from "./NukoTeamFrame";
+import type { NukoTeam } from "@t3tools/client-runtime/nuko/bot-teams";
 
 type Pane = "screen" | "sidebar";
 
@@ -87,6 +93,15 @@ function useMarkText(mark: NukoBotRowMark | null): string | null {
     : gt({ context: "a Bot's status: it failed and stopped" })`Stopped`;
 }
 
+function useFailedWorkersText(count: number): string | null {
+  const gt = useGT();
+  return count === 0
+    ? null
+    : gt({
+        context: "a Bot's row: how many of its worker threads failed",
+      })`${plural({ count }, { one: gtPart`Worker failed`, other: gtPart`${{ count }} workers failed` })}`;
+}
+
 /** The start of the chat's newest line, after "You:" when the user wrote it. */
 function usePreviewText(view: NukoBotRowView): string | null {
   const gt = useGT();
@@ -126,6 +141,7 @@ const MENU_MOVE_TO = "move-to:";
 /** Pin, unpin and move a Bot among the owner's sections. */
 function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
   const gt = useGT();
+  const groups = useNukoLayout().layout === "conversations";
   const pinned = row.bot.pinnedAt != null;
   const current = menu.sectionOf(row);
   // A connection that cannot change threads is not offered a pin it cannot save.
@@ -170,13 +186,19 @@ function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
                 : [
                     {
                       id: MENU_MOVE_NONE,
-                      title: gt({ context: "Bots outside any section" })`Unassigned`,
+                      title: groups
+                        ? gt({
+                            context: "a Bot that is in none of the user's groups of Bots",
+                          })`No group`
+                        : gt({ context: "Bots outside any section" })`Unassigned`,
                       state: current === null ? ("on" as const) : ("off" as const),
                     },
                   ]),
               {
                 id: MENU_MOVE_NEW,
-                title: gt({ context: "makes a section and moves the Bot in" })`New section…`,
+                title: groups
+                  ? gt({ context: "makes a group of Bots and moves the Bot in" })`New group…`
+                  : gt({ context: "makes a section and moves the Bot in" })`New section…`,
                 image: "folder.badge.plus",
               },
             ],
@@ -225,12 +247,13 @@ function BotRowMenu(props: {
   });
   const rosterActions = useRosterActions(props.row, props.menu);
   const { bot } = props.row;
+  const groups = useNukoLayout().layout === "conversations";
   const newSection = () =>
     Dialog.prompt({
-      title: gt`New section`,
+      title: groups ? gt`New group` : gt`New section`,
       message: gt`${{ name: bot.title }} moves into it.`,
       initialValue: "",
-      placeholder: gt`Section name`,
+      placeholder: groups ? gt`Group name` : gt`Section name`,
       confirmText: gt({ context: "verb, makes a section" })`Create`,
       onConfirm: (name) => props.menu.moveToNewSection(props.row, name),
     });
@@ -300,6 +323,83 @@ function BotRowMenu(props: {
   );
 }
 
+function useLostMachine(environmentId: EnvironmentId, ask: boolean): string | null {
+  const gt = useGT();
+  const machine = useLostMachines().get(environmentId);
+  if (!ask || machine === undefined) return null;
+  return gt({
+    context: "a Bot's row: this app has no connection to the computer the Bot runs on",
+  })`Can't reach ${{ machine }}`;
+}
+
+export interface NukoBotSpeech {
+  readonly text: string;
+  readonly more: number;
+}
+
+function PinnedMark(props: { readonly tint: string }) {
+  return <SymbolView name="pin.fill" size={12} tintColorClassName={props.tint} type="monochrome" />;
+}
+
+function SpeakingRow(props: {
+  readonly bot: EnvironmentThreadShell;
+  readonly speech: NukoBotSpeech;
+  readonly others: string | null;
+  readonly nested: boolean;
+  readonly awayFrom: string | null;
+}) {
+  const { bot, speech, others, nested } = props;
+  const { themeId, themeAppearance } = useAppearancePreferences();
+  const onLightGlass = themeId === NUKO_GLASS_THEME_ID && themeAppearance === "light";
+  return (
+    <>
+      <View className={nested ? "w-9 items-center" : "w-12 items-center"}>
+        <BotAvatar
+          threadId={bot.id}
+          choice={bot.botConfig?.avatar}
+          state="waiting"
+          size={nested ? 42 : 54}
+          live
+        />
+      </View>
+      <View
+        className={cn(
+          "min-w-0 flex-1 rounded-[22px] rounded-bl-md px-4 py-2",
+          onLightGlass ? "bg-white/75" : "bg-foreground/15",
+        )}
+      >
+        <View className="flex-row items-baseline gap-2">
+          <Text
+            className="min-w-0 shrink font-t3-medium text-sm text-foreground/80"
+            numberOfLines={1}
+          >
+            {bot.title}
+          </Text>
+          {props.awayFrom === null ? null : (
+            <Text className="min-w-0 shrink text-sm text-foreground/80" numberOfLines={1}>
+              {props.awayFrom}
+            </Text>
+          )}
+          {others === null ? null : (
+            <Text className="shrink-0 text-sm text-foreground/80" numberOfLines={1}>
+              {others}
+            </Text>
+          )}
+          {bot.pinnedAt == null ? null : (
+            <>
+              <View className="flex-1" />
+              <PinnedMark tint="accent-foreground" />
+            </>
+          )}
+        </View>
+        <Text className="font-t3-bold text-base text-foreground" numberOfLines={1}>
+          {speech.text}
+        </Text>
+      </View>
+    </>
+  );
+}
+
 /**
  * A Bot in the Bot list, the chief included, as a row in a messaging app: its avatar, name, title
  * and the time of its chat's newest line, then what needs the user or that it stopped, and the
@@ -311,28 +411,68 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   readonly selected: boolean;
   readonly onSelect: (bot: EnvironmentThreadShell) => void;
   readonly menu: NukoRosterMenu;
+  readonly speech?: NukoBotSpeech | undefined;
+  readonly team?: NukoTeam<HomeBotRow> | undefined;
+  readonly nested?: boolean;
+  readonly startInset?: number | undefined;
 }) {
   const gt = useGT();
+  const nested = props.nested === true;
   const { bot } = props.row;
+  const { speech } = props;
+  const others =
+    speech === undefined || speech.more === 0
+      ? null
+      : gt({
+          context: "a Bot's row: how many further things it needs from the user",
+        })`and ${{ count: speech.more }} more`;
   const { greeting, greet } = useBotPressGreet();
   const sidebar = props.pane === "sidebar";
   const appearance = botRowAppearance(props.pane, props.selected);
-  const view = nukoBotRowView(props.row);
-  const markText = useMarkText(view.mark);
-  const previewText = usePreviewText(view);
+  const botsFirst = useNukoLayout().layout === "conversations";
+  const handling = botsFirst && speech === undefined ? (props.row.nuko?.handling ?? null) : null;
+  const latest = nukoBotRowView(props.row, botsFirst ? 0 : undefined);
+  const view = handling === null ? latest : { ...latest, unread: false };
+  const lost = useLostMachine(bot.environmentId, botsFirst && speech === undefined);
+  const markText = useMarkText(lost === null ? view.mark : null);
+  const latestText = usePreviewText(view);
+  const previewText =
+    lost !== null
+      ? lost
+      : handling === null
+        ? latestText
+        : gt({
+            context: "a Bot's row: the Bot deals with a worker's approval itself",
+          })`Handling an approval: ${{ title: handling }}`;
   const doing = useDoingText(props.row);
-  const title = bot.botConfig?.title;
+  const failedText = useFailedWorkersText(lost === null ? view.unseenFailedWorkers : 0);
+  const manager = props.team?.awayFrom ?? null;
+  const awayFrom =
+    manager === null
+      ? null
+      : gt({
+          context: "after a Bot's name: the Bot it reports to",
+        })`under ${{ name: manager.bot.title }}`;
+  const pinned = botsFirst && bot.pinnedAt != null;
+  const title = awayFrom ?? bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.
   const showsTitle = useWindowDimensions().fontScale < LARGE_TEXT_SCALE;
-  const hasDetailLine = markText !== null || previewText !== null || view.unread;
+  const hasDetailLine =
+    markText !== null || failedText !== null || previewText !== null || view.unread;
   // The row shows the chat's newest line; what a working Bot does is read after it.
   const label = [
     bot.title,
     title,
-    view.unread ? gt`Unread` : null,
-    markText,
-    previewText,
-    view.working ? doing : null,
+    pinned ? gt({ context: "a Bot pinned to the top of the list" })`Pinned` : null,
+    ...(speech === undefined
+      ? [
+          view.unread ? gt`Unread` : null,
+          markText,
+          failedText,
+          previewText,
+          view.working ? doing : null,
+        ]
+      : [gt`Needs you`, speech.text, others]),
   ]
     .filter((part): part is string => part != null && part !== "")
     .join(", ");
@@ -360,84 +500,125 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
         <View
           className={cn(
             THREAD_LIST_ROW_CONTENT_CLASS_NAME,
-            "min-h-[68px] flex-row items-center gap-3 py-2.5",
+            "min-h-[68px] flex-row items-center gap-3",
+            speech === undefined ? "py-2.5" : "py-1.5",
             sidebar && "px-3",
           )}
+          style={props.startInset === undefined ? undefined : { paddingStart: props.startInset }}
         >
-          <NukoAvatarPlate bot={bot} status={props.row.status} size={48} fidget greet={greeting} />
-          <View className="min-w-0 flex-1 gap-0.5">
-            <View className="flex-row items-baseline gap-2">
-              <Text
-                className={cn(
-                  "min-w-0 shrink text-base",
-                  view.unread ? "font-t3-bold" : "font-t3-medium",
-                  appearance.foregroundClassName,
-                )}
-                numberOfLines={1}
-              >
-                {bot.title}
-              </Text>
-              {title === undefined || !showsTitle ? null : (
-                <Text
-                  className={cn("max-w-[40%] shrink text-xs", appearance.mutedForegroundClassName)}
-                  numberOfLines={1}
-                >
-                  {title}
-                </Text>
-              )}
-              <View className="flex-1" />
-              {view.at === null ? null : (
-                <NukoBotRowTime
-                  at={view.at}
-                  className={cn(
-                    "shrink-0 text-xs tabular-nums",
-                    view.unread ? "text-primary" : appearance.mutedForegroundClassName,
-                  )}
+          {speech === undefined ? (
+            <>
+              <View className={lost === null ? undefined : "opacity-40"}>
+                <NukoAvatarPlate
+                  bot={bot}
+                  status={props.row.status}
+                  size={nested ? 36 : 48}
+                  fidget
+                  greet={greeting}
+                  live={botsFirst && view.working}
                 />
-              )}
-            </View>
-            {!hasDetailLine ? (
-              // A Bot that has not written yet shows its name alone, centered on the avatar.
-              <NukoStandbyRowLabel
-                threadRef={scopeThreadRef(bot.environmentId, bot.id)}
-                className={appearance.mutedForegroundClassName}
-              />
-            ) : (
-              <View className="min-h-5 flex-row items-center gap-1.5">
-                {markText === null ? null : (
+              </View>
+              <View className="min-w-0 flex-1 gap-0.5">
+                <View className="flex-row items-baseline gap-2">
                   <Text
                     className={cn(
-                      "shrink-0 text-sm",
-                      view.mark?.kind === "needs-you"
-                        ? "font-t3-medium text-warning-foreground"
-                        : "text-danger-foreground",
+                      "min-w-0 shrink text-base",
+                      view.unread ? "font-t3-bold" : "font-t3-medium",
+                      appearance.foregroundClassName,
                     )}
                     numberOfLines={1}
                   >
-                    {markText}
+                    {bot.title}
                   </Text>
-                )}
-                <NukoStandbyRowLabel
-                  threadRef={scopeThreadRef(bot.environmentId, bot.id)}
-                  className={appearance.mutedForegroundClassName}
-                />
-                <Text
-                  className={cn(
-                    "min-w-0 flex-1 text-sm",
-                    view.unread
-                      ? appearance.foregroundClassName
-                      : appearance.mutedForegroundClassName,
+                  {title === undefined || (!showsTitle && awayFrom === null) ? null : (
+                    <Text
+                      className={cn(
+                        "max-w-[40%] shrink text-xs",
+                        appearance.mutedForegroundClassName,
+                      )}
+                      numberOfLines={1}
+                    >
+                      {title}
+                    </Text>
                   )}
-                  numberOfLines={1}
-                >
-                  {previewText ?? ""}
-                </Text>
-                {view.unread ? (
-                  <View className="size-2.5 shrink-0 rounded-full bg-primary" />
-                ) : null}
+                  <View className="flex-1" />
+                  {view.at === null ? null : (
+                    <NukoBotRowTime
+                      at={view.at}
+                      className={cn(
+                        "shrink-0 text-xs tabular-nums",
+                        !view.unread
+                          ? appearance.mutedForegroundClassName
+                          : botsFirst
+                            ? appearance.foregroundClassName
+                            : "text-primary",
+                      )}
+                    />
+                  )}
+                  {pinned ? <PinnedMark tint={appearance.mutedIconTintClassName} /> : null}
+                  {hasDetailLine ? null : <NukoFoldSpace team={props.team} />}
+                </View>
+                {!hasDetailLine ? (
+                  // A Bot that has not written yet shows its name alone, centered on the avatar.
+                  <NukoStandbyRowLabel
+                    threadRef={scopeThreadRef(bot.environmentId, bot.id)}
+                    className={appearance.mutedForegroundClassName}
+                  />
+                ) : (
+                  <View className="min-h-5 flex-row items-center gap-1.5">
+                    {markText === null ? null : (
+                      <Text
+                        className={cn(
+                          "shrink-0 text-sm",
+                          view.mark?.kind === "needs-you"
+                            ? "font-t3-medium text-warning-foreground"
+                            : "text-danger-foreground",
+                        )}
+                        numberOfLines={1}
+                      >
+                        {markText}
+                      </Text>
+                    )}
+                    {failedText === null ? null : (
+                      <Text className="shrink-0 text-sm text-danger-foreground" numberOfLines={1}>
+                        {failedText}
+                      </Text>
+                    )}
+                    <NukoStandbyRowLabel
+                      threadRef={scopeThreadRef(bot.environmentId, bot.id)}
+                      className={appearance.mutedForegroundClassName}
+                    />
+                    <Text
+                      className={cn(
+                        "min-w-0 flex-1 text-sm",
+                        view.unread
+                          ? appearance.foregroundClassName
+                          : appearance.mutedForegroundClassName,
+                      )}
+                      numberOfLines={1}
+                    >
+                      {previewText ?? ""}
+                    </Text>
+                    {view.unread && !botsFirst ? (
+                      <View className="size-2.5 shrink-0 rounded-full bg-primary" />
+                    ) : null}
+                    <NukoFoldSpace team={props.team} />
+                  </View>
+                )}
               </View>
-            )}
-          </View>
+            </>
+          ) : (
+            <>
+              <SpeakingRow
+                bot={bot}
+                speech={speech}
+                others={others}
+                nested={nested}
+                awayFrom={awayFrom}
+              />
+              <NukoFoldSpace team={props.team} />
+            </>
+          )}
         </View>
       </RowPressable>
     </BotRowMenu>
@@ -472,6 +653,7 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
   const appearance = botRowAppearance(props.pane, props.selected);
   const view = nukoBotRowView(props.row);
   const markText = useMarkText(view.mark);
+  const failedText = useFailedWorkersText(view.unseenFailedWorkers);
   const previewText = usePreviewText(view);
   const doing = useDoingText(props.row);
   const label = [
@@ -480,6 +662,7 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
     gt({ context: "a Bot pinned to the top of the list" })`Pinned`,
     view.unread ? gt`Unread` : null,
     markText,
+    failedText,
     previewText,
     view.working ? doing : null,
   ]
@@ -536,6 +719,14 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
           >
             {bot.title}
           </Text>
+          {failedText === null ? null : (
+            <Text
+              className="max-w-full text-center text-xs text-danger-foreground"
+              numberOfLines={2}
+            >
+              {failedText}
+            </Text>
+          )}
         </View>
       </RowPressable>
     </BotRowMenu>
@@ -727,6 +918,7 @@ export function NukoRosterSectionHeader(props: {
   readonly edit?: NukoSectionEdit | null;
 }) {
   const gt = useGT();
+  const groups = useNukoLayout().layout === "conversations";
   const sidebar = props.pane === "sidebar";
   const className = cn("mb-1.5 mt-4 flex-row items-center gap-2.5", sidebar ? "px-3" : "px-5");
   const label = props.collapsed
@@ -752,7 +944,19 @@ export function NukoRosterSectionHeader(props: {
             sidebar ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
           }
           type="monochrome"
-          style={{ transform: [{ rotate: props.collapsed ? "0deg" : "180deg" }] }}
+          style={{
+            transform: [
+              {
+                rotate: groups
+                  ? props.collapsed
+                    ? "-90deg"
+                    : "0deg"
+                  : props.collapsed
+                    ? "0deg"
+                    : "180deg",
+              },
+            ],
+          }}
         />
       )}
     </>
@@ -771,11 +975,19 @@ export function NukoRosterSectionHeader(props: {
       accessibilityHint={
         props.edit == null
           ? props.collapsed
-            ? gt`Shows the section's Bots.`
-            : gt`Hides the section's Bots.`
+            ? groups
+              ? gt`Shows the group's Bots.`
+              : gt`Shows the section's Bots.`
+            : groups
+              ? gt`Hides the group's Bots.`
+              : gt`Hides the section's Bots.`
           : props.collapsed
-            ? gt`Shows the section's Bots. Touch and hold for more.`
-            : gt`Hides the section's Bots. Touch and hold for more.`
+            ? groups
+              ? gt`Shows the group's Bots. Touch and hold for more.`
+              : gt`Shows the section's Bots. Touch and hold for more.`
+            : groups
+              ? gt`Hides the group's Bots. Touch and hold for more.`
+              : gt`Hides the section's Bots. Touch and hold for more.`
       }
       accessibilityState={{ expanded: !props.collapsed }}
       className={className}

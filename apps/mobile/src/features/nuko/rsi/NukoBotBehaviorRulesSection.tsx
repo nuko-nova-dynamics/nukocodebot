@@ -40,6 +40,7 @@ import { useEnvironmentQuery } from "../../../state/query";
 import { readEnvironmentScope } from "../../../state/session";
 import { tryOpenWebLink } from "../../../lib/openExternalUrl";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { useAnswerGuard } from "../useAnswerGuard";
 import {
   alertOnFailure,
   Badge,
@@ -138,7 +139,7 @@ export function NukoBotBehaviorRulesSection(props: { readonly threadRef: ScopedT
       busyDecision !== null ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
     ) {
-      return;
+      return false;
     }
     setBusyDecision(decision);
     const result = await decideImprovement({
@@ -149,7 +150,7 @@ export function NukoBotBehaviorRulesSection(props: { readonly threadRef: ScopedT
     if (result._tag === "Success") {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setOpenProposalId(null);
-      return;
+      return result;
     }
     alertOnFailure(
       decision === "approve"
@@ -159,6 +160,7 @@ export function NukoBotBehaviorRulesSection(props: { readonly threadRef: ScopedT
           : gt`Could not roll back improvement`,
       result,
     );
+    return result;
   };
 
   const confirmProposalRollback = (item: RsiImprovement) => {
@@ -331,7 +333,7 @@ export function NukoBotBehaviorRulesSection(props: { readonly threadRef: ScopedT
           canDecide={canDecide}
           canRollback={canRollbackRsiImprovement(openProposal, snapshot.policyCheckpoints)}
           busyDecision={busyDecision}
-          onDecide={(decision) => void handleDecide(openProposal, decision)}
+          onDecide={(decision) => handleDecide(openProposal, decision)}
           onRollback={() => confirmProposalRollback(openProposal)}
           onClose={() => setOpenProposalId(null)}
         />
@@ -584,11 +586,12 @@ function ProposalSheet(props: {
   readonly canDecide: boolean;
   readonly canRollback: boolean;
   readonly busyDecision: Decision | null;
-  readonly onDecide: (decision: "approve" | "reject") => void;
+  readonly onDecide: (decision: "approve" | "reject") => Promise<unknown>;
   readonly onRollback: () => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const guard = useAnswerGuard(props.item.id);
   const { item } = props;
   const awaiting = isRsiAwaitingOwnerDecision(item);
   const showApproveReject = props.canDecide && canApproveOrRejectImprovement(item);
@@ -721,7 +724,7 @@ function ProposalSheet(props: {
         </ListSection>
 
         {showApproveReject ? (
-          <View className="gap-2">
+          <View className={cn("gap-2", guard.dimmed)}>
             <Button
               fullWidth
               tone="primary"
@@ -730,7 +733,8 @@ function ProposalSheet(props: {
               accessibilityLabel={gt`Approve ${{ title: item.title }}`}
               disabled={props.busyDecision !== null}
               loading={props.busyDecision === "approve"}
-              onPress={() => props.onDecide("approve")}
+              accessibilityHint={guard.hint}
+              onPress={() => guard.press(() => props.onDecide("approve"))}
             />
             <Button
               fullWidth
@@ -740,7 +744,8 @@ function ProposalSheet(props: {
               accessibilityLabel={gt`Reject ${{ title: item.title }}`}
               disabled={props.busyDecision !== null}
               loading={props.busyDecision === "reject"}
-              onPress={() => props.onDecide("reject")}
+              accessibilityHint={guard.hint}
+              onPress={() => guard.press(() => props.onDecide("reject"))}
             />
           </View>
         ) : null}

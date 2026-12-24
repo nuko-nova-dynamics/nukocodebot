@@ -1,5 +1,6 @@
 import {
   type ModelSelection,
+  type ProviderOptionDescriptor,
   type StandbyError,
   textGeneratorForSelection,
   TextGenerationError,
@@ -66,6 +67,71 @@ export function standbyTextGenerator(
     );
   });
 }
+
+const REASONING_OPTION_IDS = new Set(["effort", "reasoningEffort", "thought_level", "variant"]);
+const DEFAULT_EFFORT_IDS = new Set(["default", "auto", "t3:default"]);
+const EFFORT_RANK: Readonly<Record<string, number>> = {
+  none: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6,
+  ultra: 7,
+};
+
+const effortRank = (value: string): number | undefined => EFFORT_RANK[value];
+
+const cheaperEffort = (
+  descriptor: Extract<ProviderOptionDescriptor, { readonly type: "select" }>,
+  selection: ModelSelection,
+): ModelSelection => {
+  const choices = descriptor.options
+    .map(({ id }) => id)
+    .filter((id) => !DEFAULT_EFFORT_IDS.has(id));
+  if (choices.length === 0) return selection;
+  const target = choices.includes("low")
+    ? "low"
+    : [...choices].sort((left, right) => {
+        const leftRank = effortRank(left) ?? Number.MAX_SAFE_INTEGER;
+        const rightRank = effortRank(right) ?? Number.MAX_SAFE_INTEGER;
+        return leftRank - rightRank;
+      })[0]!;
+  const current = selection.options?.find(
+    (option) => option.id === descriptor.id || REASONING_OPTION_IDS.has(option.id),
+  );
+  const currentValue =
+    typeof current?.value === "string"
+      ? current.value
+      : (descriptor.currentValue ?? descriptor.options.find((option) => option.isDefault)?.id);
+  const currentRank = currentValue === undefined ? undefined : effortRank(currentValue);
+  const targetRank = effortRank(target) ?? Number.MAX_SAFE_INTEGER;
+  if (currentRank !== undefined && currentRank <= targetRank) return selection;
+  const options = (selection.options ?? []).filter(
+    (option) => option.id !== descriptor.id && !REASONING_OPTION_IDS.has(option.id),
+  );
+  return { ...selection, options: [...options, { id: descriptor.id, value: target }] };
+};
+
+export const lowerSummaryEffort = Effect.fn("Standby.lowerSummaryEffort")(function* (
+  selection: ModelSelection,
+) {
+  const registry = yield* ProviderInstanceRegistry;
+  const instance = yield* registry.getInstance(selection.instanceId);
+  if (!instance?.snapshot) return selection;
+  const provider = yield* instance.snapshot.getSnapshot;
+  const model = provider.models.find(
+    ({ slug, aliases }) => slug === selection.model || aliases?.includes(selection.model),
+  );
+  const descriptor = model?.capabilities?.optionDescriptors?.find(
+    (option) =>
+      option.type === "select" &&
+      (option.role === "reasoning" || REASONING_OPTION_IDS.has(option.id)),
+  );
+  if (descriptor?.type !== "select") return selection;
+  return cheaperEffort(descriptor, selection);
+});
 
 export const unavailableToolFreeModel = () =>
   standbyError("Choose a text generation model that can run without tools.");

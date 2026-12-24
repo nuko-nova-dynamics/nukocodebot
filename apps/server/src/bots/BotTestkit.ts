@@ -191,6 +191,7 @@ export const makeOrchestration = () => {
         const thread = asAppThread(threads.get(threadId));
         return thread === null ? Effect.die(`no thread ${threadId}`) : Effect.succeed(thread);
       },
+      getThreadShell: (threadId) => Effect.succeed((threads.get(threadId) ?? null) as never),
       getRuntimeRequest: (threadId, requestId) =>
         Effect.succeed(runtimeRequests.get(`${threadId}:${requestId}`)),
       listGroupedWorkerIds: (threadId) =>

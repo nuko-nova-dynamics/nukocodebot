@@ -5,7 +5,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useMessages, T, useGT } from "gt-react";
-import { FolderXIcon, SearchIcon } from "lucide-react";
+import { FolderXIcon, MessageSquareDashedIcon, SearchIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { textDirection } from "~/textDirection";
 
@@ -20,6 +20,7 @@ import {
 } from "../../state/threadWorkspace";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { DialogWindow } from "../DialogWindow";
+import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -41,6 +42,7 @@ export function MissingWorkspaceWarning({
   changeProject,
   canMove,
   chooseFolder = true,
+  canLeaveProject,
   checking,
   onCheck,
 }: {
@@ -50,6 +52,7 @@ export function MissingWorkspaceWarning({
   readonly canMove: boolean;
   /** nuko: false for a Bot, whose thread keeps its No project folder. */
   readonly chooseFolder?: boolean;
+  readonly canLeaveProject: boolean;
   readonly checking: boolean;
   readonly onCheck: () => void;
 }) {
@@ -79,13 +82,15 @@ export function MissingWorkspaceWarning({
                     {changeProject ? <T>Change project folder</T> : <T>Choose folder</T>}
                   </Button>
                 ) : null}
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => openThreadWorkspaceDialog(thread, "scratch")}
-                >
-                  <T>Continue without project</T>
-                </Button>
+                {canLeaveProject ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => openThreadWorkspaceDialog(thread, "scratch")}
+                  >
+                    <T>Continue without project</T>
+                  </Button>
+                ) : null}
               </>
             ) : null}
             <Button size="xs" variant="ghost" disabled={checking} onClick={onCheck}>
@@ -160,9 +165,16 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
       );
       return;
     }
+    const updated = result.value; // nuko:
+    const note = updated.leftGroup
+      ? gt`This thread left its group.`
+      : (updated.ungroupedWorkers ?? 0) > 0
+        ? gt`Its workers stayed in the old project and were ungrouped.`
+        : null;
     toastManager.add({
       type: "success",
       title: gt`Thread workspace updated`,
+      ...(note === null ? {} : { description: note }),
     });
     close();
   };
@@ -253,11 +265,9 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
                   >
                     <Radio value={project.id} />
                     <span className="min-w-0">
-                      <span
-                        className="block text-sm font-medium"
-                        dir={textDirection(project.title)}
-                      >
-                        {project.title}
+                      <span className="flex items-center gap-1.5 text-sm font-medium">
+                        <ProjectFavicon project={project} className="size-4" defer />
+                        <span dir={textDirection(project.title)}>{project.title}</span>
                       </span>
                       <span className="block break-all font-mono text-xs text-muted-foreground">
                         {project.workspaceRoot}
@@ -268,7 +278,11 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
                 {showScratch ? (
                   <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3">
                     <Radio value="scratch" />
-                    <span className="text-sm font-medium">
+                    <span className="flex items-center gap-1.5 text-sm font-medium">
+                      <MessageSquareDashedIcon
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-icon-muted"
+                      />
                       <T>No project</T>
                     </span>
                   </label>

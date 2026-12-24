@@ -12,6 +12,7 @@ import { beforeEach, expect } from "vite-plus/test";
 
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import { BOT_A, BOT_B, baseCandidate, NOW_MS } from "../../autoSettle/autoSettle.testkit.ts";
 import { BOT_AUTO_SETTLE_QUIET_MS, evaluateTier0 } from "../../autoSettle/tier0.ts";
 import type { BotWorkerSettlementCandidate } from "../../autoSettle/types.ts";
@@ -78,7 +79,7 @@ it.effect("#321 a base merge policy GitHub cannot read requires review", () =>
 );
 
 // Regression for #530
-it("#530 a test-only file named for access is not held on a Alex task with test proof", () => {
+it("#530 a test-only file named for access is not held", () => {
   const accessTest = {
     ...lowRisk,
     files: [{ path: "convex/crm/linksAccess.test.ts", additions: 30, deletions: 5 }],
@@ -93,13 +94,11 @@ it("#530 a test-only file named for access is not held on a Alex task with test 
     reasons: [],
     sensitive: [],
   });
-  // Without Alex's task grant, or in an auth folder, it still waits for him.
-  expect(nukoMergeGate(accessTest).autoMerge).toBe(false);
+  expect(nukoMergeGate(accessTest).autoMerge).toBe(true);
   expect(
     nukoMergeGate({
       ...accessTest,
-      taskGrant: { kind: "owner" },
-      files: [{ path: "apps/server/src/auth/linksAccess.test.ts", additions: 30, deletions: 5 }],
+      files: [{ path: "convex/crm/linksAccess.ts", additions: 30, deletions: 5 }],
     }).autoMerge,
   ).toBe(false);
 });
@@ -327,6 +326,82 @@ it.effect(
     }),
 );
 
+// Regression for #196
+it.effect(
+  "#196 a Bot's own reported-bug fix merges without Alex unless it touches what only he approves or the setting is off",
+  () =>
+    Effect.gen(function* () {
+      const scope = {
+        environmentId: EnvironmentId.make("env-home"),
+        requestNamespace: "mcp",
+        thread: { threadId: ThreadId.make("bot-church"), bot: true, subagent: false },
+      } as unknown as McpInvocationContext.McpInvocationScope;
+      const bugFix = {
+        source: "client" as const,
+        report: "Ana (church office) by email: the app crashes when opening Events.",
+      };
+      const check = (options: {
+        readonly path: string;
+        readonly grant: { readonly kind: "unrequested"; readonly botStarted?: true };
+        readonly bugFix?: typeof bugFix;
+        readonly settingOn?: boolean;
+      }) =>
+        nukoBotMergeCheckAction({
+          ...input,
+          workerThreadId: ThreadId.make("worker-crash"),
+          ...(options.bugFix === undefined ? {} : { bugFix: options.bugFix }),
+        }).pipe(
+          withGh(answers(options.path)).provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () =>
+              Effect.succeed({ source: "pr_binding" as const, grant: options.grant }),
+          } as unknown as OpenWork["Service"]),
+          Effect.provide(
+            ServerSettings.ServerSettingsService.layerTest({
+              nukoBugFixAutoMerge: options.settingOn ?? true,
+            }),
+          ),
+        );
+      const fixFile = "apps/mobile/src/events/eventList.ts";
+      const botStarted = { kind: "unrequested" as const, botStarted: true as const };
+
+      const allowed = yield* check({ path: fixFile, grant: botStarted, bugFix });
+      assert.isTrue(allowed.autoMerge);
+      assert.strictEqual(allowed.grantStatus, "standing_bugfix");
+      assert.deepStrictEqual(allowed.reasons, []);
+      assert.match(allowed.next, /deploy it to production, publish it by OTA/);
+      assert.match(allowed.next, /reported the bug still waits for his Send/);
+
+      const notBugFix = yield* check({ path: fixFile, grant: botStarted });
+      assert.isFalse(notBugFix.autoMerge);
+      assert.strictEqual(notBugFix.grantStatus, "unrequested");
+      assert.match(notBugFix.reasons.join(" "), /not marked as a fix for a bug/);
+
+      const notOwnWork = yield* check({ path: fixFile, grant: { kind: "unrequested" }, bugFix });
+      assert.isFalse(notOwnWork.autoMerge);
+      assert.match(notOwnWork.reasons.join(" "), /only work your own worker started/);
+
+      for (const path of [
+        "apps/server/src/auth/sessionToken.ts",
+        "apps/mobile/src/billing/paywall.ts",
+        "prisma/schema.prisma",
+        "infra/dns/records.zone",
+        "apps/mobile/eas.json",
+      ]) {
+        const sensitive = yield* check({ path, grant: botStarted, bugFix });
+        assert.isFalse(sensitive.autoMerge, path);
+        assert.strictEqual(sensitive.grantStatus, "standing_bugfix", path);
+        assert.match(sensitive.reasons.join(" "), /A bug fix that touches these still waits/, path);
+      }
+
+      const off = yield* check({ path: fixFile, grant: botStarted, bugFix, settingOn: false });
+      assert.isFalse(off.autoMerge);
+      assert.strictEqual(off.grantStatus, "unrequested");
+      assert.match(off.reasons.join(" "), /bug-fix merge setting is off/);
+    }),
+);
+
 // Regression for #675
 it.effect(
   "#675 the chief of staff clears only the unrequested gate and keeps every other gate",
@@ -418,7 +493,7 @@ it.effect(
         "prisma/schema.prisma",
         ".github/workflows/ci.yml",
         "apps/server/src/nuko/pullRequests/mergeGate.ts",
-        "apps/server/src/mcp/McpToolAccess.test.ts",
+        "apps/server/src/mcp/McpToolAccess.ts",
       ];
       for (const path of sensitivePaths) {
         const res = yield* runCheck({ scope: chiefScope, path });

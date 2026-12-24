@@ -19,6 +19,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import type * as Scope from "effect/Scope"; // nuko:
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -35,7 +36,8 @@ import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
 import { makeProviderOps, type ProviderOps } from "./ProviderOps.ts";
 import { describeStep, renderReport, StepFailed, type StepReport, StoryFailure } from "./Report.ts";
-import type { Step, Steps } from "./Step.ts";
+import { emit, steerTaken, type Step, type Steps, turnStarts } from "./Step.ts"; // nuko:
+import { ProviderEvents } from "./ProviderEvents.ts";
 import * as StubAdapter from "./StubAdapter.ts";
 import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
 
@@ -55,7 +57,13 @@ export interface StoryOptions extends Pick<
   | "wrapProjectionStore"
 > {
   readonly name?: string;
+  /** The story may end with unanswered provider calls and failed outbox effects. */
+  readonly openEnded?: boolean; // nuko:
   readonly defaultModel?: ModelSelection;
+  readonly settings?: {
+    readonly backgroundCompactionEnabled?: boolean;
+    readonly autoResumeLimitedThreads?: boolean; // nuko:
+  };
 }
 
 export interface StoryRunner<Key extends string> {
@@ -76,8 +84,10 @@ const rejectionText = (error: Orchestrator.OrchestratorV2Error) =>
 const run = Effect.fn("Story.run")(function* (
   {
     name,
+    openEnded, // nuko:
     defaultModel,
     providers,
+    settings,
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -116,6 +126,7 @@ const run = Effect.fn("Story.run")(function* (
           databaseLayer: layerDatabase,
           runEffectWorker: false,
           settings: {
+            ...settings,
             providerInstances: Object.fromEntries(
               adapters.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
             ),
@@ -220,6 +231,12 @@ const run = Effect.fn("Story.run")(function* (
   let lastOutcome: StepOutcome | undefined;
   let unasserted: { readonly step: number; readonly error: string } | undefined;
 
+  const executeInner: (
+    // nuko:
+    step: Step,
+    index: number,
+  ) => Effect.Effect<void, StepFailed, Scope.Scope> = (step, index) => execute(step, index);
+
   const execute = Effect.fn("Story.execute")(function* (step: Step, index: number) {
     if (unasserted !== undefined && step._tag !== "Rejected") {
       return yield* new StepFailed({
@@ -227,6 +244,11 @@ const run = Effect.fn("Story.run")(function* (
       });
     }
     switch (step._tag) {
+      case "Perform": {
+        // nuko:
+        yield* step.effect.pipe(Effect.provideContext(runtime));
+        return yield* settle;
+      }
       case "When": {
         for (const builder of step.commands) {
           const threadId = resolve(builder.threadId);
@@ -407,6 +429,36 @@ const run = Effect.fn("Story.run")(function* (
         }
         return;
       }
+      case "TurnReached": {
+        // nuko:
+        const threadId = resolve(step.threadId);
+        for (;;) {
+          const next = calls
+            .pending()
+            .find(
+              (call) => call.op === "startTurn" && !call.checked && call.view.threadId === threadId,
+            );
+          const other = next?.op === "startTurn" && !step.text.test(next.view.text);
+          for (const inner of turnStarts(threadId, other ? undefined : step.text))
+            yield* executeInner(inner, index);
+          if (!other) return;
+          // nuko: or the turn that runs takes it
+          const joins = calls
+            .pending()
+            .some(
+              (call) =>
+                call.op === "steerTurn" &&
+                !call.checked &&
+                call.view.threadId === threadId &&
+                step.text.test(call.view.text),
+            );
+          if (joins) {
+            for (const inner of steerTaken(threadId)) yield* executeInner(inner, index);
+            return;
+          }
+          yield* executeInner(emit(ProviderEvents.turnCompleted(threadId)), index);
+        }
+      }
       case "ResumeQueuedRuns": {
         yield* orchestrator.resumeQueuedRuns.pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
@@ -452,7 +504,8 @@ const run = Effect.fn("Story.run")(function* (
       );
     }
     const pending = calls.pending();
-    if (pending.length > 0) {
+    if (pending.length > 0 && openEnded !== true) {
+      // nuko:
       problems.push(`unanswered provider calls: ${pending.map(Calls.describeCall).join(", ")}`);
     }
     const failed = yield* sql<{
@@ -466,7 +519,8 @@ const run = Effect.fn("Story.run")(function* (
       WHERE status = 'failed'
          OR (status != 'cancelled' AND attempt_count > 0 AND last_error IS NOT NULL)
     `.pipe(Effect.orDie);
-    if (failed.length > 0) {
+    if (failed.length > 0 && openEnded !== true) {
+      // nuko:
       problems.push(
         `failed outbox effects: ${failed
           .map(

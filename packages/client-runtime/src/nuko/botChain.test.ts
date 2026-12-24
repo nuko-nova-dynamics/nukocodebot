@@ -18,7 +18,6 @@ import {
   nukoMachineToolsState,
   nukoNeedsYou,
   nukoQuestionsWaitingOn,
-  nukoUnreportedWork,
   nukoWorkerApprovalItems,
 } from "./botChain.ts";
 
@@ -289,6 +288,141 @@ describe("nukoNeedsYou", () => {
     ).toEqual([["nico", "question", "Retry deploy?", true, "q-failed"]]);
     expect(listed([waiting], EnvironmentId.make("environment-other"))).toEqual([]);
   });
+
+  it("lists work only the owner can finish by what it waits for, and lets a Bot's question card stand for its own wait", () => {
+    const waitsOnOwner = (
+      thread: EnvironmentThreadShell,
+      description: string | undefined,
+      at: string,
+    ): EnvironmentThreadShell => ({
+      ...thread,
+      hasPendingUserInput: true,
+      pendingUserInputAt: at,
+      pendingBackgroundTasks: [
+        { kind: "command", taskId: "dev-server" },
+        {
+          kind: "command",
+          taskId: `${thread.id}-wait`,
+          ...(description === undefined ? {} : { description }),
+          awaited: true,
+          needsUserAction: true,
+          needsUserActionAt: at,
+        },
+      ],
+    });
+    const jwc = waitsOnOwner(
+      shell("jwc", { bot: {}, messagedAt: "2026-12-17T19:20:00.000Z", lastVisitedAt: null }),
+      "Wait for Julio's first answer in the close-out handout",
+      "2026-12-17T19:25:00.000Z",
+    );
+    const login = waitsOnOwner(
+      shell("acme-login", { under: "jwc" }),
+      "Sign the acme CLI in",
+      "2026-12-17T19:10:00.000Z",
+    );
+    const quiet = waitsOnOwner(shell("quiet", { bot: {} }), undefined, "2026-12-17T19:00:00.000Z");
+    const rows = (cards: Parameters<typeof nukoQuestionsWaitingOn>[1] = []) =>
+      nukoNeedsYou(
+        groupBots([jwc, login, quiet]),
+        [],
+        [],
+        nukoQuestionsWaitingOn(jwc.environmentId, cards),
+      ).map((item) => [
+        item.bot.id,
+        item.worker?.id ?? null,
+        item.kind,
+        item.waitingOn ?? item.question ?? null,
+        item.since,
+      ]);
+    expect(rows()).toEqual([
+      [
+        "jwc",
+        null,
+        "action",
+        "Wait for Julio's first answer in the close-out handout",
+        "2026-12-17T19:25:00.000Z",
+      ],
+      ["jwc", "acme-login", "action", "Sign the acme CLI in", "2026-12-17T19:10:00.000Z"],
+      ["quiet", null, "action", null, "2026-12-17T19:00:00.000Z"],
+    ]);
+    expect(
+      rows([
+        {
+          threadId: jwc.id,
+          count: 1,
+          failed: 0,
+          since: "2026-12-17T19:24:00.000Z",
+          newest: {
+            questionId: "q1",
+            question: "Close out the season?",
+            createdAt: "2026-12-17T19:24:00.000Z",
+          },
+        },
+      ]),
+    ).toEqual([
+      ["jwc", null, "question", "Close out the season?", "2026-12-17T19:24:00.000Z"],
+      ["jwc", null, "message", null, "2026-12-17T19:20:00.000Z"],
+      ["jwc", "acme-login", "action", "Sign the acme CLI in", "2026-12-17T19:10:00.000Z"],
+      ["quiet", null, "action", null, "2026-12-17T19:00:00.000Z"],
+    ]);
+    expect(
+      rows([
+        {
+          threadId: jwc.id,
+          count: 0,
+          failed: 1,
+          since: "2026-12-17T19:24:00.000Z",
+          newest: null,
+          failedCard: { questionId: "q0", question: "Close out the season?" },
+        },
+      ]).slice(0, 2),
+    ).toEqual([
+      [
+        "jwc",
+        null,
+        "action",
+        "Wait for Julio's first answer in the close-out handout",
+        "2026-12-17T19:25:00.000Z",
+      ],
+      ["jwc", null, "question", "Close out the season?", "2026-12-17T19:24:00.000Z"],
+    ]);
+    const asks = {
+      ...waitsOnOwner(
+        shell("asks", { bot: {}, question: true }),
+        "Sign in",
+        "2026-12-17T19:00:00.000Z",
+      ),
+    };
+    expect(nukoNeedsYou(groupBots([asks])).map(({ kind }) => kind)).toEqual(["question"]);
+  });
+
+  it("leaves work a Bot ended unreported to the Bot, listing only its message", () => {
+    const nico = shell("nico", {
+      bot: {},
+      messagedAt: "2026-11-29T12:00:00.000Z",
+      lastVisitedAt: null,
+    });
+    const bot = {
+      ...nico,
+      botConfig: {
+        ...nico.botConfig!,
+        openWork: [
+          {
+            id: "late",
+            title: "Build the app",
+            threadId: ThreadId.make("build"),
+            state: "ended" as const,
+            outcome: "completed" as const,
+            startedAt: "2026-11-29T10:00:00.000Z",
+            changedAt: "2026-11-29T11:00:00.000Z",
+            unreported: true as const,
+            listedAt: "2026-11-29T12:00:00.000Z",
+          },
+        ],
+      },
+    } as EnvironmentThreadShell;
+    expect(nukoNeedsYou(groupBots([bot])).map(({ kind }) => kind)).toEqual(["message"]);
+  });
 });
 
 describe("nukoMachineToolsState", () => {
@@ -338,50 +472,6 @@ describe("nukoMachineToolsState", () => {
     ],
   ] as const)("%s", (_label, input, expected) => {
     expect(nukoMachineToolsState(input)).toMatchObject(expected);
-  });
-});
-
-describe("nukoUnreportedWork", () => {
-  it("lists only ended unreported work on unmuted Bots, opening each item's own thread", () => {
-    const item = {
-      title: "Build the app",
-      threadId: ThreadId.make("build"),
-      startedAt: "2026-11-29T10:00:00.000Z",
-      changedAt: "2026-11-29T11:00:00.000Z",
-    };
-    const nico = shell("nico", { bot: {} });
-    const bot = {
-      ...nico,
-      botConfig: {
-        ...nico.botConfig!,
-        openWork: [
-          { ...item, id: "late", state: "ended" as const, unreported: true as const },
-          { ...item, id: "fresh", state: "ended" as const },
-          {
-            ...item,
-            id: "remote",
-            state: "ended" as const,
-            unreported: true as const,
-            environmentId: EnvironmentId.make("builder"),
-          },
-          { ...item, id: "running", state: "running" as const },
-        ],
-      },
-    };
-    expect(
-      nukoUnreportedWork(
-        groupBots([
-          {
-            ...bot,
-            botConfig: { ...bot.botConfig, notifications: { message: "off" } },
-          } as typeof bot,
-        ]),
-      ),
-    ).toEqual([]);
-    expect(nukoUnreportedWork(groupBots([bot])).map((e) => [e.kind, e.openWork?.thread])).toEqual([
-      ["unreported", scopeThreadRef(EnvironmentId.make("home"), ThreadId.make("build"))],
-      ["unreported", scopeThreadRef(EnvironmentId.make("builder"), ThreadId.make("build"))],
-    ]);
   });
 });
 

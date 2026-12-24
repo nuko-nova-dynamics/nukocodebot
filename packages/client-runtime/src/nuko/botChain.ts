@@ -14,33 +14,23 @@ import {
   type NukoBotToolsMachineInspection,
   type NukoQuestionsWaiting,
   type RuntimeRequestId,
+  type ScheduledTaskId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
-import {
-  type UpdateThreadMetadataInput,
-  updateThreadMetadata,
-  type withCommandDispatch,
-} from "../operations/commands.ts";
+import { type UpdateThreadMetadataInput, updateThreadMetadata } from "../operations/commands.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
-import type { ShellCommandReceipt } from "../state/shell.ts";
 import type { NukoRoutineApproval } from "./routines.ts";
-import type * as SecureRandom from "effect/crypto/SecureRandom";
-import type * as Effect from "effect/Effect";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 
-import type * as EnvironmentRegistry from "../connection/registry.ts";
-import {
-  type AtomCommandConcurrency,
-  type AtomCommandScheduler,
-  createEnvironmentCommand,
-} from "../state/runtime.ts";
+import type { AtomCommand } from "../state/runtime.ts";
 import type { createOptimisticThreadLifecycle } from "../state/threadLifecycle.ts";
 import { type BotGroups, botWorkersBoard } from "../state/threadGrouping.ts";
 import type { BotWorkerRequest } from "../state/threadRequests.ts";
+import { waitsOnlyOnUserAction } from "../state/threadStatus.ts";
 
 type ChainThread = Pick<EnvironmentThreadShell, "environmentId" | "id" | "botConfig" | "lineage">;
 
@@ -210,18 +200,16 @@ export interface NukoNeedsYouItem<T> {
    * `approval`: a permission request. `question`: a question for the user. `guest`: a guest's
    * message to send or dismiss. `message`: the Bot told the user something they have not read.
    * `routine`: a routine change of the Bot's that runs faster than hourly, waiting for approval.
-   * `unreported`: work of the Bot that finished long ago and that it never reported.
    */
-  readonly kind: "approval" | "question" | "guest" | "message" | "routine" | "unreported" | "tools";
+  readonly kind: "approval" | "question" | "action" | "guest" | "message" | "routine" | "tools";
+  readonly waitingOn?: string;
   /** For `tools`, one item per Bot: how many of its own skills and tools need the user. */
   readonly toolsCount?: number;
   /** The routine that waits, for `routine`. */
-  readonly routine?: { readonly title: string };
-  /** The finished work, for `unreported`. */
-  readonly openWork?: {
-    readonly id: string;
+  readonly routine?: {
     readonly title: string;
-    readonly thread: ScopedThreadRef;
+    readonly id?: ScheduledTaskId;
+    readonly requestId?: string;
   };
   /** When the request or message arrived; the thread's last change when the shell has no time. */
   readonly since: string;
@@ -257,8 +245,27 @@ type WaitingThread = Pick<
   | "hasPendingUserInput"
   | "pendingSubagentRequest"
   | "pendingGuestMessageCount"
+  | "pendingBackgroundTasks"
+  | "pendingUserInputAt"
   | "updatedAt"
 > & { readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> };
+
+export function nukoUserActionWait(
+  thread: WaitingThread,
+): Pick<NukoNeedsYouItem<unknown>, "since" | "waitingOn"> | null {
+  if (!thread.hasPendingUserInput || !waitsOnlyOnUserAction(thread)) return null;
+  let newest: { readonly at: string; readonly description: string | undefined } | null = null;
+  for (const task of thread.pendingBackgroundTasks ?? []) {
+    if (task.needsUserAction !== true) continue;
+    const at = task.needsUserActionAt ?? "";
+    if (newest === null || at > newest.at) newest = { at, description: task.description?.trim() };
+  }
+  const waitingOn = newest?.description;
+  return {
+    since: thread.pendingUserInputAt ?? thread.updatedAt,
+    ...(waitingOn === undefined || waitingOn.length === 0 ? {} : { waitingOn }),
+  };
+}
 
 const requestTime = (thread: WaitingThread) => {
   const request = thread.source?.pendingRuntimeRequest;
@@ -273,9 +280,11 @@ const requestTime = (thread: WaitingThread) => {
 function waitingOn(
   thread: WaitingThread,
   asWorker: boolean,
-): Pick<NukoNeedsYouItem<unknown>, "kind" | "since"> | null {
+): Pick<NukoNeedsYouItem<unknown>, "kind" | "since" | "waitingOn"> | null {
   if (thread.hasPendingApprovals && !asWorker)
     return { kind: "approval", since: requestTime(thread) };
+  const wait = nukoUserActionWait(thread);
+  if (wait !== null) return { kind: "action", ...wait };
   if (thread.hasPendingUserInput) return { kind: "question", since: requestTime(thread) };
   if (thread.pendingSubagentRequest != null) {
     return {
@@ -341,20 +350,25 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
       bot,
       worker: null,
       kind: "routine",
-      routine: { title: approval.title },
+      routine: {
+        title: approval.title,
+        id: approval.taskId,
+        ...(approval.requestId === undefined ? {} : { requestId: approval.requestId }),
+      },
       since: approval.requestedAt,
     });
   }
   for (const bot of groups.bots) {
     const key = keyOf(bot);
-    const own = waitingOn(bot, false);
+    const cards = questionsWaiting.find(
+      (waiting) => waiting.environmentId === bot.environmentId && waiting.threadId === bot.id,
+    );
+    const wait = waitingOn(bot, false);
+    const own = wait?.kind === "action" && cards?.newest != null ? null : wait;
     const unread = own === null ? nukoUnreadBotMessage(bot) : null;
     if (own !== null) items.push({ key, bot, worker: null, ...own });
     else if (unread !== null)
       items.push({ key, bot, worker: null, kind: "message", since: unread });
-    const cards = questionsWaiting.find(
-      (waiting) => waiting.environmentId === bot.environmentId && waiting.threadId === bot.id,
-    );
     // Question cards wait in the Bot's chat; a pending request of its own is listed above.
     if (cards !== undefined && own?.kind !== "question") {
       const questionId = cards.newest?.questionId ?? cards.failedCard?.questionId;
@@ -389,35 +403,6 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
   }
   items.push(...workerApprovals);
   return items.sort((left, right) => right.since.localeCompare(left.since));
-}
-
-/**
- * Work a Bot finished long ago and never told the user about, listed under "Needs you" so the
- * user sees it without the Bot. The server decides when an item gets there.
- */
-export function nukoUnreportedWork<T extends EnvironmentThreadShell>(
-  groups: BotGroups<T>,
-): ReadonlyArray<NukoNeedsYouItem<T>> {
-  return groups.bots.flatMap((bot) =>
-    // It is news from the Bot: a Bot whose messages the owner turned off keeps it on its own page.
-    (nukoNotifyLevel(bot.botConfig?.notifications, "message") === "off"
-      ? []
-      : (bot.botConfig?.openWork ?? [])
-    )
-      .filter((item) => item.state === "ended" && item.unreported === true)
-      .map((item) => ({
-        key: `unreported:${keyOf(bot)}:${item.id}`,
-        bot,
-        worker: null,
-        kind: "unreported" as const,
-        openWork: {
-          id: item.id,
-          title: item.title,
-          thread: scopeThreadRef(item.environmentId ?? bot.environmentId, item.threadId),
-        },
-        since: item.changedAt,
-      })),
-  );
 }
 
 /** Shorter would flash rows the Bot handles. The rule lives with the notification settings. */
@@ -566,39 +551,24 @@ export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
 
 type OptimisticLifecycle = ReturnType<typeof createOptimisticThreadLifecycle>;
 
+export const nukoSetBotChain = (
+  command: UpdateThreadMetadataInput & { readonly nukoBotChain: NukoBotChainUpdate },
+) => updateThreadMetadata(command);
+
 /** Sets a Bot's title, whom it reports to, or whether it is the chief. */
-export function nukoThreadCommands<R, ER>(input: {
-  readonly runtime: Atom.AtomRuntime<
-    EnvironmentRegistry.EnvironmentRegistry | SecureRandom.SecureRandom | R,
-    ER
-  >;
-  readonly scheduler: AtomCommandScheduler;
-  readonly concurrency: AtomCommandConcurrency<{
-    readonly environmentId: string;
-    readonly input: { readonly threadId: string };
-  }>;
+export function nukoThreadCommands<A extends { readonly sequence: number }, CE>(input: {
   readonly optimistic: OptimisticLifecycle;
-  readonly withShellReceipt: <I, A, E, R2>(
-    execute: (input: I) => Effect.Effect<A, E, R2>,
-  ) => (
-    input: I,
-    registry: AtomRegistry.AtomRegistry,
-    environmentId: EnvironmentId,
-  ) => ReturnType<
-    typeof withCommandDispatch<A, E, R2, NonNullable<ShellCommandReceipt["dispatched"]>>
+  readonly setNukoBotChain: AtomCommand<
+    {
+      readonly environmentId: EnvironmentId;
+      readonly input: Parameters<typeof nukoSetBotChain>[0];
+    },
+    A,
+    CE
   >;
 }) {
-  const setNukoBotChain = createEnvironmentCommand(input.runtime, {
-    label: "environment-data:commands:thread:set-nuko-bot-chain",
-    execute: input.withShellReceipt(
-      (command: UpdateThreadMetadataInput & { readonly nukoBotChain: NukoBotChainUpdate }) =>
-        updateThreadMetadata(command),
-    ),
-    scheduler: input.scheduler,
-    concurrency: input.concurrency,
-  });
   return {
-    setNukoBotChain: input.optimistic.wrap(setNukoBotChain, (thread, command) => ({
+    setNukoBotChain: input.optimistic.wrap(input.setNukoBotChain, (command) => (thread) => ({
       ...thread,
       botConfig: !nukoIsBot(thread, true)
         ? thread.botConfig

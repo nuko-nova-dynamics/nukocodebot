@@ -22,17 +22,23 @@ export interface AdaptiveWorkspaceActions {
     revealKey?: string,
   ) => () => void;
   readonly setPrimarySidebarSearchQuery: (query: string) => void;
-  /** Opens the inspector: its column where the window has one, otherwise a sheet. */
-  readonly showInspector: () => void;
+  /**
+   * nuko: Opens the inspector: its column where the window has one, otherwise a sheet. `expanded` opens
+   * the sheet at full height, for a page too tall for its first height.
+   */
+  readonly showInspector: (options?: { readonly expanded?: boolean }) => void;
   readonly toggleAuxiliaryPane: () => void;
   readonly togglePrimarySidebar: () => void;
   /** Shows the sidebar, setting aside the keyboard or an inspector that took its room. */
   readonly revealPrimarySidebar: () => void;
   readonly setPrimarySidebarVisible: (visible: boolean) => void;
-  /** Opens a workspace tab with its list and, with columns, the page it last showed. */
+  /**
+   * Opens a workspace tab with its list and, with columns, the page it last showed. `keepPages`
+   * keeps listed pages such as the new-chat flow on top, for a split expanding rather than a switch.
+   */
   readonly openWorkspaceTab: (
     tab: WorkspaceTab | "settings",
-    options?: { readonly columns?: boolean },
+    options?: { readonly columns?: boolean; readonly keepPages?: boolean },
   ) => void;
   readonly setAuxiliaryPaneWidth: (width: number) => void;
   readonly setNativeInspectorWidth: (width: number) => void;

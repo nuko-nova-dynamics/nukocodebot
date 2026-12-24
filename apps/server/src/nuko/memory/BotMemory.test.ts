@@ -30,11 +30,22 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { setNukoOwner, swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import * as BotMemory from "./BotMemory.ts";
+import { rankByQuestion } from "./recallRanking.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
+import {
+  addMemoryControlRule,
+  attachMemoryControlStore,
+  resetMemoryControlStoreForTest,
+} from "./controlRules.ts";
 import { recordMemoryExpiry, resetMemoryExpiriesForTest } from "./expiries.ts";
 import { isoDayEndMs } from "./hygiene.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { retireInBank } from "./hindsight.ts";
+import {
+  persistRecallPromotionStats,
+  recordRecallPromotionHitsSync,
+  resetRecallPromotionStoreForTest,
+} from "./recallPromotion.ts";
 import { resetRetiredObservationsForTest } from "./retiredObservations.ts";
 import { formatMemoryWithScope, parseScopedMemory } from "./scope.ts";
 import { recentMessagesBefore } from "./recentMessages.ts";
@@ -44,10 +55,12 @@ import { makeSteerObserver, makeTurnMemory, nukoTurnPrompt } from "./turnMemory.
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 afterEach(() => {
+  resetMemoryControlStoreForTest();
   resetRetiredObservationsForTest();
 });
 const threadId = ThreadId.make("bot-acme");
 const otherId = ThreadId.make("bot-other");
+const chiefId = ThreadId.make("bot-chief");
 const bot: ThreadBotConfig = { enabled: true, muteChildren: false };
 const chief: ThreadBotConfig = { enabled: true, muteChildren: true, chief: true };
 
@@ -265,9 +278,9 @@ it.live(
       expect(yield* memory.recall(threadId, "What did Acme decide?")).toEqual({
         matches: [
           own("Acme first"),
+          own("Acme second"),
           shared("Shared fact"),
           archive("Archived fact"),
-          own("Acme second"),
         ],
         unavailable: [],
       });
@@ -417,6 +430,73 @@ it.live("lets the chief, and only the chief, recall another bot's own bank", () 
       matches: [own("Acme first"), own("Acme second")],
       unavailable: [],
     });
+  }),
+);
+
+it.live("keeps every copy of what a Bot forgot out of the chief's search", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const forgotten = "The Acme launch budget is $900.";
+    hindsight.texts.set("acme", [forgotten]);
+    hindsight.texts.set("team", [forgotten, "The Acme launch is in Miami."]);
+    hindsight.texts.set("other", []);
+    hindsight.texts.set("old", [forgotten]);
+    const config = hindsight.configure({
+      NUKO_HINDSIGHT_BOT_BANKS: JSON.stringify({
+        [threadId]: { own: "acme" },
+        [otherId]: { own: "other", archives: ["old"] },
+      }),
+    });
+    const memory = BotMemory.make({ hindsight: config }, (caller) =>
+      Effect.succeed(caller === otherId ? chief : bot),
+    );
+    yield* addMemoryControlRule({ botThreadId: threadId, mode: "forget", claim: forgotten });
+
+    expect((yield* memory.recall(otherId, "Acme launch")).matches).toEqual([
+      shared("The Acme launch is in Miami."),
+    ]);
+    expect((yield* memory.recall(otherId, "Acme launch", threadId)).matches).toEqual([]);
+
+    hindsight.texts.set("other", [forgotten]);
+    expect((yield* memory.recall(otherId, "Acme launch")).matches).toContainEqual(
+      own(forgotten, otherId),
+    );
+
+    const outdated = `${forgotten} (until 2020-01-01)`;
+    hindsight.texts.set("acme", [outdated]);
+    hindsight.texts.set("other", ["The old venue is booked. (until 2020-01-01)", outdated]);
+    expect((yield* memory.recall(otherId, "Acme launch")).matches).toContainEqual(
+      expect.objectContaining({ ...own(outdated, otherId), stale: "ended" }),
+    );
+
+    yield* addMemoryControlRule({
+      botThreadId: threadId,
+      mode: "forget",
+      claim: "The upload worker is live.",
+    });
+    hindsight.texts.set("acme", [
+      { text: "The upload worker is not yet set up.", mentioned_at: "2026-01-01T00:00:00Z" },
+      { text: "The upload worker is live.", mentioned_at: "2026-01-02T00:00:00Z" },
+    ]);
+    const worker = yield* memory.recall(threadId, "upload worker", undefined, {
+      includeStale: false,
+    });
+    expect(worker.matches.filter(({ text }) => text.includes("upload worker"))).toEqual([]);
+
+    yield* addMemoryControlRule({
+      botThreadId: threadId,
+      mode: "forget",
+      claim: "Use the work browser profile.",
+      scope: { service: "gmail" },
+    });
+    hindsight.texts.set("acme", [
+      "For YouTube, use the work browser profile.",
+      "For Gmail billing, use the work browser profile.",
+    ]);
+    const { matches } = yield* memory.recall(threadId, "Which browser profile?");
+    const texts = matches.map(({ text }) => text);
+    expect(texts).toContain("For YouTube, use the work browser profile.");
+    expect(texts).not.toContain("For Gmail billing, use the work browser profile.");
   }),
 );
 
@@ -593,7 +673,7 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       );
       expect(recall.structuredContent).toMatchObject({
-        matches: [own("Acme first"), shared("Shared fact"), own("Acme second")],
+        matches: [own("Acme first"), own("Acme second"), shared("Shared fact")],
         unavailable: ["hindsight: old"],
       });
       const plain = { ...scope, thread: { ...scope.thread, bot: false } };
@@ -609,7 +689,31 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
         call.pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, plain)),
       );
       expect(denied._tag === "Failure" || denied.success.isError).toBe(true);
-    }).pipe(Effect.provide(layer));
+
+      const sql = yield* SqlClient.SqlClient;
+      yield* attachMemoryControlStore(sql);
+      yield* persistRecallPromotionStats(
+        recordRecallPromotionHitsSync({
+          botThreadId: threadId,
+          query: "invoices",
+          matches: [{ text: "Acme sends vendor invoices on Fridays.", engine: "hindsight" }],
+        }),
+        sql,
+      );
+      const forgot = yield* server
+        .callTool({
+          name: "t3_bot_forget",
+          arguments: { text: "vendor invoices", reason: "Too broad." },
+        })
+        .pipe(
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        );
+      expect(forgot.structuredContent).toMatchObject({
+        unavailable: [expect.stringContaining("were not deleted because the text is too general")],
+      });
+      resetRecallPromotionStoreForTest();
+    }).pipe(Effect.provide(Layer.mergeAll(layer, SqlitePersistence.layerMemory)));
   }),
 );
 
@@ -656,7 +760,7 @@ it.live(
       }
       expect(hindsight.calls.map(({ body }) => body)).toEqual(
         [
-          'Linked worker\'s turn completed. Alex asked it: "Check its thread list for the TestFlight worker."',
+          'Alex asked it: "Check its thread list for the TestFlight worker."',
           "is that on TestFlight? which build? Behest is on build 6",
         ].flatMap((query) => Array.from({ length: 2 }, () => expect.objectContaining({ query }))),
       );
@@ -710,6 +814,7 @@ it.live("leaves out of a turn what stopped being true and says a repeated fact o
     ).recall(threadId, "What is going on with Acme?");
     expect(search.matches.at(-1)).toEqual({
       ...own("Deletion of the staging cluster is running."),
+      said: "2026-01-01",
       stale: "old status",
     });
   }),
@@ -1082,13 +1187,50 @@ it.effect("drops stalled Honcho after its 5s budget while keeping Hindsight", ()
   }),
 );
 
+it.live("ranks a line by what is left of it, and says when each line was saved", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    hindsight.texts.set("team", []);
+    hindsight.texts.set("old", []);
+    hindsight.texts.set("acme", [
+      {
+        text: "Cloudflare Spectrum for live ingest is not yet set up. The office moved on 22 December 2025.",
+        mentioned_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        text: "Cloudflare Spectrum for live ingest is live.",
+        mentioned_at: "2026-01-02T00:00:00Z",
+      },
+      { text: "Marketing 2 is the new channel.", mentioned_at: "2026-01-03T00:00:00Z" },
+    ]);
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+    const { matches } = yield* memory.recall(threadId, "Is Cloudflare Spectrum set up?");
+    expect(matches.map(({ text, said }) => [text, said])).toEqual([
+      ["Cloudflare Spectrum for live ingest is live.", "2026-01-02"],
+      ["The office moved on 22 December 2025.", "2026-01-01"],
+      ["Marketing 2 is the new channel.", "2026-01-03"],
+    ]);
+  }),
+);
+
+it("puts a line about the question before every bank's unrelated first hit", () => {
+  const ranked = rankByQuestion(
+    [
+      { text: "The office opens at nine.", engineRank: 0 },
+      { text: "The printer needs paper.", engineRank: 0 },
+      { text: "Acme paused.", engineRank: 1 },
+    ],
+    "What is the Acme launch schedule, budget, staffing, venue, sponsor and catering plan?",
+  );
+  expect(ranked[0]?.text).toBe("Acme paused.");
+});
+
 it.live(
   "gives the chief every Bot's memory including unbanked Honcho Bots and respects deadline",
   () =>
     Effect.gen(function* () {
       const hindsight = yield* hindsightFixture;
       const honcho = yield* honchoFixture;
-      const chiefId = ThreadId.make("bot-chief");
       const memory = BotMemory.make(
         { hindsight: hindsight.config, honcho: honcho.config },
         (caller) => Effect.succeed(caller === chiefId ? chief : bot),
@@ -1098,16 +1240,19 @@ it.live(
         ({ engine: "honcho", memory: "shared", ...(from ? { bot: from } : {}), text }) as const;
 
       expect((yield* memory.recall(chiefId, "Alex")).matches).toEqual([
+        fromHoncho("Alex takes his coffee black.", threadId),
+        fromHoncho("Alex lives in Miami.", otherId),
         own("Acme first"),
         own("Private fact", otherId),
         shared("Shared fact"),
-        fromHoncho("Alex takes his coffee black.", threadId),
         own("Acme second"),
-        fromHoncho("Alex lives in Miami.", otherId),
       ]);
+      expect(
+        (yield* memory.recall(chiefId, "Is Alex in Miami?", undefined, { limit: 1 })).matches,
+      ).toEqual([fromHoncho("Alex lives in Miami.", otherId)]);
       expect((yield* memory.recall(chiefId, "Alex", otherId)).matches).toEqual([
-        own("Private fact", otherId),
         fromHoncho("Alex lives in Miami.", otherId),
+        own("Private fact", otherId),
       ]);
 
       // Chief can still search an unbanked Bot's Honcho chat.
@@ -1130,7 +1275,6 @@ it.effect("returns the chief's search at its 10s deadline with unavailable banks
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;
     hindsight.stalled.add("other");
-    const chiefId = ThreadId.make("bot-chief");
     const memory = BotMemory.make(
       { hindsight: hindsight.config },
       (caller) => Effect.succeed(caller === chiefId ? chief : bot),

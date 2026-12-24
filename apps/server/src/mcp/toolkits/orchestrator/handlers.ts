@@ -19,6 +19,7 @@ import {
 } from "../../../nuko/fleetLoadPreference.ts"; // nuko:
 import { nukoBoxDelegate } from "../../../nuko/boxes/delegate.ts"; // nuko:
 import { isManagedBox } from "../../../nuko/boxes/registry.ts"; // nuko:
+import { nukoDeliveryNote } from "../../../nuko/sendChoice.ts"; // nuko:
 import { EnvironmentToolkit } from "../environment/tools.ts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
@@ -264,7 +265,10 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
-        const next = yield* remote.followUp(scope, environmentId, input, sent);
+        const next = yield* remote.followUp(scope, environmentId, input, {
+          ...sent,
+          happened: sent.happened ?? nukoDeliveryNote(sent.delivery, {}), // nuko: older machine
+        });
         return nukoStampForwardedHandoffEnvironment(next, environmentId); // nuko:
       }),
   ),

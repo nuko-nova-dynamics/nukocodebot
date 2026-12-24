@@ -589,6 +589,27 @@ export const nukoProviderConfigServers = Effect.fn("Nuko.providerConfigServers")
       : null;
 });
 
+const OTHER_MACHINE_NUKO_SERVER = /^(?:nuko|t3)-(?!code$)./iu;
+
+export const nukoOtherMachineServerNames = Effect.fn("Nuko.otherMachineServerNames")(
+  function* (input: {
+    readonly driver: string | null;
+    readonly instance: InstanceConfig | undefined;
+    readonly baseEnvironment: NodeJS.ProcessEnv;
+    readonly osHome: string;
+  }) {
+    const servers = yield* nukoProviderConfigServers(
+      input.driver,
+      nukoInstanceEnvironment(input.baseEnvironment, input.osHome, input.driver, input.instance),
+    );
+    return [...(servers ?? [])].flatMap(([name, transport]) =>
+      OTHER_MACHINE_NUKO_SERVER.test(name) && "type" in transport && transport.type === "http"
+        ? [name]
+        : [],
+    );
+  },
+);
+
 /** The file holding one provider's own MCP config on this machine, for those Nuko reads. */
 export function nukoProviderConfigFile(
   driver: string | null,

@@ -8,6 +8,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv"; // nuko:
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -198,6 +199,8 @@ await new Promise<void>((done) => reservation.close(() => done()));
 const port = address.port;
 const origin = `http://127.0.0.1:${port}`;
 const bootstrap = NodeCrypto.randomUUID();
+const serverEnv = { ...process.env }; // nuko:
+dropMemoryEnv(serverEnv);
 function startServer() {
   const server = NodeChildProcess.spawn(
     process.execPath,
@@ -205,6 +208,7 @@ function startServer() {
     {
       cwd: root,
       detached: true,
+      env: serverEnv, // nuko:
       stdio: ["ignore", "pipe", "pipe", "pipe"],
     },
   );

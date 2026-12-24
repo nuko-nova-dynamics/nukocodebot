@@ -3,6 +3,7 @@ import { QuestionAttachments } from "./QuestionAttachments";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
 import {
+  markdownFieldsDirection,
   markdownProseDirection,
   textDirection,
   type TextDirection,
@@ -29,6 +30,7 @@ import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 import {
   fileRoutePathSegments,
   resolveFileLinkPath,
@@ -136,15 +138,14 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const count = props.pendingUserInput.questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
+  const guard = useAnswerGuard(props.pendingUserInput.requestId); // nuko:
   const responseDisabled = !canRespond || isResponding;
-  const setDirection = markdownProseDirection(
-    props.pendingUserInput.questions
-      .flatMap((question) => [
-        question.header,
-        question.question,
-        ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
-      ])
-      .join(" "),
+  const setDirection = markdownFieldsDirection(
+    props.pendingUserInput.questions.flatMap((question) => [
+      question.header,
+      question.question,
+      ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
+    ]),
   );
 
   const { cardCoverage, cardProgress, maxHeight } = props;
@@ -298,13 +299,16 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                         disabled={responseDisabled}
                         className={cn(
                           "min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-subtle",
-                          responseDisabled && "opacity-45",
+                          responseDisabled ? "opacity-45" : guard.dimmed, // nuko:
                         )}
+                        accessibilityHint={guard.hint} // nuko:
                         onPress={() =>
-                          props.onSelectOption(
-                            props.pendingUserInput.requestId,
-                            question,
-                            optionValue,
+                          guard.press(() =>
+                            props.onSelectOption(
+                              props.pendingUserInput.requestId,
+                              question,
+                              optionValue,
+                            ),
                           )
                         }
                       >
@@ -381,24 +385,28 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
           icon="chevron.down"
           onPress={props.onToggleCollapsed}
         />
-        <View className="min-w-0 flex-1">
+        <View className={cn("min-w-0 flex-1", guard.dimmed)}>
           <Button
             label={gt`Submit answers`}
+            accessibilityHint={guard.hint} // nuko:
             fullWidth
             tone={props.answers ? "primary" : "secondary"}
             disabled={!props.canOperateThread || responseDisabled || props.answers === null}
-            onPress={() => void props.onSubmit()}
+            onPress={() => guard.press(props.onSubmit)}
           />
         </View>
         {stopButton(false)}
       </View>
       {props.pendingUserInput.dismissible ? (
-        <Button
-          label={gt`Dismiss without answering`}
-          tone="text"
-          disabled={isResponding}
-          onPress={() => void props.onDismiss()}
-        />
+        <View className={cn(guard.dimmed)}>
+          <Button
+            label={gt`Dismiss without answering`}
+            tone="text"
+            disabled={isResponding}
+            accessibilityHint={guard.hint} // nuko:
+            onPress={() => guard.press(props.onDismiss)}
+          />
+        </View>
       ) : null}
       {!props.canOperateThread ? (
         <Text className="font-sans text-xs text-foreground-tertiary">

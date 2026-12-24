@@ -399,7 +399,7 @@ export function NukoStandbyStatus(props: {
         )}
       </p>
       {approveLabel === null ? null : (
-        <div className="flex justify-end">
+        <div className="flex justify-end" data-nuko-request={`standby:${approveLabel}`}>
           <Button size="xs" disabled={props.approving} onClick={props.onApprove}>
             {approveLabel}
           </Button>

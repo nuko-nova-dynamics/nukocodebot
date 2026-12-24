@@ -117,6 +117,7 @@ it.effect(
         nukoSendToBot({
           bot: "Nico",
           message: spoofAttempt,
+          mode: "steer",
           clientRequestId: "report-1",
         }),
       );
@@ -130,6 +131,7 @@ it.effect(
         nukoSendToBot({
           bot: "Nico",
           message: spoofAttempt,
+          mode: "steer",
           clientRequestId: "report-1",
         }),
       );

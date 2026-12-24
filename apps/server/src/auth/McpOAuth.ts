@@ -38,6 +38,8 @@ import { HttpServerRequest } from "effect/http";
 import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ManagedLimits from "../policy/managedLimits.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PayloadSigner from "./PayloadSigner.ts";
@@ -401,7 +403,10 @@ const make = Effect.gen(function* () {
     const client = yield* parseClientId(request.client_id ?? "");
     if (client === undefined) {
       return yield* new McpOAuthPageError({
-        description: "This sign-in link names an unknown app. Start the sign-in again from it.",
+        // A local link opened on another computer reaches that computer's own server.
+        description: LOOPBACK_HOSTNAMES.has(new URL(urls.issuer).hostname)
+          ? "This Nuko server doesn't recognize the app. If your agent runs on another computer, open this link on that computer."
+          : "This sign-in link names an unknown app. Start the sign-in again from it.",
       });
     }
     if (client.peerLink && linksDisabled !== undefined) {
@@ -664,6 +669,10 @@ export const layerMcpClientAuthenticator = Layer.effect(
         ),
       ),
     );
+    const connectAllowed = ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy);
+    // Without T3 Connect the hosted app cannot reach this server; link to the origin the client used.
+    const threadLinkOrigin = (request: HttpServerRequest.HttpServerRequest) =>
+      connectAllowed ? hostedAppUrl : requestUrls(request).issuer;
     return McpHttpServer.McpClientAuthenticator.of({
       authenticate: Effect.fn("McpHttpServer.McpClientAuthenticator.authenticate")(
         function (request) {
@@ -681,7 +690,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
                   linked: client.peerLink,
                   peerEnvironmentId: client.peerEnvironmentId, // nuko:
                   linkExpiresAt: client.linkExpiresAt,
-                  ...(client.peerLink ? {} : { hostedAppUrl }),
+                  ...(client.peerLink ? {} : { hostedAppUrl: threadLinkOrigin(request) }),
                 },
                 capabilities: new Set<McpInvocationContext.McpCapability>([
                   "orchestration",

@@ -1,5 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
+  MessageId,
   NUKO_BOT_CHAT_WS_METHODS,
   type NukoBotChatState,
   type NukoBotDraft,
@@ -7,9 +8,12 @@ import {
   type NukoQuestionAnswerInput,
   type NukoQuestionAnswerResult,
   type NukoQuestionReplyInput,
+  type OrchestrationV2TurnItem,
   type ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { nukoQuestionAnswerMessageId } from "@t3tools/shared/nuko/chatCards";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -27,6 +31,7 @@ import {
   answerRpc,
   installFakeEnvironment,
   threadWithHistory,
+  threadWithQuestion,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
@@ -51,6 +56,7 @@ vi.mock(import("./draftFileUpload"), () => ({
 const draft: NukoBotDraft = {
   kind: "email",
   to: "dana@acme.example",
+  from: "support@acme.example",
   subject: "Sunday livestream",
   body: "Hi Dana,\n\nYes, the new booth works for Sunday.\n\nAlex",
 };
@@ -71,16 +77,80 @@ const draftCard = (questionId: string): NukoBotQuestion => ({
 });
 
 /** The Bot's chat with one draft card, whose answers the fake server records and settles. */
-async function openDraftChat(name: string, card: NukoBotQuestion) {
+async function openDraftChat(
+  name: string,
+  card: NukoBotQuestion,
+  options?: {
+    readonly timeline?: boolean;
+    readonly answeredInBotsFirst?: boolean;
+    readonly nextBotWaits?: boolean;
+    readonly contacts?: ReadonlyArray<{ readonly name: string; readonly address: string }>;
+  },
+) {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
+  const base =
+    options?.nextBotWaits === true
+      ? { ...threadWithQuestion(name, "Which day?"), pendingInShell: true as const }
+      : threadWithHistory(name, 1);
+  const anchor = base.items[0]!;
+  const timelineItem: OrchestrationV2TurnItem = {
+    id: TurnItemId.make(`${name}-ask`),
+    threadId: base.id,
+    runId: anchor.runId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: base.items.length,
+    status: "completed",
+    title: null,
+    startedAt: anchor.startedAt,
+    completedAt: anchor.completedAt,
+    updatedAt: anchor.updatedAt,
+    type: "dynamic_tool",
+    toolName: "mcp__t3-code__t3_bot_ask",
+    input: null,
+    output: {
+      nukoChat: {
+        kind: "question",
+        questionId: card.questionId,
+        question: card.question,
+        options: card.options,
+        ...(card.draft === undefined ? {} : { draft: card.draft }),
+      },
+    },
+  };
   const bot = {
-    ...threadWithHistory(name, 1),
+    ...base,
+    ...(options?.timeline === true ? { items: [...base.items, timelineItem] } : {}),
+    ...(options?.answeredInBotsFirst === true
+      ? {
+          items: [...(options.timeline === true ? [timelineItem] : []), ...base.items].map((item) =>
+            item.type === "user_message"
+              ? {
+                  ...item,
+                  messageId: MessageId.make(nukoQuestionAnswerMessageId(card.questionId, 0)),
+                  text: "Nuko: The user pressed Send on this email.",
+                }
+              : item,
+          ),
+        }
+      : {}),
     title: "Nico",
     botConfig: { enabled: true as const, muteChildren: false },
   };
-  const env = installFakeEnvironment([bot], { acceptCommands: true });
+  const next = {
+    ...threadWithQuestion(`${name}-next`, "Which room?"),
+    pendingInShell: true as const,
+    title: "Remi",
+    botConfig: bot.botConfig,
+  };
+  const env = installFakeEnvironment(options?.nextBotWaits === true ? [bot, next] : [bot], {
+    acceptCommands: true,
+  });
   let current: NukoBotQuestion = card;
   const queues = new Set<Queue.Queue<NukoBotChatState>>();
   const push = (next: NukoBotQuestion) => {
@@ -114,7 +184,9 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
     }),
   );
   const contacts = answerRpc(NUKO_BOT_CHAT_WS_METHODS.draftContacts, () =>
-    Effect.succeed({ contacts: [{ name: "Ana Ruiz", address: "ana.ruiz@example.com" }] }),
+    Effect.succeed({
+      contacts: options?.contacts ?? [{ name: "Ana Ruiz", address: "ana.ruiz@example.com" }],
+    }),
   );
   const answers: Array<NukoQuestionAnswerInput> = [];
   const answerHandler = answerRpc(
@@ -151,6 +223,9 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    ...(options?.answeredInBotsFirst === true || options?.nextBotWaits === true
+      ? { nukoLayout: "conversations" as const }
+      : {}),
   });
   await page.viewport(1280, 860);
   const router = getRouter(
@@ -159,6 +234,7 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
   await router.load();
   const screen = await render(<AppRoot router={router} />, { router: false });
   return {
+    router,
     answers,
     replies,
     push,
@@ -183,6 +259,7 @@ describe("Bot draft card", () => {
   it("sends the draft with Alex's edits, then shows what was sent", async () => {
     await using ctx = await openDraftChat("bot-draft-send", draftCard("draft-send"));
     await expect.element(page.getByText("dana@acme.example")).toBeVisible();
+    await expect.element(page.getByText("support@acme.example")).toBeVisible();
     const body = page.getByRole("textbox", { name: "Email body" });
     await expect.element(body).toHaveValue(draft.body);
 
@@ -206,6 +283,34 @@ describe("Bot draft card", () => {
     await expect
       .element(page.getByRole("button", { name: "Send", exact: true }))
       .not.toBeInTheDocument();
+  });
+
+  it("tells the chat in plain words that the email went out, and still shows exactly what went", async () => {
+    const sentDraft = { ...draft, body: "Hi Dana, yes. See you Sunday." };
+    const told: NukoBotQuestion = {
+      ...draftCard("draft-told"),
+      status: "answered",
+      answer: { option: 0 },
+      picked: [0],
+      sentDraft,
+      mail: { state: "sent" },
+      answeredAt: "2026-12-09T15:01:00.000Z",
+      delivery: "delivered",
+    };
+    await using ctx = await openDraftChat("bot-draft-told", told, {
+      answeredInBotsFirst: true,
+      timeline: true,
+    });
+    await expect.element(page.getByText("Send it", { exact: true })).toBeVisible();
+    expect(document.body.textContent).not.toContain("pressed Send");
+    expect(document.querySelector("[data-nuko-draft-card]")).toBeNull();
+    await userEvent.click(page.getByRole("button", { name: "Show what was sent" }));
+    await expect.element(page.getByText(sentDraft.body)).toBeVisible();
+    await expect.element(page.getByText(draft.to)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Hide it" }));
+    ctx.push({ ...told, mail: { state: "failed", reason: "the mailbox refused it" } });
+    await expect.element(page.getByText("Not sent: the mailbox refused it")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Show the draft" })).toBeVisible();
   });
 
   it("discards the draft without sending it", async () => {
@@ -245,6 +350,39 @@ describe("Bot draft card", () => {
     await expect.element(card.getByRole("button", { name: "Discard" })).toBeVisible();
   });
 
+  it("keeps Alex's edits and reply while Alex looks at the next Bot, and sends the reply by key", async () => {
+    await using ctx = await openDraftChat("bot-draft-later", draftCard("draft-later"), {
+      nextBotWaits: true,
+    });
+    const body = page.getByRole("textbox", { name: "Email body" });
+    const reply = page.getByRole("textbox", { name: "Reply to the Bot" });
+    await userEvent.fill(body, "Hi Dana, Sunday works.");
+    await userEvent.click(ctx.card().getByRole("button", { name: "Reply", exact: true }));
+    await userEvent.fill(reply, "Add the address.");
+    const arrived = () => expect(ctx.router.state.location.pathname).toContain("-next");
+    await vi.waitFor(
+      async () => {
+        if (ctx.router.state.location.pathname.includes("-next")) return;
+        await userEvent.click(page.getByRole("button", { name: /^Later, open Remi/ }), {
+          timeout: 1_000,
+        });
+        await vi.waitFor(arrived, { timeout: 500 });
+      },
+      { timeout: 10_000 },
+    );
+    await ctx.router.navigate({ to: `/${ENVIRONMENT_ID}/bot-draft-later` });
+    await expect.element(body).toHaveValue("Hi Dana, Sunday works.");
+    await expect.element(reply).toHaveValue("Add the address.");
+
+    await expect.element(page.getByRole("button", { name: /^Later, open Remi/ })).toBeVisible();
+    await userEvent.click(reply);
+    await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+    await vi.waitFor(() =>
+      expect(ctx.replies).toMatchObject([{ questionId: "draft-later", text: "Add the address." }]),
+    );
+    expect(ctx.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/bot-draft-later`);
+  });
+
   it("updates when Alex sends it from another device", async () => {
     await using ctx = await openDraftChat("bot-draft-elsewhere", draftCard("draft-elsewhere"));
     await expect.element(page.getByRole("textbox", { name: "Email body" })).toBeVisible();
@@ -264,6 +402,84 @@ describe("Bot draft card", () => {
     await expect.element(page.getByText("Sent from my phone.")).toBeVisible();
     await expect.element(page.getByRole("textbox", { name: "Email body" })).not.toBeInTheDocument();
     expect(ctx.answers).toEqual([]);
+  });
+
+  it("keeps every contact suggestion clickable on a draft card inside the chat timeline", async () => {
+    const contacts = [
+      { name: "Ana Alvarez", address: "ana.alvarez@example.com" },
+      { name: "Ana Brown", address: "ana.brown@example.com" },
+      { name: "Ana Chen", address: "ana.chen@example.com" },
+      { name: "Ana Diaz", address: "ana.diaz@example.com" },
+      { name: "Ana Evans", address: "ana.evans@example.com" },
+      { name: "Ana Zhang", address: "ana.zhang@example.com" },
+    ];
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "(no recipient)",
+      body: "Hi",
+      subject: "Hi",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+        to: [],
+      },
+    };
+    const timelineCard: NukoBotQuestion = {
+      ...draftCard("draft-timeline-suggestions"),
+      question: "Send this email to Acme Fitness?",
+      unanchored: false,
+      aboveComposer: undefined,
+      draft: mailDraft,
+    };
+    await using ctx = await openDraftChat("bot-draft-timeline", timelineCard, {
+      timeline: true,
+      contacts,
+    });
+    await expect
+      .element(page.getByRole("group", { name: "Email draft: Send this email to Acme Fitness?" }))
+      .toBeVisible();
+    const card = ctx.card();
+    await expect.element(card.getByRole("textbox", { name: "Email body" })).toBeVisible();
+    const field = card.getByRole("combobox", { name: "To" });
+    for (const contact of [...contacts].reverse()) {
+      await userEvent.type(field, "ana");
+      await expect
+        .element(page.getByRole("option", { name: new RegExp(contact.name) }))
+        .toBeVisible();
+      await userEvent.click(page.getByRole("option", { name: new RegExp(contact.name) }));
+    }
+    for (const contact of contacts) {
+      await expect.element(card.getByText(contact.address)).toBeVisible();
+    }
+  });
+
+  it("keeps contact suggestions open when Alex clicks the focused recipient field", async () => {
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "(no recipient)",
+      body: "Hi",
+      subject: "Hi",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+        to: [],
+      },
+    };
+    await using ctx = await openDraftChat(
+      "bot-draft-field-click",
+      {
+        ...draftCard("draft-field-click"),
+        question: "Send this email?",
+        draft: mailDraft,
+      },
+      { contacts: [{ name: "Ana Ruiz", address: "ana.ruiz@example.com" }] },
+    );
+    await expect.element(page.getByRole("combobox", { name: "To" })).toBeVisible();
+    const card = ctx.card();
+    const field = card.getByRole("combobox", { name: "To" });
+    await userEvent.type(field, "ana");
+    await expect.element(page.getByRole("option", { name: /Ana Ruiz/ })).toBeVisible();
+    await userEvent.click(field);
+    await userEvent.type(field, "a");
+    await expect.element(page.getByRole("option", { name: /Ana Ruiz/ })).toBeVisible();
   });
 
   it("sends an email with the mailbox, recipients and files Alex left on the card", async () => {
@@ -291,7 +507,11 @@ describe("Bot draft card", () => {
     await userEvent.click(card.getByRole("button", { name: "Cc and Bcc" }));
     await userEvent.type(card.getByRole("combobox", { name: "Cc" }), "ana");
     await userEvent.click(page.getByRole("option", { name: /Ana Ruiz/ }));
-    await userEvent.type(card.getByRole("combobox", { name: "Bcc" }), "me@example.com,");
+    const send = card.getByRole("button", { name: "Send", exact: true });
+    await userEvent.type(card.getByRole("combobox", { name: "Bcc" }), "me@");
+    await expect.element(send).toBeDisabled();
+    await userEvent.type(card.getByRole("combobox", { name: "Bcc" }), "example.com");
+    await expect.element(send).toBeEnabled();
     await userEvent.click(card.getByRole("button", { name: "Remove form.pdf" }));
     const body = card.getByRole("textbox", { name: "Email body" });
     await userEvent.click(body);
@@ -306,7 +526,7 @@ describe("Bot draft card", () => {
         new ClipboardEvent("paste", { clipboardData: paste, bubbles: true, cancelable: true }),
       );
     await expect.element(card.getByText("receipt.png")).toBeVisible();
-    await userEvent.click(card.getByRole("button", { name: "Send", exact: true }));
+    await userEvent.click(send);
 
     await vi.waitFor(() =>
       expect(ctx.answers).toEqual([

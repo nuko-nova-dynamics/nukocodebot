@@ -5,7 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-const recipe = "2";
+const recipe = "3";
 const snapshotPrefix = "nuko-test-base-";
 const upstreamUrl = "https://github.com/pingdotgg/t3code.git";
 const boxRepo = "/data/home/nuko";
@@ -273,6 +273,12 @@ rm -f /tmp/nuko-base-pins
 [[ "$VP_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || { echo "Unexpected Vite+ version" >&2; exit 1; }
 sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libsecret-1-dev pkg-config rsync >/dev/null
+# Debian's /etc/profile resets PATH in every login shell; Ubuntu's, as on upstream CI, keeps the caller's.
+sudo sed -i '/^if \\[ "$(id -u)" -eq 0 \\]; then$/,/^export PATH$/d' /etc/profile
+probe=$(mktemp -d)
+login_path=$(env -i HOME="$probe" PATH="$probe/bin:/usr/bin:/bin" "$(getent passwd "$(id -un)" | cut -d: -f7)" -lc 'echo; printenv PATH' </dev/null 2>/dev/null | tail -1)
+rm -rf "$probe"
+case "$login_path" in "$probe/bin:/usr/bin:/bin"*) ;; *) echo "A login shell drops the caller's PATH: $login_path" >&2; exit 1 ;; esac
 curl -fsSL https://vite.plus | VP_VERSION="$VP_VERSION" bash >/tmp/vite-plus-install.log 2>&1
 ${vpBin}/vp env install "$NODE_VERSION" >/dev/null
 test -x "${nodeRuntimes}/$NODE_VERSION/bin/node"

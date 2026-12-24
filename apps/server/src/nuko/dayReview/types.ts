@@ -24,6 +24,8 @@ export interface DayReviewRoutineRun {
 }
 
 /** One thread that finished or changed in the window, already masked and truncated. */
+export type HiddenBy = "own_words" | "forgotten" | "repeated" | "private_time" | "unread";
+
 export interface DayReviewThread {
   readonly machine: string;
   readonly environmentId: string | null;
@@ -54,6 +56,7 @@ export interface DayReviewThread {
   readonly isCodexReview: boolean;
   /** Raw (unmasked) texts never leave the collector; this flags that one held a secret. */
   readonly secretsMasked: boolean;
+  readonly hiddenBy?: HiddenBy | null;
 }
 
 /** A resource kind the review looked for after a worker ended, or could not. */
@@ -100,6 +103,8 @@ export interface DayReviewFinding {
   readonly source: "mechanical" | "model";
   /** Stable per (kind, machine, thread): the RSI dedupe key within one occurrence. */
   readonly fingerprint: string;
+  readonly threadIds?: ReadonlyArray<string | null> | undefined;
+  readonly threadTitles?: ReadonlyArray<string | null> | undefined;
 }
 
 export interface DayReviewCall {
@@ -126,6 +131,7 @@ export interface DayReviewMachineCount {
   readonly reachable: boolean;
   readonly threads: number;
   readonly findings: number;
+  readonly hidden?: Partial<Record<HiddenBy, number>>;
 }
 
 /**

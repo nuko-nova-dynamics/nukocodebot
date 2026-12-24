@@ -1,8 +1,10 @@
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { createPortal } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
 import { TimelineRowCtx, type TimelineRow } from "../../components/chat/timelineRowContext";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 
 const mocks = vi.hoisted(() => ({ report: vi.fn() }));
@@ -89,6 +91,30 @@ it("waits for the window to have focus before reporting a bubble on screen", asy
   window.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(reportedItems()).toEqual(["item-unfocused"]));
   focus.mockRestore();
+});
+
+it("reports a bubble in a pop-out once that window has focus, whatever the main one has", async () => {
+  setup();
+  using _main = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const popout = window.open("about:blank", "", "popup")!;
+  using focus = vi.spyOn(popout.document, "hasFocus").mockReturnValue(false);
+  {
+    await using _screen = await render(
+      <OwnerWindowContext value={popout}>
+        {createPortal(<Chat itemId="item-popout" offset={0} />, popout.document.body)}
+      </OwnerWindowContext>,
+    );
+    const pane = popout.document.querySelector('[data-testid="scroller"]')!;
+    await intersectionsDelivered(pane.children[1]!);
+    await intersectionsDelivered(pane.children[1]!);
+    window.dispatchEvent(new Event("focus"));
+    expect(reportedItems()).toEqual([]);
+
+    focus.mockReturnValue(true);
+    popout.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(reportedItems()).toEqual(["item-popout"]));
+  }
+  popout.close();
 });
 
 it("counts a tall bubble at the new halfway mark after the chat pane shrinks", async () => {

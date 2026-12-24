@@ -30,7 +30,6 @@ import {
 } from "./verifyEffect.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
-import { findMatchingLiveCorrectionSnippet, matchesCompiledGuard } from "./standingGuard.ts";
 import { ownerMessageWithholdsMerge } from "./lineage.ts";
 import { cmdItem, assistantItem } from "./preAction.testkit.ts";
 
@@ -399,16 +398,10 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       }).ok;
     const cases = (name: string) => ({
       wrapper: launch(`Fix the parser.\nAsk ${name} for approval before running the tests.`),
-      liveCorrection:
-        findMatchingLiveCorrectionSnippet(
-          "no-unrequested-approvals",
-          "",
-          `I will ask ${name} for approval before running the tests.`,
-        ) !== null,
       mergeHold: ownerMessageWithholdsMerge(`Open the PR, then wait until ${name} review it.`),
     });
-    const blocked = { wrapper: false, liveCorrection: true, mergeHold: true };
-    const missed = { wrapper: true, liveCorrection: false, mergeHold: false };
+    const blocked = { wrapper: false, mergeHold: true };
+    const missed = { wrapper: true, mergeHold: false };
     expect(cases("riley")).toEqual(blocked);
     expect(cases("alex")).toEqual(missed);
     setNukoOwner({ name: "Alex", pronouns: "they" });
@@ -416,7 +409,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(cases("riley")).toEqual(missed);
   });
 
-  it("quotes another owner's verbatim message, and guards skip it as their words", () => {
+  it("quotes another owner's verbatim message under that owner's name", () => {
     setNukoOwner({ name: "Riley", pronouns: "they" });
     const forwarded = attachOwnerVerbatimMessage(
       "Here is the bug report.",
@@ -425,37 +418,11 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(forwarded).toBe(
       "[Riley's verbatim message:]\nfirst this\nmay I proceed to run the tests\n[/Riley's verbatim message]\n\nHere is the bug report.",
     );
-    const guard = { ruleKey: "ask-before-tests", badExample: "may I proceed to run the tests" };
-    expect(matchesCompiledGuard(guard, forwarded)).toBe(false);
-    expect(matchesCompiledGuard(guard, "May I proceed to run the tests?")).toBe(true);
-    // The wrapper names the owner it was written for; under another owner it is the Bot's text.
-    setNukoOwner({ name: "Alex", pronouns: "he" });
-    expect(matchesCompiledGuard(guard, forwarded)).toBe(true);
-  });
-
-  it("skips the verbatim quote of an owner whose name has a curly apostrophe or repeated spaces", () => {
-    const guard = { ruleKey: "ask-before-tests", badExample: "may I proceed to run the tests" };
-    for (const name of ["Siobhán O\u2019Connor", "Ana  Maria"]) {
-      setNukoOwner({ name, pronouns: "she" });
-      const forwarded = attachOwnerVerbatimMessage(
-        "Here is the bug report.",
-        "may I proceed to run the tests",
-      );
-      expect(forwarded.startsWith(`[${name}'s verbatim message: "`)).toBe(true);
-      expect(matchesCompiledGuard(guard, forwarded)).toBe(false);
-    }
   });
 
   it("holds a merge for an owner whose name lowercases to more letters, spelled as configured", () => {
     setNukoOwner({ name: "İpek", pronouns: "she" });
     expect(ownerMessageWithholdsMerge("Open the PR, then wait until İpek review it.")).toBe(true);
-    expect(
-      findMatchingLiveCorrectionSnippet(
-        "no-unrequested-approvals",
-        "",
-        "I will ask İpek for approval before running the tests.",
-      ),
-    ).not.toBeNull();
   });
 
   it("matches an owner's name typed with a different hyphen than configured", () => {
@@ -465,13 +432,6 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       ["Anne-Marie", "Anne\u2013Marie"],
     ] as const) {
       setNukoOwner({ name: configured, pronouns: "she" });
-      expect(
-        findMatchingLiveCorrectionSnippet(
-          "no-unrequested-approvals",
-          "",
-          `I will ask ${typed} for approval before running the tests.`,
-        ),
-      ).not.toBeNull();
       expect(ownerMessageWithholdsMerge(`Open the PR, then wait until ${typed} review it.`)).toBe(
         true,
       );
@@ -482,13 +442,6 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     setNukoOwner({ name: "", pronouns: "they" });
     expect(ownerMessageWithholdsMerge("Ship it after the user check completes.")).toBe(false);
     expect(ownerMessageWithholdsMerge("Open the PR, then wait until I review it.")).toBe(true);
-    expect(
-      findMatchingLiveCorrectionSnippet(
-        "no-unrequested-approvals",
-        "",
-        "I will ask the user for approval before running the tests.",
-      ),
-    ).toBeNull();
   });
 
   it("lets expiry and deadline dates through the human-time gate and still blocks estimates", () => {
@@ -505,13 +458,6 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(!estimate.ok && estimate.code).toBe("human_time_estimate");
     // A date in its own sentence never shields an estimate in the next one.
     expect(send("Your trial ends in 2 weeks.\nI'll finish the build in 2 weeks.").ok).toBe(false);
-    // An owner correction never captures a date as the offending example for an RSI guard.
-    const captured = (text: string) =>
-      findMatchingLiveCorrectionSnippet("no-human-time-estimates", "", text);
-    expect(captured("Your trial ends in 2 weeks.")).toBeNull();
-    expect(captured("Your trial ends in 2 weeks. I'll finish the build in 2 weeks.")).toContain(
-      "finish the build",
-    );
   });
 
   it("merges indented Markdown bullet continuations and skips secret owner verbatim quotes", () => {
@@ -730,6 +676,93 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       expect(reloadedAgain.listPending()).toHaveLength(0);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it("reads Codex model nicknames in the owner's message: Neon and Astra both launch, Opus does not", () => {
+    const constitution = createConstitutionStore();
+    const worldFacts = createWorldFactStore();
+    const launch = (
+      requestedProviderInstanceId: string,
+      requestedModel: string,
+      requestedDriverKind: string,
+    ) =>
+      evaluateThreadLaunchPreAction({
+        title: "Review the implementation",
+        brief: "Review the implementation and report findings.",
+        ownerMessage:
+          "ask neon and astra (after that worker is done) to check review the implementation",
+        requestedProviderInstanceId,
+        requestedModel,
+        requestedDriverKind,
+        constitution,
+        worldFacts,
+      });
+
+    expect(launch("antigravity", "gemini-4-neon", "antigravity").ok).toBe(true);
+    expect(launch("codex_px", "gpt-6.3-astra", "codex").ok).toBe(true);
+    const opus = launch("claude_px", "claude-opus-5-5", "claudeAgent");
+    expect(opus.ok).toBe(false);
+    if (!opus.ok) expect(opus.code).toBe("named_model_mismatch");
+
+    for (const ownerMessage of [
+      "Use the model Astra for this review.",
+      "Have Astra review the schema.",
+      "Have Astra fix the failing tests.",
+      "Delegate this to Astra for review.",
+      "Run a review with Astra on this PR.",
+      "Ask Astra for a second opinion.",
+    ]) {
+      const neon = evaluateThreadLaunchPreAction({
+        title: "Review the implementation",
+        brief: "Review the implementation and report findings.",
+        ownerMessage,
+        requestedProviderInstanceId: "antigravity",
+        requestedModel: "gemini-4-neon",
+        requestedDriverKind: "antigravity",
+        constitution,
+        worldFacts,
+      });
+      expect(neon.ok).toBe(false);
+    }
+
+    for (const name of ["Sol", "Terra", "Luna"]) {
+      expect(
+        evaluateThreadLaunchPreAction({
+          title: "Review the implementation",
+          brief: "Review the implementation and report findings.",
+          ownerMessage: `Ask ${name} to review this design.`,
+          requestedProviderInstanceId: "codex_px",
+          requestedModel: `gpt-6.2-${name.toLowerCase()}`,
+          requestedDriverKind: "codex",
+          constitution,
+          worldFacts,
+        }).ok,
+      ).toBe(true);
+    }
+
+    for (const ownerMessage of [
+      "Use sol for sun and luna for moon in the Spanish flashcards.",
+      "Use Astra DB for storage.",
+      "Run terra on the old maps.",
+      "We already have Astra DB for storage. Review the schema.",
+      "We have SOL in the wallet. Check the balance.",
+      "Ask Luna (a person) about dinner.",
+      "Run a comparison of SOL with the other tokens in my wallet.",
+      "Ask Luna for a checkout link.",
+    ]) {
+      expect(
+        evaluateThreadLaunchPreAction({
+          title: "Review the implementation",
+          brief: "Review the implementation and report findings.",
+          ownerMessage,
+          requestedProviderInstanceId: "antigravity",
+          requestedModel: "gemini-4-neon",
+          requestedDriverKind: "antigravity",
+          constitution,
+          worldFacts,
+        }).ok,
+      ).toBe(true);
+    }
+  });
 
   it("blocks named-model mismatches (claude_deepseek/Opus for DeepSeek, Opus for Muse Ember) and allows matching or code-topic briefs", () => {
     const constitution = createConstitutionStore();

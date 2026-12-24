@@ -8,6 +8,7 @@ export * from "./acpRegistry.ts";
 export * from "./auth.ts";
 export * from "./environment.ts";
 export * from "./environmentHttp.ts";
+export * from "./environmentConnectHttp.ts";
 export * from "./relayClient.ts";
 export * from "./desktopBootstrap.ts";
 export * from "./desktopBrowser.ts";
@@ -63,6 +64,8 @@ export * from "./nuko/botChat.ts"; // nuko:
 export * from "./nuko/botGroupChat.ts"; // nuko:
 export * from "./nuko/relayHealth.ts"; // nuko:
 export * from "./nuko/optionalServices.ts"; // nuko:
+export * from "./nuko/skillListingBudget.ts"; // nuko:
+export * from "./nuko/boxLimits.ts"; // nuko:
 export * from "./nuko/threadMove.ts"; // nuko:
 export * from "./nuko/rsi.ts"; // nuko:
 export * from "./nuko/boxes.ts"; // nuko:
@@ -101,9 +104,13 @@ export * from "./clientRpcPermissions.ts";
 
 export {
   NUKO_OWNER_QUOTE_MAX_CHARS,
+  NukoAskingRun,
   NukoBotTurn,
+  NukoOwedTo,
   nukoAgentText,
   nukoBotTurnMarkers,
+  nukoPlainBotTurn,
+  nukoStripOwnerAuthority,
   setNukoBotTurnOwnerName,
 } from "./nuko/botTurnNote.ts"; // nuko:
 export * from "./readAloud.ts";

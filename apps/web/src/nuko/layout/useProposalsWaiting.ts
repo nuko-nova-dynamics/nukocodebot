@@ -4,7 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 
 import { botChatEnvironment } from "~/nuko/botUi/state";
-import type { DeskProposalsWaiting } from "~/nuko/desk/desk.logic";
+import type { DeskProposalsWaiting } from "@t3tools/client-runtime/nuko/desk";
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
 
 const proposalsWaitingAtom = environmentAtomList("web-nuko-proposals-needs-you", (environmentId) =>

@@ -7,6 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
+import * as NodeProcess from "node:process";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import {
   CommandId,
@@ -22,6 +23,7 @@ import {
   WsRpcGroup,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -74,17 +76,20 @@ export const freePort = () =>
     });
   });
 
-const waitForPort = Effect.fn("environment.waitForPort")(function* (port: number) {
+// The server listens before it serves and answers 503 until startup finishes.
+const waitForServing = Effect.fn("environment.waitForServing")(function* (origin: string) {
+  const http = yield* HttpClient.HttpClient;
   for (let attempt = 0; attempt < 120; attempt++) {
-    const open = yield* Effect.callback<boolean>((resume) => {
-      const socket = NodeNet.connect(port, "127.0.0.1");
-      socket.once("connect", () => (socket.destroy(), resume(Effect.succeed(true))));
-      socket.once("error", () => resume(Effect.succeed(false)));
-    });
-    if (open) return;
+    const status = yield* http.get(`${origin}/.well-known/t3/environment`).pipe(
+      Effect.map((response) => response.status),
+      Effect.orElseSucceed(() => 0),
+    );
+    if (status !== 0 && status !== 503) return;
     yield* Effect.sleep("500 millis");
   }
-  return yield* new EnvironmentError({ message: `The server never listened on ${port}.` });
+  return yield* new EnvironmentError({
+    message: `The server at ${origin} never finished starting.`,
+  });
 });
 
 /** Runs a server CLI command and returns both output streams. */
@@ -174,6 +179,8 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
   const home = NodePath.join(input.baseDir, "home");
   NodeFS.mkdirSync(home, { recursive: true });
   const port = yield* freePort();
+  const serverEnv = { ...NodeProcess.env, ...input.serverEnv, HOME: home }; // nuko:
+  dropMemoryEnv(serverEnv);
   yield* spawnLogged(
     ChildProcess.make(
       "node",
@@ -195,8 +202,8 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
       {
         cwd: REPO_ROOT,
         stdin: "ignore",
-        extendEnv: true,
-        env: { ...input.serverEnv, HOME: home },
+        extendEnv: false, // nuko:
+        env: serverEnv,
         forceKillAfter: "10 seconds",
       },
     ),
@@ -206,8 +213,8 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
       (cause) => new EnvironmentError({ message: "Starting the server failed.", cause }),
     ),
   );
-  yield* waitForPort(port);
   const origin = `http://127.0.0.1:${port}`;
+  yield* waitForServing(origin);
   const issued = yield* runCli([
     "auth",
     "session",

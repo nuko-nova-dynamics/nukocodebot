@@ -176,6 +176,13 @@ export type RsiVerifierStepOutcome =
 
 export type RsiVerifierRunError = NukoRsiError | Error;
 
+export interface RsiVerifierUsage {
+  readonly model?: string | undefined;
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly usdCost?: number | null | undefined;
+}
+
 export interface RunRsiVerifierStepInput {
   readonly improvement: Pick<RsiImprovement, "id" | "botThreadId" | "title" | "targetArtifact">;
   readonly timeoutMs?: number | undefined;
@@ -307,11 +314,14 @@ export const runRsiVerifierStep = Effect.fn("NukoRsi.runVerifierStep")(function*
   } satisfies RsiVerifierStepOutcome;
 });
 
+export const verifierTelemetryPrefix = (improvementId: string) =>
+  `verif-${improvementId.slice(0, 32)}-`;
+
 const nextVerifierTelemetryId = (improvementId: string) =>
   SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
     Effect.provide(SecureRandom.layerWebCrypto),
     Effect.map(
-      (uuid) => `verif-${improvementId.slice(0, 32)}-${uuid.replaceAll("-", "").slice(0, 12)}`,
+      (uuid) => `${verifierTelemetryPrefix(improvementId)}${uuid.replaceAll("-", "").slice(0, 12)}`,
     ),
   );
 

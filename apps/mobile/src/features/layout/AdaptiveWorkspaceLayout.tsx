@@ -65,6 +65,7 @@ import {
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects } from "../../state/entities";
+import { readNewThreadProject } from "../../state/new-thread-project";
 import { environmentThreadShells } from "../../state/threads";
 import { withKnownPullRequestSummary } from "../../state/use-thread-pr";
 import { mobilePreferencesAtom } from "../../state/preferences";
@@ -137,7 +138,7 @@ import {
   workspaceUsesColumns,
   type WorkspaceTab,
 } from "./workspace/workspace-tabs-state";
-import { workspaceRoutesOf } from "./workspace-overlay-routes";
+import { workspaceRoutesOf, workspaceTabRoutesOf } from "./workspace-overlay-routes";
 import { SettingsWorkspaceLayout } from "../settings/SettingsWorkspaceLayout";
 import { WorkspaceThreadSidebar } from "./workspace/WorkspaceThreadSidebar";
 
@@ -234,7 +235,7 @@ function useStableActions(actions: Required<AdaptiveWorkspaceActions>): Adaptive
     registerWorkspaceInspector: (content, routeKey, revealKey) =>
       latest.current.registerWorkspaceInspector(content, routeKey, revealKey),
     setPrimarySidebarSearchQuery: (query) => latest.current.setPrimarySidebarSearchQuery(query),
-    showInspector: () => latest.current.showInspector(),
+    showInspector: (options) => latest.current.showInspector(options), // nuko: optional expanded height
     toggleAuxiliaryPane: () => latest.current.toggleAuxiliaryPane(),
     togglePrimarySidebar: () => latest.current.togglePrimarySidebar(),
     revealPrimarySidebar: () => latest.current.revealPrimarySidebar(),
@@ -419,6 +420,7 @@ function AdaptiveWorkspaceLayoutContent(
   // Without a column the inspector is a sheet, opened only on request for the route on top, and
   // shown again when that route returns to the top.
   const [inspectorSheetRoute, setInspectorSheetRoute] = useState<string | null>(null);
+  const [inspectorSheetExpanded, setInspectorSheetExpanded] = useState(false); // nuko: open the sheet tall when a page asks
   const inspectorSheetOpen =
     !fileInspector.supported &&
     !workspacePage &&
@@ -527,7 +529,8 @@ function AdaptiveWorkspaceLayoutContent(
     setFileInspectorPreferredVisible(false);
     setInspectorSheetRoute(null);
   };
-  const showInspector = () => {
+  const showInspector = (options?: { readonly expanded?: boolean }) => {
+    // nuko:
     setFileInspectorPreferredVisible(true);
     if (fileInspector.supported) {
       setInspectorSheetRoute(null);
@@ -536,6 +539,7 @@ function AdaptiveWorkspaceLayoutContent(
     const state = rootStackState(navigation);
     const top = workspaceRoutesOf(state?.routes.slice(0, state.index + 1) ?? []).workspace.at(-1);
     setInspectorSheetRoute(top?.key ?? null);
+    setInspectorSheetExpanded(options?.expanded === true); // nuko:
   };
   const handleOpenFilesCommand = () => {
     const activeThread = parseActiveThreadPath(pathname);
@@ -564,11 +568,14 @@ function AdaptiveWorkspaceLayoutContent(
    */
   const openWorkspaceTab = (
     tab: WorkspaceTab | "settings",
-    options?: { readonly columns?: boolean },
+    options?: { readonly columns?: boolean; readonly keepPages?: boolean },
   ) => {
     const state = rootStackState(navigation);
     if (!state) return;
-    const { workspace, overlays } = workspaceRoutesOf(state.routes.slice(0, state.index + 1));
+    const { workspace, overlays } = workspaceTabRoutesOf(
+      state.routes.slice(0, state.index + 1),
+      options?.keepPages,
+    );
     const next = workspaceTabNavigationState(
       { ...state, routes: workspace },
       tab,
@@ -664,6 +671,7 @@ function AdaptiveWorkspaceLayoutContent(
           )
         : undefined,
       lastProject: saved?.lastThreadProject,
+      onReadyMachine: readNewThreadProject,
     });
     // Without a project the draft would only push the picker over itself a frame later; open it directly.
     if (destination.draft.projectId === undefined) {
@@ -994,6 +1002,7 @@ function AdaptiveWorkspaceLayoutContent(
   const inspectorSheet = (
     <WorkspaceInspectorSheet
       open={inspectorSheetOpen}
+      expanded={inspectorSheetExpanded} // nuko:
       onClose={dismissInspectorSheet}
       content={workspaceInspector?.content}
     />
@@ -1008,6 +1017,7 @@ function AdaptiveWorkspaceLayoutContent(
           <WorkspacePaneStateContext value={paneState}>
             <NativeWorkspaceInspectorContext
               value={{
+                routeKey: workspaceInspector?.routeKey,
                 // Without a column the sheet shows it; the hidden native column must not mount it too.
                 content: fileInspector.supported ? workspaceInspector?.content : undefined,
                 visible: inspectorColumnTargetWidth > 0,

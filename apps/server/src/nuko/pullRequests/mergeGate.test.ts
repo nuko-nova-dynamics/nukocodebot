@@ -3,6 +3,7 @@ import { ProjectId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { describe } from "vite-plus/test";
 
+import mergePolicy from "../../../../../.github/nuko-merge.json" with { type: "json" };
 import { filterDiscoveredRepositories } from "../filterDiscoveredPullRequestRepos.ts";
 import * as ReadOutcome from "../readOutcome.ts";
 import {
@@ -13,7 +14,7 @@ import {
   parsePullRequestFiles,
   parsePullRequestQuery,
 } from "./github.ts";
-import { nukoMergeGate, nukoSensitiveArea } from "./mergeGate.ts";
+import { nukoMergeGate, nukoSensitiveArea, OWNER_ONLY_EFFECTS } from "./mergeGate.ts";
 import { large, lowRisk } from "./mergeGate.testkit.ts";
 import { setNukoOwner } from "../owner.ts";
 
@@ -41,7 +42,7 @@ describe("nukoMergeGate", () => {
     ["database schema", "apps/server/src/persistence/Migrations/042_add_column.ts"],
     ["database schema", "prisma/schema.prisma"],
     ["production config", ".github/workflows/deploy.yml"],
-    ["production config", ".github/nuko-merge.json"],
+    ["safety controls", ".github/nuko-merge.json"],
     ["production config", ".env.production"],
     ["production config", "apps/mobile/app.config.ts"],
   ])("sends a change to %s to Alex (%s)", (area, path) => {
@@ -52,6 +53,227 @@ describe("nukoMergeGate", () => {
     });
     expect(result.autoMerge).toBe(false);
     expect(result.sensitive).toEqual([{ path, area }]);
+  });
+
+  it.each([
+    "certs/signing.p12",
+    "src/server.pem",
+    "ios/AppStore.mobileprovision",
+    "android/release.KEYSTORE",
+    "android/upload.jks",
+    "certs/site.pfx",
+    "certs/AuthKey.p8",
+    "certs/site.crt",
+    "certs/site.cer",
+    "certs/site.der",
+    "src/server.ppk",
+    "src/id_ed25519",
+    "deploy-keys/id_rsa.bak",
+    "ssh/id_ecdsa_sk",
+    "ssh/id_rsa copy",
+    "ssh/id_ed25519 (1)",
+    "ssh/id_dsa~",
+    "docs/example.key",
+    "evals/nuko/science/refunds.test.ts",
+    "apps/server/src/nuko/botRules.ts",
+    ".github/nuko-merge.json",
+    ".github/workflows/deploy.yml",
+    ".github/actions/ci-changes/action.yml",
+    ".github/release.key",
+  ])("keeps %s with the owner on every job, also when it is moved", (path) => {
+    for (const taskGrant of [{ kind: "owner" }, { kind: "bugfix" }] as const)
+      for (const file of [{ path }, { path: "src/plain.ts", previousPath: path }])
+        expect(
+          nukoMergeGate({
+            ...lowRisk,
+            files: [{ ...file, additions: 1, deletions: 1 }],
+            changedFiles: 1,
+            taskGrant,
+          }).sensitive.map((held) => held.path),
+        ).toEqual([path]);
+  });
+
+  const job = {
+    ...lowRisk,
+    files: [
+      "src/refunds.ts",
+      "src/billing/stripeWebhook.ts",
+      "src/auth/login.ts",
+      "zones/acme.zone",
+      "vercel.json",
+      "infra/AuthGateway.cfg",
+      "db/migrations/0042_notes.sql",
+    ].map((path) => ({ path, additions: 1, deletions: 1 })),
+    changedFiles: 7,
+    taskGrant: { kind: "owner" } as const,
+  };
+
+  it("lets sign-in, billing, giving, DNS, settings, deploys and databases merge in an approved job", () => {
+    expect(nukoMergeGate(job)).toEqual({
+      autoMerge: true,
+      reasons: [],
+      sensitive: [],
+      released: [
+        "money or giving",
+        "billing",
+        "auth",
+        "DNS",
+        "production config",
+        "database schema",
+      ],
+    });
+  });
+
+  it.each(job.files.map(({ path }) => path))("holds %s outside an approved job", (path) => {
+    const files = [{ path, additions: 1, deletions: 1 }];
+    for (const kind of ["chief", "bugfix", "unrequested", undefined] as const)
+      expect(
+        nukoMergeGate({
+          ...lowRisk,
+          files,
+          changedFiles: 1,
+          taskGrant: kind === undefined ? undefined : { kind },
+        }).sensitive.map((held) => held.path),
+      ).toEqual([path]);
+  });
+
+  it.each(OWNER_ONLY_EFFECTS)(
+    "sends a change that %s to the owner, also in an approved job",
+    (effect) => {
+      for (const change of [job, lowRisk])
+        for (const ownerOnlyEffects of [[effect], ["none", effect]] as const) {
+          const held = nukoMergeGate({ ...change, ownerOnlyEffects });
+          expect(held.reasons).toEqual([
+            `The Bot says it ${effect.replaceAll("_", " ")}, so Alex decides.`,
+          ]);
+          expect(held.toFix).toBeUndefined();
+        }
+    },
+  );
+
+  it("asks for the statement in every approved job, and never reads silence as none", () => {
+    for (const ownerOnlyEffects of [undefined, []])
+      for (const files of [job.files, lowRisk.files]) {
+        const unsaid = nukoMergeGate({
+          ...job,
+          files,
+          changedFiles: files.length,
+          ownerOnlyEffects,
+        });
+        expect(unsaid.autoMerge).toBe(false);
+        expect(unsaid.toFix).toEqual(unsaid.reasons);
+      }
+    expect(nukoMergeGate({ ...lowRisk, ownerOnlyEffects: undefined }).autoMerge).toBe(true);
+  });
+
+  it.each([
+    ["comment_only", true, true],
+    ["additive", true, false],
+    ["additive_money", true, false],
+    ["unsafe", false, false],
+    [undefined, false, false],
+  ] as const)("reads a convex schema change that is %s", (convexSchemaSafety, inJob, outside) => {
+    const schema = {
+      ...lowRisk,
+      files: [{ path: "convex/schema.ts", additions: 3, deletions: 0 }],
+      changedFiles: 1,
+      convexSchemaSafety,
+    };
+    expect(nukoMergeGate({ ...schema, taskGrant: { kind: "owner" } }).autoMerge).toBe(inJob);
+    expect(nukoMergeGate({ ...schema, taskGrant: { kind: "bugfix" } }).autoMerge).toBe(outside);
+  });
+
+  it.each([
+    ["no known grant", { taskGrant: undefined }],
+    ["only the chief's grant", { taskGrant: { kind: "chief" } }],
+    ["only the bug-fix grant", { taskGrant: { kind: "bugfix" } }],
+    ["work nobody asked for", { taskGrant: { kind: "unrequested" } }],
+    ["the owner's hold", { taskGrant: { kind: "withheld" } }],
+    ["no Codex approval", { codexApproved: false }],
+    ["another commit reviewed", { reviewedSha: "e".repeat(40) }],
+    ["a red check", { checks: [{ name: "Test", outcome: "FAILURE" }] }],
+    ["no proof", { proof: { checks: [], screenshots: [] } }],
+    ["files GitHub did not list", { changedFiles: 8 }],
+  ] as const)("still holds sensitive work with %s", (_, change) => {
+    expect(nukoMergeGate({ ...job, ...change }).autoMerge).toBe(false);
+  });
+
+  it("does not count a test or a TLA+ model as money or auth, only what it was renamed from", () => {
+    const models = [
+      "convex/giving/donorAccess.test.ts",
+      "src/auth/login.spec.tsx",
+      "src/billing/stripeWebhook.test.ts",
+      "docs/specs/RefundLogin.tla",
+      "docs/formal/gift/LoginRetry.cfg",
+    ].map((path) => ({ path, additions: 1, deletions: 0 }));
+    expect(nukoMergeGate({ ...lowRisk, files: models, changedFiles: 5 })).toEqual({
+      autoMerge: true,
+      reasons: [],
+      sensitive: [],
+    });
+    const renamed = { ...models[1]!, previousPath: "src/auth/login.ts" };
+    expect(nukoMergeGate({ ...lowRisk, files: [renamed], changedFiles: 1 }).sensitive).toEqual([
+      { path: "src/auth/login.ts", area: "auth" },
+    ]);
+  });
+
+  it("lets a public SSH key through", () => {
+    for (const path of ["ssh/id_ed25519.pub", "ssh/id_rsa_work.pub"])
+      expect(
+        nukoMergeGate({
+          ...lowRisk,
+          files: [{ path, additions: 1, deletions: 1 }],
+          changedFiles: 1,
+        }).sensitive,
+        path,
+      ).toEqual([]);
+  });
+
+  it("names both areas of a file moved from one to another", () => {
+    const files = [
+      { path: "src/refunds.ts", previousPath: "src/auth/login.ts", additions: 1, deletions: 1 },
+    ];
+    expect(nukoMergeGate({ ...lowRisk, files, changedFiles: 1 }).sensitive).toEqual([
+      { path: "src/refunds.ts", area: "money or giving" },
+      { path: "src/auth/login.ts", area: "auth" },
+    ]);
+  });
+
+  it("says that a hold inside an approved job is the owner's decision, not an error", () => {
+    const held = nukoMergeGate({
+      ...lowRisk,
+      files: [{ path: "certs/site.pem", additions: 1, deletions: 0 }],
+      changedFiles: 1,
+      taskGrant: { kind: "owner" },
+    });
+    expect(held.reasons).toEqual([
+      "It touches keys: certs/site.pem. Alex's yes to the job does not cover these files, so he decides. This is not an error: do not look for a way around it.",
+    ]);
+    expect(held.toFix).toBeUndefined();
+  });
+
+  it("names what the Bot can fix apart from what only Alex decides", () => {
+    const held = nukoMergeGate({
+      ...lowRisk,
+      openBlockers: 1,
+      checks: [
+        { name: "PR checks", outcome: "SUCCESS" },
+        { name: "Lint", outcome: "FAILURE" },
+        { name: "Release approval", outcome: "ACTION_REQUIRED" },
+      ],
+      files: [...lowRisk.files, { path: "src/auth/login.ts", additions: 1, deletions: 1 }],
+      changedFiles: 3,
+      proof: { ...lowRisk.proof, screenshots: [] },
+    });
+    expect(held.toFix).toEqual([
+      "1 blocker finding(s) are still open.",
+      "Checks not passed: Lint (failure).",
+      "It changes what people see, but the proof has no screenshot or recording.",
+    ]);
+    expect(held.reasons.filter((reason) => !held.toFix?.includes(reason))).toEqual([
+      "Checks not passed: Release approval (action_required).",
+      "It touches auth: src/auth/login.ts.",
+    ]);
   });
 
   it("waits for Alex on an open blocker, a missing approval, red checks or a conflict", () => {
@@ -181,6 +403,73 @@ describe("nukoMergeGate", () => {
         }).autoMerge,
       ).toBe(true);
     }
+  });
+
+  const serverChange = {
+    ...lowRisk,
+    files: [{ path: "apps/server/src/reports/weekly.ts", additions: 9, deletions: 2 }],
+    changedFiles: 1,
+    localChecksPolicy: ReadOutcome.present(parseMergePolicy(JSON.stringify(mergePolicy))!),
+    proof: {
+      ...lowRisk.proof,
+      checks: ["vp run --filter t3 build", "vp run nuko:startup-check"].map((name) => ({
+        name,
+        result: "passed" as const,
+      })),
+    },
+  };
+  const suite = { name: "nuko/regression-suite", outcome: "SUCCESS" };
+
+  it("lets a pull request merge on GitHub's own tests, with no local test run", () => {
+    expect(
+      nukoMergeGate({ ...serverChange, checks: [suite, { name: "Check", outcome: "SUCCESS" }] }),
+    ).toMatchObject({ autoMerge: true, reasons: [] });
+  });
+
+  it.each([
+    ["missing", []],
+    ["pending", ["IN_PROGRESS"]],
+    ["failure", ["FAILURE"]],
+    ["skipped", ["SKIPPED"]],
+    ["cancelled", ["SUCCESS", "CANCELLED"]],
+  ])("holds a merge while GitHub's tests are %s on the head", (state, outcomes) => {
+    const checks = [suite, ...outcomes.map((outcome) => ({ name: "Check", outcome }))];
+    const { autoMerge, reasons } = nukoMergeGate({ ...serverChange, checks });
+    expect(autoMerge).toBe(false);
+    expect(reasons).toContain(
+      `A required status has not passed on 3f2a9c1d0e4b: Check is ${state}.`,
+    );
+  });
+
+  it("does not count GitHub's tests from before the pull request changed its base", () => {
+    const read = (retargeted: ReadonlyArray<object>, runAt: string) => {
+      const run = (name: string) => ({
+        __typename: "CheckRun",
+        name,
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        checkSuite: { createdAt: runAt },
+      });
+      const contexts = { nodes: [run("Check"), run("nuko/regression-suite")] };
+      const pullRequest = {
+        timelineItems: { nodes: retargeted },
+        commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] },
+      };
+      const { checks, baseChangedAt } = parsePullRequestQuery(
+        JSON.stringify({ data: { repository: { pullRequest } } }),
+      );
+      return nukoMergeGate({
+        ...serverChange,
+        checks,
+        ...(baseChangedAt === undefined ? {} : { baseChangedAt }),
+      });
+    };
+    const moved = [{ createdAt: "2026-12-22T09:00:00Z" }];
+    const stale = read(moved, "2026-12-22T08:59:00Z");
+    expect(stale.autoMerge).toBe(false);
+    expect(stale.reasons.join(" ")).toContain("Check is from before the base branch changed");
+    expect(read(moved, "2026-12-22T09:01:00Z").autoMerge).toBe(true);
+    expect(read([], "2026-12-22T08:59:00Z").autoMerge).toBe(true);
   });
 
   it("checks both ends of a rename, so a migration moved out of its folder still counts", () => {

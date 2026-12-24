@@ -14,15 +14,6 @@ interface ActivityState {
 // One entry per window: a thread pop-out is its own window with its own focus.
 const states = new WeakMap<Window, ActivityState>();
 
-// Thread pop-outs share this renderer and mirror the main document's root attributes.
-const audibleSources = new Set<string | HTMLAudioElement>();
-
-export function setMediaAudible(source: string | HTMLAudioElement, audible: boolean) {
-  if (audible) audibleSources.add(source);
-  else audibleSources.delete(source);
-  document.documentElement.toggleAttribute("data-audible", audibleSources.size > 0);
-}
-
 function readActivity(view: Window, previous: DocumentActivity): DocumentActivity {
   const visible = view.document.visibilityState === "visible";
   const focused = view.document.hasFocus();
@@ -84,15 +75,16 @@ export function subscribeDocumentActivity(listener: () => void, view?: Window): 
  * focus coming back from an iframe, or an alt-tab whose blur was missed, still
  * counts as a return.
  */
-export function subscribeDocumentReturn(listener: () => void): () => void {
+export function subscribeDocumentReturn(listener: () => void, view?: Window): () => void {
   if (typeof document === "undefined") return () => {};
+  const target = view ?? window; // nuko: a pop-out's own window, as the functions above take
   const handleVisibilityChange = () => {
-    if (document.visibilityState === "visible") listener();
+    if (target.document.visibilityState === "visible") listener();
   };
-  window.addEventListener("focus", listener);
-  document.addEventListener("visibilitychange", handleVisibilityChange);
+  target.addEventListener("focus", listener);
+  target.document.addEventListener("visibilitychange", handleVisibilityChange);
   return () => {
-    window.removeEventListener("focus", listener);
-    document.removeEventListener("visibilitychange", handleVisibilityChange);
+    target.removeEventListener("focus", listener);
+    target.document.removeEventListener("visibilitychange", handleVisibilityChange);
   };
 }

@@ -16,7 +16,7 @@ import { Button } from "../../components/ui/Button";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
 import { useNowMinuteMs } from "../../lib/clock";
-import { relativeTime } from "../../lib/time";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { readThreadShell } from "../../state/entities";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -173,9 +173,13 @@ export function NukoBotOpenWorkSection(props: {
   const row = (item: NukoOpenWorkItem) => {
     const description = [
       state(item),
-      relativeTime(item.changedAt, now, message),
+      formatCompactRelativeTime(item.changedAt, message, now),
       item.state === "closed" ? item.reason : item.machine,
-      listed(item) ? gt({ context: "open work moved to Needs you" })`On your list` : null,
+      listed(item)
+        ? gt({
+            context: "open work ended long ago and the Bot has not reported it",
+          })`Report overdue`
+        : null,
     ]
       .filter(Boolean)
       .join(" · ");

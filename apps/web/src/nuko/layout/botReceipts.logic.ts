@@ -1,4 +1,4 @@
-import { getQuestionAnswerText } from "@t3tools/client-runtime/work-log/user-input";
+import { getQuestionAnswerText } from "@t3tools/shared/questionAnswers";
 import type {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2UserInputQuestion,

@@ -22,6 +22,7 @@ import IconArrowDownCircle from "@tabler/icons-react-native/IconArrowDownCircle"
 import IconArrowRightCircle from "@tabler/icons-react-native/IconArrowRightCircle";
 import IconArrowUp from "@tabler/icons-react-native/IconArrowUp";
 import IconArrowUpCircle from "@tabler/icons-react-native/IconArrowUpCircle";
+import IconArrowUpLeft from "@tabler/icons-react-native/IconArrowUpLeft";
 import IconArrowUpRight from "@tabler/icons-react-native/IconArrowUpRight";
 import IconArrowUpRightCircle from "@tabler/icons-react-native/IconArrowUpRightCircle";
 import IconArrowsLeftRight from "@tabler/icons-react-native/IconArrowsLeftRight";
@@ -115,6 +116,7 @@ import IconPencil from "@tabler/icons-react-native/IconPencil";
 import IconPlug from "@tabler/icons-react-native/IconPlug";
 import IconPhoto from "@tabler/icons-react-native/IconPhoto";
 import IconPin from "@tabler/icons-react-native/IconPin";
+import IconPinFilled from "@tabler/icons-react-native/IconPinFilled"; // nuko:
 import IconPinnedOff from "@tabler/icons-react-native/IconPinnedOff";
 import IconPlayerPause from "@tabler/icons-react-native/IconPlayerPause";
 import IconPlayerPauseFilled from "@tabler/icons-react-native/IconPlayerPauseFilled";
@@ -187,6 +189,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "arrow.turn.left.up": IconArrowBackUp,
   "arrow.up": IconArrowUp,
   "arrow.up.circle": IconArrowUpCircle,
+  "arrow.up.left": IconArrowUpLeft,
   "arrow.up.left.and.arrow.down.right": IconArrowsDiagonal2,
   "arrow.down.right.and.arrow.up.left": IconArrowsMinimize,
   "arrow.up.right": IconArrowUpRight,
@@ -257,6 +260,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   keyboard: IconKeyboard,
   laptopcomputer: IconDeviceLaptop,
   link: IconLink,
+  lock: IconLock,
   "list.number": IconListNumbers,
   "list.bullet.indent": IconListTree,
   "line.3.horizontal": IconMenu2,
@@ -281,6 +285,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "person.badge.plus": IconUserPlus,
   photo: IconPhoto,
   pin: IconPin,
+  "pin.fill": IconPinFilled, // nuko:
   "pin.slash": IconPinnedOff,
   play: IconPlayerPlay,
   "play.fill": IconPlayerPlayFilled,

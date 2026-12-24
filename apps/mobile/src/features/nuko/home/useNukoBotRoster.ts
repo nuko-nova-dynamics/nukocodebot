@@ -14,6 +14,14 @@ import {
   nukoSetBotHidden,
   nukoSetSectionCollapsed,
 } from "@t3tools/client-runtime/nuko/bot-roster";
+import { nukoBotTreeOf } from "@t3tools/client-runtime/nuko/bot-chain";
+import {
+  nukoHomeOf,
+  nukoMoveTeam,
+  type NukoTeamRoster,
+} from "@t3tools/client-runtime/nuko/bot-teams";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
@@ -34,7 +42,15 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import type { HomeBotRow } from "../../bots/homeBots";
 import { useThreadListActions } from "../../home/useThreadListActions";
 import { botChatEnvironment } from "../botChat/botChatState";
-import { nukoLayoutStamp, nukoMoveBotToGroup, nukoSectionOf, nukoShownLayout } from "./botRoster";
+import { useNukoLayout } from "../layout/nukoLayout";
+import {
+  nukoLayoutStamp,
+  nukoMoveBotToGroup,
+  nukoMoveTeamToGroup,
+  nukoPhoneTeams,
+  nukoSectionOf,
+  nukoShownLayout,
+} from "./botRoster";
 
 /** Each server's copy of the layout, for the machines in `key`, a JSON array of ids. */
 const serverLayoutsAtom = Atom.family((key: string) => {
@@ -130,10 +146,13 @@ export interface NukoSectionMenu {
   readonly move: (sectionId: string, besideId: string) => void;
   /** Its Bots go back to the list outside any section. */
   readonly remove: (sectionId: string) => void;
+  readonly create: (name: string) => void;
 }
 
 export interface NukoBotRosterView {
   readonly roster: NukoRoster<HomeBotRow>;
+  readonly teams: NukoTeamRoster<HomeBotRow> | null;
+  readonly lead: HomeBotRow | null;
   readonly menu: NukoRosterMenu;
   readonly setCollapsed: ((sectionId: string, collapsed: boolean) => void) | null;
   readonly sectionMenu: NukoSectionMenu | null;
@@ -149,6 +168,39 @@ const sortPinnedRows = (rows: ReadonlyArray<HomeBotRow>) => {
   });
 };
 
+function useShownLayout() {
+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  const environmentsKey = JSON.stringify([...enabledEnvironmentIds(catalog)].sort());
+  const servers = useAtomValue(serverLayoutsAtom(environmentsKey));
+  const local = useAtomValue(localLayoutAtom);
+  return { environmentsKey, layout: nukoShownLayout(nukoNewestSidebarLayout(servers), local) };
+}
+
+export function useNukoBotOrder(
+  bots: ReadonlyArray<EnvironmentThreadShell>,
+): ReadonlyArray<string> {
+  const { layout } = useShownLayout();
+  const keyOf = (bot: EnvironmentThreadShell) =>
+    scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id));
+  const { lead, teams } = nukoPhoneTeams({
+    tree: nukoBotTreeOf(bots),
+    layout,
+    keyOf,
+    isChief: (bot) => bot.botConfig?.chief === true,
+    isPinned: (bot) => bot.pinnedAt != null,
+    sortPinned: sortPinnedThreadsByOrderKey,
+  });
+  return [
+    ...(lead === null ? [] : [keyOf(lead)]),
+    ...[
+      ...teams.pinned,
+      ...teams.sections.flatMap((section) => section.entries),
+      ...teams.unassigned,
+      ...teams.hidden,
+    ].map((entry) => entry.key),
+  ];
+}
+
 /**
  * The Bot roster as the owner arranged it on any of his machines, and the edits a long press makes.
  * Every machine keeps a copy of the layout, so an edit goes to each of them.
@@ -157,12 +209,9 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
   const m = useMessages();
   const registry = useContext(RegistryContext);
   // Every machine this phone uses keeps a copy; one still listing its Bots may hold the newest.
-  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
-  const environmentsKey = JSON.stringify([...enabledEnvironmentIds(catalog)].sort());
-  const servers = useAtomValue(serverLayoutsAtom(environmentsKey));
+  const { environmentsKey, layout } = useShownLayout();
   const writable = useAtomValue(writableAtom(environmentsKey));
   const ready = useAtomValue(layoutsReadyAtom(environmentsKey));
-  const local = useAtomValue(localLayoutAtom);
   const answered = useAtomValue(answeredCopiesAtom(environmentsKey));
   // A server that missed an edit while away gets the newest layout when it answers again, so a
   // client that reaches only that server sees the owner's arrangement too.
@@ -186,14 +235,18 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
       ).then(() => healing.delete(attempt));
     });
   }, [answered, writable, environmentsKey, registry]);
-  const layout = nukoShownLayout(nukoNewestSidebarLayout(servers), local);
-  const roster = nukoArrangeRoster({
+  const groups = useNukoLayout().layout === "conversations";
+  const arrangement = {
     tree: rows.map((row) => ({ bot: row, depth: row.nuko?.depth ?? 0 })),
     layout,
-    keyOf: (row) => row.key,
-    isPinned: (row) => row.bot.pinnedAt != null,
+    keyOf: (row: HomeBotRow) => row.key,
+    isPinned: (row: HomeBotRow) => row.bot.pinnedAt != null,
     sortPinned: sortPinnedRows,
-  });
+  };
+  const { lead, teams } = groups
+    ? nukoPhoneTeams({ ...arrangement, isChief: (row) => row.bot.botConfig?.chief === true })
+    : { lead: null, teams: null };
+  const roster = teams ?? nukoArrangeRoster(arrangement);
   const setLayout = useAtomCommand(botChatEnvironment.setSidebarLayout, { reportFailure: false });
   const { pinThread, unpinThread } = useThreadListActions();
 
@@ -214,7 +267,11 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
   });
 
   const move = useStableCallback((row: HomeBotRow, to: NukoRosterGroup) => {
-    const next = nukoMoveBotToGroup({ layout, roster, key: row.key, to, now: new Date() });
+    const place = { layout, key: row.key, to, now: new Date() };
+    const next =
+      teams === null
+        ? nukoMoveBotToGroup({ ...place, roster })
+        : nukoMoveTeamToGroup({ ...place, teams });
     void write(next, m(msg("Could not move the Bot"))).then((moved) => {
       // A pinned Bot would stay in the pinned row, so moving it unpins it.
       if (moved && row.bot.pinnedAt != null) void unpinThread(row.bot);
@@ -243,14 +300,29 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
     const stamp = nukoLayoutStamp(new Date(), layout);
     const id = newSectionId();
     // One save makes the section with the Bot in it, so a failed save leaves no empty section.
-    const next = nukoMoveBot(
-      nukoCreateSection(layout ?? nukoEmptySidebarLayout(stamp), { id, name }, stamp),
-      { key: row.key, to: { kind: "section", id }, index: 0, shown: [] },
-      stamp,
-    );
+    const made = nukoCreateSection(layout ?? nukoEmptySidebarLayout(stamp), { id, name }, stamp);
+    const to = { kind: "section", id } as const;
+    const next =
+      teams === null
+        ? nukoMoveBot(made, { key: row.key, to, index: 0, shown: [] }, stamp)
+        : nukoMoveTeam(made, teams, { key: row.key, to, beside: null }, stamp);
     void write(next, m(msg("Could not move the Bot"))).then((moved) => {
       if (moved && row.bot.pinnedAt != null) void unpinThread(row.bot);
     });
+  });
+
+  const createSection = useStableCallback((typed: string) => {
+    const name = nukoSectionName(typed);
+    if (name === null) return;
+    const stamp = nukoLayoutStamp(new Date(), layout);
+    void write(
+      nukoCreateSection(
+        layout ?? nukoEmptySidebarLayout(stamp),
+        { id: newSectionId(), name },
+        stamp,
+      ),
+      m(msg("Could not make the group")),
+    );
   });
 
   const renameSection = useStableCallback((sectionId: string, typed: string) => {
@@ -259,7 +331,7 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
     const stamp = nukoLayoutStamp(new Date(), layout);
     void write(
       nukoRenameSection(layout, sectionId, name, stamp),
-      m(msg("Could not rename the section")),
+      groups ? m(msg("Could not rename the group")) : m(msg("Could not rename the section")),
     );
   });
 
@@ -269,13 +341,21 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
     const index = (id: string) => layout.sections.findIndex((section) => section.id === id);
     const stamp = nukoLayoutStamp(new Date(), layout);
     const next = nukoMoveSection(layout, sectionId, index(besideId) - index(sectionId), stamp);
-    if (next !== layout) void write(next, m(msg("Could not move the section")));
+    if (next !== layout) {
+      void write(
+        next,
+        groups ? m(msg("Could not move the group")) : m(msg("Could not move the section")),
+      );
+    }
   });
 
   const removeSection = useStableCallback((sectionId: string) => {
     if (layout === null) return;
     const stamp = nukoLayoutStamp(new Date(), layout);
-    void write(nukoDeleteSection(layout, sectionId, stamp), m(msg("Could not delete the section")));
+    void write(
+      nukoDeleteSection(layout, sectionId, stamp),
+      groups ? m(msg("Could not delete the group")) : m(msg("Could not delete the section")),
+    );
   });
 
   const setCollapsed = useStableCallback((sectionId: string, collapsed: boolean) => {
@@ -283,18 +363,21 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
     const stamp = nukoLayoutStamp(new Date(), layout);
     void write(
       nukoSetSectionCollapsed(layout, sectionId, collapsed, stamp),
-      m(msg("Could not change the section")),
+      groups ? m(msg("Could not change the group")) : m(msg("Could not change the section")),
     );
   });
 
   const canWrite = writable.length > 0 && ready;
   return {
     roster,
+    teams,
+    lead,
     menu: {
       sections: canWrite
         ? (layout?.sections ?? []).map((section) => ({ id: section.id, name: section.name }))
         : [],
-      sectionOf: (row) => nukoSectionOf(layout, row.key),
+      sectionOf: (row) =>
+        teams === null ? nukoSectionOf(layout, row.key) : nukoHomeOf(teams, row.key),
       canEdit: canWrite,
       isHidden: (row) => layout?.hidden.includes(row.key) === true,
       hide,
@@ -306,7 +389,12 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
     },
     setCollapsed: canWrite ? setCollapsed : null,
     sectionMenu: canWrite
-      ? { rename: renameSection, move: moveSection, remove: removeSection }
+      ? {
+          rename: renameSection,
+          move: moveSection,
+          remove: removeSection,
+          create: createSection,
+        }
       : null,
   };
 }

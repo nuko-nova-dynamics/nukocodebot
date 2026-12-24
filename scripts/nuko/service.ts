@@ -19,6 +19,7 @@ import {
   stopWaitingForBuildHost,
   assertCatchUpAgentIdle,
   assertRemote,
+  atomicJson,
   build,
   checked,
   databasePath,
@@ -43,6 +44,7 @@ import {
   returnRequest,
   run,
   requestWatch,
+  waitingRequestTarget,
   worktree,
   upgradeProbe,
   waitForIdle,
@@ -245,6 +247,170 @@ function refreshJobs(build: string, note: (message: string) => void) {
   }
 }
 
+const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
+const switchFile = NodePath.join(root, "update", "switch.json");
+type Switching = { kept: boolean; restoreUnconfirmed: boolean };
+type Release = { at: string; clearCompleted: boolean };
+
+async function restartOn(
+  candidate: string,
+  from: string | undefined,
+  older: string | undefined,
+  release: Release,
+  step: (name: string) => void,
+  switching: Switching,
+) {
+  const originalRuntime = NodeFS.existsSync(stateFile)
+    ? runtimeIdentity(json<unknown>(stateFile))
+    : undefined;
+  const beforeRollback = new Set([originalRuntime]);
+  if (from) atomicJson(switchFile, { from, to: candidate, older: older ?? null, release });
+  pointLink(current, candidate);
+  switching.kept = true;
+  try {
+    if (sandbox === undefined) {
+      if (action === "install") placeJobs(candidate);
+      activate(true);
+      await ready(
+        root,
+        (state) => {
+          if (state.port !== nukoPort) return false;
+          const identity = runtimeIdentity(state);
+          // Record candidates observed before the endpoint check, even if it is not ready.
+          beforeRollback.add(identity);
+          return identity !== undefined && identity !== originalRuntime;
+        },
+        { port: nukoPort },
+      );
+    }
+  } catch (error) {
+    if (from) {
+      try {
+        pointLink(current, from);
+        switching.kept = false;
+        NodeFS.rmSync(switchFile, { force: true });
+        // A candidate may publish after its last poll. Snapshot the record before restarting
+        // so an HTTP response from that generation cannot confirm the rollback.
+        try {
+          beforeRollback.add(runtimeIdentity(json<unknown>(stateFile)));
+        } catch {
+          // A missing or unreadable file must not prevent a rollback restart.
+        }
+        activate(true);
+        await ready(
+          root,
+          (state) => {
+            const identity = runtimeIdentity(state);
+            return (
+              state.port === nukoPort && identity !== undefined && !beforeRollback.has(identity)
+            );
+          },
+          { port: nukoPort },
+        );
+      } catch {
+        switching.restoreUnconfirmed = true;
+        // This reason is copied into the maintenance notice. Do not attach command output.
+        step("Restore the previous Nuko build");
+        throw new Error("The update failed, and the previous build was not confirmed ready.");
+      }
+    } else {
+      if (platform === "win32" && !sandbox) windowsTask("Remove");
+      NodeFS.unlinkSync(current);
+      switching.kept = false;
+    }
+    throw error;
+  }
+}
+
+function settleSwitch(from: string | undefined, older: string | undefined, release: Release) {
+  NodeFS.writeFileSync(releaseFile(root), `${release.at}\n`, { mode: 0o600 });
+  if (release.clearCompleted)
+    NodeFS.rmSync(NodePath.join(root, "update", "completed.json"), { force: true });
+  if (from) pointLink(previous, from);
+  if (older && older !== from && NodeFS.existsSync(older)) removeWorktree(repo, older);
+  NodeFS.rmSync(switchFile, { force: true });
+}
+
+function cleanUpSwitch(candidate: string, switching: Switching, note: (message: string) => void) {
+  const cleanup = (perform: () => void, failure: string) => {
+    try {
+      perform();
+    } catch (error) {
+      if (!switching.restoreUnconfirmed) throw error;
+      // Keep the unconfirmed rollback as the outcome; this extra fault is local-only.
+      try {
+        note(failure);
+      } catch {
+        // A failed log write must not replace the rollback outcome either.
+      }
+    }
+  };
+  if (action === "update")
+    cleanup(() => resumeLaunches(root), "Could not resume launches after the unconfirmed restore.");
+  if (!switching.kept)
+    cleanup(
+      () => removeWorktree(repo, candidate),
+      "Could not remove the candidate build after the unconfirmed restore.",
+    );
+}
+
+async function finishInterruptedSwitch(
+  step: (name: string) => void,
+  note: (message: string) => void,
+) {
+  if (!NodeFS.existsSync(switchFile)) return;
+  const { from, to, older, release } = json<{
+    from: string;
+    to: string;
+    older: string | null;
+    release: Release;
+  }>(switchFile);
+  const builds = NodePath.join(root, "builds");
+  if ([from, to, older ?? NodePath.join(builds, "-")].some((b) => NodePath.dirname(b) !== builds))
+    throw new Error("update/switch.json must name builds under the Nuko home.");
+  const installed = existingBuild(root, "current");
+  if (installed !== to) {
+    if (NodeFS.existsSync(to)) removeWorktree(repo, to);
+    NodeFS.rmSync(switchFile, { force: true });
+    return;
+  }
+  step("Confirm Nuko started on the installed build");
+  if (sandbox === undefined) {
+    const switchedAt = NodeFS.lstatSync(current).mtimeMs;
+    try {
+      await ready(
+        root,
+        (state) => state.port === nukoPort && Date.parse(state.startedAt) >= switchedAt,
+        { port: nukoPort },
+      );
+    } catch {
+      note("The last update stopped before Nuko was confirmed ready on its build.");
+      const switching = { kept: true, restoreUnconfirmed: false };
+      try {
+        await waitForIdle(root, step, {
+          requested: () =>
+            request !== undefined ||
+            pinned !== undefined ||
+            waitingRequestTarget(root) !== undefined,
+          poll: () => {
+            if (request !== undefined || pinned !== undefined) return;
+            const waiting = waitingRequestTarget(root);
+            if (waiting === undefined) return;
+            note(`Giving way to the update request for ${waiting}.`);
+            throw new Skip("An update request is waiting for this switch.");
+          },
+        });
+        step("Restarting Nuko on the new build");
+        await restartOn(to, from, older ?? undefined, release, step, switching);
+      } finally {
+        cleanUpSwitch(to, switching, note);
+      }
+    }
+  }
+  settleSwitch(from, older ?? undefined, release);
+  note(`Confirmed the switch to ${NodePath.basename(to)} that the last update started.`);
+}
+
 if (platform !== "darwin" && platform !== "linux" && platform !== "win32")
   throw new Error("Nuko user services support macOS, Linux, and Windows.");
 if (platform === "win32" && options.values["catch-up"])
@@ -289,6 +455,7 @@ await job(
     if (action === "update" && installed && !dryRun && !sandbox) refreshServerUnit(installed, note);
     // A wait from when build hosts were set must not carry over to when they are set again.
     if (buildHosts().length === 0 && !dryRun) stopWaitingForBuildHost(root);
+    if (action === "update" && !dryRun) await finishInterruptedSwitch(step, note);
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
@@ -376,8 +543,7 @@ await job(
     verifyUpdate(repo, commit, tips, readAcceptance(repo, root).record?.upstream ?? firstAccepted);
     if (action === "update" && !request && !pinned) once(commit);
     const candidate = worktree(repo, NodePath.join(root, "builds"), commit);
-    let keep = false;
-    let restoreUnconfirmed = false;
+    const switching = { kept: false, restoreUnconfirmed: false };
     try {
       const hosts = buildHosts();
       // An older updater installed this build's scripts without files it added; install them
@@ -455,76 +621,16 @@ await job(
         if (moment === "quiet time")
           note("Restarting at the quiet time while threads run; the server continues what it can.");
       }
-      const releasedBefore = lastRelease(root);
-      step("Restarting Nuko on the new build");
-      const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
-      const originalRuntime = NodeFS.existsSync(stateFile)
-        ? runtimeIdentity(json<unknown>(stateFile))
-        : undefined;
-      const beforeRollback = new Set([originalRuntime]);
-      pointLink(current, candidate);
-      keep = true;
-      try {
-        if (sandbox === undefined) {
-          if (action === "install") placeJobs(candidate);
-          activate(true);
-          await ready(
-            root,
-            (state) => {
-              if (state.port !== nukoPort) return false;
-              const identity = runtimeIdentity(state);
-              // Record candidates observed before the endpoint check, even if it is not ready.
-              beforeRollback.add(identity);
-              return identity !== undefined && identity !== originalRuntime;
-            },
-            { port: nukoPort },
-          );
-        }
-      } catch (error) {
-        if (active) {
-          try {
-            pointLink(current, active);
-            keep = false;
-            // A candidate may publish after its last poll. Snapshot the record before restarting
-            // so an HTTP response from that generation cannot confirm the rollback.
-            try {
-              beforeRollback.add(runtimeIdentity(json<unknown>(stateFile)));
-            } catch {
-              // A missing or unreadable file must not prevent a rollback restart.
-            }
-            activate(true);
-            await ready(
-              root,
-              (state) => {
-                const identity = runtimeIdentity(state);
-                return (
-                  state.port === nukoPort && identity !== undefined && !beforeRollback.has(identity)
-                );
-              },
-              { port: nukoPort },
-            );
-          } catch {
-            restoreUnconfirmed = true;
-            // This reason is copied into the maintenance notice. Do not attach command output.
-            step("Restore the previous Nuko build");
-            throw new Error("The update failed, and the previous build was not confirmed ready.");
-          }
-        } else {
-          if (platform === "win32" && !sandbox) windowsTask("Remove");
-          NodeFS.unlinkSync(current);
-          keep = false;
-        }
-        throw error;
-      }
       // An earlier commit installed on the way to the tip is not a release. The next scheduled
       // run continues to the tip: it keeps the release time from before (a host without a
       // record reads the time `current` changed), and forgets a tip it failed to install today.
-      const released = commit === tip ? new Date() : (releasedBefore ?? new Date(0));
-      NodeFS.writeFileSync(releaseFile(root), `${released.toISOString()}\n`, { mode: 0o600 });
-      if (commit !== tip)
-        NodeFS.rmSync(NodePath.join(root, "update", "completed.json"), { force: true });
-      if (active) pointLink(previous, active);
-      if (older && older !== active) removeWorktree(repo, older);
+      const release = {
+        at: (commit === tip ? new Date() : (lastRelease(root) ?? new Date(0))).toISOString(),
+        clearCompleted: commit !== tip,
+      };
+      step("Restarting Nuko on the new build");
+      await restartOn(candidate, active, older, release, step, switching);
+      settleSwitch(active, older, release);
       if (action === "install" && options.values["catch-up"] && !sandbox)
         await installCatchUpRoutine(repo, root);
       if (action === "update" || sandbox) {
@@ -539,29 +645,7 @@ await job(
       }
       note(`Active build ${commit}`);
     } finally {
-      const cleanup = (perform: () => void, failure: string) => {
-        try {
-          perform();
-        } catch (error) {
-          if (!restoreUnconfirmed) throw error;
-          // Keep the unconfirmed rollback as the outcome; this extra fault is local-only.
-          try {
-            note(failure);
-          } catch {
-            // A failed log write must not replace the rollback outcome either.
-          }
-        }
-      };
-      if (action === "update")
-        cleanup(
-          () => resumeLaunches(root),
-          "Could not resume launches after the unconfirmed restore.",
-        );
-      if (!keep)
-        cleanup(
-          () => removeWorktree(repo, candidate),
-          "Could not remove the candidate build after the unconfirmed restore.",
-        );
+      cleanUpSwitch(candidate, switching, note);
     }
   },
   {

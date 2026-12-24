@@ -1,10 +1,12 @@
 Run `~/.nuko/maintenance/catch-up.ts prepare` with the Node version pinned in `package.json`, and run `verify` and `publish` the same way. That installed copy matches the running Nuko build. Use the reported worktree for all edits.
 
+`prepare` also continues a merge an earlier agent left tonight. When its JSON says `"verified":true`, that merge already passed `verify` as it stands: go on with `review`.
+
 Run every command in the foreground and wait for it to finish before you reply. Your reply ends this run, and a run that ends before `publish` finishes is recorded as failed.
 
 Resolve any paths using `docs/nuko/CATCHING-UP.md` in that worktree. Keep Nuko-owned Bot files, both sides' shared behavior, and every migration ID and name. Never edit a translation catalog (`apps/*/src/i18n/translations/*.json`) by hand: `prepare` merges catalogs by key and `verify` regenerates them. If a catalog is still unresolved, take upstream main's version with `git checkout --theirs -- <file>`. Stage resolutions and run `verify`. If `publish` says Nuko main moved and left unresolved paths, resolve them the same way, then run `verify` and `publish` again.
 
-This host runs every Bot. Never run an install (`vp i`, `pnpm install`), `check:changed`, `vp test` or Vitest, a build, or a full suite on it, not even one test file: one such run took this host and every Bot down. `verify` sends them away: the build hosts in `NUKO_BUILD_HOSTS` regenerate the merge, and the Mac or instabox boxes run the checks. A full suite for a pushed commit runs on the build hosts.
+This host runs every Bot. Never run an install (`vp i`, `pnpm install`), `check:changed`, `vp test` or Vitest, a build, or a full suite on it, not even one test file: one such run took this host and every Bot down. `verify` sends them away: the build hosts in `NUKO_BUILD_HOSTS` regenerate the merge, and the Mac or instabox boxes run the checks.
 
 If verification fails, fix the cause in the worktree and verify again, at most three more times. Read the cause in `verify`'s output, which ends with the failed step and the end of its log, and in the full logs of the last runs under `~/.nuko/test-shards/runs/`. Never edit a check, a test list, or the verdict to get a pass. Do not change files outside the worktree.
 
@@ -17,4 +19,6 @@ After `verify` passes, run `review`. It prints JSON naming the verified commit, 
 
 `publish` refuses while a listed path has no recorded review of its current contents, or the review left a blocker open. A change to a listed path after the review, including your own fix, `verify`, or a newer Nuko main that `publish` merges, needs a new round on the new verified commit and a new record. If no round is left for that, do not publish: leave the merge in the worktree and report the open findings.
 
-Run `publish` only after verification passes. Never push by hand. Report any reported Bot paths to the owner. On other successful runs, end your reply with `NOTHING TO REPORT` on its own line. End the same way when `prepare` finds nothing to merge or says this cycle's catch-up already finished, and when the script skips because another thread is active, another maintenance job is running, or no build host, Mac or box can take the work: the catch-up timer tries again within 30 minutes. If you cannot finish, leave main alone and report the failed step and what you need.
+Run `publish` only after verification passes. Never push by hand. Report any reported Bot paths to the owner. On other successful runs, end your reply with `NOTHING TO REPORT` on its own line. End the same way when `prepare` finds nothing to merge or says this cycle's catch-up already finished, and when the script skips because another thread is active, another maintenance job is running, or no build host, Mac or box can take the work. If you cannot finish, leave main alone and report the failed step and what you need.
+
+Either way the catch-up timer continues this merge every 30 minutes until 7:00 AM, for up to 6 tries: it runs the failed step again without an agent, and starts an agent when that step passes or fails for another cause. The next night starts a new merge. Never tell the owner to restart the catch-up or edit its files.

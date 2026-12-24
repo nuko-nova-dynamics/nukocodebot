@@ -1,4 +1,5 @@
 import {
+  botChatRunIds,
   EnvironmentId,
   MessageId,
   nukoBotGroupKey,
@@ -8,9 +9,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { TimelineEntry } from "../../session-logic";
+import { deriveTimelineEntriesFromVisibleTurnItems, type TimelineEntry } from "../../session-logic";
 import { computeStableMessagesTimelineRows } from "../chat/MessagesTimeline.logic";
 import {
   BOT_TIMELINE_WINDOW_SIZE,
@@ -360,6 +362,300 @@ describe("deriveBotTimelineRows", () => {
     expect(rows[1]).toMatchObject({ kind: "work", groupedEntries: [{ id: "tool-missing" }] });
   });
 
+  it("#178 keeps a mixed-origin wake's progress text out of the status line", () => {
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.kind !== "message") throw new Error("expected a message");
+    const timelineEntries = [
+      { ...wake, message: { ...wake.message, createdBy: "agent" as const } },
+      message("checking", "assistant", 1, "Checking the mail routine's inbox first."),
+      work("mail-check", 2, { itemType: "command_execution", toolLifecycleStatus: "completed" }),
+    ];
+    const presence = (finalAnswerOnlyRunIds: ReadonlySet<string>) =>
+      presenceOf(
+        deriveBotTimelineRows(
+          { timelineEntries, ...running },
+          null,
+          new Set([runId]),
+          undefined,
+          undefined,
+          false,
+          undefined,
+          false,
+          false,
+          undefined,
+          finalAnswerOnlyRunIds,
+        ),
+      )?.presence;
+    expect(presence(new Set())).toEqual({
+      kind: "working",
+      action: "Checking the mail routine's inbox first.",
+    });
+    expect(presence(new Set([runId]))).toEqual({ kind: "idle" });
+  });
+
+  describe("#178 a question card the Bot asked during a mixed-origin wake", () => {
+    const answerRun = RunId.make("turn-answer");
+    const reply = (
+      id: string,
+      second: number,
+      phase: "commentary" | "final_answer",
+      run = runId,
+    ): TimelineEntry => {
+      const entry = message(id, "assistant", second, id, run);
+      return {
+        ...entry,
+        projectedItem: {
+          item: { type: "assistant_message", runId: run, status: "completed", phase },
+        },
+      } as TimelineEntry;
+    };
+    const card = (answeredSecond: number) =>
+      work("q-card", 2, {
+        projectedItem: {
+          item: {
+            type: "user_input_request",
+            id: "q-card",
+            status: "completed",
+            runId,
+            requestId: "req-2",
+            responseMode: "message",
+            questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
+            completedAt: DateTime.makeUnsafe(at(answeredSecond)),
+          },
+        } as never,
+      });
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.kind !== "message") throw new Error("expected a message");
+    const wakeStart = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
+    const shownIds = (timelineEntries: TimelineEntry[], chatRuns: ReadonlySet<string>) =>
+      chatRows(
+        { timelineEntries, isWorking: false },
+        null,
+        chatRuns,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        false,
+        undefined,
+        new Set([runId]),
+      ).map((row) => row.id);
+
+    it("keeps the wake's commentary hidden when the answer started a later turn", () => {
+      const answer = message("async-answer:req-2", "user", 6, "Vanguard", answerRun);
+      if (answer.kind !== "message") throw new Error("expected a message");
+      const ids = shownIds(
+        [
+          wakeStart,
+          reply("checking", 1, "commentary"),
+          card(6),
+          reply("final", 3, "final_answer"),
+          reply("noting", 4, "commentary"),
+          { ...answer, message: { ...answer.message, createdBy: "user" } },
+          reply("answer-reply", 7, "final_answer", answerRun),
+        ],
+        new Set([runId, answerRun]),
+      );
+      expect(ids).toContain("final");
+      expect(ids).toContain("answer-reply");
+      expect(ids).not.toContain("checking");
+      expect(ids).not.toContain("noting");
+    });
+
+    it("joins the wake where the answer reached it, not at the card", () => {
+      const ids = shownIds(
+        [
+          wakeStart,
+          reply("checking", 1, "commentary"),
+          card(5),
+          reply("final", 3, "final_answer"),
+          reply("noting", 4, "commentary"),
+          reply("after-answer", 6, "commentary"),
+        ],
+        new Set([runId]),
+      );
+      expect(ids).toContain("after-answer");
+      expect(ids).not.toContain("checking");
+      expect(ids).not.toContain("noting");
+      expect(
+        shownIds(
+          [
+            wakeStart,
+            reply("checking", 1, "commentary"),
+            card(9),
+            reply("noting", 4, "commentary"),
+          ],
+          new Set([runId]),
+        ),
+      ).not.toContain("noting");
+    });
+  });
+
+  it("#184 keeps a mixed-origin wake private while the answer to its question card waits in the queue", () => {
+    const queuedRun = RunId.make("turn-queued");
+    const record = (id: string, second: number, fields: object) => ({
+      position: second,
+      visibility: "local" as const,
+      sourceThreadId: ThreadId.make("bot"),
+      sourceItemId: id,
+      item: {
+        id,
+        threadId: ThreadId.make("bot"),
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: second,
+        status: "completed",
+        title: null,
+        startedAt: DateTime.makeUnsafe(at(second)),
+        completedAt: DateTime.makeUnsafe(at(second)),
+        updatedAt: DateTime.makeUnsafe(at(second)),
+        ...fields,
+      },
+    });
+    const reply = (id: string, second: number) =>
+      record(id, second, {
+        type: "assistant_message",
+        messageId: id,
+        text: `Progress ${id}`,
+        phase: "commentary",
+        streaming: false,
+      });
+    const card = record("q-card", 2, {
+      type: "user_input_request",
+      requestId: "req-2",
+      questions: [],
+      responseMode: "message",
+      questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
+      completedAt: DateTime.makeUnsafe(at(3)),
+    });
+    const answer = (queued: boolean) =>
+      record("answer", 3, {
+        type: "user_message",
+        messageId: "async-answer:req-2",
+        text: "Vanguard",
+        createdBy: "user",
+        creationSource: "server",
+        attachments: [],
+        ...(queued
+          ? { runId: queuedRun, inputIntent: "queued_turn", status: "pending" }
+          : { inputIntent: "steer" }),
+      });
+    const rows = (queued: boolean) =>
+      deriveBotTimelineRows(
+        {
+          timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+            visibleTurnItems: [
+              record("wake", 0, {
+                type: "user_message",
+                messageId: "wake",
+                text: "Commands finished",
+                createdBy: "agent",
+                creationSource: "server",
+                inputIntent: "turn_start",
+                attachments: [],
+              }),
+              reply("checking", 1),
+              card,
+              answer(queued),
+              reply("noting", 4),
+            ] as never,
+            optimisticMessages: [],
+          }),
+          ...running,
+        },
+        null,
+        new Set([runId]),
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        false,
+        undefined,
+        new Set([runId]),
+      );
+    const queued = rows(true);
+    expect(presenceOf(queued)?.presence).toEqual({ kind: "idle" });
+    expect(queued.map((row) => row.id)).not.toContain("noting");
+    expect(presenceOf(rows(false))?.presence).toEqual({
+      kind: "working",
+      action: "Progress noting",
+    });
+  });
+
+  it.each([true, false])(
+    "#245 shows what the Bot said when delegated work ended (question card: %s)",
+    (asks) => {
+      const ended = RunId.make("turn-ended");
+      const start = (id: string, run: RunId, createdBy: "user" | "agent") => {
+        const entry = message(id, "user", 0, id, run);
+        if (entry.kind !== "message") throw new Error("expected a message");
+        return {
+          ...entry,
+          message: {
+            ...entry.message,
+            createdBy,
+            creationSource: createdBy === "user" ? "web" : "server",
+          } as const,
+        };
+      };
+      const shownWhen = (startedBy: "user" | "agent") => {
+        const nukoVisibility = startedBy === "user" ? ("owner" as const) : ("private" as const);
+        const entries = [
+          start("ask", runId, startedBy),
+          message("handed-off", "assistant", 1),
+          start("task-ended", ended, "agent"),
+          ...(asks
+            ? [
+                work("card", 3, {
+                  runId: ended,
+                  projectedItem: {
+                    item: {
+                      type: "dynamic_tool",
+                      status: "completed",
+                      runId: ended,
+                      toolName: "mcp__t3-code__t3_bot_ask",
+                      output: {
+                        nukoChat: {
+                          kind: "question",
+                          questionId: "q-book",
+                          question: "Book it?",
+                          options: [{ label: "Yes" }, { label: "No" }],
+                        },
+                      },
+                    },
+                  } as never,
+                }),
+              ]
+            : []),
+          message("result", "assistant", 4, "The Palm is cheaper.", ended),
+        ];
+        return chatRows(
+          { timelineEntries: entries, isWorking: false },
+          null,
+          botChatRunIds({
+            messages: [
+              { id: "ask", role: "user", runId, createdBy: startedBy },
+              { id: "task-ended", role: "user", runId: ended, createdBy: "agent" },
+            ],
+            runs: [
+              { id: runId, nukoVisibility },
+              { id: ended, nukoVisibility },
+            ],
+          }),
+        ).map((row) => row.id);
+      };
+      const card = asks ? ["card"] : [];
+      expect(shownWhen("user")).toEqual(["ask", "handed-off", ...card, "result"]);
+      expect(shownWhen("agent")).toEqual(card);
+    },
+  );
+
   it("tracks unloaded vs loaded turn starts across chatRunIds, steers, wake notifications, and ordinals", () => {
     const chatRuns = new Set([runId]);
     const pagedEntries = [work("read-thread", 1, {}), message("reply", "assistant", 2)];
@@ -472,7 +768,7 @@ describe("deriveBotTimelineRows", () => {
         } as never,
       });
 
-    const rows = chatRows({
+    const input = {
       timelineEntries: [
         message("setup", "user", 0),
         message("ask", "user", 0, "Check instabox", askRun),
@@ -512,7 +808,8 @@ describe("deriveBotTimelineRows", () => {
         message("reply-unanchored", "assistant", 10, "Noted.", unanchoredRun),
       ],
       isWorking: false,
-    });
+    };
+    const rows = chatRows(input);
 
     expect(rows.map((row) => row.id)).toEqual([
       "ask",
@@ -524,6 +821,22 @@ describe("deriveBotTimelineRows", () => {
       "nuko-question-answer:q-above-page",
       "reply-unanchored",
     ]);
+
+    const botsFirst = deriveBotTimelineRows(
+      input,
+      null,
+      undefined,
+      new Set(["q-above-page"]),
+      undefined,
+      false,
+      undefined,
+      false,
+      true,
+    ).map((row) => row.id);
+    expect(botsFirst).toContain("nuko-question-answer:q-free");
+    expect(botsFirst).toContain("nuko-question-answer:q-above-page");
+    expect(botsFirst).toContain("nuko-question-answer:q-opt:1");
+    expect(botsFirst).not.toContain("nuko-question-answer:q-opt");
 
     // A folded card answer that carries a modelSwitch divider stays divider-only so the divider survives.
     const switchedAnswer = message(

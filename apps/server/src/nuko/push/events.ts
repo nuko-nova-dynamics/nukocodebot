@@ -17,6 +17,7 @@ import {
   type NukoInterruptionLevel,
   type NukoNotifyKind,
   nukoNotifyDecision,
+  type NukoOpenWorkOutcome,
   type NukoQuietHours,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RuntimeRequest,
@@ -56,6 +57,14 @@ import {
 const PUSH_LIFETIME_MS = 5 * 60_000;
 const RECENT_ITEMS_LIMIT = 4_096;
 const GRACE_TIMERS_LIMIT = 1_024;
+
+const OPEN_WORK_ENDED: Record<NukoOpenWorkOutcome, string> = {
+  completed: "finished",
+  failed: "failed",
+  interrupted: "was interrupted",
+  cancelled: "was cancelled",
+  unreadable: "can't be read",
+};
 
 interface NukoPushRouting {
   readonly nukoPush: 1;
@@ -139,7 +148,7 @@ type Candidate =
       readonly questionId: string;
       readonly at: string;
     }
-  // nuko: a Bot's work that went on the owner's list unreported; it travels as a `message`.
+  // nuko: a Bot's work that went on the owner's list unreported; it travels as a list-only `message`.
   | {
       readonly type: "openWork";
       readonly threadId: ThreadId;
@@ -425,12 +434,13 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
           entry.listedAt === candidate.at,
       );
       if (item === undefined) return null;
-      // The Bot's message setting decides, and opening it opens the Bot's chat.
+      // Work that ended unreported is bookkeeping, not news: it goes on the list without an alert.
       return {
         bot: thread,
         threadId: thread.id,
         kind: "message",
-        text: `${item.title} finished, not reported`,
+        listOnly: true,
+        text: `${item.title} ${item.outcome === undefined ? "ended" : OPEN_WORK_ENDED[item.outcome]}, not reported`,
       };
     }
     if (candidate.type === "question") {

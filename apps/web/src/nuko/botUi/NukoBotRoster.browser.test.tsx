@@ -88,6 +88,7 @@ function pointer(type: string, values: PointerEventInit = {}) {
 function Harness(props: {
   readonly roster: NukoRoster<EnvironmentThreadShell>;
   readonly canEdit?: boolean;
+  readonly speaking?: ReadonlySet<string>;
   readonly onDrop: (refs: ReadonlyArray<ThreadContextDropRef>) => void;
 }) {
   const dropRef = useRef<HTMLDivElement | null>(null);
@@ -101,6 +102,7 @@ function Harness(props: {
         <NukoBotRoster
           roster={props.roster}
           canEdit={props.canEdit ?? true}
+          {...(props.speaking === undefined ? {} : { speaking: props.speaking })}
           render={{
             // Unwrapped names keep row heights, and so the drag geometry, the same in every font.
             bot: (entry) => (
@@ -143,6 +145,26 @@ async function releaseAt(point: { x: number; y: number }) {
 }
 
 describe("NukoBotRoster thread context drag", () => {
+  it("shows a Bot that asks in its own place, even in a folded section or among the hidden", async () => {
+    const [ada, bo, cy, di] = ["Ada", "Bo", "Cy", "Di"].map((name) =>
+      makeEntry(makeBot(name.toLowerCase(), name)),
+    );
+    const roster = {
+      pinned: [],
+      sections: [{ id: "work", name: "Work", collapsed: true, entries: [ada!, bo!] }],
+      unassigned: [cy!],
+      hidden: [di!],
+    };
+    const names = () =>
+      [...document.querySelectorAll("li button")].map((button) => button.textContent);
+    await using screen = await render(<Harness roster={roster} onDrop={() => undefined} />);
+    expect(names()).toEqual(["Cy"]);
+    await screen.rerender(
+      <Harness roster={roster} speaking={new Set([bo!.key, di!.key])} onDrop={() => undefined} />,
+    );
+    expect(names()).toEqual(["Bo", "Cy", "Di"]);
+  });
+
   it("drops the same ScopedThreadRef payload as a thread row for a Bot row", async () => {
     mocks.pinThread.mockReset();
     mocks.reorderPinnedThread.mockReset();

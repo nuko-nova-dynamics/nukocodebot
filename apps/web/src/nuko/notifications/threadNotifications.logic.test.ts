@@ -29,6 +29,14 @@ describe("nukoPresentsWith", () => {
     expect(presents(worker, bot(), "input")).toBe(false);
   });
 
+  it("leaves a worker's finished run to its Bot, while its failure still notifies", () => {
+    const finished = (owner: NotifyThread) =>
+      nukoPresentsWith(worker, () => owner, "completion", "ready", noon);
+    expect(finished(bot())).toBe(false);
+    expect(presents(worker, bot(), "failed")).toBe(true);
+    expect(finished(bot({ archivedAt: "2026-11-28T16:00:00.000Z" }))).toBe(true);
+  });
+
   it("treats an archived Bot as gone, so its worker's requests notify as before", () => {
     const archived = bot({ archivedAt: "2026-11-28T16:00:00.000Z" });
     expect(presents(worker, archived, "approval")).toBe(true);

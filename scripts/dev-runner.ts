@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
 import { resolveGitWorktreePath, resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -307,6 +308,7 @@ interface CreateDevRunnerEnvInput {
   readonly host: string | undefined;
   readonly port: number | undefined;
   readonly devUrl: URL | undefined;
+  readonly memory?: boolean | undefined; // nuko:
 }
 
 export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(function* ({
@@ -321,6 +323,7 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   host,
   port,
   devUrl,
+  memory, // nuko:
 }: CreateDevRunnerEnvInput): Effect.fn.Return<NodeJS.ProcessEnv, never, Path.Path> {
   const serverPort = port ?? BASE_SERVER_PORT + serverOffset;
   const webPort = BASE_WEB_PORT + webOffset;
@@ -357,8 +360,18 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   delete output.T3_BOOT_SERVICE_UNIT;
 
   // Each worktree has its own state, so a dev server would count as a new
-  // install of the developer's real accounts. Set it explicitly to opt in.
-  output.T3CODE_TELEMETRY_ENABLED = baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
+  // install of the developer's real accounts. Set it or T3CODE_TELEMETRY_TIER to opt in.
+  if (!baseEnv.T3CODE_TELEMETRY_TIER?.trim()) {
+    output.T3CODE_TELEMETRY_ENABLED = baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
+  }
+
+  if (memory === true) {
+    // nuko:
+    output.T3CODE_DEV_MEMORY = "1";
+  } else {
+    delete output.T3CODE_DEV_MEMORY;
+    dropMemoryEnv(output);
+  }
 
   if (!isDesktopMode) {
     output.T3CODE_PORT = String(serverPort);
@@ -571,7 +584,7 @@ export const findFirstAvailableOffset = Effect.fn("dev-runner.findFirstAvailable
 interface ResolveModePortOffsetsInput<R = NetService.NetService> {
   readonly mode: DevMode;
   readonly startOffset: number;
-  readonly hasExplicitServerPort: boolean;
+  readonly explicitServerPort: number | undefined;
   readonly hasExplicitDevUrl: boolean;
   readonly checkPortAvailability?: PortAvailabilityCheck<R>;
 }
@@ -581,7 +594,7 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
 >({
   mode,
   startOffset,
-  hasExplicitServerPort,
+  explicitServerPort,
   hasExplicitDevUrl,
   checkPortAvailability,
 }: ResolveModePortOffsetsInput<R>): Effect.fn.Return<
@@ -607,7 +620,7 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
   }
 
   if (mode === "dev:server") {
-    if (hasExplicitServerPort) {
+    if (explicitServerPort !== undefined) {
       return { serverOffset: startOffset, webOffset: startOffset };
     }
 
@@ -622,9 +635,11 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
 
   const sharedOffset = yield* findFirstAvailableOffset({
     startOffset,
-    requireServerPort: !hasExplicitServerPort,
+    requireServerPort: explicitServerPort === undefined,
     requireWebPort: !hasExplicitDevUrl,
-    checkPortAvailability: checkPort,
+    // Both ports can still be free while probing, before the backend binds.
+    checkPortAvailability: (port, role) =>
+      role === "web" && port === explicitServerPort ? Effect.succeed(false) : checkPort(port, role),
   });
 
   return { serverOffset: sharedOffset, webOffset: sharedOffset };
@@ -768,6 +783,7 @@ interface DevRunnerCliInput {
   readonly share: boolean;
   readonly seed?: boolean | undefined;
   readonly built: boolean;
+  readonly memory?: boolean | undefined; // nuko:
   readonly memoryLimitGb?: number | undefined;
   readonly runArgs: ReadonlyArray<string>;
 }
@@ -808,7 +824,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   const { serverOffset, webOffset } = yield* resolveModePortOffsets({
     mode: input.mode,
     startOffset: offset,
-    hasExplicitServerPort: input.port !== undefined,
+    explicitServerPort: input.port,
     hasExplicitDevUrl: input.devUrl !== undefined,
     checkPortAvailability: makeDefaultCheckPortAvailability(input.host),
   });
@@ -837,6 +853,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     host: input.host,
     port: input.port,
     devUrl: input.devUrl,
+    memory: input.memory, // nuko:
   });
 
   const selectionSuffix =
@@ -1084,6 +1101,13 @@ const devRunnerCli = Command.make("dev-runner", {
       "With --share: serve a production web build from the backend instead of the Vite dev server. Rebuilds on change, no HMR, much smaller remote loads.",
     ),
     Flag.withDefault(false),
+  ),
+  memory: Flag.Boolean("memory").pipe(
+    // nuko:
+    Flag.withDescription(
+      "Keep inherited NUKO_HINDSIGHT_*, NUKO_HONCHO_* and NUKO_GRAPHITI_* settings (equivalent to T3CODE_DEV_MEMORY=1). Off by default so dev chats never reach live memory; point those variables at a stand-in before enabling.",
+    ),
+    Flag.withFallbackConfig(optionalBooleanConfig("T3CODE_DEV_MEMORY")),
   ),
   memoryLimitGb: Flag.Int("memory-limit-gb").pipe(
     Flag.withSchema(NonNegativeInt),

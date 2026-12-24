@@ -49,6 +49,7 @@ const run = (
     readonly answer?: (
       send: OrchestratorMcpThreadSendInput,
     ) => Effect.Effect<{ readonly delivery: string }, OrchestratorMcpFailure>;
+    readonly refusesSteer?: boolean;
   },
 ) => {
   const localSends: Array<OrchestratorMcpThreadSendInput> = [];
@@ -92,8 +93,13 @@ const run = (
         environmentId: EnvironmentId,
         params: unknown,
       ) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           forwarded.push({ tool: tool.name, environmentId, params });
+          if (input.refusesSteer === true && (params as { mode?: string }).mode === "steer")
+            return yield* new OrchestratorMcpFailure({
+              code: "thread_not_sendable",
+              message: `Thread ${macNico} has no running turn that can be steered.`,
+            });
           if (tool.name === "t3_bot_list")
             return {
               bots: (input.there ?? []).map((bot) => ({
@@ -120,7 +126,7 @@ const message = "Can the GPU box render the launch film tonight?";
 describe("t3_bot_message", () => {
   it.effect("sends a worker's message to a Bot that is not its own, by name", () => {
     const { provided, localSends, forwarded } = run(
-      { bot: "@nico", message },
+      { bot: "@nico", message, mode: "queue" },
       {
         here: [
           { threadId: acme, name: "Acme" },
@@ -132,7 +138,7 @@ describe("t3_bot_message", () => {
       const sent = yield* provided;
       assert.deepStrictEqual(
         localSends.map((send) => [send.threadId, send.message, send.mode]),
-        [[nico, message, "auto"]],
+        [[nico, message, "queue"]],
       );
       assert.deepStrictEqual(forwarded, []);
       assert.strictEqual(sent.bot, "Nico");
@@ -142,7 +148,7 @@ describe("t3_bot_message", () => {
 
   it.effect("reaches a Bot on a linked machine when this one has none by that name", () => {
     const { provided, localSends, forwarded } = run(
-      { bot: "Nico", message },
+      { bot: "Nico", message, mode: "steer" },
       {
         here: [{ threadId: acme, name: "Acme" }],
         there: [{ threadId: macNico, name: "Nico" }],
@@ -233,32 +239,25 @@ describe("t3_bot_message", () => {
     });
   });
 
-  it.effect("starts a turn for an idle Bot asked to steer", () => {
-    const { provided, localSends } = run(
+  it.effect("starts a turn for an idle Bot on an older machine that refuses a steer", () => {
+    const { provided, forwarded } = run(
       { bot: "Nico", message, mode: "steer", clientRequestId: "steer-1" },
-      {
-        here: [{ threadId: nico, name: "Nico" }],
-        answer: (send) =>
-          send.mode === "steer"
-            ? Effect.fail(
-                new OrchestratorMcpFailure({
-                  code: "thread_not_sendable",
-                  message: `Thread ${send.threadId} has no running turn that can be steered. Send with mode: "auto" or "queue" to start a new turn there.`,
-                }),
-              )
-            : Effect.succeed({ delivery: "started" }),
-      },
+      { here: [], there: [{ threadId: macNico, name: "Nico" }], refusesSteer: true },
     );
     return Effect.gen(function* () {
       const sent = yield* provided;
       assert.deepStrictEqual(
-        localSends.map((send) => [send.mode, send.clientRequestId]),
+        forwarded.slice(1).map(({ params }) => {
+          const { mode, clientRequestId } = params as OrchestratorMcpThreadSendInput;
+          return [mode, clientRequestId];
+        }),
         [
           ["steer", "steer-1"],
           ["queue", "steer-1"],
         ],
       );
       assert.strictEqual(sent.delivery, "started");
+      assert.match(sent.happened ?? "", /started a turn/u);
     });
   });
 

@@ -1,5 +1,6 @@
 import { nukoFitThreadReadToolDescription } from "../../../nuko/botThreadRead.ts"; // nuko:
 import { NUKO_THREAD_WAIT_DESCRIPTION } from "../../../nuko/threadWaitText.ts"; // nuko:
+import { NUKO_USER_ACTION_WAIT_RULE } from "@t3tools/shared/nuko/backgroundWait"; // nuko:
 import { nukoBoxLaunchSuccess } from "@t3tools/contracts"; // nuko:
 import {
   OrchestratorMcpCapabilitiesInput,
@@ -160,7 +161,9 @@ const BackgroundWaitTool = Tool.make("t3_background_wait", {
       Schema.isMaxLength(20),
     ),
     waiting: Schema.optional(Schema.Boolean),
-    needsUserAction: Schema.optional(Schema.Boolean),
+    needsUserAction: Schema.optional(
+      Schema.Boolean.annotate({ description: NUKO_USER_ACTION_WAIT_RULE }), // nuko:
+    ),
   }),
   success: Schema.Struct({
     matched: Schema.Array(Schema.String),
@@ -247,7 +250,7 @@ const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",
+    "Newest first by project or `allProjects`. `clientRequestId` finds your active launch (a miss may be in flight).",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
@@ -294,7 +297,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: read between tool calls. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. In your reply, name it as its `link` verbatim.",
+    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `steer`: now, for answers and fixes. `queue`: later turn, for new work. `restart`: stop, resend. A send to a finished child thread starts a new task; returns its `taskId`. In your reply, name it as its `link` verbatim.", // nuko:
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

@@ -307,6 +307,7 @@ const QUESTION_COLUMNS = [
   ["chief_review_bot_id", "TEXT"],
   ["chief_review_until", "TEXT"],
   ["escalated_at", "TEXT"],
+  ["delivered_at", "TEXT"],
 ] as const;
 
 /**
@@ -738,14 +739,17 @@ export const findQuestion = (sql: SqlClient.SqlClient, questionId: string) =>
 
 /** The answer messages that reached the Bot: each delivered card's current attempt. */
 export const deliveredAnswerMessageIds = (sql: SqlClient.SqlClient, bot: ThreadId) =>
-  sql<{ question_id: string; delivery_attempt: number }>`
-    SELECT question_id, delivery_attempt FROM nuko_bot_questions
+  sql<{ question_id: string; delivery_attempt: number; delivered_at: string | null }>`
+    SELECT question_id, delivery_attempt, delivered_at FROM nuko_bot_questions
     WHERE bot_thread_id = ${bot} AND status IN ('answered', 'shared') AND delivery = 'delivered'
   `.pipe(
     Effect.map(
-      (rows) =>
-        new Set<string>(
-          rows.map((row) => nukoQuestionAnswerMessageId(row.question_id, row.delivery_attempt)),
+      (rows): ReadonlyMap<string, string | null> =>
+        new Map(
+          rows.map((row) => [
+            nukoQuestionAnswerMessageId(row.question_id, row.delivery_attempt),
+            row.delivered_at,
+          ]),
         ),
     ),
   );
@@ -879,10 +883,12 @@ export const setDeliveryRow = (
     readonly attempt: number;
     readonly from: ReadonlyArray<QuestionDelivery>;
     readonly to: QuestionDelivery;
+    readonly at: string;
   },
 ) =>
   sql<{ question_id: string }>`
-    UPDATE nuko_bot_questions SET delivery = ${input.to}
+    UPDATE nuko_bot_questions SET delivery = ${input.to},
+      delivered_at = ${input.to === "delivered" ? input.at : null}
     WHERE question_id = ${input.questionId} AND delivery_attempt = ${input.attempt}
       AND ${sql.in("delivery", input.from)}
     RETURNING question_id

@@ -9,7 +9,12 @@ import { findAssistantCitationText } from "@t3tools/shared/assistantCitations";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { nukoPlainQuote, nukoReplyKind, nukoWholeMessageCitation } from "./bubbleMenu";
+import {
+  nukoBubbleMenuActions,
+  nukoPlainQuote,
+  nukoReplyKind,
+  nukoWholeMessageCitation,
+} from "./bubbleMenu";
 
 const isCitation = Schema.is(AssistantCitation);
 
@@ -18,6 +23,26 @@ const source = {
   threadId: ThreadId.make("thread-1"),
   messageId: MessageId.make("message-1"),
 };
+
+describe("the long-press menu", () => {
+  const reply = {
+    hasText: true,
+    canReply: true,
+    canSelect: true,
+    canReadAloud: false,
+    canFork: true,
+    hasSender: false,
+  };
+
+  it("keeps fork on a reply that is only an image or a file", () => {
+    expect(nukoBubbleMenuActions(reply)).toEqual(["reply", "copy", "select", "share", "fork"]);
+    expect(nukoBubbleMenuActions({ ...reply, hasText: false })).toEqual(["fork"]);
+  });
+
+  it("offers Read aloud when it is turned on, since the reply has no button row", () => {
+    expect(nukoBubbleMenuActions({ ...reply, canReadAloud: true })).toContain("read-aloud");
+  });
+});
 
 describe("how Reply quotes a message", () => {
   it("distinguishes citation, plain quote, and non-replyable messages", () => {

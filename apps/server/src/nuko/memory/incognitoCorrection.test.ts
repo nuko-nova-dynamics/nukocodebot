@@ -5,11 +5,9 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { activeRsiCompilerStore } from "../constitution/rsiCompiler.ts";
 import { setSettingsMachineNames } from "../machineNames.ts";
 import { swapNukoOwner } from "../owner.ts";
 import * as RsiService from "../rsi/RsiService.ts";
-import { readTelemetryWindowMetrics } from "../rsi/store.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import { resetServiceAccountMappingsCacheForTest } from "../serviceAccounts.ts";
 import * as BotMemory from "./BotMemory.ts";
@@ -22,7 +20,13 @@ import { clearRecentRecallsForTest, reconcileOwnerMemoryCorrection } from "./cor
 import { mirrorStructuredFactToKnowledge } from "./modalityRouter.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { TEST_KNOWN_MACHINES, TEST_SERVICE_ACCOUNTS_BODY } from "./serviceAccounts.testkit.ts";
-import { nukoPrepareSteerPrompt, nukoPrepareTurnPrompt } from "./turnMemory.ts";
+import {
+  nukoBeginDeferredSteerCommit,
+  nukoFinishDeferredSteerOffer,
+  nukoPrepareSteerPrompt,
+  nukoPrepareTurnPrompt,
+  nukoSettleSteerCommit,
+} from "./turnMemory.ts";
 
 const botId = ThreadId.make("bot-incognito-correction");
 const botConfig: ThreadBotConfig = { enabled: true, muteChildren: false };
@@ -77,9 +81,6 @@ it.live.each([
 );
 
 const rsi = RsiService.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
-const metrics = (db: SqlClient.SqlClient) =>
-  readTelemetryWindowMetrics(db, botId, { sinceIso: "1970-01-01T00:00:00.000Z" });
-
 it.effect("attaches the owner's confirmation even if the engine already has the Bot's note", () =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
@@ -111,82 +112,34 @@ it.effect("attaches the owner's confirmation even if the engine already has the 
   }).pipe(Effect.provide(rsi)),
 );
 
-it.effect("counts an accepted correction once without turning feedback into a standing rule", () =>
+it.effect("holds a steer that corrects a memory until it is read, and not other steers", () =>
   Effect.gen(function* () {
-    const db = yield* SqlClient.SqlClient;
-    const compiler = activeRsiCompilerStore();
-    const prior = compiler.correctionCount(botId, "no-unrequested-approvals");
-    const messages = [
-      "Use Meadow instead of Arctic for the reports.",
-      "You're using outdated information again.",
-      "I already asked you to have Pat rewrite the outline.",
-      "Why are you asking me again? I already approved the plan.",
-    ];
-    for (const [i, text] of messages.entries()) {
-      const message = ownerMessage(`correction-${i}`, text);
-      const turn = yield* nukoPrepareTurnPrompt(thread, false, message, [], text, undefined, db);
-      expect((yield* metrics(db)).corrections).toBe(i);
-      yield* turn.onTurnAccepted;
-      yield* turn.onTurnAccepted;
-    }
-    expect(yield* metrics(db)).toMatchObject({ corrections: messages.length, totalTurns: 0 });
-    expect(compiler.correctionCount(botId, "no-unrequested-approvals")).toBe(prior);
-    expect(yield* db`SELECT id FROM nuko_rsi_live_eval_cases WHERE bot_thread_id=${botId}`).toEqual(
-      [],
-    );
+    const prepare = (text: string) =>
+      nukoPrepareSteerPrompt(
+        { findThread: () => Effect.succeed(thread) },
+        botId,
+        ownerMessage(text, text),
+        text,
+      );
+    expect((yield* prepare("Use Meadow instead of Arctic.")).hasOwnerCorrection).toBe(true);
+    expect((yield* prepare("> Use Meadow instead of Arctic.")).hasOwnerCorrection).toBe(false);
+    expect((yield* prepare("I already approved the plan.")).hasOwnerCorrection).toBe(false);
   }).pipe(Effect.provide(rsi)),
 );
 
-it.effect(
-  "ignores quoted, automated and private feedback and defers steers until acknowledged",
-  () =>
-    Effect.gen(function* () {
-      const db = yield* SqlClient.SqlClient;
-      const text = "I already told you to use the other outline.";
-      const prepare = (id: string) =>
-        nukoPrepareSteerPrompt(
-          { findThread: () => Effect.succeed(thread) },
-          botId,
-          ownerMessage(id, text),
-          text,
-          db,
-        );
-      for (const message of [
-        ownerMessage("quote", `> ${text}`),
-        ownerMessage("status", "I already approved the plan."),
-        { ...ownerMessage("auto", text), creationSource: "server" as const },
-      ]) {
-        const turn = yield* nukoPrepareTurnPrompt(
-          thread,
-          false,
-          message,
-          [],
-          message.text,
-          undefined,
-          db,
-        );
-        yield* turn.onTurnAccepted;
-      }
-      const cancelled = yield* prepare("cancelled");
-      yield* cancelled.onSteerCancelled;
-      const accepted = yield* prepare("accepted");
-      expect(accepted.hasOwnerCorrection).toBe(true);
-      expect((yield* metrics(db)).corrections).toBe(0);
-      yield* accepted.onSteerAccepted;
-      expect((yield* metrics(db)).corrections).toBe(1);
-      const pending = yield* prepare("pending");
-      yield* addMemoryControlRule({ botThreadId: botId, mode: "incognito" });
-      yield* pending.onSteerAccepted;
-      const privateTurn = yield* nukoPrepareTurnPrompt(
-        thread,
-        false,
-        ownerMessage("private", text),
-        [],
-        text,
-        undefined,
-        db,
-      );
-      yield* privateTurn.onTurnAccepted;
-      expect((yield* metrics(db)).corrections).toBe(1);
-    }).pipe(Effect.provide(rsi)),
+it.effect("commits a held steer once the provider read it, and never a cancelled one", () =>
+  Effect.gen(function* () {
+    let commits = 0;
+    const commit = Effect.sync(() => void (commits += 1));
+    const offer = Effect.fnUntraced(function* (id: string, status: "completed" | "cancelled") {
+      const messageId = MessageId.make(id);
+      yield* nukoBeginDeferredSteerCommit(botId, messageId, commit);
+      yield* nukoFinishDeferredSteerOffer(botId, messageId);
+      yield* nukoSettleSteerCommit(botId, messageId, status);
+    });
+    yield* offer("steer-cancelled", "cancelled");
+    expect(commits).toBe(0);
+    yield* offer("steer-read", "completed");
+    expect(commits).toBe(1);
+  }),
 );

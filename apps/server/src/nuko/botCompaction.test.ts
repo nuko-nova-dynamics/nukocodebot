@@ -368,7 +368,7 @@ describe("Nuko Bot compaction", () => {
       run.status === "running" || run.status === "starting" || run.status === "preparing";
 
     // Idle with matching latestRun -> allowed.
-    expect(nukoShouldDropMaintenanceDispatch(flushCmd, base, isActive)).toBe(false);
+    expect(nukoShouldDropMaintenanceDispatch(flushCmd, base, isActive, NOW_MS)).toBe(false);
 
     // A queued or newer run landed since timer read projection -> dropped.
     const newerRun = {
@@ -382,6 +382,7 @@ describe("Nuko Bot compaction", () => {
         flushCmd,
         { ...base, runs: [...base.runs, newerRun] },
         isActive,
+        NOW_MS,
       ),
     ).toBe(true);
     expect(
@@ -392,6 +393,7 @@ describe("Nuko Bot compaction", () => {
           runs: [...base.runs, { ...newerRun, status: "running" as const }],
         },
         isActive,
+        NOW_MS,
       ),
     ).toBe(true);
   });

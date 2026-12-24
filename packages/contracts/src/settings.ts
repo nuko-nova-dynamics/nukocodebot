@@ -1,4 +1,14 @@
 import { ReadAloudPreference } from "./readAloud.ts";
+import {
+  DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD,
+  DEFAULT_NUKO_BOX_MAX_LIVE,
+  NukoBoxDailySpendStopUsd,
+  NukoBoxMaxLive,
+} from "./nuko/boxLimits.ts"; // nuko:
+import {
+  DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
+  NukoBotSkillListingBudgetFraction,
+} from "./nuko/skillListingBudget.ts"; // nuko:
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
   AuthOrchestrationOperateScope,
@@ -19,6 +29,7 @@ import {
   ForwardCompatibleNullable,
   CliArgsString,
   ForwardCompatibleOptional,
+  IsoDateTime,
   OmittedWhenNull,
   ProjectId,
   ThreadId,
@@ -341,6 +352,8 @@ export const DEFAULT_BROWSER_LINK_TARGET: BrowserLinkTarget = "system";
 export const SideThreadOpenTarget = Schema.Literals(["panel", "main"]);
 export type SideThreadOpenTarget = typeof SideThreadOpenTarget.Type;
 const DEFAULT_SIDE_THREAD_OPEN_TARGET: SideThreadOpenTarget = "panel";
+/** Where a click on a file link in the chat opens the file. */
+const FileLinkOpenTarget = Schema.Literals(["dialog", "panel"]);
 /**
  * What the address bar searches with when the input is not an address.
  * "custom" uses `browserCustomSearchUrl`, a template with `%s` for the query.
@@ -437,11 +450,47 @@ export const NukoLayout = Schema.Literals(["classic", "conversations"]);
 export type NukoLayout = typeof NukoLayout.Type;
 export const DEFAULT_NUKO_LAYOUT: NukoLayout = "classic";
 
+export const TelemetryTier = Schema.Literals(["off", "minimal", "full"]);
+export type TelemetryTier = typeof TelemetryTier.Type;
+export const isTelemetryTier = Schema.is(TelemetryTier);
+export const DEFAULT_TELEMETRY_TIER: TelemetryTier = "minimal";
+
+const TELEMETRY_TIER_RANK = { off: 0, minimal: 1, full: 2 } as const satisfies Record<
+  TelemetryTier,
+  number
+>;
+/** The tier that collects less. */
+export const lowerTelemetryTier = (a: TelemetryTier, b: TelemetryTier): TelemetryTier =>
+  TELEMETRY_TIER_RANK[a] <= TELEMETRY_TIER_RANK[b] ? a : b;
+export const isTelemetryTierBelow = (a: TelemetryTier, b: TelemetryTier): boolean =>
+  TELEMETRY_TIER_RANK[a] < TELEMETRY_TIER_RANK[b];
+
+/**
+ * A saved tier. A missing key is no choice, so it reads `off` (nuko: analytics is opt-in). A value this build cannot read may be a
+ * newer or hand-edited opt-out, so it decodes as `off`.
+ */
+const SavedTelemetryTier = Schema.Unknown.pipe(
+  Schema.decodeTo(
+    TelemetryTier,
+    SchemaTransformation.transform({
+      decode: (value): TelemetryTier => (isTelemetryTier(value) ? value : "off"),
+      encode: (tier) => tier,
+    }),
+  ),
+  Schema.withDecodingDefault(Effect.succeed("off" as const)), // nuko: analytics is opt-in.
+);
+
 export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
+  hostRequestNotificationsEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  notificationsOnlyWhenNeeded: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -548,6 +597,7 @@ export const ClientSettingsSchema = Schema.Struct({
   persistComposerContextStrip: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  sharedPanelWidth: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 
   favorites: ModelFavorites.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   providerModelPreferences: ProviderModelPreferences.pipe(
@@ -569,6 +619,9 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   sideThreadOpenTarget: SideThreadOpenTarget.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDE_THREAD_OPEN_TARGET)),
+  ),
+  fileLinkOpenTarget: FileLinkOpenTarget.pipe(
+    Schema.withDecodingDefault(Effect.succeed("dialog" as const)),
   ),
   proactivePanelsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showSkillsInSlashMenu: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -666,11 +719,24 @@ export const ClientSettingsSchema = Schema.Struct({
   snapShotFlash: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   snapShotAnimations: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   wordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  broadcastMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** This device's telemetry choice. Unreadable values decode as `off`, never as the default. */
+  telemetryTier: SavedTelemetryTier,
+  /** When the user made the choice, so a newer choice on a host is not lowered by an older one. */
+  telemetryTierUpdatedAt: Schema.optionalKey(IsoDateTime),
 });
 export type ClientSettings = typeof ClientSettingsSchema.Type;
+
+/** Labs toggles saved on the client. Full telemetry reports the names of those that are on. */
+export const CLIENT_LABS_SETTING_KEYS = [
+  "boringSidebarEnabled",
+  "boringSidebarMultilineRows",
+  "sidebarThreadGroupTint",
+  "threadPopoutWindowsEnabled",
+] as const satisfies ReadonlyArray<keyof ClientSettings>;
 export type ClientSettingsPatch = Partial<ClientSettings>;
 
 export const DEFAULT_CLIENT_SETTINGS: ClientSettings = Schema.decodeSync(ClientSettingsSchema)({});
@@ -1444,6 +1510,11 @@ export const StorageCleanupSettings = Schema.Struct({
   worktreeSettledAfterDays: SettledWorktreeRetentionDays.pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  // nuko: build caches in settled worktrees default on
+  worktreeBuildCachesAfterDays: SettledWorktreeRetentionDays.pipe(
+    Schema.withDecodingDefault(Effect.succeed(2)),
+  ),
+  worktreeBuildOutputs: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))), // nuko:
   worktreeOnMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   worktreeOnDelete: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   worktreeUnchanged: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1532,6 +1603,8 @@ export const ServerSettings = Schema.Struct({
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** macOS only, Labs beta: clone new worktrees from a cached checkout instead of writing every file. */
   fastWorktreeCheckout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Labs: deletes tool calls and reasoning of idle threads, and tool output from before a compaction. */
+  deleteOldToolCalls: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Server-maintained history keeps old worktrees eligible for cleanup and review diffs. */
   previousWorktreesDirectories: Schema.Array(TrimmedString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -1540,8 +1613,13 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
   ),
   agentFeedback: Schema.Struct({
-    mode: AgentFeedbackMode.pipe(Schema.withDecodingDefaultKey(Effect.succeed("off" as const))),
-  }).pipe(Schema.withDecodingDefault(Effect.succeed({ mode: "off" as const }))),
+    mode: AgentFeedbackMode.pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed("on-request" as const)),
+    ),
+  }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** This host's telemetry choice. Set it through `server.setTelemetryTier`, which checks locks. */
+  telemetryTier: SavedTelemetryTier,
+  telemetryTierUpdatedAt: Schema.optionalKey(IsoDateTime),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   autoUpdateProviders: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   continueThreadsAfterServerUpdate: Schema.Boolean.pipe(
@@ -1621,6 +1699,27 @@ export const ServerSettings = Schema.Struct({
   ),
   /** nuko: an install from before nukoOwner got the owner's service-accounts note once. */
   nukoLegacyInfraMigrated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  nukoBotSkillListingBudgetFraction: NukoBotSkillListingBudgetFraction.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION)),
+  ),
+  // nuko: worker box launch limits, kept in server settings.
+  nukoBoxMaxLive: NukoBoxMaxLive.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_BOX_MAX_LIVE)),
+  ),
+  nukoBoxDailySpendStopUsd: NukoBoxDailySpendStopUsd.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD)),
+  ),
+  /**
+   * nuko: a Bot's own worker that fixes a bug a client, user or Sentry reported may merge without
+   * the owner once it passes the merge gate. Off, such fixes wait for the owner's Yes like other
+   * work the owner did not ask for.
+   */
+  nukoBugFixAutoMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * nuko: the name of the Bot secret (1Password, NUKO_SECRETS_VAULT) that holds a Sidetone webhook
+   * URL wired to an on-call group. When set, a Bot's urgent `send_to_user` also pages that group.
+   */
+  nukoUrgentSidetoneSecret: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
@@ -1675,8 +1774,9 @@ export const ServerSettings = Schema.Struct({
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
-  /** Beta: agents reach HTTP MCP servers T3 signed in to through T3, which adds the sign-in. */
+  /** Labs: T3 handles HTTP sign-in and starts known Claude command servers on demand. */
   mcpGatewayEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  eagerMcpServers: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** MCP servers whose sign-in notice the user turned off; new threads no longer show it. */
   dismissedMcpSignIns: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -2131,6 +2231,54 @@ export const resolveProjectProviderInstanceEnabled = (
     : isUnconfiguredDefaultInstanceEnabled(instanceId);
 };
 
+/**
+ * A provider snapshot the connected server is actually running.
+ * `availability` is absent on snapshots from before that field existed.
+ */
+export interface ReportedProvider {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: string;
+  readonly enabled: boolean;
+  readonly installed: boolean;
+  readonly availability?: "available" | "unavailable" | undefined;
+  readonly auth: { readonly status: string };
+}
+
+/**
+ * This client retires the legacy Grok driver. An older server can still have it
+ * signed in and ready. That snapshot outranks the retirement.
+ */
+const reportedLegacyGrokStillRuns = (provider: ReportedProvider): boolean =>
+  provider.driver === "grok" &&
+  provider.enabled &&
+  provider.installed &&
+  provider.availability !== "unavailable" &&
+  // Older Grok drivers report "unknown" when the CLI authenticates through its own config.
+  provider.auth.status !== "unauthenticated";
+
+/** Settings enablement, except a live legacy Grok snapshot stays selectable. */
+export const resolveReportedProviderEnabled = (
+  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
+  projectId: ProjectId | null,
+  provider: ReportedProvider,
+): boolean => {
+  if (!reportedLegacyGrokStillRuns(provider)) {
+    return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
+  }
+  const override =
+    projectId === null
+      ? undefined
+      : settings.projectSettingsOverrides[projectId]?.providerInstances?.[provider.instanceId]
+          ?.enabled;
+  if (override !== undefined) return override;
+  const instance = Object.hasOwn(settings.providerInstances, provider.instanceId)
+    ? settings.providerInstances[provider.instanceId]
+    : undefined;
+  return (
+    instance?.enabled !== false && providerInstanceConfigEnabledFlag(instance?.config) !== false
+  );
+};
+
 /** The text generator a selection names, if any; it takes precedence over a provider instance. */
 export const textGeneratorForSelection = (
   settings: Pick<ServerSettings, "textGenerators">,
@@ -2315,6 +2463,8 @@ export const ServerSettingsPatch = Schema.Struct({
       worktreeKeepWhen: Schema.optionalKey(WorktreeKeepWhen),
       worktreeAfterDays: Schema.optionalKey(StorageRetentionDays),
       worktreeSettledAfterDays: Schema.optionalKey(SettledWorktreeRetentionDays),
+      worktreeBuildCachesAfterDays: Schema.optionalKey(SettledWorktreeRetentionDays), // nuko:
+      worktreeBuildOutputs: Schema.optionalKey(Schema.Boolean), // nuko:
       worktreeOnMerge: Schema.optionalKey(Schema.Boolean),
       worktreeOnDelete: Schema.optionalKey(Schema.Boolean),
       worktreeUnchanged: Schema.optionalKey(Schema.Boolean),
@@ -2324,6 +2474,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
+  deleteOldToolCalls: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   agentFeedback: Schema.optionalKey(Schema.Struct({ mode: AgentFeedbackMode })),
   nukoOwner: Schema.optionalKey(
@@ -2333,9 +2484,17 @@ export const ServerSettingsPatch = Schema.Struct({
       timeZone: Schema.optionalKey(Schema.UndefinedOr(NukoOwnerTimeZone)),
     }),
   ), // nuko:
+  telemetryTier: Schema.optionalKey(TelemetryTier),
+  telemetryTierUpdatedAt: Schema.optionalKey(IsoDateTime),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   nukoKnownMachines: Schema.optionalKey(Schema.Array(TrimmedString)), // nuko:
   autoUpdateProviders: Schema.optionalKey(Schema.Boolean),
+  nukoBotSkillListingBudgetFraction: Schema.optionalKey(NukoBotSkillListingBudgetFraction), // nuko:
+  // nuko: worker box launch limits, patched from owner settings.
+  nukoBoxMaxLive: Schema.optionalKey(NukoBoxMaxLive),
+  nukoBoxDailySpendStopUsd: Schema.optionalKey(NukoBoxDailySpendStopUsd),
+  nukoUrgentSidetoneSecret: Schema.optionalKey(TrimmedString),
+  nukoBugFixAutoMerge: Schema.optionalKey(Schema.Boolean), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
@@ -2407,6 +2566,10 @@ export const ServerSettingsPatch = Schema.Struct({
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
+  eagerMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
+  setMcpServerEager: Schema.optionalKey(
+    Schema.Struct({ name: Schema.String, eager: Schema.Boolean }),
+  ),
   dismissedMcpSignIns: Schema.optionalKey(Schema.Array(Schema.String)),
   disabledAgentMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
   setAgentMcpServerOff: Schema.optionalKey(
@@ -2505,10 +2668,15 @@ export const ServerSettingsPatch = Schema.Struct({
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
-/** Clients choose approvals through the request that offered them. Theme tools validate their defaults. */
+/**
+ * Clients choose approvals through the request that offered them. Theme tools validate their
+ * defaults. Only server.setTelemetryTier checks locks and clears the queue.
+ */
 export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
   Struct.omit([
     "rememberCodexMcpToolApproval",
+    "telemetryTier",
+    "telemetryTierUpdatedAt",
     "defaultTheme",
     "defaultThemeSetAt",
     "defaultAppearance",

@@ -299,6 +299,37 @@ export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function*
   );
   yield* recoverAbandonedClaims;
 
+  const names = (file: string, id: string) =>
+    fs.readFileString(file).pipe(
+      Effect.map((text) => text.split(/\r?\n/)[0] === id),
+      Effect.orElseSucceed(() => false),
+    );
+  const claimed = (id: string) =>
+    fs.readDirectory(folder).pipe(
+      Effect.flatMap((entries) =>
+        Effect.forEach(
+          entries.filter((name) => /^claim-\d+$/.test(name)),
+          (name) => names(path.join(folder, name), id),
+        ),
+      ),
+      Effect.map((held) => held.includes(true)),
+      Effect.orElseSucceed(() => false),
+    );
+  const recoverLostRequest = Effect.gen(function* () {
+    const active = yield* readActive;
+    if (active === undefined) return;
+    const waiting = names(mailbox, active.id);
+    if ((yield* waiting) || (yield* claimed(active.id)) || (yield* waiting)) return;
+    const result = path.join(folder, `${active.id}.json`);
+    if (yield* fs.exists(result)) return;
+    yield* fs.writeFileString(
+      result,
+      '{"status":"skipped","commit":null,"step":null,"reason":"Nuko restarted before a maintenance job took the request. Check for updates again."}',
+      { mode: 0o600 },
+    );
+  }).pipe(Effect.ignore);
+  yield* recoverLostRequest;
+
   let pending = false;
   const start = Effect.fn("NukoServerUpdate.start")(function* (
     requested: string,

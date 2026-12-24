@@ -1,3 +1,4 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useGT } from "gt-react-native";
 import { Children, Fragment, isValidElement, type ReactElement, type ReactNode } from "react";
 import { View } from "react-native";
@@ -8,10 +9,12 @@ import type { HomeBots } from "../../bots/homeBots";
 import { ThreadListFilters } from "../../home/ThreadListFilters";
 import { ThreadListSectionDivider } from "../../threads/thread-list-items";
 import { SegmentedControl } from "../../../components/ui/SegmentedControl";
+import { useWaitingBots, WaitingAtSwitch, WaitingFaces } from "./WaitingFaces";
 import type { NukoHomeMode, NukoHomeModeState } from "../layout/nukoLayout";
 
 type Pane = "screen" | "sidebar";
 const NO_ITEMS: ReadonlyArray<never> = [];
+const noBot = () => undefined;
 
 /**
  * Coding threads sit below the Bots on the home, under their own heading: the Bots are the frame,
@@ -39,34 +42,49 @@ function NukoNoThreads() {
   );
 }
 
-/**
- * Bots first's switch at the top of the home. The Bots side keeps the count of what needs the
- * user while the threads show, as on web.
- */
+/** Bots first's switch at the top of the home. While the threads show, who asks stands on Bots. */
 function NukoHomeModeSwitch(props: {
   readonly state: NukoHomeModeState;
-  readonly needsYou: number;
   readonly pane: Pane;
+  readonly onSelectBot: ((bot: EnvironmentThreadShell) => void) | undefined;
 }) {
   const gt = useGT();
-  const bots = gt({ context: "home switch, the user's Bots" })`Bots`;
+  const asks = useWaitingBots();
+  const asking = asks.map(({ first }) => first.bot);
+  const botsLabel = gt({ context: "home switch, the user's Bots" })`Bots`;
+  const shows = props.state.mode === "threads" && asking.length > 0;
   return (
     <View className={props.pane === "sidebar" ? "px-1 pb-2 pt-1" : "px-4 pb-3 pt-1"}>
       <SegmentedControl<NukoHomeMode>
         options={[
-          {
-            value: "bots",
-            label:
-              props.state.mode === "threads" && props.needsYou > 0
-                ? `${bots} · ${props.needsYou}`
-                : bots,
-          },
+          { value: "bots", label: botsLabel },
           { value: "threads", label: gt({ context: "home switch, coding threads" })`Threads` },
         ]}
         selected={props.state.mode}
         onSelect={props.state.setMode}
         role="tab"
       />
+      {shows ? (
+        <View
+          pointerEvents="none"
+          className={
+            props.pane === "sidebar"
+              ? "absolute bottom-2 end-1/2 start-1 top-1"
+              : "absolute bottom-3 end-1/2 start-4 top-1"
+          }
+        >
+          {asks.map((ask) => (
+            <WaitingAtSwitch key={ask.key} ask={ask} onOpen={props.onSelectBot ?? noBot} />
+          ))}
+          <WaitingFaces
+            label={botsLabel}
+            bots={asking}
+            spoken={gt({
+              context: "beside the home switch's Bots: names of the Bots that ask something",
+            })`Asking: ${{ names: asking.map((bot) => bot.title).join(", ") }}`}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -132,11 +150,18 @@ export function nukoHome(
           isValidElement<{ pane?: Pane }>(bots) && bots.props.pane !== undefined
             ? bots.props.pane
             : "screen";
-        const needsYou = homeBots.rows.reduce((sum, row) => sum + row.status.needsYou, 0);
         return (
           <Fragment>
             {rest}
-            <NukoHomeModeSwitch state={homeMode} needsYou={needsYou} pane={pane} />
+            <NukoHomeModeSwitch
+              state={homeMode}
+              pane={pane}
+              onSelectBot={
+                isValidElement<{ onSelectBot?: (bot: EnvironmentThreadShell) => void }>(bots)
+                  ? bots.props.onSelectBot
+                  : undefined
+              }
+            />
             {mode === "bots" ? bots : threadFilters}
             {mode === "bots" && !hasBots ? <NukoNoBots /> : null}
           </Fragment>

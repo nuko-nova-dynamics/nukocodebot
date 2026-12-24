@@ -82,10 +82,12 @@ export const THREAD_SHELL_WIRE_POLICY = {
   latestRunStopRequested: { default: false },
   latestRunBackgroundWake: { default: false },
   latestRunQuiet: { default: false },
+  latestRunRestingSince: "null", // nuko:
   activeRunId: "null",
   activityRunStartedAt: "null",
   activityRunStatus: "null",
   blockedOnThreadWait: { default: false },
+  handoffBlocked: "keep",
   status: { default: "idle" },
   lastError: "null",
   lastErrorClass: "null",

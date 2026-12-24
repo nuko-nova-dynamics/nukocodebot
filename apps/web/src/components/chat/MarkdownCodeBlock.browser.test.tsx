@@ -5,6 +5,7 @@ import { render } from "../../../test/render";
 import "../../index.css";
 
 import { ensureClientSettingsHydrated } from "../../hooks/useSettings";
+import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./MarkdownCodeBlock";
 
 it("copies a fenced command without the fence's closing newline", async () => {
@@ -29,6 +30,7 @@ it("copies a fenced command without the fence's closing newline", async () => {
 });
 
 it("keeps line breaks and completed lines' DOM while streaming", async () => {
+  await getSyntaxHighlighterPromise("ts"); // nuko: its cold load can outlast the wait below.
   const block = (code: string) => (
     <Suspense>
       <SuspenseShikiCodeBlock

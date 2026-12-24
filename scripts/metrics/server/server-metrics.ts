@@ -7,6 +7,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as Cause from "effect/Cause";
@@ -826,6 +827,7 @@ const startServer = Effect.fn("serverMetrics.startServer")(function* (
     T3CODE_DEV_SEED: "0",
     ...options.forge?.env,
   };
+  dropMemoryEnv(env); // nuko:
   const port = yield* freePort;
   const started = yield* nowMs;
   const child = yield* spawner.spawn(

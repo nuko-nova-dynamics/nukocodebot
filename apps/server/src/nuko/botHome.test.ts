@@ -24,6 +24,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { nukoHomeProjectChanges, nukoLayerBotHome } from "./botHome.ts";
 
@@ -97,6 +98,7 @@ const policyFor = (folders: { scratch: string; home: string; missing: string }) 
   ]);
   const base = RuntimePolicy.layerFromProjectStore.pipe(
     Layer.provide(ServerSettings.layerTest({})),
+    Layer.provide(AgentSourceControlEnvironment.layerNone),
     Layer.provide(
       Layer.mock(WorkspaceFolders.WorkspaceFolders)({
         // Echoes the project, standing in for its tracked folders.

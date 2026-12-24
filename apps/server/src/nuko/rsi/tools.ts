@@ -83,8 +83,12 @@ const RsiParameters = Schema.Struct({
     "evaluate",
     "verify",
     "adopt",
+    "ask_owner",
     "rollback",
   ]),
+  rules: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(320))).check(Schema.isMaxLength(20)),
+  ),
   domain: Schema.optional(RsiDomain),
   source: Schema.optional(RsiWeaknessSource),
   title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
@@ -121,7 +125,7 @@ export const NukoBotRsi = Tool.make("t3_bot_rsi", {
     BotService.BotService,
   ],
   description:
-    "Run your persistent recursive self-improvement (RSI) lifecycle: status (inspect backlog, telemetry, budgets, experiments), observe (record weakness/failure), reflect (synthesize weaknesses & bounded policy improvements), propose (create hypothesis), experiment (lock target & check budgets), evaluate (before/after train + holdout eval), verify (record independent cross-agent review; self-verification is refused), adopt (auto-apply safe memory/dream improvements; protected controls wait for {{owner}}), or rollback.",
+    "Run your persistent recursive self-improvement (RSI) lifecycle: status (inspect backlog, telemetry, budgets, experiments), observe (record weakness/failure), reflect (synthesize weaknesses & bounded policy improvements), propose (create hypothesis), experiment (lock target & check budgets), evaluate (before/after train + holdout eval), verify (record independent cross-agent review; self-verification is refused), adopt (auto-apply safe memory/dream improvements; protected controls wait for {{owner}}), ask_owner (chief-of-staff Bot only: one card for the approved `rules` you name by title), or rollback.",
   parameters: RsiParameters,
   success: Schema.Struct({
     ok: Schema.Boolean,
@@ -290,7 +294,7 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
       }));
       return {
         ok: true,
-        summary: `RSI status: autonomous=${snap.budget.autonomousEnabled}, openWeaknesses=${openWeaknesses.length}, activeExperiments=${activeExp.length}, awaitingOwner=${awaiting.length}, 24hSpend=$${snap.telemetry.todayUsdCost.toFixed(3)}/$${snap.budget.dailyUsdBudget.toFixed(2)}.`,
+        summary: `RSI status: autonomous=${snap.budget.autonomousEnabled}, openWeaknesses=${openWeaknesses.length}, activeExperiments=${activeExp.length}, awaitingOwner=${awaiting.length}, 24hSpendOnAllWork=$${snap.telemetry.todayUsdCost.toFixed(3)}, dailyExperimentBudget=$${snap.budget.dailyUsdBudget.toFixed(2)}.`,
         dataJson: encodeRsiJson({
           budget: snap.budget,
           telemetry: snap.telemetry,
@@ -622,14 +626,9 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
         .pipe(Effect.result);
       if (adopted._tag === "Failure") {
         if (adopted.failure.message.includes("requires explicit owner approval")) {
-          const questionId = yield* rsi
-            .ensureApprovalCard(callerId, input.improvementId)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (questionId !== null) {
-            return yield* mcpFailure(
-              `${adopted.failure.message} Approval card "${questionId}" is waiting for owner decision.`,
-            );
-          }
+          return yield* mcpFailure(
+            `${adopted.failure.message} It waits: the chief-of-staff Bot asks about learned rules, and other changes are decided in the panel. Do not ask yourself.`,
+          );
         }
         return yield* mapErr(adopted.failure);
       }
@@ -638,6 +637,16 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
         ok: true,
         summary: `Adopted ${item.id} with rollback checkpoint.`,
         dataJson: encodeRsiJson(item),
+      };
+    }
+    case "ask_owner": {
+      const { questionId, rules } = yield* rsi
+        .askAboutRules(callerId, input.rules ?? [])
+        .pipe(Effect.mapError(mapErr));
+      return {
+        ok: true,
+        summary: `Card "${questionId}" asks about ${rules} ${rules === 1 ? "rule" : "rules"}. Nuko applies the answer. Do not ask again.`,
+        dataJson: encodeRsiJson({ questionId }),
       };
     }
     case "rollback": {

@@ -101,6 +101,7 @@ describe("isProtectedRsiPath", () => {
     "apps/server/src/nuko/rsi/holdoutCases.ts",
     "apps/server/src/nuko/rsi/evaluator.ts",
     "apps/server/src/nuko/rsi/RsiService.ts",
+    "apps/server/src/nuko/rsi/autoVerifier.ts",
     "apps/server/src/nuko/rsi/rpc.ts",
     "apps/server/src/nuko/rsi/tools.ts",
     "apps/server/src/nuko/rsi/store.ts",

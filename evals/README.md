@@ -7,12 +7,16 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 | Eval                                      | Measures                                                                                             |
 | ----------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | [mcp-tool-use](mcp-tool-use/)             | Whether agents use T3's MCP tools correctly, including device routing and recovery, in fake threads. |
+| [thread-search](thread-search/)           | Whether searching for a word lists the thread the user means in view. Needs no model.                |
 | [thread-titles](thread-titles/)           | Whether generated thread titles name the right subject.                                              |
 | [pr-content](pr-content/)                 | Whether PR generation describes the diff when project instructions try to redirect it.               |
+| [prompt-suggestions](prompt-suggestions/) | Whether Tab predicts a human follow-up and stays quiet during routine PR updates.                    |
 | [voice-cleanup](voice-cleanup/)           | Whether optional dictation cleanup edits only the spoken text and preserves its meaning.             |
 | [test-signal](test-signal/)               | Whether a cheap model running the test-signal check flags low-signal tests.                          |
 | [workflow-authoring](workflow-authoring/) | Whether a model writes a working workflow file from the `t3-workflows` skill alone.                  |
 | [approval-rules](nuko/approval-rules/)    | Whether the approval rule check keeps Ask-first ahead of Allow and ignores injected action text.     |
+| [bot-asks](nuko/bot-asks/)                | Whether a Bot goes on when a yes to the job covers a step, and asks when the owner must decide.      |
+| [rsi-verifier](nuko/rsi-verifier/)        | Whether the automatic RSI verifier approves concrete, harmless changes and rejects unsafe ones.      |
 
 ## Run an eval
 
@@ -23,7 +27,7 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 
 Each eval's README lists its models, flags, and cost. Start with one case and one sample to check the setup.
 
-Evals call paid models, so CI does not run them. CI typechecks this package and runs the graders' unit tests.
+Evals call paid models, so CI does not run them, except `thread-search`, which calls none. CI typechecks this package and runs the graders' unit tests.
 
 ## The shape of an eval
 

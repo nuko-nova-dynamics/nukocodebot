@@ -13,16 +13,19 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards"; // nuko:
-import { searchableMessageSegments, searchablePlanSegments } from "@t3tools/shared/threadFindText";
 import {
   countThreadSearchOccurrences,
   findThreadSearchOccurrences,
 } from "@t3tools/shared/threadSearch";
+import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
+import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
 import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import { nukoDrawnQuestionIdOfTurnItem } from "./nukoQuestionCards.ts"; // nuko:
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as RcRef from "effect/RcRef";
 import * as Schema from "effect/Schema";
@@ -31,6 +34,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { extractedTextPath } from "../attachmentPaths.ts";
+import { resolveAttachmentPathById } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import { JAVASCRIPT_TRIM_WHITESPACE } from "./deferredCommandMessage.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import {
@@ -58,6 +64,7 @@ interface FindDocument extends FindRow {
   readonly count: number;
 }
 interface RenderedDocument extends Omit<FindDocument, "count"> {
+  readonly visual?: boolean;
   readonly segments: readonly string[];
   readonly sourceLength: number;
 }
@@ -66,7 +73,6 @@ type CompletedScans = Map<
   {
     sequence: number;
     documents: readonly FindDocument[];
-    sourceThreadIds: readonly ThreadId[];
   }
 >;
 // Segments may retain slices of their source text, so the budget includes both.
@@ -76,7 +82,6 @@ interface RenderedSnapshot {
         key: string;
         sequence: number;
         documents: readonly RenderedDocument[];
-        sourceThreadIds: readonly ThreadId[];
       }
     | undefined;
 }
@@ -113,14 +118,26 @@ function textKey(
   });
 }
 
+type ThreadFindTextModule = typeof import("@t3tools/shared/threadFindText");
+
+// The Markdown pipeline is a large import graph that most boots never search.
+const loadThreadFindText = Effect.promise(() => import("@t3tools/shared/threadFindText"));
+
 function parseText(
+  threadFindText: ThreadFindTextModule,
   key: TextKey,
   windowsDrivePaths: boolean,
   homeDirectory: string,
 ): readonly string[] {
   return key.role === "plan"
-    ? searchablePlanSegments(key.text, key.cwd, key.theme, windowsDrivePaths, homeDirectory)
-    : (searchableMessageSegments(
+    ? threadFindText.searchablePlanSegments(
+        key.text,
+        key.cwd,
+        key.theme,
+        windowsDrivePaths,
+        homeDirectory,
+      )
+    : (threadFindText.searchableMessageSegments(
         {
           role: key.role,
           text: key.text,
@@ -154,6 +171,11 @@ function countSegments(segments: readonly string[], query: string) {
   return segments.reduce((sum, text) => sum + countThreadSearchOccurrences(text, query), 0);
 }
 
+const LARGE_TEXT_CAPACITY = 32;
+
+/** Source characters counted in already rendered messages before other work gets a turn. */
+const RENDERED_SCAN_BATCH_LENGTH = 65_536;
+
 const WORD_CHARACTER = /[\p{L}\p{N}]/u;
 
 /** How many letters and digits `a` and `b` share walking from `aAt` and `bAt`, skipping the rest. */
@@ -161,8 +183,9 @@ function sharedRun(a: string, aAt: number, b: string, bAt: number, step: 1 | -1)
   let shared = 0;
   for (;;) {
     while (a[aAt] !== undefined && !WORD_CHARACTER.test(a[aAt]!)) aAt += step;
+    if (a[aAt] === undefined) return shared;
     while (b[bAt] !== undefined && !WORD_CHARACTER.test(b[bAt]!)) bAt += step;
-    if (a[aAt] === undefined || a[aAt] !== b[bAt]) return shared;
+    if (a[aAt] !== b[bAt]) return shared;
     shared++;
     aAt += step;
     bAt += step;
@@ -184,6 +207,8 @@ function startOccurrence(
   if (!near) return start.occurrence;
   // Hits are numbered per segment, but a snippet reads on past a paragraph or heading.
   const whole = segments.join("\n");
+  const symbolsOnly = !WORD_CHARACTER.test(query);
+  let previousEnd = 0;
   let best = { occurrence: 0, shared: 0 };
   let occurrence = 0;
   let base = 0;
@@ -192,11 +217,19 @@ function startOccurrence(
     const offsets = findThreadSearchOccurrences(text, query, lengths);
     for (const [index, offset] of offsets.entries()) {
       const at = base + offset;
+      const end = at + lengths[index]!;
+      const current = occurrence++;
+      // Consecutive symbol hits with no letters or digits between them see the
+      // same context on both sides. Score only the first, which wins the tie.
+      if (symbolsOnly) {
+        const sameContext = current > 0 && !WORD_CHARACTER.test(whole.slice(previousEnd, at));
+        previousEnd = end;
+        if (sameContext) continue;
+      }
       const shared =
         sharedRun(near.before, near.before.length - 1, whole, at - 1, -1) +
-        sharedRun(near.after, 0, whole, at + lengths[index]!, 1);
-      if (shared > best.shared) best = { occurrence, shared };
-      occurrence++;
+        sharedRun(near.after, 0, whole, end, 1);
+      if (shared > best.shared) best = { occurrence: current, shared };
     }
     base += text.length + 1;
   }
@@ -236,11 +269,12 @@ function resultForSelection(
   snapshotSequence: number,
 ): OrchestrationV2SearchThreadResult {
   let startIndex = 0;
-  const entries = documents.flatMap(({ entryId, runId, count }) => {
-    const entry = { entryId, runId, count, startIndex };
+  const entries: Array<NonNullable<OrchestrationV2SearchThreadResult["navigation"]>[number]> = [];
+  for (const { entryId, runId, count } of documents) {
+    if (count === 0) continue;
+    entries.push({ entryId, runId, count, startIndex });
     startIndex += count;
-    return count > 0 ? [entry] : [];
-  });
+  }
   const selectedEntry = entries.findIndex((entry) => entry.entryId === selected.document?.entryId);
   const navigation =
     entries.length <= 17
@@ -274,6 +308,8 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
   >,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   // Chat shows inline `C:\x` as code where this host cannot open drive paths; find matches that.
   // Without a spawner the capability is unknown, and chat links drive paths when it is unknown.
   const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
@@ -297,6 +333,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         skills: OrchestrationV2SearchThreadInput.fields.skills,
         theme: OrchestrationV2SearchThreadInput.fields.theme,
         includeBotSystemActivity: OrchestrationV2SearchThreadInput.fields.includeBotSystemActivity,
+        noneSelectedLabel: OrchestrationV2SearchThreadInput.fields.noneSelectedLabel,
       }),
     ),
   );
@@ -304,6 +341,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
   const encodeSources = Schema.encodeEffect(
     Schema.fromJsonString(Schema.Array(Schema.Struct({ threadId: ThreadId, id: TurnItemId }))),
   );
+  const decodeOutput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
   const decodeItem = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2TurnItemJson));
   const isSnapshotError = Schema.is(
     Schema.Union([ProjectionStoreReadError, ProjectionStoreThreadNotFoundError]),
@@ -355,12 +393,11 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           });
     });
   });
-  const makeTextCache = (capacity: number) =>
-    Cache.make({
-      capacity,
-      lookup: (key: TextKey) =>
-        Effect.map(windowsDrivePaths, (drivePaths) => parseText(key, drivePaths, homeDirectory)),
-    });
+  const parse = (key: TextKey) =>
+    Effect.zipWith(windowsDrivePaths, loadThreadFindText, (drivePaths, threadFindText) =>
+      parseText(threadFindText, key, drivePaths, homeDirectory),
+    );
+  const makeTextCache = (capacity: number) => Cache.make({ capacity, lookup: parse });
   // Text keys are message content, so entries never go stale. Cache TTL only expires on access
   // and would keep the last searched threads forever. Each search borrows this for its whole
   // stream, and all of it is dropped once Find is idle.
@@ -369,33 +406,11 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       // Scans visit every message; a cache smaller than the thread churns without hits.
       text: makeTextCache(8192),
       // Bounded separately because each entry can hold a large body; typing reuses the parse.
-      largeText: makeTextCache(32),
+      largeText: makeTextCache(LARGE_TEXT_CAPACITY),
       scans: Effect.sync((): CompletedScans => new Map()),
       rendered: Effect.sync((): RenderedSnapshot => ({ current: undefined })),
     }),
     idleTimeToLive: "1 minute",
-  });
-  const readRevision = Effect.fn("ThreadFind.readRevision")(function* (
-    threadIds: readonly ThreadId[],
-  ) {
-    const sources = yield* encodeThreadIds(threadIds);
-    const revision = yield* sql<{ sequence: number }>`
-      WITH RECURSIVE source_threads(thread_id) AS (
-        SELECT value FROM json_each(${sources})
-        UNION
-        SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
-        FROM orchestration_v2_projection_threads t
-        JOIN source_threads s ON s.thread_id = t.thread_id
-        WHERE json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
-      )
-      SELECT COALESCE(MAX(sequence), 0) AS sequence FROM orchestration_events
-      -- The planner otherwise walks every V2 event backwards from the newest,
-      -- which takes seconds for a thread that has been idle a long time.
-      INDEXED BY idx_orch_events_stream_sequence
-      WHERE application_event_version = 2 AND aggregate_kind = 'thread'
-        AND stream_id IN (SELECT thread_id FROM source_threads)
-    `;
-    return revision[0]?.sequence ?? 0;
   });
   const snapshot = Effect.fn("ThreadFind.snapshot")(
     function* (
@@ -403,15 +418,38 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       scans: CompletedScans,
       renderedSnapshot: RenderedSnapshot,
     ) {
-      const { threadId, theme } = input;
-      const active = yield* sql<{ cwd: string | null; is_bot: number; bot_greets: number }>`
+      const { threadId, theme, noneSelectedLabel } = input;
+      // The newest event of the thread and its fork sources identifies the snapshot. Reading it with
+      // the thread answers a cached search in one round trip.
+      const active = yield* sql<{
+        cwd: string | null;
+        is_bot: number;
+        bot_greets: number;
+        sequence: number;
+      }>`
       SELECT COALESCE(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root) AS cwd,
         COALESCE(json_extract(t.payload_json, '$.botConfig.enabled') = 1, 0) AS is_bot,
-        COALESCE(json_extract(t.payload_json, '$.botConfig.greets') = 1, 0) AS bot_greets
+        COALESCE(json_extract(t.payload_json, '$.botConfig.greets') = 1, 0) AS bot_greets, (
+        WITH RECURSIVE source_threads(thread_id) AS (
+          SELECT ${threadId}
+          UNION
+          SELECT json_extract(source.payload_json, '$.forkedFrom.threadId')
+          FROM orchestration_v2_projection_threads source
+          JOIN source_threads s ON s.thread_id = source.thread_id
+          WHERE json_extract(source.payload_json, '$.forkedFrom.type') = 'run'
+        )
+        SELECT COALESCE(MAX(sequence), 0) FROM orchestration_events
+        -- The planner otherwise walks every V2 event backwards from the newest,
+        -- which takes seconds for a thread that has been idle a long time.
+        INDEXED BY idx_orch_events_stream_sequence
+        WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+          AND stream_id IN (SELECT thread_id FROM source_threads)
+      ) AS sequence
       FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id = t.project_id
       WHERE t.thread_id = ${threadId} AND t.deleted_at IS NULL AND p.deleted_at IS NULL
     `;
       if (!active[0]) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+      const { sequence } = active[0];
       const cwd = active[0].cwd ?? undefined;
       const isBot = active[0].is_bot === 1;
       const botGreets = active[0].bot_greets === 1;
@@ -423,10 +461,11 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         skills: input.skills ?? [],
         ...(theme === undefined ? {} : { theme }),
         ...(includeBotSystemActivity === undefined ? {} : { includeBotSystemActivity }),
+        ...(noneSelectedLabel === undefined ? {} : { noneSelectedLabel }),
       });
       // Completed scans keep counts only; a snippet's hit is found in the rendered text.
       const cached = input.start?.near ? undefined : scans.get(cacheKey);
-      if (cached && cached.sequence === (yield* readRevision(cached.sourceThreadIds))) {
+      if (cached?.sequence === sequence) {
         const selected = selectMatch(cached.documents, input);
         scans.delete(cacheKey);
         scans.set(cacheKey, cached);
@@ -438,24 +477,39 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         skills: input.skills ?? [],
         ...(theme === undefined ? {} : { theme }),
         ...(includeBotSystemActivity === undefined ? {} : { includeBotSystemActivity }),
+        ...(noneSelectedLabel === undefined ? {} : { noneSelectedLabel }),
       });
       const rendered = renderedSnapshot.current;
-      if (
-        rendered?.key === documentKey &&
-        rendered.sequence === (yield* readRevision(rendered.sourceThreadIds))
-      ) {
-        return {
-          rendered: rendered.documents,
-          cwd,
-          sequence: rendered.sequence,
-          cacheKey,
-          documentKey,
-          sourceThreadIds: rendered.sourceThreadIds,
-        };
-      }
+      if (rendered?.key === documentKey && rendered.sequence === sequence)
+        return { rendered: rendered.documents, cwd, sequence, cacheKey, documentKey };
       const index = yield* readIndex(threadId);
       const sourceThreadIds = [...new Set([threadId, ...index.map((row) => row.sourceThreadId)])];
-      const sequence = yield* readRevision(sourceThreadIds);
+      // Only fetch output for likely visuals. The full payload can include the entire HTML source.
+      const renders = yield* sql<{
+        thread_id: ThreadId;
+        turn_item_id: TurnItemId;
+        run_id: FindDocument["runId"];
+        toolName: string;
+        output: string | null;
+      }>`
+        SELECT thread_id, turn_item_id, run_id,
+          json_extract(payload_json, '$.toolName') AS toolName,
+          payload_json -> '$.output' AS output
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id IN (SELECT value FROM json_each(${yield* encodeThreadIds(sourceThreadIds)}))
+          AND type = 'dynamic_tool' AND status = 'completed'
+          AND inline_work_output = 1
+          AND (instr(toolName, 'html_render') > 0 OR toolName = 'execute')
+      `;
+      const byId = new Map(renders.map((render) => [render.turn_item_id, render]));
+      const visuals = renders.length
+        ? index.flatMap((row, position) => {
+            const render = byId.get(row.sourceItemId);
+            return render?.thread_id === row.sourceThreadId
+              ? [{ ...render, position, visibility: row.visibility }]
+              : [];
+          })
+        : [];
       const candidates = index
         .map((row, position) => ({ ...row, position }))
         .filter((row) =>
@@ -519,17 +573,45 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           .filter((row) => visibleToolKeys.has(`${row.thread_id}:${row.turn_item_id}`))
           .map((row) => row.payload_json);
       }
+      // nuko:
+      const chatRuns = isBot
+        ? (yield* sql<{
+            readonly run_id: string;
+            readonly joined_by: string | null;
+            readonly shows_whole: number;
+          }>`
+            SELECT run_id, json_extract(payload_json, '$.nukoOwnerJoinedItemId') AS joined_by,
+              json_extract(payload_json, '$.nukoVisibility') = 'owner'
+                AND json_extract(payload_json, '$.nukoOwnerJoinedItemId') IS NULL AS shows_whole
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id = ${threadId}
+              AND json_extract(payload_json, '$.nukoVisibility') IN ('owner', 'owner_final_only')
+          `).map((run) => {
+            const joined = index.findIndex((row) => row.sourceItemId === run.joined_by);
+            return {
+              runId: run.run_id,
+              from: run.shows_whole === 1 ? 0 : joined < 0 ? index.length : joined,
+            };
+          })
+        : [];
+      const compactedRunIds = new Set(
+        index.flatMap((row) =>
+          row.item.type === "compaction" && row.item.runId !== null ? [row.item.runId] : [],
+        ),
+      );
       return {
         isBot,
         botGreets,
         payloads,
         toolPayloads,
+        visuals,
+        compactedRunIds,
         questionCardPayloads,
         cwd,
         sequence,
         cacheKey,
         documentKey,
-        sourceThreadIds,
+        chatRuns, // nuko:
       };
     },
     (effect) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
@@ -549,7 +631,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         // Release SQLite before decoding and parsing. Both frames describe one snapshot.
         const data = yield* snapshot(input, scans, renderedSnapshot);
         if (data.result) return Stream.succeed(data.result);
-        const { cwd, sequence, cacheKey, documentKey, sourceThreadIds } = data;
+        const { cwd, sequence, cacheKey, documentKey } = data;
         const payloads = data.payloads ?? [];
         const toolPayloads = data.toolPayloads ?? [];
         const questionCardPayloads = data.questionCardPayloads ?? [];
@@ -560,13 +642,38 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               (cause) => new ProjectionStoreReadError({ threadId: input.threadId, cause }),
             ),
           );
-        // Answers rendered inside question cards must not appear as separate matches.
+        // An answered question card shows its questions and answers, including an answer sent
+        // during the same run, which must not match again as its own message.
         const foldedAnswerRunIds = new Map<string, OrchestrationV2TurnItem["runId"]>();
+        const answeredCards = new Map<number, RenderedDocument>();
         for (const payload of payloads) {
           if (payload.type !== "user_input_request") continue;
-          const { item } = yield* decode(payload);
-          if (item.type === "user_input_request" && item.questionAnswer)
-            foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
+          const decoded = yield* decode(payload);
+          const { item } = decoded;
+          if (item.type !== "user_input_request" || !item.questionAnswer) continue;
+          foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
+          // The timeline replaces an answered Claude resume prompt with its run's compaction.
+          if (
+            item.runId !== null &&
+            data.compactedRunIds?.has(item.runId) &&
+            claudeResumeCompactionAge(item.questionAnswer) !== null
+          )
+            continue;
+          // The web card shows only the stored question text, and its translated label for an
+          // empty optional choice, which older clients do not send.
+          const questionTextById = item.questionAnswer.questionTextById;
+          const segments = questionAnswerEntries(item.questionAnswer, item.questions).flatMap(
+            (entry) =>
+              [
+                questionTextById?.[entry.id],
+                entry.noneSelected ? (input.noneSelectedLabel ?? "None selected") : entry.text,
+              ].filter((text): text is string => Boolean(text)),
+          );
+          answeredCards.set(payload.position, {
+            ...documentFor(decoded, 0),
+            segments,
+            sourceLength: segments.reduce((sum, text) => sum + text.length, 0),
+          });
         }
         const drawnQuestionIds = new Set<string>();
         for (const payload of questionCardPayloads) {
@@ -593,9 +700,19 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         // prompts/replies (plus a non-greeting Bot's setup prompt) are hidden in default Bot chat
         // unless Bot developer view is enabled.
         const excludedPositions = new Set<number>();
+        const includeSystem = input.includeBotSystemActivity === true;
+        const ownerByRun = new Map<string, "human" | "peer" | "system">();
+        // nuko: the runs a Bot's chat shows, each from the input that brought the owner into it.
+        const shownFrom = new Map((data.chatRuns ?? []).map((run) => [run.runId, run.from]));
+        const isHiddenRun = (runId: string, position: number) => {
+          const from = shownFrom.get(runId); // nuko:
+          if (from !== undefined && position >= from) return false; // nuko:
+          const owner = ownerByRun.get(runId);
+          return (
+            owner === "peer" || (!includeSystem && (from !== undefined || owner !== "human")) // nuko:
+          );
+        };
         if (data.isBot && data.rendered === undefined) {
-          const includeSystem = input.includeBotSystemActivity === true;
-          const ownerByRun = new Map<string, "human" | "peer" | "system">();
           let seenFirstUserMessage = false;
           for (const payload of payloads) {
             if (payload.type === "user_input_request") {
@@ -626,7 +743,13 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               if (isBotPeerMessage(msg)) {
                 excludedPositions.add(payload.position);
                 if (payload.runId !== null)
-                  ownerByRun.set(payload.runId, isBotChatReplyInput(msg) ? "human" : "peer");
+                  // nuko: another Bot's message never takes the owner's run over.
+                  ownerByRun.set(
+                    payload.runId,
+                    isBotChatReplyInput(msg) || ownerByRun.get(payload.runId) === "human"
+                      ? "human"
+                      : "peer",
+                  );
               } else if (isBotSystemMessage(msg) || msg.scheduledTaskId !== undefined) {
                 if (!includeSystem) excludedPositions.add(payload.position);
                 if (payload.runId !== null && ownerByRun.get(payload.runId) !== "human") {
@@ -644,30 +767,82 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
                 ownerByRun.set(payload.runId, "human");
               }
             } else if (payload.type === "assistant_message" && payload.runId !== null) {
-              const owner = ownerByRun.get(payload.runId);
-              if (owner === "peer" || (!includeSystem && owner !== "human")) {
+              if (isHiddenRun(payload.runId, payload.position))
+                // nuko:
                 excludedPositions.add(payload.position);
-              }
             }
           }
         }
-        const rows =
-          data.rendered ??
-          payloads.filter((row) => {
-            if (excludedPositions.has(row.position)) return false;
-            if (row.type === "user_input_request") return false;
-            if (row.type !== "user_message") return true;
-            if (foldedAnswerRunIds.get(row.entryId) === row.runId) return false;
-            const questionId = nukoQuestionAnswerQuestionId(row.entryId);
-            return questionId === null || !drawnQuestionIds.has(questionId);
-          });
+        const uncached: Array<FindPayload | RenderedDocument> = payloads.filter((row) => {
+          if (excludedPositions.has(row.position)) return false; // nuko:
+          if (row.type === "user_input_request") return answeredCards.has(row.position);
+          if (row.type !== "user_message") return true;
+          if (foldedAnswerRunIds.get(row.entryId) === row.runId) return false;
+          const questionId = nukoQuestionAnswerQuestionId(row.entryId); // nuko:
+          return questionId === null || !drawnQuestionIds.has(questionId);
+        });
+        if (fileSystem && config && data.visuals?.length) {
+          for (const visual of data.visuals) {
+            // nuko: a hidden run's page is hidden with its reply.
+            if (data.isBot && visual.run_id !== null && isHiddenRun(visual.run_id, visual.position))
+              // nuko:
+              continue;
+            const page = htmlRenderFromToolItem({
+              toolName: visual.toolName,
+              output: Option.getOrUndefined(decodeOutput(visual.output)),
+            });
+            if (!page) continue;
+            const path = resolveAttachmentPathById({
+              attachmentsDir: config.attachmentsDir,
+              attachmentId: page.attachmentId,
+            });
+            if (!path?.endsWith(".html")) continue;
+            const text = yield* fileSystem
+              .readFileString(extractedTextPath(path))
+              .pipe(Effect.orElseSucceed(() => ""));
+            if (!text) continue;
+            uncached.push({
+              position: visual.position,
+              visibility: visual.visibility,
+              sourceThreadId: visual.thread_id,
+              sourceItemId: visual.turn_item_id,
+              entryId: visual.turn_item_id,
+              runId: visual.run_id,
+              visual: true,
+              segments: [text],
+              sourceLength: text.length,
+            });
+          }
+          uncached.sort((a, b) => a.position - b.position);
+        }
+        const rows = data.rendered ?? uncached;
         const documents = new Map<number, FindDocument & RenderedDocument>();
+        // Large bodies this scan resolved; the first LARGE_TEXT_CAPACITY are the ones it holds in
+        // the LRU. Caching more would evict one the next keystroke's scan needs first, so every
+        // lookup would miss; the rest are parsed once per scan instead.
+        const largeSeen = MutableHashMap.empty<TextKey, readonly string[]>();
+        const largeSegments = Effect.fnUntraced(function* (key: TextKey) {
+          const seen = MutableHashMap.get(largeSeen, key);
+          if (Option.isSome(seen)) return seen.value;
+          const held = yield* Cache.getOption(textCache.largeText, key);
+          const segments = Option.isSome(held)
+            ? held.value
+            : MutableHashMap.size(largeSeen) >= LARGE_TEXT_CAPACITY
+              ? yield* parse(key)
+              : yield* Cache.get(textCache.largeText, key);
+          MutableHashMap.set(largeSeen, key, segments);
+          return segments;
+        });
+        let scannedLength = 0;
         const count = Effect.fnUntraced(function* (row: FindPayload | RenderedDocument) {
           const cached = documents.get(row.position);
           if (cached) return cached;
           let rendered: RenderedDocument;
+          const card = "segments" in row ? undefined : answeredCards.get(row.position);
           if ("segments" in row) {
             rendered = row;
+          } else if (card) {
+            rendered = card;
           } else {
             const decoded = yield* decode(row);
             const key = textKey(decoded.item, cwd, input.skills ?? [], input.theme);
@@ -676,18 +851,23 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               row.emptyText &&
               embeddedResultRunIds.has(decoded.item.runId)
                 ? []
-                : yield* Cache.get(
-                    key.text.length <= 32_768 ? textCache.text : textCache.largeText,
-                    key,
-                  );
+                : key.text.length <= 32_768
+                  ? yield* Cache.get(textCache.text, key)
+                  : yield* largeSegments(key);
             rendered = { ...documentFor(decoded, 0), segments, sourceLength: key.text.length };
           }
+          const hits = countSegments(rendered.segments, input.query);
           const document = {
             ...rendered,
-            count: countSegments(rendered.segments, input.query),
+            count: rendered.visual ? Math.min(1, hits) : hits,
           };
           documents.set(row.position, document);
-          yield* Effect.yieldNow;
+          // Parsing a message can be slow; counting in rendered text is not, so it yields per batch.
+          scannedLength += rendered.sourceLength;
+          if (!("segments" in row) || scannedLength >= RENDERED_SCAN_BATCH_LENGTH) {
+            scannedLength = 0;
+            yield* Effect.yieldNow;
+          }
           return document;
         });
         const finish = Effect.gen(function* () {
@@ -700,7 +880,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
                 size + doc.sourceLength + doc.segments.reduce((sum, text) => sum + text.length, 0),
               0,
             ) <= 2_097_152
-              ? { key: documentKey, sequence, documents: ordered, sourceThreadIds }
+              ? { key: documentKey, sequence, documents: ordered }
               : undefined;
           scans.delete(cacheKey);
           scans.set(cacheKey, {
@@ -708,7 +888,6 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             documents: ordered.map(
               ({ segments: _segments, sourceLength: _sourceLength, ...document }) => document,
             ),
-            sourceThreadIds,
           });
           if (scans.size > 8) {
             const oldest = scans.keys().next().value;

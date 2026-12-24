@@ -63,6 +63,7 @@ import {
   type NukoSubjectCard,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
+import { withholdIncognitoAnswer } from "./heldCards.ts";
 import { nukoStartingVoice, nukoVoicePath } from "../voice/store.ts";
 import { ownerWords } from "../owner.ts";
 import {
@@ -656,6 +657,7 @@ const parseDraft = (json: string | null): NukoBotDraft | null =>
 const sameDraft = (left: NukoBotDraft, right: NukoBotDraft) =>
   left.kind === right.kind &&
   left.to === right.to &&
+  left.from === right.from &&
   left.subject === right.subject &&
   left.body === right.body &&
   nukoDraftSameMail(left.mail, right.mail);
@@ -738,7 +740,7 @@ const draftAnswer = (
   if (draft.mail === undefined || sent.mail === undefined) {
     if (sent.mail !== undefined) return "That draft has no mail fields to send.";
     if (sent.to !== draft.to) return "The draft's recipient cannot change.";
-    return { option: answer.option, draft: sent };
+    return { option: answer.option, draft: nukoDraftWithEdit(draft, nukoDraftEditOf(sent)) };
   }
   const mailRefused = nukoDraftMailRefusal(draft.mail, sent.mail);
   if (mailRefused !== null) return mailRefused;
@@ -836,6 +838,9 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
             name: row.answered_by_name,
           },
         }
+      : {}),
+    ...(row.status === "open" && (row.announce_pending === 1 || row.chief_review_bot_id !== null)
+      ? { held: true }
       : {}),
     answeredAt: row.status === "open" ? null : row.answered_at,
     delivery: row.status === "open" ? null : (row.delivery ?? "delivered"),
@@ -1618,6 +1623,13 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const drafted = draftAnswer(parseDraft(row.draft_json), answer);
     if (typeof drafted === "string") return yield* failure(drafted);
     answer = drafted;
+    if (input.answeredBy === undefined)
+      yield* withholdIncognitoAnswer(
+        sql,
+        input.threadId,
+        row.question_id,
+        "text" in answer ? (answer.text ?? "") : "",
+      ).pipe(Effect.mapError(() => failure("Your answer could not be saved. Try again.")));
     const won = yield* recordAnswerRow(
       sql,
       row.question_id,
@@ -1644,6 +1656,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if (row === null || row.bot_thread_id !== input.threadId) {
       return yield* failure("That question is not this Bot's.");
     }
+    yield* withholdIncognitoAnswer(sql, input.threadId, row.question_id, "").pipe(
+      Effect.mapError(() => failure("The question could not be dismissed. Try again.")),
+    );
     const closed = yield* closeQuestionRow(sql, {
       questionId: row.question_id,
       by: "owner",
@@ -1785,12 +1800,16 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     find: (questionId) =>
       readQuestion(questionId).pipe(Effect.map((row) => (row === null ? null : storedOf(row)))),
     move: (question, from, to) =>
-      setDeliveryRow(sql, {
-        questionId: question.questionId,
-        attempt: question.attempt,
-        from,
-        to,
-      }).pipe(
+      now.pipe(
+        Effect.flatMap((at) =>
+          setDeliveryRow(sql, {
+            questionId: question.questionId,
+            attempt: question.attempt,
+            from,
+            to,
+            at,
+          }),
+        ),
         Effect.mapError(unreadable),
         Effect.flatMap((moved) => (moved ? notify(question.botThreadId) : Effect.void)),
       ),

@@ -6,6 +6,8 @@ import {
   type ModelSelection,
   type NukoBotTurn,
   type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand, // nuko:
+  type OrchestrationV2IdleCompaction, // nuko:
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Notification,
   type OrchestrationV2StoredEvent,
@@ -35,7 +37,7 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2Command, StepFailed>;
+type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>; // nuko:
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";
@@ -106,14 +108,17 @@ interface SendOptions {
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly createdBy?: "user" | "agent";
-  readonly creationSource?: "web" | "mcp" | "provider" | "server";
+  readonly creationSource?: "web" | "mobile" | "mcp" | "provider" | "server"; // nuko:
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly deliveryIntent?: "auto" | "steer" | "restart";
   readonly freshContext?: boolean;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
+  readonly nukoUnawaitedWork?: true;
+  readonly idleCompaction?: OrchestrationV2IdleCompaction;
   readonly nukoBotTurn?: NukoBotTurn; // nuko:
+  readonly explicitQueue?: true;
 }
 
 const dispatchMessage = (
@@ -138,9 +143,12 @@ const dispatchMessage = (
   ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),
   ...(options.deliveryIntent === undefined ? {} : { deliveryIntent: options.deliveryIntent }),
   ...(options.freshContext === undefined ? {} : { freshContext: options.freshContext }),
+  ...(options.idleCompaction === undefined ? {} : { idleCompaction: options.idleCompaction }), // nuko:
   ...(options.scheduledTaskId === undefined ? {} : { scheduledTaskId: options.scheduledTaskId }),
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   ...(options.nukoBotTurn === undefined ? {} : { nukoBotTurn: options.nukoBotTurn }), // nuko:
+  ...(options.nukoUnawaitedWork === undefined ? {} : { nukoUnawaitedWork: true as const }), // nuko:
+  ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",
   creationSource: options.creationSource ?? "web",
@@ -161,6 +169,7 @@ export const Thread = {
       readonly interactionMode?: ProviderInteractionMode;
       readonly branch?: string;
       readonly worktreePath?: string;
+      readonly bot?: true; // nuko:
     } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -178,6 +187,11 @@ export const Thread = {
         interactionMode: options.interactionMode ?? "default",
         branch: options.branch ?? null,
         worktreePath: options.worktreePath ?? null,
+        ...(options.bot === undefined
+          ? {}
+          : {
+              botConfig: { enabled: true, muteChildren: false },
+            }), // nuko:
         createdBy: "user",
         creationSource: "web",
       }),
@@ -195,13 +209,13 @@ export const Thread = {
 
   continue: (threadId: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
-    label: "resume last interrupted run",
+    label: "resume last interrupted or failed run",
     threadId,
     build: Effect.fn("Story.Thread.continue")(function* (ctx, tid) {
       const { runs } = yield* projectionOf(ctx.orchestrator, tid);
       const source = yield* orFail(
-        runs.findLast((run) => run.status === "interrupted"),
-        `Thread.continue: ${tid} has no interrupted run`,
+        runs.findLast((run) => run.status === "interrupted" || run.status === "failed"),
+        `Thread.continue: ${tid} has no interrupted or failed run`,
       );
       return {
         ...dispatchMessage(ctx, tid, "continue", "", { type: "start_immediately" }, {}),
@@ -470,6 +484,21 @@ export const Thread = {
     }),
   }),
 
+  autoSettle: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.auto-settle",
+    threadId,
+    build: Effect.fn("Story.Thread.autoSettle")(function* (ctx, tid) {
+      const { thread } = yield* projectionOf(ctx.orchestrator, tid);
+      return {
+        type: "thread.auto-settle" as const,
+        commandId: ctx.nextCommandId("auto-settle"),
+        threadId: tid,
+        snapshotAt: thread.updatedAt,
+      };
+    }),
+  }),
+
   unsettle: (threadId: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "thread.unsettle",
@@ -592,6 +621,19 @@ export const Thread = {
         commandId: ctx.nextCommandId("set-model"),
         threadId: tid,
         modelSelection,
+      }),
+  }),
+
+  setRuntimeMode: (threadId: ThreadId, runtimeMode: RuntimeMode): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `setRuntimeMode (${runtimeMode})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.runtime-mode.set",
+        commandId: ctx.nextCommandId("set-runtime-mode"),
+        threadId: tid,
+        runtimeMode,
       }),
   }),
 
@@ -783,29 +825,33 @@ export const Thread = {
       readonly worktreePath?: string | null;
       readonly expectedWorktreePath?: string | null;
       readonly expectedEmpty?: boolean;
-      readonly continuation?: { readonly text: string };
+      readonly continuation?: { readonly text: string } | "resume";
     },
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "thread.metadata.update",
     threadId,
-    build: (ctx, tid) => {
+    build: Effect.fn("Story.Thread.updateMetadata")(function* (ctx, tid) {
       const { continuation, ...rest } = fields;
-      return Effect.succeed({
+      const input =
+        continuation === "resume"
+          ? {
+              resumeRunId: yield* orFail(
+                activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
+                "thread.metadata.update: no run to resume",
+              ),
+            }
+          : continuation;
+      return {
         type: "thread.metadata.update",
         commandId: ctx.nextCommandId("metadata"),
         threadId: tid,
         ...rest,
-        ...(continuation === undefined
+        ...(input === undefined
           ? {}
-          : {
-              continuation: {
-                messageId: ctx.nextMessageId("continuation"),
-                text: continuation.text,
-              },
-            }),
-      });
-    },
+          : { continuation: { messageId: ctx.nextMessageId("continuation"), ...input } }),
+      };
+    }),
   }),
 };
 

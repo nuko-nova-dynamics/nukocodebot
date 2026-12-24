@@ -93,7 +93,7 @@ describe("Nuko server updates", () => {
       .mockImplementation((id) => Atom.make(configs.get(id!) ?? null));
     setUpdateEverythingRun(() => ({
       localVersion: null,
-      phase: "servers",
+      phase: "updating",
       restartAt: null,
       machines: [...configs.keys()].map((environmentId) => ({
         environmentId,

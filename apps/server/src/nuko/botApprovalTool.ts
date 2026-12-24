@@ -69,7 +69,8 @@ import {
   normalizeApprovalActionFingerprint,
 } from "./approvalTaint.ts";
 import { nukoBotApprovalCommandId } from "./botChain.ts";
-import { nukoIsLinkedWorker } from "./botTurnNote.ts";
+import { nukoBotTurn, nukoIsLinkedWorker } from "./botTurnNote.ts";
+import { AnswerSender } from "./questionAnswerPrompt.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { linkedApprovalLock, linkedApprovalQuestion } from "./linkedApprovalQuestions.ts";
 import { ownerWords, renderOwnerText } from "./owner.ts";
@@ -1474,6 +1475,16 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
   }
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const random = yield* SecureRandom.SecureRandom;
+  const bot = yield* threads.getThreadShell(botId).pipe(Effect.orElseSucceed(() => null));
+  const botTurn = bot === null ? undefined : (yield* nukoBotTurn(threads, bot, true)).nukoBotTurn;
+  const sender =
+    botTurn === undefined
+      ? undefined
+      : {
+          nukoBotTurn: botTurn,
+          senderThreadId: botId,
+          ...(pluginSecrets === undefined ? {} : { annotateAnswers: false }),
+        };
   // The orchestrator checks again, under the lock grouping changes take, that the worker is still
   // this Bot's and that the owner was not asked before it accepts (botChain.ts).
   yield* threads
@@ -1499,7 +1510,13 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
             ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
           }),
     })
-    .pipe(Effect.mapError(dispatchFailure));
+    .pipe(
+      (dispatch) =>
+        sender === undefined
+          ? dispatch
+          : dispatch.pipe(Effect.provideService(AnswerSender, sender)),
+      Effect.mapError(dispatchFailure),
+    );
   yield* changeQuestions(botId, (open) =>
     open.filter(
       (question) => question.environmentId !== undefined || question.requestId !== request.id,
@@ -1682,6 +1699,16 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
     return yield* failure("Feedback requires a decline on an approval that offers feedback.");
   }
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const linked = scope.client?.senderThread;
+  const sender =
+    linked?.nukoBotTurn === undefined
+      ? undefined
+      : {
+          nukoBotTurn: linked.nukoBotTurn,
+          linkedSender: linked,
+          ...(pluginSecrets === undefined ? {} : { annotateAnswers: false }),
+        };
   yield* threads
     .dispatch({
       type: "runtime-request.respond",
@@ -1700,7 +1727,13 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
             ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
           }),
     })
-    .pipe(Effect.mapError(dispatchFailure));
+    .pipe(
+      (dispatch) =>
+        sender === undefined
+          ? dispatch
+          : dispatch.pipe(Effect.provideService(AnswerSender, sender)),
+      Effect.mapError(dispatchFailure),
+    );
   yield* question.clear.pipe(Effect.ignore);
   return { answered: true as const };
 }, linkedApprovalLock.withPermits(1));

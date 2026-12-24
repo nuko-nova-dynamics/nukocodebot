@@ -14,6 +14,9 @@ import type { RsiBenchmarkDomain } from "./holdoutCases.ts";
 import { detectClaimRelationship, tokenizeForMatching } from "./knowledge.ts";
 import { type MemoryCandidate, rankAndReconcileMemories } from "./memoryOptimizer.ts";
 
+export const LIVE_RECALL_QUERY_CHARS = 280;
+export const LIVE_RECALL_LINE_CHARS = 380;
+
 export type RsiLiveEvalSource = "turn_failure" | "tool_error" | "recall_miss" | "owner_correction";
 
 export interface LiveMemoryReplayCandidate {
@@ -40,6 +43,7 @@ export interface LiveMemoryReplayPayload {
 export interface LiveOwnerCorrectionReplayPayload {
   readonly kind: "owner_correction";
   readonly correctionText: string;
+  readonly ownerWords?: string | undefined;
   readonly topicTokens: ReadonlyArray<string>;
 }
 
@@ -526,8 +530,8 @@ export const evaluateLiveBehaviorReplayCase = (
     (strategy) => !(typeof strategy.retiredAt === "string" && strategy.retiredAt.trim() !== ""),
   );
   if (payload.kind === "owner_correction") {
-    const violating = activeStrategies.filter((strategy) =>
-      ruleContradictsOwnerCorrection(payload.correctionText, strategy.rule),
+    const violating = activeStrategies.filter(({ rule }) =>
+      ruleContradictsOwnerCorrection(payload.ownerWords ?? payload.correctionText, rule),
     );
     if (violating.length > 0) {
       return {

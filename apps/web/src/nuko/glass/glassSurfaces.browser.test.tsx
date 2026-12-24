@@ -64,9 +64,7 @@ describe("Glass thread pop-out", () => {
     expect(frost.zIndex).toBe("-1");
     expect(frost.pointerEvents).toBe("none");
     expect(frost.backgroundColor).not.toBe(TRANSPARENT);
-    if (CSS.supports("backdrop-filter", "blur(1px)")) {
-      expect(frost.backdropFilter).toContain("blur");
-    }
+    expect(frost.backdropFilter).toBe("none");
 
     for (const selector of ['[data-testid="layout"]', "[data-workspace-area]"]) {
       expect(getComputedStyle(host.querySelector(selector)!).backgroundColor, selector).toBe(
@@ -103,6 +101,32 @@ describe("Glass accent text", () => {
     expect(computedColor(getComputedStyle(variant).getPropertyValue("--primary").trim())).toBe(
       computedColor(look.light.colors.accent),
     );
+  });
+});
+
+describe("Glass sidebar rows", () => {
+  const alphaOf = (color: string) => Number(/[/,]\s*([\d.]+)\)$/.exec(color)?.[1] ?? 1);
+
+  it("lets the pane show through the open thread's row", () => {
+    using _glass = useGlassTheme();
+    using host = mount(
+      `<div data-sidebar="sidebar"><div data-sidebar-row="a" class="bg-sidebar-row-active"></div></div>`,
+    );
+    const row = getComputedStyle(host.querySelector("[data-sidebar-row]")!).backgroundColor;
+    expect(alphaOf(row), row).toBeLessThan(0.2);
+  });
+
+  it("keeps a read thread's title stronger than stock, under an unread one", () => {
+    using _glass = useGlassTheme();
+    using host = mount(`
+      <div data-sidebar="sidebar"><div data-sidebar-row="a">
+        <span data-testid="read" class="text-sidebar-foreground/75"></span>
+        <span data-testid="unread" class="text-sidebar-foreground"></span>
+      </div></div>`);
+    const alpha = (id: string) =>
+      alphaOf(getComputedStyle(host.querySelector(`[data-testid="${id}"]`)!).color);
+    expect(alpha("read")).toBeCloseTo(0.9, 2);
+    expect(alpha("unread")).toBe(1);
   });
 });
 

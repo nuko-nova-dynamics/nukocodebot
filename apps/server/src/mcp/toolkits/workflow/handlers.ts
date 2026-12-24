@@ -3,6 +3,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
 import * as BotService from "../../../bots/BotService.ts";
+import { nukoWakeForEndedRun, UNWATCHED_RUN_NOTE } from "../../../nuko/workflowEndWake.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -71,13 +72,31 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             .start(name, input.input === undefined ? {} : input.input, { idempotencyKey })
             .pipe(Effect.mapError(refused));
           // A Bot hears how the runs it starts go, as it does its workers.
-          const caller = (yield* McpInvocationContext.McpInvocationContext).thread;
-          if (caller?.bot === true && caller.subagent !== true) {
-            yield* (yield* BotService.BotService)
-              .addWatch(caller.threadId, { workflowRunId: runId, reason: "launched" })
-              .pipe(Effect.ignoreCause({ log: true }));
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const caller = scope.thread;
+          const originRunId = scope.nukoCallerRun?.id; // nuko:
+          if (caller?.bot !== true || caller.subagent === true) {
+            return yield* workflows.get(runId).pipe(Effect.mapError(refused));
           }
-          return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+          const bots = yield* BotService.BotService;
+          const watched = yield* bots
+            .addWatch(caller.threadId, {
+              workflowRunId: runId,
+              reason: "launched",
+              ...(originRunId === undefined ? {} : { originRunId }), // nuko:
+            })
+            .pipe(
+              Effect.as(true),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("A Bot's workflow watch could not be saved.", { cause }).pipe(
+                  Effect.as(false),
+                ),
+              ),
+            );
+          const started = yield* workflows.get(runId).pipe(Effect.mapError(refused));
+          if (!watched) return { ...started, note: UNWATCHED_RUN_NOTE };
+          yield* nukoWakeForEndedRun(bots, started.run);
+          return started;
         }
         if (input.action === "signal") {
           const value = yield* required(input.value, "value");

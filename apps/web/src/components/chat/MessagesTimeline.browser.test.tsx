@@ -17,6 +17,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   type OrchestrationV2Subagent,
+  type ResponseContextRecord,
   DEFAULT_CLIENT_SETTINGS,
 } from "@t3tools/contracts";
 import { type LegendListRef } from "@legendapp/list/react";
@@ -38,8 +39,10 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
+import { findAssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { SecretRequestCard, fillPendingSecretRequest } from "./SecretRequestCard";
 import { TimelineMinimap } from "./TimelineMinimap";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { PortalContainerContext } from "../ui/portal-container";
@@ -483,7 +486,9 @@ describe("MessagesTimeline work rows", () => {
         message(`Earlier context ${index}`, {}, `context-${index}`),
       ),
       message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
+      // Two tools keep the long progress message folded so the heading is visible at the bottom.
       work("work-step", { runId, label: "Ran check", tone: "tool" }),
+      work("work-test", { runId, label: "Ran tests", tone: "tool" }),
       message("Done", { role: "assistant", runId }, "final"),
     ];
     await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {
@@ -1495,6 +1500,42 @@ describe("MessagesTimeline citations", () => {
     );
   }
 
+  it("releases follow when a diagonal wheel over the minimap scrolls the timeline up", async () => {
+    setup();
+    const routeThreadKey = `environment-local:thread-wheel-${Math.random().toString(36).slice(2)}`;
+    const entries = Array.from({ length: 16 }, (_, index) => [
+      message(`Question ${index}`, {}, `user-${index}`),
+      message(`Answer ${index}`, { role: "assistant" }, `assistant-${index}`),
+    ]).flat();
+    await using screen = await renderElement(
+      <CitationFollowTimeline
+        entries={entries}
+        routeThreadKey={routeThreadKey}
+        citationRequest={null}
+      />,
+    );
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+    const start = viewport.scrollTop;
+    const reached: WheelEvent[] = [];
+    const record = (event: WheelEvent) => reached.push(event);
+    viewport.addEventListener("wheel", record);
+    using _listener = { [Symbol.dispose]: () => viewport.removeEventListener("wheel", record) };
+
+    await userEvent.wheel(screen.button(/^Jump to message/), { delta: { x: 180, y: -100 } });
+
+    await vi.waitFor(() => expect(viewport.scrollTop).toBeLessThan(start));
+    expect(
+      reached.map((event) => [
+        event.isTrusted,
+        event.target instanceof Element &&
+          event.target.closest('[data-testid="timeline-minimap"]') !== null,
+        event.defaultPrevented,
+      ]),
+    ).toEqual([[true, true, false]]);
+    await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
+  });
+
   it("shows Scroll to end when opening a remembered scrolled-up thread", async () => {
     setup();
     const routeThreadKey = `environment-local:thread-remount-${Math.random().toString(36).slice(2)}`;
@@ -1639,23 +1680,36 @@ describe("MessagesTimeline agent messages", () => {
       ],
       { onOpenThread },
     );
-    const row = screen.button(/^Agent/);
-    expect(row.textContent).toContain("Review finished");
+    // The sender's name opens its thread in one click, without unfolding the message.
+    await click(screen.button("Agent"));
+    expect(onOpenThread).toHaveBeenLastCalledWith(SENDER_THREAD_ID, ENVIRONMENT_ID);
+    // The linked sender shows the title it sent; the opener decides how to reach it.
+    await click(screen.button("Release lead"));
+    expect(onOpenThread).toHaveBeenLastCalledWith(
+      SENDER_THREAD_ID,
+      EnvironmentId.make("environment-linked"),
+    );
+    const row = screen.button("Review finished");
     expect(row.getAttribute("aria-expanded")).toBe("false");
     expect(screen.text()).not.toContain("drops the index");
-    expect(screen.buttons("Open thread")).toHaveLength(0);
 
     await click(row);
     expect(screen.text()).toContain("The migration drops the index before backfilling it.");
-    await click(screen.button("Open thread"));
-    expect(onOpenThread).toHaveBeenCalledWith(SENDER_THREAD_ID, ENVIRONMENT_ID);
-
-    await click(screen.button(/^Agent/));
+    await click(row);
     expect(screen.text()).not.toContain("drops the index");
+  });
 
-    // The linked sender shows the title it sent, and its thread cannot be opened from here.
-    await click(screen.button(/^Release lead/));
-    expect(screen.buttons("Open thread")).toHaveLength(0);
+  it("truncates a right-to-left folded preview from its end", async () => {
+    setup();
+    await using screen = await renderTimeline([
+      message("הסקירה הסתיימה\n\nהמיגרציה מוחקת את האינדקס.", {
+        createdBy: "agent",
+        senderThreadId: SENDER_THREAD_ID,
+      }),
+    ]);
+    const [summary] = screen.button("הסקירה הסתיימה").querySelectorAll("span");
+    expect(summary?.getAttribute("dir")).toBe("rtl");
+    expect(screen.button("Agent").hasAttribute("dir")).toBe(false);
   });
 
   it("reveals a find match inside a folded agent message", async () => {
@@ -1670,7 +1724,7 @@ describe("MessagesTimeline agent messages", () => {
       },
     );
     await vi.waitFor(() =>
-      expect(screen.button(/^Agent/).getAttribute("aria-expanded")).toBe("true"),
+      expect(screen.button("Checked the next file.").getAttribute("aria-expanded")).toBe("true"),
     );
     const { range } = collectThreadFindRanges(screen.container, "drops the index")[0]!;
     const body = screen.container.querySelector("[data-user-message-body]")!;
@@ -2785,7 +2839,7 @@ it("does not mount phantom Bot greeting/presence rows while detail is loading an
     greeting: { text: "Hi! What should I look after?", createdAt: CREATED_AT },
   };
   const base = baseProps();
-  const screen = await renderElement(
+  await using screen = await renderElement(
     <MessagesTimeline
       {...base}
       routeThreadKey="environment-local:bot-scroll-test"
@@ -2854,6 +2908,144 @@ it("does not mount phantom Bot greeting/presence rows while detail is loading an
   expect(onLoadEarlier).toHaveBeenCalledTimes(1);
 });
 
+it("opens a Bot chat at an old last user message, then keeps its window from growing at the live end", async () => {
+  using _settings = openThreadsAtLastUserMessage();
+  const botProps = {
+    threadId: ThreadId.make("bot-open-at-question"),
+    name: "Atlas",
+    avatar: null,
+    greeting: null,
+  };
+  const latestRun = RunId.make("run-latest");
+  const history = Array.from({ length: 40 }, (_, index) =>
+    message(
+      `History #${index}`,
+      {
+        role: index % 2 === 0 ? "user" : "assistant",
+        runId: RunId.make(`run-${Math.floor(index / 2)}`),
+        createdBy: index % 2 === 0 ? "user" : "agent",
+      },
+      `history-${index}`,
+    ),
+  );
+  // Each `send_to_user` message is its own chat row, so a long turn adds one row per message.
+  const replies = (from: number, count: number) =>
+    Array.from({ length: count }, (_, offset): Entry => ({
+      id: `entry-reply-${from + offset}`,
+      kind: "sent-message",
+      createdAt: CREATED_AT,
+      runId: latestRun,
+      text: `Reply #${from + offset}`,
+    }));
+  const question = message(
+    "Latest question.",
+    { role: "user", runId: latestRun, createdBy: "user" },
+    "latest-question",
+  );
+  const base = baseProps();
+  const props = {
+    ...base,
+    routeThreadKey: "environment-local:bot-open-at-question",
+    bot: botProps,
+  };
+  const rowIds = () =>
+    (base.listRef.current?.getState().data ?? []).map((row) => (row as { id: string }).id);
+  await using screen = await renderElement(
+    <MessagesTimeline
+      {...props}
+      timelineEntries={[...history, question, ...replies(0, 50)]}
+      liveFollowEnabled={false}
+    />,
+  );
+
+  // The question sits 50 replies back, older than the 40-row window, and the thread opens on it.
+  const viewport = () => base.listRef.current!.getScrollableNode()!;
+  await vi.waitFor(() => {
+    expect(rowIds()).toContain("entry-latest-question");
+    const offset =
+      page.getByText("Latest question.").element().getBoundingClientRect().top -
+      viewport().getBoundingClientRect().top;
+    expect(offset).toBeGreaterThanOrEqual(0);
+    expect(offset).toBeLessThan(80);
+  });
+  const openedWindow = rowIds().length;
+  expect(openedWindow).toBeLessThan(history.length + 52);
+
+  // Back at the live end, a long Bot turn slides the window instead of widening it.
+  await screen.rerender(
+    <MessagesTimeline
+      {...props}
+      timelineEntries={[...history, question, ...replies(0, 50)]}
+      liveFollowEnabled
+    />,
+  );
+  await act(() => {
+    viewport().dispatchEvent(new WheelEvent("wheel", { deltaY: 1, bubbles: true }));
+  });
+  await act(() => {
+    void base.listRef.current!.scrollToEnd({ animated: false });
+  });
+  await vi.waitFor(() => {
+    const element = viewport();
+    expect(element.scrollHeight - element.clientHeight - element.scrollTop).toBeLessThanOrEqual(1);
+  });
+  await screen.rerender(
+    <MessagesTimeline
+      {...props}
+      timelineEntries={[...history, question, ...replies(0, 90)]}
+      liveFollowEnabled
+    />,
+  );
+  await vi.waitFor(() => expect(rowIds()).toContain("entry-reply-89"));
+  expect(rowIds()).toHaveLength(openedWindow);
+  expect(rowIds()).not.toContain("entry-latest-question");
+});
+
+it("keeps the selected minimap turn on assistive activation without pointer coordinates", async () => {
+  const onSelect = vi.fn();
+  const items = Array.from({ length: 4 }, (_, index) => ({
+    id: `turn-${index}`,
+    rowIndex: index,
+    userText: `Prompt ${index + 1}`,
+    assistantText: null,
+  }));
+  const ref = createRef<{
+    setCurrentIndex(index: number | null): void;
+    setAtEnd(atEnd: boolean): void;
+    step(direction: "previous" | "next"): boolean;
+  }>();
+  await using _screen = await render(
+    <div style={{ position: "relative", height: "240px", width: "200px" }}>
+      <TimelineMinimap
+        ref={ref}
+        hasPersistentGutter
+        hitStrip={{ left: 0, width: 24 }}
+        items={items}
+        stripMap={new Map()}
+        scrollNode={document.body}
+        onSelect={onSelect}
+      />
+    </div>,
+    { router: false },
+  );
+  const button = document.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Jump to message"]',
+  )!;
+  await act(() => ref.current?.setCurrentIndex(2));
+  await act(() => button.focus());
+  // The accessibility API dispatches activation with no pointer coordinates.
+  await act(() => button.click());
+  expect(onSelect).toHaveBeenLastCalledWith(items[2]);
+  expect(document.activeElement).toBe(button);
+  // Escape clears the preview but leaves focus here, so Enter and Space still pick a turn.
+  for (const key of ["{Enter}", " "]) {
+    onSelect.mockClear();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard(key);
+    expect(onSelect).toHaveBeenLastCalledWith(items[2]);
+  }
+});
+
 it("restores timeline minimap interactivity after mouse release in a thread pop-out", async () => {
   const popoutWindow = window.open("about:blank", "", "popup,width=480,height=320");
   if (popoutWindow === null) throw new Error("expected pop-out window to open");
@@ -2871,10 +3063,11 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
           <div style={{ position: "relative", height: "240px", width: "200px" }}>
             <TimelineMinimap
               ref={createRef()}
-              gutter={46}
+              hasPersistentGutter
+              hitStrip={{ left: 0, width: 24 }}
               items={items}
               stripMap={new Map()}
-              onWheel={vi.fn()}
+              scrollNode={popoutWindow.document.body}
               onSelect={vi.fn()}
             />
           </div>
@@ -2890,12 +3083,10 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
     '[data-testid="timeline-minimap"] > div > div',
   );
   if (rail === null) throw new Error("expected pop-out minimap rail");
-  const next = rail.querySelector('button[aria-label="Next turn"]')?.parentElement;
   const PopoutMouseEvent = (popoutWindow as typeof window).MouseEvent;
 
   await vi.waitFor(() => {
     expect(rail.className).toContain("pointer-events-auto");
-    expect(next?.className).toContain("pointer-events-auto");
   });
 
   // Dragging across the minimap enters pass-through; releasing in the pop-out restores interactivity.
@@ -2911,7 +3102,6 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
   });
   await vi.waitFor(() => {
     expect(rail.className).toContain("pointer-events-auto");
-    expect(next?.className).toContain("pointer-events-auto");
   });
 
   // Pressing on the strip and releasing in the pop-out clears the pressed guard for later drags.
@@ -2934,4 +3124,192 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
   await vi.waitFor(() => {
     expect(rail.className).toContain("pointer-events-auto");
   });
+});
+
+it("captures rendered opening text when replying to a formatted response in a thread pop-out", async () => {
+  const popoutWindow = window.open("about:blank", "", "popup,width=640,height=480");
+  if (popoutWindow === null) throw new Error("expected pop-out window to open");
+  using _popout = { [Symbol.dispose]: () => popoutWindow.close() };
+
+  const markdown = "## Summary\n\nFixed **clamp** in [foo.ts](https://example.com).";
+  const at = DateTime.makeUnsafe(CREATED_AT);
+  const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+    visibleTurnItems: [
+      v2Item("assistant_message", {
+        id: "popout-reply",
+        messageId: MessageId.make("popout-reply"),
+        text: markdown,
+        streaming: false,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+      }),
+    ],
+    optimisticMessages: [],
+  });
+
+  const replies: ResponseContextRecord[] = [];
+  await using _screen = await render(
+    createPortal(
+      <OwnerWindowContext value={popoutWindow}>
+        <PortalContainerContext value={popoutWindow.document.body}>
+          <div
+            style={{ height: "600px", width: "600px", display: "flex", flexDirection: "column" }}
+          >
+            <MessagesTimeline
+              {...baseProps()}
+              timelineEntries={timelineEntries}
+              onReplyToResponse={(record) => {
+                replies.push(record);
+                return true;
+              }}
+            />
+          </div>
+        </PortalContainerContext>
+      </OwnerWindowContext>,
+      popoutWindow.document.body,
+    ),
+  );
+
+  const replyButton = await vi.waitFor(() => {
+    const button = popoutWindow.document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Reply to this response"]',
+    );
+    expect(button).not.toBeNull();
+    expect(popoutWindow.document.querySelector("[data-assistant-citation-source]")).not.toBeNull();
+    return button!;
+  });
+  await click(replyButton);
+
+  expect(replies).toHaveLength(1);
+  const citation = replies[0]!.citation;
+  expect(citation.text).toBe("Summary\n\n\nFixed clamp in foo.ts.");
+  expect(findAssistantCitationSourceAnchor(popoutWindow.document, citation)).not.toBeNull();
+});
+
+it("focuses the secret input and respects owning-window text selection in a thread pop-out", async () => {
+  const popoutWindow = window.open("about:blank", "", "popup,width=640,height=480");
+  if (popoutWindow === null) throw new Error("expected pop-out window to open");
+  using _popout = { [Symbol.dispose]: () => popoutWindow.close() };
+  // Matches threadPopoutStore.ts:makeNodesWithThisDocument so React nodes stay instanceof Element.
+  Object.defineProperties(popoutWindow.document, {
+    createElement: { value: document.createElement.bind(document) },
+    createElementNS: { value: document.createElementNS.bind(document) },
+    createTextNode: { value: document.createTextNode.bind(document) },
+    createComment: { value: document.createComment.bind(document) },
+    createDocumentFragment: { value: document.createDocumentFragment.bind(document) },
+  });
+
+  const at = DateTime.makeUnsafe(CREATED_AT);
+  const item = {
+    id: TurnItemId.make("secret-popout-1"),
+    threadId: ThreadId.make("thread-secret-popout"),
+    runId: RunId.make("run-1"),
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "running" as const,
+    title: null,
+    startedAt: at,
+    completedAt: null,
+    updatedAt: at,
+    type: "secret_request" as const,
+    label: "DEPLOY_TOKEN",
+    reason: "Needed to deploy.",
+    secretStatus: "pending" as const,
+  };
+
+  await using _popoutScreen = await render(
+    createPortal(
+      <OwnerWindowContext value={popoutWindow}>
+        <PortalContainerContext value={popoutWindow.document.body}>
+          <SecretRequestCard environmentId={ENVIRONMENT_ID} item={item} visibility="local" />
+        </PortalContainerContext>
+      </OwnerWindowContext>,
+      popoutWindow.document.body,
+    ),
+    { router: false },
+  );
+
+  const input = popoutWindow.document.querySelector<HTMLInputElement>('input[type="password"]');
+  const reason = [...popoutWindow.document.querySelectorAll<HTMLElement>("p")].find((node) =>
+    node.textContent?.includes("Needed to deploy."),
+  );
+  if (!input || !reason) throw new Error("expected pop-out secret input and reason");
+
+  // Non-collapsed selection in the main window must not block clicking the card in the pop-out.
+  const mainNote = document.body.appendChild(document.createElement("p"));
+  mainNote.textContent = "Main window selection";
+  using _mainNote = {
+    [Symbol.dispose]: () => {
+      window.getSelection()?.removeAllRanges();
+      mainNote.remove();
+    },
+  };
+  const mainRange = document.createRange();
+  mainRange.selectNodeContents(mainNote);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(mainRange);
+
+  await click(reason);
+  expect(popoutWindow.document.activeElement).toBe(input);
+
+  // Selecting text inside the pop-out card's reason must not steal focus back to the input.
+  input.blur();
+  window.getSelection()?.removeAllRanges();
+  const popoutRange = popoutWindow.document.createRange();
+  popoutRange.selectNodeContents(reason);
+  popoutWindow.getSelection()?.removeAllRanges();
+  popoutWindow.getSelection()?.addRange(popoutRange);
+
+  await click(reason);
+  expect(popoutWindow.document.activeElement).not.toBe(input);
+  expect(popoutWindow.getSelection()?.isCollapsed).toBe(false);
+});
+
+it("fills a secret request field that holds only whitespace from a composer paste", async () => {
+  const at = DateTime.makeUnsafe(CREATED_AT);
+  const threadId = ThreadId.make("thread-secret-whitespace");
+  const item = {
+    id: TurnItemId.make("secret-whitespace-1"),
+    threadId,
+    runId: RunId.make("run-1"),
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "running" as const,
+    title: null,
+    startedAt: at,
+    completedAt: null,
+    updatedAt: at,
+    type: "secret_request" as const,
+    label: "DEPLOY_TOKEN",
+    reason: "Needed to deploy.",
+    secretStatus: "pending" as const,
+  };
+
+  await using _screen = await render(
+    <SecretRequestCard environmentId={ENVIRONMENT_ID} item={item} visibility="local" />,
+    { router: false },
+  );
+
+  const input = document.querySelector<HTMLInputElement>('input[type="password"]');
+  if (!input) throw new Error("expected secret input");
+  await userEvent.type(input, "   ");
+  expect(input.value).toBe("   ");
+  const save = [...document.querySelectorAll<HTMLButtonElement>('button[type="submit"]')][0];
+  expect(save?.disabled).toBe(true);
+
+  // Save treats the field as empty, so a paste from the composer should fill it too.
+  const filled = await act(() =>
+    fillPendingSecretRequest(ENVIRONMENT_ID, threadId, "sk-test-dummy-value"),
+  );
+  expect(filled).toBe(true);
+  expect(input.value).toBe("sk-test-dummy-value");
 });

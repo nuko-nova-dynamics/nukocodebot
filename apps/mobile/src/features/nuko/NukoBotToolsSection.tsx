@@ -58,7 +58,7 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
-import { relativeTime } from "../../lib/time";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
@@ -240,6 +240,7 @@ export function NukoBotToolsSection(props: {
   readonly canWrite: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const projects = useProjects();
   const bot = shells.find(
@@ -502,31 +503,37 @@ export function NukoBotToolsSection(props: {
             canEdit: canWrite && own,
           })
         : NO_ROW_ACTIONS;
+    const status = row.check === undefined ? null : stateLabel(row.check);
+    const details = [
+      kindLabel(row.kind),
+      row.kind === "secret" && row.check?.status === "missing" ? null : sourceLabel(row.from),
+      row.check === undefined
+        ? null
+        : row.check.status === "missing"
+          ? row.check.detail
+          : arrivalLabel(row.check),
+    ].filter((part) => part);
     return (
       <View key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`} className="bg-grouped-card">
-        <ListRowLayout
-          iconTone={row.check?.status === "missing" ? "danger" : "default"}
-          icon={
-            row.check?.status === "missing"
-              ? "exclamationmark.triangle"
-              : row.check?.status === "ready"
-                ? "checkmark.circle.fill"
-                : "wrench.and.screwdriver"
-          }
-          label={row.name}
-          description={[
-            kindLabel(row.kind),
-            row.check === undefined ? null : stateLabel(row.check),
-            row.kind === "secret" && row.check?.status === "missing" ? null : sourceLabel(row.from),
-            row.check === undefined
-              ? null
-              : row.check.status === "missing"
-                ? row.check.detail
-                : arrivalLabel(row.check),
-          ]
-            .filter((part) => part)
-            .join(" · ")}
-        />
+        <View
+          accessible
+          accessibilityLabel={[row.name, status, ...details].filter((part) => part).join(", ")}
+        >
+          <ListRowLayout
+            iconTone={row.check?.status === "missing" ? "danger" : "default"}
+            icon={
+              row.check?.status === "missing"
+                ? "exclamationmark.triangle"
+                : row.check?.status === "ready"
+                  ? "checkmark.circle.fill"
+                  : "wrench.and.screwdriver"
+            }
+            label={row.name}
+            description={[details[0], status, ...details.slice(1)]
+              .filter((part) => part)
+              .join(" · ")}
+          />
+        </View>
         {row.check === undefined || fix === null ? null : (
           <View className="items-start gap-2 px-4 pb-2">
             <NukoBotToolFix
@@ -576,16 +583,16 @@ export function NukoBotToolsSection(props: {
               : remoteState.kind === "checking"
                 ? gt`Checking ${{ machine: elsewhere.label }}…`
                 : remoteState.kind === "live"
-                  ? gt`Checked on ${{ machine: elsewhere.label }} ${{ age: relativeTime(remoteState.checkedAt) }} ago.`
+                  ? gt`Checked on ${{ machine: elsewhere.label }} ${{ age: formatRelativeTimeLabel(remoteState.checkedAt, m) }}.`
                   : remoteState.kind === "awaitingApproval"
                     ? gt`Waiting for approval on ${{ machine: elsewhere.label }}. Approve it in Settings, Environments there.`
                     : remoteState.kind === "linksOff"
                       ? remoteState.lastCheckedAt === null
                         ? gt`Couldn't check ${{ machine: elsewhere.label }}: ${{ error: linksOffReason }}`
-                        : gt`Couldn't check ${{ machine: elsewhere.label }}: ${{ error: linksOffReason }} It was last checked ${{ age: relativeTime(remoteState.lastCheckedAt) }} ago.`
+                        : gt`Couldn't check ${{ machine: elsewhere.label }}: ${{ error: linksOffReason }} It was last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt, m) }}.`
                       : remoteState.lastCheckedAt === null
                         ? gt`${{ machine: elsewhere.label }} can't be reached now and hasn't been checked yet.`
-                        : gt`${{ machine: elsewhere.label }}: last checked ${{ age: relativeTime(remoteState.lastCheckedAt) }} ago, not reachable now.`
+                        : gt`${{ machine: elsewhere.label }}: last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt, m) }}, not reachable now.`
             : inspection.error !== null
               ? gt`Couldn't check its machine: ${{ error: inspection.error }}`
               : inspection.data === null

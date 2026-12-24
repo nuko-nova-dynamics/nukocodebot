@@ -36,19 +36,20 @@ import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { noticeFate, noticeForLater } from "../wakeNews.ts";
 import { nukoBotTurnOrigin, nukoBotTurnReachesPerson } from "../botTurnNote.ts";
 import {
+  holdsOfGrant,
   isValidTaskGrant,
+  type LineageHold,
   type LineageTaskGrant,
   mergeTaskGrants,
 } from "../constitution/lineage.ts";
+import { explainHolds as explainHoldsOf, type ShownHold } from "../constitution/mergeHold.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import {
-  nukoLoadRunHumanReplies,
-  nukoResolveRunContinuationContext,
-} from "../notifications/messagedKind.ts";
+import { nukoLoadRunHumanReplies, nukoRunChat } from "../notifications/messagedKind.ts";
 import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
@@ -72,6 +73,7 @@ import {
 import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
+import { botTookReplyOfEndedRun, workerEndReachedBot } from "../workerRunTold.ts";
 
 type CallerRun = { readonly id: RunId; readonly enteredAt: number } | null;
 
@@ -199,9 +201,12 @@ export class OpenWork extends Context.Service<
       readonly grant: MergeTaskGrant | null;
       readonly localThreadIds?: ReadonlyArray<ThreadId> | undefined;
     }>;
+    readonly explainHolds?: (
+      holds: ReadonlyArray<LineageHold>,
+    ) => Effect.Effect<ReadonlyArray<ShownHold>>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
-    /** Fires due wakes, moves long-unreported items to the owner's list and prunes. */
+    /** Fires due wakes, marks long-unreported items overdue and prunes. */
     readonly sweep: Effect.Effect<void>;
     /** Creates one ordered task or an atomic step chain with `needs` dependencies. */
     readonly createTasks: (input: {
@@ -297,6 +302,7 @@ export class OpenWork extends Context.Service<
 >()("t3/nuko/openWork/OpenWorkService/OpenWork") {}
 
 const HOME = "";
+const OPEN_WORK_NOTICE = "open-work:";
 const SEEN_LIMIT = 5_000;
 /** nuko: how many of the Bot's newest runs a "has the owner heard since" check reads. */
 const HEARD_RUNS_READ = 100;
@@ -638,7 +644,7 @@ const make = Effect.gen(function* () {
     const stored = parseStoredGrant(row.merge_grant_json);
     if (stored !== undefined) {
       return stored.mergeWithheld
-        ? { kind: "withheld", grantedAtMs: stored.grantedAtMs }
+        ? { kind: "withheld", grantedAtMs: stored.grantedAtMs, holds: holdsOfGrant(stored) }
         : {
             kind: "owner",
             allowedBaseBranches: stored.allowedBaseBranches,
@@ -646,7 +652,11 @@ const make = Effect.gen(function* () {
           };
     }
     if (row.by_owner === OPEN_WORK_BY_OWNER) return { kind: "owner", allowedBaseBranches: [] };
-    if (row.by_owner === OPEN_WORK_NOT_OWNER) return { kind: "unrequested" };
+    if (row.by_owner === OPEN_WORK_NOT_OWNER) {
+      return row.task_body === null
+        ? { kind: "unrequested", botStarted: true }
+        : { kind: "unrequested" };
+    }
     return null;
   };
 
@@ -892,12 +902,13 @@ const make = Effect.gen(function* () {
     function* (botThreadId: ThreadId, runId: RunId) {
       const startedBy = yield* projections.getRunMessage(botThreadId, runId);
       if (startedBy !== undefined && nukoIsOwnerMessage(startedBy)) return true;
-      const { chain, effectiveStartedBy } = yield* nukoResolveRunContinuationContext(
+      const { chain, effectiveStartedBy, shows } = yield* nukoRunChat(
         projections,
         botThreadId,
         runId,
         startedBy,
       );
+      if (shows) return true;
       if (effectiveStartedBy !== undefined && nukoIsOwnerMessage(effectiveStartedBy)) return true;
       const chainRunIds = chain.length > 0 ? chain.map((candidate) => candidate.id) : [runId];
       const { messages } = yield* projections.getThreadRecords(botThreadId, ["messages"], {
@@ -1347,6 +1358,21 @@ const make = Effect.gen(function* () {
       if (current?.state !== "ended" || current.round !== row.round) return false;
     }
     const title = nukoOpenWorkTitle(row.title) || "Open work";
+    const betweenBots =
+      kind === "unreported" &&
+      row.by_owner !== OPEN_WORK_BY_OWNER &&
+      row.environment_id === HOME &&
+      (yield* bots.isBot(ThreadId.make(row.thread_id)));
+    if (noticeFate({ known: false, canWait: betweenBots }) === "later") {
+      yield* noticeForLater(
+        sql,
+        ThreadId.make(row.bot_thread_id),
+        `${OPEN_WORK_NOTICE}${row.id}`,
+        text,
+      );
+      yield* store.markWoken(row.id, row.round, kind);
+      return true;
+    }
     const delivered = yield* bots.wakeLinkedLaunch({
       botThreadId: ThreadId.make(row.bot_thread_id),
       key: `nuko-open-work:${row.id}:${row.round}:${kind}`,
@@ -1363,12 +1389,59 @@ const make = Effect.gen(function* () {
     return delivered;
   });
 
+  const endReachedBot = Effect.fn("OpenWork.endReachedBot")(
+    function* (row: OpenWorkRow) {
+      const ended = row.ended_run_id ?? row.run_id;
+      if (ended === null) return false;
+      const botThreadId = ThreadId.make(row.bot_thread_id);
+      const runId = RunId.make(ended);
+      const local = row.environment_id === HOME;
+      if (
+        yield* workerEndReachedBot(sql, {
+          botThreadId,
+          local,
+          environmentId: row.environment_id as EnvironmentId,
+          threadId: ThreadId.make(row.thread_id),
+          runId,
+        })
+      )
+        return true;
+      const closesItself = row.by_owner === OPEN_WORK_NOT_OWNER;
+      return (
+        local &&
+        closesItself &&
+        row.ended_at !== null &&
+        (yield* botTookReplyOfEndedRun(sql, { botThreadId, runId, endedAtMs: ms(row.ended_at) }))
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
+  const settleOverdue = (row: OpenWorkRow, now: number) =>
+    row.by_owner === OPEN_WORK_NOT_OWNER
+      ? store.transition(row.id, expectRead(row), "closed", iso(now), {
+          reason: nukoOpenWorkReason(
+            `Closed automatically: nobody asked for it, and it was not reported within ${minutes(OPEN_WORK_THRESHOLDS.unreportedEscalateMs)} minutes of ending.`,
+          ),
+          closedBy: "bot",
+        })
+      : row.escalated_at === null
+        ? store.markEscalated(row.id, row.round, iso(now))
+        : Effect.succeed(false);
+
   const sweeping = yield* Semaphore.make(1);
   const sweep: OpenWork["Service"]["sweep"] = Effect.gen(function* () {
     for (const [id, at] of pendingActivity) yield* store.touch(id, iso(at));
     pendingActivity.clear();
     yield* reconcile;
     const now = yield* Clock.currentTimeMillis;
+    yield* sql`
+      DELETE FROM nuko_later_notices
+      WHERE told_run_id IS NULL AND subject LIKE ${`${OPEN_WORK_NOTICE}%`}
+        AND substr(subject, ${OPEN_WORK_NOTICE.length + 1}) NOT IN (
+          SELECT id FROM nuko_open_work WHERE state = 'ended'
+        )
+    `.pipe(Effect.ignoreCause({ log: true }));
     yield* store.expireLapsedTaskClaims().pipe(Effect.ignoreCause({ log: true }));
     const touched = new Set<string>();
     const liveness = new Map<string, "live" | "archived" | "gone">();
@@ -1390,6 +1463,7 @@ const make = Effect.gen(function* () {
       if (bot !== "live") continue;
       if (row.state === "ended" && row.ended_at !== null) {
         const since = now - ms(row.ended_at);
+        const overdue = since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs;
         if (row.unreported_woken === 0 && since >= OPEN_WORK_THRESHOLDS.unreportedWakeMs) {
           // nuko: also catches a result that reached the owner before its item was seen to end.
           // A turn of the owner's that still runs can tell him, so the reminder waits for it to end.
@@ -1397,19 +1471,10 @@ const make = Effect.gen(function* () {
           const turnRuns = yield* ownerTurnRuns(ThreadId.make(row.bot_thread_id));
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
-          else if (heard === "no" && !turnRuns) yield* wake(row, "unreported", now);
-          else if (
-            row.escalated_at === null &&
-            since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs &&
-            (yield* store.markEscalated(row.id, row.round, iso(now)))
-          )
-            touched.add(row.bot_thread_id);
-        } else if (
-          row.unreported_woken === 1 &&
-          row.escalated_at === null &&
-          since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs &&
-          (yield* store.markEscalated(row.id, row.round, iso(now)))
-        ) {
+          else if (heard === "no" && !turnRuns && !(yield* endReachedBot(row)))
+            yield* wake(row, "unreported", now);
+          else if (overdue && (yield* settleOverdue(row, now))) touched.add(row.bot_thread_id);
+        } else if (row.unreported_woken === 1 && overdue && (yield* settleOverdue(row, now))) {
           touched.add(row.bot_thread_id);
         }
       } else if (
@@ -1503,6 +1568,14 @@ const make = Effect.gen(function* () {
           input.includeAllBots === true
             ? yield* store.byPullRequestUrl(url)
             : yield* store.byBotAndPullRequestUrl(input.botThreadId, url);
+        if (
+          boundRows.length === 0 &&
+          input.includeAllBots !== true &&
+          (yield* store.byPullRequestUrl(url)).length > 0
+        ) {
+          const otherBots: MergeTaskGrant = { kind: "unrequested" };
+          return { source: "mismatch" as const, grant: otherBots };
+        }
         if (boundRows.length > 0) {
           const currentRows = boundRows.filter((row) => row.pr_generation_matches === 1);
           if (currentRows.length === 0) {
@@ -1549,7 +1622,11 @@ const make = Effect.gen(function* () {
             const latestHoldMs = Math.max(...withheldGrants.map((grant) => grant.grantedAtMs ?? 0));
             const withheld: MergeTaskGrant =
               latestHoldMs > 0
-                ? { kind: "withheld", grantedAtMs: latestHoldMs }
+                ? {
+                    kind: "withheld",
+                    grantedAtMs: latestHoldMs,
+                    holds: withheldGrants.flatMap((grant) => grant.holds ?? []),
+                  }
                 : { kind: "withheld" };
             return { source: "pr_binding" as const, grant: withheld, localThreadIds };
           }
@@ -1572,7 +1649,13 @@ const make = Effect.gen(function* () {
             return { source: "pr_binding" as const, grant: allowed, localThreadIds };
           }
           if (grants.some((grant) => grant.kind === "unrequested" || grant.kind === "owner")) {
-            const unrequested: MergeTaskGrant = { kind: "unrequested" };
+            const ownStarted =
+              grants.length === currentRows.length &&
+              currentRows.every((row) => row.bot_thread_id === input.botThreadId) &&
+              grants.every((grant) => grant.kind === "unrequested" && grant.botStarted === true);
+            const unrequested: MergeTaskGrant = ownStarted
+              ? { kind: "unrequested", botStarted: true }
+              : { kind: "unrequested" };
             return { source: "pr_binding" as const, grant: unrequested, localThreadIds };
           }
           return { source: "pr_binding" as const, grant: null, localThreadIds };
@@ -1599,7 +1682,11 @@ const make = Effect.gen(function* () {
               source: "worker" as const,
               grant:
                 latestHoldMs > 0
-                  ? { kind: "withheld" as const, grantedAtMs: latestHoldMs }
+                  ? {
+                      kind: "withheld" as const,
+                      grantedAtMs: latestHoldMs,
+                      holds: withheld.flatMap((grant) => grant.holds ?? []),
+                    }
                   : { kind: "withheld" as const },
             };
           }
@@ -1616,7 +1703,7 @@ const make = Effect.gen(function* () {
           const grant = grantFromRow(matching);
           if (matching.bot_thread_id !== input.botThreadId) {
             if (grant === null) return { source: "not_found" as const, grant: null };
-            if (grant.kind === "owner") {
+            if (grant.kind === "owner" || grant.kind === "unrequested") {
               const crossBot: MergeTaskGrant = { kind: "unrequested" };
               return { source: "worker" as const, grant: crossBot };
             }
@@ -1644,6 +1731,12 @@ const make = Effect.gen(function* () {
     },
     Effect.orElseSucceed(() => ({ source: "not_found" as const, grant: null })),
   );
+
+  const explainHolds: NonNullable<OpenWork["Service"]["explainHolds"]> = Effect.fn(
+    "OpenWork.explainHolds",
+  )(function* (holds) {
+    return yield* explainHoldsOf(threads, sql, holds);
+  });
 
   const createTasks: OpenWork["Service"]["createTasks"] = Effect.fn("OpenWork.createTasks")(
     function* (input) {
@@ -1775,6 +1868,7 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     ),
     resolveMergeGrant,
+    explainHolds,
     reconcile,
     sweep,
     createTasks,

@@ -1,7 +1,10 @@
 import {
+  NUKO_APPROVAL_DELIVERY_WAIT_MS,
   type NukoAlwaysAllowApproval,
   nukoAlwaysAllow,
   nukoAlwaysAllowOffer,
+  nukoApprovalDeliveryStatus,
+  nukoWaitForApprovalDelivery,
 } from "@t3tools/client-runtime/nuko/approval-rules";
 import {
   AuthOrchestrationOperateScope,
@@ -19,9 +22,12 @@ import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import * as Dialog from "../../../components/ui/Dialog";
 import { cn } from "../../../lib/cn";
+import { appAtomRegistry } from "../../../state/atom-registry";
 import { useEnvironmentScope, usePreparedConnection } from "../../../state/session";
-import { threadEnvironment } from "../../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { checkApproval } from "../push/pushResponseRuntime";
+import { useAnswerGuard } from "../useAnswerGuard";
 import { NukoApprovalRuleSheet } from "./NukoApprovalRuleSheet";
 import { useNukoApprovalRules } from "./useNukoApprovalRules";
 
@@ -42,13 +48,14 @@ export function NukoAlwaysAllowButton(props: {
   const canRespond = useEnvironmentScope(props.worker.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const [busy, setBusy] = useState(false);
+  const guard = useAnswerGuard(props.approval.requestId);
   const offer =
     props.botRef === null || !editor.isBot || !editor.canEdit || !canRespond || !connected
       ? null
       : nukoAlwaysAllowOffer(editor.rules, props.approval);
   if (offer === null) return null;
   const tap = async () => {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true);
     const outcome = await nukoAlwaysAllow(offer, {
       approve: () =>
@@ -60,29 +67,61 @@ export function NukoAlwaysAllowButton(props: {
             decision: "accept",
           },
         }).then((answered) => answered._tag !== "Failure"),
+      awaitDelivery: () =>
+        nukoWaitForApprovalDelivery({
+          registry: appAtomRegistry,
+          atom: environmentThreadDetails.threadAtom(props.worker),
+          requestId: props.approval.requestId,
+          timeoutMs: NUKO_APPROVAL_DELIVERY_WAIT_MS,
+        }),
       addRule: (text) => editor.add("allow", text),
     });
-    setBusy(false);
+    const unsaved = offer.exists ? undefined : gt`The rule was not saved.`;
     if (outcome.kind === "not-approved") {
+      const { environmentId, threadId } = props.worker;
+      const now = await checkApproval(environmentId, threadId, props.approval.requestId);
+      setBusy(false);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Dialog.alert(gt`Could not approve this request`);
+      if (now === "open") Dialog.alert(gt`Could not approve this request`, unsaved);
+      else
+        Dialog.alert(
+          now === "answered"
+            ? gt`This request was already answered`
+            : gt`The connection dropped, so your answer may not have gone through. Open the thread to check.`,
+          unsaved,
+        );
+      return now === "answered";
+    }
+    setBusy(false);
+    if (outcome.kind === "not-delivered") {
+      const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(props.worker));
+      const failed = nukoApprovalDeliveryStatus(thread, props.approval.requestId) === "failed";
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Dialog.alert(
+        failed
+          ? gt`Your answer did not reach the worker`
+          : gt`The worker has not confirmed your answer yet`,
+        unsaved,
+      );
     } else if (outcome.kind === "unsaved") {
       // The rule's own failure alert names the cause; the request itself went through.
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     } else {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
+    return outcome.kind !== "not-delivered";
   };
   return (
     <View className={cn("gap-1.5", props.className)}>
-      <View className="flex-row">
+      <View className={cn("flex-row", guard.dimmed)}>
         <Button
           size="compact"
           tone="secondary"
           icon="checkmark.shield"
           label={gt`Always allow next time`}
           loading={busy}
-          onPress={() => void tap()}
+          accessibilityHint={guard.hint}
+          onPress={() => guard.press(tap)}
         />
       </View>
       <Text textRole="label" className="text-foreground-muted">

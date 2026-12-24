@@ -26,6 +26,8 @@ it.effect("sends a billing change to Alex with the proof, and lets a footer fix 
     assert.match(refused.reasons.join(" "), /billing/);
     assert.deepStrictEqual(refused.proof, input.proof);
     assert.include(refused.next, "Yes / No");
+    assert.include(refused.next, "After a yes, merge that head");
+    assert.include(refused.next, "t3_bot_merge_recheck");
     assert.strictEqual(billing.calls.length, 5);
     assert.isTrue(billing.calls.some((args) => args.includes(`expression=${BASE}:.github`)));
 
@@ -37,6 +39,109 @@ it.effect("sends a billing change to Alex with the proof, and lets a footer fix 
     assert.strictEqual(allowed.pullRequest.baseSha, BASE);
     assert.strictEqual(allowed.pullRequest.baseRef, "main");
     assert.include(allowed.next, "t3_bot_merge_recheck");
+  }),
+);
+
+it.effect(
+  "asks what an ordered change does that only the owner decides, then follows the answer",
+  () =>
+    Effect.gen(function* () {
+      const check = (
+        ownerOnlyEffects: typeof input.ownerOnlyEffects | ["deletes_data"] | undefined,
+      ) =>
+        nukoBotMergeCheckAction({ ...input, ownerOnlyEffects }).pipe(
+          withGh(answers("convex/giving/receipts.ts")).provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-home"),
+            requestNamespace: "mcp",
+            thread: { threadId: ThreadId.make("bot-harbor"), bot: true, subagent: false },
+          } as unknown as McpInvocationContext.McpInvocationScope),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () =>
+              Effect.succeed({ source: "pr_binding" as const, grant: { kind: "owner" as const } }),
+          } as unknown as OpenWork["Service"]),
+        );
+      const unsaid = yield* check(undefined);
+      assert.isFalse(unsaid.autoMerge);
+      assert.include(unsaid.toFix?.join(" "), "ownerOnlyEffects");
+      assert.include(unsaid.next, "Do not ask Alex yet");
+      const held = yield* check(["deletes_data"]);
+      assert.isFalse(held.autoMerge);
+      assert.include(held.next, "It waits for Alex");
+      const allowed = yield* check(["none"]);
+      assert.isTrue(allowed.autoMerge);
+      assert.strictEqual(allowed.grantStatus, "owner_task");
+      assert.include(allowed.next, "tell Alex afterwards in plain words what changed");
+    }),
+);
+
+const ci = (
+  number: number,
+  conclusion: string | null,
+  change: { readonly event?: string; readonly attempt?: number; readonly done?: string } = {},
+) => ({
+  __typename: "CheckRun",
+  name: "lint",
+  status: conclusion === null ? "IN_PROGRESS" : "COMPLETED",
+  conclusion,
+  completedAt: conclusion === null ? null : (change.done ?? `2026-12-24T0${number}:30:00Z`),
+  checkSuite: {
+    createdAt: `2026-12-24T0${number}:00:00Z`,
+    workflowRun: {
+      runNumber: number,
+      runAttempt: change.attempt ?? 1,
+      event: change.event ?? "pull_request",
+      workflow: { databaseId: 7 },
+    },
+  },
+});
+const status = { __typename: "StatusContext", context: "lint", state: "FAILURE" };
+
+it.effect.each([
+  ["a newer pass after a cancelled run", [ci(1, "CANCELLED"), ci(2, "SUCCESS")], true],
+  ["a newer pass after a failed run", [ci(2, "SUCCESS"), ci(1, "FAILURE")], true],
+  ["a newer pass after a failed rerun", [ci(1, "FAILURE", { attempt: 2 }), ci(2, "SUCCESS")], true],
+  ["a rerun, which GitHub lists once", [ci(1, "SUCCESS", { attempt: 2 })], true],
+  ["one pass", [ci(1, "SUCCESS")], true],
+  ["one failure", [ci(1, "FAILURE")], false],
+  ["a newer failure", [ci(1, "SUCCESS"), ci(2, "FAILURE")], false],
+  ["a newer cancelled run", [ci(1, "SUCCESS"), ci(2, "CANCELLED")], false],
+  ["a newer run still going", [ci(1, "SUCCESS"), ci(2, null)], false],
+  ["a newer skipped run after a failure", [ci(1, "FAILURE"), ci(2, "SKIPPED")], false],
+  [
+    "an old run rerun after the newer one",
+    [ci(1, "FAILURE", { attempt: 2, done: "2026-12-24T05:00:00Z" }), ci(2, "SUCCESS")],
+    false,
+  ],
+  ["two results of one run", [ci(1, "FAILURE"), ci(1, "SUCCESS")], false],
+  [
+    "one real result in each run, beside a skipped job of the same name",
+    [ci(1, "FAILURE"), ci(1, "SKIPPED"), ci(2, "SUCCESS"), ci(2, "SKIPPED")],
+    true,
+  ],
+  [
+    "two real results in the older run",
+    [ci(1, "FAILURE"), ci(1, "SUCCESS"), ci(2, "SKIPPED"), ci(2, "SUCCESS")],
+    false,
+  ],
+  [
+    "two real results in the newer run",
+    [ci(1, "FAILURE"), ci(2, "SUCCESS"), ci(2, "SUCCESS")],
+    false,
+  ],
+  ["runs of different events", [ci(1, "FAILURE", { event: "push" }), ci(2, "SUCCESS")], false],
+  ["a commit status by the same name", [status, ci(2, "SUCCESS")], false],
+] as const)("reads the newest result of a check: %s", ([, nodes, merges]) =>
+  Effect.gen(function* () {
+    const parsed = JSON.parse(facts);
+    parsed.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes =
+      nodes;
+    const gh = withGh((args) =>
+      args[1] === "graphql" && !args.some((arg) => arg.startsWith("expression="))
+        ? JSON.stringify(parsed)
+        : answers("apps/web/src/components/Footer.tsx")(args),
+    );
+    assert.strictEqual((yield* nukoBotMergeCheckAction(input).pipe(gh.provide)).autoMerge, merges);
   }),
 );
 
@@ -92,6 +197,9 @@ it.effect("reads checks past the first page at the head commit, as gh pr view di
     assert.isTrue(green.calls.some((args) => args.includes(`oid=${HEAD}`)));
     const red = yield* nukoBotMergeCheckAction(input).pipe(paged("FAILURE").provide);
     assert.include(red.reasons.join(" "), "Test 101 (failure)");
+    assert.include(red.toFix?.join(" "), "Test 101 (failure)");
+    assert.include(red.next, "Do not ask Alex yet");
+    assert.notInclude(red.next, "t3_bot_ask");
   }),
 );
 
@@ -104,6 +212,8 @@ it.effect("sends a pull request GitHub cannot show to Alex, with the proof", () 
     );
     assert.isFalse(result.autoMerge);
     assert.include(result.reasons[0] ?? "", "could not be read");
+    assert.include(result.next, "run this check again");
+    assert.notInclude(result.next, "pull_request_merge");
     assert.deepStrictEqual(result.proof, input.proof);
   }),
 );

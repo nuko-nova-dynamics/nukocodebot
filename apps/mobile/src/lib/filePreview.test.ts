@@ -145,7 +145,10 @@ vi.mock("expo-video", () => ({
   useVideoPlayer: () => audio.video,
   VideoView: () => null,
 }));
-vi.mock("../components/VideoThumbnailImage", () => ({ VideoThumbnailImage: () => null }));
+vi.mock("../components/VideoThumbnailImage", () => ({
+  VideoThumbnailImage: () => null,
+  useNukoPosterState: () => "idle", // nuko:
+}));
 vi.mock("../features/nuko/rsi/NukoUsageReviewSheet", () => ({ NukoUsageReviewSheet: () => null }));
 vi.mock("../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../components/MediaActionsMenu", () => ({
@@ -159,6 +162,7 @@ vi.mock("./videoAudioSession", () => ({
   useFullscreenVideoOpen: () => false,
 }));
 vi.mock("../state/assets", () => ({
+  useNewSession() {},
   useRefreshAssetUrl: () => audio.refresh,
   useRefreshAssetUrlSuccess: () => async () => {
     const url = await audio.refresh();
@@ -200,9 +204,9 @@ vi.mock("../state/session", () => ({
 }));
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../state/threads", () => ({ environmentThreadShells: {}, threadEnvironment: {} }));
+vi.mock("../features/threads/useThreadChipIcons", () => ({ useThreadChipIcons: () => new Map() }));
 vi.mock("../state/entities", () => ({
   useLiveThreadLinkLabels: (text: string) => text,
-  useThreadChipIcons: () => new Map(),
   useEnvironmentPreviewTunnelOff: () => false,
   useQuietThreadShell: () => null, // nuko: the Bots branch's ThreadFeed reads it; main's mock predates it
 }));
@@ -215,8 +219,14 @@ vi.mock("../features/nuko/approvalRules/NukoApprovalRuleActions", () => ({
 }));
 // nuko: NukoBotActionRow -> the question card, whose draft fields load expo-paste-input (JSX build) and expo-crypto.
 vi.mock("../features/nuko/botChat/NukoQuestionCard", () => ({ NukoQuestionCard: () => null }));
+vi.mock("../features/nuko/botChat/NukoDraftCard", () => ({ NukoDraftCard: () => null }));
+// nuko:
+vi.mock("../features/nuko/layout/nukoLayout", () => ({
+  useNukoLayout: () => ({ layout: "classic" }),
+}));
 vi.mock("../features/bots/useBotChatRunIds", () => ({
   useBotChatRunIds: () => new Set<string>(),
+  useBotFinalAnswerOnlyRunIds: () => new Set<string>(),
   useBotFoldedQuestionIds: () => new Set<string>(),
 }));
 vi.mock("../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));
@@ -227,6 +237,7 @@ vi.mock("../state/use-thread-selection", () => ({
 }));
 vi.mock("../state/presentation", () => ({
   useEnvironmentPresentation: () => ({ isReady: true, presentation: null }),
+  useEnvironmentConnection: () => ({ isReady: true, connection: null }),
 }));
 vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => vi.fn() }));
 vi.mock("../state/use-atom-command", () => ({}));
@@ -275,6 +286,7 @@ vi.mock("react-native-reanimated", () => {
   const transition = {
     delay: () => transition,
     duration: () => transition,
+    easing: () => transition, // nuko: settle on ThreadFeed's import path calls it.
     reduceMotion: () => transition, // nuko: NukoBotSteps on ThreadFeed's import path calls it.
   };
   return {
@@ -283,6 +295,9 @@ vi.mock("react-native-reanimated", () => {
     FadeInDown: transition,
     FadeInUp: transition,
     ReduceMotion: { System: "system", Always: "always", Never: "never" }, // nuko: NukoBotSteps.
+    Easing: { bezier: () => transition }, // nuko: settle.
+    FadeOut: transition, // nuko: settle.
+    LinearTransition: transition, // nuko: settle.
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
@@ -367,7 +382,7 @@ vi.mock("./openExternalUrl", () => ({}));
 vi.mock("./attachmentDownload", () => ({}));
 vi.mock("./uuid", () => ({}));
 vi.mock("../features/threads/thread-context-divider", () => ({}));
-vi.mock("../features/threads/thread-handoff-row", () => ({ ThreadModelSwitchDivider: () => null }));
+vi.mock("../features/threads/thread-handoff-row", () => ({ ThreadModelSwitchNote: () => null }));
 vi.mock("../features/threads/ThreadGuestShareBar", () => ({ useThreadGuestShare: () => null }));
 vi.mock("../features/threads/SecretRequestCard", () => ({}));
 vi.mock("../features/threads/LinkRequestCard", () => ({ LinkRequestCard: () => null }));
@@ -481,7 +496,11 @@ describe("ThreadInlineFilePreview playback", () => {
     root = createRoot(container);
     const openViewer = () =>
       root!.render(
-        createElement(AudioFilePreview, { uri: "https://example.com/sound.mp3", onRetry() {} }),
+        createElement(AudioFilePreview, {
+          uri: "https://example.com/sound.mp3",
+          environmentId: null,
+          onRetry() {},
+        }),
       );
     await act(async () =>
       root!.render(

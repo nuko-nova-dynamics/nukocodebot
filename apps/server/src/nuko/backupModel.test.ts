@@ -24,8 +24,9 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
-import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -43,6 +44,7 @@ import {
 } from "./backupModel.ts";
 import { nukoQuestionAnswerMessageId } from "./botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { NUKO_SAFETY_NOTICE_PREFIX, NUKO_SAFETY_STOP_CODE } from "./safetyStop.ts";
 
 const claude = ProviderInstanceId.make("claudeAgent");
 const codex = ProviderInstanceId.make("codex");
@@ -90,7 +92,11 @@ const provider = (
 
 const registry = (state: { signedIn: boolean }) => {
   const snapshot = () => [
-    provider(claude, [main.model], state.signedIn ? "authenticated" : "unauthenticated"),
+    provider(
+      claude,
+      [main.model, "claude-haiku-5-5"],
+      state.signedIn ? "authenticated" : "unauthenticated",
+    ),
     provider(codex, [backup.model, "gpt-6-luna"]),
   ];
   return Layer.mock(ProviderRegistry)({
@@ -154,6 +160,7 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
       status: "failed" | "completed",
       failureClass: "provider_error" | "transport_error" = "provider_error",
       runId?: string,
+      code: string | null = null,
     ) =>
       Effect.gen(function* () {
         const runs = (yield* orchestrator.getThreadProjection(threadId)).runs;
@@ -194,7 +201,7 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
                       failure: {
                         class: failureClass,
                         message: "Invalid API key. Please run /login.",
-                        code: null,
+                        code,
                         retryable: null,
                       },
                     },
@@ -284,6 +291,303 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+const picked = { instanceId: claude, model: "claude-haiku-5-5" } satisfies ModelSelection;
+
+const picks = (threadId: ThreadId, modelSelection: ModelSelection) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "thread.model-selection.set",
+      commandId: CommandId.make(`owner-picks:${threadId}:${modelSelection.model}`),
+      threadId,
+      modelSelection,
+    });
+  });
+
+it.effect("returns from the backup to the model the owner picked while the turn ran", () =>
+  Effect.gen(function* () {
+    const signIn = { signedIn: false };
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-picked-in-turn",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry(signIn)),
+    );
+    yield* send;
+    yield* picks(threadId, picked);
+    const failed = yield* end("failed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    assert.deepEqual((yield* state).modelSelection, backup);
+
+    signIn.signedIn = true;
+    const retry = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, picked);
+    assert.isUndefined((yield* state).onBackup);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps the model the owner picks while the Bot is on its backup", () =>
+  Effect.gen(function* () {
+    const signIn = { signedIn: false };
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-picked-on-backup",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry(signIn)),
+    );
+    yield* send;
+    const failed = yield* end("failed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    yield* end("completed");
+    yield* picks(threadId, picked);
+    yield* send;
+    signIn.signedIn = true;
+    const next = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, next.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, picked);
+    assert.isUndefined((yield* state).onBackup);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([{ first: picked }, { first: backup }])(
+  "keeps the backup when the owner picks it by hand, after $first.model",
+  ({ first }) =>
+    Effect.gen(function* () {
+      const signIn = { signedIn: false };
+      const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+        `thread:backup-picked-itself-${first.model}`,
+        backup,
+      );
+      const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+        Effect.provide(registry(signIn)),
+      );
+      yield* send;
+      const failed = yield* end("failed");
+      yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+      yield* end("completed");
+      assert.deepEqual((yield* state).onBackup?.main, main);
+
+      yield* picks(threadId, first);
+      if (first !== backup) yield* picks(threadId, backup);
+      yield* send;
+      signIn.signedIn = true;
+      const next = yield* end("completed");
+      yield* joined(backupModel.onRunSettled(settled(threadId, next.id, "completed")));
+      assert.deepEqual((yield* state).modelSelection, backup);
+      assert.isUndefined((yield* state).onBackup);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a pick that lands while the Bot is about to return to its main model", () =>
+  Effect.gen(function* () {
+    const signIn = { signedIn: false };
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-picked-in-between",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, (command) =>
+      (command.type === "thread.model-selection.set"
+        ? picks(threadId, backup).pipe(Effect.orDie)
+        : Effect.void
+      ).pipe(
+        Effect.andThen(orchestrator.dispatch(command)),
+        Effect.provideService(Orchestrator.OrchestratorV2, orchestrator),
+      ),
+    ).pipe(Effect.provide(registry(signIn)));
+    yield* send;
+    const failed = yield* end("failed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    signIn.signedIn = true;
+    const retry = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, backup);
+    assert.isUndefined((yield* state).onBackup);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["the switch to the backup", "a check that confirms the outage"] as const)(
+  "keeps a pick of the backup that lands right after %s",
+  (moment) =>
+    Effect.gen(function* () {
+      const signIn = { signedIn: moment === "a check that confirms the outage" };
+      const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+        `thread:backup-picked-after-${moment.length}`,
+        backup,
+      );
+      const pick = picks(threadId, backup).pipe(
+        Effect.provideService(Orchestrator.OrchestratorV2, orchestrator),
+        Effect.orDie,
+      );
+      const backupModel = yield* makeNukoBackupModel(projections, (command) =>
+        command.type === "message.dispatch" && moment === "the switch to the backup"
+          ? orchestrator.dispatch(command).pipe(Effect.tap(pick))
+          : command.type === "thread.metadata.update" && command.nukoBotChain?.onBackup != null
+            ? pick.pipe(Effect.andThen(orchestrator.dispatch(command)))
+            : orchestrator.dispatch(command),
+      ).pipe(Effect.provide(registry(signIn)));
+      yield* send;
+      const failed = yield* end("failed", "transport_error");
+      yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+      signIn.signedIn = false;
+      const retry = yield* end("completed");
+      yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
+      signIn.signedIn = true;
+      yield* TestClock.adjust("1 hour");
+      yield* send;
+      const next = yield* end("completed");
+      yield* joined(backupModel.onRunSettled(settled(threadId, next.id, "completed")));
+      assert.deepEqual((yield* state).modelSelection, backup);
+      assert.isUndefined((yield* state).onBackup);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a backup picked by hand after a restart, when the main provider is back", () =>
+  Effect.gen(function* () {
+    const signIn = { signedIn: false };
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-picked-then-restart",
+      backup,
+    );
+    const startServer = makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry(signIn)),
+    );
+    const before = yield* startServer;
+    yield* send;
+    const failed = yield* end("failed");
+    yield* joined(before.onRunSettled(settled(threadId, failed.id, "failed")));
+    yield* end("completed");
+    assert.deepEqual((yield* state).onBackup?.main, main);
+    yield* picks(threadId, backup);
+
+    const after = yield* startServer;
+    signIn.signedIn = true;
+    yield* send;
+    const next = yield* end("completed");
+    yield* joined(after.onRunSettled(settled(threadId, next.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, backup);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("leaves a newer switch to the backup alone when it clears an older one", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-late-clear",
+      backup,
+    );
+    const onBackup = (since: string) =>
+      orchestrator
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`on-backup:${since}`),
+          threadId,
+          nukoBotChain: { onBackup: { main, backup, reason: "signed_out", since } },
+        })
+        .pipe(Effect.orDie);
+    const backupModel = yield* makeNukoBackupModel(projections, (command) =>
+      (command.type === "thread.metadata.update"
+        ? onBackup("2026-12-02T00:00:00.000Z")
+        : Effect.void
+      ).pipe(Effect.andThen(orchestrator.dispatch(command))),
+    ).pipe(Effect.provide(registry({ signedIn: false })));
+    yield* picks(threadId, picked);
+    yield* onBackup("2026-12-01T00:00:00.000Z");
+    yield* send;
+    const run = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, run.id, "completed")));
+    assert.equal((yield* state).onBackup?.since, "2026-12-02T00:00:00.000Z");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("returns to the owner's pick when that model fails too, not to the one before it", () =>
+  Effect.gen(function* () {
+    const signIn = { signedIn: false };
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-picked-fails",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry(signIn)),
+    );
+    yield* send;
+    const failed = yield* end("failed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    const retry = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, backup);
+
+    yield* picks(threadId, picked);
+    yield* send;
+    const again = yield* end("failed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, again.id, "failed")));
+    assert.deepEqual((yield* state).modelSelection, backup);
+
+    signIn.signedIn = true;
+    const last = yield* end("completed");
+    yield* joined(backupModel.onRunSettled(settled(threadId, last.id, "completed")));
+    assert.deepEqual((yield* state).modelSelection, picked);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["stopped by the filter", "stopped, then failed in an outage"] as const)(
+  "never sends a turn to the backup model that was %s",
+  (kind) =>
+    Effect.gen(function* () {
+      const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+        `thread:backup-safety-${kind.length}`,
+        backup,
+      );
+      const events = yield* EventSink.EventSinkV2;
+      const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+        Effect.provide(registry({ signedIn: false })),
+      );
+      const run = yield* send;
+      const now = yield* DateTime.now;
+      if (kind !== "stopped by the filter")
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`notice:${run.id}`),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`notice:${run.id}`),
+                type: "system_notice",
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: {
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                  nativeId: `${NUKO_SAFETY_NOTICE_PREFIX}${run.id}`,
+                  strength: "weak",
+                },
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: "Stopped",
+                message: "Stopped",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+      const failed =
+        kind === "stopped by the filter"
+          ? yield* end("failed", "provider_error", undefined, NUKO_SAFETY_STOP_CODE)
+          : yield* end("failed", "transport_error");
+      yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+      assert.lengthOf((yield* state).runs, 1);
+      assert.deepEqual((yield* state).modelSelection, main);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("leaves a Bot without a backup, a failed backup turn, or a stopped turn for Alex", () =>
   Effect.gen(function* () {
     const signIn = { signedIn: false };
@@ -328,6 +632,41 @@ it.effect("leaves a Bot without a backup, a failed backup turn, or a stopped tur
     });
     yield* joined(forStopped.onRunSettled(settled(stopped.threadId, failedStopped.id, "failed")));
     assert.lengthOf((yield* stopped.state).runs, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("stays on the owner's pick when an earlier agent fails to collect its report", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
+      "thread:backup-report",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry({ signedIn: false })),
+    );
+    const first = yield* send;
+    yield* end("completed");
+    const pick = { instanceId: codex, model: "gpt-6-luna" } satisfies ModelSelection;
+    yield* picks(threadId, pick);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("command:report"),
+      threadId,
+      messageId: MessageId.make("message:report"),
+      text: "BUILD_DONE",
+      attachments: [],
+      nukoHolder: { providerThreadId: first.providerThreadId!, modelSelection: main },
+      dispatchMode: { type: "defer_start" },
+      createdBy: "agent",
+      creationSource: "provider",
+    });
+    const report = yield* end("failed");
+    assert.deepEqual(report.modelSelection, main);
+    yield* joined(backupModel.onRunSettled(settled(threadId, report.id, "failed")));
+    const { runs, modelSelection, onBackup } = yield* state;
+    assert.lengthOf(runs, 2);
+    assert.deepEqual(modelSelection, pick);
+    assert.isUndefined(onBackup);
   }).pipe(Effect.provide(layerTest)),
 );
 

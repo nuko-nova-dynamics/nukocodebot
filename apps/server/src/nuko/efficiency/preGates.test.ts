@@ -38,7 +38,7 @@ import {
 } from "../morningBrief.ts";
 import { ensureOpenWorkTable, makeOpenWorkStore } from "../openWork/openWorkStore.ts";
 import { loadBriefMailExtractionCache, type SentMailThread } from "../promises/sentMail.ts";
-import { nukoCommentsForRunningWorker } from "../pullRequestCommentWakes.ts";
+import { nukoWorkerHandlesPullRequestNews } from "../workerPullRequestNews.ts";
 import { NukoGh } from "../pullRequests/github.ts";
 import { attentionSignature } from "../routines/checklist.ts";
 import {
@@ -383,10 +383,10 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
     assert.strictEqual(
       shouldSkipVoiceCheck({
         pairs: [],
-        skipped: { unsent: 2, unchanged: 3, ambiguous: 0 },
+        skipped: { unsent: 2, unchanged: 3, ambiguous: 0, gone: 0 },
         gap: null,
       }),
-      VOICE_CHECK_INSUFFICIENT_PAIRS_REASON,
+      "Fewer than 2 edited draft pairs this week (drafts left out: 2 never sent, 3 sent unchanged).",
     );
     assert.strictEqual(
       shouldSkipVoiceCheck({
@@ -399,7 +399,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             sent: "Hey",
           },
         ],
-        skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+        skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
         gap: null,
       }),
       VOICE_CHECK_INSUFFICIENT_PAIRS_REASON,
@@ -408,7 +408,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
     assert.isNull(
       shouldSkipVoiceCheck({
         pairs: [],
-        skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+        skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
         gap: "behest unreachable",
       }),
     );
@@ -431,7 +431,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             sent: "Sent 2",
           },
         ],
-        skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+        skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
         gap: null,
       }),
     );
@@ -724,19 +724,19 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
       nuko: null,
       pullRequests: { open: [], total: 0 },
       rsiSummary:
-        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h spend=$12.34/$10.00.",
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h experiment spend=$12.34/$10.00.",
     };
     const sameStateDifferentSpend = {
       ...baseSnapshot,
       at: "2026-12-09T11:00:00.000Z",
       rsiSummary:
-        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h spend=$987.65/$10.00.",
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h experiment spend=$987.65/$10.00.",
     };
     const actionableRsiChange = {
       ...baseSnapshot,
       at: "2026-12-09T11:00:00.000Z",
       rsiSummary:
-        "- Self-improvement (RSI): autonomous=on, open weaknesses=4, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h spend=$12.34/$10.00.",
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=4, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h experiment spend=$12.34/$10.00.",
     };
     assert.strictEqual(
       heartbeatSnapshotFingerprint(baseSnapshot, NUKO_HEARTBEAT_CHECKLIST),
@@ -1178,13 +1178,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
                   }) as never,
             ),
         };
-        assert.isTrue(yield* nukoCommentsForRunningWorker(prEvent, projections));
-        assert.isFalse(
-          yield* nukoCommentsForRunningWorker(
-            { ...prEvent, summary: "#77: checks failed, new comments" },
-            projections,
-          ),
-        );
+        assert.isTrue(yield* nukoWorkerHandlesPullRequestNews(prEvent, projections));
 
         // 3. GitHub watcher semantic digests suppress volatile issue churn and fire on semantic changes.
         const ghStart = {

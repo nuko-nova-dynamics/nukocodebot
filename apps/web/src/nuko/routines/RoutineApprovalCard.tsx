@@ -51,6 +51,7 @@ export function RoutineApprovalCard(props: {
     <div
       role="group"
       aria-label={gt`${{ name: props.botName }} asks to run ${{ title }} more often`}
+      data-nuko-request={(state.kind === "open" && state.change.requestId) || props.event.routineId}
       className="flex max-w-xl min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs"
     >
       <button

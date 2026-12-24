@@ -25,6 +25,7 @@ import { InstaboxClient } from "../boxes/instabox.ts";
 import { NUKO_BOT_RULES } from "../botRules.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import { readBotCopyFiles } from "../standby/botFiles.ts";
+import { sharedStandingRules } from "../standingRules.ts";
 import type { LinkedReader } from "./collector.ts";
 import { capDayReviewStage, dayReviewUnavailableSection, runDayReviewStage } from "./dayReview.ts";
 import { makeLeftoverProbe } from "./leftovers.ts";
@@ -80,6 +81,12 @@ export const readStandingRules = (baseDir: string, botThreadId: ThreadId) =>
         .filter((part) => part !== "")
         .join("\n\n"),
     ),
+  );
+
+const readBotPreferences = (baseDir: string, botThreadId: ThreadId) =>
+  readBotCopyFiles(baseDir, botThreadId).pipe(
+    Effect.map(({ preferences }) => preferences.trim()),
+    Effect.orElseSucceed(() => ""),
   );
 
 /** The day review's model call through the server's tool-free text generation. */
@@ -179,13 +186,14 @@ export const makeDayReviewRunner = Effect.gen(function* () {
             )
           : Option.none();
         const homeEnvironmentId = Option.map(descriptor, (value) => value.environmentId);
-        const standingRules =
+        const standingRules = sharedStandingRules();
+        const botStandingRules =
           Option.isSome(config) && Option.isSome(path)
-            ? yield* readStandingRules(config.value.baseDir, input.botThreadId).pipe(
+            ? yield* readBotPreferences(config.value.baseDir, input.botThreadId).pipe(
                 Effect.provideService(Path.Path, path.value),
-                Effect.catchCause(() => Effect.succeed(NUKO_BOT_RULES)),
+                Effect.catchCause(() => Effect.succeed("")),
               )
-            : NUKO_BOT_RULES;
+            : "";
         // The model runs in an empty folder: a runner that keeps a read tool finds nothing there.
         const cwd = Option.isSome(fs)
           ? yield* fs.value
@@ -226,6 +234,7 @@ export const makeDayReviewRunner = Effect.gen(function* () {
                 })
               : null,
           standingRules,
+          botStandingRules,
           probeLeftovers,
           // `instabox ls` wakes nothing; it runs only when this server owns boxes.
           runningBoxes: Option.isSome(homeEnvironmentId)

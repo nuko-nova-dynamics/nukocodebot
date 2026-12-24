@@ -5,6 +5,8 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { noneSelectedLabel } from "@t3tools/client-runtime/work-log/user-input";
+import { useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -48,21 +50,23 @@ export function useThreadFind({
   providerInstanceId?: ProviderInstanceId | null;
   skills?: readonly InlineSkill[];
 }) {
-  // Read here rather than passed in: a streamed delta re-renders only the find
-  // provider, which refreshes open results from it.
-  const content = useThreadProjection(enabled ? thread : null)?.projection;
   const skillsKey = serverSkills
     ? skills.map(({ name, displayName }) => `${name}\0${displayName ?? ""}`).join("\n")
     : "";
-  const lastContentRef = useRef(content);
-  const lastSkillsKeyRef = useRef(skillsKey);
-  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const refreshAfterSearchRef = useRef(false);
   const threadKey = thread ? scopedThreadKey(thread) : null;
   const isOpen = useThreadFindOpen(thread, enabled);
   const store = threadFindStoreOf(useOwnerWindow());
   const stored = useStore(store);
   const state = isOpen ? stored : CLOSED_THREAD_FIND;
+  const trackLiveContent = isOpen && state.query.trim().length > 0;
+  // Read only while find is open with a query: streamed deltas otherwise re-render
+  // ThreadFindProvider on every token even while find is closed.
+  const content = useThreadProjection(trackLiveContent ? thread : null)?.projection;
+  const wasTrackingRef = useRef(trackLiveContent);
+  const lastContentRef = useRef(content);
+  const lastSkillsKeyRef = useRef(skillsKey);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshAfterSearchRef = useRef(false);
   const theme = useRenderedAppearance();
   const botDeveloperView = useClientSettings((settings) => settings.botDeveloperView);
   const requestId =
@@ -236,17 +240,28 @@ export function useThreadFind({
   }, [remote.isPending, remote.error]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts a debounce timer to refresh find results when streamed thread content or server skill catalogs change
   useEffect(() => {
+    if (!trackLiveContent) {
+      wasTrackingRef.current = false;
+      lastContentRef.current = undefined;
+      return;
+    }
+    if (!wasTrackingRef.current) {
+      wasTrackingRef.current = true;
+      lastContentRef.current = content;
+      lastSkillsKeyRef.current = skillsKey;
+      return;
+    }
     const contentChanged = lastContentRef.current !== content;
     const skillsChanged = serverSkills && lastSkillsKeyRef.current !== skillsKey;
     if (!contentChanged && !skillsChanged) return;
     lastContentRef.current = content;
     lastSkillsKeyRef.current = skillsKey;
-    if (!isOpen || !state.query.trim() || refreshTimerRef.current !== null) return;
+    if (refreshTimerRef.current !== null) return;
     refreshTimerRef.current = setTimeout(() => {
       refreshTimerRef.current = null;
       refreshLiveResults();
     }, 300);
-  }, [content, isOpen, serverSkills, skillsKey, state.query]);
+  }, [content, serverSkills, skillsKey, trackLiveContent]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the pending refresh timer when the thread, open state or query changes
   useEffect(() => {
     if (!isOpen || threadKey === null || !state.query.trim()) return;
@@ -273,8 +288,7 @@ export function useThreadFind({
       onQueryChange: (query: string) => {
         if (threadKey !== null) setThreadFindQuery(threadKey, query);
       },
-      onNext: () => step(1),
-      onPrevious: () => step(-1),
+      onStep: step,
       onClose: () => {
         if (threadKey !== null) closeThreadFindIn(threadKey);
       },
@@ -342,6 +356,7 @@ function useServerResults(
   theme: ThemeAppearance,
   includeBotSystemActivity: boolean,
 ) {
+  const answerLabel = noneSelectedLabel(useMessages());
   const skillLabels = serverSkills
     ? null
     : skills.map(({ name, displayName }) => ({ name, displayName }));
@@ -363,6 +378,7 @@ function useServerResults(
             serverSkills,
             providerInstanceId,
             includeBotSystemActivity,
+            noneSelectedLabel: answerLabel,
           }),
         }
       : null;
@@ -385,6 +401,7 @@ function useServerResults(
         serverSkills ? providerInstanceId : skillLabels,
         theme,
         includeBotSystemActivity,
+        answerLabel,
       ])
     : null;
   const [previous, setPrevious] = useState({

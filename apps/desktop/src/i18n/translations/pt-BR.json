@@ -1,21 +1,11 @@
 {
   "eb7a98801da6a8d7": "Este T3 home não está disponível",
   "a296e790f9a214aa": ["Mudar para ", ["requestedApp"], "?"],
-  "0ce4afa127b42905": [
-    "Ao mudar, ",
-    ["runningApp"],
-    " será fechado. Os comandos nos terminais locais vão parar, e os agentes em execução podem ser interrompidos."
-  ],
+  "0ce4afa127b42905": ["Ao mudar, ", ["runningApp"], " será fechado. Os comandos nos terminais locais vão parar, e os agentes em execução podem ser interrompidos."],
   "ca6445ddae9080f7": ["Mudar para ", ["requestedApp"]],
   "a1f25b9eb19f653d": ["Não é possível mudar para ", ["requestedApp"]],
   "e596d72661bcd5cc": "Verifique se o aplicativo ainda está instalado e se você tem permissão para abri-lo.",
-  "bc6141a0927f0417": [
-    "Depois desta mensagem, ",
-    ["runningApp"],
-    " será fechado. Abra ",
-    ["requestedApp"],
-    " manualmente para continuar."
-  ],
+  "bc6141a0927f0417": ["Depois desta mensagem, ", ["runningApp"], " será fechado. Abra ", ["requestedApp"], " manualmente para continuar."],
   "be9c862bf6362cf6": "Digite o caminho completo de uma pasta de compilação com index.html.",
   "2fcf62b16083c240": "Não foi possível salvar a preferência da interface",
   "e65bbe9fcd576a10": "OK",
@@ -62,10 +52,7 @@
   "68efd8afc5acda41": "Permitir",
   "b99b41c2bbd45a69": "Bloquear",
   "50f30c68d9047924": [["origin"], " quer saber sua localização"],
-  "d2531b5fc19c58b3": [
-    ["origin"],
-    " quer ver textos e imagens copiados para a área de transferência"
-  ],
+  "d2531b5fc19c58b3": [["origin"], " quer ver textos e imagens copiados para a área de transferência"],
   "3dc72d36f773ee32": "Sair",
   "21da1557b49dac2b": "Permanecer",
   "91e43e48467582a4": "Sair desta página?",
@@ -86,17 +73,7 @@
   "2a756fa33474e953": "Reiniciar",
   "ff98238d55935e08": "Falha ao verificar atualizações",
   "fd5639b545281ae6": "Não foi possível verificar atualizações.",
-  "e370358afa225f8f": [
-    "Esta build ",
-    ["build"],
-    " não consegue se atualizar sozinha pelo canal ",
-    ["saved"],
-    ". Volte o canal de atualização para ",
-    ["build"],
-    " ou use Revisar ao lado de Canal de atualização para tentar de novo a mudança para ",
-    ["saved"],
-    "."
-  ],
+  "e370358afa225f8f": ["Esta build ", ["build"], " não consegue se atualizar sozinha pelo canal ", ["saved"], ". Volte o canal de atualização para ", ["build"], " ou use Revisar ao lado de Canal de atualização para tentar de novo a mudança para ", ["saved"], "."],
   "1f5f812f6dfbddce": "Ocorreu um erro desconhecido. Tente novamente mais tarde.",
   "21f3082feec7a4a3": "Atualizações indisponíveis",
   "f50c240922fc42a6": "As atualizações automáticas não estão disponíveis no momento.",
@@ -166,21 +143,12 @@
   "9836bb67559ddebc": "Abrir página de downloads",
   "7318f81c2e3778f8": "O Nuko não conseguiu iniciar",
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
-  "bf2b26aeee1552f1": [
-    "Version ",
-    ["version"],
-    " started correctly on this computer. Download it and install it to go back."
-  ],
+  "bf2b26aeee1552f1": ["Version ", ["version"], " started correctly on this computer. Download it and install it to go back."],
   "518893f91e445430": ["Download ", ["version"]],
   "c820db6953d5a7a0": "Não há um download de recuperação verificado disponível neste canal privado de atualizações.",
   "b361e713c066dfcd": "Não há um download de recuperação verificado para esta instalação.",
   "fdbbcfc567834af1": "A política gerenciada da sua organização impediu o Nuko de iniciar. Envie os detalhes abaixo para o administrador de TI.",
-  "a46ebca2afed4d46": [
-    "Versão ",
-    ["version"],
-    ". O Nuko tenta novamente em segundo plano. Logs: ",
-    ["logDir"]
-  ],
+  "a46ebca2afed4d46": ["Versão ", ["version"], ". O Nuko tenta novamente em segundo plano. Logs: ", ["logDir"]],
   "8f3deb4fc7eac029": "O Nuko não pôde iniciar",
   "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "754f62e6118fd8ca": "O Nuko vai usar o backend do Windows nesta execução e tentar o WSL de novo na próxima vez que o app iniciar.",
@@ -191,26 +159,8 @@
     ["flag"],
     "` to each command. Then reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
-  "294981b489d65041": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ", version ",
-    ["version"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
-  "b9a0b61433fdea27": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
+  "294981b489d65041": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "b9a0b61433fdea27": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
   "772adc9c73e53c6c": [
     "Outro servidor do Nuko (por exemplo, `t3 serve` ou um iniciado por SSH) está usando este T3 home (PID ",
     ["pid"],

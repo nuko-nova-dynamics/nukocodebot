@@ -11,6 +11,7 @@
     "dev:web": "node scripts/dev-runner.ts dev:web",
     "dev:marketing": "vp run --filter @t3tools/marketing dev",
     "dev:desktop": "node scripts/dev-runner.ts dev:desktop",
+    "dev:fake-github": "node scripts/dev-fake-github.ts",
     "migrate-dev-db": "node apps/server/scripts/migrate-dev-db.ts",
     "start": "vp run --filter t3 start",
     "start:desktop": "vp run --filter @t3tools/desktop start",
@@ -19,13 +20,7 @@
     "screenshots:mobile": "node scripts/mobile-showcase.ts",
     "icons:export": "node scripts/export-brand-icons.ts",
     "icons:check": "node scripts/export-brand-icons.ts --check",
-    "nuko:standby:proof": "node scripts/nuko/test-standby-recovery.mjs",
-    "nuko:startup-check": "node scripts/nuko/startup-check.ts",
-    "nuko:specs": "node scripts/nuko/specs.ts",
-    "nuko:regression": "node scripts/nuko/regression-suite.ts",
-    "nuko:memory-eval": "node apps/server/scripts/nuko-memory-eval/run.ts",
-    "nuko:test-maintenance": "node --experimental-test-module-mocks --test scripts/nuko/test-maintenance.mjs scripts/nuko/acceptance/rollbackReadinessProof.mjs",
-    "nuko:rebrand": "node scripts/lib/nuko/rebrand.ts",
+    "html-render:generate": "node scripts/generate-html-render.ts",
     "i18n:check": "node scripts/i18n-check.ts",
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "icons:export:android": "node scripts/export-android-icons.ts",
@@ -69,6 +64,14 @@
     "clip:whats-new": "node scripts/whats-new-clip.ts",
     "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/*/dist apps/*/dist-electron packages/*/dist .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
     "sync:repos": "node scripts/sync-reference-repos.ts",
+    "nuko:standby:proof": "node scripts/nuko/test-standby-recovery.mjs",
+    "nuko:startup-check": "node scripts/nuko/startup-check.ts",
+    "nuko:specs": "node scripts/nuko/specs.ts",
+    "nuko:regression": "node scripts/nuko/regression-suite.ts",
+    "nuko:memory-eval": "node apps/server/scripts/nuko-memory-eval/run.ts",
+    "nuko:test-maintenance": "node --experimental-test-module-mocks --test scripts/nuko/test-maintenance.mjs scripts/nuko/test-catch-up-recovery.mjs scripts/nuko/acceptance/rollbackReadinessProof.mjs",
+    "nuko:rebrand": "node scripts/lib/nuko/rebrand.ts",
+    "nuko:wake-replay": "node scripts/nuko/wake-replay.ts",
     "nuko:evals": "node scripts/nuko/evals.ts",
     "nuko:acceptance": "node scripts/nuko/acceptance-live.ts",
     "nuko:test-acceptance": "node --test scripts/nuko/acceptance/proof.ts",
@@ -83,7 +86,7 @@
     "vite-plus": "catalog:"
   },
   "engines": {
-    "node": "26.14.0"
+    "node": "26.15.1"
   },
   "packageManager": "pnpm@12.26.0"
 }

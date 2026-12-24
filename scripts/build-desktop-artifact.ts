@@ -14,6 +14,7 @@ import {
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
+import { macOfficeUnpackPatterns } from "./lib/mac-update-assets.ts";
 // plist is CommonJS; Node cannot load its named exports from an ES module.
 import Plist from "plist";
 
@@ -1691,6 +1692,22 @@ export const pruneOnnxBindings = Effect.fn("pruneOnnxBindings")(function* (
   }
 });
 
+// The server loads the Cursor SDK with require(), which resolves to dist/cjs. The npm package
+// repeats the same code as ES modules and as a Bun bundle.
+export const pruneCursorSdkBuilds = Effect.fn("pruneCursorSdkBuilds")(function* (stageDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dist = yield* assertStagedPathWithinStageDir(
+    stageDir,
+    path.join(stageDir, "node_modules/@cursor/sdk/dist"),
+    "prune Cursor SDK builds",
+  );
+  if (!(yield* fs.exists(path.join(dist, "cjs/index.js")))) return;
+  for (const build of ["esm", "bundled"]) {
+    yield* fs.remove(path.join(dist, build), { recursive: true, force: true });
+  }
+});
+
 export function createStageWorkspaceConfig(input: {
   readonly platform: typeof BuildPlatform.Type;
   readonly arch: typeof BuildArch.Type;
@@ -2916,6 +2933,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   nukoMacSignIdentity?: string, // nuko: separate Developer ID signing from passkeys.
+  officeUnpack: readonly string[] = [],
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2949,7 +2967,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
             "**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}",
             // Independent ZIP entries let the Mac updater reuse these assets across ASAR changes.
             ...(platform === "mac"
-              ? ["apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}"]
+              ? ["apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}", ...officeUnpack]
               : []),
           ],
         }),
@@ -2984,6 +3002,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac") {
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
+    buildConfig.afterPack = path.join(repoRoot, "scripts/macos-after-pack.ts");
     buildConfig.mac = {
       target: target === "dmg" ? [target, "zip"] : [target],
       icon: "icon.icns",
@@ -3000,9 +3019,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         NSCalendarsWriteOnlyAccessUsageDescription:
           "Commands you run in Nuko may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "Nuko uses screen access for window snapshots and to start chat minimap audio sync. Sync stops video immediately.",
-        NSAudioCaptureUsageDescription:
-          "The chat minimap reacts to system audio, including calls and alerts. Audio stays on this Mac and is never saved.",
+          "Nuko captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:
           "Nuko lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:
@@ -3327,6 +3344,7 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
   );
 
   yield* pruneOnnxBindings(serverStageDir, "win", input.arch);
+  yield* pruneCursorSdkBuilds(serverStageDir);
   yield* Effect.log("[desktop-artifact] Packing server.asar...");
   yield* fs.makeDirectory(path.dirname(input.asarPath), { recursive: true });
   yield* packWindowsServerAsar({
@@ -4216,6 +4234,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
       options.nukoMacSignIdentity, // nuko: select signing options for the staged app.
+      options.platform === "mac" ? yield* macOfficeUnpackPatterns(repoRoot, stageAppDir) : [],
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4253,8 +4272,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   );
   yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
-  if (options.platform !== "win")
+  if (options.platform !== "win") {
     yield* pruneOnnxBindings(stageAppDir, options.platform, options.arch);
+    yield* pruneCursorSdkBuilds(stageAppDir);
+  }
 
   if (options.platform === "win" && windowsServerAsarPath) {
     yield* stageWindowsServerSidecar({
@@ -4294,6 +4315,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const buildEnv: NodeJS.ProcessEnv = {
     ...process.env,
   };
+  // 7-Zip encodes DOS timestamps in local time, including for assets with a fixed mtime.
+  if (options.platform === "mac") buildEnv.TZ = "UTC";
   buildEnv.npm_config_user_agent = resolvePackageManagerUserAgent(rootPackageJson.packageManager);
   for (const [key, value] of Object.entries(buildEnv)) {
     if (value === "") {

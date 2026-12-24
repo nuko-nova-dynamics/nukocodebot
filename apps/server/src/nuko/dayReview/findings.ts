@@ -23,17 +23,20 @@ const make = (
   thread: Pick<DayReviewThread, "threadId" | "title"> | null,
   evidence: string,
   suggestedAction: string,
-): DayReviewFinding => ({
-  kind,
-  severity,
-  machine,
-  threadId: thread?.threadId ?? null,
-  threadTitle: thread?.title ?? null,
-  evidence: clip(maskSecretsIn(evidence).text, 300),
-  suggestedAction,
-  source: "mechanical",
-  fingerprint: findingFingerprint(kind, machine, thread?.threadId ?? null),
-});
+): DayReviewFinding => {
+  const clipped = clip(maskSecretsIn(evidence).text, 300);
+  return {
+    kind,
+    severity,
+    machine,
+    threadId: thread?.threadId ?? null,
+    threadTitle: thread?.title ?? null,
+    evidence: clipped,
+    suggestedAction,
+    source: "mechanical",
+    fingerprint: findingFingerprint(kind, machine, thread?.threadId ?? null, clipped),
+  };
+};
 
 // The brief asked for a PR: "open a PR", "file the pull request", "merge it", file-and-babysit.
 const CODE_WORK =
@@ -272,6 +275,14 @@ const routineFindings = (machine: DayReviewMachine, nowMs: number): Array<DayRev
     }
     return [];
   });
+
+export const botStandingRuleFindings = (
+  threads: ReadonlyArray<DayReviewThread>,
+  standingRules: string,
+): ReadonlyArray<DayReviewFinding> => {
+  const rules = readModelRules(standingRules);
+  return threads.flatMap((thread) => modelRuleFindings(thread.machine, thread, rules));
+};
 
 /** Every finding computed in code, before any model call. */
 export const mechanicalFindings = (

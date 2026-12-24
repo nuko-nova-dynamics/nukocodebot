@@ -7,7 +7,7 @@ import {
   deskDecisionKey,
   type DeskItem,
   pruneDeskConfirmations,
-} from "./desk.logic";
+} from "@t3tools/client-runtime/nuko/desk";
 
 type Confirmations = ReadonlyMap<string, DeskConfirmation<EnvironmentThreadShell>>;
 
@@ -63,6 +63,13 @@ export function recordDeskConfirmation(
     ...state,
     confirmations: new Map(kept).set(deskDecisionKey(item), deskConfirmation(item, label, now)),
   });
+}
+
+export function forgetDeskConfirmation(key: string): void {
+  if (!state.confirmations.has(key)) return;
+  const confirmations = new Map(state.confirmations);
+  confirmations.delete(key);
+  update({ ...state, confirmations });
 }
 
 /** The decision the card around it stands for; set by DeskCard. */

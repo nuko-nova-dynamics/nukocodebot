@@ -19,10 +19,14 @@ import { useMessages } from "gt-react-native";
 
 import { nukoBotSystemActivityLabel } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
-import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
+import {
+  nukoIsFoldedCardAnswerMessage,
+  nukoQuestionAnswerQuestionId,
+} from "@t3tools/shared/nuko/chatCards";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { BotNameLine } from "../../bots/BotFeedRows";
+import { ThreadModelSwitchNote } from "../../threads/thread-handoff-row";
 import {
   botFeedOpensTimeGroup,
   nukoPeerChatOf,
@@ -32,8 +36,8 @@ import {
 import { NukoRoutineRunRow } from "../botChat/NukoBotActionRow";
 import { NukoPeerChatRow } from "../botChat/NukoPeerChat";
 import type { BotIdentity } from "../../bots/useBotSenders";
-import { NukoBotBubble } from "./NukoBotBubble";
 import { nukoReplyKind } from "./bubbleMenu";
+import { NukoAnsweredQuestion } from "./NukoAnsweredQuestion";
 import { NukoBubbleMenu, type NukoMessageQuote } from "./NukoBubbleMenu";
 import { NukoChatTime } from "./NukoChatTime";
 import { NukoSentMessageSeen } from "./NukoMessageSeen";
@@ -172,26 +176,6 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
         .filter((part) => pending || !isMetaRow(part));
       shaped = withChildren(element, next);
     }
-  } else if (row.message.role === "assistant") {
-    const body = parts.filter(
-      (part) => !(isValidElement(part) && part.type === BotNameLine) && !isMetaRow(part),
-    );
-    if (body.length > 0) {
-      shaped = withChildren(element, [
-        <NukoBotBubble
-          key="nuko-bubble"
-          bot={bot}
-          wide={element.props.className?.includes("w-full") ?? false}
-          text={row.message.text}
-          environmentId={props.environmentId}
-          reply={row.message.projectedItem}
-          threadTitle={props.threadTitle}
-          quote={quoteOf(props, row.message, row.message.text, false)}
-        >
-          {body}
-        </NukoBotBubble>,
-      ]);
-    }
   }
   if (props.nukoFeed !== undefined && nukoIsSentMessage(row.message)) {
     shaped = (
@@ -235,6 +219,7 @@ export function nukoBotRows<
   info: Info,
   props: Props & {
     readonly nukoFeed: string;
+    readonly nukoAsksInChat?: boolean;
     readonly onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
     /** Peer keys of the group chats burning tokens quickly. */
     readonly nukoPeerHighBurnKeys?: ReadonlySet<string> | undefined;
@@ -242,8 +227,16 @@ export function nukoBotRows<
 ) => ReactNode {
   return (info, props) => {
     const message = (info.item as unknown as FeedRow).message;
-    // A folded card answer stays in the feed only when it carries a model/session divider above.
-    if (props.bot !== null && nukoIsFoldedCardAnswerMessage(message)) return null;
+    // A folded card answer keeps only the note of a model switch it carried.
+    if (props.bot !== null && nukoIsFoldedCardAnswerMessage(message)) {
+      const item = message?.projectedItem?.item;
+      const modelSwitch = item?.type === "user_message" ? item.modelSwitch : undefined;
+      return modelSwitch ? (
+        <View className="items-end">
+          <ThreadModelSwitchNote environmentId={props.environmentId} modelSwitch={modelSwitch} />
+        </View>
+      ) : null;
+    }
     // A routine's run is a line of its own; upstream's renderer never draws it.
     const run = nukoRoutineRunOf(message);
     if (props.bot !== null && run !== null) {
@@ -269,6 +262,16 @@ export function nukoBotRows<
     }
     const rendered = render(info, props);
     if (props.bot === null) return rendered;
+    const answers = message === undefined ? null : nukoQuestionAnswerQuestionId(message.id);
+    if (props.nukoAsksInChat === true && answers !== null)
+      return (
+        <NukoAnsweredQuestion
+          environmentId={props.environmentId}
+          bot={props.bot}
+          questionId={answers}
+          fallback={nukoBotRow(props.bot, info.item as unknown as FeedRow, rendered, props)}
+        />
+      );
     // Only message rows are reshaped, and those carry every field `FeedRow` reads.
     const body = nukoBotRow(props.bot, info.item as unknown as FeedRow, rendered, props);
     const systemActivity = nukoSystemActivityOf(info.item);

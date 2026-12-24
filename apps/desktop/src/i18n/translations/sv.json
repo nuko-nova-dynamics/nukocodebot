@@ -1,30 +1,16 @@
 {
   "eb7a98801da6a8d7": "Den här T3-hemkatalogen är inte tillgänglig",
   "a296e790f9a214aa": ["Byt till ", ["requestedApp"], "?"],
-  "0ce4afa127b42905": [
-    "Vid bytet stängs ",
-    ["runningApp"],
-    ". Kommandon i lokala terminaler stoppas, och agenter som körs kan avbrytas."
-  ],
+  "0ce4afa127b42905": ["Vid bytet stängs ", ["runningApp"], ". Kommandon i lokala terminaler stoppas, och agenter som körs kan avbrytas."],
   "ca6445ddae9080f7": ["Byt till ", ["requestedApp"]],
   "a1f25b9eb19f653d": ["Det går inte att byta till ", ["requestedApp"]],
   "e596d72661bcd5cc": "Kontrollera att appen fortfarande är installerad och att du har behörighet att öppna den.",
-  "bc6141a0927f0417": [
-    "Efter det här meddelandet stängs ",
-    ["runningApp"],
-    ". Öppna ",
-    ["requestedApp"],
-    " själv för att fortsätta."
-  ],
+  "bc6141a0927f0417": ["Efter det här meddelandet stängs ", ["runningApp"], ". Öppna ", ["requestedApp"], " själv för att fortsätta."],
   "be9c862bf6362cf6": "Ange hela sökvägen till en byggmapp med index.html.",
   "2fcf62b16083c240": "Det gick inte att spara valet av gränssnitt",
   "e65bbe9fcd576a10": "OK",
   "0d4569fb5cff90e0": "Söker efter en nyare version…",
-  "be924a534cb8ecc5": [
-    "Version ",
-    ["version"],
-    " är tillgänglig. Den kan innehålla en korrigering."
-  ],
+  "be924a534cb8ecc5": ["Version ", ["version"], " är tillgänglig. Den kan innehålla en korrigering."],
   "72dea87608e4858d": ["Uppdatera till ", ["version"]],
   "6c20f0e321c37953": ["Laddar ner ", ["version"], "."],
   "c94fd55a1205c79a": ["Laddar ner ", ["version"], " (", ["percent"], " %)."],
@@ -87,17 +73,7 @@
   "2a756fa33474e953": "Starta om",
   "ff98238d55935e08": "Sökningen efter uppdateringar misslyckades",
   "fd5639b545281ae6": "Kunde inte söka efter uppdateringar.",
-  "e370358afa225f8f": [
-    "Den här ",
-    ["build"],
-    "-versionen kan inte uppdatera sig själv från spåret ",
-    ["saved"],
-    ". Byt tillbaka uppdateringsspåret till ",
-    ["build"],
-    ", eller använd Granska bredvid Uppdateringsspår för att försöka byta till ",
-    ["saved"],
-    " igen."
-  ],
+  "e370358afa225f8f": ["Den här ", ["build"], "-versionen kan inte uppdatera sig själv från spåret ", ["saved"], ". Byt tillbaka uppdateringsspåret till ", ["build"], ", eller använd Granska bredvid Uppdateringsspår för att försöka byta till ", ["saved"], " igen."],
   "1f5f812f6dfbddce": "Ett okänt fel inträffade. Försök igen senare.",
   "21f3082feec7a4a3": "Uppdateringar är inte tillgängliga",
   "f50c240922fc42a6": "Automatiska uppdateringar är inte tillgängliga just nu.",
@@ -167,21 +143,12 @@
   "9836bb67559ddebc": "Öppna nedladdningssidan",
   "7318f81c2e3778f8": "Nuko kunde inte starta",
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
-  "bf2b26aeee1552f1": [
-    "Version ",
-    ["version"],
-    " started correctly on this computer. Download it and install it to go back."
-  ],
+  "bf2b26aeee1552f1": ["Version ", ["version"], " started correctly on this computer. Download it and install it to go back."],
   "518893f91e445430": ["Download ", ["version"]],
   "c820db6953d5a7a0": "Det finns ingen verifierad återställningsfil att hämta från den här privata uppdateringskanalen.",
   "b361e713c066dfcd": "Det finns ingen verifierad återställningsfil att ladda ned för den här installationen.",
   "fdbbcfc567834af1": "Din organisations hanterade policy hindrade Nuko från att starta. Skicka informationen nedan till din IT-administratör.",
-  "a46ebca2afed4d46": [
-    "Version ",
-    ["version"],
-    ". Nuko försöker igen i bakgrunden. Loggar: ",
-    ["logDir"]
-  ],
+  "a46ebca2afed4d46": ["Version ", ["version"], ". Nuko försöker igen i bakgrunden. Loggar: ", ["logDir"]],
   "8f3deb4fc7eac029": "Nuko kunde inte starta",
   "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "754f62e6118fd8ca": "Nuko använder Windows-backend för den här starten och försöker med WSL igen nästa gång appen startar.",
@@ -192,26 +159,8 @@
     ["flag"],
     "` to each command. Then reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
-  "294981b489d65041": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ", version ",
-    ["version"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
-  "b9a0b61433fdea27": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
+  "294981b489d65041": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "b9a0b61433fdea27": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
   "772adc9c73e53c6c": [
     "En annan Nuko-server (till exempel `t3 serve` eller en som startats över SSH) använder den här T3-hemkatalogen (PID ",
     ["pid"],

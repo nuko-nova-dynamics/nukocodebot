@@ -1,4 +1,9 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  nukoEndedWorkers,
+  nukoWorkerFailureReason,
+  nukoWorkerOutcome,
+} from "@t3tools/client-runtime/nuko/worker-outcome";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { nukoIsBot, nukoWorkerToolsBatches, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -10,7 +15,7 @@ import { useBotBoard } from "~/components/bot/useBotBoard";
 import { RelativeTime } from "~/components/RelativeTime";
 import { useSidebar } from "~/components/ui/sidebar";
 import { cn } from "~/lib/utils";
-import { deskShortMachine } from "~/nuko/desk/desk.logic";
+import { deskShortMachine } from "@t3tools/client-runtime/nuko/desk";
 import { useMachineById } from "~/nuko/desk/useDeskQueue";
 import { useNukoWorkerTools } from "~/nuko/botUi/workerTools";
 import { useQuietThreadShell } from "~/state/entities";
@@ -18,21 +23,19 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 import { returnToBot } from "./navReturn";
 import { useNukoConversations } from "./nukoLayout";
 
-type WorkerStatus = "needsYou" | "working" | "done";
-
-const STATUS_DOT: Record<WorkerStatus, string> = {
-  needsYou: "bg-(--nuko-count)",
-  working: "bg-(--nuko-working)",
-  done: "bg-muted-foreground/45",
-};
+type WorkerStatus = "needsYou" | "working" | "failed" | "stopped" | "finished";
 
 function useStatusLabel(status: WorkerStatus): string {
   const gt = useGT();
   switch (status) {
     case "needsYou":
-      return gt({ context: "a worker thread's status" })`Needs you`;
+      return gt({ context: "a worker thread's status: it waits for an answer" })`Waiting`;
     case "working":
       return gt({ context: "a worker thread's status" })`Working`;
+    case "failed":
+      return gt({ context: "a worker thread's status" })`Failed`;
+    case "stopped":
+      return gt({ context: "a worker thread's status" })`Stopped`;
     default:
       return gt({ context: "a worker thread's status" })`Done`;
   }
@@ -66,10 +69,11 @@ function WorkerCard(props: {
   const statusLabel = useStatusLabel(props.status);
   const { worker } = props;
   const handed = props.handed ?? [];
-  const at =
-    props.status === "done"
-      ? (worker.latestRun?.completedAt ?? worker.updatedAt)
-      : (worker.latestRun?.startedAt ?? worker.createdAt);
+  const reason = nukoWorkerFailureReason(worker);
+  const active = props.status === "needsYou" || props.status === "working";
+  const at = active
+    ? (worker.latestRun?.startedAt ?? worker.createdAt)
+    : (worker.latestRun?.completedAt ?? worker.updatedAt);
   return (
     <button
       type="button"
@@ -77,16 +81,21 @@ function WorkerCard(props: {
       aria-label={gt`${{ title: worker.title }}, ${{ status: statusLabel }}. Open in Threads`}
       onClick={() => props.onOpen(worker)}
       className={cn(
-        "group/worker flex w-full min-w-0 flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-left text-card-foreground outline-none transition-colors duration-150 ease-out hover:border-(--nuko-focus-edge) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
+        "group/worker flex w-full min-w-0 flex-col gap-1.5 rounded-xl border border-border bg-card px-3 py-2.5 text-left text-card-foreground outline-none transition-colors duration-150 ease-out hover:border-(--nuko-focus-edge) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
         props.className,
       )}
     >
       <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-        <span
-          aria-hidden
-          className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[props.status])}
-        />
-        <span className="shrink-0 font-medium text-foreground">{statusLabel}</span>
+        {props.status === "working" || props.status === "finished" ? null : (
+          <span
+            className={cn(
+              "shrink-0 font-medium",
+              props.status === "failed" ? "text-destructive-foreground" : "text-foreground",
+            )}
+          >
+            {statusLabel}
+          </span>
+        )}
         <span className="min-w-0 truncate">
           <RelativeTime timestamp={at} />
         </span>
@@ -95,6 +104,11 @@ function WorkerCard(props: {
         )}
       </span>
       <span className="line-clamp-2 text-sm leading-5 font-medium break-words">{worker.title}</span>
+      {reason === null ? null : (
+        <span className="line-clamp-2 text-xs leading-4.5 break-words text-muted-foreground">
+          {reason}
+        </span>
+      )}
       {handed.length === 0 ? null : (
         <span className="truncate text-xs text-muted-foreground">
           {gt`Tools: ${{ names: handed.join(", ") }}`}
@@ -163,18 +177,28 @@ function WorkerCardItems(props: {
   ));
 }
 
+function workersInView(board: ReturnType<typeof useBotBoard>): ReadonlyArray<WorkerEntry> {
+  return [
+    ...board.needsYou.map((worker) => ({ worker, status: "needsYou" as const })),
+    ...nukoEndedWorkers(board.done).failed.map((worker) => ({
+      worker,
+      status: "failed" as const,
+    })),
+    ...board.working.map((worker) => ({ worker, status: "working" as const })),
+  ];
+}
+
 /**
- * A Bot's workers as cards, the ones that need the user first, then the ones at work. Finished
- * ones fold under Done.
+ * A Bot's workers as cards, the ones that need the user first. Ended ones fold away, each saying
+ * how it ended; a failure stays in view until the user has opened it.
  */
 export function NukoWorkerCards(props: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const board = useBotBoard(props.threadRef);
-  const [doneOpen, setDoneOpen] = useState(false);
-  const active: ReadonlyArray<WorkerEntry> = [
-    ...board.needsYou.map((worker) => ({ worker, status: "needsYou" as const })),
-    ...board.working.map((worker) => ({ worker, status: "working" as const })),
-  ];
+  const [endedOpen, setEndedOpen] = useState(false);
+  const active = workersInView(board);
+  const ended = nukoEndedWorkers(board.done).rest;
+  if (active.length === 0 && ended.length === 0) return null;
   return (
     <section
       aria-label={gt`Workers`}
@@ -185,40 +209,36 @@ export function NukoWorkerCards(props: { threadRef: ScopedThreadRef }) {
         <T>Workers</T>
         {active.length === 0 ? null : <span className="tabular-nums">{active.length}</span>}
       </h3>
-      {active.length === 0 ? (
-        <p className="px-1 text-sm text-muted-foreground">
-          <T>No workers are running for this Bot.</T>
-        </p>
-      ) : (
+      {active.length === 0 ? null : (
         <ul className="flex flex-col gap-2">
           <WorkerCardItems botRef={props.threadRef} rows={active} />
         </ul>
       )}
-      {board.done.length === 0 ? null : (
+      {ended.length === 0 ? null : (
         <>
           <button
             type="button"
-            aria-expanded={doneOpen}
-            onClick={() => setDoneOpen(!doneOpen)}
+            aria-expanded={endedOpen}
+            onClick={() => setEndedOpen(!endedOpen)}
             className="flex h-7 items-center gap-1.5 rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <ChevronRightIcon
               aria-hidden
               className={cn(
                 "size-3 transition-transform duration-150 ease-out motion-reduce:transition-none",
-                doneOpen && "rotate-90",
+                endedOpen && "rotate-90",
               )}
             />
             <span className="flex-1 text-left">
-              <T>Done</T>
+              <T context="fold of worker threads that finished, failed or were stopped">Ended</T>
             </span>
-            <span className="tabular-nums">{board.done.length}</span>
+            <span className="tabular-nums">{ended.length}</span>
           </button>
-          {doneOpen ? (
-            <ul aria-label={gt`Finished workers`} className="flex flex-col gap-2">
+          {endedOpen ? (
+            <ul aria-label={gt`Ended workers`} className="flex flex-col gap-2">
               <WorkerCardItems
                 botRef={props.threadRef}
-                rows={board.done.map((worker) => ({ worker, status: "done" as const }))}
+                rows={ended.map((worker) => ({ worker, status: nukoWorkerOutcome(worker) }))}
               />
             </ul>
           ) : null}
@@ -245,10 +265,7 @@ function PhoneWorkerStrip(props: { threadRef: ScopedThreadRef }) {
   const bot = useQuietThreadShell(props.threadRef);
   const board = useBotBoard(props.threadRef);
   if (!nukoIsBot(bot)) return null;
-  const active: ReadonlyArray<WorkerEntry> = [
-    ...board.needsYou.map((worker) => ({ worker, status: "needsYou" as const })),
-    ...board.working.map((worker) => ({ worker, status: "working" as const })),
-  ];
+  const active = workersInView(board);
   if (active.length === 0) return null;
   return (
     <section

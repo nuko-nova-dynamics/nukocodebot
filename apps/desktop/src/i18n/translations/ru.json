@@ -1,21 +1,11 @@
 {
   "eb7a98801da6a8d7": "Этот домашний каталог T3 недоступен",
   "a296e790f9a214aa": ["Переключиться на ", ["requestedApp"], "?"],
-  "0ce4afa127b42905": [
-    "При переключении ",
-    ["runningApp"],
-    " будет закрыто. Команды в локальных терминалах остановятся, а работающие агенты могут быть прерваны."
-  ],
+  "0ce4afa127b42905": ["При переключении ", ["runningApp"], " будет закрыто. Команды в локальных терминалах остановятся, а работающие агенты могут быть прерваны."],
   "ca6445ddae9080f7": ["Переключиться на ", ["requestedApp"]],
   "a1f25b9eb19f653d": ["Не удалось переключиться на ", ["requestedApp"]],
   "e596d72661bcd5cc": "Убедитесь, что приложение по-прежнему установлено и у вас есть разрешение на его запуск.",
-  "bc6141a0927f0417": [
-    "После этого сообщения ",
-    ["runningApp"],
-    " будет закрыто. Чтобы продолжить, откройте ",
-    ["requestedApp"],
-    " вручную."
-  ],
+  "bc6141a0927f0417": ["После этого сообщения ", ["runningApp"], " будет закрыто. Чтобы продолжить, откройте ", ["requestedApp"], " вручную."],
   "be9c862bf6362cf6": "Укажите полный путь к папке сборки с файлом index.html.",
   "2fcf62b16083c240": "Не удалось сохранить выбор интерфейса",
   "e65bbe9fcd576a10": "OK",
@@ -62,10 +52,7 @@
   "68efd8afc5acda41": "Разрешить",
   "b99b41c2bbd45a69": "Блокировать",
   "50f30c68d9047924": [["origin"], " запрашивает ваше местоположение"],
-  "d2531b5fc19c58b3": [
-    ["origin"],
-    " хочет видеть текст и изображения, скопированные в буфер обмена"
-  ],
+  "d2531b5fc19c58b3": [["origin"], " хочет видеть текст и изображения, скопированные в буфер обмена"],
   "3dc72d36f773ee32": "Уйти",
   "21da1557b49dac2b": "Остаться",
   "91e43e48467582a4": "Покинуть эту страницу?",
@@ -86,17 +73,7 @@
   "2a756fa33474e953": "Перезапустить",
   "ff98238d55935e08": "Ошибка проверки обновлений",
   "fd5639b545281ae6": "Не удалось проверить обновления.",
-  "e370358afa225f8f": [
-    "Эта сборка ",
-    ["build"],
-    " не может сама обновиться с канала «",
-    ["saved"],
-    "». Верните канал обновлений на «",
-    ["build"],
-    "» или нажмите «Ревью» рядом с «Канал обновлений», чтобы повторить переход на «",
-    ["saved"],
-    "»."
-  ],
+  "e370358afa225f8f": ["Эта сборка ", ["build"], " не может сама обновиться с канала «", ["saved"], "». Верните канал обновлений на «", ["build"], "» или нажмите «Ревью» рядом с «Канал обновлений», чтобы повторить переход на «", ["saved"], "»."],
   "1f5f812f6dfbddce": "Произошла неизвестная ошибка. Повторите попытку позже.",
   "21f3082feec7a4a3": "Обновления недоступны",
   "f50c240922fc42a6": "Автоматические обновления сейчас недоступны.",
@@ -166,21 +143,12 @@
   "9836bb67559ddebc": "Открыть страницу загрузки",
   "7318f81c2e3778f8": "Не удалось запустить Nuko",
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
-  "bf2b26aeee1552f1": [
-    "Version ",
-    ["version"],
-    " started correctly on this computer. Download it and install it to go back."
-  ],
+  "bf2b26aeee1552f1": ["Version ", ["version"], " started correctly on this computer. Download it and install it to go back."],
   "518893f91e445430": ["Download ", ["version"]],
   "c820db6953d5a7a0": "В этом закрытом канале обновлений нет проверенной версии для восстановления.",
   "b361e713c066dfcd": "Для этой установки нет проверенного файла восстановления.",
   "fdbbcfc567834af1": "Управляемая политика вашей организации не дала запустить Nuko. Отправьте сведения ниже вашему ИТ-администратору.",
-  "a46ebca2afed4d46": [
-    "Версия ",
-    ["version"],
-    ". Nuko повторит попытку в фоне. Логи: ",
-    ["logDir"]
-  ],
+  "a46ebca2afed4d46": ["Версия ", ["version"], ". Nuko повторит попытку в фоне. Логи: ", ["logDir"]],
   "8f3deb4fc7eac029": "Nuko не удалось запустить",
   "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "754f62e6118fd8ca": "Nuko использует бэкенд Windows при этом запуске и повторит попытку с WSL при следующем запуске приложения.",
@@ -191,26 +159,8 @@
     ["flag"],
     "` to each command. Then reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
-  "294981b489d65041": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ", version ",
-    ["version"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
-  "b9a0b61433fdea27": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
+  "294981b489d65041": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "b9a0b61433fdea27": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
   "772adc9c73e53c6c": [
     "Этот домашний каталог T3 использует другой сервер Nuko (например, `t3 serve` или запущенный через SSH) (PID ",
     ["pid"],

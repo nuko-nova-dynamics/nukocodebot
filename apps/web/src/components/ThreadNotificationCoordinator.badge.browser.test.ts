@@ -11,6 +11,7 @@ import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.lo
 const state = vi.hoisted(() => ({
   mode: "notifications",
   inApp: false,
+  onlyWhenNeeded: false,
   toast: vi.fn(),
   closeToast: vi.fn(),
   shells: null as unknown as { set: (id: string, value: unknown) => void },
@@ -88,6 +89,7 @@ vi.mock(import("../hooks/useSettings"), async (original) => ({
   getClientSettings: (() => ({
     notificationMode: state.mode,
     inAppNotificationsEnabled: state.inApp,
+    notificationsOnlyWhenNeeded: state.onlyWhenNeeded,
     sidebarProjectGroupingMode: "repository",
     sidebarProjectGroupingOverrides: {},
   })) as never,
@@ -105,7 +107,7 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
-const noRequestsAtom = Atom.make(new Map());
+const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const projectsAtom = Atom.make(
   ["project", "other"].map((id) => ({
@@ -227,10 +229,12 @@ function setup() {
   stack.defer(() => testRegistry.dispose());
   state.mode = "notifications";
   state.inApp = false;
+  state.onlyWhenNeeded = false;
   state.settingsListeners.clear();
   useUiStateStore.setState({ sidebarProjectScopeKeys: [] });
   stack.defer(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [] }));
   registry.set(environmentIdsAtom, ["one", "two"]);
+  registry.set(noRequestsAtom, new Map());
   state.shells.set("one", shell());
   state.shells.set("two", shell());
   focused = false;
@@ -270,6 +274,22 @@ function setup() {
     [Symbol.asyncDispose]: () => stack.disposeAsync(),
   };
 }
+
+it("notifies for a request added while a cursor-only snapshot keeps the thread list", async () => {
+  await using app = setup();
+  const initial = shell();
+  app.setEnvironmentIds(["one"]);
+  state.shells.set("one", initial);
+  app.start();
+
+  state.shells.set("one", {
+    ...initial,
+    snapshot: Option.map(initial.snapshot, (value) => ({ ...value, snapshotSequence: 1 })),
+  });
+  registry.set(noRequestsAtom, new Map([["thread", "approval"]]));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]?.title).toBe("Approval needed");
+});
 
 it.each(["hasPendingApprovals"] as const)(
   "badges %s and clears when notifications are disabled",
@@ -454,6 +474,65 @@ it("closes a completion notification once the thread is read on another client",
   expect(state.badge).toHaveBeenLastCalledWith(0);
 });
 
+it("stays quiet for finished turns but still alerts approvals when only notifying on need", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.onlyWhenNeeded = true;
+  app.start();
+  state.shells.set(
+    "one",
+    shell({
+      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
+    }),
+  );
+  state.shells.set("two", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]?.title).toBe("Approval needed");
+  expect(state.sound).toHaveBeenCalledTimes(1);
+  expect(state.sound).toHaveBeenCalledWith("input", expect.any(Function));
+});
+
+it("clears the macOS badge on focus without withdrawing the clickable banner", async () => {
+  await using app = setup();
+  const onNotificationBadgeClear = vi.fn<(_listener: () => void) => () => void>(() => () => {});
+  using _bridge = stubGlobal("desktopBridge", {
+    getClientPlatform: () => "darwin",
+    onNotificationBadgeClear,
+    revealWindow: async () => {},
+  });
+  app.start();
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  const first = TestNotification.sent[0]!;
+  onNotificationBadgeClear.mock.calls[0]![0]();
+  window.dispatchEvent(new Event("focus"));
+  expect(state.badge).toHaveBeenLastCalledWith(0);
+  expect(first.close).not.toHaveBeenCalled();
+
+  state.shells.set("two", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  window.dispatchEvent(new Event("focus"));
+  expect(first.close).not.toHaveBeenCalled();
+  first.dispatchEvent(new Event("click"));
+  expect(first.close).toHaveBeenCalledOnce();
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: EnvironmentId.make("one"), threadId: "thread" },
+  });
+  const second = TestNotification.sent[1]!;
+  expect(second.close).not.toHaveBeenCalled();
+  state.shells.set("two", shell({ hasPendingApprovals: true, pendingRequestId: "request-2" }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(3));
+  const replacement = TestNotification.sent[2]!;
+  expect(replacement.tag).not.toBe(second.tag);
+  second.dispatchEvent(new Event("close"));
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  window.dispatchEvent(new Event("focus"));
+  app.openThread("two", "thread");
+  expect(replacement.close).toHaveBeenCalledOnce();
+});
+
 it("gives each Windows notification for a thread its own tag and closes the previous one", async () => {
   await using app = setup();
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
@@ -514,4 +593,54 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   );
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+});
+
+it("announces a Bot's message once its turn ends, never one from before that turn", async () => {
+  await using app = setup();
+  // Each run starts at SHELL_NOW, 07:00.
+  const bot = (id: string, turnState: string, messagedAt: string, messagePreview: string) => ({
+    ...toV2ThreadShell({
+      ...thread,
+      id,
+      title: id,
+      latestTurn: {
+        turnId: messagedAt,
+        state: turnState,
+        completedAt: turnState === "completed" ? "2026-09-13T07:20:00.000Z" : null,
+      },
+    }),
+    botConfig: { enabled: true, muteChildren: false, messagedAt, messagePreview },
+  });
+  const live = (...threads: ReadonlyArray<ReturnType<typeof bot>>) => ({
+    status: "live",
+    snapshot: Option.some({ threads }),
+  });
+  const old = "2026-09-13T06:50:00.000Z";
+  const sent = "2026-09-13T07:05:00.000Z";
+  // The app starts while both Bots run a turn: Nico's last message is older than its turn, and
+  // Ada already sent one in hers.
+  state.shells.set(
+    "one",
+    live(bot("Nico", "running", old, "Old news"), bot("Ada", "running", sent, "Tests pass.")),
+  );
+  app.start();
+  state.shells.set(
+    "one",
+    live(bot("Nico", "completed", old, "Old news"), bot("Ada", "completed", sent, "Tests pass.")),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+
+  const later = "2026-09-13T07:30:00.000Z";
+  state.shells.set(
+    "one",
+    live(
+      bot("Nico", "completed", later, "The release is out."),
+      bot("Ada", "completed", sent, "Tests pass."),
+    ),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+  expect(TestNotification.sent.map(({ title, options }) => [title, options.body])).toEqual([
+    ["Ada", "Tests pass."],
+    ["Nico", "The release is out."],
+  ]);
 });

@@ -25,7 +25,39 @@ nuko_load_service_env() {
   export PATH="$PATH:$HOME/.local/bin"
 }
 
+# Prints the path of exactly Node $1, installing it when this machine lacks it. A failure's last
+# line names the version, the machine and why.
 nuko_resolve_node() {
+  local version="$1" log reason
+  if nuko_find_node "$version"; then return; fi
+  printf 'Installing Node %s on %s.\n' "$version" "$(uname -n)" >&2
+  if log=$(nuko_install_node "$version" 2>&1 </dev/null) && nuko_find_node "$version"; then return; fi
+  reason=$(grep -i -m 1 error <<< "$log") || reason=${log##*$'\n'}
+  printf 'Nuko needs Node %s on %s and could not install it: %s\n' \
+    "$version" "$(uname -n)" "${reason:-the installed version does not run}" >&2
+  return 1
+}
+
+# Installs Node $1 beside the versions already here, without changing the machine's default.
+nuko_install_node() {
+  local version="$1" fnm fnm_dir
+  if [[ "$OSTYPE" == darwin* ]]; then
+    command -v mise >/dev/null 2>&1 || { echo 'mise is not installed.'; return 1; }
+    mise install "node@$version"
+    return
+  fi
+  fnm_dir=${FNM_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/fnm}
+  fnm=$(command -v fnm) || fnm="$fnm_dir/fnm"
+  [[ -x "$fnm" ]] || { echo 'fnm is not installed.'; return 1; }
+  if [[ -L "$fnm_dir/aliases/default" ]]; then
+    "$fnm" --fnm-dir "$fnm_dir" install "$version"
+  else
+    # fnm makes the first version it installs the default.
+    "$fnm" --fnm-dir "$fnm_dir" install "$version" && rm -f -- "$fnm_dir/aliases/default"
+  fi
+}
+
+nuko_find_node() {
   local version="$1" candidate fnm_dir
   candidate=${NUKO_NODE:-}
   if nuko_matches_node "$candidate" "$version"; then printf '%s\n' "$candidate"; return; fi
@@ -39,7 +71,6 @@ nuko_resolve_node() {
     candidate="$fnm_dir/node-versions/v$version/installation/bin/node"
     if nuko_matches_node "$candidate" "$version"; then printf '%s\n' "$candidate"; return; fi
   done
-  printf 'Nuko needs Node %s. Set NUKO_NODE in %s/.nuko/service.env.\n' "$version" "$HOME" >&2
   return 1
 }
 

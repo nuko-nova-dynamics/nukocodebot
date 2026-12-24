@@ -6,6 +6,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import { nukoStayOnChosenModel } from "../nuko/safetyStop.ts"; // nuko:
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { type ClaudeSettings, TextGenerationError } from "@t3tools/contracts";
@@ -309,9 +310,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       ...(fastMode ? { fastMode: true } : {}),
       ...(typeof ultracode === "boolean" ? { ultracode } : {}),
     };
+    const nukoStay = nukoStayOnChosenModel({ settings, env: claudeEnvironment }); // nuko:
     const settingsJson = yield* encodeJsonForOperation(
       operation,
-      settings,
+      nukoStay.settings, // nuko:
       "Failed to encode Claude CLI settings.",
     );
     // The settings can hold credentials (a proxy token in `env`), and every user can read a
@@ -390,10 +392,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           "--permission-mode",
           "dontAsk",
         ],
-        { env: claudeEnvironment },
+        { env: nukoStay.env }, // nuko:
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: claudeEnvironment,
+        env: nukoStay.env, // nuko:
         cwd: workingDirectory,
         shell: spawnCommand.shell,
         stdin: {

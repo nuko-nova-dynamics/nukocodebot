@@ -2,7 +2,15 @@
 
 Nightly catch-up runs via `~/.nuko/maintenance/catch-up.ts` (installed copy, since a checkout may lag the running build) in a separate Git worktree.
 
-The nightly run starts the catch-up routine's agent when the merge has unresolved paths or when verification fails. The agent resumes the same worktree with `prepare`, fixes the merge, then runs `verify` and `publish`. A cycle ends as failed only when no agent could be started or the agent it started failed. Running threads hold the catch-up back until the night's quiet time (`NUKO_UPDATE_QUIET_TIME`, 04:00 by default), then it goes ahead: it works in its own worktree and never restarts the server.
+The nightly run starts the catch-up routine's agent when the merge has unresolved paths or when verification fails. The agent resumes the same worktree with `prepare`, fixes the merge, then runs `verify` and `publish`. Running threads hold the catch-up back until the night's quiet time (`NUKO_UPDATE_QUIET_TIME`, 04:00 by default), then it goes ahead: it works in its own worktree and never restarts the server.
+
+### When a night fails
+
+A failed cycle stays open to the timer. Each later run that night continues the prepared merge from the step that failed, without a model: it verifies again, or goes straight to `publish` when `verify` already passed. It starts an agent only when that step passes and the merge still needs one (a Codex review, for example), or when the cause changed, and at most 4 agents work on one cycle. After 6 tries, or at the 7:00 AM run, the cycle stops: `last.json` gets `"gaveUp": true` and a reason that says what it needs, and the chief gets a second notice. Once that is fixed, `~/.nuko/maintenance/nightly.sh` on the catch-up host continues the same merge. The next night's first run deletes it and starts a new one.
+
+- A run that finds the maintenance lock taken waits up to 10 minutes for it.
+- A run that does nothing ends as `skipped` with its reason, in its log, in `last-skip.json`, and in `t3_bot_nuko_status` as `catchUpSkip`.
+- `tries.json` counts the cycle's tries, and `agents.json` lists its agents and what each was started for.
 
 ## Resolving a merge
 
@@ -56,11 +64,11 @@ If upstream `main` ever merges the old Bots history with its original commit IDs
 
 ## On GitHub Actions
 
-`.github/workflows/nuko-catch-up.yml` runs the same catch-up nightly on GitHub-hosted runners, through `scripts/nuko/catch-up-ci.ts`. Each job runs `catch-up.ts` in a sandbox (bare origin and upstream clones beside the checkout):
+The local catch-up timer on the catch-up host is the primary nightly trigger; it starts from 1:00 AM and retries every 30 minutes until 7:00 AM local time. `.github/workflows/nuko-catch-up.yml` runs the same catch-up later on GitHub-hosted runners as a backstop (9:15 AM Eastern), through `scripts/nuko/catch-up-ci.ts`. Each job runs `catch-up.ts` in a sandbox (bare origin and upstream clones beside the checkout):
 
 1. `merge` runs `prepare --no-install` (no install, no secrets). A clean merge goes to `verify`; conflicts go to `resolve`.
 2. `resolve` (environment `catch-up`) joins the tailnet as `tag:ci-catchup`, runs `prepare --no-install` again, and has Claude Code resolve the conflicts with file tools only (no shell, no project settings, hooks or MCP servers), through the model proxy. The agent runs in Claude Code's restricted mode on a copy of the checkout without `.git`, and only the paths it was asked to resolve are copied back. The review model (Astra, medium effort, through the proxy's Responses API with no tools) then reviews the diffs of the hand-resolved paths, up to 3 rounds, as in step 7 above. Models default to the newest `claude-opus-*` and `gpt-*-astra` the proxy lists; the `agent-model` and `review-model` inputs or the `CATCHUP_AGENT_MODEL` and `CATCHUP_REVIEW_MODEL` variables override them.
 3. `verify` runs on Linux and macOS with no secrets and read-only cache access (other jobs use none): `prepare`, the resolved merge taken whole, then `verify`. It installs, regenerates, and runs every check on the runner.
 4. `push` (environment `catch-up`, GitHub App token) pushes only when the verified commit is the merge from step 1 or 2, or one regeneration commit on top of a merge with the same tree that changes only the lockfile, the translation catalogs, and files exactly as `scripts/lib/nuko/rebrand.ts` rewrites them; both platforms verified the same tree; the reviewed paths are unchanged; and upstream main still contains the merged commit. It pushes `main` and the acceptance record in one atomic push with leases. When main moved during the run, it pushes nothing and the next run starts over.
 
-A dry run (`dry-run` input) runs everything, then prints the push instead of making it; its push job gets no environment, so it holds no token. The `upstream-ref` input merges an earlier upstream commit than main's tip. The local catch-up stays the fallback: whichever run pushes first wins, and the other finds nothing to merge or a moved main.
+A dry run (`dry-run` input) runs everything, then prints the push instead of making it; its push job gets no environment, so it holds no token. The `upstream-ref` input merges an earlier upstream commit than main's tip. A scheduled run records the night in the acceptance record and the Actions `merge` job finds nothing to merge and skips the rest when that night was already accepted, even if upstream main has newer commits; a manual dispatch always runs. If the local run failed or did not run that night, the backstop runs and whichever run pushes first wins.

@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeCrypto from "node:crypto";
 import * as NodeTimersPromises from "node:timers/promises";
+import { dropMemoryEnv } from "../../packages/shared/src/memoryEnv.ts";
 import * as NodeURL from "node:url";
 
 // Run on the project's pinned Node: node scripts/nuko/test-standby-recovery.mjs
@@ -47,8 +48,10 @@ const memory = await listen((request, response) => {
     JSON.stringify({ results: [{ id: "memory-proof", text: "The shared memory says seven." }] }),
   );
 });
+const inherited = { ...process.env };
+dropMemoryEnv(inherited);
 const env = {
-  ...process.env,
+  ...inherited,
   NUKO_HINDSIGHT_URL: `http://127.0.0.1:${memory.address().port}/`,
   NUKO_HINDSIGHT_SHARED_BANK: "shared",
   NUKO_HINDSIGHT_BANK_PREFIX: "proof-",

@@ -1,4 +1,4 @@
-import { TextGenerationError } from "@t3tools/contracts";
+import { type ProviderInstanceId, TextGenerationError } from "@t3tools/contracts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as Effect from "effect/Effect";
@@ -46,3 +46,17 @@ export function dayReviewTextGenerator(
     );
   });
 }
+
+export const canGenerateDayReview = Effect.fn("TextGeneration.canGenerateDayReview")(function* (
+  registry: ProviderInstanceRegistry["Service"],
+  textGenerators: TextGenerators["Service"],
+  instanceId: ProviderInstanceId,
+) {
+  if ((yield* textGenerators.runner(instanceId)) !== undefined) return true;
+  const instance = yield* registry.getInstance(instanceId);
+  return (
+    instance !== undefined &&
+    instance.enabled &&
+    instance.textGeneration.generateDayReview !== undefined
+  );
+});

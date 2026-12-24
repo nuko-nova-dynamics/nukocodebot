@@ -158,6 +158,7 @@ export const NukoBotDraft = Schema.Struct({
     Schema.isMaxLength(NUKO_BOT_DRAFT_TO_MAX_CHARS),
     OneLine,
   ),
+  from: Schema.optional(DraftAddress),
   subject: Schema.optional(
     Schema.String.check(Schema.isMaxLength(NUKO_BOT_DRAFT_SUBJECT_MAX_CHARS), OneLine),
   ),
@@ -367,6 +368,7 @@ export const NukoBotQuestion = Schema.Struct({
   answeredAt: Schema.NullOr(IsoDateTime),
   /** Null while the card is open. */
   delivery: Schema.NullOr(NukoBotQuestionDelivery),
+  held: Schema.optional(Schema.Boolean),
   /**
    * For older apps: draw the card above the composer. Also true for a card they cannot draw in
    * the chat (multiple choice, or more than 4 options).

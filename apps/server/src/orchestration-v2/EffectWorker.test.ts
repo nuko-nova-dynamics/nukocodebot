@@ -3,9 +3,16 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  MessageId,
+  ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   VcsProcessExitError,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -20,12 +27,15 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
+import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -34,7 +44,7 @@ import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import { makePersistenceLayers } from "../../testkit/PersistenceFixtures.ts";
+import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const threadId = ThreadId.make("thread:effect-worker-restart");
@@ -45,6 +55,8 @@ const { layerAll: layerPersistence } = makePersistenceLayers();
 function makeExecutorLayer(input: {
   readonly continueAfterRestart?: boolean;
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
+  readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
+  readonly steer?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["steer"];
   readonly decorateThreads: (
     threads: ThreadManagementService.ThreadManagementService["Service"],
   ) => ThreadManagementService.ThreadManagementService["Service"];
@@ -72,7 +84,14 @@ function makeExecutorLayer(input: {
     ServerSettings.layerTest(
       input.continueAfterRestart === true ? { continueThreadsAfterServerUpdate: true } : {},
     ),
-    ProviderTurnControlService.layer.pipe(
+    Layer.effect(
+      ProviderTurnControlService.ProviderTurnControlServiceV2,
+      Effect.map(ProviderTurnControlService.ProviderTurnControlServiceV2, (control) => ({
+        ...control,
+        ...(input.steer === undefined ? {} : { steer: input.steer }),
+      })),
+    ).pipe(
+      Layer.provide(ProviderTurnControlService.layer),
       Layer.provide(McpAppModelContext.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provide(baseRuntime),
     ),
@@ -89,7 +108,9 @@ function makeExecutorLayer(input: {
     ),
     Layer.succeed(
       RuntimeRequestService.RuntimeRequestServiceV2,
-      RuntimeRequestService.RuntimeRequestServiceV2.of({ respond: () => Effect.void }),
+      RuntimeRequestService.RuntimeRequestServiceV2.of({
+        respond: input.respond ?? (() => Effect.void),
+      }),
     ),
     Layer.succeed(
       CheckpointRollbackService.CheckpointRollbackServiceV2,
@@ -102,6 +123,84 @@ function makeExecutorLayer(input: {
     Layer.provide(Layer.merge(baseRuntime, overrides)),
   );
 }
+
+it.effect(
+  "a 429 delays only that provider and retries rotate parents at the configured capacity",
+  () =>
+    Effect.gen(function* () {
+      const launches = yield* DelegateLaunches.DelegateLaunches;
+      const instance = ProviderInstanceId.make("codex");
+      const context = { timedRetries: new Map<string, number>() };
+      const limit = {
+        id: TurnItemId.make("retry"),
+        providerThreadId,
+        startedAt: yield* DateTime.now,
+        failure: {
+          class: "transport_error",
+          code: "responseStreamDisconnected",
+          message: "exceeded retry limit, last status: 429 Too Many Requests",
+          retryable: true,
+        },
+        retry: { attempt: 1, maxAttempts: null, retryDelayMs: 10_000 },
+      } as const;
+      yield* launches.observe(
+        instance,
+        {
+          ...limit,
+          status: "running",
+          updatedAt: yield* DateTime.now,
+        },
+        context,
+      );
+      const slot = { capacity: 1, release: Effect.void };
+      const started: number[] = [];
+      const first = yield* Deferred.make<void>();
+      const batch = yield* Effect.forEach(
+        [threadId, threadId, ThreadId.make("other-parent")],
+        (parent, index) =>
+          Effect.gen(function* () {
+            const attempt = RunAttemptId.make(String(index));
+            const { valid } = yield* launches.acquire(instance, parent, attempt, slot);
+            assert.isTrue(yield* valid);
+            started.push(index);
+            if (index === 0) yield* Deferred.await(first);
+            yield* launches.finish(attempt, true);
+          }).pipe(Effect.scoped),
+        { concurrency: "unbounded" },
+      ).pipe(Effect.forkScoped);
+      yield* TestClock.adjust(9_999);
+      // A failed continuation emits both a failed retry item and the turn terminal.
+      const failed = { ...limit, status: "failed", updatedAt: yield* DateTime.now } as const;
+      yield* launches.observe(instance, failed, context);
+      yield* launches.observe(
+        instance,
+        { ...failed, id: TurnItemId.make("continuation") },
+        context,
+      );
+      const independent = yield* launches
+        .acquire(ProviderInstanceId.make("other"), threadId, RunAttemptId.make("other"), slot)
+        .pipe(
+          Effect.flatMap((admission) => admission.valid),
+          Effect.scoped,
+        );
+      assert.isTrue(independent);
+      assert.deepEqual(started, []);
+      yield* TestClock.adjust(1);
+      assert.deepEqual(started, [0]);
+      yield* TestClock.adjust("65 seconds");
+      assert.deepEqual(started, [0]);
+      yield* Deferred.succeed(first, undefined);
+      yield* TestClock.adjust(1);
+      assert.deepEqual(started, [0, 2]);
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(batch);
+      assert.deepEqual(started, [0, 2, 1]);
+    }).pipe(
+      Effect.provide(
+        DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+      ),
+    ),
+);
 
 const lockedIndexMessage =
   "Git's index is locked. Wait for other Git operations to finish, then try again.";
@@ -173,6 +272,159 @@ it.effect("reports a rollback blocked by a held Git index lock only after the la
   }),
 );
 
+it.effect("records answer delivery confirmation only after the provider takes it", () =>
+  Effect.gen(function* () {
+    const timestamp = DateTime.formatIso(yield* DateTime.now);
+    const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const responding = yield* Deferred.make<void>();
+    const released = yield* Deferred.make<void>();
+    const layer = makeExecutorLayer({
+      respond: () =>
+        Deferred.succeed(responding, undefined).pipe(
+          Effect.andThen(Deferred.await(released)),
+          Effect.as(ProviderAdapter.RuntimeRequestDelivered),
+        ),
+      decorateThreads: (threads) => ({
+        ...threads,
+        dispatch: (command) =>
+          Ref.update(dispatched, (types) => [
+            ...types,
+            `${command.type}:${"requestId" in command ? command.requestId : ""}`,
+          ]).pipe(Effect.as({ sequence: 1, storedEvents: [] })),
+      }),
+    });
+    const respondEffect: EffectOutbox.OrchestrationEffectV2 = {
+      id: "effect:respond:delivered",
+      commandId: CommandId.make("command:respond:delivered"),
+      threadId,
+      request: {
+        type: "runtime-request.respond",
+        providerSessionId: ProviderSessionId.make("provider-session:respond-delivered"),
+        requestId: RuntimeRequestId.make("request:respond-delivered"),
+        decision: "accept",
+      },
+      status: "running",
+      attemptCount: 1,
+      availableAt: timestamp,
+      leaseOwner: "test-worker",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      completedAt: null,
+      lastError: null,
+    };
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      const executing = yield* executor
+        .execute(respondEffect, { willRetry: false })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(responding);
+      assert.deepEqual(yield* Ref.get(dispatched), []);
+      yield* Deferred.succeed(released, undefined);
+      yield* Fiber.join(executing);
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(yield* Ref.get(dispatched), [
+      "runtime-request.delivery.confirm:request:respond-delivered",
+    ]);
+  }),
+);
+
+it.effect("records no delivery confirmation when the adapter cannot observe its write", () =>
+  Effect.gen(function* () {
+    const timestamp = DateTime.formatIso(yield* DateTime.now);
+    const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const layer = makeExecutorLayer({
+      respond: () => Effect.void,
+      decorateThreads: (threads) => ({
+        ...threads,
+        dispatch: (command) =>
+          Ref.update(dispatched, (types) => [...types, command.type]).pipe(
+            Effect.as({ sequence: 1, storedEvents: [] }),
+          ),
+      }),
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      yield* executor.execute(
+        {
+          id: "effect:respond:unobserved",
+          commandId: CommandId.make("command:respond:unobserved"),
+          threadId,
+          request: {
+            type: "runtime-request.respond",
+            providerSessionId: ProviderSessionId.make("provider-session:respond-unobserved"),
+            requestId: RuntimeRequestId.make("request:respond-unobserved"),
+            decision: "acceptForSession",
+          },
+          status: "running",
+          attemptCount: 1,
+          availableAt: timestamp,
+          leaseOwner: "test-worker",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          completedAt: null,
+          lastError: null,
+        },
+        { willRetry: false },
+      );
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(yield* Ref.get(dispatched), []);
+  }),
+);
+
+it.effect("records answer delivery failure only on its last attempt", () =>
+  Effect.gen(function* () {
+    const timestamp = DateTime.formatIso(yield* DateTime.now);
+    const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const layers = [
+      makeExecutorLayer({
+        respond: () =>
+          Effect.fail(
+            new RuntimeRequestService.RuntimeRequestResponseExecutionError({
+              reason: "provider-session-not-active",
+              threadId,
+              providerSessionId: ProviderSessionId.make("provider-session:respond-failed"),
+              requestId: RuntimeRequestId.make("request:respond-failed"),
+            }),
+          ),
+        decorateThreads: (threads) => ({
+          ...threads,
+          dispatch: (command) =>
+            Ref.update(dispatched, (types) => [...types, command.type]).pipe(
+              Effect.as({ sequence: 1, storedEvents: [] }),
+            ),
+        }),
+      }),
+    ];
+    const respondEffect: EffectOutbox.OrchestrationEffectV2 = {
+      id: "effect:respond:failed",
+      commandId: CommandId.make("command:respond:failed"),
+      threadId,
+      request: {
+        type: "runtime-request.respond",
+        providerSessionId: ProviderSessionId.make("provider-session:respond-failed"),
+        requestId: RuntimeRequestId.make("request:respond-failed"),
+        decision: "accept",
+      },
+      status: "running",
+      attemptCount: 1,
+      availableAt: timestamp,
+      leaseOwner: "test-worker",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      completedAt: null,
+      lastError: null,
+    };
+    for (const layer of layers) {
+      yield* Effect.gen(function* () {
+        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+        yield* Effect.exit(executor.execute(respondEffect, { willRetry: true }));
+        yield* Effect.exit(executor.execute(respondEffect, { willRetry: false }));
+      }).pipe(Effect.provide(layer));
+    }
+    assert.deepEqual(yield* Ref.get(dispatched), ["runtime-request.delivery.fail"]);
+  }),
+);
+
 it.effect("settles a delegated child once its restart continuation fails for good", () =>
   Effect.gen(function* () {
     const timestamp = DateTime.formatIso(yield* DateTime.now);
@@ -211,6 +463,75 @@ it.effect("settles a delegated child once its restart continuation fails for goo
       );
       assert.deepEqual(yield* Ref.get(recovered), [threadId]);
     }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a steer never reads every run of the thread", () =>
+  Effect.gen(function* () {
+    const timestamp = DateTime.formatIso(yield* DateTime.now);
+    const providerTurnId = ProviderTurnId.make("provider-turn:steer");
+    const steer: EffectOutbox.OrchestrationEffectV2 = {
+      id: "effect:steer",
+      commandId: CommandId.make("command:steer"),
+      threadId,
+      request: {
+        type: "provider-turn.steer",
+        providerSessionId: ProviderSessionId.make("provider-session:steer"),
+        providerThreadId,
+        providerTurnId,
+        messageId: MessageId.make("message:steer"),
+      },
+      status: "running",
+      attemptCount: 1,
+      availableAt: timestamp,
+      leaseOwner: "test-worker",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      completedAt: null,
+      lastError: null,
+    };
+    const readsAfter = Effect.fnUntraced(function* (
+      outcome: Effect.Effect<void, ProviderTurnControlService.ProviderTurnControlError>,
+    ) {
+      const reads = yield* Ref.make<ReadonlyArray<"every run" | "narrowed">>([]);
+      yield* Effect.gen(function* () {
+        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+        yield* Effect.exit(executor.execute(steer, { willRetry: true }));
+      }).pipe(
+        Effect.provide(
+          makeExecutorLayer({
+            steer: () => outcome,
+            decorateThreads: (threads) => ({
+              ...threads,
+              getThreadRecords: (id, fields, filter) =>
+                Ref.update(reads, (current) => [
+                  ...current,
+                  fields.some((field) => field === "runs") &&
+                  filter?.runForMessageId === undefined &&
+                  filter?.runIds === undefined
+                    ? ("every run" as const)
+                    : ("narrowed" as const),
+                ]).pipe(Effect.andThen(threads.getThreadRecords(id, fields, filter))),
+            }),
+          }),
+        ),
+      );
+      return yield* Ref.get(reads);
+    });
+
+    const accepted = yield* readsAfter(Effect.void);
+    const turnEnded = yield* readsAfter(
+      Effect.fail(
+        new ProviderTurnControlService.ProviderTurnControlError({
+          threadId,
+          operation: "steer",
+          providerTurnId,
+          turnCompleted: true,
+        }),
+      ),
+    );
+    assert.notInclude(accepted, "every run");
+    assert.notInclude(turnEnded, "every run");
   }),
 );
 

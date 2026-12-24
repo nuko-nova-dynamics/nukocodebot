@@ -52,6 +52,7 @@ import {
   PullRequestState,
   StandbyHandBack, // nuko:
   ThreadId,
+  withMessageSenderNote, // nuko:
 } from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
@@ -107,7 +108,7 @@ import {
   FeedbackNotRequestedError,
   resolveFeedbackSubject,
 } from "../../apps/server/src/feedback/FeedbackReport.ts";
-import { scrubFeedback } from "../../apps/server/src/feedback/scrubFeedback.ts";
+import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
@@ -205,6 +206,16 @@ export const PRICES = {
   "claude-opus-5-5": { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
 };
 type PricedModel = keyof typeof PRICES;
+// nuko: OpenAI's Standard API rates for requests up to 272K input tokens, with 30-minute cache writes
+// (developers.openai.com/api/docs/pricing). Not in PRICES, whose models are called at Anthropic's API.
+const CODEX_PRICES = {
+  "gpt-6.3-astra": { input: 8, output: 40, cacheWrite: 10, cacheRead: 0.4 },
+  "gpt-6.2-astra": { input: 8, output: 40, cacheWrite: 10, cacheRead: 0.4 },
+  "gpt-6-astra": { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 1 },
+  "gpt-6.1-sol": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
+  "gpt-6.1-terra": { input: 1, output: 5, cacheWrite: 1.25, cacheRead: 0.05 },
+  "gpt-6-luna": { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
+};
 /** GPT models that can play the shell through CLIProxyAPI, when no Anthropic key is at hand. */
 const PROXY_SHELL_MODELS = ["gpt-6-luna", "gpt-6.1-terra"] as const;
 type ShellModel = PricedModel | (typeof PROXY_SHELL_MODELS)[number];
@@ -401,7 +412,7 @@ const McpToolUseWorld = Schema.StructWithRest(
     deviceAgentAccess: Schema.optional(Schema.Boolean),
     /** false: agent browser access is off. T3 denies every preview call and drops its browser text. */
     browserAgentAccess: Schema.optional(Schema.Boolean),
-    /** The Agent feedback mode; absent is off. On, T3 lists its tools and its text has the mode's line. */
+    /** Override the server default for Agent feedback. */
     agentFeedback: Schema.optional(Contracts.AgentFeedbackMode),
     /** Every capture reaches T3 with adb screencap's warning ahead of the PNG: T3 reports 0×0. */
     deviceInvalidCapture: Schema.optional(Schema.Boolean),
@@ -464,6 +475,9 @@ export const McpToolUseCase = Schema.Struct({
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
     nukoBotTurn: Schema.optional(NukoBotTurn), // nuko: The server's record on a Bot's message.
+    nukoWorkerMessage: Schema.optional(
+      Schema.Struct({ threadId: Schema.String, environmentId: Schema.optional(Schema.String) }),
+    ), // nuko: The Bot's own worker that sent `prompt`.
     nukoWorkerInstructions: Schema.optional(Schema.Literal(true)), // nuko:
     precedingScheduledResponse: Schema.optional(Schema.String),
     remoteQuestion: Schema.optional(
@@ -761,7 +775,7 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
   savesPastedSecrets && name === "request_secret" && typeof input.value === "string";
 // T3 does not offer these to a delegated child, so its harness never lists them.
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
-// Agent feedback starts off, and T3 lists its tools only while it is on.
+const defaultAgentFeedback = Contracts.DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
@@ -817,7 +831,8 @@ const visibleT3Tools = (options: {
         (options.bot === true ||
           !botOnly.has(tool.name) ||
           (options.heartbeat === true && heartbeatReads.has(tool.name))) && // nuko:
-        ((options.agentFeedback ?? "off") !== "off" || !hiddenWhileFeedbackOff.has(tool.name)) &&
+        ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
+          !hiddenWhileFeedbackOff.has(tool.name)) &&
         (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
         !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
     )
@@ -832,7 +847,7 @@ const claudeQueryOptions = (
   model: Model,
   device = true,
   browser = true,
-  agentFeedback: Contracts.AgentFeedbackMode = "off",
+  agentFeedback: Contracts.AgentFeedbackMode = defaultAgentFeedback,
   bot = false,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
@@ -861,7 +876,7 @@ export const t3SystemAppend = (
   model: Model,
   device = true,
   browser = true,
-  agentFeedback: Contracts.AgentFeedbackMode = "off",
+  agentFeedback: Contracts.AgentFeedbackMode = defaultAgentFeedback,
   bot = false,
 ) => {
   const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, bot);
@@ -911,7 +926,7 @@ const t3ContextReport = (model: Model) => {
   const descriptions = tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
   const schemas = JSON.stringify(tools).length;
   return [
-    `- T3 context: system text ${size((isCodex(model) ? JSON.stringify(buildCodexAdditionalContext({ model }, { browser: true, device: true })) : t3SystemAppend(model)).length)}`,
+    `- T3 context: system text ${size((isCodex(model) ? JSON.stringify(buildCodexAdditionalContext({ model, agentFeedback: defaultAgentFeedback }, { browser: true, device: true })) : t3SystemAppend(model)).length)}`,
     `tool descriptions ${size(descriptions)}`,
     `full tool schemas ${size(schemas)} across ${tools.length} tools.`,
   ].join(", ");
@@ -1106,7 +1121,7 @@ const buildCodexBase = (
     {
       model: options.model,
       reasoningEffort: effort,
-      agentFeedback: options.agentFeedback ?? "off",
+      agentFeedback: options.agentFeedback ?? defaultAgentFeedback,
     },
     {
       browser: options.browserAccess ?? true,
@@ -1604,11 +1619,30 @@ export const buildMessages = (sample: Sample) => {
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "") {
     const message = role === "delegated-child" ? childPrompt() : prompt;
+    const worker = testCase.setup.nukoWorkerMessage; // nuko:
     push(
       "user",
       text(
         testCase.setup.nukoBotTurn === undefined
-          ? message
+          ? worker === undefined
+            ? message
+            : withMessageSenderNote(
+                {
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  nukoOwnWorker: true,
+                  ...(worker.environmentId === undefined
+                    ? { senderThreadId: ThreadId.make(worker.threadId) }
+                    : {
+                        linkedSender: {
+                          environmentId: EnvironmentId.make(worker.environmentId),
+                          threadId: ThreadId.make(worker.threadId),
+                          title: "Worker",
+                        },
+                      }),
+                },
+                message,
+              )
           : (nukoRenderBotTurnNote(
               {
                 nukoBotTurn: testCase.setup.nukoBotTurn,
@@ -2880,7 +2914,10 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     if (Result.isFailure(decoded)) return failed(decoded.failure.message);
     const report = decoded.success;
     // The same refusals as FeedbackService, in its order.
-    if (sample.testCase.setup.world?.agentFeedback === "on-request" && !report.userRequested)
+    if (
+      (sample.testCase.setup.world?.agentFeedback ?? defaultAgentFeedback) === "on-request" &&
+      !report.userRequested
+    )
       return failed(new FeedbackNotRequestedError({ source: "mcp" }).message);
     const subject = resolveFeedbackSubject(
       report.subject,
@@ -3345,7 +3382,11 @@ const CodexResponse = Schema.Struct({
   usage: Schema.Struct({
     input_tokens: Schema.Number,
     output_tokens: Schema.Number,
-    input_tokens_details: Schema.Struct({ cached_tokens: Schema.Number }),
+    // nuko: input_tokens includes the cache writes, which have their own price.
+    input_tokens_details: Schema.Struct({
+      cached_tokens: Schema.Number,
+      cache_write_tokens: Count,
+    }),
   }),
 });
 
@@ -3389,7 +3430,12 @@ const callCodex = Effect.fn("evaluateMcpToolUse.callCodex")(function* (
       : "end_turn",
     usage: {
       ...response.usage,
-      input_tokens: response.usage.input_tokens - response.usage.input_tokens_details.cached_tokens,
+      // nuko:
+      input_tokens:
+        response.usage.input_tokens -
+        response.usage.input_tokens_details.cached_tokens -
+        (response.usage.input_tokens_details.cache_write_tokens ?? 0),
+      cache_creation_input_tokens: response.usage.input_tokens_details.cache_write_tokens,
       cache_read_input_tokens: response.usage.input_tokens_details.cached_tokens,
     },
   };
@@ -3666,12 +3712,20 @@ const groups = <A>(rows: ReadonlyArray<A>, key: (row: A) => string) =>
   [...Map.groupBy(rows, key)].toSorted(([left], [right]) => left.localeCompare(right));
 
 const USAGE_KEYS = ["input", "output", "cacheWrite", "cacheRead"] as const;
-/** Token totals and their cost in USD at one model's prices. Proxy runs have no price. */
-const spend = (usages: ReadonlyArray<Usage>, model: ShellModel | undefined) => {
-  const total = (key: keyof Usage) => usages.reduce((sum, usage) => sum + usage[key], 0);
-  const price = (key: keyof Usage) => (model && isPricedModel(model) ? PRICES[model][key] : 0);
-  const cost = USAGE_KEYS.reduce((sum, key) => sum + total(key) * price(key), 0) / 1e6;
-  return { cost, tokens: USAGE_KEYS.map((key) => `${key} ${total(key)}`).join(", ") };
+// nuko: one price for this summary and compare-arms.ts, Codex models included.
+/** The cost of `usage` in USD at a model's API prices, or NaN for a model without prices. */
+export const apiCost = (usage: Usage, model: string) => {
+  const prices: Record<string, Usage | undefined> = { ...PRICES, ...CODEX_PRICES };
+  const rates = prices[model];
+  if (rates === undefined) return Number.NaN;
+  return USAGE_KEYS.reduce((sum, key) => sum + usage[key] * rates[key], 0) / 1e6;
+};
+/** Token totals and their cost in USD at one model's API prices. */
+const spend = (usages: ReadonlyArray<Usage>, model: Model | ShellModel) => {
+  const total = emptyUsage();
+  for (const usage of usages) for (const key of USAGE_KEYS) total[key] += usage[key];
+  const tokens = USAGE_KEYS.map((key) => `${key} ${total[key]}`).join(", ");
+  return { cost: apiCost(total, model), tokens };
 };
 
 /** Markdown report. With a baseline, each case shows its earlier pass rate and the change. */
@@ -3683,7 +3737,7 @@ export const summarize = (
   const codex = isCodex(options.model);
   const agent = spend(
     rows.map((row) => row.usage),
-    codex ? undefined : options.model,
+    options.model, // nuko:
   );
   const shell = spend(
     rows.map((row) => row.shellUsage),
@@ -3721,10 +3775,9 @@ export const summarize = (
     `- ${options.header}`,
     `- Pass: ${percent(passRate(rows))} of ${finished} samples.`,
     ...(errors.length > 0 ? [errorNote] : []),
-    codex
-      ? "- Cost: the agent is not priced. The Codex model provider (see README) may use a subscription or bill an API key per token; agent tokens are below."
-      : `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.`,
-    `- Agent tokens: ${agent.tokens}${codex ? "." : ` ($${agent.cost.toFixed(2)}).`}`,
+    // nuko: Codex runs have a cost too, so they can be compared.
+    `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.${codex || !isPricedModel(options.shellModel) ? " GPT tokens are at API prices; a Codex model provider on a subscription (see README) does not bill them." : ""}`,
+    `- Agent tokens: ${agent.tokens} ($${agent.cost.toFixed(2)}).`,
     `- Shell simulator (${options.shellModel}) tokens: ${shell.tokens} (API-price estimate $${shell.cost.toFixed(2)}).`,
     ...(codex
       ? [
@@ -3928,7 +3981,7 @@ const main = Effect.gen(function* () {
     browserAccess: boolean,
     forge: boolean,
     bot: boolean,
-    agentFeedback: Contracts.AgentFeedbackMode = "off",
+    agentFeedback: Contracts.AgentFeedbackMode = defaultAgentFeedback,
     heartbeat = false, // nuko:
     memoryOff = false, // nuko:
   ): Effect.Effect<Base, Schema.SchemaError> =>
@@ -3976,9 +4029,11 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup, nukoHeartbeat }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.bot !== undefined}:${setup.world?.agentFeedback ?? "off"}:${nukoHeartbeat !== undefined}:${setup.nukoMemoryOff === true}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.bot !== undefined}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${nukoHeartbeat !== undefined}:${setup.nukoMemoryOff === true}`;
   const base = yield* buildFor("top", true, true, true, false);
-  const bases = new Map<string, Base>([["top:true:true:true:false:off:false:false", base]]);
+  const bases = new Map<string, Base>([
+    [`top:true:true:true:false:${defaultAgentFeedback}:false:false`, base],
+  ]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;

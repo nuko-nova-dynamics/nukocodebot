@@ -95,6 +95,31 @@ index 3f8f1f1d151de7f87f23afebe74ca017d13e2fe9..4ecce2093977538686d806b58412aa53
  export const layerProxyProcess = options => Layer.effectContext(Effect.gen(function* () {
    if (globalThis.process.platform === "win32") {
      return yield* Effect.fail(PlatformError.systemError({
+diff --git a/dist/NodeSink.js b/dist/NodeSink.js
+index e04ed48a8a21a7323b37c5f7ef5df8f531c94b95..716d5028721a2f0e5497ed01a145bd3630f90eb7 100644
+--- a/dist/NodeSink.js
++++ b/dist/NodeSink.js
+@@ -70,6 +70,7 @@ const releaseWritable = writable => Effect.callback(resume => {
+  * @category converting
+  * @since 4.0.0
+  */
++const writeCallback = /*#__PURE__*/Symbol.for("@effect/platform-node-shared/NodeSink/writeCallback");
+ export const pullIntoWritable = options => Effect.withFiber(fiber => {
+   const dispatcher = fiber.currentDispatcher;
+   const completion = Deferred.makeUnsafe();
+@@ -105,7 +106,11 @@ export const pullIntoWritable = options => Effect.withFiber(fiber => {
+           if (cancelled) {
+             return;
+           }
+-          const success = options.writable.write(chunk[i++], options.encoding, error => {
++          const item = chunk[i++];
++          // Lets a writer learn when this chunk's write callback ran, not only when write() returned.
++          const onWritten = typeof item?.[writeCallback] === "function" ? item[writeCallback]() : undefined;
++          const success = options.writable.write(item, options.encoding, error => {
++            onWritten?.(error ?? undefined);
+             if (!error) return;
+             if (options.writable.closed) {
+               // Closed streams can reject writes through the callback only;
 diff --git a/dist/internal/proxyProcess.js b/dist/internal/proxyProcess.js
 index aa481514522573c3d707c362e8bce49ac43af1fa..e20e49e4cdd26feefe52a28bc5e293a5bb259ebb 100644
 --- a/dist/internal/proxyProcess.js

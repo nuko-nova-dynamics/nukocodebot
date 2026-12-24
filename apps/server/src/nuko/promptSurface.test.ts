@@ -18,7 +18,7 @@ const MAX_SINGLE_TOOL_DESCRIPTION_CHARS = 1_600;
 const MAX_TOTAL_TOOL_DESCRIPTION_CHARS = 29_000;
 const MAX_TOTAL_ADVERTISED_SCHEMA_CHARS = 92_000;
 // Applies to the longer, 1Password variant too. Codex's hard limit is per rule chunk, checked below.
-const MAX_SESSION_INSTRUCTIONS_CHARS = 16_000;
+const MAX_SESSION_INSTRUCTIONS_CHARS = 16_200;
 
 // t3_box_* tools (the instabox switch) are offered to every thread, not only Bots.
 const TOOL_NAME_PATTERN = /^t3_(?:bot|peer|box)_[a-z0-9_]+$/u;

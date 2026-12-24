@@ -108,6 +108,8 @@ function setup() {
       worktreeKeepWhen: "uncommitted-changes",
       worktreeAfterDays: null,
       worktreeSettledAfterDays: null,
+      worktreeBuildCachesAfterDays: 2,
+      worktreeBuildOutputs: false,
       worktreeOnMerge: false,
       worktreeOnDelete: false,
       worktreeUnchanged: false,

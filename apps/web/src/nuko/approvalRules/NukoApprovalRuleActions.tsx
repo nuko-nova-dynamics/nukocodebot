@@ -7,9 +7,12 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  NUKO_APPROVAL_DELIVERY_WAIT_MS,
   type NukoAlwaysAllowApproval as NukoAlwaysAllowRequest,
   nukoAlwaysAllow,
   nukoAlwaysAllowOffer,
+  nukoApprovalDeliveryStatus,
+  nukoWaitForApprovalDelivery,
 } from "@t3tools/client-runtime/nuko/approval-rules";
 import { T, useGT, Var } from "gt-react";
 import { ShieldCheckIcon, TimerOffIcon, XIcon } from "lucide-react";
@@ -17,9 +20,10 @@ import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useQuietThreadShell } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
-import { threadEnvironment } from "~/state/threads";
+import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { NukoApprovalRuleDialog } from "./NukoApprovalRules";
 import { useNukoApprovalRules } from "./useApprovalRules";
@@ -72,11 +76,36 @@ export function NukoAlwaysAllowButton(props: {
             decision: "accept",
           },
         }).then((answered) => answered._tag !== "Failure"),
+      awaitDelivery: () =>
+        nukoWaitForApprovalDelivery({
+          registry: appAtomRegistry,
+          atom: environmentThreadDetails.threadAtom(props.worker),
+          requestId: props.approval.requestId,
+          timeoutMs: NUKO_APPROVAL_DELIVERY_WAIT_MS,
+        }),
       addRule: (text) => editor.add("allow", text),
     });
     setBusy(false);
+    const unsaved = exists ? undefined : gt`The rule was not saved.`;
     if (outcome.kind === "not-approved")
-      toastManager.add({ type: "error", title: gt`Could not approve this request` });
+      toastManager.add({
+        type: "error",
+        title: gt`Your answer may not have gone through`,
+        description: exists
+          ? gt`Open the thread to check, or try again.`
+          : gt`The rule was not saved. Open the thread to check, or try again.`,
+      });
+    if (outcome.kind === "not-delivered") {
+      const detail = appAtomRegistry.get(environmentThreadDetails.threadAtom(props.worker));
+      const failed = nukoApprovalDeliveryStatus(detail, props.approval.requestId) === "failed";
+      toastManager.add({
+        type: failed ? "error" : "warning",
+        title: failed
+          ? gt`Your answer did not reach the worker`
+          : gt`The worker has not confirmed your answer yet`,
+        description: unsaved,
+      });
+    }
     if (outcome.kind === "unsaved")
       toastManager.add({
         type: "warning",
@@ -93,7 +122,10 @@ export function NukoAlwaysAllowButton(props: {
     }
   };
   return (
-    <div className={props.className ?? "mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"}>
+    <div
+      className={props.className ?? "mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"}
+      data-nuko-request={props.approval.requestId}
+    >
       <Button size="compact" variant="outline" disabled={busy} onClick={() => void click()}>
         <T>Always allow next time</T>
       </Button>

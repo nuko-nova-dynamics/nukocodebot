@@ -1,6 +1,8 @@
 import { botHasUnseenMessage, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
+import type { NukoTeam } from "@t3tools/client-runtime/nuko/bot-teams";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  type EnvironmentId,
   nukoBotLatestLine,
   type NukoBotLatestLine,
   nukoWaitingOnCount,
@@ -14,23 +16,30 @@ import { botMarkClass, useBotMarkPresence } from "~/components/bot/useBotMarkPre
 import { Badge } from "~/components/ui/badge";
 import { cn } from "~/lib/utils";
 import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
+import { useLostMachines } from "./lostMachines";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import { nukoChatDayKey } from "./botChatTimes.logic";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { NavCountBadge } from "../layout/navEntries";
+import { foldControlWidth } from "./NukoTeamRow";
 
 const ROW_AVATAR_PX = 32;
 const TILE_AVATAR_PX = 40;
 // The Conversations layout's Chats list reads like a messages app: bigger faces, roomier rows.
 const CONTACT_ROW_AVATAR_PX = 40;
+const REPORT_ROW_AVATAR_PX = 30;
 const CONTACT_TILE_AVATAR_PX = 48;
 
-export function nukoBotAvatarSize(tile = false, contact = false): number {
+export function nukoBotAvatarSize(tile = false, contact = false, nested = false): number {
+  if (contact && nested) return REPORT_ROW_AVATAR_PX;
   if (contact) return tile ? CONTACT_TILE_AVATAR_PX : CONTACT_ROW_AVATAR_PX;
   return tile ? TILE_AVATAR_PX : ROW_AVATAR_PX;
 }
 
-export function nukoBotRowClass(tile = false, contact = false): string {
+export function nukoBotRowClass(tile = false, contact = false, nested = false): string {
+  if (contact && nested) {
+    return "flex w-full min-w-0 items-center gap-2.5 rounded-lg ps-1.5 pe-2 py-1.5 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none";
+  }
   if (contact) {
     return tile
       ? "flex w-[4.75rem] min-w-0 flex-col items-center rounded-lg px-1 pt-2 pb-1.5 text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
@@ -85,7 +94,7 @@ function LatestLineText(props: { line: NukoBotLatestLine | undefined }) {
 }
 
 /** When the chat last showed a line, as a chat list says it: a time today, else a day. */
-function LastMessageTime(props: { at: string }) {
+function LastMessageTime(props: { at: string; className?: string }) {
   const gt = useGT();
   const today = useSyncExternalStore(subscribeToLocalDay, localDay, localDay);
   const now = new Date(today);
@@ -104,7 +113,10 @@ function LastMessageTime(props: { at: string }) {
   return (
     <time
       dateTime={props.at}
-      className="shrink-0 text-2xs text-sidebar-muted-foreground tabular-nums"
+      className={cn(
+        "shrink-0 text-2xs text-sidebar-muted-foreground tabular-nums",
+        props.className,
+      )}
     >
       {label}
     </time>
@@ -247,6 +259,8 @@ type RowBodyProps = {
    * count. Classic leaves it out and shows the "Needs you" badge.
    */
   needsYouCount?: number;
+  handling?: string | null | undefined;
+  team?: NukoTeam<EnvironmentThreadShell> | undefined;
 };
 
 /** How many things need the owner, as a screen reader hears it with the count. */
@@ -285,29 +299,78 @@ export function NukoSidebarBotRowBody(props: RowBodyProps) {
   );
 }
 
+function useLostMachine(environmentId: EnvironmentId, ask: boolean): string | null {
+  const gt = useGT();
+  const machine = useLostMachines().get(environmentId);
+  if (!ask || machine === undefined) return null;
+  return gt({
+    context: "a Bot's row: this app has no connection to the computer the Bot runs on",
+  })`Can't reach ${{ machine }}`;
+}
+
 function RowBody(props: RowBodyProps) {
+  const gt = useGT();
+  const handling = props.handling ?? null;
   const line = nukoBotLatestLine(props.bot.botConfig);
   const contact = props.needsYouCount !== undefined;
   const count = props.needsYouCount ?? 0;
   const countLabel = useNeedsYouLabel(count);
   const unread = contact
-    ? count === 0 && botHasUnseenMessage(props.bot)
+    ? count === 0 && handling === null && botHasUnseenMessage(props.bot)
     : nukoBotRowUnread(props.bot, props.status);
+  const lost = useLostMachine(props.bot.environmentId, contact);
+  const pinned = props.bot.pinnedAt !== null;
+  const foldWidth = foldControlWidth(props.team);
   return (
     <>
-      <AvatarWithDot avatar={props.avatar} unread={unread} contact={contact} />
+      {contact ? (
+        <span
+          className={cn("flex shrink-0", NUKO_AVATAR_EDGE_CLASS, lost !== null && "opacity-40")}
+        >
+          {props.avatar}
+          {unread ? (
+            <span className="sr-only">
+              <T>New message</T>
+            </span>
+          ) : null}
+        </span>
+      ) : (
+        <AvatarWithDot avatar={props.avatar} unread={unread} contact={contact} />
+      )}
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {/* A name longer than the row wraps instead of being cut; the time stays on its first line. */}
+        {/* Classic wraps a long name; Bots first keeps every row one height and cuts it. */}
         <span className="flex min-w-0 items-baseline gap-2">
           <span
             className={cn(
-              "min-w-0 flex-1 break-words",
+              props.team?.awayFrom == null ? "min-w-0 flex-1" : "min-w-8 shrink",
+              contact ? "truncate" : "break-words",
               unread ? "font-semibold text-sidebar-foreground" : "font-medium",
             )}
           >
             {props.bot.title}
           </span>
-          {line === undefined ? null : <LastMessageTime at={line.at} />}
+          {props.team?.awayFrom == null ? null : (
+            <span className="min-w-0 flex-1 truncate text-xs text-sidebar-muted-foreground">
+              {gt({
+                context: "after a Bot's name: the Bot it reports to",
+              })`under ${{ name: props.team.awayFrom.title }}`}
+            </span>
+          )}
+          {line === undefined || props.team?.awayFrom != null ? null : (
+            <LastMessageTime
+              at={line.at}
+              {...(props.team === undefined
+                ? {}
+                : {
+                    className: cn(
+                      "@max-[11rem]/bot-row:hidden",
+                      !pinned &&
+                        "group-hover/bot-row:invisible group-has-focus-visible/bot-row:invisible",
+                    ),
+                  })}
+            />
+          )}
+          {pinned && props.team !== undefined ? <span className="w-3 shrink-0" /> : null}
         </span>
         <span className="flex min-w-0 items-center gap-1.5">
           {contact ? <StoppedMark status={props.status} /> : <StatusMark status={props.status} />}
@@ -321,11 +384,22 @@ function RowBody(props: RowBodyProps) {
               unread ? "text-sidebar-foreground" : "text-sidebar-muted-foreground",
             )}
           >
-            {line?.text === undefined ? " " : <LatestLineText line={line} />}
+            {lost !== null ? (
+              lost
+            ) : handling !== null ? (
+              gt({
+                context: "a Bot's row: the Bot deals with a worker's approval itself",
+              })`Handling an approval: ${{ title: handling }}`
+            ) : line?.text === undefined ? (
+              " "
+            ) : (
+              <LatestLineText line={line} />
+            )}
           </span>
           {contact ? (
             <NavCountBadge count={count} {...(countLabel ? { label: countLabel } : {})} />
           ) : null}
+          {foldWidth === 0 ? null : <span className="shrink-0" style={{ width: foldWidth - 6 }} />}
         </span>
       </span>
     </>

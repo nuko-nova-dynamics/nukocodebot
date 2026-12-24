@@ -1,7 +1,12 @@
 import { DEFAULT_NUKO_LAYOUT, type NukoLayout } from "@t3tools/contracts/settings";
 import { useLayoutEffect } from "react";
 
-import { useClientSettings, useClientSettingsHydrated } from "~/hooks/useSettings";
+import {
+  getClientSettings,
+  isClientSettingsHydrated,
+  useClientSettings,
+  useClientSettingsHydrated,
+} from "~/hooks/useSettings";
 
 /**
  * A copy of the saved layout on this device, read before client settings hydrate. Client settings
@@ -39,6 +44,11 @@ function useNukoLayout(): NukoLayout {
 /** Whether the Conversations layout is on: the rail, the Desk and Messages-style Bot chats. */
 export function useNukoConversations(): boolean {
   return useNukoLayout() === "conversations";
+}
+
+export function nukoConversationsNow(): boolean {
+  const layout = isClientSettingsHydrated() ? getClientSettings().nukoLayout : readMirroredLayout();
+  return layout === "conversations";
 }
 
 /**

@@ -115,7 +115,11 @@ const observe = Effect.fnUntraced(function* (turns: ReadonlyArray<Turn>) {
       runs.map((run) => run.id),
     ),
   );
-  const clientChatRuns = botChatRunIds({ messages, runs });
+  const clientChatRuns = botChatRunIds({
+    messages,
+    runs,
+    nukoChatRunIds: [...serverChatRuns],
+  });
   return Effect.fnUntraced(function* (entry: Turn) {
     const replies = yield* nukoLoadRunHumanReplies(
       store as never,

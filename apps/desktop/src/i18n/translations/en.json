@@ -1,20 +1,11 @@
 {
   "eb7a98801da6a8d7": "This T3 home is unavailable",
   "a296e790f9a214aa": ["Switch to ", ["requestedApp"], "?"],
-  "0ce4afa127b42905": [
-    "Switching will close ",
-    ["runningApp"],
-    ". Commands in local terminals will stop, and running agents may be interrupted."
-  ],
+  "0ce4afa127b42905": ["Switching will close ", ["runningApp"], ". Commands in local terminals will stop, and running agents may be interrupted."],
   "ca6445ddae9080f7": ["Switch to ", ["requestedApp"]],
   "a1f25b9eb19f653d": ["Can't switch to ", ["requestedApp"]],
   "e596d72661bcd5cc": "Check that the app is still installed and you have permission to open it.",
-  "bc6141a0927f0417": [
-    ["runningApp"],
-    " will close after this message. Open ",
-    ["requestedApp"],
-    " yourself to continue."
-  ],
+  "bc6141a0927f0417": [["runningApp"], " will close after this message. Open ", ["requestedApp"], " yourself to continue."],
   "be9c862bf6362cf6": "Enter the full path to a build folder containing index.html.",
   "2fcf62b16083c240": "Could not save the frontend preference",
   "e65bbe9fcd576a10": "OK",
@@ -82,17 +73,7 @@
   "2a756fa33474e953": "Restart",
   "ff98238d55935e08": "Update check failed",
   "fd5639b545281ae6": "Could not check for updates.",
-  "e370358afa225f8f": [
-    "This ",
-    ["build"],
-    " build can't update from the ",
-    ["saved"],
-    " track on its own. Switch the update track back to ",
-    ["build"],
-    ", or use Review beside Update track to retry the switch to ",
-    ["saved"],
-    "."
-  ],
+  "e370358afa225f8f": ["This ", ["build"], " build can't update from the ", ["saved"], " track on its own. Switch the update track back to ", ["build"], ", or use Review beside Update track to retry the switch to ", ["saved"], "."],
   "1f5f812f6dfbddce": "An unknown error occurred. Please try again later.",
   "21f3082feec7a4a3": "Updates unavailable",
   "f50c240922fc42a6": "Automatic updates are not available right now.",
@@ -162,21 +143,12 @@
   "9836bb67559ddebc": "Open downloads",
   "7318f81c2e3778f8": "Nuko failed to start",
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
-  "bf2b26aeee1552f1": [
-    "Version ",
-    ["version"],
-    " started correctly on this computer. Download it and install it to go back."
-  ],
+  "bf2b26aeee1552f1": ["Version ", ["version"], " started correctly on this computer. Download it and install it to go back."],
   "518893f91e445430": ["Download ", ["version"]],
   "c820db6953d5a7a0": "No verified recovery download is available from this private update channel.",
   "b361e713c066dfcd": "No verified recovery download is available for this installation.",
   "fdbbcfc567834af1": "Your organization's managed policy stopped Nuko from starting. Send the details below to your IT administrator.",
-  "a46ebca2afed4d46": [
-    "Version ",
-    ["version"],
-    ". Nuko tries again in the background. Logs: ",
-    ["logDir"]
-  ],
+  "a46ebca2afed4d46": ["Version ", ["version"], ". Nuko tries again in the background. Logs: ", ["logDir"]],
   "8f3deb4fc7eac029": "Nuko could not start",
   "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "754f62e6118fd8ca": "Nuko will use the Windows backend for this launch and retry WSL the next time the app starts.",
@@ -187,26 +159,8 @@
     ["flag"],
     "` to each command. Then reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
-  "294981b489d65041": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ", version ",
-    ["version"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
-  "b9a0b61433fdea27": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
+  "294981b489d65041": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "b9a0b61433fdea27": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
   "772adc9c73e53c6c": [
     "Another Nuko server (for example `t3 serve`, or one started over SSH) is using this T3 home (PID ",
     ["pid"],

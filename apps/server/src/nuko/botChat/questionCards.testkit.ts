@@ -129,6 +129,7 @@ export const refusedWorld = (chat: NukoBotChat.NukoBotChat["Service"]) => {
 export const draft = {
   kind: "email" as const,
   to: "dana@acme.example",
+  from: "alex@acme.example",
   subject: "Sunday livestream",
   body: "Hi Dana,\n\nYes, the new booth works.\n\nAlex",
 };

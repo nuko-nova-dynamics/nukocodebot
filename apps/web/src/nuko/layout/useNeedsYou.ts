@@ -2,7 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { createContext, use } from "react";
 
-import type { DeskItem } from "~/nuko/desk/desk.logic";
+import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 
 export const botKeyOf = (bot: EnvironmentThreadShell) =>
   scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id));
@@ -22,14 +22,7 @@ export interface SharedNeedsYou extends NeedsYouSummary {
 /** Set by NukoNeedsYouScope while Conversations is on; null in Classic. */
 export const NeedsYouContext = createContext<SharedNeedsYou | null>(null);
 
-const NOTHING: NeedsYouSummary = { total: 0, countByBot: new Map() };
-
 /** The shared needs-you list; null in Classic, which keeps its own Needs you section. */
 export function useSharedNeedsYou(): SharedNeedsYou | null {
   return use(NeedsYouContext);
-}
-
-/** How much waits on the user, in all and per Bot: the Desk's queue, counted. */
-export function useNeedsYouCounts(): NeedsYouSummary {
-  return use(NeedsYouContext) ?? NOTHING;
 }

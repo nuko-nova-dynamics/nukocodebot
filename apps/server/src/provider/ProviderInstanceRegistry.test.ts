@@ -14,6 +14,8 @@ import {
   type ProviderInstanceConfigMap,
   type ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
   SecretProviderId,
   SettingsSecretValue,
   type SecretReference,
@@ -352,6 +354,91 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       const writerSnapshot = yield* (yield* registry.getInstance(writer))!.snapshot.getSnapshot;
       expect(readerSnapshot.investigatesCheckout).toBe(true);
       expect(writerSnapshot.investigatesCheckout).toBe(false);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  const drainCases = ["last session", "removal", "failed swap", "access change", "rotated secret"];
+  it.effect.each(drainCases)("drains old catalogs on %s", (reason) =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("account-a");
+      let failCreate = false;
+      const driver: typeof CodexDriver = {
+        ...CodexDriver,
+        create: (input) => {
+          if (failCreate) {
+            return Effect.fail(
+              new ProviderDriverError({
+                driver: CodexDriver.driverKind,
+                instanceId,
+                detail: "failed swap",
+              }),
+            );
+          }
+          return CodexDriver.create(input).pipe(
+            Effect.map((instance) => ({
+              ...instance,
+              orchestrationAdapter: {
+                ...instance.orchestrationAdapter,
+                openSession: () => Effect.never,
+              },
+            })),
+          );
+        },
+      };
+      const rotate = reason === "rotated secret";
+      const secret = { provider: SecretProviderId.make("personal"), reference: "key" };
+      const entry = {
+        driver: driver.driverKind,
+        enabled: rotate,
+        ...(rotate && { environment: [{ name: "KEY", value: secret, sensitive: true }] }),
+        ...(reason !== "last session" && { config: { customModels: ["old"] } }),
+      };
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driver],
+        configMap: {},
+      }).pipe(
+        Effect.provideService(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: () => Effect.succeed([rotate && failCreate ? "new-key" : "old-key"]),
+          invalidate: () => Effect.void,
+        }),
+      );
+      yield* mutator.reconcile({ [instanceId]: entry });
+      const first = (yield* registry.getInstance(instanceId))!.orchestrationAdapter;
+      const ended = yield* first.retired!.pipe(Effect.forkChild({ startImmediately: true }));
+      const open = (id: string) =>
+        first
+          .openSession({
+            threadId: ThreadId.make(id),
+            providerSessionId: ProviderSessionId.make(id),
+            modelSelection: { instanceId, model: "old" },
+            runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
+          })
+          .pipe(Effect.scoped);
+      const a = yield* open("a").pipe(Effect.forkChild({ startImmediately: true }));
+      const b = yield* open("b").pipe(Effect.forkChild({ startImmediately: true }));
+      const next = { ...entry, config: { customModels: ["new"] } };
+      if (reason === "failed swap" || rotate) {
+        failCreate = true;
+        yield* mutator.reconcile({ [instanceId]: next });
+        expect(yield* registry.getInstance(instanceId)).toBeUndefined();
+        if (rotate) return yield* Fiber.join(ended);
+        failCreate = false;
+      }
+      yield* mutator.reconcile({ [instanceId]: next });
+      expect((yield* registry.getInstance(instanceId))!.orchestrationAdapter).not.toBe(first);
+      yield* first.superseded!;
+      yield* Fiber.interrupt(a);
+      expect(ended.pollUnsafe()).toBeUndefined();
+      expect(yield* Effect.flip(open("stale"))).toMatchObject({
+        _tag: "ProviderAdapterOpenSessionError",
+        providerSessionId: "stale",
+      });
+      if (reason === "removal") yield* mutator.reconcile({});
+      else if (reason === "access change") {
+        yield* mutator.reconcile({ [instanceId]: { ...next, usageAccess: "allowed" } });
+      } else yield* Fiber.interrupt(b);
+      yield* Fiber.join(ended);
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -761,6 +848,131 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provide(layerTest),
     ),
+  );
+
+  // A user's settings `env` outranks the instance's, so Claude Code never asks the instance's endpoint.
+  const refreshClaudeWithSettingsEndpoint = Effect.fnUntraced(function* (input: {
+    readonly settingsEnv: Readonly<Record<string, string>>;
+    readonly instanceEnv: Readonly<Record<string, string>>;
+    readonly respond: () => Response;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const fixtures = yield* makeTildeProviderFixtures();
+    yield* fs.writeFileString(
+      path.join(fixtures.claudeHomePath, "settings.json"),
+      JSON.stringify({ env: input.settingsEnv }),
+    );
+    const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> = [];
+    const client = HttpClient.make((request) => {
+      if (!request.url.includes("/v1/models")) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" })),
+        );
+      }
+      requests.push({ url: request.url, headers: { ...request.headers } });
+      return Effect.succeed(HttpClientResponse.fromWeb(request, input.respond()));
+    });
+    const instanceId = ProviderInstanceId.make("claude_px");
+    const { registry } = yield* makeProviderInstanceRegistry({
+      drivers: [ClaudeDriver],
+      configMap: {
+        [instanceId]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          environment: Object.entries({
+            CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1",
+            T3_CLAUDE_SETTINGS_SOURCES: JSON.stringify([
+              { source: "user", settings: { env: input.settingsEnv } },
+            ]),
+            ...input.instanceEnv,
+          }).map(([name, value]) => ({ name, value, sensitive: false })),
+          config: makeClaudeConfig({
+            enabled: true,
+            binaryPath: fixtures.claudeBinaryPath,
+            homePath: fixtures.claudeHomePath,
+          }),
+        },
+      },
+    }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+    const instance = yield* registry.getInstance(instanceId);
+    return { snapshot: yield* instance!.snapshot.refresh, requests };
+  });
+  const relayModels = () =>
+    Response.json({
+      data: [
+        { id: "claude-opus-5" },
+        { id: "claude-next-9", display_name: "Claude Next 9" },
+        { id: "gpt-9" },
+      ],
+    });
+
+  it.live.skipIf(windowsHost)(
+    "lists the models a Claude instance's own endpoint serves when the settings file names another",
+    () =>
+      Effect.gen(function* () {
+        const settingsEnv = {
+          ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+          ANTHROPIC_AUTH_TOKEN: "settings-token",
+        };
+        const open = yield* refreshClaudeWithSettingsEndpoint({
+          settingsEnv,
+          instanceEnv: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8319" },
+          respond: relayModels,
+        });
+        const slugs = open.snapshot.models.map((model) => model.slug);
+        expect(open.snapshot.models).toContainEqual(
+          expect.objectContaining({ slug: "claude-next-9", name: "Claude Next 9" }),
+        );
+        expect(slugs.filter((slug) => slug === "claude-opus-5")).toHaveLength(1);
+        expect(slugs).not.toContain("gpt-9");
+        expect(open.snapshot.modelsIncomplete).toBeUndefined();
+        expect(open.requests.map(({ url }) => url)).toEqual(["http://127.0.0.1:8319/v1/models"]);
+        // The settings file's token belongs to the endpoint that file names.
+        expect(JSON.stringify(open.requests)).not.toContain("settings-token");
+
+        const keyed = yield* refreshClaudeWithSettingsEndpoint({
+          settingsEnv,
+          instanceEnv: {
+            ANTHROPIC_BASE_URL: "http://127.0.0.1:8319/",
+            ANTHROPIC_AUTH_TOKEN: "instance-token",
+          },
+          respond: relayModels,
+        });
+        expect(keyed.requests).toEqual([
+          {
+            url: "http://127.0.0.1:8319/v1/models",
+            headers: expect.objectContaining({ authorization: "Bearer instance-token" }),
+          },
+        ]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "keeps known models when a Claude instance's own endpoint does not list them",
+    () =>
+      Effect.gen(function* () {
+        const { snapshot } = yield* refreshClaudeWithSettingsEndpoint({
+          settingsEnv: { ANTHROPIC_BASE_URL: "https://api.anthropic.com" },
+          instanceEnv: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8319" },
+          respond: () => new Response("busy", { status: 503 }),
+        });
+        expect(snapshot.status).toBe("ready");
+        expect(snapshot.modelsIncomplete).toBe(true);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "leaves model discovery to Claude Code when no settings file names another endpoint",
+    () =>
+      Effect.gen(function* () {
+        const { requests } = yield* refreshClaudeWithSettingsEndpoint({
+          settingsEnv: {},
+          instanceEnv: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8319" },
+          respond: relayModels,
+        });
+        expect(requests).toEqual([]);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (

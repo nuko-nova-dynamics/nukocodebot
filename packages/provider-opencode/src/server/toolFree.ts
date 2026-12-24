@@ -174,17 +174,21 @@ export const openOpenCodeToolFreeServer = Effect.fnUntraced(function* <E>(input:
       environment,
     });
   const readConfig = (connection: OpenCodeRuntime.OpenCodeServerConnection) =>
-    OpenCodeRuntime.runOpenCodeSdk("config.get", (signal) =>
-      runtime
-        .createOpenCodeSdkClient({
-          baseUrl: connection.url,
-          directory,
-          ...(connection.serverPassword !== undefined
-            ? { serverPassword: connection.serverPassword }
-            : {}),
-        })
-        .config.get(undefined, { signal }),
-    );
+    runtime
+      .createOpenCodeSdkClient({
+        baseUrl: connection.url,
+        directory,
+        ...(connection.serverPassword !== undefined
+          ? { serverPassword: connection.serverPassword }
+          : {}),
+      })
+      .pipe(
+        Effect.flatMap((client) =>
+          OpenCodeRuntime.runOpenCodeSdk("config.get", (signal) =>
+            client.config.get(undefined, { signal }),
+          ),
+        ),
+      );
   const probeScope = yield* Scope.fork(scope);
   // An inherited OpenTelemetry exporter could receive the prompt, so no server gets one.
   const baseEnvironment = Object.fromEntries(

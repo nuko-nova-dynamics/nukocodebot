@@ -16,7 +16,11 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import { sentMessageFromToolItem, sentUrgentFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  sentMessageFromToolItem,
+  sentPushedFromToolItem,
+  sentUrgentFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -38,7 +42,7 @@ import {
   nukoLoadRunHumanReplies,
   nukoMessaged,
   nukoMessagedKind,
-  nukoResolveRunContinuationContext,
+  nukoRunChat,
   nukoStoredPreview,
 } from "./messagedKind.ts";
 
@@ -295,7 +299,7 @@ export const pruneConfirmedUserDeliveries = Effect.fn("NukoUserDeliveryOutbox.pr
   yield* sql`
     UPDATE nuko_user_delivery_outbox
     SET push_delivered_at = ${nowIso},
-        last_error = 'expired',
+        last_error = CASE WHEN last_error LIKE 'apns_%' THEN last_error ELSE 'expired' END,
         updated_at = ${nowIso}
     WHERE thread_delivered_at IS NOT NULL
       AND push_delivered_at IS NULL
@@ -409,7 +413,11 @@ const markPushDelivered = (
     UPDATE nuko_user_delivery_outbox
     SET push_delivered_at = coalesce(push_delivered_at, ${nowIso}),
         pushed_tokens_json = ${JSON.stringify([...pushedTokens])},
-        last_error = ${lastError},
+        last_error = CASE
+          WHEN last_error LIKE 'apns_%' AND coalesce(${lastError}, '') NOT LIKE 'apns_%'
+            THEN last_error
+          ELSE ${lastError}
+        END,
         updated_at = ${nowIso}
     WHERE delivery_id = ${deliveryId}
   `;
@@ -633,19 +641,14 @@ export const makeNukoUserDeliveryProcessor = (deps: {
       const urgent = sentUrgentFromToolItem({ toolName: item.toolName, output: item.output });
       const rawStartedBy =
         row.runId === null ? undefined : yield* projections.getRunMessage(row.threadId, row.runId);
-      const { chain, effectiveStartedBy, inheritedOwner } =
+      const { chain, effectiveStartedBy, shows } =
         row.runId === null
-          ? { chain: [], effectiveStartedBy: rawStartedBy, inheritedOwner: undefined }
-          : yield* nukoResolveRunContinuationContext(
-              projections,
-              row.threadId,
-              row.runId,
-              rawStartedBy,
-            );
+          ? { chain: [], effectiveStartedBy: rawStartedBy, shows: false }
+          : yield* nukoRunChat(projections, row.threadId, row.runId, rawStartedBy);
       const chainRunIds =
         chain.length > 0 ? chain.map((r) => r.id) : row.runId === null ? [] : [row.runId];
       const ownerJoined =
-        inheritedOwner === "human" ||
+        shows ||
         (chainRunIds.length === 0
           ? false
           : (yield* projections.getThreadRecords(row.threadId, ["messages"], {
@@ -718,7 +721,7 @@ export interface PushOutboxTarget {
 }
 
 export interface PushOutboxSendResult {
-  readonly status: "sent" | "invalid_token" | "retry";
+  readonly status: "sent" | "invalid_token" | "rejected" | "retry";
   readonly retryDelayMs?: number | undefined;
   readonly error?: string | undefined;
 }
@@ -800,8 +803,12 @@ export const makeNukoPushOutboxDeliverer = (deps: {
       }
       const runId = (row.runId ?? row.sourceId) as RunId;
       const startedBy = yield* projections.getRunMessage(row.threadId, runId);
-      const { chain, effectiveStartedBy, inheritedOwner } =
-        yield* nukoResolveRunContinuationContext(projections, row.threadId, runId, startedBy);
+      const { chain, effectiveStartedBy, shows } = yield* nukoRunChat(
+        projections,
+        row.threadId,
+        runId,
+        startedBy,
+      );
       const replies = yield* nukoLoadRunHumanReplies(
         projections as ProjectionStore.ProjectionStoreV2["Service"],
         row.threadId,
@@ -812,7 +819,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
       if (lastReply === undefined) return null;
       const chainRunIds = chain.length > 0 ? chain.map((r) => r.id) : [runId];
       const ownerJoined =
-        inheritedOwner === "human" ||
+        shows ||
         (yield* projections.getThreadRecords(row.threadId, ["messages"], {
           messageRunIds: chainRunIds,
           messageRoles: ["user"],
@@ -860,22 +867,18 @@ export const makeNukoPushOutboxDeliverer = (deps: {
           ? sentMessageFromToolItem({ toolName: item.toolName, output: item.output })
           : undefined;
       if (item === undefined || item.type !== "dynamic_tool" || text === undefined) return null;
+      if (sentPushedFromToolItem({ toolName: item.toolName, output: item.output })) return null;
       const urgent = sentUrgentFromToolItem({ toolName: item.toolName, output: item.output });
       const rawStartedBy =
         row.runId === null ? undefined : yield* projections.getRunMessage(row.threadId, row.runId);
-      const { chain, effectiveStartedBy, inheritedOwner } =
+      const { chain, effectiveStartedBy, shows } =
         row.runId === null
-          ? { chain: [], effectiveStartedBy: rawStartedBy, inheritedOwner: undefined }
-          : yield* nukoResolveRunContinuationContext(
-              projections,
-              row.threadId,
-              row.runId,
-              rawStartedBy,
-            );
+          ? { chain: [], effectiveStartedBy: rawStartedBy, shows: false }
+          : yield* nukoRunChat(projections, row.threadId, row.runId, rawStartedBy);
       const chainRunIds =
         chain.length > 0 ? chain.map((r) => r.id) : row.runId === null ? [] : [row.runId];
       const ownerJoined =
-        inheritedOwner === "human" ||
+        shows ||
         (chainRunIds.length === 0
           ? false
           : (yield* projections.getThreadRecords(row.threadId, ["messages"], {
@@ -952,18 +955,25 @@ export const makeNukoPushOutboxDeliverer = (deps: {
 
     const targets = yield* listTargets(nowMs);
     if (targets.length === 0) {
-      yield* markPushDelivered(sql, row.deliveryId, confirmed, nowIso);
+      yield* markPushDelivered(sql, row.deliveryId, confirmed, nowIso, "no_registered_device");
       return;
     }
 
     let retryRequested = false;
     let maxDelay = 0;
     let lastError: string | null = null;
+    let rejected: string | null = row.lastError?.startsWith("apns_") ? row.lastError : null;
 
     for (const target of targets) {
       if (confirmed.has(target.token)) continue;
       const result = yield* sendToTarget(target, delivery);
-      if (result.status === "sent" || result.status === "invalid_token") {
+      if (
+        result.status === "sent" ||
+        result.status === "invalid_token" ||
+        result.status === "rejected"
+      ) {
+        if (result.status === "rejected") rejected = `apns_rejected: ${result.error ?? "unknown"}`;
+        if (result.status === "invalid_token") rejected ??= "apns_invalid_token";
         confirmed.add(target.token);
         const stepIso = DateTime.formatIso(yield* DateTime.now);
         yield* recordConfirmedTokens(sql, row.deliveryId, confirmed, stepIso);
@@ -977,7 +987,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
     const doneMs = yield* Clock.currentTimeMillis;
     const doneIso = DateTime.formatIso(DateTime.makeUnsafe(doneMs));
     if (!retryRequested) {
-      yield* markPushDelivered(sql, row.deliveryId, confirmed, doneIso);
+      yield* markPushDelivered(sql, row.deliveryId, confirmed, doneIso, rejected);
     } else {
       const encodedConfirmed = encodeTokens(confirmed);
       yield* sql`
@@ -985,7 +995,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
         SET pushed_tokens_json = ${encodedConfirmed},
             attempts = ${row.attempts + 1},
             next_retry_at = ${doneMs + maxDelay},
-            last_error = ${(lastError ?? "retry").slice(0, 500)},
+            last_error = ${(rejected ?? lastError ?? "retry").slice(0, 500)},
             updated_at = ${doneIso}
         WHERE delivery_id = ${row.deliveryId}
       `;

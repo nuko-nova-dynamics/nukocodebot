@@ -268,7 +268,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
   // A card answer is the owner's words once it reached the Bot; one no provider took waits on Send
   // again. Unknown: leave every card answer out.
   const deliveredAnswers = yield* deliveredAnswerMessageIds(sql, input.botThreadId).pipe(
-    Effect.orElseSucceed(() => new Set<string>()),
+    Effect.orElseSucceed((): ReadonlyMap<string, string | null> => new Map()),
   );
   const activeControlRules = yield* loadActiveControlRulesReadOnly(sql, input.botThreadId).pipe(
     Effect.orElseSucceed(() => []),

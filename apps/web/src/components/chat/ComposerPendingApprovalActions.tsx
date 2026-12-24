@@ -93,6 +93,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
           <Button
             key={option.decision}
             {...buttonProps}
+            data-nuko-request={requestId} // nuko:
             size="sm-multiline"
             variant={option.decision === "accept" ? "default" : "outline"}
           >
@@ -120,6 +121,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
               const item = (
                 <MenuItem
                   key={option.decision}
+                  data-nuko-request={requestId} // nuko:
                   disabled={disabled || isResponding || !canRespond}
                   aria-description={option.warning}
                   onClick={() => {

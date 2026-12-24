@@ -13,8 +13,10 @@ import {
   RunAttemptId,
   RunId,
   ScheduledTaskId,
+  type ThreadBotConfig, // nuko:
   ThreadId,
   TurnItemId,
+  withMessageSenderNote, // nuko:
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -23,7 +25,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -31,6 +32,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -87,6 +89,7 @@ const now = DateTime.makeUnsafe("2026-11-11T20:00:00.000Z");
 const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
   scope: string,
   openSession = false,
+  botConfig?: ThreadBotConfig, // nuko:
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -109,6 +112,7 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
     interactionMode: "default",
     branch: null,
     worktreePath: null,
+    ...(botConfig === undefined ? {} : { botConfig }), // nuko:
     createdBy: "user",
     creationSource: "web",
   });
@@ -499,4 +503,105 @@ it.effect(
       );
       yield* orchestrator.awaitActiveSteerDelivery(interrupted.threadId);
     }).pipe(Effect.provide(layerTest)),
+);
+
+// nuko: whoever joins a Bot's turn someone else wrote in is told its answer comes through a tool.
+it.effect("marks an agent's message that joins a Bot's running turn after someone else's", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const bot = { enabled: true, muteChildren: false } as const;
+    const seeded = yield* seedRunningTurn("shared-turn", true, bot);
+    const asker = { senderThreadId: ThreadId.make("thread:asker"), createdBy: "agent" } as const;
+    const owner = { createdBy: "user" } as const;
+    for (const [id, from] of [
+      ["asker-alone", asker],
+      ["owner", owner],
+      ["asker-again", asker],
+    ] as const)
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId: seeded.threadId,
+        messageId: MessageId.make(id),
+        text: "Which take?",
+        attachments: [],
+        dispatchMode: { type: "steer_active", targetRunId: seeded.runId },
+        ...from,
+        creationSource: from.createdBy === "agent" ? "mcp" : "web",
+      });
+    const { messages, turnItems } = yield* orchestrator.getThreadProjection(seeded.threadId);
+    const marked = [
+      ...messages.map((message) => `${message.id} ${message.runId} ${message.nukoAnswerBy}`),
+      ...turnItems.flatMap((item) =>
+        item.type === "user_message"
+          ? [`${item.messageId} ${item.runId} ${item.nukoAnswerBy}`]
+          : [],
+      ),
+    ].filter((row) => /^(?:asker|owner)/u.test(row));
+    const once = [
+      `asker-alone ${seeded.runId} undefined`,
+      `owner ${seeded.runId} undefined`,
+      `asker-again ${seeded.runId} tool`,
+    ];
+    assert.deepStrictEqual(marked, [...once, ...once]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// nuko: a Bot's own worker keeps its note, whoever else writes in the turn.
+it.effect("keeps the own-worker note on a message that starts a Bot's turn or joins one", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const bot = { enabled: true, muteChildren: false } as const;
+    const running = yield* seedRunningTurn("own-worker-joins", true, bot);
+    const idle = ThreadId.make("thread:own-worker-starts");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create:own-worker-starts"),
+      threadId: idle,
+      projectId,
+      title: "Nico",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      botConfig: bot,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const send = (
+      threadId: ThreadId,
+      id: string,
+      from: { readonly createdBy: "user" | "agent"; readonly nukoOwnWorker?: true },
+    ) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId,
+        messageId: MessageId.make(id),
+        text: "Which take?",
+        attachments: [],
+        dispatchMode:
+          threadId === idle
+            ? { type: "start_immediately" }
+            : { type: "steer_active", targetRunId: running.runId },
+        ...(from.createdBy === "agent" ? { senderThreadId: ThreadId.make("thread:worker") } : {}),
+        ...from,
+        creationSource: from.createdBy === "agent" ? "mcp" : "web",
+      });
+    const worker = { createdBy: "agent", nukoOwnWorker: true } as const;
+    yield* send(idle, "worker-starts", worker);
+    yield* send(running.threadId, "worker-joins", worker);
+    yield* send(running.threadId, "owner-joins", { createdBy: "user" });
+    yield* send(running.threadId, "worker-joins-owner", worker);
+    const read = new Map<string, string>();
+    for (const threadId of [idle, running.threadId])
+      for (const message of (yield* orchestrator.getThreadProjection(threadId)).messages)
+        read.set(message.id, withMessageSenderNote(message, message.text));
+    for (const id of ["worker-starts", "worker-joins", "worker-joins-owner"]) {
+      assert.include(read.get(id), "your closing text does not reach this worker");
+      assert.lengthOf(read.get(id)!.match(/your closing text/gu)!, 1);
+    }
+    assert.equal(read.get("owner-joins"), "Which take?");
+  }).pipe(Effect.provide(layerTest)),
 );

@@ -6,6 +6,9 @@ import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/sess
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text } from "../../components/ui/AppText";
 import {
+  type AgentFeedbackMode,
+  type EnvironmentId,
+  isManagedSettingPath,
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -14,6 +17,8 @@ import {
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectScopedServerSettingKey,
 } from "@t3tools/contracts";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { serverEnvironment } from "../../state/server";
 import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -31,9 +36,10 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { IssueTrackerSection } from "./components/IssueTrackerSection";
+import { NukoBoxLimitsSection } from "./NukoBoxLimitsSection"; // nuko: worker box limits section
 import { SourceControlProvidersSection } from "./components/SourceControlProvidersSection";
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
-import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
+import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { useSettingsWriter } from "./useSettingsWriter";
 import {
   managedSettingReason,
@@ -53,13 +59,15 @@ import {
   supportsSharedSettingsSync,
 } from "@t3tools/client-runtime/state/shared-settings";
 
-type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
+// nuko: worker box settings page.
+type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance" | "boxes";
 
 const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
   threads: msg({ context: "settings page title" })`Threads`,
   "source-control": msg("Source control & issues"),
   worktrees: msg("Worktrees"),
   maintenance: msg("Maintenance"),
+  boxes: msg("Worker boxes"),
 };
 
 const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
@@ -80,6 +88,8 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
     "branchNameInstructions",
   ],
   maintenance: ["continueThreadsAfterServerUpdate"],
+  // nuko: worker box settings are environment-wide.
+  boxes: [],
 };
 
 const SUBMODULE_CHOICES: ReadonlyArray<{
@@ -190,13 +200,19 @@ export function SettingsEnvironmentMaintenanceRouteScreen() {
   return <ServerSettingsDetail page="maintenance" />;
 }
 
+// nuko: worker box settings screen.
+export function SettingsWorkerBoxesRouteScreen() {
+  return <ServerSettingsDetail page="boxes" />;
+}
+
 function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const gt = useGT();
   const m = useMessages();
   const environmentMenu = useSettingsEnvironmentMenu();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const { selectedTargets, scopeConfigPending, projectGroups, selectedProjectKey } =
+    useSettingsEnvironmentFilter();
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
   const projectSelected = selectedProjectKey !== null;
@@ -314,9 +330,11 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       >
         {!hasConnectedSelection || reference === null ? (
           <Text className="px-2 text-base text-foreground-muted">
-            {projectSelected
-              ? gt`Select a project with a checkout on a connected environment.`
-              : gt`Use the filter above to select a connected environment.`}
+            {scopeConfigPending
+              ? gt`Loading…`
+              : projectSelected
+                ? gt`Select a project with a checkout on a connected environment.`
+                : gt`Use the filter above to select a connected environment.`}
           </Text>
         ) : (
           <>
@@ -404,6 +422,21 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   ))}
                 </SettingsSection>
+                {projectSelected ? null : (
+                  <SettingsSection>
+                    <SettingsSwitchRow
+                      icon="text.bubble"
+                      label={gt`Suggest next prompt`}
+                      subtitle={managedSubtitle(
+                        "promptSuggestionsEnabled",
+                        gt`Show a predicted next message in the empty composer after a turn, for providers that support it. Tab uses it on web and desktop, Space on mobile. Each is an extra cached request on your plan. Open threads may need a restart to pick up a change.`,
+                      )}
+                      value={uniform("promptSuggestionsEnabled")}
+                      disabled={disabledFor("promptSuggestionsEnabled")}
+                      onValueChange={(value) => write({ promptSuggestionsEnabled: value })}
+                    />
+                  </SettingsSection>
+                )}
                 <SettingsSection title={gt`Preview browser`}>
                   <SettingsSwitchRow
                     icon="globe"
@@ -617,6 +650,31 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
               </>
             ) : null}
 
+            {/* nuko: worker box limits settings */}
+            {props.page === "boxes" ? (
+              <NukoBoxLimitsSection
+                maxLive={uniform("nukoBoxMaxLive")}
+                spendStop={uniform("nukoBoxDailySpendStopUsd")}
+                disabled={{
+                  maxLive: disabledFor("nukoBoxMaxLive"),
+                  spendStop: disabledFor("nukoBoxDailySpendStopUsd"),
+                }}
+                maxLiveDescription={managedSubtitle(
+                  "nukoBoxMaxLive",
+                  projectSelected
+                    ? gt`Environment-wide setting. Select All projects to change it.`
+                    : gt`Most worker boxes that can run at once across the org. On the server, NUKO_BOX_MAX_LIVE overrides this setting when set to a valid value.`,
+                )}
+                spendStopDescription={managedSubtitle(
+                  "nukoBoxDailySpendStopUsd",
+                  projectSelected
+                    ? gt`Environment-wide setting. Select All projects to change it.`
+                    : gt`New worker boxes stop being made once today's box spend reaches this amount; running boxes keep going. On the server, NUKO_BOX_DAILY_SPEND_USD overrides this setting when set to a valid value.`,
+                )}
+                onCommit={write}
+              />
+            ) : null}
+
             {props.page === "maintenance" ? (
               <>
                 {!projectSelected ? (
@@ -687,12 +745,99 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   </View>
                 </SettingsSection>
+                {!projectSelected ? (
+                  <AgentFeedbackSection targets={selectedTargets} writable={writableEnvironments} />
+                ) : null}
               </>
             ) : null}
           </>
         )}
       </ScrollView>
     </SettingsScreen>
+  );
+}
+
+const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
+  readonly mode: AgentFeedbackMode;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  { mode: "off", label: msg("Off"), description: msg("Agents send no feedback to the T3 team.") },
+  {
+    mode: "on-request",
+    label: msg("When I ask"),
+    description: msg("When you ask, you see a short report and send it if you approve."),
+  },
+  {
+    mode: "auto",
+    label: msg("Automatic"),
+    description: msg("Agents also report Nuko problems they hit on their own."),
+  },
+];
+
+/** One choice list per connected machine that offers it, since each machine's own setting decides. */
+function AgentFeedbackSection({
+  targets,
+  writable,
+}: {
+  readonly targets: readonly SettingsTarget[];
+  readonly writable: ReadonlySet<EnvironmentId>;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const supported = targets.filter(
+    (environment) => environment.serverConfig.environment.capabilities.agentFeedback === true,
+  );
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    label: "agentFeedback update",
+    reportFailure: true,
+  });
+  if (supported.length === 0) return null;
+  return (
+    <View className="gap-3">
+      {supported.map((environment) => {
+        const policy = environment.serverConfig.managedPolicy;
+        const managed = isManagedSettingPath(policy, "agentFeedback");
+        const mode = environment.serverConfig.settings.agentFeedback.mode;
+        return (
+          <SettingsSection
+            key={environment.environmentId}
+            title={
+              targets.length === 1
+                ? gt`Agent feedback`
+                : gt`Agent feedback · ${{ label: environment.label }}`
+            }
+            {...(managed
+              ? { footer: gt`Managed by ${{ organization: policy?.organization }}.` }
+              : {})}
+          >
+            {AGENT_FEEDBACK_CHOICES.map((choice, index) => (
+              <SettingsChoiceRow
+                key={choice.mode}
+                label={m(choice.label)}
+                description={m(choice.description)}
+                selected={mode === choice.mode}
+                separated={index > 0}
+                disabled={managed || !writable.has(environment.environmentId)}
+                onPress={() =>
+                  void updateSettings({
+                    environmentId: environment.environmentId,
+                    input: { patch: { agentFeedback: { mode: choice.mode } } },
+                  })
+                }
+              />
+            ))}
+          </SettingsSection>
+        );
+      })}
+      <Text className="px-2 text-sm text-foreground-muted">
+        <T>
+          Reports go to the T3 team. A report you ask for is shown to you first in a card, with an
+          outline of recent turns. Turn on Include the conversation there to add the messages of the
+          turns the report is about.
+        </T>
+      </Text>
+    </View>
   );
 }
 

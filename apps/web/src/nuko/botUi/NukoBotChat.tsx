@@ -3,7 +3,11 @@ import { useGT } from "gt-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { TimelineRow } from "~/components/chat/timelineRowContext";
-import { nukoBotTint, parseCssColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";
+import {
+  nukoBotTint,
+  nukoOwnBubble,
+  parseCssColor,
+} from "@t3tools/client-runtime/nuko/bot-chat-tint";
 import { nukoChatDayKey, nukoOpensTimeGroup } from "./botChatTimes.logic";
 import { nukoMotion } from "../motion/motion";
 import "./botChat.css";
@@ -57,7 +61,8 @@ function readBubbleColors(): string {
     document.body.append(bubbleProbe);
   }
   const style = getComputedStyle(bubbleProbe);
-  return `${style.backgroundColor}|${style.color}`;
+  const dark = document.documentElement.classList.contains("dark");
+  return `${style.backgroundColor}|${style.color}|${dark ? "dark" : "light"}`;
 }
 
 function subscribeToTheme(onChange: () => void): () => void {
@@ -105,9 +110,11 @@ export function NukoBotChatStyles(props: {
 }) {
   const gt = useGT();
   const colors = useSyncExternalStore(subscribeToTheme, readBubbleColors, () => "");
-  const [surface, text] = colors.split("|").map(parseCssColor);
-  // The Conversations layout keeps the user's messages a quiet neutral; the avatar says who it is.
+  const [surface, text] = colors.split("|").slice(0, 2).map(parseCssColor);
   const conversations = useNukoConversations();
+  const own = conversations
+    ? nukoOwnBubble(props.color, colors.endsWith("|dark") ? "dark" : "light")
+    : null;
   const tint = surface && text && !conversations ? nukoBotTint(props.color, surface, text) : null;
   const placeholder = nukoBotComposerPlaceholder(gt, props.bot);
   // This chat's column (the one whose own header holds the mark), minus any side chat inside it,
@@ -119,6 +126,9 @@ export function NukoBotChatStyles(props: {
     tint === null
       ? null
       : `${chat} [data-timeline-row-kind="message"]:not([data-nuko-system-activity]):not(:has(> [data-nuko-bot-reply]))${ownRow} .bg-message { background-color: ${tint}; }`,
+    own === null
+      ? null
+      : `${chat} [data-timeline-row-kind="message"][data-message-role="user"]:not([data-nuko-system-activity])${ownRow} .bg-message { background-color: ${own.background}; color: ${own.text}; --foreground: ${own.text}; --message-foreground: ${own.text}; --muted-foreground: ${own.text}; }`,
     // Only while the composer shows this placeholder; an answer or approval prompt keeps wrapping.
     placeholder === null
       ? null

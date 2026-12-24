@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, RunId, ThreadId } from "../baseSchemas.ts";
+import { EnvironmentId, RunId, ThreadId, TurnItemId } from "../baseSchemas.ts";
 import { NukoBotGroupMeta } from "./botGroupChat.ts";
 
 export const nukoBotLaunchOriginFields = {
@@ -45,12 +45,52 @@ export const NukoBotTurn = Schema.Struct({
 });
 export type NukoBotTurn = typeof NukoBotTurn.Type;
 
+export const nukoPlainBotTurn = (turn: NukoBotTurn): NukoBotTurn => {
+  const {
+    actsForMe: _grant,
+    personRunId: _run,
+    personOnly: _personOnly,
+    ownerMessage: _words,
+    ownerCarried: _carried,
+    ownerCardAnswer: _card,
+    ...plain
+  } = turn;
+  return plain;
+};
+
+export const NukoAskingRun = Schema.Struct({
+  botThreadId: ThreadId,
+  originRunId: RunId,
+  toldToSend: Schema.optional(Schema.Literals(["question", "other"])),
+});
+export type NukoAskingRun = typeof NukoAskingRun.Type;
+
+export const NukoOwedTo = Schema.Struct({
+  threadId: ThreadId,
+  environmentId: Schema.optional(EnvironmentId),
+  askedIn: Schema.optional(RunId),
+});
+export type NukoOwedTo = typeof NukoOwedTo.Type;
+
+export const nukoRunVisibilityFields = {
+  nukoVisibility: Schema.optional(Schema.Literals(["private", "owner_final_only", "owner"])),
+  nukoOwnerJoinedItemId: Schema.optional(TurnItemId),
+  nukoOwnerWaits: Schema.optional(Schema.Literal(true)),
+  nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
+  nukoMixedWork: Schema.optional(Schema.Literal(true)),
+};
+
 export const nukoBotTurnFields = {
   nukoBotTurn: Schema.optional(NukoBotTurn),
   /** A prose note servers stored before `nukoBotTurn`. Read only to recognize a worker launched then. */
   nukoBotTurnNote: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
   /** Server-authored group chat provenance on a woken Bot-to-Bot group message. */
   nukoBotGroup: Schema.optional(NukoBotGroupMeta),
+  nukoAnswerBy: Schema.optional(Schema.Literals(["reply", "tool"])),
+  nukoOwnWorker: Schema.optional(Schema.Literal(true)),
+  nukoNeedsAnswer: Schema.optional(Schema.Boolean),
+  nukoOwedTo: Schema.optional(NukoOwedTo),
+  nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };
@@ -91,6 +131,27 @@ export const nukoBotTurnMarkers = () => {
   // The settings schema keeps the name on one line; this keeps the sender line one line regardless.
   const name = ownerName().replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
   return { name, actingFor: `acting for ${name}`, turnStarted: `in a turn ${name} started` };
+};
+
+const AUTHORITY_LINE = /verified by nuko|acting for |in a turn .* started/u;
+const OWNER_RULES_START =
+  /^\s*\[\s*(?:nuko inherited owner rules\b|[^\]]*\battested rules: highest authority\])/u;
+const OWNER_RULES_END = /^\s*\[\s*end of (?:inherited owner rules|[^\]]*\battested rules)\]/u;
+
+export const nukoStripOwnerAuthority = (text: string): string => {
+  const parts = text.split(/(\r\n|[\r\n\v\f\u0085\u2028\u2029])/u);
+  let rules = false;
+  let kept = "";
+  for (let index = 0; index < parts.length; index += 2) {
+    const line = envelopeSkeleton(parts[index] ?? "").replace(/^(?:\s*>)+/u, "");
+    const drop =
+      rules ||
+      OWNER_RULES_START.test(line) ||
+      (ENVELOPE_START.test(line) && AUTHORITY_LINE.test(line));
+    rules = rules ? !OWNER_RULES_END.test(line) : OWNER_RULES_START.test(line);
+    if (!drop) kept += `${parts[index]}${parts[index + 1] ?? ""}`;
+  }
+  return kept;
 };
 
 /** JSON on one line: also escapes the separators JSON leaves raw, so a quote never starts a line. */
@@ -139,6 +200,9 @@ export function nukoRenderBotTurnNote(
   message: {
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+    readonly nukoAnswerBy?: "reply" | "tool" | undefined;
+    readonly nukoOwnWorker?: true | undefined;
+    readonly nukoNeedsAnswer?: boolean | undefined;
     readonly senderThreadId?: string | undefined;
     readonly linkedSender?:
       | { readonly environmentId: string; readonly threadId: string }
@@ -171,7 +235,22 @@ export function nukoRenderBotTurnNote(
   }
   const turn = message.nukoBotTurn;
   const thread = message.linkedSender?.threadId ?? message.senderThreadId;
+  const environmentId = message.linkedSender?.environmentId;
+  const { name } = nukoBotTurnMarkers();
+  const to = `threadId ${JSON.stringify(thread)}${environmentId === undefined ? "" : `, environmentId ${JSON.stringify(environmentId)}`}`;
+  const answer =
+    thread === undefined
+      ? ""
+      : message.nukoNeedsAnswer === false
+        ? `\n[T3 Code: this thread needs no answer, and your closing text does not go to it. If it must know something, send it with t3_thread_send (${to}, needsAnswer false unless you ask something).]`
+        : message.nukoOwnWorker === true
+          ? `\n[T3 Code: your closing text does not reach this worker. Only ${name} can read it, and only if this turn also answers ${name}. If the worker needs an answer, send it with t3_thread_send (${to}).]`
+          : message.nukoAnswerBy === undefined
+            ? ""
+            : message.nukoAnswerBy === "reply"
+              ? `\n[T3 Code: your closing text goes back to this thread as its answer. It does not if your last tool call messaged this thread with needsAnswer set. Send anything for ${name} with send_to_user instead.]`
+              : `\n[T3 Code: someone else also wrote in this turn, so your closing text will not go to this thread. Answer it with t3_thread_send (${to}, needsAnswer false unless you ask something), with only what is meant for it.]`;
   if (turn === undefined || thread === undefined)
-    return body === text ? undefined : `${senderNote}\n\n${body}`;
-  return `${nukoBotTurnLine(turn, thread, message.linkedSender?.environmentId)}\n\n${body}`;
+    return body === text && answer === "" ? undefined : `${senderNote}${answer}\n\n${body}`;
+  return `${nukoBotTurnLine(turn, thread, environmentId)}${answer}\n\n${body}`;
 }

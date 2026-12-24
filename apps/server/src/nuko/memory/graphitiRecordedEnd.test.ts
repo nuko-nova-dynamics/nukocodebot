@@ -110,8 +110,8 @@ it.effect.each([
       const sharedMatch = { text: learned(sharedFact), memory: "shared" } as const;
       const expected: readonly Expected[] = atEnd
         ? [
-            { text: invalidUnchanged },
             sharedMatch,
+            { text: invalidUnchanged },
             { text: learned(noEnd) },
             { text: ended, stale: "ended" },
             { text: bounded, stale: "ended" },
@@ -125,6 +125,9 @@ it.effect.each([
             { text: learned(noEnd) },
             { text: previousUnchanged, stale: "ended" },
           ];
+      const promptFacts = atEnd
+        ? [invalidUnchanged, learned(sharedFact), learned(noEnd)]
+        : [neutral, learned(sharedFact), bounded, invalidUnchanged, learned(noEnd)];
       expect({
         search,
         promptFacts: prompt.split("\n").filter((line) => line.startsWith('"')),
@@ -136,12 +139,11 @@ it.effect.each([
             memory: memory ?? "own",
             ...(memory === "shared" ? {} : { bot: botId }),
             ...(stale === undefined ? {} : { stale }),
+            said: "2026-12-04",
           })),
           unavailable: [],
         },
-        promptFacts: expected
-          .filter(({ stale }) => stale === undefined)
-          .map(({ text }) => `"${text}"`),
+        promptFacts: promptFacts.map((text) => `"${text}"`),
       });
     }),
 );

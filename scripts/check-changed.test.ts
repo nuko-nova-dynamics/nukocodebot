@@ -107,6 +107,13 @@ describe("check:changed", () => {
     // A script-only change still builds the app it opens.
     assert.isTrue(decide(["scripts/smoke-desktop-app.ts"], packages, false).outputs.build);
   });
+
+  // nuko: its test task is in its vite.config.ts, so it has no `test` script to find.
+  it("runs mobile-nitro's own tests, and the evals that read it, for a change to that app alone", () => {
+    const { outputs } = decide(["apps/mobile-nitro/src/App.tsx"], readWorkspace(), false);
+    assert.strictEqual(outputs.test_packages, "@t3tools/mobile-nitro @t3tools/evals");
+    assert.isTrue(outputs.test);
+  });
 });
 
 // Hooks export GIT_DIR and GIT_INDEX_FILE, and user config or the default
@@ -266,6 +273,21 @@ function launcherFixture() {
   };
 }
 
+it("invalidates cached checks for same-size tracked binary edits", () => {
+  using project = launcherFixture();
+  const run = () => {
+    const result = project.run("", ["--compact"]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    return result.stdout;
+  };
+
+  project.write(project.source, "a\0b");
+  expect(run()).toContain("cache: updated");
+  expect(run()).toContain("cache: hit");
+  project.write(project.source, "a\0c");
+  expect(run()).toContain("cache: updated");
+});
+
 it("checks changed source paths through the Windows launcher", () => {
   using project = launcherFixture();
   project.write(project.source, "export const value = 2;\n");
@@ -331,6 +353,18 @@ it("extracts the first diagnostic line in compactStepOutput and handles non-diag
   expect(focused).toContain("FAIL");
   expect(focused).toContain("AssertionError: expected true to be false");
   expect(focused).toContain("more lines omitted; rerun without --compact for full output");
+
+  // nuko: the error of a failed test, not only its name.
+  const vitest = [
+    "     \u001b[31m×\u001b[39m loads the rules 12ms",
+    ...Array.from({ length: 50 }, (_, i) => `✓ pass ${i + 1}`),
+    "\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Tests 1 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m",
+    "",
+    "\u001b[41m FAIL \u001b[49m src/rules.test.ts > loads the rules",
+    "AssertionError: expected 1 to be 2",
+    ...Array.from({ length: 10 }, (_, i) => `detail ${i + 1}`),
+  ].join("\n");
+  expect(compactStepOutput(vitest, 8)).toContain("AssertionError: expected 1 to be 2");
 
   const plain = Array.from({ length: 20 }, (_, i) => `output ${i + 1}`).join("\n");
   const split = compactStepOutput(plain, 6);

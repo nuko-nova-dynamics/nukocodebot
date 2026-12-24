@@ -350,6 +350,39 @@ describe("AlreadyHandled external session scanner", () => {
           recentMs,
         );
 
+        for (const entrypoint of ["t3-code", "sdk-cli", "sdk-ts", "cli"]) {
+          writeFileWithMtime(
+            NodePath.join(claudeDir, "-Users-owner-Projects-starters", `${entrypoint}.jsonl`),
+            JSON.stringify({
+              type: "user",
+              entrypoint,
+              sessionId: `claude-by-${entrypoint}`,
+              timestamp: recentIso,
+              message: { role: "user", content: `Tidy the pantry labels from ${entrypoint}` },
+            }),
+            recentMs,
+          );
+        }
+        for (const [id, originator, source] of [
+          ["codex-by-app", "Codex Desktop", "vscode"],
+          ["codex-by-t3", "T3 Code", "vscode"],
+          ["codex-by-exec", "codex_exec", "exec"],
+        ]) {
+          writeFileWithMtime(
+            NodePath.join(codexDir, y, m, d, `rollout-${id}.jsonl`),
+            [
+              { type: "session_meta", payload: { id, originator, source, timestamp: recentIso } },
+              {
+                type: "event_msg",
+                payload: { type: "user_message", message: `Water the balcony plants, ${id}` },
+              },
+            ]
+              .map((line) => JSON.stringify(line))
+              .join("\n"),
+            recentMs,
+          );
+        }
+
         // 3. Official T3 SQLite database (closed WAL mode: must NOT create -wal/-shm sidecars on scan)
         NodeFS.mkdirSync(NodePath.dirname(t3DbPath), { recursive: true });
         const officialDb = new NodeSqlite.DatabaseSync(t3DbPath);
@@ -520,6 +553,11 @@ describe("AlreadyHandled external session scanner", () => {
 
         // Claude session in a project named `t3-code` is kept (not treated as scratch)
         expect(byId.has("claude:claude-t3-code")).toBe(true);
+
+        const startedByOwner = snapshot.entries
+          .map(({ id }) => id)
+          .filter((id) => /:(?:claude|codex)-by-/u.test(id));
+        expect(startedByOwner.toSorted()).toEqual(["claude:claude-by-cli", "codex:codex-by-app"]);
 
         // Subagent, automated prompt, and symlink were skipped
         expect(byId.has("codex:codex-sub")).toBe(false);

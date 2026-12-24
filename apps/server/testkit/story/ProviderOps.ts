@@ -42,6 +42,7 @@ export interface StartTurnCallView extends CallViewBase {
   readonly runId: RunId;
   readonly messageId: MessageId;
   readonly text: string;
+  readonly attachments: ReadonlyArray<string>;
   readonly model: string;
   readonly cwd: string | null;
   readonly providerThreadId: ProviderThreadId;
@@ -60,6 +61,8 @@ export interface SteerTurnCallView extends CallViewBase {
   readonly providerTurnId: ProviderTurnId;
   readonly messageId: MessageId;
   readonly text: string;
+  readonly requeuedIfUnread: boolean;
+  readonly model: string | null; // nuko: the one it asks the running turn to change to
   readonly raw: ProviderAdapter.ProviderAdapterSteerInput;
 }
 

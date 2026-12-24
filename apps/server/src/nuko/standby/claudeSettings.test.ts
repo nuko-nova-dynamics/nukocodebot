@@ -83,6 +83,8 @@ it.live("passes standby sign-in and API settings by file with tools disabled", (
     expect(JSON.parse(yield* fs.readFileString(settingsLog))).toEqual({
       env,
       disableAllHooks: true,
+      switchModelsOnFlag: false,
+      fallbackModel: [],
     });
   }).pipe(Effect.provide(testLayer)),
 );

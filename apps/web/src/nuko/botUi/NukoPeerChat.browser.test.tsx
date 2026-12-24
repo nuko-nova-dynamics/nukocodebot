@@ -1,4 +1,4 @@
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   MessageId,
@@ -24,6 +24,7 @@ import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import stylesheet from "~/index.css?inline";
 import { GLASS_THEME_ID } from "~/nuko/glass/glassTheme";
 import { resetNavModeForTests } from "~/nuko/layout/useNavMode";
@@ -226,7 +227,7 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
 }
 
 describe("NukoPeerChat browser flow", () => {
-  it("replaces the Glass sidebar and chat on a round trip through a draft and Home", async () => {
+  it("replaces the Glass sidebar and chat on a round trip through a draft", async () => {
     const style = document.createElement("style");
     style.textContent = stylesheet;
     document.head.append(style);
@@ -259,7 +260,7 @@ describe("NukoPeerChat browser flow", () => {
       await router.load();
       await using screen = await render(<AppRoot router={router} />, { router: false });
       const marker = page.getByRole("button", { name: /Bot chat with Acme,/ });
-      const cards = () => screen.container.querySelectorAll("[data-nuko-sidebar-needs-you]");
+      const cards = () => screen.container.querySelectorAll("[data-nuko-speaking]");
       await expect.element(marker).toBeVisible();
       await vi.waitFor(() => expect(cards()).toHaveLength(1));
 
@@ -276,11 +277,6 @@ describe("NukoPeerChat browser flow", () => {
       expect(cards()).toHaveLength(1);
       await userEvent.click(marker);
       await expect.element(page.getByText("Bot-to-Bot channel")).toBeVisible();
-      await userEvent.click(page.getByRole("button", { name: /^Home,/ }));
-      await expect.element(page.getByRole("heading", { name: "Home" })).toBeVisible();
-      expect(screen.container.querySelector("[data-nuko-peer-chat-overlay]")).toBeNull();
-      expect(screen.container.querySelector("[data-chat-column]")).toBeNull();
-      expect(cards()).toHaveLength(0);
     } finally {
       drafts.clearDraftThread(draftId);
       resetNavModeForTests();
@@ -383,6 +379,49 @@ describe("NukoPeerChat browser flow", () => {
       env[Symbol.dispose]();
       style.remove();
     }
+  });
+
+  it("closes the Bot-to-Bot overlay with Escape in a thread pop-out", async () => {
+    const threads = buildNicoFixture();
+    const threadRef = scopeThreadRef(ENVIRONMENT_ID, threads[0]!.id);
+    using _env = installFakeEnvironment(threads, { acceptCommands: true });
+    using _botChat = answerRpc(NUKO_BOT_CHAT_WS_METHODS.subscribe, () =>
+      Stream.succeed({
+        threadId: threadRef.threadId,
+        proposals: [],
+        saves: [],
+        questions: [],
+      } satisfies NukoBotChatState),
+    );
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threadRef.threadId}`] }),
+    );
+    await router.load();
+    await using screen = await render(<AppRoot router={router} />, { router: false });
+    await vi.waitFor(
+      () => expect(screen.container.textContent).toContain("Check Sam's email with Acme"),
+      { timeout: 10_000 },
+    );
+
+    const chat = () => import("~/components/threadPopoutChat");
+    expect(await openThreadPopout(threadRef, chat)).toBe(true);
+    const popout = threadPopoutWindow(threadRef)! as Window & typeof globalThis;
+    const overlay = () => popout.document.querySelector("[data-nuko-peer-chat-overlay]");
+    const toggle = await vi.waitFor(() => {
+      const button = popout.document.querySelector<HTMLElement>("[data-nuko-peer-chat-toggle]");
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    toggle.click();
+    await vi.waitFor(() => expect(overlay()).not.toBeNull());
+    popout.document.body.dispatchEvent(
+      new popout.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() => expect(overlay()).toBeNull());
   });
 
   it("renders a named multi-Bot group chat as one compact pill and opens its read-only group transcript", async () => {

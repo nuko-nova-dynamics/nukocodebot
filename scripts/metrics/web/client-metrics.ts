@@ -11,6 +11,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
@@ -261,6 +262,7 @@ const startSeededApp = Effect.fn("clientMetrics.startSeededApp")(function* (
     NO_PROXY: `${forge.env.NO_PROXY},storage.googleapis.com`,
     no_proxy: `${forge.env.no_proxy},storage.googleapis.com`,
   };
+  dropMemoryEnv(env); // nuko:
   const port = yield* freePort;
   const child = yield* spawner.spawn(
     ChildProcess.make(

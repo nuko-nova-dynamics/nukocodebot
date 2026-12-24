@@ -98,6 +98,12 @@ if (imageRejection && stdinContent.includes('"type":"image"')) {
   process.exit(1);
 }
 
+// nuko: Claude Code must never answer on another model.
+for (const name of ["REFUSAL", "MODEL_ACCESS"]) {
+  if (process.env[`CLAUDE_CODE_DISABLE_${name}_FALLBACK`] !== "1")
+    fail(`${name} fallback is on`, 6);
+}
+
 const configDirMustBe = process.env.T3_FAKE_CLAUDE_CONFIG_DIR_MUST_BE;
 if (configDirMustBe && process.env.CLAUDE_CONFIG_DIR !== configDirMustBe) {
   fail("CLAUDE_CONFIG_DIR was " + (process.env.CLAUDE_CONFIG_DIR ?? ""), 5);

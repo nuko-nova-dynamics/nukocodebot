@@ -36,6 +36,7 @@ import {
   nukoOwnsLinkedWorker,
 } from "./botChat/linkedReply.ts";
 import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
+import { nukoRetryFailedReplies, nukoTellLinkedUndelivered } from "./undeliveredAnswer.ts";
 import { NukoAskSourceHolder } from "./botChat/askSource.ts";
 import { makeNukoAskSourcePort } from "./askSourcePort.ts";
 import * as ServerConfig from "../config.ts";
@@ -44,7 +45,7 @@ import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
 import { isManagedBox } from "./boxes/registry.ts";
-import { makeBotRelaySyncer, type RelayBotEntry } from "./botRelay.ts";
+import { makeBotRelaySyncer, nukoTellLostRelays, type RelayBotEntry } from "./botRelay.ts";
 import {
   ACTIVE_RUN_STATUSES,
   formatWorkerStallDetail,
@@ -498,7 +499,16 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       outcome,
       "",
       ends,
-      ends.length === 0 ? undefined : worker("end", settled.runId),
+      ends.length === 0
+        ? undefined
+        : {
+            ...worker("end", settled.runId),
+            ended: {
+              runId: settled.runId,
+              startedAt: settled.startedAt,
+              completedAt: settled.completedAt,
+            },
+          },
       // nuko: a turn that ends on a question is answered now, not after a batch.
       reply?.runId === settled.runId && reply.asks === true,
     );
@@ -754,6 +764,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               clientRequestId: reply.requestId,
             },
           ),
+        (reply, why) => nukoTellLinkedUndelivered(threads, reply, why),
       );
       linkedReply.send = (reply) =>
         replies.send(reply).pipe(
@@ -766,7 +777,15 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           Effect.asVoid,
         );
       yield* Effect.forever(
-        Effect.andThen(Effect.sleep(LINKED_REPLY_RETRY_EVERY), replies.retryDue()),
+        Effect.sleep(LINKED_REPLY_RETRY_EVERY).pipe(
+          Effect.andThen(
+            nukoRetryFailedReplies(moveSql, threads).pipe(Effect.ignoreCause({ log: true })),
+          ),
+          Effect.andThen(
+            nukoTellLostRelays(moveSql, threads).pipe(Effect.ignoreCause({ log: true })),
+          ),
+          Effect.andThen(replies.retryDue()),
+        ),
       ).pipe(Effect.forkScoped);
       linkedReply.ownsLinkedWorker = Effect.fn("ownsLinkedWorker")(
         function* (botThreadId, environmentId, threadId) {

@@ -137,6 +137,7 @@ function PendingLinkRequest(props: {
   return (
     <div
       data-v2-item-type={item.type}
+      data-nuko-request={item.id} // nuko:
       className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4"
     >
       <div className="flex min-w-0 flex-col gap-1">
@@ -452,6 +453,7 @@ function LinkRequestDialog(props: {
                           <T>Pairing code</T>
                         </span>
                         <Input
+                          data-broadcast-field
                           value={pairingCode}
                           onChange={(event) =>
                             setPasted({ key: targetKey, code: event.target.value })
@@ -571,7 +573,9 @@ function MachinePicker(props: {
               kind={machine.machine}
               className="size-4 shrink-0 text-muted-foreground"
             />
-            <span className="min-w-0 flex-1 truncate font-medium">{machine.label}</span>
+            <span dir="auto" className="min-w-0 flex-1 truncate font-medium">
+              {machine.label}
+            </span>
             <LinkMachineBadge machine={machine} />
           </label>
         ))}

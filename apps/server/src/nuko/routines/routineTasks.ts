@@ -220,7 +220,11 @@ export const nukoVoiceReplies = <E, R>(
   read: Effect.Effect<DraftReplies, E, R>,
 ): Effect.Effect<DraftReplies, E, R> =>
   drafts.length === 0
-    ? Effect.succeed({ pairs: [], skipped: { unsent: 0, unchanged: 0, ambiguous: 0 }, gap: null })
+    ? Effect.succeed({
+        pairs: [],
+        skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
+        gap: null,
+      })
     : !onClaude
       ? Effect.succeed(VOICE_REPLIES_NEED_CLAUDE)
       : Effect.flatMap(managedHooks, (hooks) =>

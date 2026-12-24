@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  NUKO_BOT_CHAT_WS_METHODS,
   type RelayClientInstallProgressEvent,
   type ServerConfig,
   type ServerLifecycleStreamEvent,
@@ -474,6 +475,48 @@ describe("environment RPC", () => {
       expect(subscriptions).toEqual(["first", "second"]);
       expect(yield* Ref.get(retryCount)).toBe(0);
     }),
+  );
+
+  it.effect(
+    "starts a subscription again on the next session after an old server rejects its method",
+    () =>
+      Effect.gen(function* () {
+        const subscriptions: string[] = [];
+        const firstFailed = yield* Deferred.make<void>();
+        const firstClient = {
+          [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: () => {
+            subscriptions.push("first");
+            return Stream.failCause(
+              Cause.die(`Unknown request tag: ${NUKO_BOT_CHAT_WS_METHODS.sidebarLayout}`),
+            ).pipe(Stream.ensuring(Deferred.succeed(firstFailed, undefined)));
+          },
+        } as unknown as WsRpcProtocolClient;
+        const secondClient = {
+          [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: () => {
+            subscriptions.push("second");
+            return Stream.make(null).pipe(Stream.concat(Stream.never));
+          },
+        } as unknown as WsRpcProtocolClient;
+        const { activeSession, retryCount, supervisor } = yield* makeHarness();
+
+        const resultFiber = yield* subscribe(NUKO_BOT_CHAT_WS_METHODS.sidebarLayout, {}).pipe(
+          Stream.runHead,
+          Effect.timeoutOption("2 seconds"),
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
+        );
+        yield* SubscriptionRef.set(activeSession, Option.some(session(firstClient)));
+        yield* Deferred.await(firstFailed);
+        yield* Effect.yieldNow;
+        yield* SubscriptionRef.set(activeSession, Option.some(session(secondClient)));
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("2 seconds");
+
+        expect(yield* Fiber.join(resultFiber)).toEqual(Option.some(Option.some(null)));
+        expect(subscriptions).toEqual(["first", "second"]);
+        expect(yield* Ref.get(retryCount)).toBe(0);
+      }),
   );
 });
 

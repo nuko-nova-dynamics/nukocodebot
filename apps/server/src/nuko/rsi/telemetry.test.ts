@@ -357,7 +357,7 @@ describe("Nuko RSI telemetry & cost observer", () => {
         });
         assert.strictEqual(r3.weaknessesUpdated, 0);
 
-        // 3. 4th turn with 0 errors: rolling rate = 2 / 4 = 0.50 >= 0.35 with >= 4 turns!
+        // 3. 4th turn with an error: rolling rate = 3 / 4 = 0.75 >= 0.35 with >= 4 turns!
         const r4 = yield* recordTurnTelemetryAndDetectWeaknesses(sql, {
           id: "t-4",
           botThreadId: botId,
@@ -366,7 +366,7 @@ describe("Nuko RSI telemetry & cost observer", () => {
           model: "gpt-5",
           inputTokens: 4_000,
           outputTokens: 500,
-          toolErrors: 0,
+          toolErrors: 1,
           outcome: "completed",
           createdAt: "2026-12-08T05:15:00.000Z",
         });
@@ -406,8 +406,8 @@ describe("Nuko RSI telemetry & cost observer", () => {
           outcome: "interrupted",
           createdAt: "2026-12-08T05:25:00.000Z",
         });
-        // rolling errors = 4 / 6 = 0.67 >= 0.35 -> high-tool-errors + turn-failures = 2
-        assert.strictEqual(r6.weaknessesUpdated, 2);
+        // The turn had no tool error of its own, so only turn-failures counts it.
+        assert.strictEqual(r6.weaknessesUpdated, 1);
 
         const weaknesses = yield* listWeaknesses(sql, botId);
         const byFp = new Map(weaknesses.map((w) => [w.fingerprint, w]));
@@ -418,7 +418,7 @@ describe("Nuko RSI telemetry & cost observer", () => {
         assert.strictEqual(toolErrWk.domain, "behavior");
         assert.strictEqual(toolErrWk.source, "telemetry");
         assert.strictEqual(toolErrWk.severity, 3);
-        assert.strictEqual(toolErrWk.frequency, 3);
+        assert.strictEqual(toolErrWk.frequency, 2);
 
         const stallWk = byFp.get("telemetry:worker-stalls");
         assert.isDefined(stallWk);

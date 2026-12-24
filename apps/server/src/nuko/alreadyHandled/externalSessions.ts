@@ -259,6 +259,12 @@ const isCodexBoilerplate = (text: string): boolean => {
   return CODEX_BOILERPLATE_PREFIXES.some((prefix) => lower.startsWith(prefix));
 };
 
+const isAgentStartedCodex = (meta: Record<string, unknown>): boolean =>
+  meta.source === "exec" || meta.originator === "T3 Code" || meta.originator === "codex_exec";
+
+const isAgentStartedClaude = (entrypoint: unknown): boolean =>
+  typeof entrypoint === "string" && (entrypoint === "t3-code" || entrypoint.startsWith("sdk-"));
+
 const isCodexSubagentSource = (source: unknown): boolean => {
   if (typeof source === "string") return source.toLowerCase().includes("subagent");
   const rec = asRecord(source);
@@ -397,7 +403,7 @@ const parseCodexSessionFile = async (
     const type = asString(rec.type);
     const payload = asRecord(rec.payload);
     if (type === "session_meta") {
-      if (isCodexSubagentSource(payload.source)) return null;
+      if (isCodexSubagentSource(payload.source) || isAgentStartedCodex(payload)) return null;
       sessionId = asString(payload.id) ?? sessionId;
       createdAt = asString(payload.timestamp) ?? createdAt;
       cwd = asString(payload.cwd) ?? cwd;
@@ -579,7 +585,7 @@ const parseClaudeSessionFile = async (
   for (const line of headLines) {
     const rec = parseJsonLine(line);
     if (rec === null) continue;
-    if (rec.isSidechain === true) return null;
+    if (rec.isSidechain === true || isAgentStartedClaude(rec.entrypoint)) return null;
     sessionId = asString(rec.sessionId) ?? sessionId;
     cwd = asString(rec.cwd) ?? cwd;
     branch = asString(rec.gitBranch) ?? branch;

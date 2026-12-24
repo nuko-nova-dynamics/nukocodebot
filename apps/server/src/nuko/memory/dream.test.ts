@@ -27,7 +27,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
-import { ensureBotChatTables } from "../botChat/store.ts";
+import { ensureBotChatTables, setDeliveryRow } from "../botChat/store.ts";
 import { nukoPreCompactionFlushText } from "../botCompaction.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { isToolFreeThread } from "../promises/toolFree.ts";
@@ -364,6 +364,61 @@ describe("nightly dream routine", () => {
       assert.include(prompt, "[3] Alex: Delivered answer: test tonight.");
       assert.notInclude(prompt, "Refused answer");
       assert.notInclude(prompt, "First attempt");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
+
+  it.effect("reads a card answer in the dream after it reached the Bot, once", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotChatTables(sql);
+      const taskId = yield* startDreamRoutine;
+      const owner = (id: string, text: string, createdAt: string) =>
+        insertProjectionMessage(sql, { id, threadId: botId, role: "user", text, createdAt });
+      yield* owner("m1", "Bullet summaries.", "2026-12-03T10:00:00.000Z");
+      yield* owner("m2", "No Friday deploys.", "2026-12-03T11:00:00.000Z");
+      yield* owner("m3", "Staging deploys at 14:00.", "2026-12-03T11:30:00.000Z");
+      yield* sql`
+        INSERT INTO nuko_bot_questions
+          (question_id, bot_thread_id, created_at, question, options_json, status, delivery, delivery_attempt)
+        VALUES ('q-late', ${botId}, '2026-12-03T09:00:00.000Z', 'Ship it?', '[]', 'answered',
+          'pending', 0)
+      `;
+      yield* insertProjectionMessage(sql, {
+        id: nukoQuestionAnswerMessageId("q-late", 0),
+        threadId: botId,
+        role: "user",
+        runId: "run:q-late",
+        text: "Late answer: ship Monday.",
+        createdAt: "2026-12-03T12:00:00.000Z",
+      });
+      yield* scheduled.runNow({ id: taskId });
+      assert.strictEqual(world.launched.length, 1);
+      assert.notInclude(dreamPrompt(world), "Late answer");
+      yield* sql`
+        UPDATE nuko_routine_runs SET state = 'settled', result_kind = 'completed',
+          settled_at = '2026-12-04T02:40:00.000Z'
+      `;
+
+      assert.isTrue(
+        yield* setDeliveryRow(sql, {
+          questionId: "q-late",
+          attempt: 0,
+          from: ["pending"],
+          to: "delivered",
+          at: "2026-12-04T09:00:00.000Z",
+        }),
+      );
+      yield* owner("m4", "Use the laptop for Clerk.", "2026-12-04T10:00:00.000Z");
+      yield* owner("m5", "Summaries under ten lines.", "2026-12-04T11:00:00.000Z");
+      yield* TestClock.setTime(Date.parse("2026-12-05T02:30:00.000Z"));
+      yield* scheduled.runNow({ id: taskId });
+      assert.strictEqual(world.launched.length, 2);
+      const prompt = dreamPrompt(world);
+      assert.notInclude(prompt, "Bullet summaries.");
+      assert.strictEqual(prompt.split("Late answer: ship Monday.").length - 1, 1);
     }).pipe(Effect.provide(dreamTestLayer(world)));
   });
 

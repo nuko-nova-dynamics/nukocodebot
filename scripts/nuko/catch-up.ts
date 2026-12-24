@@ -9,6 +9,7 @@ import {
   fetchUpstream,
   firstAccepted,
   hasUnacceptedUpstream,
+  nightAlreadyAccepted,
   publishAcceptance,
   publishCatchUp,
   readAcceptance,
@@ -19,14 +20,18 @@ import {
   type AgentLaunch,
   agentStep,
   args,
+  assertCatchUpLeaseIdle,
   assertIdle,
   assertRemote,
   atomicJson,
+  beginCatchUpLease,
   buildHosts,
   catchUpCycle,
+  easternNight,
   checked,
   commandError,
   commandLog,
+  endCatchUpLease,
   existingBuild,
   git,
   gitFetch,
@@ -35,6 +40,7 @@ import {
   migrationFile,
   json,
   refspec,
+  recordFailure,
   removeWorktree,
   run,
   type Result,
@@ -91,6 +97,8 @@ const folder = NodePath.join(root, "catch-up");
 const stateFile = NodePath.join(folder, dryRun ? "dry-run.json" : "prepared.json");
 const lastFile = NodePath.join(folder, "last.json");
 const launchFile = NodePath.join(folder, "agents.json");
+const triesFile = NodePath.join(folder, "tries.json");
+const lastSkipFile = NodePath.join(folder, "last-skip.json");
 const workerAttempt = (worker: string) => {
   const attempts = NodePath.join(folder, "attempts");
   NodeFS.mkdirSync(attempts, { recursive: true, mode: 0o700 });
@@ -180,9 +188,24 @@ type Prepared = HandState & {
 
 /** Moves of Nuko main one catch-up merges before it gives up. */
 const maxMainMoves = 3;
+const maxTriesPerCycle = 6;
+const hourOfLastTimerStart = 7;
+const afterLastTimerStart = () => new Date().getHours() >= hourOfLastTimerStart;
+const isLastTry = (tries: number) =>
+  tries >= maxTriesPerCycle || (values.scheduled === true && afterLastTimerStart());
+const lockWaitMs = Number(process.env.NUKO_CATCH_UP_LOCK_WAIT_MS ?? 10 * 60_000);
+const stepOfAgentWithoutFailedCommand = "Run the catch-up routine";
+
+const stoppedReason = (tries: number, needs: string) =>
+  `Stopped after ${tries} ${tries === 1 ? "try" : "tries"} tonight. What it needs: ${needs}`;
+
+const causeOf = (step: string | null, reason: string | null) =>
+  `${step}: ${reason}`.replace(/\b[0-9a-f]{7,40}\b|(?<=\/(?:regenerate|tmp)-)\w+|\d+/g, "#");
 
 let terminal = false;
 let handoff = false;
+let clearLease = false;
+let ended: Result | undefined;
 /** Set while a verification runs, so the fallback hands only its failures to the agent. */
 let verifying = false;
 /** Set when `publish` refuses hand-resolved paths without a passing review. */
@@ -396,10 +419,12 @@ await job(
         const beforePushMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
         if (!ancestor(cwd, commit, beforePushMain))
           throw new Error(`Nuko main moved away from ${commit} while verification ran.`);
-        publishAcceptance(cwd, commit, upstreamMain, ref);
+        const acceptedNight = easternNight(new Date(result.at));
+        publishAcceptance(cwd, commit, upstreamMain, ref, acceptedNight);
         atomicJson(NodePath.join(folder, "accepted.json"), {
           commit,
           upstream: { main: upstreamMain },
+          night: acceptedNight,
         });
         gitFetch(cwd, "--no-tags", "origin", refspec("main"));
         const currentMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
@@ -436,6 +461,23 @@ await job(
     result.cycle = cycle;
     const last = NodeFS.existsSync(lastFile) ? json<Result>(lastFile) : undefined;
     const done = !dryRun && last?.cycle === cycle && last.status !== "skipped";
+    const tried = NodeFS.existsSync(triesFile)
+      ? json<{ cycle: string; tries: number; last?: boolean }>(triesFile)
+      : undefined;
+    let tries = tried?.cycle === cycle ? tried.tries : 0;
+    let trying = false;
+    const resumed =
+      action === "fallback" &&
+      done &&
+      last.status === "failed" &&
+      (!values.scheduled || (tries < maxTriesPerCycle && !last.gaveUp))
+        ? last
+        : undefined;
+    const giveUp = (error: Error, needs: string) => {
+      terminal = true;
+      result.gaveUp = true;
+      return new Error(stoppedReason(tries, needs), { cause: error.cause });
+    };
     if (state && state.repo !== repo)
       throw new Error("The prepared worktree belongs to another repository.");
     const idle = () => {
@@ -530,6 +572,17 @@ await job(
       terminal = true;
       step("Check for running threads");
       idle();
+      if (action === "fallback" && !dryRun) {
+        if (values.scheduled && tries >= maxTriesPerCycle)
+          throw giveUp(new Error(), last?.cycle === cycle ? last.reason! : "See its last logs.");
+        trying = true;
+        tries += 1;
+        atomicJson(triesFile, { cycle, tries, last: isLastTry(tries) });
+        if (resumed)
+          note(
+            `Try ${tries} of ${maxTriesPerCycle}, after "${resumed.step}" failed: ${resumed.reason}`,
+          );
+      }
       // An agent can still be verifying an earlier cycle's merge; only a new catch-up replaces it.
       if (state && state.cycle !== cycle) {
         removeWorktree(repo, state.cwd);
@@ -554,10 +607,24 @@ await job(
         const previous = record?.upstream.main ?? firstAccepted.main;
         if (!ancestor(repo, previous, base) || !ancestor(repo, previous, tips.main))
           throw new Error(`Upstream main no longer includes the last accepted commit ${previous}.`);
+        if (
+          values.night !== undefined &&
+          nightAlreadyAccepted({
+            event: process.env.GITHUB_EVENT_NAME,
+            night: values.night,
+            record,
+          })
+        ) {
+          const message = `Night ${values.night} was already accepted (${record!.commit}). Nothing to merge.`;
+          note(message);
+          console.log(message);
+          return undefined;
+        }
         if (ancestor(repo, tips.main, previous)) {
           const message = `Nuko main already includes upstream main ${tips.main}. Nothing to merge.`;
           note(message);
           console.log(message);
+          clearLease = true;
           return undefined;
         }
         const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "nightly-"));
@@ -566,7 +633,7 @@ await job(
           : base;
         state = {
           cycle,
-          night: result.night,
+          night: values.night ?? easternNight(new Date(result.at)),
           repo,
           base,
           checkBase,
@@ -583,7 +650,13 @@ await job(
       result.botPaths = state.botPaths;
       result.commit = state.base;
       const conflicts = await merge(state);
-      console.log(JSON.stringify({ worktree: state.cwd, unresolved: conflicts }));
+      console.log(
+        JSON.stringify({
+          worktree: state.cwd,
+          unresolved: conflicts,
+          verified: conflicts.length === 0 && passedVerifyAsItStands(state),
+        }),
+      );
       terminal = false;
       return { prepared: state, conflicts };
     }
@@ -601,8 +674,14 @@ await job(
 
       function regenerate() {
         if (hosts.length === 0) {
-          const { vp } = toolchain(cwd);
-          for (const command of regenerateCommands) vp(command);
+          const { vp, env } = toolchain(cwd);
+          const temporary = NodeFS.mkdtempSync(NodePath.join(scratch, "tmp-"));
+          env.TMPDIR = temporary;
+          try {
+            for (const command of regenerateCommands) vp(command);
+          } finally {
+            NodeFS.rmSync(temporary, { recursive: true, force: true });
+          }
         } else {
           try {
             remoteRegenerate({
@@ -780,6 +859,17 @@ await job(
       return verdict;
     }
 
+    function passedVerifyAsItStands(prepared: Prepared) {
+      const { cwd, verdict } = prepared;
+      return (
+        verdict?.passed === true &&
+        verdict.rollbackChecked === true &&
+        verdict.regressionChecked === true &&
+        git(cwd, "rev-parse", "HEAD") === verdict.commit &&
+        git(cwd, "status", "--porcelain") === ""
+      );
+    }
+
     /** Publishes the verified merge; returns paths a newer Nuko main left unresolved. */
     async function publish(prepared: Prepared) {
       const { cwd, base, tips } = prepared;
@@ -808,6 +898,7 @@ await job(
         commit,
         base,
         upstreamMain: tips.main,
+        night: prepared.night,
         acceptance: prepared.acceptance,
         moves: prepared.mainMoves ?? 0,
         maxMoves: maxMainMoves,
@@ -828,28 +919,63 @@ await job(
       atomicJson(NodePath.join(folder, "accepted.json"), {
         commit: published.commit,
         upstream: { main: tips.main },
+        night: prepared.night,
       });
       note(`Published ${published.commit} (tree ${published.tree}).`);
       console.log(`Published ${published.commit}.`);
       return [];
     }
 
+    const cycleLaunches = () =>
+      (NodeFS.existsSync(launchFile)
+        ? json<{ launches: AgentLaunch[] }>(launchFile).launches
+        : []
+      ).filter((launch) => launch.cycle === cycle);
+
+    function agentAlreadyStoppedAt(cause: string) {
+      if (!resumed) return false;
+      const started = cycleLaunches().filter((launch) => launch.threadId && launch.cause === cause);
+      return (
+        causeOf(resumed.step, resumed.reason) === cause ||
+        started.length >= (resumed.step === stepOfAgentWithoutFailedCommand ? 2 : 1)
+      );
+    }
+
+    function handOffConflicts(conflicts: readonly string[]) {
+      const cause = `Unresolved paths: ${JSON.stringify(conflicts)}`;
+      if (agentAlreadyStoppedAt(cause))
+        throw new Error(
+          `The catch-up agent stopped without resolving ${JSON.stringify(conflicts)}`,
+        );
+      handOff(`${conflicts.length} unresolved paths`, cause);
+    }
+
     /** Starts the catch-up routine's agent for a merge only it can finish. */
-    function handOff(work: string) {
+    function handOff(work: string, cause: string) {
       terminal = true;
       step("Hand the merge to an agent");
       if (dryRun) throw new Error("The merge needs an agent, and a dry run does not start one.");
-      const launches = (
-        NodeFS.existsSync(launchFile) ? json<{ launches: AgentLaunch[] }>(launchFile).launches : []
-      ).filter((launch) => launch.cycle === cycle);
+      const launches = cycleLaunches();
       const started = launches.at(-1)?.threadId;
       const attemptFile = started && workerAttempt(started);
       const attempt =
         attemptFile && NodeFS.existsSync(attemptFile) ? json<Result>(attemptFile) : undefined;
-      const next = agentStep(launches, attempt, cycle);
-      if (!next.launch) throw next.quiet ? new Skip(next.reason) : new Error(next.reason);
-      launches.push({ cycle, at: new Date().toISOString() });
+      const next = agentStep(launches, resumed ? undefined : attempt, cycle);
+      if (!next.launch) {
+        const reason =
+          resumed && !launches.at(-1)?.error
+            ? `${launches.length} agents already worked on this cycle. The last stopped at "${resumed.step}": ${resumed.reason}`
+            : next.reason;
+        throw next.quiet ? new Skip(reason) : new Error(reason);
+      }
+      launches.push({ cycle, at: new Date().toISOString(), cause });
       atomicJson(launchFile, { launches });
+      if (resumed)
+        atomicJson(lastFile, {
+          ...resumed,
+          status: "skipped",
+          reason: `Resumed after "${resumed.step}" failed. An agent continues with ${work}.`,
+        });
       note(`Starting the catch-up routine's agent for ${work}.`);
       // The agent needs the maintenance lock this job holds, so it starts after the job ends.
       handoff = true;
@@ -864,76 +990,117 @@ await job(
     function handOffFailedCheck(error: unknown) {
       if (error instanceof Skip || !(error instanceof Error)) return false;
       const failed = result.step ?? "verification";
+      const cause = causeOf(failed, error.message);
+      const leftBlockers =
+        resumed !== undefined &&
+        unreviewed &&
+        state?.review !== undefined &&
+        state.review.fingerprint === state.verdict?.hand?.fingerprint;
+      if (leftBlockers || agentAlreadyStoppedAt(cause)) {
+        terminal = true;
+        note(`No agent started: one already stopped at this failure of "${failed}".`);
+        return false;
+      }
       // The same output a failed run records, so a check that passes for the agent keeps it.
       // The message first: a regression failure's message tells the agent what to fix.
       const log = commandLog(error);
       note(`${failed}: ${log === undefined ? error.message : `${error.message}\n${log}`}`);
-      handOff(`the failed check "${failed}"`);
+      handOff(`the failed check "${failed}"`, cause);
       return true;
     }
 
-    if (done) {
-      console.log(`This cycle's catch-up already finished (${last.status}).`);
-      return;
-    }
-    if (action === "prepare") {
-      await prepare();
-      return;
-    }
-    if (action === "fallback") {
-      result.threadId = undefined;
-      const ready = await prepare();
-      if (!ready) return;
-      const { prepared, conflicts } = ready;
-      terminal = true;
-      if (conflicts.length > 0) {
-        handOff(`${conflicts.length} unresolved paths`);
-        return;
-      }
-      try {
-        await verify(prepared);
-      } catch (error) {
-        if (handOffFailedCheck(error)) return;
-        throw error;
-      }
-    }
-    if (!state) throw new Error("Run prepare first.");
-    result.upstream = state.tips;
-    result.botPaths = state.botPaths;
-    result.commit = state.base;
-    if (action === "verify") {
-      await verify(state);
-      return;
-    }
-    if (action === "review") {
-      review(state);
-      return;
-    }
-    let conflicts: readonly string[];
-    try {
-      conflicts = await publish(state);
-    } catch (error) {
-      // Nuko main moved during verification and verifying the newer merge failed, or the agent's
-      // hand resolutions from earlier in the cycle still need their Codex review.
-      if (action === "fallback" && (verifying || unreviewed) && handOffFailedCheck(error)) return;
-      throw error;
-    }
-    if (conflicts.length > 0) {
-      if (action === "fallback") {
-        handOff(`${conflicts.length} unresolved paths`);
-        return;
-      }
-      throw new Error(
-        `Nuko main moved, and merging it left unresolved paths in ${state.cwd}: ${JSON.stringify(conflicts)}. Resolve them, then run verify and publish.`,
+    if (done && !resumed) {
+      throw new Skip(
+        last.status === "failed"
+          ? `This cycle's catch-up already finished (failed at "${last.step}"): ${last.reason}`
+          : `This cycle's catch-up already finished (${last.status}).`,
       );
     }
-    removeWorktree(repo, state.cwd);
-    NodeFS.rmSync(state.scratch, { recursive: true, force: true });
-    NodeFS.unlinkSync(stateFile);
+    const agentWork = !dryRun && ["prepare", "verify", "review", "publish"].includes(action);
+    const stopLeaseRenewal = agentWork ? beginCatchUpLease(root, cycle, action) : undefined;
+    try {
+      if (action === "prepare") {
+        await prepare();
+        return;
+      }
+      if (action === "fallback") {
+        result.threadId = undefined;
+        const ready = await prepare();
+        if (!ready) return;
+        const { prepared, conflicts } = ready;
+        terminal = true;
+        if (conflicts.length > 0) {
+          handOffConflicts(conflicts);
+          return;
+        }
+        if (passedVerifyAsItStands(prepared)) note("The merge already passed verify.");
+        else {
+          try {
+            await verify(prepared);
+          } catch (error) {
+            if (handOffFailedCheck(error)) return;
+            throw error;
+          }
+        }
+      }
+      if (!state) throw new Error("Run prepare first.");
+      result.upstream = state.tips;
+      result.botPaths = state.botPaths;
+      result.commit = state.base;
+      if (action === "verify") {
+        await verify(state);
+        return;
+      }
+      if (action === "review") {
+        review(state);
+        return;
+      }
+      let conflicts: readonly string[];
+      try {
+        conflicts = await publish(state);
+      } catch (error) {
+        // Nuko main moved during verification and verifying the newer merge failed, or the agent's
+        // hand resolutions from earlier in the cycle still need their Codex review.
+        if (action === "fallback" && (verifying || unreviewed) && handOffFailedCheck(error)) return;
+        throw error;
+      }
+      if (conflicts.length > 0) {
+        if (action === "fallback") {
+          handOffConflicts(conflicts);
+          return;
+        }
+        throw new Error(
+          `Nuko main moved, and merging it left unresolved paths in ${state.cwd}: ${JSON.stringify(conflicts)}. Resolve them, then run verify and publish.`,
+        );
+      }
+      clearLease = true;
+      removeWorktree(repo, state.cwd);
+      NodeFS.rmSync(state.scratch, { recursive: true, force: true });
+      NodeFS.unlinkSync(stateFile);
+    } catch (error) {
+      const noTimerRunLeft =
+        (tried?.cycle === cycle && tried.last === true) || afterLastTimerStart();
+      if (agentWork && terminal && !(error instanceof Skip) && noTimerRunLeft) result.gaveUp = true;
+      if (!trying || !isLastTry(tries) || !(error instanceof Error)) throw error;
+      const known = error.constructor === Error || error instanceof Skip;
+      throw giveUp(error, known ? error.message : "See the last recorded step.");
+    } finally {
+      stopLeaseRenewal?.();
+      if (agentWork) endCatchUpLease(root, cycle, action, clearLease);
+    }
   },
   {
+    lockWaitMs,
+    beforeLock: () => {
+      const now = new Date();
+      const minutes = now.getHours() * 60 + now.getMinutes();
+      if (values.scheduled && (minutes < 60 || minutes > hourOfLastTimerStart * 60 + 10))
+        throw new Skip("The timer only runs the catch-up from 1:00 to 7:00 AM.");
+      if (action === "fallback") assertCatchUpLeaseIdle(root);
+    },
     record: (result) => terminal && !dryRun && result.status !== "skipped",
     observe: (result) => {
+      ended = result;
       if (action === "accept") {
         // An on-demand accept exits non-zero when skipped (e.g., lock held) so callers do not
         // mistake a skipped run for an accepted commit, and never touches routine cycle state.
@@ -945,6 +1112,8 @@ await job(
       // A run refused the maintenance lock ends before its task sets these.
       if (action !== "fallback") result.threadId ??= threadId;
       result.cycle ??= catchUpCycle(new Date(result.at));
+      if (action === "fallback" && !dryRun && result.status === "skipped")
+        atomicJson(lastSkipFile, result);
       if (
         !dryRun &&
         result.threadId &&
@@ -977,6 +1146,18 @@ if (handoff) {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     settle({ error: reason });
+    const { tries } = json<{ tries: number }>(triesFile);
+    if (ended && isLastTry(tries)) {
+      const failure: Result = {
+        ...ended,
+        status: "failed",
+        step: "Hand the merge to an agent",
+        reason: stoppedReason(tries, `the catch-up routine's agent could not start: ${reason}`),
+        gaveUp: true,
+      };
+      atomicJson(lastFile, failure);
+      recordFailure(root, "catch-up", failure);
+    }
     console.error(`Could not start the catch-up agent: ${reason}`);
     process.exitCode = 1;
   }

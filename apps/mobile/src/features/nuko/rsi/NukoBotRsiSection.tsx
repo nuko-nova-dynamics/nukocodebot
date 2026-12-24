@@ -46,6 +46,7 @@ import { cn } from "../../../lib/cn";
 import { useEnvironmentQuery } from "../../../state/query";
 import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { useAnswerGuard } from "../useAnswerGuard";
 import { NukoUsageReviewSheet } from "./NukoUsageReviewSheet";
 import { rsiEnvironment } from "./state";
 
@@ -418,7 +419,7 @@ export function NukoBotRsiSection(props: {
       busyDecisions[item.id] !== undefined ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
     ) {
-      return;
+      return false;
     }
     setBusyDecisions((prev) => ({ ...prev, [item.id]: decision }));
     const result = await decideImprovement({
@@ -437,6 +438,7 @@ export function NukoBotRsiSection(props: {
           ? gt`Could not reject improvement`
           : gt`Could not roll back improvement`;
     alertOnFailure(title, result);
+    return result;
   };
 
   const confirmRollback = (item: RsiImprovement) => {
@@ -603,8 +605,8 @@ export function NukoBotRsiSection(props: {
               first={index === 0}
               canOperate={canOperate}
               busyAction={busyDecisions[item.id]}
-              onApprove={() => void handleDecide(item, "approve")}
-              onReject={() => void handleDecide(item, "reject")}
+              onApprove={() => handleDecide(item, "approve")}
+              onReject={() => handleDecide(item, "reject")}
             />
           ))}
         </ListSection>
@@ -716,11 +718,12 @@ function PendingApprovalRow(props: {
   readonly first: boolean;
   readonly canOperate: boolean;
   readonly busyAction: "approve" | "reject" | "rollback" | undefined;
-  readonly onApprove: () => void;
-  readonly onReject: () => void;
+  readonly onApprove: () => Promise<unknown>;
+  readonly onReject: () => Promise<unknown>;
 }) {
   const gt = useGT();
   const { item } = props;
+  const guard = useAnswerGuard(item.id);
   const scoreRange =
     item.baselineScore !== null && item.candidateScore !== null
       ? `${formatRsiPercent(item.baselineScore)} -> ${formatRsiPercent(item.candidateScore)}`
@@ -768,7 +771,7 @@ function PendingApprovalRow(props: {
           {item.verifierNotes}
         </Text>
       )}
-      <View className="flex-row flex-wrap items-center gap-2 pt-1">
+      <View className={cn("flex-row flex-wrap items-center gap-2 pt-1", guard.dimmed)}>
         <Button
           size="compact"
           tone="primary"
@@ -776,7 +779,8 @@ function PendingApprovalRow(props: {
           accessibilityLabel={gt`Approve ${{ title: item.title }}`}
           disabled={!props.canOperate || props.busyAction !== undefined}
           loading={props.busyAction === "approve"}
-          onPress={props.onApprove}
+          accessibilityHint={guard.hint}
+          onPress={() => guard.press(props.onApprove)}
         />
         <Button
           size="compact"
@@ -785,7 +789,8 @@ function PendingApprovalRow(props: {
           accessibilityLabel={gt`Reject ${{ title: item.title }}`}
           disabled={!props.canOperate || props.busyAction !== undefined}
           loading={props.busyAction === "reject"}
-          onPress={props.onReject}
+          accessibilityHint={guard.hint}
+          onPress={() => guard.press(props.onReject)}
         />
       </View>
     </View>

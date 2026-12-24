@@ -23,7 +23,8 @@ import * as AcpSchema from "./schema.ts";
 import * as AcpSchemaV1 from "./_generated/schema-v1.gen.ts";
 import { CLIENT_METHODS } from "./_generated/meta.gen.ts";
 import * as AcpError from "./errors.ts";
-import { isolateNotificationHandler } from "./_internal/shared.ts";
+import { groupV2SessionUpdateVariants, isolateNotificationHandler } from "./_internal/shared.ts";
+import { acknowledgedWrite } from "./_internal/writeCallback.ts"; // nuko:
 const isAcpError = Schema.is(AcpError.AcpError);
 
 export interface AcpProtocolLogEvent {
@@ -179,10 +180,12 @@ const backgroundSnapshot = Schema.optionalKey(
     ),
   ),
 );
-const decodeSessionUpdate = Schema.decodeUnknownEffect(
-  Schema.Union([
+// Agent-specific shapes the generated schemas reject, tried before them for these update kinds.
+const sessionUpdateExtensions = [
+  {
     // Claude ACP v2 reports prompt failures on idle; alpha.3 omits that field.
-    Schema.Struct({
+    kinds: ["state_update"],
+    schema: Schema.Struct({
       ...AcpSchema.UpdateSessionNotification.fields,
       update: Schema.Struct({
         sessionUpdate: Schema.Literal("state_update"),
@@ -194,7 +197,10 @@ const decodeSessionUpdate = Schema.decodeUnknownEffect(
         _meta: AcpSchema.UpdateSessionNotification.fields._meta,
       }),
     }),
-    Schema.Struct({
+  },
+  {
+    kinds: ["state_update"],
+    schema: Schema.Struct({
       ...AcpSchema.UpdateSessionNotification.fields,
       update: Schema.Struct({
         sessionUpdate: Schema.Literal("state_update"),
@@ -203,8 +209,11 @@ const decodeSessionUpdate = Schema.decodeUnknownEffect(
         _meta: AcpSchema.UpdateSessionNotification.fields._meta,
       }),
     }),
+  },
+  {
     // fx reports command cancellation outside ACP's standard tool fields.
-    Schema.Struct({
+    kinds: ["tool_call", "tool_call_update"],
+    schema: Schema.Struct({
       ...AcpSchemaV1.SessionNotification.fields,
       update: Schema.Struct({
         ...AcpSchemaV1.ToolCallUpdate.fields,
@@ -212,10 +221,66 @@ const decodeSessionUpdate = Schema.decodeUnknownEffect(
         command_result: Schema.Json,
       }),
     }),
-    AcpSchema.UpdateSessionNotification,
-    AcpSchemaV1.SessionNotification,
-  ]),
+  },
+];
+const sessionUpdateUnion = Schema.Union([
+  ...sessionUpdateExtensions.map((extension) => extension.schema),
+  AcpSchema.UpdateSessionNotification,
+  AcpSchemaV1.SessionNotification,
+]);
+type DecodeSessionUpdate = (
+  payload: unknown,
+) => Effect.Effect<typeof sessionUpdateUnion.Type, Schema.SchemaError>;
+const decodeSessionUpdateFully: DecodeSessionUpdate =
+  Schema.decodeUnknownEffect(sessionUpdateUnion);
+
+// Effect's union narrows only on top-level literals, so every streamed chunk used to fail each
+// member before it. Each kind gets the union of only the members that can accept it, in the same
+// order. A v2 variant accepts only its own literal and the generated catch-all rejects every known one.
+const v2SessionUpdateVariants = groupV2SessionUpdateVariants();
+const makeSessionUpdateKindDecoder = (kind: string | undefined): DecodeSessionUpdate => {
+  const v2Variants =
+    (kind === undefined ? undefined : v2SessionUpdateVariants.byKind.get(kind)) ??
+    v2SessionUpdateVariants.catchAll;
+  const decode = Schema.decodeUnknownExit(
+    Schema.Union([
+      ...sessionUpdateExtensions
+        .filter((extension) => kind !== undefined && extension.kinds.includes(kind))
+        .map((extension) => extension.schema),
+      Schema.Struct({
+        ...AcpSchema.UpdateSessionNotification.fields,
+        update: Schema.Union(
+          v2Variants.map((variant) => Schema.make<Schema.Codec<unknown>>(variant)),
+        ),
+      }),
+      AcpSchemaV1.SessionNotification,
+    ]),
+  ) as (payload: unknown) => Exit.Exit<typeof sessionUpdateUnion.Type, Schema.SchemaError>;
+  // A narrowed union reports fewer alternatives; failures keep the full union's error.
+  return (payload) => {
+    const decoded = decode(payload);
+    return Exit.isSuccess(decoded) ? decoded : decodeSessionUpdateFully(payload);
+  };
+};
+const sessionUpdateKindDecoders = new Map(
+  [
+    ...v2SessionUpdateVariants.byKind.keys(),
+    ...sessionUpdateExtensions.flatMap((extension) => extension.kinds),
+  ].map((kind) => [kind, makeSessionUpdateKindDecoder(kind)]),
 );
+const decodeCustomSessionUpdate = makeSessionUpdateKindDecoder(undefined);
+const decodeSessionUpdate: DecodeSessionUpdate = (payload) => {
+  const update =
+    typeof payload === "object" && payload !== null && "update" in payload
+      ? payload.update
+      : undefined;
+  const kind =
+    typeof update === "object" && update !== null && "sessionUpdate" in update
+      ? update.sessionUpdate
+      : undefined;
+  if (typeof kind !== "string") return decodeSessionUpdateFully(payload);
+  return (sessionUpdateKindDecoders.get(kind) ?? decodeCustomSessionUpdate)(payload);
+};
 const decodeElicitationComplete = Schema.decodeUnknownEffect(
   AcpSchema.CompleteElicitationNotification,
 );
@@ -491,7 +556,16 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         yield* Deferred.succeed(queued, undefined);
       }
       if (acknowledgement !== undefined) {
-        yield* Deferred.await(acknowledgement);
+        yield* Deferred.await(acknowledgement).pipe(
+          Effect.ensuring(
+            // nuko: the waiter forgets its acknowledgement once the write callback settled it
+            Ref.update(outgoingWriterState, (state) => {
+              const updated = new Set(state.outstandingAcknowledgements);
+              updated.delete(acknowledgement);
+              return { ...state, outstandingAcknowledgements: updated };
+            }),
+          ),
+        );
       }
       if (message._tag === "Exit" && options.onOutgoingResponse !== undefined) {
         yield* options.onOutgoingResponse(acpRequestIdentity(message.requestId));
@@ -592,29 +666,45 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       Effect.timeoutOption("250 millis"),
       Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
       Effect.map((exit) => Option.getOrElse(Option.filter(exit, accept), () => error)), // nuko:
+      Effect.catchDefect(() => Effect.succeed(error)),
     );
   });
 
-  const handleTermination = (classify: Effect.Effect<AcpError.AcpError>) =>
-    Ref.modify(terminationHandled, (handled) => {
-      if (handled) {
-        return [Effect.void, true] as const;
-      }
-      return [
-        Effect.gen(function* () {
-          yield* Queue.offer(disconnects, 0);
-          yield* Queue.end(rawNotifications);
-          const error = yield* classify;
-          yield* Deferred.fail(terminationFailure, error);
-          yield* failAllExtPending(error);
-          yield* emitClientProtocolError(error);
-          if (options.onTermination) {
-            yield* options.onTermination(error);
-          }
-        }),
-        true,
-      ] as const;
-    }).pipe(Effect.flatten);
+  const handleTermination = (
+    fallback: AcpError.AcpError,
+    classify: Effect.Effect<AcpError.AcpError> = preferProcessExit(fallback),
+  ) =>
+    Effect.uninterruptibleMask((restore) =>
+      Ref.modify(terminationHandled, (handled) => {
+        if (handled) {
+          return [Effect.void, true] as const;
+        }
+        return [
+          Effect.gen(function* () {
+            yield* Queue.offer(disconnects, 0);
+            yield* Queue.end(rawNotifications);
+            const classified = yield* Effect.exit(restore(classify));
+            const error = Exit.isSuccess(classified) ? classified.value : fallback;
+            yield* Deferred.fail(terminationFailure, error);
+            yield* failAllExtPending(error);
+            yield* emitClientProtocolError(error);
+            const interrupted =
+              Exit.isFailure(classified) && Cause.hasInterruptsOnly(classified.cause);
+            if (options.onTermination) {
+              if (interrupted) {
+                yield* Effect.forkDetach(options.onTermination(error));
+              } else {
+                yield* restore(options.onTermination(error));
+              }
+            }
+            if (interrupted) {
+              return yield* Effect.failCause(classified.cause);
+            }
+          }),
+          true,
+        ] as const;
+      }).pipe(Effect.flatten),
+    );
 
   const respondWithSuccess = (requestId: AcpError.AcpRequestId, value: unknown) =>
     offerOutgoing({
@@ -924,13 +1014,13 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
             });
         // A failed read may be the exit's echo; an ACP error or a defect is the cause itself.
         return handleTermination(
+          normalized,
           Option.isSome(failure) && !isAcpError(failure.value)
             ? preferProcessExit(normalized)
             : Effect.succeed(normalized),
         );
       },
-      onSuccess: () =>
-        handleTermination(preferProcessExit(new AcpError.AcpInputStreamEndedError({}))),
+      onSuccess: () => handleTermination(new AcpError.AcpInputStreamEndedError({})),
     }),
     Effect.forkScoped,
   );
@@ -976,20 +1066,29 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       ),
       Effect.asVoid,
     );
-  const acknowledgeOutgoingWrite = (acknowledgement: Deferred.Deferred<void, AcpError.AcpError>) =>
-    Ref.update(outgoingWriterState, (state) => {
-      const updated = new Set(state.outstandingAcknowledgements);
-      updated.delete(acknowledgement);
-      return { ...state, outstandingAcknowledgements: updated };
-    }).pipe(Effect.andThen(Deferred.succeed(acknowledgement, undefined)), Effect.asVoid);
   yield* Stream.fromQueue(outgoing).pipe(
-    Stream.flatMap((write) => {
+    Stream.flatMap((write): Stream.Stream<string | Uint8Array> => {
       const acknowledgement = write.acknowledgement;
-      const completion =
-        acknowledgement === undefined
-          ? Stream.empty
-          : Stream.fromEffect(acknowledgeOutgoingWrite(acknowledgement)).pipe(Stream.drain);
-      return Stream.make(write.payload).pipe(Stream.concat(completion));
+      // nuko: a response is acknowledged by its write callback, not by the sink taking it.
+      return acknowledgement === undefined
+        ? Stream.make(write.payload)
+        : acknowledgedWrite(
+            typeof write.payload === "string"
+              ? new TextEncoder().encode(write.payload)
+              : write.payload,
+            (error) =>
+              Deferred.doneUnsafe(
+                acknowledgement,
+                error === undefined
+                  ? Exit.void
+                  : Exit.fail(
+                      new AcpError.AcpTransportError({
+                        detail: "Failed to write an outgoing ACP message",
+                        cause: error,
+                      }),
+                    ),
+              ),
+          );
     }),
     Stream.run(options.stdio.stdout()),
     Effect.onExit((exit) =>
@@ -1008,6 +1107,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
                 : // An agent that exits before reading stdin fails the first write with EPIPE.
                   // Keep the write error unless an exit was actually observed.
                   handleTermination(
+                    error,
                     preferProcessExit(error, (exit) => exit._tag === "AcpProcessExitedError"), // nuko:
                   ),
             ),
@@ -1023,9 +1123,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
                       detail: "ACP output writer ended before the protocol closed",
                       cause: "Output writer ended",
                     });
-                    return failOutgoingWrites(error).pipe(
-                      Effect.andThen(handleTermination(preferProcessExit(error))),
-                    );
+                    return failOutgoingWrites(error).pipe(Effect.andThen(handleTermination(error)));
                   })();
               return handled.pipe(
                 Effect.andThen(
@@ -1152,18 +1250,19 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       (current) => [current, current + 1] as const,
     );
     const deferred = yield* Deferred.make<unknown, AcpError.AcpError>();
-    yield* Ref.update(extPending, (pending) =>
-      new Map(pending).set(acpRequestIdentity(requestId), { deferred, method }),
-    );
-    yield* offerOutgoing({
-      _tag: "Request",
-      id: requestId,
-      tag: method,
-      payload,
-      headers: [],
-    }).pipe(Effect.tapError(() => removeExtPending(requestId)));
-    return yield* Deferred.await(deferred).pipe(
-      Effect.onInterrupt(() => removeExtPending(requestId)),
+    return yield* Effect.acquireUseRelease(
+      Ref.update(extPending, (pending) =>
+        new Map(pending).set(acpRequestIdentity(requestId), { deferred, method }),
+      ),
+      () =>
+        offerOutgoing({
+          _tag: "Request",
+          id: requestId,
+          tag: method,
+          payload,
+          headers: [],
+        }).pipe(Effect.andThen(Deferred.await(deferred))),
+      () => removeExtPending(requestId),
     );
   });
 

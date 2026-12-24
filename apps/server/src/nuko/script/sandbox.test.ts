@@ -7,6 +7,8 @@ import * as NodePerfHooks from "node:perf_hooks";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
 import {
   cgroupHeadroomBytes,
   runScript,
@@ -14,6 +16,7 @@ import {
   ScriptHostFailure,
   type ScriptOutcome,
   type ScriptRunInput,
+  workerAddressSpaceBytes,
 } from "./sandbox.ts";
 
 /** Runs a program while measuring how long the server's own event loop was ever blocked. */
@@ -205,6 +208,84 @@ describe("NukoScript sandbox", () => {
         assert.strictEqual(resumed._tag, "Returned");
         if (resumed._tag === "Returned")
           assert.deepStrictEqual(resumed.value, { status: "completed", state: { before: true } });
+      }),
+  );
+
+  it("leaves a worker room above its runtime's mapped memory", () => {
+    const baseline = 2_400_000_000;
+    const maxRss = 192 * 1024 * 1024;
+    assert.isAbove(workerAddressSpaceBytes(baseline, maxRss), baseline + maxRss);
+  });
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "runs a program only after the worker's memory limit is applied",
+    () =>
+      Effect.gen(function* () {
+        const order: Array<string> = [];
+        let appliedLimit = 0;
+        const outcome = yield* runScript(
+          {
+            code: "await nuko.reached(); return 'ok'",
+            functions: [
+              {
+                name: "nuko.reached",
+                handle: () =>
+                  Effect.sync(() => {
+                    order.push("program");
+                    return true;
+                  }),
+              },
+            ],
+            state: null,
+          },
+          {
+            applyAddressSpaceLimit: (_command, pid, addressSpaceBytes) =>
+              Effect.sync(() => {
+                assert.isAbove(pid, 0);
+                order.push("limit");
+                appliedLimit = addressSpaceBytes;
+                return true;
+              }),
+          },
+        );
+        assert.strictEqual(outcome._tag, "Returned");
+        assert.deepStrictEqual(order, ["limit", "program"]);
+        assert.isAbove(appliedLimit, 0);
+      }),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "reports unavailable and never runs the program when the memory limit cannot be applied",
+    () =>
+      Effect.gen(function* () {
+        let programRan = false;
+        let limitAttempts = 0;
+        const outcome = yield* runScript(
+          {
+            code: "await nuko.reached(); return 'ok'",
+            functions: [
+              {
+                name: "nuko.reached",
+                handle: () =>
+                  Effect.sync(() => {
+                    programRan = true;
+                    return true;
+                  }),
+              },
+            ],
+            state: null,
+          },
+          {
+            applyAddressSpaceLimit: () =>
+              Effect.sync(() => {
+                limitAttempts += 1;
+                return false;
+              }),
+          },
+        );
+        assert.strictEqual(failedKind(outcome), "unavailable");
+        assert.strictEqual(limitAttempts, 1);
+        assert.isFalse(programRan);
       }),
   );
 

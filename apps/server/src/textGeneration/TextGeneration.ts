@@ -175,7 +175,7 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
-  return TextGeneration.of({
+  const service = {
     generateStandbySummary: standbyTextGenerator(registry, installationGate, textGenerators), // nuko:
     generateDayReview: dayReviewTextGenerator(registry, installationGate, textGenerators), // nuko:
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
@@ -244,7 +244,8 @@ export const make = Effect.gen(function* () {
           }),
       );
     }),
-  });
+  } satisfies Required<ProviderTextGeneration>; // nuko: an operation dropped here is a type error
+  return TextGeneration.of(service);
 });
 
 export const layer = Layer.effect(TextGeneration, make).pipe(

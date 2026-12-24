@@ -124,6 +124,7 @@ describe("t3_bot_create", () => {
       assert.isUndefined(orchestration.threads.get(plain.threadId)?.botConfig?.homeProject);
       // Alex gave the name, so the new Bot keeps it.
       assert.strictEqual(orchestration.threads.get(plain.threadId)?.botConfig?.named, true);
+      assert.strictEqual(orchestration.threads.get(plain.threadId)?.botConfig?.reportsTo, chiefId);
       const refused = yield* Effect.flip(create("project:gone"));
       assert.include(refused.message, "No project project:gone");
     }).pipe(

@@ -49,6 +49,8 @@ const makePushLayer = (tracker: ReturnType<typeof createDesktopPresenceTracker>)
       setDesktopPresence: (viewerId, input) =>
         Effect.sync(() => tracker.set(viewerId, input, 1_000)),
       clearDesktopPresence: (viewerId) => Effect.sync(() => tracker.clear(viewerId)),
+      sendUrgent: () => Effect.die("unused"),
+      pagingBroken: () => Effect.void,
       changes: Stream.empty,
     }),
   );

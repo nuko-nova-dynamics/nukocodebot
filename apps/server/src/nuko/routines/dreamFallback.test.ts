@@ -88,6 +88,10 @@ describe("nightly dream fallback", () => {
     assert.deepStrictEqual(decide(), flashLow);
   });
 
+  it("never sends a prompt the safety filter stopped to the fallback model", () => {
+    assert.isNull(decide({ safetyStopped: true }));
+  });
+
   it("skips completed and interrupted runs and the retry itself", () => {
     assert.isNull(decide({ failedRun: { ...failedRun, status: "completed" } }));
     assert.isNull(decide({ failedRun: { ...failedRun, status: "interrupted" } }));

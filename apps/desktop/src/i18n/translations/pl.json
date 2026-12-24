@@ -1,21 +1,11 @@
 {
   "eb7a98801da6a8d7": "Ten katalog domowy T3 jest niedostępny",
   "a296e790f9a214aa": ["Przełączyć na ", ["requestedApp"], "?"],
-  "0ce4afa127b42905": [
-    "Przełączenie zamknie ",
-    ["runningApp"],
-    ". Polecenia w lokalnych terminalach zostaną zatrzymane, a uruchomieni agenci mogą zostać przerwani."
-  ],
+  "0ce4afa127b42905": ["Przełączenie zamknie ", ["runningApp"], ". Polecenia w lokalnych terminalach zostaną zatrzymane, a uruchomieni agenci mogą zostać przerwani."],
   "ca6445ddae9080f7": ["Przełącz na ", ["requestedApp"]],
   "a1f25b9eb19f653d": ["Nie można przełączyć na ", ["requestedApp"]],
   "e596d72661bcd5cc": "Sprawdź, czy aplikacja jest nadal zainstalowana i czy masz uprawnienia do jej otwarcia.",
-  "bc6141a0927f0417": [
-    "Po tym komunikacie nastąpi zamknięcie ",
-    ["runningApp"],
-    ". Aby kontynuować, otwórz ",
-    ["requestedApp"],
-    " samodzielnie."
-  ],
+  "bc6141a0927f0417": ["Po tym komunikacie nastąpi zamknięcie ", ["runningApp"], ". Aby kontynuować, otwórz ", ["requestedApp"], " samodzielnie."],
   "be9c862bf6362cf6": "Podaj pełną ścieżkę do folderu kompilacji z plikiem index.html.",
   "2fcf62b16083c240": "Nie udało się zapisać wyboru interfejsu",
   "e65bbe9fcd576a10": "OK",
@@ -83,17 +73,7 @@
   "2a756fa33474e953": "Uruchom ponownie",
   "ff98238d55935e08": "Nie udało się sprawdzić aktualizacji",
   "fd5639b545281ae6": "Nie można sprawdzić aktualizacji.",
-  "e370358afa225f8f": [
-    "Ta kompilacja ",
-    ["build"],
-    " nie może samodzielnie zaktualizować się z kanału ",
-    ["saved"],
-    ". Przełącz kanał aktualizacji z powrotem na ",
-    ["build"],
-    " albo użyj opcji Przejrzyj obok ustawienia Kanał aktualizacji, aby ponowić przełączenie na ",
-    ["saved"],
-    "."
-  ],
+  "e370358afa225f8f": ["Ta kompilacja ", ["build"], " nie może samodzielnie zaktualizować się z kanału ", ["saved"], ". Przełącz kanał aktualizacji z powrotem na ", ["build"], " albo użyj opcji Przejrzyj obok ustawienia Kanał aktualizacji, aby ponowić przełączenie na ", ["saved"], "."],
   "1f5f812f6dfbddce": "Wystąpił nieznany błąd. Spróbuj ponownie później.",
   "21f3082feec7a4a3": "Aktualizacje niedostępne",
   "f50c240922fc42a6": "Automatyczne aktualizacje są obecnie niedostępne.",
@@ -163,21 +143,12 @@
   "9836bb67559ddebc": "Otwórz stronę pobierania",
   "7318f81c2e3778f8": "Nie udało się uruchomić Nuko",
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
-  "bf2b26aeee1552f1": [
-    "Version ",
-    ["version"],
-    " started correctly on this computer. Download it and install it to go back."
-  ],
+  "bf2b26aeee1552f1": ["Version ", ["version"], " started correctly on this computer. Download it and install it to go back."],
   "518893f91e445430": ["Download ", ["version"]],
   "c820db6953d5a7a0": "W tym prywatnym kanale aktualizacji nie ma zweryfikowanego pakietu do odzyskiwania.",
   "b361e713c066dfcd": "Dla tej instalacji nie ma zweryfikowanego pliku do pobrania w celu odzyskania.",
   "fdbbcfc567834af1": "Zarządzana zasada Twojej organizacji zablokowała uruchomienie Nuko. Przekaż poniższe szczegóły administratorowi IT.",
-  "a46ebca2afed4d46": [
-    "Wersja ",
-    ["version"],
-    ". Nuko spróbuje ponownie w tle. Dzienniki: ",
-    ["logDir"]
-  ],
+  "a46ebca2afed4d46": ["Wersja ", ["version"], ". Nuko spróbuje ponownie w tle. Dzienniki: ", ["logDir"]],
   "8f3deb4fc7eac029": "Nie udało się uruchomić Nuko",
   "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "754f62e6118fd8ca": "Przy tym uruchomieniu Nuko użyje backendu Windows i spróbuje ponownie z WSL przy następnym starcie aplikacji.",
@@ -188,26 +159,8 @@
     ["flag"],
     "` to each command. Then reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
-  "294981b489d65041": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ", version ",
-    ["version"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
-  "b9a0b61433fdea27": [
-    "The Nuko background service is using this T3 home (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    "). Stop it with `",
-    ["command"],
-    "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."
-  ],
+  "294981b489d65041": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "b9a0b61433fdea27": ["The Nuko background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen Nuko. You can also set a separate T3CODE_HOME and pair with the running server."],
   "772adc9c73e53c6c": [
     "Inny serwer Nuko (na przykład `t3 serve` albo serwer uruchomiony przez SSH) korzysta z tego katalogu domowego T3 (PID ",
     ["pid"],

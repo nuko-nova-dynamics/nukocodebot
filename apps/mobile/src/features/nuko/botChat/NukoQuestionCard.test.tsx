@@ -1,3 +1,4 @@
+import { noteAnswer, resetAnswerGuardForTests } from "@t3tools/client-runtime/nuko/answer-guard";
 import {
   EnvironmentId,
   ThreadId,
@@ -108,14 +109,37 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+vi.mock("../../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "light" }),
+}));
+vi.mock("../layout/nukoLayout", () => ({ useNukoLayout: () => ({ layout: "classic" }) }));
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ width: 320, height: 600, fontScale: 1 }),
-  View: (p: { children?: ReactNode }) => <div>{p.children}</div>,
+  View: (p: {
+    children?: ReactNode;
+    className?: string;
+    accessible?: boolean;
+    accessibilityLabel?: string;
+    accessibilityElementsHidden?: boolean;
+    importantForAccessibility?: string;
+  }) => (
+    <div
+      className={p.className}
+      data-accessible={p.accessible ? "true" : undefined}
+      aria-label={p.accessibilityLabel}
+      aria-hidden={p.accessibilityElementsHidden ? "true" : undefined}
+      data-important-for-accessibility={p.importantForAccessibility}
+    >
+      {p.children}
+    </div>
+  ),
   ScrollView: (p: { children?: ReactNode }) => <div>{p.children}</div>,
   Pressable: (p: {
     children?: ReactNode;
     accessibilityLabel?: string;
+    accessibilityHint?: string;
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean };
     disabled?: boolean;
@@ -126,6 +150,7 @@ vi.mock("react-native", () => ({
       role={p.accessibilityRole === "checkbox" ? "checkbox" : undefined}
       aria-checked={p.accessibilityState?.checked}
       aria-label={p.accessibilityLabel}
+      aria-description={p.accessibilityHint}
       disabled={p.disabled}
       onClick={p.onPress}
     >
@@ -135,6 +160,8 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({
   default: { View: (p: { children?: ReactNode }) => <div>{p.children}</div> },
+  ReduceMotion: { System: "system" },
+  ZoomIn: { duration: () => ({ reduceMotion: () => undefined }) },
   useAnimatedStyle: () => ({}),
   useDerivedValue: () => ({ value: 0 }),
   useSharedValue: <T,>(initial: T) => ({ value: initial, set: () => {} }),
@@ -200,7 +227,9 @@ vi.mock("../../../lib/atomic-file", () => ({
   writeFileAtomically: async (_f: unknown, t: string) => mocks.setDocument(t),
 }));
 vi.mock("../../../components/ui/AppText", () => ({
-  AppText: (p: { children?: ReactNode }) => <span>{p.children}</span>,
+  AppText: (p: { children?: ReactNode; className?: string }) => (
+    <span className={p.className}>{p.children}</span>
+  ),
 }));
 vi.mock("gt-react-native", async (orig) => {
   const gt = await orig<typeof import("gt-react-native")>();
@@ -326,6 +355,7 @@ function mountComposer(threadId: ThreadId, options?: { readonly renderCards?: bo
 }
 
 afterEach(() => {
+  resetAnswerGuardForTests();
   mocks.answers.length = 0;
   mocks.dismissals.length = 0;
   mocks.resetAnswerHandler();
@@ -828,6 +858,111 @@ describe("Multiple-choice cards on mobile", () => {
       ).toEqual(["card-draft-stranded", "card-draft-feed"]);
       // No lettered option rows or "Something else" for a draft.
       expect(container.textContent).not.toContain("Something else");
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("A question while another request was just answered", () => {
+  it("can be read in full, says why it waits, and takes its answer on a later tap", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const threadId = ThreadId.make("bot-mobile-sleeping");
+    mocks.setLiveState({
+      threadId,
+      proposals: [],
+      saves: [],
+      questions: [
+        { ...makeCard("card-z", "Ship tonight?", "2026-12-04T01:00:00.000Z"), unanchored: true },
+      ],
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <NukoComposerQuestionCards
+              environmentId={envId}
+              botThreadId={threadId}
+              maxHeight={{ value: 400 } as never}
+            />
+          </RegistryContext.Provider>,
+        ),
+      );
+      const yes = () => container.querySelector<HTMLButtonElement>('[aria-label="Yes"]')!;
+      const hint = () => yes().getAttribute("aria-description");
+      const before = yes();
+      expect(hint()).toBeNull();
+      act(() => noteAnswer("another-request", Promise.resolve(true)));
+      expect(container.textContent).toContain("Ship tonight?");
+      expect(yes().closest("[aria-hidden]")).toBeNull();
+      expect(hint()).toContain("You just answered another request");
+      act(() => yes().click());
+      act(() => yes().click());
+      expect(mocks.answers).toEqual([]);
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(yes()).toBe(before);
+      expect(hint()).toBeNull();
+      await act(async () => yes().click());
+      expect(mocks.answers).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Large-text question options on mobile", () => {
+  it("grows option letter boxes with the letter and draws a tick over a hidden letter", async () => {
+    const threadId = ThreadId.make("bot-mobile-option-letter-boxes");
+    const features: NukoBotQuestion = {
+      ...makeCard(
+        "card-letter-boxes",
+        "Which features should the film show?",
+        "2026-12-04T01:00:00.000Z",
+      ),
+      options: ["Chat", "Cards", "Routines", "Memory", "Workers", "Phone"].map((label) => ({
+        label,
+      })),
+      multiSelect: true,
+      unanchored: true,
+    };
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [features] });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <NukoComposerQuestionCards
+            environmentId={envId}
+            botThreadId={threadId}
+            maxHeight={{ value: 400 } as never}
+          />
+        </RegistryContext.Provider>,
+      ),
+    );
+    try {
+      const letter = (value: string) =>
+        [...container.querySelectorAll("span")].find((span) => span.textContent === value)!;
+      const letterBox = (value: string) => letter(value).parentElement!;
+      expect(letter("A").textContent).toBe("A");
+      expect(letterBox("A").className).toContain("min-h-6");
+      expect(letterBox("A").className).toContain("min-w-6");
+      expect(letterBox("A").className).toContain("px-1");
+      expect(letterBox("A").className).not.toMatch(/(?:^|\s)size-6(?:\s|$)/);
+      expect(container.querySelector('[data-symbol="checkmark"]')).toBeNull();
+
+      const yes = container.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!;
+      await act(async () => yes.click());
+      expect(letter("A").className).toContain("text-transparent");
+      const check = container.querySelector('[data-symbol="checkmark"]')!;
+      expect(check.parentElement!.className).toContain("absolute");
+      expect(check.parentElement!.className).toContain("inset-0");
+      expect(letterBox("A").className).toContain("min-h-6");
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();

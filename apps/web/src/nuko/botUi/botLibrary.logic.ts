@@ -42,6 +42,7 @@ export function nukoBotLibrarySources(
   activeRunId: string | null,
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   chatRunIds?: ReadonlySet<string>,
+  finalAnswerOnlyRunIds?: ReadonlySet<string>,
 ): NukoLibrarySource[] {
   // As in both chats, a card's answer that joined the card's own turn is folded into the card.
   const foldedAnswerRunIds = new Map<string, string | null>();
@@ -90,10 +91,10 @@ export function nukoBotLibrarySources(
       item.type !== "todo_list" &&
       item.type !== "checkpoint"
     ) {
-      lines.push({ role: "work" });
+      lines.push({ role: "work", runId: item.runId });
     }
   }
-  const rules = botChatRules(lines, greets, chatRunIds);
+  const rules = botChatRules(lines, greets, chatRunIds, finalAnswerOnlyRunIds);
   const sources: NukoLibrarySource[] = [];
   for (const { item } of items) {
     const at = DateTime.formatIso(item.completedAt ?? item.updatedAt);

@@ -42,13 +42,17 @@ import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { resolveShortcutCommand } from "../../keybindings";
+import { latinLetterKey } from "../../lib/surfaceShortcutKey";
 import { cn, isMacPlatform } from "../../lib/utils";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useEnvironmentQuery } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
+import { threadShortcutContext } from "../Sidebar.logic";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
@@ -745,6 +749,12 @@ export function WorkflowInbox({
       return;
     }
     const escape = event.key === "Escape";
+    // A configured shortcut on this key keeps it: only the typed character counts then.
+    const bound =
+      resolveShortcutCommand(event, appAtomRegistry.get(primaryServerKeybindingsAtom), {
+        readContext: () => threadShortcutContext(null),
+      }) !== null;
+    const key = bound ? event.key : latinLetterKey(event);
     // J, K and L move from anywhere they mean nothing else, and the numbers arm from the areas
     // in KEY_AREAS. A number only arms a choice and Enter sends it, so a stray key never answers.
     // A focused button's own Enter must not answer too, so arming from one hands focus to the
@@ -774,12 +784,12 @@ export function WorkflowInbox({
       void submit(selected, choice);
     };
     const navigate = () => {
-      if (event.key === "j" || event.key === "k") {
+      if (key === "j" || key === "k") {
         event.preventDefault();
-        pick(workflowInboxStep(queue, current?.key ?? null, event.key === "j" ? 1 : -1, stops));
+        pick(workflowInboxStep(queue, current?.key ?? null, key === "j" ? 1 : -1, stops));
         return true;
       }
-      if (event.key === "l" && links !== null && links.inApp.length > 0) {
+      if (key === "l" && links !== null && links.inApp.length > 0) {
         event.preventDefault();
         toggleLinked();
         return true;
@@ -834,7 +844,7 @@ export function WorkflowInbox({
       event.preventDefault();
       pick(workflowInboxStep(queue, current?.key ?? null, step, stops));
     };
-    switch (event.key) {
+    switch (key) {
       case "j":
       case "ArrowDown":
         return move(1);
@@ -1533,13 +1543,17 @@ function InboxRowItem({
       ) : (
         <ItemGlyph item={row.item} />
       )}
-      <span className={cn("min-w-0 flex-1 truncate", answered !== null && "line-through")}>
+      <span
+        dir="auto"
+        className={cn("min-w-0 flex-1 truncate", answered !== null && "line-through")}
+      >
         {title}
       </span>
       {node === null ? null : <WorkflowRunTrack node={node} className="hidden sm:flex" />}
       {answered !== null || pending !== null || asks || node === null ? (
         <>
           <span
+            dir="auto"
             className={cn(
               "w-28 shrink-0 truncate text-xs",
               failed
@@ -1579,7 +1593,7 @@ function RowAge({ value, nowMs }: { readonly value: string | null; readonly nowM
       data-row-age
       className="w-16 shrink-0 text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums"
     >
-      {value === null ? null : formatRelativeTimeLabel(value, nowMs, m)}
+      {value === null ? null : formatRelativeTimeLabel(value, m, nowMs)}
     </span>
   );
 }
@@ -1762,7 +1776,10 @@ function InboxPreview({
           </p>
         ) : (
           <>
-            <div className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]">
+            <div
+              className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]"
+              data-nuko-request={ask.key} // nuko:
+            >
               {view.choices.map((choice, index) => {
                 const isArmed = choice.value === armed;
                 const isPending = choice.value === pending;
@@ -1782,11 +1799,13 @@ function InboxPreview({
                   >
                     <span className="flex w-full items-center gap-2 text-sm font-medium">
                       <Kbd variant="outline">{index + 1}</Kbd>
-                      <span className="min-w-0 flex-1 truncate">{choice.value}</span>
+                      <span dir="auto" className="min-w-0 flex-1 truncate">
+                        {choice.value}
+                      </span>
                       {isPending ? <Spinner className="size-3.5" /> : null}
                     </span>
                     {choice.description === null ? null : (
-                      <span className="line-clamp-2 text-xs text-muted-foreground">
+                      <span dir="auto" className="line-clamp-2 text-xs text-muted-foreground">
                         {choice.description}
                       </span>
                     )}
@@ -1894,7 +1913,11 @@ function RunContext({
       </div>
       <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
         <span className="font-medium text-warning-foreground">{kindLabel}</span>
-        {asks === null ? null : <span className="min-w-0 truncate text-foreground/80">{asks}</span>}
+        {asks === null ? null : (
+          <span dir="auto" className="min-w-0 truncate text-foreground/80">
+            {asks}
+          </span>
+        )}
         <span aria-hidden>·</span>
         <span>
           <T>
@@ -2081,6 +2104,7 @@ function Evidence({ steps: all }: { readonly steps: ReadonlyArray<WorkflowStep> 
         {steps.map((step) => (
           <li key={step.name} className="flex min-w-0 gap-2">
             <span
+              dir="auto"
               className={cn(
                 "w-24 shrink-0 truncate font-medium",
                 step.status === "failed" && "text-destructive-foreground",
@@ -2088,7 +2112,7 @@ function Evidence({ steps: all }: { readonly steps: ReadonlyArray<WorkflowStep> 
             >
               {step.name}
             </span>
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+            <span dir="auto" className="min-w-0 flex-1 truncate text-muted-foreground">
               {(step.said ??
                 workflowResultLines(step.result)
                   .map((line) =>

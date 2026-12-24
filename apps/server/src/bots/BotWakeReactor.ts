@@ -25,6 +25,7 @@ import {
 } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
 import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
+import { makeNukoSafetyStopTeller } from "../nuko/safetyStopTell.ts";
 import { NukoBotToolsService } from "../nuko/botTools/tag.ts";
 import { RsiService } from "../nuko/rsi/RsiService.ts"; // nuko:
 import { nukoToolsRefusalTeller } from "../nuko/botTools/deferred.ts"; // nuko:
@@ -34,6 +35,8 @@ import { nukoFollowBotToolsNeedYou } from "../nuko/botTools/needYouFollower.ts";
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
 import { NukoQuestionDelivery } from "../nuko/botChat/questions.ts"; // nuko:
 import { nukoIsPluginUserInput } from "../nuko/pluginUserInput.ts"; // nuko:
+import { nukoRecoverWorkflowEnds } from "../nuko/workflowEndWake.ts";
+import * as Workflows from "../workflows/Workflows.ts";
 import * as BotService from "./BotService.ts";
 
 /**
@@ -120,11 +123,14 @@ const make = Effect.gen(function* () {
     run: (service: NukoOpenWork.OpenWork["Service"]) => Effect.Effect<void>,
   ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });
 
+  const workflows = yield* Effect.serviceOption(Workflows.Workflows);
+
   // nuko: the owner's answers to question cards reach their Bots. Optional, for the same tests.
   const nukoQuestions = yield* Effect.serviceOption(NukoQuestionDelivery);
 
   // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
   const nukoBackup = yield* makeNukoBackupModel(projections, engine.dispatch);
+  const nukoSafetyStops = makeNukoSafetyStopTeller({ projections, threads: threadManagement, sql });
   // nuko: wakes watching Bots once when a local worker's active run goes quiet.
   const nukoWorkerStall = makeLocalWorkerStallWatcher({
     bots,
@@ -190,6 +196,7 @@ const make = Effect.gen(function* () {
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onDomainEvent(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onDomainEvent(event)), // nuko:
           Effect.andThen(nukoBackup.onDomainEvent(event)), // nuko:
+          Effect.andThen(nukoSafetyStops.onDomainEvent(event)),
           Effect.andThen(
             Option.isSome(nukoQuestions) ? nukoQuestions.value.onDomainEvent(event) : Effect.void,
           ), // nuko:
@@ -243,6 +250,8 @@ const make = Effect.gen(function* () {
       );
     }
     yield* forkParked(bots.recoverWorkerEnds(applyWorkerEnd));
+    if (Option.isSome(workflows))
+      yield* forkParked(nukoRecoverWorkflowEnds(bots, projections, workflows.value));
     yield* forkParked(
       Effect.forever(
         Effect.sleep("5 seconds").pipe(

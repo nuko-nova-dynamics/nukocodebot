@@ -27,7 +27,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -341,6 +341,9 @@ export const withCardServer = <A, E>(
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const eventSink = yield* EventSink.EventSinkV2;
     const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const drain = Effect.suspend(() =>
+      input.provider.opens && input.provider.accepts ? worker.drain() : Effect.void,
+    );
     const chat = yield* NukoBotChat.NukoBotChat;
     const delivery = yield* makeNukoQuestionDelivery({
       chat,
@@ -379,7 +382,7 @@ export const withCardServer = <A, E>(
           );
         yield* during;
         yield* Fiber.join(seen);
-        yield* worker.drain();
+        yield* drain;
       }).pipe(Effect.scoped, Effect.orDie);
     let sent = 0;
     const send = (text: string) =>
@@ -418,7 +421,7 @@ export const withCardServer = <A, E>(
         delivery.answer({ threadId: cardBotId, questionId, answer, client }).pipe(
           Effect.map(({ accepted }) => accepted),
           Effect.tap(() => delivery.reconcile),
-          Effect.tap(() => worker.drain()),
+          Effect.tap(() => drain),
           Effect.orDie,
         ),
       answerThenStopBeforeSend: (questionId, answer) =>
@@ -451,11 +454,11 @@ export const withCardServer = <A, E>(
           yield* chat.questionsWaiting.pipe(Stream.runHead);
           return before;
         }).pipe(Effect.asVoid, Effect.orDie),
-      look: delivery.reconcile.pipe(Effect.andThen(worker.drain()), Effect.orDie),
+      look: delivery.reconcile.pipe(Effect.andThen(drain), Effect.orDie),
       sendAgain: (questionId) =>
         delivery
           .retry({ threadId: cardBotId, questionId })
-          .pipe(Effect.andThen(worker.drain()), Effect.orDie),
+          .pipe(Effect.andThen(drain), Effect.orDie),
       card: Effect.fnUntraced(function* (questionId) {
         const card = yield* chat.questionState(questionId).pipe(Effect.orDie);
         if (card === null) return yield* Effect.die("no such card");
@@ -499,7 +502,7 @@ export const withCardServer = <A, E>(
           send(text),
         ),
       startTurnTheProviderNeverTakes: (text) =>
-        send(text).pipe(Effect.andThen(worker.drain()), Effect.orDie),
+        send(text).pipe(Effect.andThen(drain), Effect.orDie),
       finishTurn: until(
         (event) => event.type === "run.updated" && event.payload.status === "completed",
         finish,
@@ -525,7 +528,7 @@ export const withCardServer = <A, E>(
     };
     const result = yield* body(server);
     if (input.crashInto !== undefined) {
-      yield* worker.drain();
+      yield* drain;
       const sql = yield* SqlClient.SqlClient;
       yield* sql`VACUUM INTO ${input.crashInto}`;
     }

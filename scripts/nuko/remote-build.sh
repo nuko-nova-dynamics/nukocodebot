@@ -14,6 +14,7 @@ drop_stale_registrations() {
   for dir in "$1"/worktrees/*/; do
     [[ -f "$dir/gitdir" ]] || continue
     registered=$(cat "$dir/gitdir")
+    [[ -n "$registered" ]] || { rm -rf -- "$dir"; continue; }
     [[ "$registered" == /* ]] || registered="$dir$registered"
     [[ -e "$registered" ]] || rm -rf -- "$dir"
   done
@@ -53,8 +54,15 @@ setup() {
   if [[ "$(git rev-parse --is-bare-repository 2>/dev/null)" != true ]]; then
     rm -rf -- "$repo" && command git init --quiet --bare "$repo" || exit 3
   fi
-  # Only a fetch this lock excluded can have left its lock file.
+  # Only a fetch this lock excluded can have left its lock file, and only a run that was killed
+  # these folders.
   rm -f -- "$repo/shallow.lock"
+  find "$cache" -maxdepth 1 \( -name 'tmp-*' -o -name 'regenerate-*' \) -exec rm -rf -- {} +
+  # A merge's patch is over 100 MB, and /tmp can be a small memory disk with a quota.
+  TMPDIR=$(mktemp -d "$cache/tmp-XXXXXX") || exit 3
+  export TMPDIR
+  # shellcheck disable=SC2064 # Expand now: a build may change TMPDIR.
+  trap "rm -rf -- '$TMPDIR'" EXIT
 }
 
 git() { command git --git-dir="$repo" "$@"; }
@@ -110,18 +118,18 @@ main() {
   printf 'nuko-build %s %s\n' "$(cat "$out/.nuko-build/hash")" "$out"
 }
 
-# Applies the caller's catch-up change (the binary diff from `base` it sent in `patch_file`) in a
-# checkout here, runs the regeneration commands it sent as `regenerate_commands`, and prints
+# Applies the caller's catch-up change (the binary diff from `base` that its `write_patch` writes) in
+# a checkout here, runs the regeneration commands it sent as `regenerate_commands`, and prints
 #   nuko-regenerated
 # followed by the binary diff they made, in base64: a text file can hold bytes (NUL, invalid
 # UTF-8) that a string on either side would change. Exit 1: the change does not apply or a command
 # failed.
 regenerate() {
-  local base=$1 origin=$2 platform=$3 node_version=$4 patch=$patch_file here node cache repo work
-  local before
-  # shellcheck disable=SC2064 # Expand now: the trap outlives these locals.
-  trap "rm -f -- '$patch'" EXIT
+  local base=$1 origin=$2 platform=$3 node_version=$4 here node cache repo work
+  local before patch
   setup "$base" "$platform" "$node_version"
+  patch="$TMPDIR/patch"
+  write_patch "$patch" || exit 3
   if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
     git fetch --quiet --no-tags --depth=1 "$origin" "$base" >&2 || exit 3
   fi
@@ -129,7 +137,7 @@ regenerate() {
   rmdir -- "$work"
   git worktree add --quiet --detach "$work" "$base" >&2 || exit 3
   # shellcheck disable=SC2064 # Expand now: the trap outlives these locals.
-  trap "cd /; rm -f -- '$patch'; command git --git-dir='$repo' worktree remove --force --force '$work' 2>/dev/null || rm -rf -- '$work'; command git --git-dir='$repo' worktree prune" EXIT
+  trap "cd /; rm -rf -- '$TMPDIR'; command git --git-dir='$repo' worktree remove --force --force '$work' 2>/dev/null || rm -rf -- '$work'; command git --git-dir='$repo' worktree prune" EXIT
   cd -- "$work"
   # An empty change has nothing to apply.
   if [[ -s "$patch" ]]; then command git apply --index --binary -- "$patch" >&2; fi

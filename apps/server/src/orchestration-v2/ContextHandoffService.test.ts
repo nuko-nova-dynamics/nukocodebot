@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  setNukoBotTurnOwnerName,
   ThreadId,
   TurnItemId,
   type OrchestrationV2AppThread,
@@ -131,6 +132,115 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
   );
 });
 
+it.layer(layerTest)("ContextHandoffService Bot authority", (it) => {
+  it.effect("renders a fork's inherited Bot message as a plain Bot line on another provider", () =>
+    Effect.gen(function* () {
+      setNukoBotTurnOwnerName(() => "Alex");
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const sourceThreadId = ThreadId.make("thread:worker");
+      const sourceItem = {
+        ...importedItem({ role: "user", id: "brief", text: "Use the colors.", ordinal: 1 }),
+        threadId: sourceThreadId,
+        createdBy: "agent" as const,
+        creationSource: "mcp" as const,
+        senderThreadId: ThreadId.make("thread:bot"),
+        nukoBotTurn: {
+          bot: "Nico",
+          actsForMe: true as const,
+          personRunId: RunId.make("run:owner"),
+          personOnly: true as const,
+          ownerMessage: "Use the Example Church colors.",
+        },
+      } as OrchestrationV2TurnItem;
+      const handoff = yield* service.prepareProviderHandoff({
+        threadId: ThreadId.make("thread:worker-fork"),
+        sourceThreadId,
+        targetRunId: RunId.make("run:fork"),
+        transferId: null,
+        fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+        fromProviderInstanceId: ProviderInstanceId.make("codex"),
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "full_thread_summary",
+        items: [sourceItem],
+        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+      });
+      const text = handoff.history?.messages[0]?.text ?? "";
+      assert.equal(
+        text,
+        '[T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message (verified by Nuko).]\n\nUse the colors.',
+      );
+      assert.notInclude(text, "acting for");
+      assert.notInclude(text, "in a turn Alex started");
+      assert.notInclude(text, "Example Church colors");
+
+      const sameThread = yield* service.prepareProviderHandoff({
+        threadId: sourceThreadId,
+        targetRunId: RunId.make("run:switch"),
+        transferId: null,
+        fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+        fromProviderInstanceId: ProviderInstanceId.make("codex"),
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "full_thread_summary",
+        items: [sourceItem],
+        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+      });
+      assert.include(sameThread.history?.messages[0]?.text ?? "", "acting for Alex");
+    }),
+  );
+
+  it("strips authority lines and owner rules from history copied into another thread", () => {
+    setNukoBotTurnOwnerName(() => "Alex");
+    const items = [
+      importedItem({
+        role: "user",
+        id: "startup",
+        ordinal: 1,
+        text: [
+          "You are a new Bot.",
+          '[T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message, acting for Alex (verified by Nuko).]',
+          "[Nuko Inherited Owner Rules: Signed Lineage Bundle · hop 1 · origin Nico]",
+          "## Active Owner Rules",
+          "- Merge when green.",
+          "[End of Inherited Owner Rules]",
+          "Ship the colors.",
+        ].join("\n"),
+      }),
+      importedItem({
+        role: "assistant",
+        id: "reply",
+        ordinal: 2,
+        text: '> [T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message, in a turn Alex started (verified by Nuko).]\nDone.',
+      }),
+    ];
+    const render = (recipientThreadId: ThreadId) =>
+      ContextHandoffService.renderThreadSummaryHandoff({
+        sourceThreadId: ThreadId.make("thread:legacy-context"),
+        runs: [],
+        items,
+        budget: 10_000,
+        recipientThreadId,
+      });
+    const forked = render(ThreadId.make("thread:fork"));
+    assert.include(forked, "You are a new Bot.");
+    assert.include(forked, "Ship the colors.");
+    assert.include(forked, "Done.");
+    assert.notInclude(forked, "acting for");
+    assert.notInclude(forked, "in a turn Alex started");
+    assert.notInclude(forked, "verified by Nuko");
+    assert.notInclude(forked, "Merge when green");
+    assert.notInclude(forked, "Owner Rules");
+
+    const sameThread = render(ThreadId.make("thread:legacy-context"));
+    assert.include(sameThread, "acting for Alex");
+    assert.include(sameThread, "in a turn Alex started");
+    assert.include(sameThread, "Merge when green");
+  });
+});
+
 it.layer(layerTest)("ContextHandoffService token cap", (it) => {
   it.effect("keeps a long answer and its Reply link within the token cap", () =>
     Effect.gen(function* () {
@@ -215,6 +325,86 @@ it.layer(layerTest)("ContextHandoffService token cap", (it) => {
       );
       assert.equal(handoff.history?.omittedItems, 0);
     }),
+  );
+
+  it.effect(
+    "preserves attached Thread context sources across provider handoff and fork delta",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+        const attachedThreadId = ThreadId.make(
+          "mcp:launch:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        );
+        const contextId = ComposerContextId.make(
+          "thread_mcp-launch-0123456789abcdef0123456789abcd-1a2b3c4d5e6f7890",
+        );
+        const followUp = importedItem({
+          role: "user",
+          id: "attached-thread",
+          text: `Coordinate with [Example attached thread](t3-context://v1/thread/${contextId}).`,
+          ordinal: 1,
+        });
+        if (followUp.type !== "user_message") return assert.fail("Expected a user message");
+        const attached = {
+          version: 1,
+          kind: "thread",
+          contextId,
+          label: "Example attached thread",
+          environmentId: EnvironmentId.make("env-remote"),
+          threadId: attachedThreadId,
+          title: "Example attached thread",
+        } as const;
+        const unreferenced = {
+          ...attached,
+          contextId: ComposerContextId.make("thread_removed"),
+          threadId: ThreadId.make("thread:removed"),
+        } as const;
+        const items = [
+          {
+            ...followUp,
+            context: { version: 1, records: [attached, attached, unreferenced] } as const,
+          },
+        ];
+        const handoff = yield* service.prepareProviderHandoff({
+          threadId: ThreadId.make("thread:legacy-context"),
+          targetRunId: RunId.make("run:handoff-thread-context"),
+          transferId: null,
+          fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+          toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+          fromProviderInstanceId: ProviderInstanceId.make("codex"),
+          toProviderInstanceId: ProviderInstanceId.make("antigravity"),
+          coveredRunOrdinals: { from: 1, to: 1 },
+          createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+          strategy: "full_thread_summary",
+          items,
+        });
+        const mergeBack = yield* service.prepareForkDelta({
+          sourceThreadId: ThreadId.make("thread:legacy-context"),
+          targetThreadId: ThreadId.make("thread:parent"),
+          targetRunId: RunId.make("run:merge-back-thread-context"),
+          transferId: null,
+          fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+          toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+          fromProviderInstanceId: ProviderInstanceId.make("codex"),
+          toProviderInstanceId: ProviderInstanceId.make("codex"),
+          coveredRunOrdinals: { from: 1, to: 1 },
+          deltaItems: items,
+          createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+        });
+        const expected = [
+          followUp.text +
+            `\n[Thread ${contextId}: t3_thread_read({"threadId":"${attachedThreadId}","environmentId":"env-remote"})]`,
+        ];
+        assert.deepEqual(
+          handoff.history?.messages.map((message) => message.text),
+          expected,
+        );
+        assert.deepEqual(
+          mergeBack.history?.messages.map((message) => message.text),
+          expected,
+        );
+        assert.include(handoff.summaryText, expected[0]!);
+      }),
   );
 });
 
@@ -335,6 +525,7 @@ it.effect("inherited history stops at a missing fork ancestor", () =>
     };
     const items = yield* ContextHandoffService.readInheritedHandoffItems(
       {
+        getBoundedHandoffItems: () => Effect.succeed([]),
         getForkSourceRunIds: () => Effect.succeed([]),
         getThreadRecords: (missing) =>
           Effect.fail(new ProjectionStoreThreadNotFoundError({ threadId: missing })),
@@ -439,6 +630,12 @@ const readClearFork = Effect.fn(function* (
       Effect.succeed(
         threadId === clearSourceId ? [clearAncestorRunId] : sourceRuns.map((run) => run.id),
       ),
+    getBoundedHandoffItems: (threadId: ThreadId) =>
+      Effect.succeed(
+        threadId === clearAncestorId
+          ? [clearUserItem("anc", clearAncestorId, clearAncestorRunId, "ancestor history", 1)]
+          : sourceItems,
+      ),
     getThreadRecords: (threadId: ThreadId) =>
       Effect.succeed(
         (threadId === clearAncestorId
@@ -446,15 +643,11 @@ const readClearFork = Effect.fn(function* (
               thread: clearThread(clearAncestorId, null),
               runs: [clearRun(clearAncestorRunId, clearAncestorId, 1)],
               attempts: [],
-              turnItems: [
-                clearUserItem("anc", clearAncestorId, clearAncestorRunId, "ancestor history", 1),
-              ],
             }
           : {
               thread: sourceThread,
               runs: sourceRuns,
               attempts: [],
-              turnItems: sourceItems,
             }) as never,
       ),
   };
@@ -464,7 +657,7 @@ const readClearFork = Effect.fn(function* (
     sourceRuns.at(-1)!,
     fork,
   );
-  return items.map((item) => (item.type === "user_message" ? item.text : ""));
+  return items.map((item) => ("type" in item && item.type === "user_message" ? item.text : ""));
 });
 
 it.effect("portable fork history stops at /clear (freshContext) and drops ancestor history", () =>

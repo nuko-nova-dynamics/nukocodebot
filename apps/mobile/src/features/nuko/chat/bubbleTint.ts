@@ -2,11 +2,13 @@ import {
   compositeOver,
   contrastRatio,
   nukoBotTint,
+  nukoOwnBubble,
   parseCssColor,
   type Rgb,
 } from "@t3tools/client-runtime/nuko/bot-chat-tint";
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import type { BotAvatarChoice } from "@t3tools/contracts";
+import { themeColorWithContrast } from "@t3tools/shared/mobileTheme";
 
 /** The theme colors of the user's bubble: its surface and what is drawn straight on it. */
 export interface NukoBubbleTheme {
@@ -71,19 +73,31 @@ function untilReadable(color: Rgb, surface: Rgb, target: number): string {
   return toHex([towards, towards, towards]);
 }
 
+function ownBubble(color: string, text: Rgb): string | null {
+  const onDark = luminance(text) > contrastRatio([0.5, 0.5, 0.5], [0, 0, 0]);
+  const background = nukoOwnBubble(color, onDark ? "dark" : "light")?.background ?? null;
+  const painted = background === null ? null : parseCssColor(background);
+  return painted !== null && contrastRatio(text, painted) >= MIN_CONTRAST ? background : null;
+}
+
 /**
  * The user's bubble in a Bot's chat takes the Bot's color (web's rule, `nukoBotTint`, limited by
  * the message text at 4.5:1). The secondary colors on it (muted text and inline code, skills,
  * links) are then re-derived against the tinted bubble until each reads at 4.5:1, or at the
  * theme's own contrast on its plain bubble when that is lower. Null keeps the theme's bubble.
  */
-export function nukoBubbleColors(bot: BubbleBot, theme: NukoBubbleTheme): NukoBubbleColors | null {
+export function nukoBubbleColors(
+  bot: BubbleBot,
+  theme: NukoBubbleTheme,
+  botsFirst = false,
+): NukoBubbleColors | null {
   if (bot === null) return null;
   const base = parseCssColor(theme["--color-user-bubble"]);
   const text = parseCssColor(theme["--color-user-bubble-foreground"]);
   if (base === null || text === null) return null;
   const color = botAvatarFor(bot.threadId, bot.avatar).color;
-  const bubble = nukoBotTint(color, base, text);
+  const own = botsFirst ? ownBubble(color, text) : null;
+  const bubble = own ?? nukoBotTint(color, base, text);
   const tinted = bubble === null ? null : parseCssColor(bubble);
   if (bubble === null || tinted === null) return null;
   const derive = (token: string, atLeast = 0): string | null => {
@@ -102,24 +116,44 @@ export function nukoBubbleColors(bot: BubbleBot, theme: NukoBubbleTheme): NukoBu
 }
 
 /** The user's bubble color: tinted in a Bot's chat, the theme's otherwise. */
-export function nukoTintedBubble(bot: BubbleBot, theme: NukoBubbleTheme): string {
-  return nukoBubbleColors(bot, theme)?.bubble ?? theme["--color-user-bubble"];
+export function nukoTintedBubble(
+  bot: BubbleBot,
+  theme: NukoBubbleTheme,
+  botsFirst = false,
+): string {
+  return nukoBubbleColors(bot, theme, botsFirst)?.bubble ?? theme["--color-user-bubble"];
 }
 
-interface UserMarkdownStyles {
+interface BubbleMarkdownStyles {
   readonly user: { readonly nativeTextStyle: { readonly linkColor?: unknown } };
+  readonly assistant: { readonly nativeTextStyle: { readonly linkColor?: unknown } };
 }
 
-/** Upstream's markdown styles with the user's links and inline code in the derived colors. */
-export function nukoBubbleMarkdown<Styles extends UserMarkdownStyles>(
+/**
+ * Upstream's markdown styles in a Bot's chat. The Bot's replies sit on the plain bubble, so their
+ * links read at 4.5:1 on it as the user's do; the user's links and inline code take the derived colors.
+ */
+export function nukoBubbleMarkdown<Styles extends BubbleMarkdownStyles>(
   bot: BubbleBot,
   styles: Styles,
   theme: NukoBubbleTheme,
+  botsFirst = false,
 ): Styles {
-  const colors = nukoBubbleColors(bot, theme);
-  if (colors === null) return styles;
-  return {
+  if (bot === null) return styles;
+  const replies = {
     ...styles,
+    assistant: {
+      ...styles.assistant,
+      nativeTextStyle: {
+        ...styles.assistant.nativeTextStyle,
+        linkColor: themeColorWithContrast(theme["--color-md-link"], theme["--color-user-bubble"]),
+      },
+    },
+  };
+  const colors = nukoBubbleColors(bot, theme, botsFirst);
+  if (colors === null) return replies;
+  return {
+    ...replies,
     user: {
       ...styles.user,
       nativeTextStyle: {

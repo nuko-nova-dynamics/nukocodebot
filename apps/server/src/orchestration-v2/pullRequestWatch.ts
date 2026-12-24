@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import type {
   OrchestrationV2Notification,
   PullRequestCheck,
@@ -6,6 +7,9 @@ import type {
   ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { isActionablePullRequestRemark } from "../nuko/pullRequestWatchRemarks.ts";
 
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
 export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
@@ -42,46 +46,51 @@ const isFailedCheck = (check: PullRequestCheck) =>
 const workflowRunOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+/)?.[0] ?? null;
 const approvalKey = (check: PullRequestCheck) => workflowRunOf(check.url) ?? check.name;
 
+const runningReview = Schema.Struct({
+  status: Schema.Literal("running"),
+  has_any_findings: Schema.NullOr(Schema.Literal(false)),
+  has_unresolved_findings: Schema.NullOr(Schema.Literal(false)),
+});
+// The connector can send an all-null security review when only code review runs.
+const inactiveReview = Schema.Struct({
+  commit_sha: Schema.Null,
+  status: Schema.Null,
+  has_any_findings: Schema.Null,
+  has_unresolved_findings: Schema.Null,
+});
+const decodeCodexProgress = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      code_review: runningReview,
+      security_review: Schema.optional(Schema.Union([Schema.Null, inactiveReview, runningReview])),
+    }),
+  ),
+);
+
 function isReviewAcknowledgement(remark: PullRequestComment): boolean {
+  const login = remark.author?.login.toLowerCase().replace(/\[bot\]$/, "");
+  if (login === "chatgpt-codex-connector" && remark.kind === "issue-comment") {
+    const header = remark.body.slice(0, 2_000);
+    const state =
+      /^<!-- codex-pull-request-review-summary -->\s*<!-- codex-review-state:v1 ([^\r\n]+) -->/.exec(
+        header,
+      )?.[1];
+    return (
+      state !== undefined &&
+      header.includes("<summary><strong>Codex Review Summary</strong>: 🔄 Running</summary>") &&
+      Option.isSome(decodeCodexProgress(state))
+    );
+  }
   return (
-    remark.author?.login.toLowerCase().replace(/\[bot\]$/, "") === "coderabbitai" &&
+    login === "coderabbitai" &&
     /<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?<summary>[^\p{L}<]*Actions? performed<\/summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\./u.test(
       remark.body.slice(0, 1_000),
     )
   );
 }
 
-// nuko: The Codex connector edits one summary comment to "Running" when a review starts and again
-// when it finishes, and the finished edit wakes the thread. Only a summary whose state marker and
-// visible status both say every started review is running is quiet; anything else wakes.
-function isCodexReviewRunning(remark: PullRequestComment): boolean {
-  if (remark.author?.login.toLowerCase().replace(/\[bot\]$/, "") !== "chatgpt-codex-connector") {
-    return false;
-  }
-  const head = remark.body.slice(0, 2_000);
-  if (
-    !head.startsWith("<!-- codex-pull-request-review-summary -->") ||
-    !/<summary><strong>Codex Review Summary<\/strong>: 🔄 Running<\/summary>/u.test(head)
-  ) {
-    return false;
-  }
-  const marker = /<!-- codex-review-state:v1 (\{.*?\}) -->/.exec(head)?.[1];
-  if (marker === undefined) return false;
-  let reviews: unknown;
-  try {
-    reviews = JSON.parse(marker);
-  } catch {
-    return false;
-  }
-  if (typeof reviews !== "object" || reviews === null) return false;
-  // Each review must say it is running or has not started; a missing status is unknown, so it wakes.
-  const statuses = Object.values(reviews).map((review: unknown) =>
-    typeof review === "object" && review !== null && "status" in review ? review.status : undefined,
-  );
-  return (
-    statuses.includes("running") &&
-    statuses.every((status) => status === "running" || status === null)
-  );
+function isWakingRemark(remark: PullRequestComment): boolean {
+  return !isReviewAcknowledgement(remark) && isActionablePullRequestRemark(remark); // nuko:
 }
 
 export function evaluatePullRequestWatch(
@@ -275,9 +284,7 @@ export function evaluatePullRequestWatch(
       remark.author?.login.toLowerCase() !== own
     );
   });
-  const actionable = fresh.filter(
-    (remark) => !isReviewAcknowledgement(remark) && !isCodexReviewRunning(remark), // nuko:
-  );
+  const actionable = fresh.filter(isWakingRemark); // nuko:
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
   const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
   const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
@@ -296,7 +303,7 @@ export function evaluatePullRequestWatch(
   if (watch.awaitingBaseline !== "all" && detail.rebaseRequired === true && !toldRebase) {
     changes.push({ kind: "needs-rebase" });
   }
-  const rebaseRequired = detail.rebaseRequired ?? watch.rebaseRequired;
+  const rebaseRequired = detail.rebaseRequired ?? (headMoved ? undefined : watch.rebaseRequired);
   // "unknown" is a host still computing after a push; only a clean answer clears a conflict.
   const conflicting =
     detail.mergeability === "unknown" ? toldConflict : detail.mergeability === "conflicting";
@@ -433,10 +440,7 @@ function snippet(body: string): string {
     .replaceAll(/\s+/g, " ")
     .trim();
   if (text.length <= SNIPPET_LENGTH) return text;
-  // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
-  const last = text.charCodeAt(SNIPPET_LENGTH - 4);
-  const end = last >= 0xd800 && last <= 0xdbff ? SNIPPET_LENGTH - 4 : SNIPPET_LENGTH - 3;
-  return `${text.slice(0, end)}...`;
+  return `${graphemePrefix(text, SNIPPET_LENGTH - 3)}...`;
 }
 
 function listed<T>(items: ReadonlyArray<T>, line: (item: T) => string): Array<string> {
@@ -475,7 +479,13 @@ function changeLines(
         ...listed(change.remarks, (remark) => {
           const where = remark.path === null ? "" : ` on ${remark.path}`;
           const body = snippet(remark.body);
-          const said = body.length === 0 ? (remark.reviewState ?? "reviewed") : `"${body}"`;
+          const verdict = remark.reviewState ?? "reviewed";
+          const said =
+            body.length > 0
+              ? `"${body}"`
+              : remark.approvalConfirmed === false
+                ? `${verdict} (not confirmed as current)`
+                : verdict;
           return `  - ${remark.author?.login ?? "someone"}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`;
         }),
       ];
@@ -505,10 +515,6 @@ const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   "needs-rebase": "rebase required",
   "merge-queue-removed": "removed from merge queue",
 };
-
-// nuko: a wake whose only news, on each pull request it covers, is new comments.
-export const isCommentsOnlyPullRequestWake = (summary: string) =>
-  summary.split("; ").every((part) => new RegExp(`^#\\d+: ${SUMMARY.remarks}$`, "u").test(part));
 
 const WATCHING_CLOSING =
   "Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and T3 Code wakes you on the next change. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.";
@@ -617,3 +623,11 @@ export function pullRequestWatchMessage(input: {
     },
   };
 }
+
+/**
+ * A cheap superset of active threads whose payload may hold a pull request `watch` key: in
+ * canonical JSON the key is the token `"watch"` or escapes one of its ASCII letters as `\u00XX`.
+ * Partial indexes reject json_each, so readers recheck links exactly and must spell this the same.
+ */
+export const PULL_REQUEST_WATCH_CANDIDATE_CONDITION = `deleted_at IS NULL AND archived_at IS NULL
+  AND (instr(payload_json, '"watch"') > 0 OR instr(payload_json, char(92) || 'u00') > 0)`;

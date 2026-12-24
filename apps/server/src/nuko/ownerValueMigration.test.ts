@@ -13,7 +13,6 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { ensureBotChatTables, listQuestions } from "./botChat/store.ts";
 import { ensureLifetimeTables, readLifetime } from "./boxes/lifetimeStore.ts";
 import { ensureCheckBacksTable, listBotCheckBacks } from "./checkBacks/store.ts";
-import { createHydratedRsiCompilerStore } from "./constitution/rsiCompiler.ts";
 import {
   type LineageBundlePayload,
   signLineageBundle,
@@ -251,38 +250,6 @@ it.effect("rules the owner attested keep their attestation under the owner's nam
       ["owner_card_update", "owner_preferences", "owner_tombstone"],
     );
     assert.isTrue(store.isAttestedSharedRule("Rule r1"));
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("corrections and regression cases keep their false-attribution code", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* createHydratedRsiCompilerStore(sql);
-    yield* sql`
-      INSERT INTO nuko_correction_events
-        (id, bot_thread_id, rule_key, summary, category, created_at_ms)
-      VALUES ('e1', 'bot', 'no-false-rules', 'Said the owner made a rule', 'false_julio_rule_attribution', 1)
-    `;
-    yield* sql`
-      INSERT INTO nuko_regression_cases
-        (id, bot_thread_id, rule_key, surface, expected_code, bad_example, owner_message, created_at_ms)
-      VALUES ('c1', 'bot', 'no-false-rules', 'bot_message', 'false_julio_rule_attribution',
-        'The owner told me to', NULL, 1)
-    `;
-
-    const store = yield* createHydratedRsiCompilerStore(sql);
-
-    assert.deepStrictEqual(
-      store.listRegressionCases().map(({ expectedCode }) => expectedCode),
-      ["false_owner_rule_attribution"],
-    );
-    const events = yield* sql<{ readonly category: string }>`
-      SELECT category FROM nuko_correction_events
-    `;
-    assert.deepStrictEqual(
-      events.map(({ category }) => category),
-      ["false_owner_rule_attribution"],
-    );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

@@ -289,6 +289,36 @@ it("formats heartbeat snapshot: local due dates, goal ranking, secret masking, v
   assert.isBelow(cadenceText.indexOf("[goal g-heartbeat]"), cadenceText.indexOf("[goal g-manual]"));
 });
 
+it("a heartbeat tells the Bot its overdue report stays in its open work, not on the owner's list", () => {
+  const text = heartbeatRunText({
+    at: "2026-12-04T01:00:00.000Z",
+    today: "2026-12-03",
+    openWork: [
+      {
+        id: "item-late",
+        title: "Fix the invoice export",
+        threadId: ThreadId.make("thread:invoice"),
+        state: "ended",
+        outcome: "completed",
+        unreported: true,
+        startedAt: "2026-12-03T10:00:00.000Z",
+        changedAt: "2026-12-03T11:00:00.000Z",
+      },
+    ],
+    openWorkHidden: 0,
+    projects: [],
+    routines: [],
+    lastHeartbeat: null,
+    nuko: null,
+  });
+  assert.include(text, "(ended, completed, not reported long after it ended;");
+  assert.include(
+    text,
+    "stays in the Bot's open work until the Bot reports or closes it; it does not reach Alex by itself.",
+  );
+  assert.notInclude(text, "his list, not reported");
+});
+
 it.effect(
   "a heartbeat keeps the last attention report across quiet runs so overdue goals do not oscillate",
   () => {

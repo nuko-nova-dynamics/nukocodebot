@@ -316,7 +316,7 @@ const openWorkLine = (item: NukoOpenWorkItem) => {
     item.state === "needsInput" ? "needs input" : item.state,
     item.outcome,
     item.stalled ? "no activity for a long time" : undefined,
-    item.unreported ? `on ${ownerWords().possessive} list, not reported` : undefined,
+    item.unreported ? "not reported long after it ended" : undefined,
     item.machine === undefined ? undefined : `on ${item.machine}`,
   ].filter((flag) => flag !== undefined);
   // Without the environmentId a read of a linked machine's worker looks for it here.
@@ -521,6 +521,11 @@ const heartbeatRunTextUncapped = (snapshot: HeartbeatSnapshot): string => {
           `- Open work (threads the Bot owes ${ownerWords().name} a result for):`,
           ...shown.map(openWorkLine),
           ...(hidden > 0 ? [`  - and ${hidden} more`] : []),
+          ...(shown.some((item) => item.unreported === true)
+            ? [
+                `  Work not reported long after it ended stays in the Bot's open work until the Bot reports or closes it; it does not reach ${ownerWords().name} by itself.`,
+              ]
+            : []),
         ].join("\n"),
     ...projectLines(snapshot),
     ...goalLines(snapshot),
@@ -930,7 +935,7 @@ export const heartbeatSnapshotFingerprint = (
     rsiSummary:
       snapshot.rsiSummary === undefined || snapshot.rsiSummary === null
         ? null
-        : snapshot.rsiSummary.replace(/,?\s*24h spend=\$[0-9.]+\/\$[0-9.]+/u, ""),
+        : snapshot.rsiSummary.replace(/,?\s*24h experiment spend=\$[0-9.]+\/\$[0-9.]+/u, ""),
     pullRequests:
       snapshot.pullRequests === undefined || snapshot.pullRequests === null
         ? null

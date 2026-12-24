@@ -61,12 +61,17 @@ export class ThreadWorkspaceService extends Context.Service<
       readonly threadId: ThreadId;
       readonly target: ThreadWorkspaceDestination;
     }) => Effect.Effect<
-      { readonly projectId: ProjectId; readonly cwd: string },
+      {
+        readonly projectId: ProjectId;
+        readonly cwd: string;
+        readonly leftGroup?: boolean; // nuko:
+        readonly ungroupedWorkers?: number;
+      },
       ThreadWorkspaceError
     >;
     /**
-     * Turns a No project thread's folder into a project, in place, and moves every
-     * thread working in that folder into it. Running it again finishes a partial move.
+     * Turns a No project thread's folder into a project, in place, and moves the other
+     * threads in that folder with it, except side chats. Running it again finishes a partial move.
      */
     readonly promote: (input: {
       readonly threadId: ThreadId;
@@ -103,6 +108,9 @@ const make = Effect.gen(function* () {
       ),
     );
     if (nukoIsBot(thread, true)) return yield* botWorkspaceError();
+    if (thread.lineage.sideChat) {
+      return yield* new ThreadWorkspaceError({ reason: "Side chats cannot change projects." });
+    }
     const project = yield* projects
       .getById(thread.projectId)
       .pipe(Effect.mapError(fail("Could not read the thread's project.")));
@@ -129,6 +137,7 @@ const make = Effect.gen(function* () {
     const moveSet = new Map<ThreadId, OrchestrationV2ThreadShell>();
     if (isScratch) moveSet.set(thread.id, thread);
     for (const candidate of [...snapshot.threads, ...snapshot.archivedThreads]) {
+      if (candidate.lineage.sideChat) continue;
       if (yield* managedFolders.isScratchProject(candidate.projectId)) {
         moveSet.set(candidate.id, candidate);
       }
@@ -215,6 +224,9 @@ const make = Effect.gen(function* () {
         return yield* new ThreadWorkspaceError({
           reason: "This thread cannot change workspace.",
         });
+      }
+      if (thread.lineage.sideChat && (target.type === "project" || target.type === "scratch")) {
+        return yield* new ThreadWorkspaceError({ reason: "Side chats cannot change projects." });
       }
       const blocker = yield* threads
         .getThreadRecords(threadId, ["runs", "runtimeRequests"], {
@@ -378,6 +390,29 @@ const make = Effect.gen(function* () {
             Effect.mapError(fail("Could not create a No project folder.")),
           );
       }
+      let leftGroup = false; // nuko:
+      let ungroupedWorkers = 0;
+      if (projectId !== thread.projectId && thread.botConfig == null) {
+        if (thread.groupedUnderThreadId != null) {
+          const leader = yield* threads
+            .getThreadShell(thread.groupedUnderThreadId)
+            .pipe(Effect.mapError(fail("Could not read the thread's group.")));
+          if (leader !== null && leader.botConfig == null && leader.projectId !== projectId) {
+            leftGroup = true;
+          }
+        } else {
+          const snapshot = yield* threads
+            .getShellSnapshot()
+            .pipe(Effect.mapError(fail("Could not read the grouped threads.")));
+          ungroupedWorkers = [...snapshot.threads, ...snapshot.archivedThreads].filter(
+            (candidate) =>
+              candidate.id !== threadId &&
+              candidate.groupedUnderThreadId === threadId &&
+              candidate.botConfig == null &&
+              candidate.projectId !== projectId,
+          ).length;
+        }
+      }
       const commandId = CommandId.make(`thread-workspace-move:${yield* randomId}`);
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
@@ -403,7 +438,12 @@ const make = Effect.gen(function* () {
             );
         }),
       );
-      return { projectId, cwd: worktreePath ?? project.workspaceRoot };
+      return {
+        projectId,
+        cwd: worktreePath ?? project.workspaceRoot,
+        ...(leftGroup ? { leftGroup: true } : {}), // nuko:
+        ...(ungroupedWorkers > 0 ? { ungroupedWorkers } : {}),
+      };
     },
     (effect, input) => moves.withLock(input.threadId, effect),
   );

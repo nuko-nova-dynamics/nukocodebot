@@ -166,6 +166,17 @@ it.effect(
               startedAt: at,
               changedAt: at,
             },
+            {
+              id: "w4",
+              title: "Verify the build",
+              threadId: ThreadId.make("thread:w4"),
+              state: "closed",
+              outcome: "completed",
+              reason: "Closed automatically: nobody asked for it.",
+              closedBy: "bot",
+              startedAt: at,
+              changedAt: at,
+            },
           ],
           approvalQuestions: [
             {
@@ -196,6 +207,7 @@ it.effect(
         const work = text.indexOf("Open work:");
         const shipDocs = text.indexOf('- Scout: "Ship docs", ended (failed)');
         assert.isTrue(waits < shipDocs && shipDocs < work);
+        assert.isTrue(text.indexOf('- Scout: "Verify the build"') > work);
         assert.include(text, '"Let the worker push to main?"');
         assert.include(text, '"Two PRs wait for review."');
         assert.notInclude(text, '"Morning brief", ');
@@ -559,6 +571,48 @@ it("gates mail reads on Claude and preserves server Gap lines across quiet, fail
   assert.include(failed, "Gap: sent mail could not be read");
 });
 
+it("ends the brief with each server gap once, even when the run wrote its own Gap line", () => {
+  const prompt = morningBriefRunText({
+    now: "2026-12-19T13:00:00.000Z",
+    since: null,
+    bots: [],
+    routines: [],
+    lastNight: null,
+    promises: { open: [], done: [], notListed: 0 },
+    sentMail: {
+      threads: [],
+      events: [],
+      gap: null,
+      notes: [
+        "11 older sent thread(s) were left out to keep the brief short.",
+        "2 calendars could not be read (Behest answered 502.)",
+      ],
+    },
+  });
+  const brief = morningBriefText(
+    {
+      kind: "attention",
+      text: [
+        "Needs you:",
+        "- Reply to Dana about the lease.",
+        "Gap: two calendars could not be read (Behest answered 502), and 11 older sent threads were left out.",
+        "• Gap: 11 older sent threads were left out.",
+        "### Gap: A calendar could not be read (Behest answered 502.)",
+      ].join("\n"),
+    },
+    prompt,
+  );
+  assert.strictEqual(
+    brief,
+    [
+      "Needs you:",
+      "- Reply to Dana about the lease.",
+      "Gap: 11 older sent thread(s) were left out to keep the brief short.",
+      "Gap: 2 calendars could not be read (Behest answered 502.)",
+    ].join("\n"),
+  );
+});
+
 it.effect(
   "surfaces unreadable Settings in brief mail and skips voice draft reads under managed hooks",
   () =>
@@ -580,7 +634,11 @@ it.effect(
       let reads = 0;
       const read = Effect.sync(() => {
         reads++;
-        return { pairs: [], skipped: { unsent: 0, unchanged: 0, ambiguous: 0 }, gap: null };
+        return {
+          pairs: [],
+          skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
+          gap: null,
+        };
       });
       const drafts = [{ thread: "thr_ana" }];
       assert.deepStrictEqual(

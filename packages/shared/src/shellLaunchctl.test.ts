@@ -1,26 +1,36 @@
-import { expect, it, vi } from "vite-plus/test";
+import { it as effectIt } from "@effect/vitest";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import { expect, vi } from "vite-plus/test";
 
-import { readPathFromLaunchctl } from "./shell.ts";
+import { PosixProbeTimeoutError, type PosixProbe, readPathFromLaunchctl } from "./shell.ts";
 
-it("queries the fixed launchctl PATH fallback with an empty child environment", () => {
-  const execFile = vi.fn(() => " \t/usr/bin:/bin\n");
+effectIt.effect("queries the fixed launchctl PATH fallback with an empty child environment", () =>
+  Effect.gen(function* () {
+    const probe = vi.fn<PosixProbe>(() => Effect.succeed(" \t/usr/bin:/bin\n"));
 
-  expect(readPathFromLaunchctl(execFile)).toBe("/usr/bin:/bin");
-  expect(execFile).toHaveBeenCalledExactlyOnceWith("/bin/launchctl", ["getenv", "PATH"], {
-    encoding: "utf8",
-    timeout: 2000,
-    env: {},
-  });
-});
+    expect(yield* readPathFromLaunchctl(probe)).toBe("/usr/bin:/bin");
+    expect(probe).toHaveBeenCalledExactlyOnceWith(
+      "/bin/launchctl",
+      ["getenv", "PATH"],
+      Duration.seconds(2),
+      {},
+    );
+  }),
+);
 
-it.each(["", " \t\n"])("leaves the PATH fallback unset when launchctl returns %j", (output) => {
-  expect(readPathFromLaunchctl(() => output)).toBeUndefined();
-});
-
-it("leaves the PATH fallback unset when launchctl is unavailable", () => {
-  expect(
-    readPathFromLaunchctl(() => {
-      throw new Error("fixture: launchctl unavailable");
+effectIt.effect.each(["", " \t\n"])(
+  "leaves the PATH fallback unset when launchctl returns %j",
+  (output) =>
+    Effect.gen(function* () {
+      expect(yield* readPathFromLaunchctl(() => Effect.succeed(output))).toBeUndefined();
     }),
-  ).toBeUndefined();
-});
+);
+
+effectIt.effect("leaves the PATH fallback unset when launchctl is unavailable", () =>
+  Effect.gen(function* () {
+    expect(
+      yield* readPathFromLaunchctl((file) => Effect.fail(new PosixProbeTimeoutError({ file }))),
+    ).toBeUndefined();
+  }),
+);

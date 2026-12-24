@@ -210,6 +210,27 @@ it.effect(
     }),
 );
 
+it.effect("merges calendars that failed the same way into one note with a count", () =>
+  Effect.gen(function* () {
+    const mail = yield* readSentMail(access).pipe(
+      withBehest((request) => {
+        if (request.url.endsWith("/v1/mailboxes")) {
+          return new Response(
+            JSON.stringify({ mailboxes: [{ id: "mb_1" }, { id: "mb_2" }, { id: "mb_3" }] }),
+          );
+        }
+        const { action } = bodyOf(request) as { action: Record<string, unknown> };
+        if (action.type === "search") return executed({ threads: [], nextCursor: null });
+        if (action.type === "list-events" && action.mailboxId === "mb_3") {
+          return executed({ events: [] });
+        }
+        return new Response("bad gateway", { status: 502 });
+      }),
+    );
+    assert.deepStrictEqual(mail.notes, ["2 calendars could not be read (Behest answered 502.)"]);
+  }),
+);
+
 it.effect("reads only the last 14 days of a thread an old one's reply woke up", () =>
   Effect.gen(function* () {
     yield* TestClock.adjust("30 days");
@@ -332,9 +353,61 @@ it.effect("pairs each draft with what Alex sent after it, once, and strips quote
         ["Scout", "thr_di", "Di, short version."],
       ],
     );
-    assert.deepStrictEqual(result.skipped, { unsent: 2, unchanged: 1, ambiguous: 1 });
+    assert.deepStrictEqual(result.skipped, { unsent: 2, unchanged: 1, ambiguous: 1, gone: 0 });
     assert.isNull(result.gap);
   }),
+);
+
+it.effect(
+  "a draft whose thread Behest no longer has (404) is left out as gone, and the rest are still paired",
+  () =>
+    Effect.gen(function* () {
+      const draft = (thread: string, at: string, text: string) => ({
+        bot: "Nico",
+        at,
+        thread,
+        text,
+      });
+      const read = (drafts: ReadonlyArray<ReturnType<typeof draft>>) =>
+        readDraftReplies(access, drafts).pipe(
+          withBehest((request) => {
+            const { action } = bodyOf(request) as { action: Record<string, unknown> };
+            if (action.threadId === "thr_gone") return new Response("{}", { status: 404 });
+            if (action.threadId === "thr_down") return new Response("{}", { status: 503 });
+            return executed({
+              messages: [
+                {
+                  isSent: true,
+                  isDraft: false,
+                  date: Date.parse("2026-12-01T11:00:00Z"),
+                  body: { content: "Ana, thanks!" },
+                },
+              ],
+            });
+          }),
+        );
+      const mixed = yield* read([
+        draft("thr_gone", "2026-12-01T09:00:00.000Z", "Dear Ben."),
+        draft("thr_ana", "2026-12-01T10:00:00.000Z", "Dear Ana, thank you."),
+      ]);
+      assert.deepStrictEqual(
+        mixed.pairs.map((pair) => [pair.thread, pair.sent]),
+        [["thr_ana", "Ana, thanks!"]],
+      );
+      assert.deepStrictEqual(mixed.skipped, { unsent: 0, unchanged: 0, ambiguous: 0, gone: 1 });
+      assert.isNull(mixed.gap);
+
+      const allGone = yield* read([draft("thr_gone", "2026-12-01T09:00:00.000Z", "Dear Ben.")]);
+      assert.deepStrictEqual(allGone.skipped, { unsent: 0, unchanged: 0, ambiguous: 0, gone: 1 });
+      assert.isNull(allGone.gap);
+
+      const down = yield* read([
+        draft("thr_gone", "2026-12-01T09:00:00.000Z", "Dear Ben."),
+        draft("thr_down", "2026-12-01T09:30:00.000Z", "Dear Cy."),
+      ]);
+      assert.deepStrictEqual(down.skipped, { unsent: 0, unchanged: 0, ambiguous: 0, gone: 1 });
+      assert.strictEqual(down.gap, "1 thread(s) could not be read.");
+    }),
 );
 
 it.effect(

@@ -73,7 +73,10 @@ export const makeThreadProjectMove = Effect.gen(function* () {
       projectId,
     });
     return result.storedEvents.flatMap((stored) =>
-      stored.event.type === "thread.metadata-updated" ? [stored.event.threadId] : [],
+      stored.event.type === "thread.metadata-updated" &&
+      stored.event.payload.projectId === projectId
+        ? [stored.event.threadId]
+        : [],
     );
   });
 

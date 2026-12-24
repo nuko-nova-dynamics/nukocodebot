@@ -12,7 +12,6 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
-  MessageId,
   RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -42,8 +41,13 @@ import * as Stream from "effect/Stream";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../backgroundWorkRefusal.ts";
-import { nukoChiefQuestionWakeMessageId, nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import { nukoIsBackgroundWorkRefusal } from "../backgroundWorkRefusal.ts";
+import {
+  nukoChiefQuestionWakeMessageId,
+  nukoDraftReplyMessageId,
+  nukoQuestionAnswerMessageId,
+} from "./answerMessage.ts";
+import { earlierAnswersText } from "./earlierAnswers.ts";
 import {
   NukoAskSourceHolder,
   type NukoAskSourcePort,
@@ -114,7 +118,7 @@ function nukoSentDraftText(
           : `${owner.Name} did not change it. Send it exactly as written below, once.`;
   const fields =
     sent.mail === undefined
-      ? `To: ${sent.to}`
+      ? `${sent.from === undefined ? "" : `From: ${sent.from}\n`}To: ${sent.to}`
       : [
           `From: ${sent.mail.from.address}`,
           ...(sent.mail.to.length === 0 ? [] : [`To: ${sent.mail.to.join(", ")}`]),
@@ -223,6 +227,7 @@ function nukoDraftReplyText(question: string, questionId: string, text: string):
 function nukoChiefQuestionWakeText(
   botName: string,
   card: Pick<NukoStoredQuestion, "questionId" | "question" | "options" | "multiSelect">,
+  earlier: string,
 ): string {
   const owner = ownerWords();
   const optionLines = card.options
@@ -240,6 +245,7 @@ function nukoChiefQuestionWakeText(
     `Options${mode}:`,
     quote(optionLines),
     "",
+    ...(earlier === "" ? [] : [earlier, ""]),
     `If ${owner.possessive} standing rules cover this decision, answer it now with t3_bot_question_answer (questionId ${card.questionId}). If it is outside ${owner.their} standing rules and needs ${owner.them}, pass it to ${owner.them} with t3_bot_question_answer (questionId ${card.questionId}, escalate: true). Do not call send_to_user unless ${owner.name} needs to hear from you separately.`,
   ].join("\n");
 }
@@ -293,6 +299,7 @@ interface Deps {
   readonly stopRequestedSince: ReturnType<typeof nukoStopRequestedSince>;
   readonly sources?: () => NukoAskSourcePort | undefined;
   readonly titleOf?: (botThreadId: ThreadId) => Effect.Effect<string>;
+  readonly earlierAnswers?: (question: NukoStoredQuestion) => Effect.Effect<string>;
   readonly mail?: () => NukoDraftMailPort | undefined;
   readonly rsiApproval?: (input: {
     readonly kind: RsiCardKind;
@@ -339,7 +346,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   const see = Effect.fn("Nuko.questionDelivery.see")(function* (question: NukoStoredQuestion) {
     const threadId = question.botThreadId;
     const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
-    const message = (yield* projections.getMessagesById(threadId, [messageId])).get(messageId);
+    const read = projections
+      .getMessagesById(threadId, [messageId])
+      .pipe(Effect.map((messages) => messages.get(messageId)));
+    const message = yield* read;
     if (message === undefined) return { kind: "missing" } satisfies Seen;
     const run =
       message.runId === null ? undefined : yield* projections.getRun(threadId, message.runId);
@@ -358,7 +368,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
     }
     if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
-    return yield* seeRun(threadId, run);
+    const seen = yield* seeRun(threadId, run);
+    const movedOn = (yield* read)?.runId !== run.id;
+    return movedOn ? ({ kind: "starting" } satisfies Seen) : seen;
   });
 
   const seeRun = Effect.fnUntraced(function* (threadId: ThreadId, run: OrchestrationV2Run) {
@@ -368,11 +380,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return { kind: "dead", run } satisfies Seen;
   });
 
-  const send = (
+  const send = Effect.fn("Nuko.questionDelivery.send")(function* (
     question: NukoStoredQuestion,
     answer: NukoBotQuestionAnswer,
-    extraNote?: string,
-  ) => {
+    extraNote: string | undefined,
+    busy: boolean,
+  ) {
     const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
     const baseNote = extraNote ?? nukoSourceNote(question);
     const note =
@@ -383,8 +396,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           : question.shared !== null
             ? baseNote
             : `${question.answeredBy.name} (chief of staff) answered this decision card for ${ownerWords().name}. ${baseNote}`;
-    return dispatch({
-      type: "message.dispatch",
+    const message = {
+      type: "message.dispatch" as const,
       commandId: CommandId.make(messageId),
       threadId: question.botThreadId,
       messageId,
@@ -397,8 +410,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         nukoMailOutcome(question),
       ),
       attachments: [],
-      dispatchMode: { type: "queue_after_active" },
-      explicitQueue: true,
+      dispatchMode: { type: "queue_after_active" as const },
       ...(question.answeredBy === null
         ? {
             createdBy: "user" as const,
@@ -410,8 +422,14 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             senderThreadId: question.answeredBy.botThreadId,
             nukoBotTurn: { bot: question.answeredBy.name, actsForMe: true as const },
           }),
-    });
-  };
+    };
+    const queue = dispatch({ ...message, explicitQueue: true });
+    if (!busy) return yield* queue;
+    const deliveryIntent = question.answeredBy === null ? "auto" : "steer";
+    return yield* dispatch({ ...message, deliveryIntent }).pipe(
+      Effect.catchTags({ OrchestratorSteerBlockedByQuestionError: () => queue }),
+    );
+  });
 
   const turns = Effect.fn("Nuko.questionDelivery.turns")(function* (threadId: ThreadId) {
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
@@ -443,7 +461,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         turnItemTypes: ["error"],
       });
       const failure = latestRootProviderFailure(run, failed.turnItems ?? []);
-      if (failure?.message !== NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE) return null;
+      if (!nukoIsBackgroundWorkRefusal(failure?.message)) return null;
       const work = yield* projections.getThreadRecords(
         threadId,
         ["turnItems", "providerThreads", "runs"],
@@ -634,7 +652,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       const bot = yield* turns(question.botThreadId);
       if (bot.continuing) return overdue ? yield* fail : undefined;
       if (yield* stoppedSince(question)) return yield* fail;
-      const sent = yield* Effect.exit(send(question, question.answer, rsiNote));
+      const sent = yield* Effect.exit(send(question, question.answer, rsiNote, bot.busy));
       seen = yield* see(question);
       if (seen.kind === "missing") {
         if (overdue || (Exit.isFailure(sent) && Cause.hasFails(sent.cause))) yield* fail;
@@ -834,13 +852,14 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const existing = (yield* projections.getMessagesById(chiefId, [wakeId])).get(wakeId);
     if (existing === undefined) {
       const botName = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");
+      const earlier = yield* deps.earlierAnswers?.(question) ?? Effect.succeed("");
       const sent = yield* Effect.exit(
         dispatch({
           type: "message.dispatch",
           commandId: CommandId.make(wakeId),
           threadId: chiefId,
           messageId: wakeId,
-          text: nukoChiefQuestionWakeText(botName, question),
+          text: nukoChiefQuestionWakeText(botName, question, earlier),
           notification: {
             source: { kind: "system" },
             outcome: "updated",
@@ -1170,9 +1189,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       .findThread(input.threadId)
       .pipe(Effect.orElseSucceed(() => null));
     if (gone(thread)) return yield* cannotAnswer();
-    const messageId = MessageId.make(
-      `nuko-draft-reply:${question.questionId}:${yield* Clock.currentTimeMillis}`,
-    );
+    const messageId = nukoDraftReplyMessageId(question.questionId, yield* Clock.currentTimeMillis);
     yield* dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(messageId),
@@ -1274,6 +1291,7 @@ export const layer = Layer.effect(
     const sources = yield* NukoAskSourceHolder;
     const mail = yield* Effect.serviceOption(NukoDraftMail);
     const rsi = yield* Effect.serviceOption(RsiService);
+    const sql = yield* SqlClient.SqlClient;
     return yield* makeNukoQuestionDelivery({
       sources: () => sources.port,
       mail: () => Option.getOrUndefined(Option.map(mail, (service) => service.port)),
@@ -1288,11 +1306,15 @@ export const layer = Layer.effect(
       projections: yield* ProjectionStore.ProjectionStoreV2,
       dispatch: threads.dispatch,
       continuationPending: nukoContinuationPending(yield* EffectOutbox.EffectOutboxV2),
-      stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
+      stopRequestedSince: nukoStopRequestedSince(sql),
       titleOf: (botThreadId) =>
         threads.getThreadShell(botThreadId).pipe(
           Effect.map((shell) => shell?.title ?? "a Bot"),
           Effect.orElseSucceed(() => "a Bot"),
+        ),
+      earlierAnswers: ({ botThreadId, question }) =>
+        Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
+          earlierAnswersText(sql, { botThreadId, question, nowMs }),
         ),
     });
   }),

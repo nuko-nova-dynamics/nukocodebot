@@ -9,6 +9,7 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ThreadShell,
   type PullRequestSummary,
+  RunId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -205,6 +206,27 @@ describe("resolveAutoSettlementAt", () => {
     };
     expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toBeNull();
 
+    const review = { ...link, reviewTarget: true };
+    const worktree = {
+      ...thread,
+      branch: "review/pr-42",
+      worktreePath: "/reviews/pr-42",
+      branchPullRequest: null,
+    };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: { ...worktree, pullRequests: [review] },
+      }),
+    ).toEqual(thread.latestRunCompletedAt);
+    const open = { ...persistedLink("open", at(-60_000)), number: 43 };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: { ...worktree, pullRequests: [review, open] },
+      }),
+    ).toBeNull();
+
     // A checked-out fork can have a different local branch name.
     const branchPullRequest = { ...link, projectId: thread.projectId };
     expect(
@@ -272,6 +294,27 @@ describe("resolveAutoSettlementAt", () => {
         ...input,
         pullRequest: { state: "merged", mergedAt: DateTime.formatIso(at(-1)) },
         autoSettleAfterDays: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("settles an idle thread whose link was never synced only while retention is off", () => {
+    const input = {
+      thread: shell({
+        latestUserMessageAt: at(-4 * DAY_MS),
+        pullRequests: [persistedLink(null, at(-5 * DAY_MS))],
+      }),
+      pullRequest: null,
+      nowMs: NOW_MS,
+      autoSettleAfterDays: 3,
+      autoSettleOnMerge: true,
+      autoSettleKeepPullRequests: false,
+    };
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(at(-4 * DAY_MS));
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        autoSettleKeepPullRequests: true,
       }),
     ).toBeNull();
   });
@@ -487,6 +530,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
         Effect.map((subscription) => Stream.fromSubscription(subscription)),
       ),
       subscribeRefreshes: Stream.never,
+      pollsChecks: () => false,
     }),
     Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
       resolve: () => Effect.succeed(null),
@@ -606,6 +650,17 @@ describe("isSnoozed", () => {
     };
     expect(ThreadSettlementService.isSnoozed(thread, NOW_MS)).toBe(true);
     expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(at(-DAY_MS));
+    const reopened = { ...thread, settledOverride: "active" as const };
+    expect(ThreadSettlementService.resolveAutoSettlementAt({ ...input, thread: reopened })).toEqual(
+      at(-DAY_MS),
+    );
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: reopened,
+        pullRequest: { state: "merged", mergedAt: DateTime.formatIso(at(-3 * DAY_MS)) },
+      }),
+    ).toBeNull();
     expect(
       ThreadSettlementService.resolveAutoSettlementAt({ ...input, pullRequest: null }),
     ).toBeNull();
@@ -624,9 +679,13 @@ describe("worktreeUsedByOtherThread", () => {
     const used = (
       others: ReadonlyArray<SettlementShell>,
       archivedThreads: ReadonlyArray<SettlementShell> = [],
+      working: ReadonlyArray<ThreadId> = [],
     ) =>
       ThreadSettlementService.worktreeUsedByOtherThread(settling, {
-        threads: [shell(), ...others],
+        threads: [shell({ id: settling }), ...others].map((thread) => ({
+          ...thread,
+          activeRunId: working.includes(thread.id) ? RunId.make(`run:${thread.id}`) : null,
+        })),
         archivedThreads,
       });
 
@@ -635,5 +694,9 @@ describe("worktreeUsedByOtherThread", () => {
     expect(used([childOf(settling)])).toBe(false);
     const archivedParent = sibling("archived-parent", { archivedAt: at(-1) });
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
+    // An automatic turn works in a worktree whose threads are all settled.
+    const settled = sibling("settled", { settledOverride: "settled" });
+    expect(used([settled], [], [settling])).toBe(true);
+    expect(used([settled], [], [settled.id])).toBe(true);
   });
 });

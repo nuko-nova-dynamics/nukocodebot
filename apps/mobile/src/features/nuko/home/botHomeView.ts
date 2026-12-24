@@ -3,7 +3,6 @@ import { nukoBotLatestLine } from "@t3tools/contracts";
 
 import type { HomeBotRow } from "../../bots/homeBots";
 
-/** What needs the user, or that the Bot stopped, at the start of its row's preview line. */
 export type NukoBotRowMark =
   | { readonly kind: "needs-you"; readonly count: number }
   | { readonly kind: "stopped" };
@@ -15,6 +14,7 @@ export interface NukoBotRowView {
    */
   readonly unread: boolean;
   readonly mark: NukoBotRowMark | null;
+  readonly unseenFailedWorkers: number;
   /** The Bot is thinking or working. A long press says what it is doing. */
   readonly working: boolean;
   /**
@@ -32,17 +32,21 @@ export interface NukoBotRowView {
  * A Bot's row in the phone's Bot list, as web's roster draws it: the chat's newest line from
  * `nukoBotLatestLine`, which the server keeps current mid-turn and free of Bot-to-Bot traffic.
  */
-export function nukoBotRowView(row: HomeBotRow): NukoBotRowView {
+export function nukoBotRowView(
+  row: HomeBotRow,
+  needsYou: number = row.status.needsYou,
+): NukoBotRowView {
   const line = nukoBotLatestLine(row.bot.botConfig);
   const mark: NukoBotRowMark | null =
-    row.status.needsYou > 0
-      ? { kind: "needs-you", count: row.status.needsYou }
+    needsYou > 0
+      ? { kind: "needs-you", count: needsYou }
       : row.status.state === "blocked"
         ? { kind: "stopped" }
         : null;
   return {
-    unread: row.status.needsYou === 0 && botHasUnseenMessage(row.bot),
+    unread: needsYou === 0 && botHasUnseenMessage(row.bot),
     mark,
+    unseenFailedWorkers: row.nuko?.failedWorkers ?? 0,
     working: mark === null && (row.status.state === "thinking" || row.status.state === "working"),
     preview: line?.text ?? null,
     previewByUser: line?.byUser === true,

@@ -63,7 +63,7 @@ export function useNukoAwayPauseBanner(
       ...(canOperate
         ? {
             actions: (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5" data-nuko-request="away-pause">
                 <Button
                   size="xs"
                   variant="default"

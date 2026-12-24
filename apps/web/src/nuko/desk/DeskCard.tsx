@@ -2,9 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { nukoDismissMessageVisit } from "@t3tools/client-runtime/nuko/bot-chain";
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
+import { nukoOptionLabel } from "@t3tools/client-runtime/nuko/home-brief";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationOperateScope,
+  botChatRunIds,
   type NukoBotQuestionAnswer,
   type ProviderApprovalDecision,
   type ScopedThreadRef,
@@ -16,7 +18,7 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, use, useId, useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { ApprovalText } from "~/components/chat/ApprovalText";
@@ -35,8 +37,9 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 import { NUKO_DECISION_CARD_SURFACE } from "~/nuko/layout/decisionCard";
 import { NukoApprovalDetails, useNukoApprovalAsk } from "~/nuko/layout/NukoApprovalDetails";
+import { useAnswerApproval } from "~/nuko/useAnswerApproval";
 
-import { deskPendingApproval, deskPreviewMessage } from "./desk.logic";
+import { deskPendingApproval, deskPreviewMessage } from "@t3tools/client-runtime/nuko/desk";
 import {
   ActionRow,
   Clamp,
@@ -45,9 +48,8 @@ import {
   DeskControls,
   type DeskDetails,
   type DeskOpenThread,
-  useDeskDensity,
 } from "./deskParts";
-import { DeskDecisionContext, useDeskDecision } from "./deskDecisions";
+import { DeskDecisionContext, forgetDeskConfirmation, useDeskDecision } from "./deskDecisions";
 import { DeskPendingQuestion, useDeskQuestionRequests } from "./DeskQuestion";
 
 export type { DeskOpenThread } from "./deskParts";
@@ -61,7 +63,6 @@ function exactThread(item: Item): ScopedThreadRef {
   return (
     item.approval?.thread ??
     item.work?.thread ??
-    item.openWork?.thread ??
     (item.worker === null
       ? botRefOf(item)
       : scopeThreadRef(item.worker.environmentId, item.worker.id))
@@ -115,11 +116,11 @@ function DeskApprovalAsk(props: { approval: ThreadPendingApproval }) {
   return <>{useNukoApprovalAsk(props.approval)}</>;
 }
 
-/** A message, finished work: news, which gets no accent. */
-const isInformational = (item: Item) => item.kind === "message" || item.kind === "unreported";
+/** A message: news, which gets no accent. */
+const isInformational = (item: Item) => item.kind === "message";
 
 /** The headline for items whose content is a short statement rather than text from the Bot. */
-function useStatement(item: Item): string {
+export function useStatement(item: Item): string {
   const gt = useGT();
   const { worker } = item;
   if (item.answerFailed === true) {
@@ -131,12 +132,18 @@ function useStatement(item: Item): string {
   switch (item.kind) {
     case "routine":
       return gt`Routine "${{ title: item.routine?.title ?? "" }}" waits for your OK`;
-    case "unreported":
-      return gt`${{ title: item.openWork?.title ?? "" }} finished, not reported`;
     case "tools":
       return gt`${plural({ count: item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: item.toolsCount ?? 1 }} skills or tools need you` })}`;
     case "work":
       return gt`${{ title: item.work?.title ?? "" }} waits for your input`;
+    case "action":
+      if (item.waitingOn === undefined)
+        return worker === null
+          ? gt`Waiting on you to finish a step`
+          : gt`${{ title: worker.title }} waits on you to finish a step`;
+      return worker === null
+        ? gt`Waiting on you: ${{ task: item.waitingOn }}`
+        : gt`${{ title: worker.title }} waits on you: ${{ task: item.waitingOn }}`;
     case "message":
       return gt`Sent you a message`;
     // Until the Bot's chat loads the card itself.
@@ -184,7 +191,11 @@ function useLatestBotMessage(item: Item, wanted: boolean): string | null {
   const projection = Option.getOrNull(thread.data);
   return projection === null
     ? null
-    : deskPreviewMessage(projection.turnItems, item.bot.botConfig?.messagePreview);
+    : deskPreviewMessage(
+        projection.turnItems,
+        item.bot.botConfig?.messagePreview,
+        botChatRunIds(projection),
+      );
 }
 
 /** What the card shows: the Bot's own words, its draft, the change it proposes, the request. */
@@ -234,6 +245,13 @@ function DeskContent(props: { item: Item; open: boolean; approval: ThreadPending
           {statement}
         </Clamp>
         <div className="flex flex-col gap-1 border-s border-border ps-3">
+          {draft.from === undefined ? null : (
+            <p className="text-xs text-muted-foreground tabular-nums truncate">
+              <T>
+                From <Var>{draft.from}</Var>
+              </T>
+            </p>
+          )}
           <p className="text-xs text-muted-foreground tabular-nums truncate">
             <T>
               To <Var>{draft.to}</Var>
@@ -304,35 +322,32 @@ function ApprovalActions(props: ActionsProps & { loaded: boolean }) {
     connected &&
     approval.live &&
     props.loaded;
-  const respond = useAtomCommand(threadEnvironment.respondToApproval);
-  const { busy, run } = useDeskDecision();
-  const answer = async (decision: ProviderApprovalDecision) => {
-    if (!canRespond) return;
-    const sent = run(() =>
-      respond({
-        environmentId: thread.environmentId,
-        input: { threadId: thread.threadId, requestId, decision },
-      }),
-    );
-    if (sent === null) return;
-    const result = await sent;
-    if (result._tag === "Success")
+  const key = use(DeskDecisionContext);
+  const respond = useAnswerApproval(thread, requestId, {
+    answered: (decision) =>
       props.onResolved(
         decision === "accept"
           ? gt({ context: "an approval request was answered" })`Approved`
           : gt({ context: "an approval request was answered" })`Declined`,
-      );
+      ),
+    undelivered: () => {
+      if (key !== null) forgetDeskConfirmation(key);
+    },
+  });
+  const { busy, run } = useDeskDecision();
+  const answer = (decision: ProviderApprovalDecision) => {
+    if (canRespond) void run(() => respond(decision));
   };
   return (
     <ActionRow
       details={props.details}
       primary={
         approval.yes ? (
-          <DeskButton disabled={!canRespond || busy} onClick={() => void answer("accept")}>
+          <DeskButton disabled={!canRespond || busy} onClick={() => answer("accept")}>
             <T>Approve</T>
           </DeskButton>
         ) : (
-          <DeskButton disabled={!canRespond || busy} onClick={() => void answer("decline")}>
+          <DeskButton disabled={!canRespond || busy} onClick={() => answer("decline")}>
             <T>Decline</T>
           </DeskButton>
         )
@@ -342,7 +357,7 @@ function ApprovalActions(props: ActionsProps & { loaded: boolean }) {
           <DeskButton
             variant="ghost-muted"
             disabled={!canRespond || busy}
-            onClick={() => void answer("decline")}
+            onClick={() => answer("decline")}
           >
             <T>Decline</T>
           </DeskButton>
@@ -414,7 +429,11 @@ function QuestionActions(props: ActionsProps) {
         nukoQuestionTicks.clear(questionId);
         clearNukoAnswerChoice(scopedThreadKey(botRef), questionId);
         props.onResolved(
-          gt({ context: "a Bot's question was answered" })`Answered ${{ name: bot.title }}`,
+          "option" in picked && card !== undefined
+            ? gt({
+                context: "a Bot's question was answered, then the answer",
+              })`${{ name: bot.title }}: ${{ answer: nukoOptionLabel(options[picked.option]?.label ?? "").text }}`
+            : gt({ context: "a Bot's question was answered" })`Answered ${{ name: bot.title }}`,
         );
       }
     });
@@ -621,49 +640,6 @@ function ProposalActions(props: ActionsProps) {
   );
 }
 
-/** Finished work the Bot never reported: news, so a quiet way to its chat and a Dismiss. */
-function UnreportedActions(props: ActionsProps) {
-  const gt = useGT();
-  const { bot } = props.item;
-  const dismiss = useAtomCommand(botChatEnvironment.dismissOpenWork, {
-    label: "dismiss open work",
-  });
-  const canDismiss = useAtomValue(
-    botChatEnvironment.dismissOpenWork.permissionAtom(bot.environmentId),
-  );
-  const { busy, run } = useDeskDecision();
-  const itemId = props.item.openWork!.id;
-  return (
-    <ActionRow
-      details={props.details}
-      primary={
-        <DeskButton variant="ghost" onClick={() => props.onOpen(botRefOf(props.item), bot)}>
-          <T>Open chat</T>
-        </DeskButton>
-      }
-      secondary={
-        <DeskButton
-          variant="ghost-muted"
-          disabled={!canDismiss || busy}
-          onClick={() => {
-            void run(() =>
-              dismiss({
-                environmentId: bot.environmentId,
-                input: { threadId: bot.id, itemId },
-              }),
-            )?.then((result) => {
-              if (result._tag === "Success")
-                props.onResolved(gt({ context: "a card was removed from the Desk" })`Dismissed`);
-            });
-          }}
-        >
-          {gt({ context: "button: remove an item from the Desk" })`Dismiss`}
-        </DeskButton>
-      }
-    />
-  );
-}
-
 function MessageActions(props: ActionsProps) {
   const gt = useGT();
   const { bot } = props.item;
@@ -700,7 +676,8 @@ function openChatTarget(item: Item): ScopedThreadRef {
   return (
     item.work?.thread ??
     item.approval?.thread ??
-    (item.worker !== null && (item.kind === "approval" || item.kind === "question")
+    (item.worker !== null &&
+    (item.kind === "approval" || item.kind === "question" || item.kind === "action")
       ? scopeThreadRef(item.worker.environmentId, item.worker.id)
       : botRefOf(item))
   );
@@ -742,8 +719,7 @@ function useDetails(
     usePreparedConnection(item.approval?.thread.environmentId ?? item.bot.environmentId),
   );
   const opensBot = scopedThreadKey(exact) === scopedThreadKey(botRefOf(item));
-  const title =
-    item.worker?.title ?? item.work?.title ?? item.openWork?.title ?? item.routine?.title ?? null;
+  const title = item.worker?.title ?? item.work?.title ?? item.routine?.title ?? null;
   const toggle = (
     <DeskButton
       variant="ghost-muted"
@@ -817,7 +793,6 @@ function useDetails(
  */
 function DeskCardMeta(props: { item: Item; machine: string | undefined }) {
   const { bot } = props.item;
-  const avatarPx = useDeskDensity() === "compact" ? 20 : 24;
   return (
     <div className="flex min-w-0 items-center gap-2.5">
       <span className="flex shrink-0">
@@ -825,7 +800,7 @@ function DeskCardMeta(props: { item: Item; machine: string | undefined }) {
           threadId={bot.id}
           choice={bot.botConfig?.avatar}
           state={isInformational(props.item) ? "idle" : "waiting"}
-          size={avatarPx}
+          size={24}
         />
       </span>
       <span className="text-xs text-muted-foreground tabular-nums min-w-0 truncate font-medium text-foreground">
@@ -848,14 +823,12 @@ function deskActionsOf(item: Item) {
   if (item.proposal !== undefined) return "proposal";
   if (item.kind === "question" && item.questionId !== undefined)
     return item.answerFailed === true ? "failed-answer" : "question";
-  if (item.kind === "unreported" && item.openWork !== undefined) return "unreported";
   if (item.kind === "message") return "message";
   return "open-chat";
 }
 
 function rowOpens(item: Item): ScopedThreadRef | null {
   switch (deskActionsOf(item)) {
-    case "unreported":
     case "message":
       return botRefOf(item);
     case "open-chat":
@@ -876,8 +849,6 @@ function DeskActions(props: ActionsProps & { approvalLoaded: boolean }) {
       return <FailedAnswerActions {...actions} />;
     case "question":
       return <QuestionActions {...actions} />;
-    case "unreported":
-      return <UnreportedActions {...actions} />;
     case "message":
       return <MessageActions {...actions} />;
     case "open-chat":
@@ -911,6 +882,7 @@ export function DeskCard(props: {
 }
 
 function DeskCardBody(props: {
+  decision: string;
   item: Item;
   approval: ThreadPendingApproval | null;
   question: ReturnType<typeof useDeskQuestionRequests>;
@@ -930,9 +902,12 @@ function DeskCardBody(props: {
     question === null ? rowOpens(item) : null,
   );
   const resolved = props.resolvedLabel !== null;
-  const compact = useDeskDensity() === "compact";
   return (
-    <li className="group/card relative" data-nuko-desk-card={item.kind}>
+    <li
+      className="group/card relative"
+      data-nuko-desk-card={item.kind}
+      data-nuko-request={props.decision}
+    >
       <span
         aria-hidden
         className={cn(
@@ -942,7 +917,7 @@ function DeskCardBody(props: {
           resolved && "opacity-0",
         )}
       />
-      <div className={cn("relative", compact ? "px-3 py-3" : "px-4 py-4 md:px-6 md:py-5")}>
+      <div className="relative px-4 py-4 md:px-6 md:py-5">
         <div
           inert={resolved}
           className={cn(
@@ -951,7 +926,7 @@ function DeskCardBody(props: {
           )}
         >
           <div className="min-h-0 overflow-hidden">
-            <div className={cn("flex flex-col", compact ? "gap-3" : "gap-4")}>
+            <div className="flex flex-col gap-4">
               <DeskCardMeta item={item} machine={props.machine} />
               {question === null ? (
                 <>

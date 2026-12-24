@@ -853,6 +853,116 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
     );
 
     it.effect(
+      "records an APNs rejection as the delivery's error and never re-pushes an alert the urgent call gave APNs",
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(baseMs + 30_000);
+          const sql = yield* SqlClient.SqlClient;
+          const run = RunId.make("run:urgent-apns");
+          const wake = makeMessage(MessageId.make("msg:urgent-apns"), run, "user", "Check.", 0, {
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          const refused = makeSendToUserItem(
+            TurnItemId.make("item:urgent-refused"),
+            run,
+            "App crashes on Pedir oración.",
+            10_000,
+            true,
+          );
+          const pushedByCall = {
+            ...makeSendToUserItem(
+              TurnItemId.make("item:urgent-pushed"),
+              run,
+              "Payments are failing.",
+              11_000,
+              true,
+            ),
+            output: { sentMessage: "Payments are failing.", urgent: true, pushed: true },
+          } as typeof refused;
+          const running = makeRun(run, 1, wake.id, { status: "running", completedAt: null });
+          yield* seedProjectionTables(sql, { runs: [running], messages: [wake] });
+          yield* nukoStageUserDeliveries(
+            sql,
+            [refused, pushedByCall].map(
+              (item, index) =>
+                ({
+                  sequence: index + 1,
+                  event: {
+                    id: EventId.make(`ev:${item.id}`),
+                    type: "turn-item.updated",
+                    threadId: botId,
+                    runId: run,
+                    providerInstanceId,
+                    occurredAt: at(10_000 + index * 1_000),
+                    payload: item,
+                  },
+                }) as unknown as OrchestrationV2StoredEvent,
+            ),
+          );
+          const storeInput: Parameters<typeof makeMemoryProjectionStore>[0] = {
+            runs: [running],
+            messages: [wake],
+            turnItems: [makeUserItem(wake, 1), refused, pushedByCall],
+            botConfig: { enabled: true, muteChildren: false },
+          };
+          const store = makeMemoryProjectionStore(storeInput);
+          const processor = makeNukoUserDeliveryProcessor({
+            sql,
+            engine: { dispatch: () => Effect.void } as never,
+            projections: store as never,
+          });
+          yield* processor.flush();
+
+          const pushed: Array<string> = [];
+          let ipadAttempts = 0;
+          const deliverer = makeNukoPushOutboxDeliverer({
+            sql,
+            environmentId: envId,
+            projections: store as never,
+            buildDelivery: buildNukoPushDelivery,
+            listTargets: () =>
+              Effect.succeed([
+                { token: "iphone-1", registeredAt: baseMs },
+                { token: "iphone-2", registeredAt: baseMs },
+              ]),
+            sendToTarget: (target, delivery) =>
+              Effect.sync(() => {
+                if (delivery.kind === "alert") pushed.push(delivery.payload.aps.alert.body);
+                if (target.token === "iphone-1") {
+                  return classifyApnsPushResponse({ status: 403, reason: "InvalidProviderToken" });
+                }
+                ipadAttempts += 1;
+                return ipadAttempts === 1
+                  ? ({ status: "retry", retryDelayMs: 0, error: "deadline" } as const)
+                  : ({ status: "sent" } as const);
+              }),
+          });
+          yield* deliverer.flush();
+          storeInput.lastVisitedAt = at(25_000);
+          yield* deliverer.flush();
+
+          assert.deepStrictEqual(pushed, [
+            "App crashes on Pedir oración.",
+            "App crashes on Pedir oración.",
+          ]);
+          const rows = yield* sql<{ readonly sourceId: string; readonly lastError: string | null }>`
+            SELECT source_id AS "sourceId", last_error AS "lastError"
+            FROM nuko_user_delivery_outbox
+            WHERE push_delivered_at IS NOT NULL
+            ORDER BY source_id
+          `;
+          assert.deepStrictEqual(rows, [
+            { sourceId: "item:urgent-pushed", lastError: null },
+            {
+              sourceId: "item:urgent-refused",
+              lastError: "apns_rejected: 403 InvalidProviderToken",
+            },
+          ]);
+        }),
+    );
+
+    it.effect(
       "prevents stale messagedAt updates from rolling back newer metadata and expires/prunes stale push-pending outbox rows",
       () =>
         Effect.gen(function* () {

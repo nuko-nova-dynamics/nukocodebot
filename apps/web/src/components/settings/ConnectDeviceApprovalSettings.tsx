@@ -76,7 +76,8 @@ export function ConnectDeviceApprovalSettings({
         if (!connectRequest) return null;
         const busy = busyId === request.id;
         return (
-          <div key={request.id} className={ITEM_ROW_CLASSNAME}>
+          // nuko: a late click never answers the row that moved up
+          <div key={request.id} className={ITEM_ROW_CLASSNAME} data-nuko-request={request.id}>
             <div className={ITEM_ROW_INNER_CLASSNAME}>
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-sm font-medium text-foreground">
@@ -134,7 +135,11 @@ export function ConnectDeviceApprovalSettings({
       {devices.map((device) => {
         const busy = busyId === device.proofKeyThumbprint;
         return (
-          <div key={device.proofKeyThumbprint} className={ITEM_ROW_CLASSNAME}>
+          <div
+            key={device.proofKeyThumbprint}
+            className={ITEM_ROW_CLASSNAME}
+            data-nuko-request={device.proofKeyThumbprint} // nuko:
+          >
             <div className={ITEM_ROW_INNER_CLASSNAME}>
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-sm font-medium text-foreground">

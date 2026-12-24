@@ -54,14 +54,14 @@ export const parseRsiApprovalImprovementId = (
   sourceKey: string | null | undefined,
 ): string | null => parseRsiCardSourceKey(sourceKey)?.improvementId ?? null;
 
-const RSI_APPROVAL_CARD_OPTIONS: ReadonlyArray<NukoBotQuestionOption> = [
+export const RSI_APPROVAL_CARD_OPTIONS: ReadonlyArray<NukoBotQuestionOption> = [
   {
-    label: "Approve and apply",
-    detail: "Apply this verified change with a rollback checkpoint.",
+    label: "Yes, use them",
+    detail: "The Bots named above follow them from now on.",
   },
   {
-    label: "Reject",
-    detail: "Do not apply this change and keep the current configuration.",
+    label: "No",
+    detail: "Nothing changes, and you are not asked again unless you correct the same thing again.",
   },
 ];
 
@@ -76,13 +76,6 @@ const RSI_ROLLBACK_CARD_OPTIONS: ReadonlyArray<NukoBotQuestionOption> = [
   },
 ];
 
-const formatDeltaForApprovalCard = (deltaScore: number | null): string => {
-  if (deltaScore === null || !Number.isFinite(deltaScore)) return "not measured";
-  if (deltaScore === 0) return "no measurable change";
-  const pct = (deltaScore * 100).toFixed(1);
-  return deltaScore > 0 ? `+${pct}%` : `${pct}%`;
-};
-
 const formatRiskTierLabel = (riskTier: RsiImprovement["riskTier"]): string => {
   switch (riskTier) {
     case "protected_control":
@@ -92,67 +85,6 @@ const formatRiskTierLabel = (riskTier: RsiImprovement["riskTier"]): string => {
     case "auto_safe":
       return "auto-safe";
   }
-};
-
-const formatPercentMetric = (value: number): string => `${(value * 100).toFixed(1)}%`;
-
-const formatHillclimbSummaryLine = (item: RsiImprovement): string | null => {
-  const metrics = item.candidateMetrics;
-  if (metrics === null) return null;
-  const noise = metrics["hillclimb_noise_floor"];
-  const deltaVsControl = metrics["hillclimb_delta_vs_control"];
-  const heldBase = metrics["hillclimb_heldout_base"];
-  const heldWinner = metrics["hillclimb_heldout_winner"];
-  if (
-    typeof noise !== "number" ||
-    !Number.isFinite(noise) ||
-    typeof deltaVsControl !== "number" ||
-    !Number.isFinite(deltaVsControl)
-  ) {
-    return null;
-  }
-  const deltaPart = `${deltaVsControl >= 0 ? "+" : ""}${formatPercentMetric(deltaVsControl)}`;
-  const heldOutPart =
-    typeof heldBase === "number" &&
-    Number.isFinite(heldBase) &&
-    typeof heldWinner === "number" &&
-    Number.isFinite(heldWinner)
-      ? ` · Held-out: ${formatPercentMetric(heldBase)} -> ${formatPercentMetric(heldWinner)}`
-      : "";
-  return `Hillclimb: ${deltaPart} vs control (noise ${formatPercentMetric(noise)})${heldOutPart}`;
-};
-
-export const buildRsiApprovalCard = (
-  item: RsiImprovement,
-  revision = 1,
-): {
-  readonly question: string;
-  readonly options: ReadonlyArray<NukoBotQuestionOption>;
-  readonly subject: string;
-} => {
-  const title = nukoClip(item.title.replace(/\s+/gu, " ").trim(), 160);
-  const summary = nukoClip(item.changeSummary.replace(/\s+/gu, " ").trim(), 420);
-  const verifierPart =
-    item.verifierModel !== null && item.verifierModel.trim() !== ""
-      ? `${item.verifierVerdict} (${nukoClip(item.verifierModel.trim(), 80)})`
-      : item.verifierVerdict;
-  const header =
-    item.riskTier === "protected_control"
-      ? `Approve protected RSI change: "${title}"?`
-      : `Approve RSI change: "${title}"?`;
-  const hillclimbLine = formatHillclimbSummaryLine(item);
-  const lines = [
-    header,
-    `Target: ${item.targetArtifact} (${item.domain}, ${formatRiskTierLabel(item.riskTier)})`,
-    `Holdout delta: ${formatDeltaForApprovalCard(item.deltaScore)} · Verifier: ${verifierPart}`,
-    ...(hillclimbLine === null ? [] : [hillclimbLine]),
-    ...(summary === "" ? [] : [`Change: ${summary}`]),
-  ];
-  return {
-    question: nukoClip(lines.join("\n"), NUKO_BOT_QUESTION_MAX_CHARS),
-    options: RSI_APPROVAL_CARD_OPTIONS.map((opt) => ({ ...opt })),
-    subject: rsiApprovalSourceKey(item.id, revision),
-  };
 };
 
 export const buildRsiRollbackCard = (

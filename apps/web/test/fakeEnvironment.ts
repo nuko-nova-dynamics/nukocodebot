@@ -77,6 +77,7 @@ const descriptor = {
     freshContext: true,
     worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
+    threadStop: true,
   },
 };
 const auth = {
@@ -270,6 +271,8 @@ export interface FakeThread {
   readonly workerOf?: ThreadId;
   /** nuko: when it last changed; every fixture shares one time otherwise. */
   readonly updatedAt?: DateTime.Utc;
+  /** nuko: when it was pinned. */
+  readonly pinnedAt?: DateTime.Utc;
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -439,6 +442,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.pinnedAt === undefined ? {} : { pinnedAt: thread.pinnedAt }), // nuko:
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
 }
@@ -588,12 +592,12 @@ const handlers: Record<string, (input: never) => unknown> = {
     Effect.suspend(() => {
       dispatched.push(command);
       if (acceptCommands && !holdCommand(command)) {
-        if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
+        if (command.type !== "thread.fork" || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
         const fork: FakeThread = {
           id: command.targetThreadId,
-          title: command.title ?? "Side chat",
-          sideChatOf: command.sourceThreadId,
+          title: command.title ?? (command.sideChat ? "Side chat" : "Fork"),
+          ...(command.sideChat ? { sideChatOf: command.sourceThreadId } : {}),
           runs: [],
           items: [],
         };

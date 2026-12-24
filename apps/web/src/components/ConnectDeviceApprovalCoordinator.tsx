@@ -12,16 +12,19 @@ import {
 } from "@t3tools/client-runtime/connect-device-notices";
 import { useAtomValue } from "@effect/atom-react";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult } from "effect/reactivity";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
-import { useMessages, getMessages, msg, plural, part } from "gt-react";
+import { useMessages, getLocale, getMessages, msg, plural, part } from "gt-react";
+import { answersRequest } from "../nuko/lateClick"; // nuko:
+import { nukoDeviceNames } from "@t3tools/client-runtime/nuko/device-names"; // nuko:
 
 import { readLocalStorageValue, writeLocalStorageValue } from "../hooks/useLocalStorage";
 
 import { authEnvironment } from "../state/auth";
 import { environmentAtomList, environmentIdsKey } from "../state/environmentAtomList";
-import { useEnvironments } from "../state/environments";
+import { environmentPresentations } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
 import { useEnvironmentsWithScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -39,23 +42,40 @@ interface ManagedHost {
   readonly approvalRequired: boolean;
 }
 
+const connectedManagedHostsAtom = Atom.make((get) => {
+  const next: Array<ManagedHost> = [];
+  for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
+    if (presentation.connection.phase !== "connected" || !presentation.serverConfig) {
+      continue;
+    }
+    next.push({
+      environmentId,
+      label: presentation.entry.target.label,
+      approvalRequired: presentation.serverConfig.settings.requireConnectDeviceApproval,
+    });
+  }
+  const previous = Option.getOrNull(get.self<ReadonlyArray<ManagedHost>>());
+  if (
+    previous !== null &&
+    previous.length === next.length &&
+    next.every(
+      (host, index) =>
+        host.environmentId === previous[index]!.environmentId &&
+        host.label === previous[index]!.label &&
+        host.approvalRequired === previous[index]!.approvalRequired,
+    )
+  ) {
+    return previous;
+  }
+  return next;
+}).pipe(Atom.withLabel("web-connect-device-managed-hosts"));
+
 /**
  * Asks whoever can approve to look at T3 Connect devices waiting on an environment, and tells
  * them about devices that got in without approval.
  */
 export function ConnectDeviceApprovalCoordinator() {
-  const { environments } = useEnvironments();
-  const connected = environments.flatMap((environment): ReadonlyArray<ManagedHost> =>
-    environment.connection.phase === "connected" && environment.serverConfig
-      ? [
-          {
-            environmentId: environment.environmentId,
-            label: environment.label,
-            approvalRequired: environment.serverConfig.settings.requireConnectDeviceApproval,
-          },
-        ]
-      : [],
-  );
+  const connected = useAtomValue(connectedManagedHostsAtom);
   const managed = useEnvironmentsWithScope(connected, AuthAccessWriteScope);
   const hosts = connected.filter((host) => managed.has(host.environmentId));
   return (
@@ -128,12 +148,18 @@ function NewConnectDeviceToast({ hosts }: { readonly hosts: ReadonlyArray<Manage
     const [firstDevice] = notice.devices;
     if (!firstHost || !firstDevice) return close();
     const device = describeConnectDeviceClient(firstDevice, m);
+    // nuko: every device by its name, not only how many
+    const names = nukoDeviceNames(
+      notice.devices.map((entry) => describeConnectDeviceClient(entry, m)),
+      getLocale(),
+      m,
+    );
     // The watermark is part of the key: Dismiss and Review save the one they were built with.
     // So is the device text: a reconnect can change a known device's details.
     const renderedKey = [
       ...notice.hosts.map((host) => `${host.environmentId}:${host.newest}`),
       ...notice.devices.map(({ proofKeyThumbprint }) => proofKeyThumbprint),
-      device,
+      names, // nuko:
     ].join(",");
     if (shown.current?.renderedKey === renderedKey) return;
     const options = stackedThreadToast({
@@ -156,16 +182,11 @@ function NewConnectDeviceToast({ hosts }: { readonly hosts: ReadonlyArray<Manage
               msg`${{ device }} connected through ${{ product: "Nuko Connect" }}. Not you? Review it.`,
             )
           : m(
-              msg`${plural(
-                { count: notice.devices.length },
-                {
-                  one: part`${{ count: notice.devices.length }} device`,
-                  other: part`${{ count: notice.devices.length }} devices`,
-                },
-              )} connected through ${{ product: "Nuko Connect" }}. Not you? Review them.`,
+              msg`${{ devices: names }} connected through ${{ product: "Nuko Connect" }}. Not you? Review them.`,
             ),
       timeout: 0,
       actionProps: {
+        ...answersRequest("new-devices"), // nuko: a late click never lands here
         children: m(msg({ context: "verb, opens the device in settings" })`Review`),
         onClick: () => {
           markSeen(notice.hosts);
@@ -281,12 +302,13 @@ function ConnectDeviceRequestToasts({
       };
       const options = stackedThreadToast({
         type: "info",
-        title: m(msg`A device wants to connect to ${{ environmentLabel }}`),
+        title: m(msg`${{ device }} wants to connect to ${{ environmentLabel }}`), // nuko:
         description: m(
-          msg`${{ device }}. Approve only if it shows code ${{ code: request.verificationCode }}.`,
+          msg`Approve only if it shows code ${{ code: request.verificationCode }}.`, // nuko:
         ),
         timeout: remainingMs,
         actionProps: {
+          ...answersRequest(id), // nuko: a late click never answers the next device
           children: m(msg("Approve")),
           onClick: () => {
             close();
@@ -301,6 +323,7 @@ function ConnectDeviceRequestToasts({
         data: {
           hideCopyButton: true,
           secondaryActionProps: {
+            ...answersRequest(id), // nuko:
             children: m(msg("Deny")),
             onClick: () => {
               close();

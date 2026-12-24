@@ -1,4 +1,3 @@
-import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
@@ -9,7 +8,6 @@ import {
   ProviderTurnId,
   RunAttemptId,
   ThreadId,
-  withMessageSenderNote,
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
@@ -28,7 +26,10 @@ import {
   nukoFinishDeferredSteerOffer,
   nukoPrepareSteerPrompt,
 } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
+import { nukoMessagePrompt, nukoMessageSkills, nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import * as EventSink from "./EventSink.ts";
+import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -429,8 +430,8 @@ export const layer: Layer.Layer<
           }
           const loaded = yield* load({ ...input, operation: "steer" });
           if (Option.isNone(loaded.session)) return;
-          const { message, run } = loaded.context;
-          if (message === undefined || run === undefined) {
+          const { message: storedMessage, run } = loaded.context;
+          if (storedMessage === undefined || run === undefined) {
             return yield* new ProviderTurnControlError({
               threadId: input.threadId,
               operation: "steer",
@@ -438,17 +439,16 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
+          const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          const nukoThread = yield* projections.findThread(input.threadId);
+          const nukoPrompt = nukoWithQuotedMentions((quote) =>
+            nukoMessagePrompt(nukoThread, message, quote),
+          );
           const nukoSteer = yield* nukoPrepareSteerPrompt(
             projections,
             input.threadId,
             message,
-            withMessageSenderNote(
-              message,
-              projectComposerContextForProvider({
-                text: message.text,
-                records: message.context?.records ?? [],
-              }),
-            ),
+            nukoPrompt.text,
             Option.getOrUndefined(sqlOption),
           ); // nuko:
           const appContext = yield* McpAppModelContext.forProvider(
@@ -477,9 +477,12 @@ export const layer: Layer.Layer<
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
+              ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
               message: {
                 messageId: message.id,
                 text: nukoSteer.text,
+                nukoTypedSkills: nukoMessageSkills(nukoThread, message),
+                ...nukoSkillRanges(nukoPrompt.text, nukoPrompt.quotedAt, nukoSteer.text), // nuko:
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

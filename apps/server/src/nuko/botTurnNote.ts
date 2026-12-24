@@ -3,9 +3,11 @@ import {
   isBotRestartBackgroundWorkNoticeMessage,
   MessageId,
   NUKO_OWNER_QUOTE_MAX_CHARS,
+  type NukoAskingRun,
   NukoBotTurn,
   type NukoBotCandidate,
   type NukoBotGroupMeta,
+  type NukoOwedTo,
   nukoAgentText,
   nukoIsBot,
   NukoLinkedBot,
@@ -35,7 +37,7 @@ import {
   nukoTrackBotCall,
 } from "./botCallsInFlight.ts";
 import { nukoMachineMcpImages } from "./machineMcp/imageResult.ts";
-import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
+import { NUKO_BOT_REPLY_NAMESPACE, NukoLinkedBotReplyHolder } from "./botChat/linkedReply.ts";
 import { recordTurnObservation } from "./constitution/turnObservations.ts";
 import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
 import { NukoBotChat } from "./botChat/BotChatService.ts";
@@ -52,10 +54,14 @@ type BotCaller =
   | (NukoBotCandidate<{ readonly enabled?: true; readonly actsForMe?: true | undefined }> & {
       readonly id: ThreadId;
       readonly title: string;
+      readonly groupedUnderThreadId?: ThreadId | null | undefined;
     })
   | undefined;
 
-type BotTurnSource = { readonly nukoBotTurn?: NukoBotTurn };
+type BotTurnSource = {
+  readonly nukoBotTurn?: NukoBotTurn;
+  readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
+};
 
 const botName = (caller: NonNullable<BotCaller>) => caller.title.slice(0, 200);
 
@@ -72,6 +78,8 @@ export const nukoUnattestedBotTurn = (bot: string): NukoBotTurn => ({
  */
 export interface NukoOwnerQuoteChoice {
   readonly includeOwnerMessage?: boolean | undefined;
+  readonly inGroup?: boolean;
+  readonly needsAnswer?: boolean | undefined;
 }
 
 /** How long after the owner's own message a Bot may carry it to a worker from a later turn. */
@@ -251,14 +259,29 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoBotTurn?: NukoBotTurn | undefined;
   readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
   readonly nukoSenderDevice?: string | undefined;
+  readonly nukoAnswerBy?: "reply" | "tool" | undefined;
+  readonly nukoOwnWorker?: true | undefined;
+  readonly nukoNeedsAnswer?: boolean | undefined;
+  readonly nukoOwedTo?: NukoOwedTo | undefined;
+  readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly nukoSenderDevice?: string;
+  readonly nukoAnswerBy?: "reply" | "tool";
+  readonly nukoOwnWorker?: true;
+  readonly nukoNeedsAnswer?: boolean;
+  readonly nukoOwedTo?: NukoOwedTo;
+  readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
   ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
   ...(source.nukoSenderDevice === undefined ? {} : { nukoSenderDevice: source.nukoSenderDevice }),
+  ...(source.nukoAnswerBy === undefined ? {} : { nukoAnswerBy: source.nukoAnswerBy }),
+  ...(source.nukoOwnWorker === undefined ? {} : { nukoOwnWorker: source.nukoOwnWorker }),
+  ...(source.nukoNeedsAnswer === undefined ? {} : { nukoNeedsAnswer: source.nukoNeedsAnswer }),
+  ...(source.nukoOwedTo === undefined ? {} : { nukoOwedTo: source.nukoOwedTo }),
+  ...(source.nukoAskingRuns === undefined ? {} : { nukoAskingRuns: source.nukoAskingRuns }),
 });
 
 export const nukoLinkedWorkerOrigin = (
@@ -321,7 +344,26 @@ export const nukoIsLinkedWorker = Effect.fn("Nuko.isLinkedWorker")(function* (
   );
 });
 
-export const nukoIncomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
+const askingRunsOf = Effect.fn("Nuko.askingRunsOf")(
+  function* (threads: BotTurnThreads, caller: BotCaller, target: WorkerTarget | undefined) {
+    if (target === undefined || !nukoIsBot(target, true)) return [];
+    if (!nukoIsBot(caller, true) || caller.id === target.id) return [];
+    const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+    const runId =
+      (scope._tag === "Some" ? scope.value.nukoCallerRun?.id : undefined) ??
+      (yield* activeRun(threads, caller.id));
+    if (runId == null) return [];
+    const { runs } = yield* threads.getThreadRecords(caller.id, ["runs"], { runIds: [runId] });
+    const waiting = runs.find((run) => run.id === runId)?.nukoAskingRuns ?? [];
+    return [
+      { botThreadId: caller.id, originRunId: runId },
+      ...waiting.filter((asking) => asking.botThreadId === target.id),
+    ];
+  },
+  Effect.orElseSucceed((): ReadonlyArray<NukoAskingRun> => []),
+);
+
+const incomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
   threads: BotTurnThreads,
   caller: BotCaller,
   linkedSender: OrchestrationV2LinkedSender | undefined,
@@ -355,6 +397,45 @@ export const nukoIncomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
     ...request
   } = turn;
   return { nukoBotTurn: request, linkedSender: { ...linkedSender, nukoBotTurn: request } };
+});
+
+export const nukoClosingTextFields = Effect.fn("Nuko.closingTextFields")(function* (
+  caller: BotCaller,
+  linkedSender: OrchestrationV2LinkedSender | undefined,
+  target: WorkerTarget | undefined,
+): Effect.fn.Return<{ readonly nukoAnswerBy?: "reply"; readonly nukoOwnWorker?: true }> {
+  if (!nukoIsBot(target)) return {};
+  if (linkedSender === undefined) {
+    if (caller === undefined || caller.id === target.id) return {};
+    if (caller.groupedUnderThreadId !== target.id) return { nukoAnswerBy: "reply" };
+    return nukoIsBot(caller) ? {} : { nukoOwnWorker: true };
+  }
+  if (linkedSender.nukoBot !== undefined) return {};
+  const { ownsLinkedWorker } = yield* NukoLinkedBotReplyHolder;
+  const own = yield* (
+    ownsLinkedWorker?.(target.id, linkedSender.environmentId, linkedSender.threadId) ??
+    Effect.succeed(false)
+  );
+  return own ? { nukoOwnWorker: true } : { nukoAnswerBy: "reply" };
+});
+
+export const nukoIncomingBotTurn = Effect.fnUntraced(function* (
+  ...args: Parameters<typeof incomingBotTurn>
+) {
+  const [threads, caller, linkedSender, target, choice] = args;
+  const noAnswer = choice?.needsAnswer === false && nukoIsBot(target);
+  const asking = choice?.inGroup === true ? [] : yield* askingRunsOf(threads, caller, target);
+  const askingRuns = noAnswer
+    ? asking.filter(({ botThreadId }) => botThreadId === target?.id)
+    : asking;
+  return {
+    ...(yield* incomingBotTurn(...args)),
+    ...(askingRuns.length === 0 ? {} : { nukoAskingRuns: askingRuns }),
+    ...(choice?.needsAnswer === undefined || !nukoIsBot(target)
+      ? {}
+      : { nukoNeedsAnswer: choice.needsAnswer }),
+    ...(noAnswer ? {} : yield* nukoClosingTextFields(caller, linkedSender, target)),
+  };
 });
 
 export const nukoAgentPrompt = (
@@ -492,14 +573,33 @@ export function nukoReadPeerTurnHeader(
 }
 
 export function nukoWithoutBotTurn<T extends object>(input: T): T {
-  if (!("nukoBotTurn" in input) && !("nukoBotGroup" in input)) return input;
+  if (
+    !("nukoBotTurn" in input) &&
+    !("nukoBotGroup" in input) &&
+    !("nukoAnswerBy" in input) &&
+    !("nukoOwnWorker" in input) &&
+    !("nukoNeedsAnswer" in input) &&
+    !("nukoOwedTo" in input) &&
+    !("nukoAskingRuns" in input)
+  )
+    return input;
   const {
     nukoBotTurn: _turn,
     nukoBotGroup: _group,
+    nukoAnswerBy: _answerBy,
+    nukoOwnWorker: _ownWorker,
+    nukoNeedsAnswer: _needsAnswer,
+    nukoOwedTo: _owedTo,
+    nukoAskingRuns: _askingRuns,
     ...rest
   } = input as T & {
     nukoBotTurn?: unknown;
     nukoBotGroup?: unknown;
+    nukoAnswerBy?: unknown;
+    nukoOwnWorker?: unknown;
+    nukoNeedsAnswer?: unknown;
+    nukoOwedTo?: unknown;
+    nukoAskingRuns?: unknown;
   };
   return rest as T;
 }
@@ -551,7 +651,7 @@ const nukoIsAttestedOwnerBotMessage = (
  * notice or a system notification without peer-authored reply content). Peer Bot reply bodies
  * (`nuko-bot-reply:...`), MCP messages, guest messages, and group messages never qualify.
  */
-const isServerNoticeMessage = (
+export const isServerNoticeMessage = (
   message: Pick<
     OrchestrationV2ConversationMessage,
     | "id"

@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as BotService from "../../bots/BotService.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as BotChatCas from "../botChatCas.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
@@ -12,6 +13,8 @@ import * as CheckBacks from "../checkBacks/CheckBackService.ts";
 import * as CheckBackUntil from "../checkBacks/until.ts";
 import * as HistorySearch from "../memory/HistorySearchService.ts";
 import * as OpenWork from "../openWork/OpenWorkService.ts";
+import { pagingCheckDaemon } from "../push/pagingCheck.ts";
+import { loopDaemon } from "../rsi/loopDaemon.ts";
 import * as Rsi from "../rsi/RsiService.ts";
 import { restartPauseLayer } from "../restartPause.ts";
 import * as Watchers from "../watchers/WatcherService.ts";
@@ -73,10 +76,12 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
   OpenWork.layer.pipe(
     Layer.provideMerge(
       decorateBots(bots).pipe(
-        Layer.provideMerge(RoutineService.layer),
+        Layer.provideMerge(RoutineService.layer.pipe(Layer.provide(EffectOutbox.layer))),
         Layer.provideMerge(NukoQuestions.layer),
         Layer.provideMerge(
-          Rsi.daemon.pipe(Layer.provideMerge(Rsi.layer.pipe(Layer.provide(restartPauseLayer)))),
+          Layer.mergeAll(Rsi.daemon, loopDaemon, pagingCheckDaemon).pipe(
+            Layer.provideMerge(Rsi.layer.pipe(Layer.provide(restartPauseLayer))),
+          ),
         ),
         Layer.provideMerge(NukoDraftMail.layer),
         Layer.provideMerge(NukoBotChat.layer),

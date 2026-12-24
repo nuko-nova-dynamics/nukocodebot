@@ -32,6 +32,7 @@ const reactTests = [
   "src/features/bots/BotInspectorPane.test.tsx", // nuko: Bot open work on mobile
   "src/features/nuko/botChat/NukoQuestionCard.test.tsx", // nuko: question card draft targeting
   "src/features/nuko/botChat/NukoDraftCard.test.tsx", // nuko: email and message draft cards
+  "src/features/nuko/media/useNukoLoadTimeout.test.tsx", // nuko: a download that hangs
   "src/features/voice-input/useVoiceInputController.test.tsx", // nuko: dictation draft writer update
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/PullRequestInlineCommentScreen.test.tsx",
@@ -80,6 +81,20 @@ const babelConfig = require("./babel.config.js")({ cache: () => {} });
 const testPlatform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
 
 export default defineConfig({
+  run: {
+    tasks: {
+      test: {
+        command: "vp test run --project unit --project react",
+        cache: {
+          // Vitest reads and rewrites these caches while running otherwise unchanged tests.
+          input: [{ auto: true }, "!**/node_modules/.vite/**", "!**/node_modules/.vitest-cache/**"],
+          output: [],
+          env: ["T3_MOBILE_TEST_PLATFORM"],
+          untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"],
+        },
+      },
+    },
+  },
   resolve: {
     // gt-react-native loads react-native; its testing entry does not, and renders English with no provider.
     alias: [{ find: /^gt-react-native$/, replacement: "gt-react-native/testing" }],

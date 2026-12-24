@@ -4,6 +4,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  type NukoOpenWorkItem,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
@@ -715,6 +716,24 @@ describe("v2 thread shell lists", () => {
     expect(asking.map((thread) => thread.id)).toEqual([grandchild.id]);
     expect(childThreadInputsTitle(asking)).toBe("Subagent needs approval");
 
+    // Its own background agent can ask after the helper's run ended.
+    const ended = {
+      ...grandchild,
+      status: "completed" as const,
+      activityRunStatus: null,
+      pendingRuntimeRequest: approval,
+    };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, child, { ...ended, runningSubagentCount: 1 }],
+    });
+    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([grandchild.id]);
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, child, ended],
+    });
+    expect(registry.get(inputs)).toEqual([]);
+
     // A question stops at the running reviewer and reaches the root once the reviewer stops.
     const question = {
       ...grandchild,
@@ -740,6 +759,75 @@ describe("v2 thread shell lists", () => {
     expect(isThreadWorking(registry.get(parent)!)).toBe(true);
     disposeInputs();
     disposeParent();
+    registry.dispose();
+  });
+
+  it("keeps a worker under Working until its Bot has reported the job", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const worker = {
+      ...v2ThreadShell,
+      id: ThreadId.make("worker"),
+      status: "completed" as const,
+      latestRunId: RunId.make("run:worker"),
+      latestRunRequestedAt: v2Now,
+      latestRunCompletedAt: v2Now,
+    };
+    const ended = {
+      id: "work:1",
+      title: "Job",
+      threadId: worker.id,
+      environmentId: remoteEnvironmentId,
+      state: "ended" as const,
+      outcome: "completed" as const,
+      startedAt: DateTime.formatIso(v2Now),
+      changedAt: DateTime.formatIso(v2Now),
+    };
+    const listed = (
+      openWork: ReadonlyArray<NukoOpenWorkItem>,
+      overrides: Partial<OrchestrationV2ThreadShell> = {},
+    ) => {
+      const bot = {
+        ...v2ThreadShell,
+        id: ThreadId.make("bot"),
+        title: "Ada",
+        botConfig: { enabled: true as const, muteChildren: false, openWork },
+      };
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [bot] });
+      registry.set(snapshotAtom(remoteEnvironmentId), {
+        ...v2ShellSnapshot,
+        threads: [{ ...worker, ...overrides }],
+      });
+      const row = registry.get(threads.threadShellsAtom).find((thread) => thread.id === worker.id)!;
+      return [isThreadWorking(row), resolveThreadListStatus(row), row.waitingForBot];
+    };
+    const disposeThreads = registry.mount(threads.threadShellsAtom);
+    const inView = [false, "ready", undefined];
+
+    expect(listed([ended])).toEqual([true, "waiting", "Ada"]);
+    expect(listed([{ ...ended, state: "running" }])).toEqual([true, "waiting", "Ada"]);
+    expect(
+      listed([ended], {
+        status: "running",
+        activityRunStatus: "running",
+        activeRunId: worker.latestRunId,
+        latestRunRestingSince: v2Now,
+      }),
+    ).toEqual([true, "waiting", "Ada"]);
+    expect(listed([])).toEqual(inView);
+    expect(listed([{ ...ended, unreported: true }])).toEqual([true, "waiting", "Ada"]);
+    expect(listed([{ ...ended, state: "closed" }])).toEqual(inView);
+    expect(listed([ended], { status: "failed" })).toEqual([false, "failed", undefined]);
+    expect(
+      listed([ended], {
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("which-one"),
+          kind: "user_input",
+          createdAt: v2Now,
+        },
+      }),
+    ).toEqual([false, "input", undefined]);
+    expect(listed([ended], { settledOverride: "settled", settledAt: v2Now })[2]).toBeUndefined();
+    disposeThreads();
     registry.dispose();
   });
 
@@ -1047,6 +1135,52 @@ describe("v2 thread shell lists", () => {
     } finally {
       sidebar();
       registry.dispose();
+    }
+  });
+
+  it("follows recorded opens in a list that ranks by them, and still holds through ticks", () => {
+    const harness = makeHarness();
+    const setThread = (thread: OrchestrationV2ThreadShell, sequence: number) =>
+      harness.registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: sequence,
+        threads: [thread],
+      });
+    const idle: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      activeRunId: null,
+      status: "completed",
+      lastVisitedAt: v2Now,
+    };
+    setThread(idle, 1);
+    const ranked = quietThreadShellList(harness.threads.visibleThreadShellsAtom, {
+      followOpens: true,
+    });
+    const unranked = quietThreadShellList(harness.threads.visibleThreadShellsAtom);
+    const dispose = [harness.registry.mount(ranked), harness.registry.mount(unranked)];
+    try {
+      const unrankedBefore = harness.registry.get(unranked);
+      setThread({ ...idle, opens: { openedAt: 1_000, score: 1, picks: [] } }, 2);
+      expect(harness.registry.get(ranked)[0]?.opens?.openedAt).toBe(1_000);
+      expect(harness.registry.get(unranked)).toBe(unrankedBefore);
+
+      const runId = RunId.make("ranked-run");
+      const running: OrchestrationV2ThreadShell = {
+        ...idle,
+        opens: { openedAt: 1_000, score: 1, picks: [] },
+        latestRunId: runId,
+        activeRunId: runId,
+        status: "running",
+        itemCount: 1,
+        visibleItemCount: 1,
+      };
+      setThread(running, 3);
+      const rankedRunning = harness.registry.get(ranked);
+      setThread({ ...running, updatedAt: DateTime.add(v2Now, { seconds: 1 }), itemCount: 2 }, 4);
+      expect(harness.registry.get(ranked)).toBe(rankedRunning);
+    } finally {
+      for (const stop of dispose) stop();
+      harness.registry.dispose();
     }
   });
 

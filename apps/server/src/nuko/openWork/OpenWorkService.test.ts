@@ -16,6 +16,7 @@ import * as BotService from "../../bots/BotService.ts";
 import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoRunLive } from "../botCallsInFlight.ts";
+import { ensureBotWakeBatch } from "../botWakeBatch.ts";
 import { nukoCaptureWithThreads } from "../botTurnNote.ts";
 import { followLinkedWorker, LINKED_WORKER_WATCH_INTERVAL } from "../linkedWorkerWatches.ts";
 import { restartContinuations } from "../restartContinuation.testkit.ts";
@@ -662,6 +663,93 @@ it.effect("puts every escalated item on Alex's list, past the cap for others", (
     );
     const listed = openWorkOf(w.shells.get(bot)).filter((item) => item.unreported === true);
     assert.lengthOf(listed, 21);
+  }).pipe(provideSql),
+);
+
+const endUnreported = Effect.fnUntraced(function* (
+  origin: "owner" | "wake",
+  listedBeforeFix = false,
+  relayed?: { readonly run: RunId; readonly started: boolean; readonly beforeEndMs?: number },
+) {
+  const w = world();
+  (origin === "owner" ? w.ownerRuns : w.wakeRuns).add(botRun);
+  const sql = yield* SqlClient.SqlClient;
+  yield* TestClock.setTime(START);
+  yield* w.start((service) =>
+    Effect.gen(function* () {
+      yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+      w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+      yield* service.onMilestone(settled(worker, workerRun));
+      w.shells.get(bot)!.activeRunId = null;
+      if (relayed !== undefined) {
+        yield* ensureBotWakeBatch(sql);
+        const at = iso(START - (relayed.beforeEndMs ?? 0));
+        const turn = JSON.stringify({ startedAt: relayed.started ? at : null });
+        yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+          VALUES ('run-relay', ${bot}, 9, 'claudeAgent', 'completed', ${at}, ${turn})`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES (${`nuko-bot-reply:${relayed.run}:${bot}`}, ${bot}, 'run-relay', 'user', 0, ${at}, ${at}, '{}')`;
+      }
+      yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+      yield* service.sweep;
+      yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+      if (listedBeforeFix) yield* sql`UPDATE nuko_open_work SET escalated_at = ${iso(START)}`;
+      yield* service.sweep;
+    }),
+  );
+  return { wakes: w.wakes.length, item: w.shells.get(bot)!.botConfig!.openWork?.[0] };
+});
+
+it.effect("closes work Alex never asked for instead of putting it on his list", () =>
+  Effect.gen(function* () {
+    const { wakes, item } = yield* endUnreported("wake");
+    assert.strictEqual(wakes, 1);
+    assert.deepStrictEqual(
+      [item?.state, item?.closedBy, item?.unreported],
+      ["closed", "bot", undefined],
+    );
+    assert.include(item?.reason, "nobody asked for it");
+  }).pipe(provideSql),
+);
+
+it.effect("does not remind a Bot of unasked work whose reply it already took", () =>
+  Effect.gen(function* () {
+    const { wakes, item } = yield* endUnreported("wake", false, { run: workerRun, started: true });
+    assert.strictEqual(wakes, 0);
+    assert.deepStrictEqual([item?.state, item?.closedBy], ["closed", "bot"]);
+  }).pipe(provideSql),
+);
+
+it.effect.each([
+  ["Alex asked for the work", "owner", workerRun, true],
+  ["the reply is from an earlier run", "wake", RunId.make("run-earlier"), true],
+  ["the Bot has not taken the reply yet", "wake", workerRun, false],
+  ["the run's background work ended after the reply", "wake", workerRun, true, 61_000],
+] as const)("still reminds a Bot when %s", ([, origin, run, started, beforeEndMs = 0]) =>
+  Effect.gen(function* () {
+    const { wakes } = yield* endUnreported(origin, false, { run, started, beforeEndMs });
+    assert.strictEqual(wakes, 1);
+  }).pipe(provideSql),
+);
+
+it.effect("takes work Alex never asked for off his list where an older server put it", () =>
+  Effect.gen(function* () {
+    const { item } = yield* endUnreported("wake", true);
+    assert.deepStrictEqual(
+      [item?.state, item?.closedBy, item?.unreported],
+      ["closed", "bot", undefined],
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("still puts work Alex asked for on his list when it goes unreported", () =>
+  Effect.gen(function* () {
+    const { wakes, item } = yield* endUnreported("owner");
+    assert.strictEqual(wakes, 1);
+    assert.deepStrictEqual([item?.state, item?.unreported], ["ended", true]);
+    assert.isDefined(item?.listedAt);
   }).pipe(provideSql),
 );
 
@@ -1319,64 +1407,63 @@ it.effect("allows markReported in a wake turn that Alex's own message joined as 
   }).pipe(provideSql),
 );
 
-it.effect("does not close open work when a peer took reply ownership before the answer", () =>
-  Effect.gen(function* () {
-    const w = world();
-    yield* TestClock.setTime(START);
-    yield* w.start((service) =>
-      Effect.gen(function* () {
-        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
-        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
-        yield* service.onMilestone(settled(worker, workerRun));
-        const id = openWorkOf(w.shells.get(bot))[0]!.id;
-        const mixedRun = RunId.make("run-bot-peer-owned");
-        w.shells.get(bot)!.activeRunId = mixedRun;
-        w.steeredOwnerRuns.add(mixedRun);
-        // Alex steered in, then a peer Bot took reply ownership before the assistant answered.
-        w.starts.set(`${bot}:${mixedRun}`, {
-          text: "Wake",
-          createdBy: "agent",
-          creationSource: "server",
-        });
-        w.runUserMessages.set(`${bot}:${mixedRun}`, [
-          {
-            id: MessageId.make("msg-alex-steer"),
-            role: "user",
-            text: "How did the login fix go?",
-            createdBy: "user",
-            creationSource: "web",
-            at: START + 1,
-          },
-          {
-            id: MessageId.make("msg-peer-takeover"),
-            role: "user",
-            text: "Peer question",
+it.effect(
+  "closes open work with the answer of a run Alex joined, after a peer wrote in it too",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      yield* TestClock.setTime(START);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          yield* service.onMilestone(settled(worker, workerRun));
+          const id = openWorkOf(w.shells.get(bot))[0]!.id;
+          const mixedRun = RunId.make("run-bot-peer-owned");
+          w.shells.get(bot)!.activeRunId = mixedRun;
+          w.steeredOwnerRuns.add(mixedRun);
+          w.starts.set(`${bot}:${mixedRun}`, {
+            text: "Wake",
             createdBy: "agent",
-            creationSource: "mcp",
-            senderThreadId: other,
-            at: START + 2,
-          },
-        ]);
-        w.replies.set(`${bot}:${mixedRun}`, [{ text: "Private peer answer.", at: START + 3 }]);
-        w.runs.set(`${bot}:${mixedRun}`, {
-          ordinal: 2,
-          status: "completed",
-          completedAt: DateTime.makeUnsafe(START + 3),
-        });
-        const marked = yield* service.markReported({
-          botThreadId: bot,
-          id,
-          callerRun: { id: mixedRun, enteredAt: START + 10 },
-        });
-        // Peer-owned reply was not shown to Alex, so it stays pending rather than already reported.
-        assert.deepStrictEqual(marked, { status: "pending" });
-        // Completing the run with only a peer-owned reply must NOT mark the item reported.
-        w.shells.get(bot)!.activeRunId = null;
-        yield* service.onMilestone(settled(bot, mixedRun));
-        assert.lengthOf(openWorkOf(w.shells.get(bot)), 1);
-      }),
-    );
-  }).pipe(provideSql),
+            creationSource: "server",
+          });
+          w.runUserMessages.set(`${bot}:${mixedRun}`, [
+            {
+              id: MessageId.make("msg-alex-steer"),
+              role: "user",
+              text: "How did the login fix go?",
+              createdBy: "user",
+              creationSource: "web",
+              at: START + 1,
+            },
+            {
+              id: MessageId.make("msg-peer"),
+              role: "user",
+              text: "Peer question",
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: other,
+              at: START + 2,
+            },
+          ]);
+          w.replies.set(`${bot}:${mixedRun}`, [{ text: "The login fix is out.", at: START + 3 }]);
+          w.runs.set(`${bot}:${mixedRun}`, {
+            ordinal: 2,
+            status: "completed",
+            completedAt: DateTime.makeUnsafe(START + 3),
+          });
+          const marked = yield* service.markReported({
+            botThreadId: bot,
+            id,
+            callerRun: { id: mixedRun, enteredAt: START + 10 },
+          });
+          assert.deepStrictEqual(marked, { status: "pending" });
+          w.shells.get(bot)!.activeRunId = null;
+          yield* service.onMilestone(settled(bot, mixedRun));
+          assert.lengthOf(openWorkOf(w.shells.get(bot)), 0);
+        }),
+      );
+    }).pipe(provideSql),
 );
 
 it.effect("recognizes a Alex steer across a restart continuation when checking heardSince", () =>
@@ -1472,7 +1559,11 @@ it.effect(
           });
           assert.deepStrictEqual(holdResult, {
             source: "pr_binding",
-            grant: { kind: "withheld", grantedAtMs: START },
+            grant: {
+              kind: "withheld",
+              grantedAtMs: START,
+              holds: [{ originBotThreadId: bot, originRunId: "run-hold", grantedAtMs: START }],
+            },
             localThreadIds: [ThreadId.make("worker-hold")],
           });
 
@@ -1552,4 +1643,64 @@ it.effect(
         }),
       );
     }).pipe(provideSql),
+);
+
+it.effect("marks work a Bot started itself, and only for that Bot", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const w = world();
+    const chief = ThreadId.make("thread-chief-bugfix");
+    const at = iso(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO nuko_open_work
+          (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+          VALUES ('ow-crash', ${bot}, '', 'worker-crash', 'run-crash', 'Fix the crash', 0, NULL, 1, 'running', 1, ${at}, ${at}, ${at})`;
+        yield* sql`INSERT INTO nuko_open_work_pull_requests
+          (thread_id, pr_key, linked_at, item_id, round, run_id, host_open, project_id, link_identity, origin_event_id, assignment_generation)
+          VALUES ('worker-crash', 'github.com:acme/app#768', ${at}, 'ow-crash', 1, 'run-crash', 1, 'proj', ${JSON.stringify(["github.com", "acme/app", 768, "https://github.com/acme/app/pull/768"])}, 'ev-crash', 1)`;
+        const pullRequestUrl = "https://github.com/acme/app/pull/768";
+        const workerThreadId = ThreadId.make("worker-crash");
+
+        const own = { kind: "unrequested" as const, botStarted: true as const };
+        assert.deepStrictEqual(
+          (yield* service.resolveMergeGrant!({ botThreadId: bot, pullRequestUrl })).grant,
+          own,
+        );
+        assert.deepStrictEqual(
+          (yield* service.resolveMergeGrant!({ botThreadId: bot, workerThreadId })).grant,
+          own,
+        );
+        const otherBotsView = { kind: "unrequested" as const };
+        assert.deepStrictEqual(
+          (yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            pullRequestUrl,
+            includeAllBots: true,
+          })).grant,
+          otherBotsView,
+        );
+        assert.deepStrictEqual(
+          (yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            workerThreadId,
+            includeAllBots: true,
+          })).grant,
+          otherBotsView,
+        );
+        const otherBot = ThreadId.make("thread-other-bugfix");
+        yield* sql`INSERT INTO nuko_open_work
+          (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+          VALUES ('ow-other', ${otherBot}, '', 'worker-other', 'run-other', 'Its own fix', 0, NULL, 1, 'running', 1, ${at}, ${at}, ${at})`;
+        assert.deepStrictEqual(
+          yield* service.resolveMergeGrant!({
+            botThreadId: otherBot,
+            workerThreadId: ThreadId.make("worker-other"),
+            pullRequestUrl,
+          }),
+          { source: "mismatch", grant: otherBotsView },
+        );
+      }),
+    );
+  }).pipe(provideSql),
 );

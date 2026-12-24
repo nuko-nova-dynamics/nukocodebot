@@ -144,9 +144,10 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
       const ownOnly = yield* nukoIsDreamWakeTurn(threadId);
       const memory = yield* BotMemory.BotMemory;
       // A Bot quotes a line from recall, often without its scope header.
-      return yield* memory
+      const { forgotten, unavailable, copyNotices } = yield* memory
         .forget(threadId, text, reason, { ownOnly, quoteMayOmitScope: true })
         .pipe(Effect.mapError(toolError));
+      return { forgotten, unavailable: [...unavailable, ...(copyNotices ?? [])] };
     }),
   ),
 });

@@ -15,6 +15,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { docxFixture, docxParagraph } from "../../testkit/docxFixture.ts";
 import { extractedTextPath } from "../attachmentPaths.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -74,15 +75,11 @@ describe("AttachmentUpload", () => {
                 : fileSystem,
             ),
           );
-        const bytes = new TextEncoder().encode(
-          JSON.stringify({
-            cells: [{ cell_type: "markdown", source: ["# Cargo\n", "Violet crates: 19"] }],
-          }),
-        );
+        const bytes = docxFixture(docxParagraph("Violet crates: 19"));
         const issued = yield* issueAttachmentUploadUrl({
           type: "file",
-          name: "cargo.ipynb",
-          mimeType: "application/x-ipynb+json",
+          name: "cargo.docx",
+          mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
           sizeBytes: bytes.length,
         });
         const claims = yield* validateAttachmentUploadToken(
@@ -91,12 +88,10 @@ describe("AttachmentUpload", () => {
         if (!claims) throw new Error("Expected upload claims");
         expect(yield* store(claims, bytes)).toEqual({ ok: true });
         expect(yield* store(claims, bytes)).toEqual({ ok: true });
-        const filePath = path.join(config.attachmentsDir, `${issued.attachmentId}.ipynb`);
+        const filePath = path.join(config.attachmentsDir, `${issued.attachmentId}.docx`);
         const sidecar = extractedTextPath(filePath);
         expect(yield* fileSystem.readFileString(sidecar)).toContain("Violet crates: 19");
-        const replacement = new TextEncoder().encode(
-          new TextDecoder().decode(bytes).replace("Violet crates: 19", "Violet crates: 28"),
-        );
+        const replacement = docxFixture(docxParagraph("Violet crates: 28"));
         expect(yield* store(claims, replacement)).toMatchObject({
           ok: false,
           status: 409,
@@ -318,6 +313,31 @@ describe("AttachmentUpload", () => {
         ok: false,
         status: 400,
       });
+
+      // An upload finishing while free disk space is sampled still counts against the sample.
+      const sampling = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const paused = yield* storeAttachmentUpload(
+        yield* largeClaims("paused.mp4"),
+        Stream.die("A refused upload must not be read."),
+      ).pipe(
+        Effect.provideService(FreeDiskBytes, () =>
+          Deferred.succeed(sampling, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.as(freeDiskBytes),
+          ),
+        ),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(sampling);
+      expect(
+        yield* storeAttachmentUpload(
+          yield* largeClaims("racing.mp4"),
+          Stream.make(new Uint8Array(1)),
+        ),
+      ).toMatchObject({ ok: false, status: 400 });
+      yield* Deferred.succeed(resume, undefined);
+      expect(yield* Fiber.join(paused)).toMatchObject({ ok: false, status: 507 });
       expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([]);
     }).pipe(
       Effect.provideService(FreeDiskBytes, () => Effect.succeed(freeDiskBytes)),

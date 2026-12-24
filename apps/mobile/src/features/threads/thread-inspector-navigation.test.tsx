@@ -11,8 +11,61 @@ const harness = vi.hoisted(() => ({
   getRoute: (): unknown => undefined,
   inspectorSupported: true,
 }));
+const sheet = vi.hoisted(() => ({
+  mounts: 0,
+  latest: null as {
+    detents?: number[];
+    initialDetentIndex?: number;
+    isOpen?: boolean;
+    onDismiss?: () => void;
+  } | null,
+}));
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+vi.mock("react-native-safe-area-context", async () => {
+  const React = await import("react");
+  return {
+    SafeAreaInsetsContext: React.createContext({ top: 0, bottom: 0, left: 0, right: 0 }),
+    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  };
+});
+vi.mock("../../components/ui/Pane", async () => {
+  const React = await import("react");
+  return { PaneContext: React.createContext("main") };
+});
+vi.mock("../../components/ui/RoutedFormSheetContext", async () => {
+  const React = await import("react");
+  return { RoutedFormSheetContext: React.createContext(false) };
+});
+vi.mock("../../components/ui/PaneSheet", async () => {
+  const React = await import("react");
+  return {
+    PaneSheet: (props: {
+      children?: React.ReactNode;
+      detents?: number[];
+      initialDetentIndex?: number;
+      isOpen?: boolean;
+      onDismiss?: () => void;
+    }) => {
+      React.useEffect(() => {
+        sheet.mounts += 1;
+      }, []);
+      sheet.latest = props;
+      return (
+        <div
+          data-sheet
+          data-detents={JSON.stringify(props.detents)}
+          data-initial-detent={String(props.initialDetentIndex)}
+        >
+          {props.children}
+        </div>
+      );
+    },
+  };
+});
+vi.mock("../layout/inspector-host", () => ({
+  InspectorPanes: () => <div data-panes />,
+}));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useWorkspacePaneState: () => ({ fileInspector: { supported: harness.inspectorSupported } }),
 }));
@@ -28,8 +81,9 @@ vi.mock("@react-navigation/native", async () => {
   };
 });
 
+import { WorkspaceInspectorSheet } from "../layout/workspace-inspector-sheet";
 import {
-  fileReturnToThreadAction,
+  fileReturnToThread,
   useOpenThreadInspector,
   useReturnToThread,
 } from "./thread-inspector-navigation";
@@ -148,23 +202,29 @@ it("opens a subagent from the Agents sheet without replacing the parent thread",
   });
 });
 
-it("returns from a delegate file to the original split in one action", () => {
-  using screen = setup(false);
-  const child = { ...screen.source, threadId: "child" };
-  expect(screen.open({ type: "thread", ...child })).toBe(true);
-  const split = screen.state;
-  for (const path of [["docs"], ["docs", "README.md"]]) {
-    screen.dispatch(StackActions.push("ThreadFile", { ...child, path }));
-  }
-  const action = fileReturnToThreadAction(screen.state, child);
-  // The text-selection guard swallows POP, so Return to chat must not be one.
-  expect(action.type).toBe("POP_TO");
-  screen.dispatch(action);
-  expect(screen.state.routes).toEqual(split.routes);
-  expect(screen.state.index).toBe(split.index);
-});
+it.each(["main chat", "parent chat", "delegate"])(
+  "returns from a file opened in the %s to the original chat in one action",
+  (origin) => {
+    using screen = setup(false);
+    const child = { ...screen.source, threadId: "child" };
+    if (origin !== "main chat") expect(screen.open({ type: "thread", ...child })).toBe(true);
+    const thread = origin === "delegate" ? child : screen.source;
+    const before = screen.state;
+    const paths = origin === "delegate" ? [["docs"], ["docs", "README.md"]] : [["README.md"]];
+    for (const path of paths) {
+      screen.dispatch(StackActions.push("ThreadFile", { ...thread, path }));
+    }
+    const { action, revealInspector } = fileReturnToThread(screen.state, thread);
+    expect(revealInspector).toBe(origin === "delegate");
+    // The text-selection guard swallows POP, so Return to chat must not be one.
+    expect(action.type).toBe("POP_TO");
+    screen.dispatch(action);
+    expect(screen.state.routes).toEqual(before.routes);
+    expect(screen.state.index).toBe(before.index);
+  },
+);
 
-it.each(["parent", "other environment", "maximized delegate"])(
+it.each(["other environment", "maximized delegate"])(
   "keeps the existing return-to-chat behavior for a file from the %s",
   (origin) => {
     using screen = setup(false);
@@ -173,15 +233,10 @@ it.each(["parent", "other environment", "maximized delegate"])(
     if (origin === "maximized delegate") {
       screen.dispatch(StackActions.push("ThreadInspectorFullscreen", child));
     }
-    const thread =
-      origin === "parent"
-        ? screen.source
-        : origin === "other environment"
-          ? { ...child, environmentId: "other" }
-          : child;
+    const thread = origin === "other environment" ? { ...child, environmentId: "other" } : child;
     const before = screen.state.routes;
     screen.dispatch(StackActions.push("ThreadFile", { ...thread, path: ["README.md"] }));
-    screen.dispatch(fileReturnToThreadAction(screen.state, thread));
+    screen.dispatch(fileReturnToThread(screen.state, thread).action);
     expect(screen.state.routes.slice(0, -1)).toEqual(before);
     expect(screen.state.routes.at(-1)).toMatchObject({ name: "Thread", params: thread });
   },
@@ -250,3 +305,42 @@ it.each([{ confirmFrom: "parent", routes: ["Home", "Thread"] }])(
     expect(screen.state.routes.at(-1)?.params).toMatchObject(thread);
   },
 );
+
+it("opens the inspector sheet at full height only when expanded, then reads the next opening", () => {
+  sheet.mounts = 0;
+  sheet.latest = null;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const latest = () => sheet.latest;
+  const render = (open: boolean, expanded: boolean) =>
+    act(() =>
+      root.render(
+        <WorkspaceInspectorSheet
+          open={open}
+          expanded={expanded}
+          onClose={() => {}}
+          content={undefined}
+        />,
+      ),
+    );
+  try {
+    render(false, true);
+    expect(sheet.mounts).toBe(0);
+    render(true, true);
+    expect(sheet.mounts).toBe(1);
+    expect(latest()?.initialDetentIndex).toBe(1);
+    expect(latest()?.detents).toEqual([0.6, 1]);
+    render(true, false);
+    expect(sheet.mounts).toBe(1);
+    expect(latest()?.initialDetentIndex).toBe(1);
+    act(() => latest()?.onDismiss?.());
+    render(false, false);
+    render(true, false);
+    expect(sheet.mounts).toBe(2);
+    expect(latest()?.initialDetentIndex).toBe(0);
+    expect(latest()?.detents).toEqual([0.6, 1]);
+  } finally {
+    act(() => root.unmount());
+  }
+});

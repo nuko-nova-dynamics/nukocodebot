@@ -14,7 +14,9 @@ import {
   NukoPinnedBots,
   NukoRosterSectionHeader,
 } from "../nuko/home/NukoBotHome";
+import { NukoBotList } from "../nuko/home/NukoBotList";
 import { useNukoBotRoster } from "../nuko/home/useNukoBotRoster";
+import { useNukoLayout } from "../nuko/layout/nukoLayout";
 
 type Pane = "screen" | "sidebar";
 
@@ -130,28 +132,42 @@ export function HomeBotSection(props: {
   readonly onNewBot: (environmentId: EnvironmentId) => void;
 }) {
   const machines = useBotMachines();
+  const botsFirst = useNukoLayout().layout === "conversations";
   const newBotEnvironmentId =
     props.environmentId === null
       ? (machines[0]?.environmentId ?? null)
       : machines.some((machine) => machine.environmentId === props.environmentId)
         ? props.environmentId
         : null;
+  const onNewBot = newBotEnvironmentId === null ? null : () => props.onNewBot(newBotEnvironmentId);
   if (props.hidden || (props.rows.length === 0 && newBotEnvironmentId === null)) return null;
   return (
     <View>
-      <NukoBotRoster
-        rows={props.rows}
-        pane={props.pane}
-        selectedThreadKey={props.selectedThreadKey}
-        onSelect={props.onSelectBot}
-        onNewBot={newBotEnvironmentId === null ? null : () => props.onNewBot(newBotEnvironmentId)}
-        belowPinned={
-          // nuko:
-          <NukoNeedsYou pane={props.pane} onSelect={props.onSelectBot} omitMessages />
-        }
-      />
       {
-        // nuko: copies of bots whose home this client has not seen.
+        // nuko: Bots-first is one list, where a Bot that needs the user speaks.
+        botsFirst ? (
+          <NukoBotList
+            rows={props.rows}
+            pane={props.pane}
+            selectedThreadKey={props.selectedThreadKey}
+            onSelect={props.onSelectBot}
+            onNewBot={onNewBot}
+          />
+        ) : (
+          <NukoBotRoster
+            rows={props.rows}
+            pane={props.pane}
+            selectedThreadKey={props.selectedThreadKey}
+            onSelect={props.onSelectBot}
+            onNewBot={onNewBot}
+            belowPinned={
+              // nuko:
+              <NukoNeedsYou pane={props.pane} onSelect={props.onSelectBot} omitMessages />
+            }
+          />
+        )
+      }
+      {
         <NukoStandbyOnlyRows
           bots={props.rows.map((row) => row.bot)}
           pane={props.pane}

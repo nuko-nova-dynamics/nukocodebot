@@ -20,6 +20,7 @@ import {
 } from "@t3tools/shared/toolOutput";
 
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
+import { type AcknowledgedWrite, makeAcknowledgedWrites } from "./nukoAcknowledgedWrites.ts"; // nuko:
 
 export class PiRpcError extends Schema.TaggedError<PiRpcError>()("PiRpcError", {
   operation: Schema.String,
@@ -97,6 +98,11 @@ export interface PiRpcSpawnOptions {
 
 export interface PiRpcConnection {
   readonly send: (record: PiRpcRecord) => Effect.Effect<void, PiRpcError>;
+  readonly sendWritten: (
+    // nuko: settles after pi's stdin write callback; a timed-out record still queued is never written
+    record: PiRpcRecord,
+    onTaken?: () => void,
+  ) => Effect.Effect<void, PiRpcError>;
   readonly request: (
     record: PiRpcRecord,
     timeoutMs?: number,
@@ -107,10 +113,12 @@ export interface PiRpcConnection {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const WRITE_TIMEOUT = Duration.seconds(5); // nuko:
 const TERMINATION_GRACE = Duration.seconds(1);
 const TERMINATION_POLL_INTERVAL = Duration.millis(20);
 
 interface PendingPiRequest {
+  readonly operation: string;
   readonly deferred: Deferred.Deferred<unknown, PiRpcError>;
 }
 
@@ -118,19 +126,29 @@ interface PendingPiRequest {
 const MAX_PI_RECORD_CHARS =
   2 * MAX_TOOL_OUTPUT_IMAGES * MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH + 8 * 1024 * 1024;
 
+const DROPPED_RECORD_HEAD_CHARS = 256;
+
+interface DroppedPiRecord {
+  readonly length: number;
+  readonly head: string;
+}
+
 function makeJsonlFramer() {
   let buffer = "";
   let dropping = false;
   return (chunk: string) => {
     const lines: string[] = [];
-    const droppedLengths: number[] = [];
+    const dropped: DroppedPiRecord[] = [];
     let start = 0;
     while (start < chunk.length) {
       const newline = chunk.indexOf("\n", start);
       const end = newline < 0 ? chunk.length : newline;
       if (!dropping) {
         if (buffer.length + end - start > MAX_PI_RECORD_CHARS) {
-          droppedLengths.push(buffer.length + end - start);
+          const head =
+            buffer.slice(0, DROPPED_RECORD_HEAD_CHARS) +
+            chunk.slice(start, start + Math.max(0, DROPPED_RECORD_HEAD_CHARS - buffer.length));
+          dropped.push({ length: buffer.length + end - start, head });
           buffer = "";
           dropping = true;
         } else {
@@ -145,21 +163,16 @@ function makeJsonlFramer() {
       dropping = false;
       start = newline + 1;
     }
-    return { lines, droppedLengths };
+    return { lines, dropped };
   };
 }
 
-// Report the observed length before LF arrives; an unterminated response can time out first.
-const logDroppedPiRecords = (droppedLengths: ReadonlyArray<number>) =>
-  Effect.forEach(
-    droppedLengths,
-    (recordLength) =>
-      Effect.logWarning("Dropping oversized pi stdout record.", {
-        recordLength,
-        maxRecordLength: MAX_PI_RECORD_CHARS,
-      }),
-    { discard: true },
-  );
+// Pi serializes responses as `{ id, type: "response", ... }`, so the id survives in a dropped record's head.
+const DROPPED_RESPONSE_ID = /^\{"id":"([^"\\]*)","type":"response"/;
+
+function droppedResponseId(record: DroppedPiRecord): string | undefined {
+  return DROPPED_RESPONSE_ID.exec(record.head)?.[1];
+}
 
 const UnknownFromJsonString = Schema.fromJsonString(Schema.Unknown);
 const decodeJsonLine = Schema.decodeSync(UnknownFromJsonString);
@@ -296,7 +309,18 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
 
   const pendingRequests = new Map<string, PendingPiRequest>();
   const events = yield* Queue.unbounded<PiRpcRecord, PiRpcError>();
-  const outgoing = yield* Queue.unbounded<Uint8Array, PiRpcError>();
+  const outgoing = yield* Queue.unbounded<Uint8Array | AcknowledgedWrite<PiRpcError>, PiRpcError>(); // nuko: a write can carry an acknowledgment
+  const acknowledged = makeAcknowledgedWrites<PiRpcError>(WRITE_TIMEOUT, {
+    // nuko:
+    writeFailed: (cause) => new PiRpcError({ operation: "write", cause }),
+    timedOut: () =>
+      new PiRpcError({ operation: "write", detail: "pi stdin did not take the record" }),
+    conflicting: () =>
+      new PiRpcError({
+        operation: "write",
+        detail: "an earlier answer to this request is still being written",
+      }),
+  });
   const transportDown = yield* Deferred.make<never, PiRpcError>();
   const exitDeferred = yield* Deferred.make<number, PiRpcError>();
   let nextRequestId = 0;
@@ -308,8 +332,32 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
       pendingRequests.delete(key);
       yield* Deferred.fail(pending.deferred, error);
     }
+    yield* acknowledged.failAll(error); // nuko:
     yield* Queue.fail(outgoing, error);
     yield* Queue.fail(events, error);
+  });
+
+  // Reported before LF arrives so the request fails now instead of waiting out its timeout.
+  const routeDroppedRecords = Effect.fnUntraced(function* (
+    dropped: ReadonlyArray<DroppedPiRecord>,
+  ) {
+    for (const record of dropped) {
+      yield* Effect.logWarning("Dropping oversized pi stdout record.", {
+        recordLength: record.length,
+        maxRecordLength: MAX_PI_RECORD_CHARS,
+      });
+      const id = droppedResponseId(record);
+      const pending = id === undefined ? undefined : pendingRequests.get(id);
+      if (id === undefined || pending === undefined) continue;
+      pendingRequests.delete(id);
+      yield* Deferred.fail(
+        pending.deferred,
+        new PiRpcError({
+          operation: pending.operation,
+          detail: `response is larger than the ${MAX_PI_RECORD_CHARS}-character limit`,
+        }),
+      );
+    }
   });
 
   const routeRecord =
@@ -357,8 +405,8 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
       Stream.decodeText(),
       Stream.runForEach((chunk) =>
         Effect.gen(function* () {
-          const { lines, droppedLengths } = frame(chunk);
-          yield* logDroppedPiRecords(droppedLengths);
+          const { lines, dropped } = frame(chunk);
+          yield* routeDroppedRecords(dropped);
           for (const line of lines) {
             const record = parsePiRecord(line);
             if (record === undefined) {
@@ -373,7 +421,7 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
       ),
     );
     const flushed = frame("\n");
-    yield* logDroppedPiRecords(flushed.droppedLengths);
+    yield* routeDroppedRecords(flushed.dropped);
     for (const line of flushed.lines) {
       const trailing = parsePiRecord(line);
       if (trailing !== undefined) yield* routeRecord(trailing);
@@ -424,6 +472,9 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
 
   // Start the reader first so stdout-close diagnosis can win over broken-pipe stdin.
   yield* Stream.fromQueue(outgoing).pipe(
+    Stream.flatMap((item) =>
+      item instanceof Uint8Array ? Stream.make(item) : acknowledged.toStream(item),
+    ), // nuko:
     Stream.run(child.stdin),
     Effect.catchCause((cause) =>
       diagnosingStdoutClose
@@ -445,13 +496,22 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
       }
     });
 
+  // nuko: one write per request id; a retry while it is in flight waits for that write
+  const sendWritten = (record: PiRpcRecord, onTaken: () => void = () => {}) =>
+    acknowledged.send(String(record["id"]), `${encodeJsonLine(record)}\n`, onTaken, (write) =>
+      Queue.offer(outgoing, write).pipe(
+        Effect.flatMap((accepted) => (accepted ? Effect.void : Deferred.await(transportDown))),
+      ),
+    );
+
   const request = Effect.fn("PiRpc.request")(function* (
     record: PiRpcRecord,
     timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   ): Effect.fn.Return<unknown, PiRpcError | PiRpcTimeoutError> {
     const id = `t3-${nextRequestId++}`;
     const deferred = yield* Deferred.make<unknown, PiRpcError>();
-    pendingRequests.set(id, { deferred });
+    const operation = String(record["type"] ?? "request");
+    pendingRequests.set(id, { operation, deferred });
     yield* send({ ...record, id }).pipe(
       Effect.tapError(() => Effect.sync(() => pendingRequests.delete(id))),
     );
@@ -461,7 +521,7 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
         orElse: () =>
           Effect.fail(
             new PiRpcTimeoutError({
-              operation: String(record["type"] ?? "request"),
+              operation,
               timeoutMs,
             }),
           ),
@@ -473,6 +533,7 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
 
   return {
     send,
+    sendWritten, // nuko:
     request,
     events,
     exited: Deferred.await(exitDeferred),
