@@ -799,6 +799,8 @@ describe("nukoExtractPeerChat", () => {
       expect(shown(sent(result), says("more", "final_answer", "I noted the date too."))).toEqual([
         "more",
       ]);
+      const corrected = says("corrected", "final_answer", "for x in y:\n  a()\nb()");
+      expect(shown(sent("for x in y:\n  a()\n  b()"), corrected)).toEqual(["corrected"]);
     });
 
     it("does not hold a message sent before the owner's next question against its answer", () => {

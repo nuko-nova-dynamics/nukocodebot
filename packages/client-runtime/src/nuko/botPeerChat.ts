@@ -248,8 +248,6 @@ function oneLinePreview(text: string): string {
   return line.length <= 120 ? line : `${line.slice(0, 119)}…`;
 }
 
-const plainText = (text: string) => text.replace(/\s+/gu, " ").trim();
-
 type RunReplyOwner =
   | { readonly kind: "human" }
   | { readonly kind: "setup" }
@@ -682,7 +680,7 @@ export function nukoExtractPeerChat(
     } else if (entry.kind === "sent-to-user") {
       if (entry.runId !== null) {
         const sent = sentTextsByRun.get(entry.runId) ?? new Set();
-        sentTextsByRun.set(entry.runId, sent.add(plainText(entry.text)));
+        sentTextsByRun.set(entry.runId, sent.add(entry.text.trim()));
       }
       noteWork(entry.runId);
     } else if (entry.kind === "work") {
@@ -694,7 +692,7 @@ export function nukoExtractPeerChat(
       const eligible = isEligibleAnswer(entry);
       const showsToOwner =
         owner.kind === "human" || owner.kind === "setup" || finalAnswerOnly(runId);
-      if (showsToOwner && sentTextsByRun.get(runId)?.has(plainText(entry.text))) continue;
+      if (showsToOwner && sentTextsByRun.get(runId)?.has(entry.text.trim())) continue;
       if (eligible && finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
         finalAnswerByRun.set(runId, { id: entry.id, phase: entry.phase, followedByWork: false });
       }
