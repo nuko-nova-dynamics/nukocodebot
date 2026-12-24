@@ -62,6 +62,7 @@ import {
   OPEN_WORK_BY_OWNER,
   OPEN_WORK_NOT_OWNER,
   OPEN_WORK_ORIGIN_UNKNOWN,
+  type OpenWorkOrigin,
   type OpenWorkRow,
   type OpenWorkTaskClaim,
   type OpenWorkTaskCreateSpec,
@@ -632,9 +633,11 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
-  const serializeStoredGrant = (grant: LineageTaskGrant): string => JSON.stringify(grant);
+  type StoredGrant = LineageTaskGrant & { readonly originBeforeHold?: OpenWorkOrigin };
 
-  const parseStoredGrant = (raw: string | null): LineageTaskGrant | undefined => {
+  const serializeStoredGrant = (grant: StoredGrant): string => JSON.stringify(grant);
+
+  const parseStoredGrant = (raw: string | null): StoredGrant | undefined => {
     if (raw === null || raw.trim() === "") return undefined;
     try {
       const parsed: unknown = JSON.parse(raw);
@@ -654,8 +657,9 @@ const make = Effect.gen(function* () {
         grantedAtMs: stored.grantedAtMs,
       };
     }
-    if (row.by_owner === OPEN_WORK_BY_OWNER) return { kind: "owner", allowedBaseBranches: [] };
-    if (row.by_owner === OPEN_WORK_NOT_OWNER) {
+    const origin = stored?.originBeforeHold ?? row.by_owner;
+    if (origin === OPEN_WORK_BY_OWNER) return { kind: "owner", allowedBaseBranches: [] };
+    if (origin === OPEN_WORK_NOT_OWNER) {
       return row.task_body === null
         ? { kind: "unrequested", botStarted: true }
         : { kind: "unrequested" };
@@ -732,7 +736,7 @@ const make = Effect.gen(function* () {
       }))?.grant;
     }
     const byOwner =
-      origin === "owner" || derivedGrant?.mergeWithheld === false
+      origin === "owner" || derivedGrant !== undefined
         ? OPEN_WORK_BY_OWNER
         : origin === "other"
           ? OPEN_WORK_NOT_OWNER
@@ -741,9 +745,14 @@ const make = Effect.gen(function* () {
       derivedGrant === undefined ? null : serializeStoredGrant(derivedGrant);
     const reconcileGrant =
       derivedGrant !== undefined
-        ? (existingJson: string | null) => {
-            const merged = mergeTaskGrants(parseStoredGrant(existingJson), derivedGrant);
-            return merged === undefined ? undefined : serializeStoredGrant(merged);
+        ? (existingJson: string | null, existingOrigin: OpenWorkOrigin) => {
+            const stored = parseStoredGrant(existingJson);
+            const merged = mergeTaskGrants(stored, derivedGrant);
+            if (merged === undefined) return undefined;
+            const originBeforeHold = stored?.originBeforeHold ?? existingOrigin;
+            return serializeStoredGrant(
+              merged.mergeWithheld ? { ...merged, originBeforeHold } : merged,
+            );
           }
         : undefined;
     const opened = yield* store.open(

@@ -238,8 +238,13 @@ export interface OwnerHoldWords {
 const MERGE_OBJECT_RE =
   /\bmerg(?:e|es|ed|ing)\b(.*?)(?=\b(?:until|till|before|unless|while|because|since|if|when|once|after|as|so|and|but|yet|for)\b|[,;:.!?](?:\s|$)|$)/iu;
 
-const sentenceWhere = (text: string, matches: (sentence: string) => boolean): string =>
-  (text.split(/(?<=[.!?])\s+|\n+/u).find(matches) ?? text).trim();
+const sentencesWhere = (
+  text: string,
+  matches: (sentence: string) => boolean,
+): ReadonlyArray<string> => {
+  const found = text.split(/(?<=[.!?])\s+|\n+/u).filter(matches);
+  return (found.length === 0 ? [text] : found).map((sentence) => sentence.trim());
+};
 
 export const evaluateSingleOwnerMessage = (
   rawOwner: string,
@@ -247,7 +252,7 @@ export const evaluateSingleOwnerMessage = (
   readonly mergeWithheld: boolean;
   readonly explicitLift: boolean;
   readonly allowedBaseBranches: ReadonlyArray<string>;
-  readonly hold?: OwnerHoldWords;
+  readonly holds: ReadonlyArray<OwnerHoldWords>;
 } => {
   const { isCardAnswer, quotedQuestion, pickedOptions, replyText } = splitCardAnswer(rawOwner);
   // Strip only the standalone option-letter line ("A" or "B, C") emitted when options were picked;
@@ -272,27 +277,29 @@ export const evaluateSingleOwnerMessage = (
     declinedPicked || declinedTyped || cardWithheld || optionWithheld || replyWithheld;
 
   if (mergeWithheld) {
-    const sentence = replyWithheld
-      ? sentenceWhere(typedReply, holdsMerge)
+    const sentences = replyWithheld
+      ? sentencesWhere(typedReply, holdsMerge)
       : declinedTyped
-        ? sentenceWhere(typedReply, (part) => NEGATIVE_CHOICE_RE.test(part))
+        ? sentencesWhere(typedReply, (part) => NEGATIVE_CHOICE_RE.test(part))
         : optionWithheld || declinedPicked
-          ? pickedJoined
-          : sentenceWhere(quotedQuestion, (part) => CARD_PROMISED_MANUAL_MERGE_RE.test(part));
-    const asksToSeeFirst = !isCardAnswer && !/\bmerg|\bpr\b|\bstaging\b/iu.test(sentence);
+          ? [pickedJoined]
+          : sentencesWhere(quotedQuestion, (part) => CARD_PROMISED_MANUAL_MERGE_RE.test(part));
     return {
       mergeWithheld: true,
       explicitLift: false,
       allowedBaseBranches: [],
-      hold: {
-        sentence,
-        names: isCardAnswer
-          ? quotedQuestion
-          : asksToSeeFirst
-            ? typedReply
-            : (MERGE_OBJECT_RE.exec(sentence)?.[1] ?? ""),
-        asksToSeeFirst,
-      },
+      holds: sentences.map((sentence) => {
+        const asksToSeeFirst = !isCardAnswer && !/\bmerg|\bpr\b|\bstaging\b/iu.test(sentence);
+        return {
+          sentence,
+          names: isCardAnswer
+            ? quotedQuestion
+            : asksToSeeFirst
+              ? typedReply
+              : (MERGE_OBJECT_RE.exec(sentence)?.[1] ?? ""),
+          asksToSeeFirst,
+        };
+      }),
     };
   }
 
@@ -313,6 +320,7 @@ export const evaluateSingleOwnerMessage = (
   }
   return {
     mergeWithheld: false,
+    holds: [],
     explicitLift,
     allowedBaseBranches: [...branches].toSorted().slice(0, MAX_GRANT_BASE_BRANCHES),
   };
@@ -322,8 +330,13 @@ export const evaluateSingleOwnerMessage = (
 export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
 
+const ASKS_TO_WAIT_RE =
+  /\b(?:wait|hold|pause|stop|cancel|not\s+(?:yet|now|ready|until)|don't|do\s+not|never)\b/iu;
+
 export const ownerMessageRefuses = (text: string): boolean =>
-  ownerMessageWithholdsMerge(text) || NEGATIVE_CHOICE_RE.test(normalizeQuotes(text));
+  ownerMessageWithholdsMerge(text) ||
+  NEGATIVE_CHOICE_RE.test(normalizeQuotes(text)) ||
+  ASKS_TO_WAIT_RE.test(splitCardAnswer(text).replyText);
 
 /**
  * Derives a server-attested task merge grant from a Bot turn that the owner started (typed messages

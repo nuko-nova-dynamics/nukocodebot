@@ -49,6 +49,7 @@ const MAX_SENTENCE_CHARS = 300;
 const RECENT_OWNER_MESSAGES = 64;
 const COVERS_ALL_WORK_RE =
   /\b(?:any\w*|all|both|every\w*|each|nothing|none|neither|them|these|those|else)\b/iu;
+const HELPER_TITLE_RE = /\b(?:review|test|check|audit|verif|research)/iu;
 const GENERIC_WORDS = new Set(
   "the and for with from into that this your you our its new add fix fixe make build update change version work worker task job review test code page screen app site bug issue pull request merge show first wait before until ready not don can will please want need see let have has are was".split(
     " ",
@@ -84,12 +85,13 @@ const mayMean = (message: HoldMessage, work: HeldWork): boolean => {
 };
 
 const clearlyNames = (message: HoldMessage, work: HeldWork): boolean => {
-  const launchedForIt = work.startedAtMs >= message.atMs;
-  if (launchedForIt && !message.asksToSeeFirst) return false;
   if (mentionsPullRequest(message.names, work.pullRequestUrls)) return true;
+  const launchedForIt = work.startedAtMs >= message.atMs;
   const named = wordsOf(message.names);
   const title = [...wordsOf(work.title)];
   const shared = title.filter((word) => named.has(word)).length;
+  if (launchedForIt && !message.asksToSeeFirst)
+    return shared >= 2 && shared === title.length && !HELPER_TITLE_RE.test(work.title);
   return shared >= 2 || (shared === 1 && (launchedForIt || title.length === 1));
 };
 
@@ -140,8 +142,9 @@ const holdMessagesOf = (
   let holding: Array<HoldMessage> = [];
   for (const { text, createdAt } of messages) {
     const read = evaluateSingleOwnerMessage(text.trim());
-    if (read.hold !== undefined)
-      holding.push({ ...read.hold, text, atMs: DateTime.toEpochMillis(createdAt) });
+    const atMs = DateTime.toEpochMillis(createdAt);
+    if (read.mergeWithheld)
+      holding.push(...read.holds.map((words) => ({ ...words, text, atMs })).toReversed());
     else if (read.explicitLift) holding = [];
   }
   return holding.toReversed();

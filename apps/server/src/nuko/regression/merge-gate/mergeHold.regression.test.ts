@@ -41,26 +41,32 @@ const story = <A, E>(
 
 // Regression for #281
 it.effect("#281 a hold about a new design leaves the worker that was already under way alone", () =>
-  Effect.forEach(["report", "owner"] as const, (starter) =>
-    story((world) =>
-      Effect.gen(function* () {
-        yield* world.says(starter, harbor, "turn-2", "Checkout totals: tests pass.", pm(4, 40));
-        yield* world.says("owner", harbor, "turn-2", MENU_FIRST, pm(4, 45));
-        yield* world.messages(checkout, "Checkout totals", pm(4, 46));
-        yield* world.messages(menu, "Cafe menu design", pm(4, 47));
-        for (const turn of ["during", "after"]) {
-          const unrelated = yield* world.check(checkout);
-          assert.deepStrictEqual(unrelated.reasons, [], `${starter}, ${turn} the turn`);
-          assert.isTrue(unrelated.autoMerge);
-          const held = yield* world.check(menu);
-          assert.strictEqual(held.grantStatus, "withheld");
-          assert.deepStrictEqual(held.reasons, [
-            'Alex asked not to merge this automatically, so it waits for his Yes / No. He wrote on Dec 23, 4:45 PM ET, in the chat with Harbor: "Show me first, wait for me."',
-          ]);
-          yield* world.endTurn;
-        }
-      }),
-    ),
+  Effect.forEach(
+    [
+      ["report", MENU_FIRST, "Show me first, wait for me."],
+      ["owner", MENU_FIRST, "Show me first, wait for me."],
+      ["owner", "Don't merge the cafe menu design yet.", "Don't merge the cafe menu design yet."],
+    ] as const,
+    ([starter, words, quoted]) =>
+      story((world) =>
+        Effect.gen(function* () {
+          yield* world.says(starter, harbor, "turn-2", "Checkout totals: tests pass.", pm(4, 40));
+          yield* world.says("owner", harbor, "turn-2", words, pm(4, 45));
+          yield* world.messages(checkout, "Checkout totals", pm(4, 46));
+          yield* world.messages(menu, "Cafe menu design", pm(4, 47));
+          for (const turn of ["during", "after"]) {
+            const unrelated = yield* world.check(checkout);
+            assert.deepStrictEqual(unrelated.reasons, [], `${starter}, ${turn} the turn`);
+            assert.isTrue(unrelated.autoMerge);
+            const held = yield* world.check(menu);
+            assert.strictEqual(held.grantStatus, "withheld");
+            assert.deepStrictEqual(held.reasons, [
+              `Alex asked not to merge this automatically, so it waits for his Yes / No. He wrote on Dec 23, 4:45 PM ET, in the chat with Harbor: "${quoted}"`,
+            ]);
+            yield* world.endTurn;
+          }
+        }),
+      ),
   ),
 );
 
@@ -68,20 +74,22 @@ it.effect("#281 a hold about a new design leaves the worker that was already und
 it.effect(
   "#281 a released worker the Bot started on its own still waits as work nobody asked for",
   () =>
-    story((world) =>
-      Effect.gen(function* () {
-        const own = ThreadId.make("worker-own-idea");
-        yield* world.says("report", harbor, "turn-2", "Nightly report is ready.", pm(4));
-        yield* world.messages(own, "Newsletter footer", pm(4, 1));
-        yield* world.says("report", harbor, "turn-3", "Newsletter footer: tests pass.", pm(4, 40));
-        yield* world.says("owner", harbor, "turn-3", MENU_FIRST, pm(4, 45));
-        yield* world.messages(own, "Newsletter footer", pm(4, 46));
-        yield* world.messages(menu, "Cafe menu design", pm(4, 47));
-        yield* world.endTurn;
-        const released = yield* world.check(own);
-        assert.strictEqual(released.grantStatus, "unrequested");
-        assert.isFalse(released.autoMerge);
-      }),
+    Effect.forEach(["report", "owner"] as const, (starter) =>
+      story((world) =>
+        Effect.gen(function* () {
+          const own = ThreadId.make("worker-own-idea");
+          yield* world.says("report", harbor, "turn-2", "Nightly report is ready.", pm(4));
+          yield* world.messages(own, "Newsletter footer", pm(4, 1));
+          yield* world.says(starter, harbor, "turn-3", "What is next?", pm(4, 40));
+          yield* world.says("owner", harbor, "turn-3", MENU_FIRST, pm(4, 45));
+          yield* world.messages(own, "Newsletter footer", pm(4, 46));
+          yield* world.messages(menu, "Cafe menu design", pm(4, 47));
+          yield* world.endTurn;
+          const released = yield* world.check(own);
+          assert.strictEqual(released.grantStatus, "unrequested", starter);
+          assert.isFalse(released.autoMerge);
+        }),
+      ),
     ),
 );
 
@@ -144,6 +152,7 @@ it.effect("#281 a real don't merge still holds the work it means", () =>
       "Don't merge it yet, and start the menu design.",
       "Don't merge until the menu design is in.",
       "Menu design next. Don't merge yet.",
+      "New menu design. Show me first. Don't merge anything yet.",
     ],
     (words) =>
       story((world) =>
@@ -189,7 +198,7 @@ it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () 
         "owner",
         studio,
         "studio-4",
-        "Not yet, wait for me.",
+        "Looks good, but hold off for now.",
         pm(6, 1),
       );
       const approved = yield* world.says("owner", studio, "studio-5", yes, pm(6, 30));

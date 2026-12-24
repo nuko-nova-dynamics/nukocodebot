@@ -540,7 +540,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly mergeGrantJson?: string | null | undefined;
       /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
       readonly reconcileGrant?:
-        | ((existingJson: string | null) => string | null | undefined)
+        | ((existingJson: string | null, origin: OpenWorkOrigin) => string | null | undefined)
         | undefined;
       readonly at: string;
     },
@@ -570,7 +570,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       // run): keep the round as-is, but still reconcile any newer the owner merge grant or hold.
       if (input.runId !== null && existing.run_id === input.runId) {
         if (input.reconcileGrant !== undefined) {
-          const nextGrant = input.reconcileGrant(existing.merge_grant_json);
+          const nextGrant = input.reconcileGrant(existing.merge_grant_json, existing.by_owner);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
             if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
@@ -583,7 +583,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         // Even after an item settled (reported/closed), reconcile any newer the owner hold/grant on
         // the same assignment generation so canonical PR bindings see post-report holds.
         if (input.reconcileGrant !== undefined) {
-          const nextGrant = input.reconcileGrant(existing.merge_grant_json);
+          const nextGrant = input.reconcileGrant(existing.merge_grant_json, existing.by_owner);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
             if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
@@ -599,7 +599,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         kind === "assignment"
           ? (input.mergeGrantJson ?? null)
           : input.reconcileGrant !== undefined
-            ? input.reconcileGrant(existing.merge_grant_json)
+            ? input.reconcileGrant(existing.merge_grant_json, existing.by_owner)
             : input.mergeGrantJson !== undefined && input.mergeGrantJson !== null
               ? input.mergeGrantJson
               : undefined;
