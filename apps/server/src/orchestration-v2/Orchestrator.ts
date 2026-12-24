@@ -7274,6 +7274,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       ...(existing.endedWatch?.checksAwaitedSince !== undefined && {
                         checksAwaitedSince: existing.endedWatch.checksAwaitedSince,
                       }),
+                      // nuko: a pass not told yet is still owed.
+                      ...(existing.endedWatch?.nukoHeldPass != null && {
+                        nukoHeldPass: existing.endedWatch.nukoHeldPass,
+                        nukoReviewRunningOn: existing.endedWatch.nukoReviewRunningOn ?? null,
+                      }),
                       remarksThrough: startedAt,
                       remarkIds: [],
                       wakes: 0,
