@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import type { EventSinkV2Shape } from "../orchestration-v2/EventSink.ts";
+import type { ProjectionRecords } from "../orchestration-v2/ProjectionStore.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import { restartStopRequested } from "../orchestration-v2/RestartContinuation.ts";
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
@@ -42,11 +43,18 @@ const reachedOwner = (item: OrchestrationV2TurnItem) =>
 const answersAfter = (
   run: OrchestrationV2Run,
   after: number,
-  messages: ReadonlyArray<Message>,
-  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  {
+    messages,
+    turnItems,
+    providerTurns,
+  }: ProjectionRecords<"messages" | "turnItems" | "providerTurns">,
 ) => {
   const items = turnItems.filter((item) => item.runId === run.id && item.ordinal > after);
-  const wasCut = run.status !== "completed";
+  const wasCut =
+    run.status !== "completed" &&
+    !providerTurns.some(
+      (turn) => turn.runAttemptId === run.activeAttemptId && turn.status === "completed",
+    );
   if (wasCut)
     return items.some(
       (item) =>
@@ -78,17 +86,18 @@ export const nukoOpenOwnerMessages = Effect.fn("Nuko.openOwnerMessages")(functio
 ) {
   const runIds = nukoTurnRunIds(runs, last).toReversed();
   const turn = runIds.flatMap((id) => runs.find((run) => run.id === id) ?? []);
-  const { messages, turnItems } = yield* threads.getThreadRecords(
+  const records = yield* threads.getThreadRecords(
     threadId,
-    ["messages", "turnItems"],
+    ["messages", "turnItems", "providerTurns"],
     {
       messageRunIds: runIds,
       turnItemRunIds: runIds,
       turnItemTypes: [...nukoAnswerTurnItemTypes, "user_message"],
+      providerTurnAttemptIds: turn.flatMap(({ activeAttemptId }) => activeAttemptId ?? []),
     },
   );
   return turn.flatMap((run, index) =>
-    messages
+    records.messages
       .flatMap((message) => {
         if (
           message.runId !== run.id ||
@@ -98,37 +107,39 @@ export const nukoOpenOwnerMessages = Effect.fn("Nuko.openOwnerMessages")(functio
           isNativeMaintenanceCommand(message)
         )
           return [];
-        if (message.id === run.userMessageId) {
-          const onlyResumesATurn = nukoContinues(run) !== undefined;
-          return onlyResumesATurn ? [] : [{ message, at: -Infinity }];
-        }
-        const item = turnItems.find(
-          (candidate) => candidate.type === "user_message" && candidate.messageId === message.id,
+        const joined = records.turnItems.find(
+          (item) =>
+            item.type === "user_message" &&
+            item.messageId === message.id &&
+            (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer"),
         );
-        const wasRead = item?.status === "completed";
-        return wasRead ? [{ message, at: item.ordinal }] : [];
+        if (joined !== undefined)
+          return joined.status === "completed" ? [{ message, at: joined.ordinal }] : [];
+        const onlyResumesATurn = nukoContinues(run) !== undefined;
+        return onlyResumesATurn ? [] : [{ message, at: -Infinity }];
       })
       .toSorted((left, right) => left.at - right.at)
       .filter(
         ({ at }) =>
-          !answersAfter(run, at, messages, turnItems) &&
-          !turn
-            .slice(index + 1)
-            .some((later) => answersAfter(later, -Infinity, messages, turnItems)),
+          !answersAfter(run, at, records) &&
+          !turn.slice(index + 1).some((later) => answersAfter(later, -Infinity, records)),
       )
       .map(({ message }) => message),
   );
 });
 
-const listed = (messages: ReadonlyArray<Message>) =>
+const listed = (messages: ReadonlyArray<Message>, shownOfEach: number) =>
   messages
-    .map(({ text }) => `- "${nukoClip(text.replace(/\s+/gu, " "), 300) || "(attachments only)"}"`)
+    .map(
+      ({ text }) =>
+        `- "${nukoClip(text.replace(/\s+/gu, " "), shownOfEach) || "(attachments only)"}"`,
+    )
     .join("\n");
 
 export const nukoOpenOwnerMessagesNote = (messages: ReadonlyArray<Message>) =>
   messages.length === 0
     ? ""
-    : `\n\n${ownerWords().Name} still waits for an answer to:\n${listed(messages)}\nAnswer in this turn, even if this chat says that no response was requested. Do not repeat an answer you already gave.`;
+    : `\n\n${ownerWords().Name} still waits for an answer to:\n${listed(messages, 4_000)}\nAnswer in this turn, even if this chat says that no response was requested. Do not repeat an answer you already gave.`;
 
 const SIGNAL = "nuko-owner-unanswered";
 
@@ -192,7 +203,7 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
           updatedAt: now,
           type: "system_notice",
           level: "warning",
-          message: `Not answered yet, because the server restarted during this turn:\n${listed(open)}\nWrite to ${bot.title} again to get an answer.`,
+          message: `Not answered yet, because this turn was cut short:\n${listed(open, 300)}\nWrite to ${bot.title} again to get an answer.`,
           nukoBotTool: true,
         },
       },
