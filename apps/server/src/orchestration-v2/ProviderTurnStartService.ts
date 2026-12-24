@@ -2142,7 +2142,12 @@ export const layer: Layer.Layer<
           : "",
         restartCancelledWork.length === 0
           ? ""
-          : restartCancelledBackgroundWorkNote(restartCancelledWork, "unknown"),
+          : restartCancelledBackgroundWorkNote(
+              restartCancelledWork,
+              restartCancelledWork.every((work) => work.nukoSessionClosed === true)
+                ? "session_closed" // nuko:
+                : "server_restart",
+            ),
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
         stoppedPullRequestWatches.length === 0
           ? ""

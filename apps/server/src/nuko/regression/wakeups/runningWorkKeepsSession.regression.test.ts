@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import type { ThreadId } from "@t3tools/contracts";
+import { MessageId, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
@@ -65,23 +65,86 @@ it.effect("#329 a command detached with & holds the session as a reported one do
         yield* server.finishTurn(workerId);
         assert.isTrue(yield* isOpen);
         assert.strictEqual(yield* server.autoSettle(workerId), "kept open");
+        yield* server.idleUntilListed(workerId);
+        assert.deepStrictEqual(yield* server.listed(workerId), ["bash eval-run.sh"]);
         yield* TestClock.adjust("5 hours");
         assert.isTrue(yield* isOpen);
 
         detached.clear();
-        yield* TestClock.adjust("10 minutes");
+        yield* server.idleUntilClosed(workerId);
         assert.isFalse(yield* isOpen);
+        assert.deepStrictEqual(yield* server.listed(workerId), []);
+        assert.deepStrictEqual(yield* server.told(workerId), []);
+        assert.deepStrictEqual(yield* server.runStatuses(workerId), ["completed"]);
       }),
     );
   }),
 );
 
 // Regression for #329
-it.effect.each([{ sharesProcess: false }, { sharesProcess: true }])(
-  "#329 a person settling the worker ends its commands, and each thread hears once: %o",
-  ({ sharesProcess }) =>
+it.effect("#329 Stop ends a command detached with &, and each thread hears once", () =>
+  withDatabase((dbPath) => {
+    const detached = new Map<ThreadId, string>();
+    return withWorkServer({ dbPath, restarted: false, detached }, (server) =>
+      Effect.gen(function* () {
+        yield* server.startLead;
+        const { workerId, isOpen } = yield* server.delegate;
+        detached.set(workerId, "bash eval-run.sh");
+        yield* server.finishTurn(workerId);
+        yield* server.finishTurn(leadId);
+        yield* server.idleUntilListed(workerId);
+        yield* server.stop(workerId);
+        assert.isFalse(yield* isOpen);
+        for (const threadId of [workerId, leadId]) {
+          const told = yield* server.told(threadId);
+          assert.strictEqual(told.length, 1, threadId);
+          assert.include(told[0], "bash eval-run.sh");
+        }
+      }),
+    );
+  }),
+);
+
+// Regression for #329
+it.effect("#329 a lead that was stopped hears without its held queue starting", () =>
+  withDatabase((dbPath) =>
+    withWorkServer({ dbPath, restarted: false }, (server) =>
+      Effect.gen(function* () {
+        yield* server.startLead;
+        const { workerId } = yield* server.delegate;
+        yield* server.leaveRunning(workerId, ["run evals"]);
+        yield* server.finishTurn(workerId);
+        yield* server.dispatch({
+          type: "message.dispatch",
+          commandId: server.commandId(),
+          threadId: leadId,
+          messageId: MessageId.make("message:lost-work-later"),
+          text: "Then write the report",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* server.stop(leadId);
+        yield* server.dispatch({
+          type: "thread.settle",
+          commandId: server.commandId(),
+          threadId: workerId,
+        });
+        yield* server.drain;
+        assert.strictEqual((yield* server.told(leadId)).length, 1);
+        assert.include(yield* server.runStatuses(leadId), "queued");
+      }),
+    ),
+  ),
+);
+
+// Regression for #329
+it.effect.each(["own", "shared", "server that outlives its threads"] as const)(
+  "#329 a person settling the worker ends its commands, and each thread hears once: %s process",
+  (process) =>
     withDatabase((dbPath) =>
-      withWorkServer({ dbPath, restarted: false, sharesProcess }, (server) =>
+      withWorkServer({ dbPath, restarted: false, process }, (server) =>
         Effect.gen(function* () {
           const { workerId, isOpen } = yield* workerLeavesRunning(server, [
             "run evals",
@@ -93,7 +156,9 @@ it.effect.each([{ sharesProcess: false }, { sharesProcess: true }])(
             threadId: workerId,
           });
           yield* server.drain;
-          assert.strictEqual(yield* isOpen, sharesProcess);
+          assert.strictEqual(yield* isOpen, process !== "own");
+          assert.deepStrictEqual(yield* server.stillRuns(workerId), []);
+          assert.deepStrictEqual(yield* server.listed(workerId), []);
           for (const threadId of [workerId, leadId]) {
             const told = yield* server.told(threadId);
             assert.strictEqual(told.length, 1, threadId);

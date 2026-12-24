@@ -137,7 +137,7 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
   const records = yield* threads.getThreadRecords(parentThreadId, ["subagents", "runs"], {
     subagentIds: taskId === undefined ? [] : [taskId],
     runStatuses: ["queued"],
-    includeLatestRun: true,
+    includeLatestExecutedRun: true,
   });
   const task = records.subagents.find(({ id }) => id === taskId);
   const text = `The thread "${thread.title}" you delegated to lost background work. ${request.message}\n${
@@ -149,7 +149,8 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
     task?.completionDelivery?.state === "disposed" ||
     task?.cancelledRunId !== undefined ||
     records.runs.some(({ queueHeld }) => queueHeld === true);
-  if (wakingUndoesAStop || ownerGone(parent)) {
+  const resultWillWake = request.continues;
+  if (resultWillWake || wakingUndoesAStop || ownerGone(parent)) {
     const run = records.runs.findLast(({ status }) => status !== "queued");
     if (run === undefined) return;
     yield* eventSink.write({

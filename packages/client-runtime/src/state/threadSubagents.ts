@@ -328,7 +328,7 @@ export interface SubagentShellTimingSource {
   readonly latestRunStartedAt?: DateTime.Utc | null | undefined;
   readonly latestRunCompletedAt?: DateTime.Utc | null | undefined;
   readonly updatedAt?: DateTime.Utc | null | undefined;
-  readonly pendingBackgroundTasks?: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
+  readonly pendingBackgroundTasks?: OrchestrationV2ThreadShell["pendingBackgroundTasks"]; // nuko:
 }
 
 export function resolveShellReconciledSubagentTiming(

@@ -1,6 +1,6 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
-import { CommandId, type RunId } from "@t3tools/contracts";
+import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
 import * as Cause from "effect/Cause";
@@ -178,6 +178,19 @@ export const layerExecutor: Layer.Layer<
             ),
         ),
       );
+    // nuko: Stop on a turn that is still going keeps what it left running, as with a dev server.
+    const stopLeftoverCommands = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      providerTurnId: ProviderTurnId,
+    ) {
+      const { providerTurns } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["providerTurns"],
+        { providerTurnIds: [providerTurnId] },
+      );
+      if (providerTurns.some((turn) => turn.id === providerTurnId && turn.status === "completed"))
+        yield* providerSessions.stopDetachedCommands(threadId);
+    });
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -386,6 +399,11 @@ export const layerExecutor: Layer.Layer<
                           providerTurnId: request.providerTurnId,
                         }),
                 ),
+                Effect.andThen(
+                  request.subagent === undefined
+                    ? stopLeftoverCommands(effect.threadId, request.providerTurnId)
+                    : Effect.void,
+                ), // nuko:
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({

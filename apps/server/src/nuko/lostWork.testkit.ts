@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
@@ -40,14 +41,20 @@ const providerInstanceId = ProviderInstanceId.make("claude-lost-work");
 const modelSelection = { instanceId: providerInstanceId, model: "work-model" };
 
 export const leadId = ThreadId.make("thread:lost-work-lead");
-export const NOTICE = "Background work stopped before it finished";
+const NOTICE = "Background work stopped before it finished";
 
 interface LiveTurn {
   readonly finish: Effect.Effect<void>;
+  readonly interrupt: Effect.Effect<void>;
   readonly runCommands: (commands: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
-function makeAdapter(capabilities: OrchestrationV2ProviderCapabilities) {
+export type ProcessKind = "own" | "shared" | "server that outlives its threads";
+
+function makeAdapter(kind: ProcessKind) {
+  const capabilities: OrchestrationV2ProviderCapabilities =
+    kind === "own" ? ClaudeProviderCapabilities : CodexProviderCapabilities;
+  const outlivesThreads = kind === "server that outlives its threads";
   const turns = new Map<ThreadId, LiveTurn>();
   const running = new Map<ThreadId, ReadonlyArray<string>>();
   const active = new Set<ThreadId>();
@@ -76,7 +83,7 @@ function makeAdapter(capabilities: OrchestrationV2ProviderCapabilities) {
         };
         const turnEvents = (
           input: ProviderAdapter.ProviderAdapterTurnInput,
-          status: "running" | "completed",
+          status: "running" | "completed" | "interrupted",
         ) =>
           Effect.gen(function* () {
             const at = yield* DateTime.now;
@@ -93,7 +100,7 @@ function makeAdapter(capabilities: OrchestrationV2ProviderCapabilities) {
                 ordinal: input.providerTurnOrdinal,
                 status,
                 startedAt: at,
-                completedAt: status === "completed" ? at : null,
+                completedAt: status === "running" ? null : at,
               },
             });
             if (status === "running") return;
@@ -114,13 +121,26 @@ function makeAdapter(capabilities: OrchestrationV2ProviderCapabilities) {
           providerSessionId,
           providerSession,
           events: Stream.fromQueue(events),
-          backgroundTasksEndWithProcess: true,
+          ...(outlivesThreads
+            ? {
+                stopTask: ({ providerThread, taskId }) =>
+                  Effect.sync(() => {
+                    const id = providerThread.appThreadId;
+                    if (id === null) return;
+                    const left = (running.get(id) ?? []).filter(
+                      (name) => `task:${name}` !== taskId,
+                    );
+                    running.set(id, left);
+                  }),
+              }
+            : { backgroundTasksEndWithProcess: true as const }),
           hasPendingBackgroundWork: Effect.sync(() => [...running.keys()].some(isRunning)),
           hasPendingBackgroundWorkForThread: ({ appThreadId }) =>
             Effect.sync(() => appThreadId !== null && isRunning(appThreadId)),
           unloadThread: ({ providerThread }) =>
             Effect.sync(() => {
-              if (providerThread.appThreadId !== null) running.delete(providerThread.appThreadId);
+              if (providerThread.appThreadId !== null && !outlivesThreads)
+                running.delete(providerThread.appThreadId);
             }),
           ensureThread: (threadInput) =>
             Effect.gen(function* () {
@@ -156,6 +176,10 @@ function makeAdapter(capabilities: OrchestrationV2ProviderCapabilities) {
                   active.delete(input.threadId);
                   return turnEvents(input, "completed");
                 }),
+                interrupt: Effect.suspend(() => {
+                  active.delete(input.threadId);
+                  return turnEvents(input, "interrupted");
+                }),
                 runCommands: (commands) =>
                   Effect.gen(function* () {
                     running.set(input.threadId, commands);
@@ -181,7 +205,11 @@ function makeAdapter(capabilities: OrchestrationV2ProviderCapabilities) {
               yield* turnEvents(input, "running");
             }),
           steerTurn: () => Effect.void,
-          interruptTurn: () => Effect.void,
+          interruptTurn: ({ providerThread }) =>
+            Effect.suspend(() => {
+              const id = providerThread.appThreadId;
+              return id !== null && active.has(id) ? turns.get(id)!.interrupt : Effect.void;
+            }),
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () => Effect.die("unused readThreadSnapshot"),
           rollbackThread: () => Effect.die("unused rollbackThread"),
@@ -189,14 +217,14 @@ function makeAdapter(capabilities: OrchestrationV2ProviderCapabilities) {
         };
       }),
   };
-  return { adapter, turns };
+  return { adapter, turns, running };
 }
 
 export const withWorkServer = <A, E>(
   input: {
     readonly dbPath: string;
     readonly restarted: boolean;
-    readonly sharesProcess?: boolean;
+    readonly process?: ProcessKind;
     readonly detached?: ReadonlyMap<ThreadId, string>;
   },
   body: (server: Effect.Success<ReturnType<typeof makeServer>>) => Effect.Effect<A, E>,
@@ -204,9 +232,7 @@ export const withWorkServer = <A, E>(
   const database = SqlitePersistence.layerFromPath(input.dbPath).pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-  const { adapter, turns } = makeAdapter(
-    input.sharesProcess === true ? CodexProviderCapabilities : ClaudeProviderCapabilities,
-  );
+  const { adapter, turns, running } = makeAdapter(input.process ?? "own");
   const layer = Layer.mergeAll(
     database,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(database)),
@@ -233,7 +259,7 @@ export const withWorkServer = <A, E>(
       ),
     ),
   );
-  return makeServer(input.restarted ? "restarted" : "first", turns).pipe(
+  return makeServer(input.restarted ? "restarted" : "first", turns, running).pipe(
     Effect.flatMap(body),
     Effect.provide(layer),
     Effect.scoped,
@@ -244,6 +270,7 @@ export const withWorkServer = <A, E>(
 const makeServer = Effect.fn("test.makeWorkServer")(function* (
   process: string,
   turns: ReadonlyMap<ThreadId, LiveTurn>,
+  running: ReadonlyMap<ThreadId, ReadonlyArray<string>>,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -253,17 +280,20 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   const sql = yield* SqlClient.SqlClient;
   const drain = Effect.gen(function* () {
-    yield* worker.drain();
-    const notices = yield* sql<{ readonly effect_id: string }>`
-      SELECT effect_id FROM orchestration_v2_effect_outbox WHERE effect_type = 'nuko.lost-work'
-    `;
-    yield* Effect.forEach(notices, ({ effect_id }) => outbox.awaitSettled(effect_id));
+    while (true) {
+      yield* worker.drain();
+      const open = yield* sql<{ readonly effect_id: string }>`
+        SELECT effect_id FROM orchestration_v2_effect_outbox WHERE status IN ('pending', 'running')
+      `;
+      if (open.length === 0) return;
+      yield* Effect.forEach(open, ({ effect_id }) => outbox.awaitSettled(effect_id));
+    }
   });
   let commands = 0;
   const commandId = () => CommandId.make(`command:lost-work:${process}:${(commands += 1)}`);
   const after = (
     threadId: ThreadId,
-    event: "run.updated" | "provider-thread.updated",
+    event: "run.updated" | "provider-thread.updated" | "provider-session.updated",
     during: Effect.Effect<void>,
   ) =>
     Effect.gen(function* () {
@@ -273,7 +303,9 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
         Stream.filter(
           (stored) =>
             stored.event.type === event &&
-            (stored.event.type !== "run.updated" || stored.event.payload.status === "completed"),
+            (stored.event.type !== "run.updated" || stored.event.payload.status === "completed") &&
+            (stored.event.type !== "provider-session.updated" ||
+              stored.event.payload.status === "stopped"),
         ),
         Stream.take(1),
         Stream.runDrain,
@@ -283,6 +315,30 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
   return {
     dispatch,
     commandId,
+    idleUntilListed: (threadId: ThreadId) =>
+      after(threadId, "provider-thread.updated", TestClock.adjust("10 minutes")),
+    idleUntilClosed: (threadId: ThreadId) =>
+      after(threadId, "provider-session.updated", TestClock.adjust("10 minutes")),
+    stillRuns: (threadId: ThreadId) => Effect.sync(() => running.get(threadId) ?? []),
+    listed: (threadId: ThreadId) =>
+      projections
+        .getThreadShell(threadId)
+        .pipe(
+          Effect.map((shell) =>
+            (shell?.pendingBackgroundTasks ?? []).map(({ description }) => description),
+          ),
+        ),
+    runStatuses: (threadId: ThreadId) =>
+      projections
+        .getThreadProjection(threadId)
+        .pipe(Effect.map(({ runs }) => runs.map(({ status }) => status))),
+    stop: (threadId: ThreadId) =>
+      dispatch({
+        type: "thread.stop",
+        commandId: commandId(),
+        threadId,
+        stopDelegatedTasks: false,
+      }).pipe(Effect.andThen(drain)),
     drain,
     leaveRunning: (threadId: ThreadId, running: ReadonlyArray<string>) =>
       after(threadId, "provider-thread.updated", turns.get(threadId)!.runCommands(running)),

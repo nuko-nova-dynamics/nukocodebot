@@ -150,15 +150,16 @@ export function cancelledRosterTaskWork(task: OrchestrationV2PendingBackgroundTa
 
 const MAX_NOTE_ENTRIES = 10;
 
-/** Why background work stopped. A later turn knows only that it did, not which of these it was. */
+/** Why background work stopped: a T3 server restart, the provider process exiting, or a closed session. */
 const LOSS_CAUSES = {
   server_restart: "the T3 server restarted",
   provider_exit: "the agent runtime process exited",
-  unknown: "the T3 server restarted or this thread's session closed",
+  session_closed: "this thread's session was closed", // nuko:
 } as const;
 export type BackgroundWorkLossCause = keyof typeof LOSS_CAUSES;
 
 /** Bounds entries and labels to protect the context budget. */
+// nuko: its own function, so the notices for people and parents list work the same way.
 export function lostWorkList(work: ReadonlyArray<Work>): string {
   const omitted = work.length - MAX_NOTE_ENTRIES;
   return [
