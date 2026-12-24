@@ -1111,6 +1111,11 @@ export interface ProjectionStoreV2Shape {
     modelSelection: ModelSelection,
     since: DateTime.Utc,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  /** nuko: whether another provider worked here since this session last read a prompt. */
+  readonly nukoWorkedElsewhere: (
+    providerThread: Pick<OrchestrationV2ProviderThread, "id" | "providerInstanceId">,
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
@@ -7669,6 +7674,34 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND completed_at > ${DateTime.formatIso(since)}
               AND provider_instance_id = ${modelSelection.instanceId}
               AND json_extract(payload_json, '$.modelSelection.model') = ${modelSelection.model}
+          ) AS worked
+        `;
+        return rows[0]?.worked === 1;
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    // nuko: a turn that only collects a report reads no prompt.
+    const nukoWorkedElsewhere = Effect.fn("ProjectionStore.nukoWorkedElsewhere")(
+      function* (
+        providerThread: Pick<OrchestrationV2ProviderThread, "id" | "providerInstanceId">,
+        threadId: ThreadId,
+      ) {
+        const rows = yield* sql<{ readonly worked: number }>`
+          SELECT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs
+              INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
+            WHERE thread_id = ${threadId}
+              AND ordinal > COALESCE((
+                SELECT ordinal FROM orchestration_v2_projection_runs
+                  INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
+                WHERE thread_id = ${threadId} AND provider_thread_id = ${providerThread.id}
+                  AND status = 'completed' AND json_extract(payload_json, '$.nukoHolder') IS NULL
+                ORDER BY ordinal DESC LIMIT 1
+              ), 0)
+              AND provider_instance_id <> ${providerThread.providerInstanceId}
+              AND (status IN ('completed', 'failed', 'interrupted')
+                OR (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NOT NULL))
           ) AS worked
         `;
         return rows[0]?.worked === 1;
@@ -15171,6 +15204,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRuntimeRequest: readOnReader(getRuntimeRequest),
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
+      nukoWorkedElsewhere: readOnReader(nukoWorkedElsewhere), // nuko:
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       nukoProviderWorkedSince: readOnReader(nukoProviderWorkedSince), // nuko:
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
