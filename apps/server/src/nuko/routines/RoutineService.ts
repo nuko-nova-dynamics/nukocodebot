@@ -81,9 +81,10 @@ import {
   recordDreamSettlementOutcome,
   verifyDreamReplyAtSettlement,
 } from "../memory/dream.ts";
-import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
+import { nukoClaudeManaged } from "../promises/claudeManagedHooks.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
 import { invalidatePreCheckBindingsForDefinitionChange } from "../rsi/store.ts";
+import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ensureVoiceCheck, ensureVoiceCheckTable, isVoiceCheck } from "../voice/check.ts";
 import {
@@ -341,17 +342,7 @@ const make = Effect.gen(function* () {
   });
   const providers = yield* Effect.serviceOption(ProviderRegistry);
   const settings = yield* Effect.serviceOption(ServerSettingsService);
-  const hookFiles = Option.all({
-    fs: yield* Effect.serviceOption(FileSystem.FileSystem),
-    path: yield* Effect.serviceOption(Path.Path),
-  });
-  const managedHooks = Option.isNone(hookFiles)
-    ? Effect.succeed(true)
-    : nukoClaudeManagedHooks().pipe(
-        Effect.provideService(FileSystem.FileSystem, hookFiles.value.fs),
-        Effect.provideService(Path.Path, hookFiles.value.path),
-        Effect.orElseSucceed(() => true),
-      );
+  const managedHooks = nukoClaudeManaged(yield* Effect.serviceOption(ProviderInstanceRegistry));
 
   yield* ensureRoutineTables(sql);
   yield* ensureAwayState(sql, DateTime.formatIso(yield* DateTime.now)).pipe(Effect.ignore);
@@ -1107,7 +1098,8 @@ const make = Effect.gen(function* () {
       const providerList = yield* providers.value.getProviders;
       // nuko: hooks are Claude's; the fallback shares the failed run's instance.
       const hooks =
-        nukoDreamIsolation(providerList, run.modelSelection) === "claude" && (yield* managedHooks);
+        nukoDreamIsolation(providerList, run.modelSelection) === "claude" &&
+        (yield* managedHooks(run.modelSelection));
       const instanceConfig = Option.isSome(settings)
         ? (yield* settings.value.getSettings).providerInstances[run.modelSelection.instanceId]
             ?.config
@@ -1853,7 +1845,10 @@ const make = Effect.gen(function* () {
                 : null;
               if (isolation === null) {
                 dreamRecovery = { abandonReason: DREAM_NEEDS_ISOLATING_PROVIDER_REASON };
-              } else if (isolation === "claude" && (yield* managedHooks)) {
+              } else if (
+                isolation === "claude" &&
+                (yield* managedHooks(persisted.modelSelection))
+              ) {
                 dreamRecovery = { abandonReason: DREAM_MANAGED_HOOKS_REASON };
               } else {
                 const marked = yield* markToolFreeThread(

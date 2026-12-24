@@ -1429,68 +1429,74 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("nuko: isolates tools, plugins, and plugin scans on a nukoNoTools session start", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-brief-run-" });
-      const pluginPath = "./synthetic-inert-brief-plugin";
-      const pluginDirectory = path.resolve(cwd, pluginPath);
-      let pluginScans = 0;
-      const h = yield* makeClaudeHarness({
-        threadId: ThreadId.make("thread-claude-brief-run-turn"),
-        settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: `--plugin-dir ${pluginPath}` },
-        runtimePolicy: { cwd },
-        fileSystem: {
-          ...fileSystem,
-          exists: (candidate) =>
-            candidate.startsWith(`${pluginDirectory}${path.sep}`)
-              ? Effect.succeed(false)
-              : fileSystem.exists(candidate),
-          readDirectory: (directory, options) =>
-            directory === pluginDirectory
-              ? Effect.sync(() => {
-                  pluginScans += 1;
-                  return [];
-                })
-              : fileSystem.readDirectory(directory, options),
-        },
-      });
-      yield* (yield* McpProviderSessions.McpProviderSessions).set(
-        makeMcpSession(h.threadId, {
-          tools: {
-            servers: [
-              {
-                name: "docs",
-                transport: { type: "stdio", command: "npx", args: ["docs-mcp"], env: [] },
-              },
-            ],
-            disabledSkills: [],
-            fingerprint: "a",
-            nukoStrictMcpConfig: true as const,
-            nukoBlockWorkspaceMcpJson: true as const,
-            nukoNoFolderServers: true as const,
-            nukoNoTools: true as const,
+  // Next to an administrator's managed-mcp.json, Claude exits when it is given strict mode.
+  it.effect.each([false, true])(
+    "nuko: isolates tools, plugins, and plugin scans on a nukoNoTools session start (managed MCP: %s)",
+    (managedMcp) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-brief-run-" });
+        const pluginPath = "./synthetic-inert-brief-plugin";
+        const pluginDirectory = path.resolve(cwd, pluginPath);
+        let pluginScans = 0;
+        const h = yield* makeClaudeHarness({
+          threadId: ThreadId.make("thread-claude-brief-run-turn"),
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: `--plugin-dir ${pluginPath}` },
+          runtimePolicy: { cwd },
+          fileSystem: {
+            ...fileSystem,
+            exists: (candidate) =>
+              candidate.startsWith(`${pluginDirectory}${path.sep}`)
+                ? Effect.succeed(false)
+                : candidate.endsWith("managed-mcp.json")
+                  ? Effect.succeed(managedMcp)
+                  : fileSystem.exists(candidate),
+            readDirectory: (directory, options) =>
+              directory === pluginDirectory
+                ? Effect.sync(() => {
+                    pluginScans += 1;
+                    return [];
+                  })
+                : fileSystem.readDirectory(directory, options),
           },
-        }),
-      );
-      yield* h.startTurn("Hello.");
+        });
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(h.threadId, {
+            tools: {
+              servers: [
+                {
+                  name: "docs",
+                  transport: { type: "stdio", command: "npx", args: ["docs-mcp"], env: [] },
+                },
+              ],
+              disabledSkills: [],
+              fingerprint: "a",
+              nukoStrictMcpConfig: true as const,
+              nukoBlockWorkspaceMcpJson: true as const,
+              nukoNoFolderServers: true as const,
+              nukoNoTools: true as const,
+            },
+          }),
+        );
+        yield* h.startTurn("Hello.");
 
-      const openedOptions = h.claude.latestOptions();
-      assert.deepEqual(
-        { plugins: openedOptions?.plugins ?? [], pluginScans },
-        { plugins: [], pluginScans: 0 },
-      );
-      assert.isUndefined(openedOptions?.extraArgs?.["plugin-dir"]);
-      assert.notInclude(JSON.stringify(openedOptions), pluginPath);
-      assert.equal(openedOptions?.permissionMode, "bypassPermissions");
-      assert.deepEqual(openedOptions?.tools, []);
-      assert.isUndefined(openedOptions?.mcpServers);
-      assert.isTrue(openedOptions?.strictMcpConfig);
-      assert.isUndefined(openedOptions?.allowedTools);
-      const settings = openedOptions?.settings;
-      assert.isTrue(typeof settings === "object" && settings.disableAllHooks === true);
-    }).pipe(Effect.provide(layerAdapterTest)),
+        const openedOptions = h.claude.latestOptions();
+        assert.deepEqual(
+          { plugins: openedOptions?.plugins ?? [], pluginScans },
+          { plugins: [], pluginScans: 0 },
+        );
+        assert.isUndefined(openedOptions?.extraArgs?.["plugin-dir"]);
+        assert.notInclude(JSON.stringify(openedOptions), pluginPath);
+        assert.equal(openedOptions?.permissionMode, "bypassPermissions");
+        assert.deepEqual(openedOptions?.tools, []);
+        assert.isUndefined(openedOptions?.mcpServers);
+        assert.strictEqual(openedOptions?.strictMcpConfig, managedMcp ? undefined : true);
+        assert.deepEqual(openedOptions?.disallowedTools, ["mcp__*"]);
+        assert.isUndefined(openedOptions?.allowedTools);
+        const settings = openedOptions?.settings;
+        assert.isTrue(typeof settings === "object" && settings.disableAllHooks === true);
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   // regression: #20413 malformed append-system-prompt / --settings launch args fail before opening

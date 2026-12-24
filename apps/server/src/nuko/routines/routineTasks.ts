@@ -50,7 +50,7 @@ import {
   readMorningBriefFacts,
   recordPendingBriefMailThreads,
 } from "../morningBrief.ts";
-import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
+import { nukoClaudeManaged } from "../promises/claudeManagedHooks.ts";
 import { type DraftReplies, readDraftReplies, readSentMail } from "../promises/sentMail.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
 import { behestAccess, findBehestServer, hasBehestServer } from "../watchers/sources.ts";
@@ -200,7 +200,7 @@ export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
     // Links point at the server that was read.
     const { access, server } = behestReader(current);
     if (access !== null && !onClaude) return { sentMail: BRIEF_MAIL_NEEDS_CLAUDE };
-    // The run turns hooks off, but Claude's managed hooks still run and would see the mail.
+    // The run turns hooks and servers off, but an administrator's still run beside the mail.
     if (access !== null && (yield* managedHooks)) {
       return { sentMail: BRIEF_MAIL_MANAGED_HOOKS };
     }
@@ -382,18 +382,7 @@ export const routineLaunches = Layer.effect(
     yield* ensureDreamTable(sql);
     yield* ensureMorningBriefTable(sql);
     yield* ensureVoiceCheckTable(sql);
-    const files = Option.all({
-      fs: yield* Effect.serviceOption(FileSystem.FileSystem),
-      path: yield* Effect.serviceOption(Path.Path),
-    });
-    // Unknown when files can't be read here: the brief then leaves the mail out.
-    const managedHooks = Option.isNone(files)
-      ? Effect.succeed(true)
-      : nukoClaudeManagedHooks().pipe(
-          Effect.provideService(FileSystem.FileSystem, files.value.fs),
-          Effect.provideService(Path.Path, files.value.path),
-          Effect.orElseSucceed(() => true),
-        );
+    const managedHooks = nukoClaudeManaged(models.registry);
     const maintenance = Option.all({
       config: yield* Effect.serviceOption(ServerConfig.ServerConfig),
       fs: yield* Effect.serviceOption(FileSystem.FileSystem),
@@ -507,7 +496,7 @@ export const routineLaunches = Layer.effect(
               Option.isNone(providers) ? [] : yield* providers.value.getProviders,
               modelSelection,
             ),
-            managedHooks,
+            managedHooks(modelSelection),
           );
           const fullFacts = { ...facts, ...mail };
           yield* recordPendingBriefMailThreads(sql, input.commandId, fullFacts, startedAt).pipe(
@@ -532,7 +521,7 @@ export const routineLaunches = Layer.effect(
         return yield* nukoVoiceReplies(
           drafts,
           onClaude,
-          managedHooks,
+          managedHooks(modelSelection),
           Effect.gen(function* () {
             return yield* readDraftReplies(
               Option.isNone(models.settings)
@@ -734,7 +723,7 @@ export const routineLaunches = Layer.effect(
             return yield* refused(input, DREAM_NEEDS_ISOLATING_PROVIDER_REASON);
           }
           // Managed hooks are Claude's; an OpenCode run never starts them.
-          if (isolation === "claude" && (yield* managedHooks)) {
+          if (isolation === "claude" && (yield* managedHooks(persisted.modelSelection))) {
             return yield* refused(input, DREAM_MANAGED_HOOKS_REASON);
           }
           return yield* routine(

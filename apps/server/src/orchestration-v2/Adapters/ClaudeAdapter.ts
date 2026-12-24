@@ -286,6 +286,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
   claudeSignedOutMessage,
+  hasClaudeManagedMcpConfig, // nuko:
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
@@ -3059,6 +3060,8 @@ export function makeClaudeQueryOptions(input: {
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly strictMcpConfig?: true;
+  /** nuko: an administrator's managed-mcp.json is here, next to which Claude refuses strict mode. */
+  readonly nukoManagedMcpConfig?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `preview` capability. */
   readonly browserToolsAvailable?: boolean;
@@ -3127,7 +3130,15 @@ export function makeClaudeQueryOptions(input: {
   if (input.strictMcpConfig === true) delete extraArgs["mcp-config"];
   // nuko: a run given no tools (the morning brief) keeps none, whatever launch arguments add.
   if (noTools) {
-    for (const flag of ["tools", "allowedTools", "allowed-tools"]) delete extraArgs[flag];
+    for (const flag of [
+      "tools",
+      "allowedTools",
+      "allowed-tools",
+      "disallowedTools",
+      "disallowed-tools",
+    ]) {
+      delete extraArgs[flag];
+    }
   }
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
@@ -3248,7 +3259,9 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
-    ...(input.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
+    ...(input.strictMcpConfig === true && input.nukoManagedMcpConfig !== true
+      ? { strictMcpConfig: true }
+      : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -3403,6 +3416,7 @@ export function claudeMcpQueryOverrides(input: {
   readonly sdkSettings?: ClaudeSdkSettings;
   readonly strictMcpConfig?: true;
   readonly tools?: ClaudeAgentSdkQueryToolList;
+  readonly disallowedTools?: ReadonlyArray<string>;
 } {
   const session = input.mcpSession;
   if (session === undefined) {
@@ -3411,7 +3425,13 @@ export function claudeMcpQueryOverrides(input: {
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   // nuko: a run that reads untrusted text gets no built-in tool and no MCP server, T3's included.
   if (tools.nukoNoTools === true) {
-    return { tools: [], strictMcpConfig: true, sdkSettings: { disableAllHooks: true } };
+    return {
+      tools: [],
+      // An administrator's servers start even so; this keeps their tools from the model.
+      disallowedTools: ["mcp__*"],
+      strictMcpConfig: true,
+      sdkSettings: { disableAllHooks: true },
+    };
   }
   const fresh = input.workspaceMcpJsonServers;
   const blocked = (fresh === undefined ? tools.nukoBlockedProjectServers : fresh) ?? [];
@@ -17800,9 +17820,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
+            ...(mcpOverrides.disallowedTools === undefined
+              ? {}
+              : { disallowedTools: mcpOverrides.disallowedTools }),
             ...(mcpOverrides.strictMcpConfig === undefined
               ? {}
-              : { strictMcpConfig: mcpOverrides.strictMcpConfig }),
+              : {
+                  strictMcpConfig: mcpOverrides.strictMcpConfig,
+                  nukoManagedMcpConfig: yield* hasClaudeManagedMcpConfig().pipe(
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  ),
+                }),
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             homeWidgetsAvailable: Option.exists(

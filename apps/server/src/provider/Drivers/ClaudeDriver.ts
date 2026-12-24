@@ -66,6 +66,7 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 import {
+  hasClaudeManagedMcpConfig, // nuko:
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
@@ -593,6 +594,20 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       orchestrationAdapter,
       textGeneration,
       investigatesCheckout: true,
+      // Asked fresh each time: a policy can change while the server runs.
+      nukoManaged: hasClaudeManagedMcpConfig().pipe(
+        Effect.flatMap((managedMcp) =>
+          managedMcp
+            ? Effect.succeed(true)
+            : probeClaudeCapabilities(effectiveConfig, processEnv, stateDir, "nukoHooks").pipe(
+                Effect.map(({ nukoManagedHooks }) => nukoManagedHooks !== false),
+              ),
+        ),
+        Effect.orElseSucceed(() => true),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ),
       consumeResetCredit,
       auth,
     } satisfies ProviderInstance;

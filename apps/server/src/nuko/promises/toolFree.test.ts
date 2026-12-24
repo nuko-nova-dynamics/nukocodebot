@@ -1,21 +1,25 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, it } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
   type OrchestrationV2ServerCommand,
   ProjectId,
+  ProviderInstanceId,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { FetchHttpClient } from "effect/http";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { nukoClaudeManagedHooksIn } from "./claudeManagedHooks.ts";
+import type { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import type { ServerSettingsService } from "../../serverSettings.ts";
+import { BRIEF_MAIL_MANAGED_HOOKS } from "../morningBrief.ts";
+import { nukoBriefMail } from "../routines/routineTasks.ts";
+import { nukoClaudeManaged } from "./claudeManagedHooks.ts";
 import {
   guardToolFreeDispatch,
   markToolFreeThread,
@@ -149,31 +153,47 @@ it("strips server-only fields from a client's message", () => {
   assert.strictEqual(kept.text, "Switch to Codex and continue.");
 });
 
-it.effect("sees hooks in Claude's managed settings, and counts an unreadable file as hooks", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-managed-hooks-" });
-      assert.isFalse(yield* nukoClaudeManagedHooksIn(dir));
+it.effect("asks for no mail when an administrator's Claude hooks run, or Claude does not say", () =>
+  Effect.gen(function* () {
+    let requests = 0;
+    const invented: typeof globalThis.fetch = () => {
+      requests += 1;
+      return Promise.resolve(new Response(null, { status: 503 }));
+    };
+    const settings = Option.some({
+      getSettings: Effect.succeed({
+        mcpServers: {
+          behest: {
+            transport: {
+              type: "http",
+              url: "https://behest.invalid/mcp",
+              headers: [{ name: "Authorization", value: "Bearer invented" }],
+            },
+          },
+        },
+      }),
+    } as unknown as ServerSettingsService["Service"]);
+    const mailOn = (instance: { readonly nukoManaged?: Effect.Effect<boolean> } | undefined) =>
+      nukoBriefMail(
+        settings,
+        true,
+        nukoClaudeManaged(
+          Option.some({
+            getInstance: () => Effect.succeed(instance),
+          } as unknown as ProviderInstanceRegistry["Service"]),
+        )({ instanceId: ProviderInstanceId.make("claudeAgent") }),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, invented));
+    for (const instance of [
+      { nukoManaged: Effect.succeed(true) },
+      { nukoManaged: Effect.die("Claude did not start") },
+      {},
+      undefined,
+    ]) {
+      assert.deepStrictEqual(yield* mailOn(instance), { sentMail: BRIEF_MAIL_MANAGED_HOOKS });
+    }
+    assert.strictEqual(requests, 0);
 
-      const main = path.join(dir, "managed-settings.json");
-      yield* fs.writeFileString(main, JSON.stringify({ permissions: {} }));
-      assert.isFalse(yield* nukoClaudeManagedHooksIn(dir));
-
-      const dropIns = path.join(dir, "managed-settings.d");
-      yield* fs.makeDirectory(dropIns);
-      yield* fs.writeFileString(
-        path.join(dropIns, "audit.json"),
-        JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "http" }] }] } }),
-      );
-      assert.isTrue(yield* nukoClaudeManagedHooksIn(dir));
-
-      yield* fs.writeFileString(main, JSON.stringify({ disableAllHooks: true }));
-      assert.isFalse(yield* nukoClaudeManagedHooksIn(dir));
-
-      yield* fs.writeFileString(main, "{ not json");
-      assert.isTrue(yield* nukoClaudeManagedHooksIn(dir));
-    }),
-  ).pipe(Effect.provide(NodeServices.layer)),
+    yield* mailOn({ nukoManaged: Effect.succeed(false) });
+    assert.isAbove(requests, 0);
+  }),
 );
