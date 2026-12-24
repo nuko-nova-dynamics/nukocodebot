@@ -26,6 +26,7 @@ import {
 import { nukoPlaceToolNames } from "./botTools/place.ts";
 import { NukoBotToolsService } from "./botTools/tag.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { nukoNeedsOwnersTurn } from "./answersOwnTurn.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
 import { renderOwnerText } from "./owner.ts";
 
@@ -80,12 +81,13 @@ const failure = (message: string) =>
 
 export { nukoIsOwnerMessage };
 
-const notFromOwner = () =>
-  failure(
+const notFromOwner = (...caller: readonly [...Parameters<typeof nukoCallerTurn>]) =>
+  nukoNeedsOwnersTurn(
+    ...caller,
     renderOwnerText(
       "Only a turn {{owner's}} own message started can create a Bot. Ask {{owner}} in your reply, and create it when {{they}} {{verb:says|say}} yes.",
     ),
-  );
+  ).pipe(Effect.flatMap(failure));
 
 export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
   input: typeof BotCreateParameters.Type,
@@ -103,7 +105,8 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
   const unreadable = () => failure("Your thread could not be read.");
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
   if (caller === null) return yield* unreadable();
-  if (!(yield* nukoCallerTurn(threads, callerId)).byOwner) return yield* notFromOwner();
+  if (!(yield* nukoCallerTurn(threads, callerId)).byOwner)
+    return yield* notFromOwner(threads, callerId);
   const homeProject =
     input.homeProjectId === undefined
       ? undefined

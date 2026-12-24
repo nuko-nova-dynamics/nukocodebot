@@ -13,6 +13,7 @@ import {
   nukoBotMessagePreview,
   nukoBotMessageUrgent,
   nukoBreaksQuietHours,
+  nukoCardCameWithMessage,
   nukoInQuietHours,
   type NukoInterruptionLevel,
   type NukoNotifyKind,
@@ -425,8 +426,14 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       if (!isRecent(at, startedAt, now)) return null;
       if (thread.lastVisitedAt != null && DateTime.toEpochMillis(thread.lastVisitedAt) >= at)
         return null;
-      const pending = thread.pendingRuntimeRequest;
-      if (pending !== null && isUserRequest(pending.kind)) return null;
+      if (
+        nukoCardCameWithMessage(
+          thread.pendingRuntimeRequest,
+          thread.latestRunStartedAt,
+          candidate.at,
+        )
+      )
+        return null;
       return {
         bot: thread,
         threadId: thread.id,

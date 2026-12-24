@@ -13,7 +13,11 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
+import {
+  nukoAsksAbout,
+  nukoChangeApprovalQuestions,
+  nukoReadApprovalQuestions,
+} from "./approvalQuestions.ts";
 import { ownerWords } from "./owner.ts";
 
 /**
@@ -36,7 +40,7 @@ type InputResolved = Extract<MilestoneEvent, { readonly type: "thread.input_reso
 export const nukoAnsweredWake = (
   thread: string | null,
   event: InputResolved,
-  isWorker: boolean,
+  asked: boolean,
 ): string => {
   const outcome =
     event.resolution === "resolved"
@@ -44,7 +48,7 @@ export const nukoAnsweredWake = (
       : event.resolution === "expired"
         ? "lapsed"
         : "was cancelled";
-  return isWorker
+  return asked
     ? `${thread}: the approval you asked ${ownerWords().name} about ${outcome}. It is no longer yours to answer; follow the thread from here.`
     : `${thread}: an approval ${outcome}.`;
 };
@@ -66,9 +70,8 @@ export const nukoAnsweredNotification = (
 });
 
 /**
- * Whether `event` is an approval a Bot asked the owner about being answered, lapsing or cancelled.
- * Such an event wakes the Bot, which waits for it; its question closes here, so the list never
- * labels a later request with it.
+ * The Bots that asked the owner about the approval `event` ends: answered, lapsed or cancelled. It
+ * wakes them, whichever Bot the worker is under by now, and their questions about it close here.
  */
 export const nukoWakesOnAnswer = Effect.fnUntraced(function* <E, R>(
   event: MilestoneEvent,
@@ -81,62 +84,75 @@ export const nukoWakesOnAnswer = Effect.fnUntraced(function* <E, R>(
     event.type !== "thread.input_resolved" ||
     (event.kind !== "approval" && event.kind !== "user_input")
   )
-    return false;
-  if (event.threadId === null) return false;
-  return yield* approvalEnded({ ...event, threadId: event.threadId }, projectionStore, threads);
+    return [];
+  if (event.threadId === null) return [];
+  return yield* approvalEnded(
+    { ...event, threadId: event.threadId },
+    yield* openQuestions(projectionStore),
+    projectionStore,
+    threads,
+  );
 });
+
+const openQuestions = (projectionStore: ProjectionStore.ProjectionStoreV2["Service"]) =>
+  nukoReadApprovalQuestions(projectionStore.listApprovalQuestions()).pipe(
+    Effect.orElseSucceed(() => []),
+  );
 
 const approvalEnded = Effect.fnUntraced(function* <E, R>(
   event: Pick<InputResolved, "requestId" | "kind" | "resolution" | "occurredAt"> & {
     readonly threadId: ThreadId;
   },
+  questionsOfEveryBot: Effect.Success<ReturnType<typeof openQuestions>>,
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
   threads: {
     readonly dispatch: (command: OrchestrationV2ServerCommand) => Effect.Effect<unknown, E, R>;
   },
 ) {
+  const request = { threadId: event.threadId, requestId: event.requestId };
+  const isAnswered = nukoAsksAbout(request);
+  const open = questionsOfEveryBot.filter(isAnswered);
   const worker = yield* projectionStore
     .findThread(event.threadId)
     .pipe(Effect.orElseSucceed(() => null));
   const botId = worker?.groupedUnderThreadId;
-  if (worker == null || botId == null) return false;
-  const isAnswered = (question: { readonly threadId: string; readonly requestId: string }) =>
-    question.threadId === event.threadId && question.requestId === event.requestId;
-  const bot = yield* projectionStore.findThread(botId).pipe(Effect.orElseSucceed(() => null));
-  if (!nukoIsBot(bot)) return false;
+  const bot =
+    botId == null
+      ? null
+      : yield* projectionStore.findThread(botId).pipe(Effect.orElseSucceed(() => null));
   const tellLapse =
-    event.resolution === "expired"
-      ? recordLapse(threads, botId, {
-          threadId: event.threadId,
-          requestId: event.requestId,
-          title: worker.title,
-          at: event.occurredAt,
-        })
+    event.resolution === "expired" &&
+    worker !== null &&
+    nukoIsBot(bot) &&
+    bot.deletedAt === null &&
+    (event.kind === "approval" || open.length > 0)
+      ? recordLapse(threads, bot.id, { ...request, title: worker.title, at: event.occurredAt })
       : Effect.void;
-  let asked = false;
-  yield* nukoChangeApprovalQuestions(
-    projectionStore.findThread(botId).pipe(
-      Effect.map((now) => (nukoIsBot(now) ? (now.botConfig.approvalQuestions ?? []) : [])),
-      Effect.orElseSucceed(() => []),
-    ),
-    // The question is the only record that the owner was asked, so it goes after the notice.
-    (rest) =>
-      Effect.andThen(
-        tellLapse,
+  const closeQuestions = Effect.forEach(open, ({ botId: askerId }) =>
+    nukoChangeApprovalQuestions(
+      projectionStore.findThread(askerId).pipe(
+        Effect.map((asker) =>
+          nukoIsBot(asker) && asker.deletedAt === null
+            ? (asker.botConfig.approvalQuestions ?? [])
+            : [],
+        ),
+        Effect.orElseSucceed(() => []),
+      ),
+      (rest) =>
         threads.dispatch({
           type: "thread.metadata.update",
-          commandId: CommandId.make(`nuko-approval-answered:${event.threadId}:${event.requestId}`),
-          threadId: botId,
+          commandId: CommandId.make(
+            `nuko-approval-answered:${askerId}:${request.threadId}:${request.requestId}`,
+          ),
+          threadId: askerId,
           nukoApprovalQuestions: rest,
         }),
-      ),
-    (questions) => {
-      asked = questions.some(isAnswered);
-      return questions.filter((question) => !isAnswered(question));
-    },
-  ).pipe(Effect.ignoreCause({ log: true }));
-  if (event.kind === "approval" && !asked) yield* tellLapse.pipe(Effect.ignoreCause({ log: true }));
-  return asked;
+      (questions) => questions.filter((question) => !isAnswered(question)),
+    ).pipe(Effect.ignoreCause({ log: true })),
+  );
+  // The question is the only record that the owner was asked, so it goes after the notice.
+  yield* tellLapse.pipe(Effect.andThen(closeQuestions), Effect.ignoreCause({ log: true }));
+  return open.map(({ botId: askerId }) => askerId);
 });
 
 const recordLapse = <E, R>(
@@ -193,9 +209,11 @@ export const nukoBackfillApprovalLapses = Effect.fnUntraced(function* <E, R>(
       AND resolved_at >= ${since}
       AND kind IN ('command', 'file-read', 'file-change', 'permission', 'user_input')
   `;
+  const questions = yield* openQuestions(projectionStore);
   for (const row of rows)
     yield* approvalEnded(
       { ...row, kind: row.kind === "user_input" ? "user_input" : "approval" },
+      questions,
       projectionStore,
       threads,
     );

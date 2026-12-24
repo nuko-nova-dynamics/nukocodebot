@@ -207,7 +207,7 @@ export const ProviderEvents = {
   assistantMessage: (
     threadId: ThreadId,
     text: string,
-    options: { readonly phase?: "commentary" | "final_answer" } = {}, // nuko:
+    options: { readonly phase?: "commentary" | "final_answer"; readonly delivery?: "async" } = {}, // nuko:
   ) =>
     builder(
       threadId,

@@ -440,7 +440,7 @@ const inbox = Effect.fn(function* (
   );
   return {
     task,
-    receive: (text: string, query = "") => {
+    receive: (text: string, relayDeliveryId?: string, query = "") => {
       const bodyText = JSON.stringify({ text });
       return scheduled
         .triggerWebhook({
@@ -452,6 +452,7 @@ const inbox = Effect.fn(function* (
           headers: { "content-type": "application/json" },
           body: new TextEncoder().encode(bodyText),
           bodyText,
+          ...(relayDeliveryId === undefined ? {} : { relayDeliveryId }),
         })
         .pipe(Effect.andThen(TestClock.adjust("1 second")));
     },
@@ -562,7 +563,7 @@ it.effect.each(["completed", "failed"] as const)(
         const { receive } = yield* inbox();
         const told = Effect.fnUntraced(function* (event: string, query?: string) {
           const before = world.sent.length;
-          yield* receive(event, query);
+          yield* receive(event, undefined, query);
           const threadId = world.launched.at(-1)!.threadId!;
           const ended = world.finishRun(threadId, outcome, "A deploy failed.");
           yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome });
@@ -606,7 +607,7 @@ it.effect.each(["body.password", "headers.x-hmac"])(
           undefined,
           `Log in: {{body.text}} {{${credential}}}`,
         );
-        yield* receive("opaque-value", "project=docs");
+        yield* receive("opaque-value", undefined, "project=docs");
         const threadId = world.launched[0]!.threadId!;
         const ended = world.finishRun(threadId, "completed", "The login failed.");
         yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
@@ -680,6 +681,23 @@ it.effect("a server stop during a launch loses neither its event nor the one beh
     assert.lengthOf(texts.split("message two"), 2);
     assert.lengthOf(yield* sql`SELECT * FROM nuko_routine_kept_events`, 0);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("the relay's retry runs when the first try could not read the routine's Bot", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox();
+      world.failNextBotProjectionRead();
+      yield* receive("message one", "relay-1");
+      assert.lengthOf(world.launched, 0);
+      yield* receive("message one", "relay-1");
+      yield* TestClock.adjust("20 minutes");
+      assert.lengthOf(world.launched, 1);
+      assert.include(textOf(world, 0), "message one");
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
 
 it.effect("an event whose run could not start is tried again until it does", () => {
