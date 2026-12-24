@@ -223,6 +223,13 @@ it.effect(
           ownerSaid?.map(({ text }) => text),
           [ORDER, "Don't merge it yet."],
         );
+        const yes = "> Merge it?\n>\n> A. Yes, merge it\n\nA";
+        yield* world.taps("undated", "turn-yes", yes, undefined, pm(9));
+        const read = reading({
+          [yes]: { means: "allows" },
+          "Don't merge it yet.": { means: "holds" },
+        });
+        assert.strictEqual((yield* world.check(checkout, undefined, read)).grantStatus, "withheld");
       }),
     ),
 );
