@@ -78,6 +78,7 @@ describe("nukoMergeGate", () => {
     "apps/server/src/nuko/botRules.ts",
     ".github/nuko-merge.json",
     ".github/workflows/deploy.yml",
+    ".github/actions/ci-changes/action.yml",
     ".github/release.key",
   ])("keeps %s with the owner on every job, also when it is moved", (path) => {
     for (const taskGrant of [{ kind: "owner" }, { kind: "bugfix" }] as const)
