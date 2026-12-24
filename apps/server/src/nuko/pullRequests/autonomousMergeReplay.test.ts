@@ -468,11 +468,11 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 17,
     bot: "Nico",
-    disposition: "released_in_approved_job",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: ".github/workflows/ci.yml", additions: 4, deletions: 4 }],
     }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 18,
@@ -487,11 +487,11 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 19,
     bot: "Nico",
-    disposition: "released_in_approved_job",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: ".github/workflows/ci.yml", additions: 8, deletions: 2 }],
     }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 20,
@@ -507,11 +507,11 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 22,
     bot: "Nico",
-    disposition: "released_in_approved_job",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: ".github/workflows/ios.yml", additions: 5, deletions: 1 }],
     }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 23,
@@ -529,11 +529,11 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 24,
     bot: "Nico",
-    disposition: "released_in_approved_job",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: ".github/workflows/package.yml", additions: 6, deletions: 4 }],
     }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 25,
@@ -646,11 +646,11 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 38,
     bot: "Acme",
-    disposition: "released_in_approved_job",
+    disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: ".github/workflows/ci.yml", additions: 5, deletions: 12 }],
     }),
-    expectAutoMerge: true,
+    expectAutoMerge: false,
   },
   {
     id: 39,
@@ -1099,8 +1099,8 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       non_pr_merge_card: 16,
       already_fixed_prior: 10,
       removed_by_pr1_pr2: 13,
-      released_in_approved_job: 22,
-      kept_gated_risky: 19,
+      released_in_approved_job: 17,
+      kept_gated_risky: 24,
     });
   });
 

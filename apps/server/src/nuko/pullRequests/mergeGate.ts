@@ -319,6 +319,7 @@ export const nukoIsVisualProof = (reference: string) => {
 };
 
 const TEST_ONLY_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/iu;
+const CI_WORKFLOW = /(^|\/)\.github\/workflows\//iu;
 const TLA_MODEL = /\.tla$|(?:^|\/)(?:specs?|formal)\/.*\.cfg$/iu;
 const ACCEPTANCE_PROOF_SCRIPT = /^scripts\/nuko\/acceptance\/[a-z0-9_.-]+proof\.ts$/iu;
 const DOCS_ONLY_FILE = /\.(?:md|rst)$/iu;
@@ -657,6 +658,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   const schemaOnlyAdds = !["unsafe", undefined].includes(input.convexSchemaSafety);
   const staysWithOwner = ({ path }: { readonly path: string }) =>
     sensitiveAreasFor(path).some((area) => area === "keys" || area === "safety controls") ||
+    CI_WORKFLOW.test(path) ||
     (CONVEX_SCHEMA_FILE.test(path) && !schemaOnlyAdds);
   const sensitive = approvedJob ? touched.filter(staysWithOwner) : touched;
   const released = [

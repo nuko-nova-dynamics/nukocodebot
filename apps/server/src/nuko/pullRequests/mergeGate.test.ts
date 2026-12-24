@@ -77,6 +77,7 @@ describe("nukoMergeGate", () => {
     "evals/nuko/science/refunds.test.ts",
     "apps/server/src/nuko/botRules.ts",
     ".github/nuko-merge.json",
+    ".github/workflows/deploy.yml",
     ".github/release.key",
   ])("keeps %s with the owner on every job, also when it is moved", (path) => {
     for (const taskGrant of [{ kind: "owner" }, { kind: "bugfix" }] as const)
@@ -99,11 +100,10 @@ describe("nukoMergeGate", () => {
       "src/auth/login.ts",
       "zones/acme.zone",
       "vercel.json",
-      ".github/workflows/deploy.yml",
       "infra/AuthGateway.cfg",
       "db/migrations/0042_notes.sql",
     ].map((path) => ({ path, additions: 1, deletions: 1 })),
-    changedFiles: 8,
+    changedFiles: 7,
     taskGrant: { kind: "owner" } as const,
   };
 
@@ -192,7 +192,7 @@ describe("nukoMergeGate", () => {
     ["another commit reviewed", { reviewedSha: "e".repeat(40) }],
     ["a red check", { checks: [{ name: "Test", outcome: "FAILURE" }] }],
     ["no proof", { proof: { checks: [], screenshots: [] } }],
-    ["files GitHub did not list", { changedFiles: 9 }],
+    ["files GitHub did not list", { changedFiles: 8 }],
   ] as const)("still holds sensitive work with %s", (_, change) => {
     expect(nukoMergeGate({ ...job, ...change }).autoMerge).toBe(false);
   });
