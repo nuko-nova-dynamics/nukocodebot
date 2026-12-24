@@ -1,6 +1,7 @@
 import { nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
 import {
   nukoResendsUnstartedBotRun,
+  nukoSaysWhatFinished,
   nukoShouldAutoResendUnstartedBotRun,
   nukoShouldHoldQueuedBotRunOnRestart,
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
@@ -434,7 +435,11 @@ export const make = Effect.gen(function* () {
       );
       const queuedRuns = projection.runs.filter((run) => run.status === "queued");
       const pendingRuns = [...unstartedRuns, ...queuedRuns];
-      const queuedMessages =
+      const autoResendBotUser = nukoShouldAutoResendUnstartedBotRun(
+        projection.thread,
+        continueAfterRestart,
+      ); // nuko:
+      const savedMessages =
         pendingRuns.length === 0
           ? []
           : [
@@ -454,6 +459,27 @@ export const make = Effect.gen(function* () {
                   ),
                 )).values(),
             ];
+      // nuko: what a Bot's finished background work wrote died with the process; that it ended did not.
+      const nukoFinished = new Map(
+        autoResendBotUser
+          ? savedMessages.flatMap((message) => {
+              const told = nukoSaysWhatFinished(message);
+              return told === undefined ? [] : [[message.id, told] as const];
+            })
+          : [],
+      );
+      const queuedMessages = savedMessages.map(
+        (message) => nukoFinished.get(message.id) ?? message,
+      );
+      for (const message of nukoFinished.values())
+        events.push({
+          id: yield* allocateEventId(),
+          type: "message.updated",
+          threadId: projection.thread.id,
+          ...(message.runId === null ? {} : { runId: message.runId }),
+          occurredAt: now,
+          payload: { ...message, updatedAt: now },
+        });
       const bufferedMessageIds = new Set(
         queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
       );
@@ -468,10 +494,6 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      const autoResendBotUser = nukoShouldAutoResendUnstartedBotRun(
-        projection.thread,
-        continueAfterRestart,
-      ); // nuko:
       const resendCandidates = continueAfterRestart
         ? unstartedRuns.filter((run) => {
             // nuko: a Bot's saved message the provider never accepted is sent again.
@@ -502,6 +524,7 @@ export const make = Effect.gen(function* () {
         : [];
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
+      const nukoTriedTooOften = new Set<RunId>(); // nuko:
       for (const run of resendCandidates) {
         if (
           restartContinuationBlocked(projection, run, now, false) ||
@@ -548,6 +571,7 @@ export const make = Effect.gen(function* () {
             threadId: projection.thread.id,
             runId: run.id,
           });
+          nukoTriedTooOften.add(run.id); // nuko:
           continue;
         }
         resentRuns.push(run);
@@ -570,12 +594,18 @@ export const make = Effect.gen(function* () {
         });
       }
       // A saved user message the provider never accepted stays available through the held queue.
-      // nuko: a Bot resends it above; one it could not resend (Stop, the retry limit) is not held.
-      const retryableRuns = autoResendBotUser
-        ? []
-        : unstartedRuns.filter(
-            (run) => retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run),
-          );
+      // nuko: a Bot resends it above, and holds it only once it was tried too often.
+      const retryableRuns = unstartedRuns.filter(
+        (run) =>
+          retryableMessageIds.has(run.userMessageId) &&
+          !resentRuns.includes(run) &&
+          // nuko:
+          (!autoResendBotUser ||
+            (nukoTriedTooOften.has(run.id) &&
+              projection.attempts.every(
+                (attempt) => attempt.runId !== run.id || attempt.id === run.activeAttemptId,
+              ))),
+      );
       const keptRuns = [...retryableRuns, ...resentRuns];
       // nuko: the turn a resent message stopped ends here; the run itself goes on.
       const nukoStoppedTurns = resentRuns.filter((run) =>
@@ -677,7 +707,7 @@ export const make = Effect.gen(function* () {
         const holdQueued = nukoShouldHoldQueuedBotRunOnRestart(
           projection.thread,
           continueAfterRestart,
-          run.queueHeld === true,
+          run.queueHeld === true || nukoTriedTooOften.has(run.id),
           activeStoppedByUser,
         ); // nuko:
         if ((!holdQueued || run.queueHeld === true) && retryableRuns.length === 0) continue;
