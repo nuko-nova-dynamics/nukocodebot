@@ -45,7 +45,7 @@ jobs:
     # A draft cannot merge; ready_for_review starts its run.
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 350
     steps:
       - name: Install system packages
         run: |
@@ -91,11 +91,24 @@ jobs:
           git fetch -q --depth=1 --filter=blob:none https://github.com/pingdotgg/t3code.git main:refs/upstream/main
           node scripts/nuko/upstream-guard.ts --base "$BASE_REF" --upstream refs/upstream/main
 
+      - name: Log memory every 15 seconds
+        run: |
+          nohup bash -c 'while :; do echo "$(date +%T) $(free -m | awk "/Mem:/{m=\$7}/Swap:/{s=\$3}END{print m, s}") $(cut -d" " -f1 /proc/loadavg)"; sleep 15; done' > "$RUNNER_TEMP/memory.log" 2>&1 &
+
       - name: Format, lint, type check and tests of the changed packages
         env:
           NUKO_PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: origin/${{ github.base_ref }}
-        run: vp run check:changed "$BASE_REF" --compact
+          CHECK_CHANGED_TIMEOUT: "20000"
+        run: vp run check:changed "$BASE_REF"
+
+      - name: Show memory use
+        if: always()
+        run: |
+          echo "columns: time, MB available, MB swap used, load"
+          sort -k2 -n "$RUNNER_TEMP/memory.log" | head -5
+          awk 'NR % 20 == 1' "$RUNNER_TEMP/memory.log"
+          sudo dmesg | grep -i -E 'out of memory|oom-kill' || echo "no out-of-memory kills"
 
   regression-suite:
     name: nuko/regression-suite
