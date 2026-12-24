@@ -55,7 +55,7 @@ export const nukoLastReadOrdinal = (
   runs: ReadonlyArray<OrchestrationV2Run>,
   { id }: Pick<OrchestrationV2ProviderThread, "id">,
 ) => {
-  const own = runs.filter((run) => run.providerThreadId === id && run.status !== "queued");
+  const own = runs.filter((run) => run.providerThreadId === id && run.startedAt !== null);
   return own.some((run) => run.nukoHolder !== undefined)
     ? own.findLast((run) => run.nukoHolder === undefined)?.ordinal
     : undefined;

@@ -5,6 +5,7 @@ import {
   MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ScheduledTaskId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -659,6 +660,17 @@ describe("a report of background work", () => {
     it.effect.each([
       { after: "a sign", steps: showsASign },
       { after: "its report", steps: [reports, collects, answers("REPORT_READ"), ends] },
+      {
+        after: "its report, and a message that waited then was cancelled",
+        steps: [
+          reports,
+          collects,
+          later,
+          Story.when(Thread.queue(bot, "And the menu", model("test-model"))),
+          Story.when(Thread.cancelQueued(bot)),
+          ends,
+        ],
+      },
     ])(
       "#328 starts over from the whole thread when the other one compacted before $after",
       ({ after, steps }) =>
@@ -714,6 +726,85 @@ describe("a report of background work", () => {
           assertRunsOn("newest"),
         ),
     );
+
+    it.effect.each([
+      { how: "at once", waits: false },
+      { how: "after waiting", waits: true },
+    ])(
+      "#328 also when the owner picks another account that shares its history, $how",
+      ({ how, waits }) =>
+        Story.make({
+          name: how,
+          openEnded: true,
+          providers: {
+            codex: { continuationKey: "one" },
+            codexToo: { driver: "codex", continuationKey: "one" },
+            claudeAgent: {},
+          },
+        })(
+          ...flat([
+            createsBots(bot),
+            Story.when(Thread.send(bot, "Check the deploy")),
+            Story.turnStarts(bot, /Check the deploy/),
+            ends,
+            moves,
+            answers("FOOTER_SET"),
+            ends,
+            reports,
+            collects,
+            waits ? [] : ends,
+            later,
+            Story.when(
+              (waits ? Thread.queue : Thread.send)(bot, "Back again", model("newest", "codexToo")),
+            ),
+            waits ? [ends, switchesProvider] : [],
+            switchesProvider,
+            Story.turnStarts(
+              bot,
+              waits
+                ? /Check the deploy.*And the footer.*FOOTER_SET.*Back again/su
+                : /^(?!.*Check the deploy)(?!.*BUILD_DONE).*And the footer.*FOOTER_SET.*Back again/su,
+              { model: "newest" },
+            ),
+            assertRunsOn("newest"),
+          ]),
+        ),
+    );
+
+    it.effect("#328 leaves the side conversation of a schedule alone", () => {
+      const child = Thread.ref("nightly-child");
+      return story(
+        "schedule",
+        ends,
+        later,
+        Story.when(
+          Thread.send(bot, "Nightly check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:nightly"),
+          }),
+        ),
+        Story.turnStarts(bot, /Nightly check/),
+        Story.when(Thread.delegate(bot, "Read the logs", { as: child })),
+        Story.turnStarts(child),
+        ends,
+        later,
+        Story.when(Thread.send(bot, "And the footer", claude("newest"))),
+        switchesProvider,
+        switchesProvider,
+        Story.turnStarts(bot, /And the footer/, { model: "newest" }),
+        ends,
+        back(Thread.send),
+        switchesProvider,
+        Story.turnStarts(bot, /And the footer.*Back again/su),
+        ends,
+        Story.emit(Provider.assistantMessage(child, "LOGS_READ")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(bot, /^(?!.*And the footer)/su),
+        Story.projection(bot, ({ runs }) =>
+          assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId),
+        ),
+      );
+    });
   });
 
   it.effect("#316 goes to the session that did the work, not to a fresh one", () =>

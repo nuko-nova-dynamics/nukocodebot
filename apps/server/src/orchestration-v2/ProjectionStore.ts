@@ -7700,7 +7700,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ORDER BY ordinal DESC LIMIT 1
               ), 0)
               AND provider_instance_id <> ${providerThread.providerInstanceId}
-              AND status <> 'queued' AND json_extract(payload_json, '$.startedAt') IS NOT NULL
+              AND (status IN ('completed', 'failed', 'interrupted')
+                OR (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NOT NULL))
           ) AS worked
         `;
         return rows[0]?.worked === 1;
