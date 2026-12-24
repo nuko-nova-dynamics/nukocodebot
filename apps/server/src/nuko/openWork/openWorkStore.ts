@@ -37,6 +37,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["task_result", "TEXT"],
   ["launch_linked_at", "TEXT"],
   ["launch_owner_run", "TEXT"],
+  ["origin_since", "TEXT"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -493,6 +494,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
         by_owner = COALESCE(${input.byOwner}, by_owner),
+        origin_since = CASE WHEN ${input.byOwner} <> by_owner THEN ${input.at}
+          ELSE COALESCE(origin_since, CASE assignment_generation WHEN 1 THEN started_at END) END,
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
         state = 'running', outcome = NULL,
@@ -511,11 +514,13 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     existing: Pick<OpenWorkRow, "id" | "round" | "merge_grant_json">,
     nextGrantJson: string | null,
     byOwner: OpenWorkOrigin | null,
+    at: string,
   ) {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
-        by_owner = COALESCE(${byOwner}, by_owner)
+        by_owner = COALESCE(${byOwner}, by_owner),
+        origin_since = CASE WHEN ${byOwner} <> by_owner THEN ${at} ELSE origin_since END
       WHERE id = ${existing.id} AND round = ${existing.round}
         AND merge_grant_json IS ${existing.merge_grant_json}
       RETURNING id
@@ -573,7 +578,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner, input.at)) return false;
             continue;
           }
         }
@@ -586,7 +591,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner, input.at)) return false;
             continue;
           }
         }

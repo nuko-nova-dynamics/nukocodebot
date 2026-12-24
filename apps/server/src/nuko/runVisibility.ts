@@ -221,12 +221,7 @@ export const makeNukoRunVisibility = (
         )).flat();
         return (
           turn.some(({ visibility }) => visibility !== "private") ||
-          (yield* ownerOrderedWorkBehind(
-            sql,
-            threadId,
-            asking,
-            card.worker === null ? [] : [card.worker],
-          ))
+          (yield* ownerOrderedWorkBehind(sql, threadId, asking, card))
         );
       },
       Effect.catchCause((cause) =>

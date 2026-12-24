@@ -32,6 +32,7 @@ const guide = Thread.ref("bot-guide");
 const chief = Thread.ref("bot-studio");
 const hall = Thread.ref("bot-hall");
 const painter = ThreadId.make("thread:painter");
+const plumber = ThreadId.make("thread:plumber");
 const CARD = "Book the hall?";
 const answered = /> Book the hall\?.*> A\. Yes/su;
 const RESULT = "The hall is booked.";
@@ -60,23 +61,23 @@ const restarts: Nested = [
   Story.advance("5 seconds"),
   Story.turnStarts(guide, /Continue where you left off/),
 ];
-const painterWorksFor = (byOwner: OpenWorkOrigin) =>
+const worksFor = (byOwner: OpenWorkOrigin, worker = painter, at = "1970-01-01T00:00:00.000Z") =>
   Story.perform(
-    "the Bot has a painter at work",
+    `the Bot gives ${worker} work`,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* ensureOpenWorkTable(sql);
       yield* makeOpenWorkStore(sql).open(
         {
-          id: "work:painter",
+          id: `work:${worker}`,
           botThreadId: guide,
           environmentId: "env:linked-mac",
-          threadId: painter,
+          threadId: worker,
           runId: null,
-          title: "Paint the hall",
+          title: "Fix the hall",
           machine: null,
           byOwner,
-          at: "2026-12-01T00:00:00.000Z",
+          at,
         },
         "assignment",
       );
@@ -86,6 +87,25 @@ const painterEnds: Nested = [
   linkedTurnEnds(guide, "PAINTER_DONE", painter),
   Story.turnStarts(guide, /PAINTER_DONE/),
 ];
+const bothEndAndOneAsks = (worker: ThreadId): Nested => [
+  worksFor(OPEN_WORK_BY_OWNER, painter),
+  worksFor(OPEN_WORK_NOT_OWNER, plumber),
+  routineStarts(guide, "Check the calendar"),
+  linkedTurnEnds(guide, "PAINTER_DONE", painter),
+  linkedTurnEnds(guide, "PLUMBER_DONE", plumber),
+  answers(guide, "Checked."),
+  Story.turnStarts(guide, /PAINTER_DONE.*PLUMBER_DONE/su),
+  postsCard(guide, CARD, worker),
+  answers(guide, "I asked on a card."),
+];
+const privacyRulesCannotBeRead = Story.perform(
+  "a restarted server cannot read the privacy rules",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE nuko_memory_control_rules (unreadable TEXT)`;
+    resetMemoryControlStoreForTest();
+  }),
+);
 const assertWroteOnce = (text: string) =>
   Story.projection(guide, ({ messages }) =>
     assert.lengthOf(
@@ -138,11 +158,13 @@ describe("the chief answers a card for the owner", () => {
     ],
     [
       "work he ordered led to a card after a restart",
-      [painterWorksFor(OPEN_WORK_BY_OWNER), painterEnds, restarts, asksAndEnds],
+      [worksFor(OPEN_WORK_BY_OWNER), painterEnds, restarts, asksAndEnds],
     ],
+    ["work he ordered led to the card", [worksFor(OPEN_WORK_BY_OWNER), painterEnds, asksAndEnds]],
+    ["of two workers the one he ordered asked", bothEndAndOneAsks(painter)],
     [
-      "work he ordered led to the card",
-      [painterWorksFor(OPEN_WORK_BY_OWNER), painterEnds, asksAndEnds],
+      "a second job he gave the same worker led to the card",
+      [worksFor(OPEN_WORK_BY_OWNER), worksFor(OPEN_WORK_BY_OWNER), painterEnds, asksAndEnds],
     ],
   ])("f9aa176fcc the owner sees the result when %s", ([name, asked]) =>
     story(
@@ -168,7 +190,27 @@ describe("the chief answers a card for the owner", () => {
     ],
     [
       "an update about work he did not order",
-      [painterWorksFor(OPEN_WORK_NOT_OWNER), painterEnds, asksAndEnds],
+      [worksFor(OPEN_WORK_NOT_OWNER), painterEnds, asksAndEnds],
+    ],
+    ["the one of two workers he did not order", bothEndAndOneAsks(plumber)],
+    [
+      "work he did not order, though its worker got work from him later",
+      [
+        worksFor(OPEN_WORK_NOT_OWNER),
+        painterEnds,
+        asksAndEnds,
+        worksFor(OPEN_WORK_BY_OWNER, painter, "1970-01-02T00:00:00.000Z"),
+      ],
+    ],
+    [
+      "an off-the-record hour whose rules can't be read",
+      [
+        ownerStarts(guide, "Off the record: plan a surprise party"),
+        answers(guide, "Understood."),
+        ownerStarts(guide, "Which hall is free?"),
+        asksAndEnds,
+        privacyRulesCannotBeRead,
+      ],
     ],
     [
       "a turn he put off the record",
@@ -208,7 +250,7 @@ describe("the chief answers a card for the owner", () => {
 
   it.effect.each<readonly [string, Nested, typeof assertOwnerSees]>([
     ["of his", ownerStarts(guide, "Plan the party"), assertOwnerSees],
-    ["from work he ordered", [painterWorksFor(OPEN_WORK_BY_OWNER), painterEnds], assertOwnerSees],
+    ["from work he ordered", [worksFor(OPEN_WORK_BY_OWNER), painterEnds], assertOwnerSees],
     ["of a routine", routineStarts(guide, "Check the calendar"), assertStaysPrivate],
   ])("f9aa176fcc the answer joins the running turn %s that asked", ([name, starts, assertPlace]) =>
     story(

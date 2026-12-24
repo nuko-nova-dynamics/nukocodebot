@@ -1,7 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert } from "@effect/vitest";
-import type { OrchestrationV2ThreadProjection, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type OrchestrationV2ThreadProjection,
+  RuntimeRequestId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -63,7 +68,7 @@ export const withCards = <E>(
     }).pipe(Effect.provide(layerCards), Effect.scoped),
   );
 
-export const postsCard = (bot: ThreadId, question: string): Steps =>
+export const postsCard = (bot: ThreadId, question: string, worker?: ThreadId): Steps =>
   withCards(bot, `${bot} asks on a card: ${question}`, (_, chat, { runs }) =>
     chat
       .ask({
@@ -71,6 +76,17 @@ export const postsCard = (bot: ThreadId, question: string): Steps =>
         question,
         options: [{ label: "Yes" }, { label: "No" }],
         runId: runs.find(({ status }) => status === "running")!.id,
+        ...(worker === undefined
+          ? {}
+          : {
+              source: {
+                environmentId: EnvironmentId.make("env:linked-mac"),
+                threadId: worker,
+                requestId: RuntimeRequestId.make(`request:${worker}`),
+                title: null,
+                questions: [],
+              },
+            }),
       })
       .pipe(Effect.asVoid),
   );

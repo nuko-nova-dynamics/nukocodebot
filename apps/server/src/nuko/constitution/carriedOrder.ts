@@ -100,16 +100,20 @@ export const ownerOrderedWorkBehind = Effect.fn("NukoConstitution.ownerOrderedWo
     sql: SqlClient.SqlClient,
     botThreadId: ThreadId,
     messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
-    named: ReadonlyArray<string>,
+    card: { readonly worker: string | null; readonly askedAt: string },
   ) {
-    const behind = yield* Effect.forEach(messages, (message) =>
-      workersBehind(sql, botThreadId, message),
-    );
-    const workers = [...named, ...behind.flat().filter((worker) => worker !== undefined)];
+    const workers =
+      card.worker === null
+        ? (yield* Effect.forEach(messages, (message) => workersBehind(sql, botThreadId, message)))
+            .flat()
+            .filter((worker) => worker !== undefined)
+        : [card.worker];
     if (workers.length === 0) return false;
     const ordered = yield* sql`
       SELECT 1 FROM nuko_open_work
       WHERE bot_thread_id = ${botThreadId} AND by_owner = 1 AND ${sql.in("thread_id", workers)}
+        AND COALESCE(origin_since, CASE assignment_generation WHEN 1 THEN started_at END)
+          <= ${card.askedAt}
       LIMIT 1
     `;
     return ordered.length > 0;

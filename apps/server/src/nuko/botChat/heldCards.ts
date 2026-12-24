@@ -9,6 +9,7 @@ import {
   isIncognitoActiveForTurn,
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
+  readActiveControlRules,
 } from "../memory/controlRules.ts";
 import { isPrivateText } from "../memory/privateText.ts";
 import {
@@ -71,7 +72,7 @@ export const askedOffTheRecord = Effect.fn("NukoBotChat.askedOffTheRecord")(func
   asking: ReadonlyArray<{ readonly id: string; readonly text: string }>,
 ) {
   const nowMs = Date.parse(askedAt);
-  const rules = (yield* loadActiveControlRulesReadOnly(sql, botThreadId, {
+  const rules = (yield* readActiveControlRules(sql, botThreadId, {
     modes: ["incognito", "withhold"],
     nowMs,
   })).filter((rule) => rule.mode === "withhold" || rule.createdAtMs <= nowMs);
