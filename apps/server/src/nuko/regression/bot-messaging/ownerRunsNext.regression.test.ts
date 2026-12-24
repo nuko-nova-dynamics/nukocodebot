@@ -1,6 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, EventId, type ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
+import {
+  CommandId,
+  EventId,
+  type ModelSelection,
+  type OrchestrationV2Run,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
@@ -127,24 +132,50 @@ const turnsAutoResume = (autoResume: boolean) =>
       });
     }),
   );
-const noProviderAnswersSoTheBackupDeclines = Story.perform(
-  "the message came back to the queue, and the backup declines",
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const { runs } = yield* orchestrator.getThreadProjection(bot);
-    const requeued = runs.find(({ status }) => status === "queued")!;
-    const backup = yield* makeNukoBackupModel(
-      yield* ProjectionStore.ProjectionStoreV2,
-      orchestrator,
-    );
-    const step = yield* backup.onDomainEvent({
-      id: EventId.make("event:requeued"),
-      type: "run.created",
-      threadId: bot,
-      occurredAt: yield* DateTime.now,
-      payload: requeued,
-    });
-    if (step !== undefined) yield* Fiber.join(step);
+type BackupModel = Effect.Success<ReturnType<typeof makeNukoBackupModel>>;
+type Runs = ReadonlyArray<OrchestrationV2Run>;
+const noProviderAnswersSoTheBackupDeclines = (
+  about: string,
+  told: (runs: Runs) => Parameters<BackupModel["onDomainEvent"]>[0],
+) =>
+  Story.perform(
+    `the backup declines ${about}`,
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const backup = yield* makeNukoBackupModel(
+        yield* ProjectionStore.ProjectionStoreV2,
+        orchestrator,
+      );
+      const step = yield* backup.onDomainEvent(
+        told((yield* orchestrator.getThreadProjection(bot)).runs),
+      );
+      if (step !== undefined) yield* Fiber.join(step);
+    }),
+  );
+const runEvent = (type: "run.created" | "run.updated", payload: OrchestrationV2Run) => ({
+  id: EventId.make(`event:${type}`),
+  type,
+  threadId: bot,
+  occurredAt: payload.requestedAt,
+  payload,
+});
+const declinesOnceItIsBackInTheQueue = noProviderAnswersSoTheBackupDeclines(
+  "when the message is back in the queue",
+  (runs) =>
+    runEvent(
+      "run.created",
+      runs.find(({ status }) => status === "queued")!,
+    ),
+);
+const declinesTheFirstTurnLate = noProviderAnswersSoTheBackupDeclines(
+  "the first turn late",
+  ([first]) => runEvent("run.updated", { ...first!, startedAt: null }),
+);
+const backgroundWorkWakes = Story.when(
+  Thread.queue(bot, "The build ended", {
+    createdBy: "agent",
+    creationSource: "provider",
+    notification: { source: { kind: "background_task" }, outcome: "updated", summary: "Build" },
   }),
 );
 
@@ -337,10 +368,10 @@ describe("what the owner sent to a Bot whose turn for somebody else fails", () =
   );
 
   it.effect.each([
-    { until: "the backup declines", decided: noProviderAnswersSoTheBackupDeclines, last: [] },
+    { until: "the backup declines", decided: declinesOnceItIsBackInTheQueue, last: [] },
     {
       until: "the owner removed that backup meanwhile",
-      decided: [setsBackup(null), noProviderAnswersSoTheBackupDeclines],
+      decided: [setsBackup(null), declinesOnceItIsBackInTheQueue],
       last: [],
     },
     {
@@ -361,5 +392,39 @@ describe("what the owner sent to a Bot whose turn for somebody else fails", () =
         starts(/And the poster/),
         last,
       ),
+  );
+
+  it.effect("8a4bc51ab still waits for the backup when a report of background work waits too", () =>
+    story(
+      "with-a-report",
+      hasABackup,
+      ownerQueues("And the poster?"),
+      later,
+      backgroundWorkWakes,
+      fails(),
+      assertTurnOfEachMessage({
+        ONE: "failed",
+        "And the poster?": "queued",
+        "The build ended": "queued",
+      }),
+      declinesOnceItIsBackInTheQueue,
+      starts(/And the poster/),
+    ),
+  );
+
+  it.effect("8a4bc51ab waits for the backup of the newest failed turn, not of an older one", () =>
+    story(
+      "late-decision",
+      hasABackup,
+      fails(),
+      messagesBot(other, bot, "TWO", QUEUE),
+      starts(/TWO/),
+      ownerJoins("pending"),
+      fails(),
+      declinesTheFirstTurnLate,
+      assertTurnOfEachMessage({ ONE: "failed", TWO: "failed", "And the poster?": "queued" }),
+      declinesOnceItIsBackInTheQueue,
+      starts(/And the poster/),
+    ),
   );
 });

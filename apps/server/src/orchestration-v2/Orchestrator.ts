@@ -663,8 +663,8 @@ export interface OrchestratorV2Shape {
   readonly dispatch: (
     command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
-  /** nuko: starts the queue as the end of the latest turn does, once a Bot's backup left that turn. */
-  readonly nukoStartQueue: (threadId: ThreadId) => Effect.Effect<void>;
+  /** nuko: starts the queue as the end of `failedRunId` does, once a Bot's backup left that turn. */
+  readonly nukoStartQueue: (threadId: ThreadId, failedRunId: RunId) => Effect.Effect<void>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -3645,11 +3645,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               payload: nukoManualQueueHold(run, now), // nuko:
             })),
         );
+        // nuko: the second pass starts this one, unless the backup decides about the failed turn first
+        const nukoNext = nukoNextRun(unheld, projection.messages);
         const nukoAwaitsBackup =
           options?.nukoBackupDecides === true &&
           failedRun !== null &&
-          nukoBackupMayTake(projection.thread, failedRun); // nuko:
-        return unheld.some((run) => !nukoAwaitsBackup || !nukoOwners.has(run.userMessageId)); // nuko:
+          nukoBackupMayTake(projection.thread, failedRun);
+        return (
+          nukoNext !== undefined && !(nukoAwaitsBackup && nukoOwners.has(nukoNext.userMessageId))
+        );
       }
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
       // Started runs have prompts; cancelled queued messages do not.
@@ -23131,7 +23135,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }), // nuko:
     // nuko: like the end of a turn, but no longer waiting for the Bot's backup
     nukoStartQueue: Effect.fn("OrchestratorV2.nukoStartQueue")(
-      function* (threadId) {
+      function* (threadId, failedRunId) {
+        const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+          runStatuses: ["preparing", "starting", "running", "waiting"],
+          includeLatestExecutedRun: true,
+        });
+        if (latestExecutedRun(runs)?.id !== failedRunId) return;
         yield* requeueUnreadSteers(threadId);
         yield* startNextQueuedRun(threadId, { latestRunEnded: true });
       },

@@ -308,7 +308,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       ),
       Effect.andThen(projections.findThread(threadId)),
       Effect.flatMap((thread) =>
-        nukoIsBot(thread) ? engine.nukoStartQueue(threadId) : Effect.void,
+        nukoIsBot(thread) ? engine.nukoStartQueue(threadId, runId) : Effect.void,
       ),
     );
 
