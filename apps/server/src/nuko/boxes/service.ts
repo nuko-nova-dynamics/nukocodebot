@@ -550,7 +550,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           ),
         )
       : Effect.succeed(boxLimits(DEFAULT_SERVER_SETTINGS, process.env));
-    const controller = makeBoxController({
+    const controller = yield* makeBoxController({
       sql,
       instabox,
       ownerEnvironmentId,

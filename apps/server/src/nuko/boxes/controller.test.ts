@@ -292,7 +292,7 @@ const harness = Effect.fn(function* (
       ),
   };
   return {
-    controller: makeBoxController(deps),
+    controller: yield* makeBoxController(deps),
     sql,
     wakes,
     forwarded,
@@ -1436,7 +1436,7 @@ it.effect("link failures are retried, then the box is deleted", () =>
     const instabox = fakeInstabox();
     const sql = yield* boxStore;
     let attempts = 0;
-    const controller = makeBoxController({
+    const controller = yield* makeBoxController({
       sql,
       instabox: instabox.client,
       ownerEnvironmentId: owner,
