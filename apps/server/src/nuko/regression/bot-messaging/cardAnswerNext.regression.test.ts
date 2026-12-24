@@ -60,7 +60,7 @@ const ownerAnswersTheSharedCard = Story.perform(
 const hearsOfIt = (bot: ThreadId) => [
   Story.call(Provider.steerTurn, {
     threadId: bot,
-    text: /answered your card "Merge it\?": Yes\..*next turn/su,
+    text: /answered your card "Merge it\?": "Yes"\..*next turn/su,
   }),
   Story.succeed(Provider.steerTurn),
   Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
@@ -141,6 +141,41 @@ describe("the owner's answer to a card", () => {
       Story.projection(asks, ({ messages }) =>
         assert.isTrue(messages.some((message) => message.text.includes("It is ready."))),
       ),
+    ),
+  );
+
+  it.effect("#271 leaves no note behind for a turn that ended meanwhile", () =>
+    story(
+      "note-too-late",
+      starts(asks, "WORKER_DONE"),
+      answers(asks, "Done."),
+      Story.perform(
+        "a note for the turn that ended is refused",
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const { runs } = yield* orchestrator.getThreadProjection(asks);
+          const refused = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("late-note"),
+              threadId: asks,
+              messageId: MessageId.make("nuko-list-only:card-answered:q-1:0"),
+              text: "The owner answered your card.",
+              attachments: [],
+              notification: {
+                source: { kind: "system" },
+                outcome: "updated",
+                summary: "The owner answered your card",
+              },
+              dispatchMode: { type: "steer_active", targetRunId: runs[0]!.id },
+              createdBy: "agent",
+              creationSource: "server",
+            })
+            .pipe(Effect.isFailure);
+          assert.isTrue(refused);
+        }),
+      ),
+      Story.projection(asks, ({ runs }) => assert.lengthOf(runs, 1)),
     ),
   );
 
