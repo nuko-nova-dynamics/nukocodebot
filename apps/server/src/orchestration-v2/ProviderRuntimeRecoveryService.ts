@@ -1,4 +1,3 @@
-import { nukoBotReplyEffect } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
 import {
   nukoResendsUnstartedBotRun,
@@ -54,6 +53,7 @@ import {
   neverStarted,
 } from "./RestartBackgroundNote.ts";
 import { NUKO_LOST_WORK_REASONS, nukoLostWorkNotice } from "../nuko/lostWork.ts"; // nuko:
+import { nukoBotReplyEffect } from "../nuko/botChat/replyToSender.ts"; // nuko:
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
   "ProviderRuntimeRecoveryError",
