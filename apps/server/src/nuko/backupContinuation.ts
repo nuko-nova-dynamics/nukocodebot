@@ -4,9 +4,11 @@ import {
   type NukoChainConfig,
   type NukoOntoBackup,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import * as DateTime from "effect/DateTime";
 
 /**
  * A Bot's failed turn may continue on another model: the one-tap switch and the backup both
@@ -28,9 +30,15 @@ export const nukoStillOnBackup = (thread: OrchestrationV2AppThread, since: strin
 export const nukoOnModel = (
   thread: OrchestrationV2AppThread,
   modelSelection: ModelSelection,
-  onto?: NukoOntoBackup,
+  by: DateTime.Utc | NukoOntoBackup | undefined,
 ): OrchestrationV2AppThread => {
-  const moved = { ...thread, providerInstanceId: modelSelection.instanceId, modelSelection };
+  const onto = DateTime.isDateTime(by) ? undefined : by;
+  const moved = {
+    ...thread,
+    providerInstanceId: modelSelection.instanceId,
+    modelSelection,
+    ...(DateTime.isDateTime(by) ? { nukoModelPickedAt: by } : {}),
+  };
   if (!nukoIsBot<NukoChainConfig>(thread)) return moved;
   const { onBackup: before, ...botConfig } = thread.botConfig;
   const main =
@@ -41,3 +49,14 @@ export const nukoOnModel = (
     onto === undefined ? {} : { onBackup: { ...onto, main, backup: modelSelection } };
   return { ...moved, botConfig: { ...botConfig, ...onBackup } as typeof thread.botConfig };
 };
+
+export const nukoFollowsModel = (
+  thread: OrchestrationV2AppThread,
+  run: Pick<OrchestrationV2Run, "providerInstanceId">,
+  message: OrchestrationV2ConversationMessage | undefined,
+) =>
+  message !== undefined &&
+  (message.nukoKeepsModel === true ||
+    (thread.nukoModelPickedAt !== undefined &&
+      DateTime.isGreaterThan(thread.nukoModelPickedAt, message.updatedAt))) &&
+  (message.notification === undefined || run.providerInstanceId === thread.providerInstanceId);
