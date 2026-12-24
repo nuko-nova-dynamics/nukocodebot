@@ -282,14 +282,28 @@ export function FloatingWorkingControl(props: {
       {hasQueue ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt`${plural(
-            { count: props.queuedCount },
-            {
-              one: part`Open queue, ${{ count: props.queuedCount }} message`,
-              other: part`Open queue, ${{ count: props.queuedCount }} messages`,
-            },
-          )}`}
-          accessibilityHint={gt`Opens queued messages to send now, edit, or remove`}
+          accessibilityLabel={
+            props.queuedFromBots === true
+              ? gt`${plural(
+                  { count: props.queuedCount },
+                  {
+                    one: part`Open queue, ${{ count: props.queuedCount }} update from Bots`,
+                    other: part`Open queue, ${{ count: props.queuedCount }} updates from Bots`,
+                  },
+                )}`
+              : gt`${plural(
+                  { count: props.queuedCount },
+                  {
+                    one: part`Open queue, ${{ count: props.queuedCount }} message`,
+                    other: part`Open queue, ${{ count: props.queuedCount }} messages`,
+                  },
+                )}`
+          }
+          accessibilityHint={
+            props.queuedFromBots === true
+              ? gt`Opens what Bots sent, to read, send now, or remove`
+              : gt`Opens queued messages to send now, edit, or remove`
+          }
           onPress={props.onOpenQueue}
           onLayout={(event) => setQueueWidth(settleWidth(event.nativeEvent.layout.width))}
           style={{ maxWidth: Math.min(overlayWidth, windowWidth) * 0.45 }}

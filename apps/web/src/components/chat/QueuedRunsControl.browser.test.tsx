@@ -360,7 +360,15 @@ it("shows the owner's messages first and folds what Bots sent into one line", as
       queuedRun("two", "The build is ready.", fromBot),
     ],
   };
-  await using _screen = await renderQueue();
+  const steerShortcut = {
+    key: "enter",
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: true,
+    altKey: false,
+    modKey: true,
+  };
+  await using _screen = await renderQueue({ steerShortcut });
 
   await expect.element(page.getByText("And the poster?")).toBeVisible();
   await expect.element(page.getByText("The checks are green.")).not.toBeInTheDocument();
@@ -372,4 +380,6 @@ it("shows the owner's messages first and folds what Bots sent into one line", as
 
   await page.getByRole("button", { name: "The checks are green." }).click();
   expect(page.getByRole("button", { name: "Send now" }).elements()).toHaveLength(2);
+  expect(document.querySelectorAll('[data-slot="kbd-group"]')).toHaveLength(1);
+  await expect.element(page.getByRole("region", { name: "3 queued messages" })).toBeVisible();
 });

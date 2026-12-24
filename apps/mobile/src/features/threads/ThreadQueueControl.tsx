@@ -379,6 +379,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
             ) : null
           }
           text={title}
+          attachments={
+            <QueueAttachmentThumbnails
+              environmentId={target.environmentId}
+              attachments={attachments}
+              onPressPreview={setPreviewFile}
+            />
+          }
           canSend={controls.canSend}
           canRemove={controls.canDismiss}
           onSend={() => void act(run.id, "steer")}
@@ -622,6 +629,7 @@ function BotUpdateRow(props: {
   readonly onToggle: () => void;
   readonly sender: React.ReactNode;
   readonly text: string;
+  readonly attachments: React.ReactNode;
   readonly canSend: boolean;
   readonly canRemove: boolean;
   readonly onSend: () => void;
@@ -634,12 +642,15 @@ function BotUpdateRow(props: {
         accessibilityState={{ expanded: props.open }}
         accessibilityLabel={props.text}
         onPress={props.onToggle}
-        className="min-h-14 justify-center gap-0.5 py-2.5 active:opacity-70"
+        className="min-h-14 flex-row items-center gap-2.5 py-2.5 active:opacity-70"
       >
-        {props.sender}
-        <Text className="text-sm text-foreground" {...(props.open ? {} : { numberOfLines: 1 })}>
-          {props.text}
-        </Text>
+        {props.attachments}
+        <View className="min-w-0 flex-1 gap-0.5">
+          {props.sender}
+          <Text className="text-sm text-foreground" {...(props.open ? {} : { numberOfLines: 1 })}>
+            {props.text}
+          </Text>
+        </View>
       </Pressable>
       {props.open ? (
         <View className="flex-row items-center gap-5 pb-2">

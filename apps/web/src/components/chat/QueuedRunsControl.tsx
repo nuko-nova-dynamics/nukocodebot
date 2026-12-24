@@ -310,7 +310,8 @@ export function QueuedRunsControl({
   }));
 
   const botItems = itemsOf(fromBots); // nuko:
-  if (items.length + botItems.length === 0) return null;
+  const total = items.length + botItems.length; // nuko:
+  if (total === 0) return null;
 
   const remove = async (runId: RunId) => {
     setBusyRunId(runId);
@@ -343,7 +344,7 @@ export function QueuedRunsControl({
   };
 
   // nuko: a row of either group
-  const renderItem = (item: (typeof items)[number], position: number, total: number) => {
+  const renderItem = (item: (typeof items)[number], position: number, size: number) => {
     const answerQuestionId =
       item.messageId === null ? null : nukoQuestionAnswerQuestionId(item.messageId);
     const previewText = isAttachmentOnlyBootstrapPrompt(item.text)
@@ -366,9 +367,9 @@ export function QueuedRunsControl({
     return (
       <li
         key={item.key}
-        aria-label={gt`Queued message ${{ position: position + 1 }} of ${{ total }}, not sent`}
+        aria-label={gt`Queued message ${{ position: position + 1 }} of ${{ total: size }}, not sent`}
         aria-posinset={position + 1}
-        aria-setsize={total}
+        aria-setsize={size}
         aria-current={isEditing ? "true" : undefined}
         className="group/queued flex w-full flex-col items-end gap-1"
       >
@@ -416,7 +417,7 @@ export function QueuedRunsControl({
               <SharedTooltipTrigger
                 render={<span className="flex shrink-0" />}
                 label={
-                  item.serverIndex === 0 && steerShortcutLabel
+                  item.group === queued && item.serverIndex === 0 && steerShortcutLabel
                     ? workflow?.canSendNow
                       ? gt`Start a turn with this message (${{ shortcut: steerShortcutLabel }})`
                       : workflow?.promoteSkipsCompaction
@@ -445,7 +446,7 @@ export function QueuedRunsControl({
                 >
                   <ArrowUpIcon />
                   <T>Send now</T>
-                  {item.serverIndex === 0 && steerShortcutKeyParts ? (
+                  {item.group === queued && item.serverIndex === 0 && steerShortcutKeyParts ? (
                     <span aria-hidden className="inline-flex pointer-coarse:hidden">
                       <KbdGroup>
                         {steerShortcutKeyParts.map((part, index) => (
@@ -488,7 +489,9 @@ export function QueuedRunsControl({
                 render={<span className="flex shrink-0" />}
                 label={
                   props.editBlockedReason ??
-                  (item.serverIndex === queued.length - 1 && props.editShortcutLabel
+                  (item.group === queued &&
+                  item.serverIndex === queued.length - 1 &&
+                  props.editShortcutLabel
                     ? gt`Edit in the composer (${{ shortcut: props.editShortcutLabel }})`
                     : gt`Edit in the composer`)
                 }
@@ -548,10 +551,10 @@ export function QueuedRunsControl({
   return (
     <section
       aria-label={gt`${plural(
-        { count: items.length },
+        { count: total },
         {
-          one: part`${{ count: items.length }} queued message`,
-          other: part`${{ count: items.length }} queued messages`,
+          one: part`${{ count: total }} queued message`,
+          other: part`${{ count: total }} queued messages`,
         },
       )}`}
       data-thread-queue="true"
@@ -560,10 +563,10 @@ export function QueuedRunsControl({
     >
       <span className="sr-only" aria-live="polite">
         {gt`${plural(
-          { count: items.length },
+          { count: total },
           {
-            one: part`${{ count: items.length }} queued`,
-            other: part`${{ count: items.length }} queued`,
+            one: part`${{ count: total }} queued`,
+            other: part`${{ count: total }} queued`,
           },
         )}`}
       </span>
