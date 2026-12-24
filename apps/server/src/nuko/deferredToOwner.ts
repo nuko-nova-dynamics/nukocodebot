@@ -17,9 +17,9 @@ import {
 } from "./memory/controlRules.ts";
 import { nearDuplicate } from "./memory/hygiene.ts";
 import { holdsSecret } from "./memory/secrets.ts";
-import { turnRuns } from "./notifications/listOnlySend.ts";
 import { ownerWords } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { turnRuns } from "./privateTurn.ts";
 
 const decodeMessage = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
