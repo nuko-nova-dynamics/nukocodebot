@@ -112,7 +112,7 @@ const MergeCheckParameters = Schema.Struct({
     ),
   ).annotate({
     description:
-      "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, in any words), allows (it may merge), otherJob (it is about another job: give that worker's threadId or pull request URL as job) or nothing (not about merging). Unsure: holds.",
+      "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), otherJob (it is about another job: give that worker's threadId or pull request URL as job) or nothing (not about merging). Unsure: holds.",
   }),
   bugFix: Schema.optional(
     Schema.Struct({
