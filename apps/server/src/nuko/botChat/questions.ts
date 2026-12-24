@@ -965,12 +965,15 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (question.botThreadId !== threadId) continue;
       const outcome = yield* Effect.exit(deliver(question));
       if (Exit.isSuccess(outcome)) {
-        if (outcome.value === "not handed over") break;
+        if (outcome.value === "not handed over" && !question.ownTurn) break;
         continue;
       }
       yield* quietly(outcome, question.questionId);
       if (question.delivery !== "pending") continue;
-      if (!(yield* isOverdue(question))) break;
+      if (!(yield* isOverdue(question))) {
+        if (question.ownTurn) continue;
+        break;
+      }
       yield* chat.delivery.move(question, ["pending"], "failed");
     }
     for (const question of work.unplaced)
@@ -979,6 +982,25 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (question.chiefReviewBotId === threadId)
         yield* quietly(reviewForChief(question), question.questionId);
   });
+
+  const deliverIfFirst = Effect.fn("Nuko.questionDelivery.deliverIfFirst")(
+    function* (question: NukoStoredQuestion) {
+      const { answers } = yield* chat.delivery.work;
+      for (const earlier of answers) {
+        if (earlier.questionId === question.questionId) break;
+        const mayHoldItBack =
+          earlier.botThreadId === question.botThreadId &&
+          earlier.delivery !== "failed" &&
+          !earlier.ownTurn;
+        if (!mayHoldItBack) continue;
+        const { kind } = yield* see(earlier);
+        if (kind === "missing" || kind === "dead") return;
+      }
+      yield* deliver(question);
+    },
+    (delivered, { botThreadId }) =>
+      delivered.pipe(botOf(botThreadId).lock.withPermitsIfAvailable(1)),
+  );
 
   const lookUnlessOneWaits = (threadId: ThreadId) =>
     Effect.suspend(() => {
@@ -1119,7 +1141,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       question.mailState === null &&
       question.sourceState === null &&
       parseRsiCardSourceKey(question.sourceKey) === null;
-    if (goesAtOnce) yield* quietly(deliver(question), question.questionId);
+    if (goesAtOnce) yield* quietly(deliverIfFirst(question), question.questionId);
     yield* lookSoon;
     return recorded;
   });
