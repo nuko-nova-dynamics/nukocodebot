@@ -1,0 +1,204 @@
+import { assert, describe, it } from "@effect/vitest";
+
+import type { Step } from "../../../../testkit/story/Step.ts";
+import {
+  Provider,
+  Story,
+  type Steps,
+  type StoryOptions,
+  Thread,
+} from "../../../../testkit/story/Story.ts";
+import {
+  answers,
+  createsBots,
+  linkedTurnEnds,
+  usageLimitSweep,
+  wakesFlush,
+} from "./ownerChat.testkit.ts";
+
+const bot = Thread.ref("bot-guide");
+const worker = Thread.ref("worker-one");
+
+type Nested = Steps | ReadonlyArray<Nested>;
+const flat = (steps: Nested): ReadonlyArray<Step> =>
+  Array.isArray(steps) ? steps.flatMap(flat) : [steps as Step];
+
+const newsWaitsBehindATurn = (
+  options: Omit<StoryOptions, "openEnded">,
+  news: Steps,
+  ...steps: ReadonlyArray<Nested>
+) =>
+  Story.make({ ...options, openEnded: true })(
+    ...flat([
+      createsBots(bot),
+      Story.when(Thread.send(bot, "Check the deploy")),
+      Story.turnStarts(bot, /Check the deploy/),
+      news,
+      answers(bot, "Deployed."),
+      steps,
+    ]),
+  );
+
+const failure = linkedTurnEnds(bot, "ONE", worker, { outcome: "failed" });
+const question = linkedTurnEnds(bot, "ONE", worker, {
+  text: "ONE asks: which branch?",
+  asks: true,
+});
+
+const after = (minutes: number) => [Story.advance(`${minutes} minutes`), wakesFlush];
+const turnFails = Story.emit(Provider.turnFailed(bot, { message: "Connection lost" }));
+const limitReached = Story.emit(
+  Provider.turnFailed(bot, {
+    message: "You've hit your usage limit.",
+    class: "usage_limit",
+    resetInMs: 3 * 60 * 60_000,
+  }),
+);
+const cannotStart = (text: RegExp) => [
+  Story.call(Provider.startTurn, { threadId: bot, text }),
+  Story.fail(Provider.startTurn, Provider.startError("The login expired.")),
+];
+const assertTurns = (expected: number) =>
+  Story.projection(bot, ({ runs }) =>
+    assert.lengthOf(runs, expected, runs.map(({ status }) => status).join()),
+  );
+const assertTold = (times: number) =>
+  Story.projection(bot, ({ messages }) =>
+    assert.lengthOf(
+      messages.filter(({ text }) => text.includes("ONE")),
+      times,
+    ),
+  );
+
+// Regression for 1f2d2e4ec1
+describe("a worker's news in a Bot turn that did not complete", () => {
+  it.effect.each([
+    { news: "end", sent: failure, says: /ONE failed/ },
+    { news: "question", sent: question, says: /which branch/ },
+  ])(
+    "1f2d2e4ec1 a worker's $news starts another turn when the first one failed",
+    ({ news, sent, says }) =>
+      newsWaitsBehindATurn(
+        { name: `failed-${news}` },
+        sent,
+        Story.turnStarts(bot, says),
+        turnFails,
+        after(1),
+        assertTurns(2),
+        after(1),
+        Story.turnStarts(bot, says),
+        answers(bot, "Read."),
+        after(600),
+        assertTurns(3),
+      ),
+  );
+
+  it.effect(
+    "1f2d2e4ec1 a worker's end starts another turn when the first one could not start",
+    () =>
+      newsWaitsBehindATurn(
+        { name: "failed-start" },
+        failure,
+        cannotStart(/ONE failed/),
+        after(2),
+        Story.turnStarts(bot, /ONE failed/),
+        answers(bot, "Read."),
+        after(600),
+        assertTurns(3),
+      ),
+  );
+
+  it.effect.each([
+    { how: "nothing went wrong", options: {}, rest: [] },
+    {
+      how: "a restart cut the turn and the server resumed it",
+      options: { continueThreadsAfterServerUpdate: true },
+      rest: [
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+        Story.advance("5 seconds"),
+        Story.turnStarts(bot, /Continue where you left off/),
+      ],
+    },
+    {
+      how: "a usage limit cut the turn and the server resumed it hours later",
+      options: {},
+      rest: [
+        limitReached,
+        usageLimitSweep(bot),
+        after(120),
+        Story.advance("61 minutes"),
+        usageLimitSweep(bot),
+        Story.turnStarts(bot, /Continue where you left off/),
+      ],
+    },
+    {
+      how: "the failed turn was continued by hand",
+      options: { providers: { codex: { supportsResumeTurn: true } } },
+      rest: [
+        limitReached,
+        Story.when(Thread.continue(bot)),
+        Story.call(Provider.resumeTurn, { threadId: bot }),
+        Story.succeed(Provider.resumeTurn),
+        Story.emit(Provider.turnRunning(bot)),
+      ],
+    },
+  ])("1f2d2e4ec1 the news comes once when $how", ({ how, options, rest }) =>
+    newsWaitsBehindATurn(
+      { name: how.replaceAll(/\W+/gu, "-"), ...options },
+      failure,
+      Story.turnStarts(bot, /ONE failed/),
+      rest,
+      after(10),
+      answers(bot, "Read."),
+      after(600),
+      assertTold(1),
+    ),
+  );
+
+  it.effect("1f2d2e4ec1 the news does not come back when its waiting message was taken out", () =>
+    Story.make({ name: "taken-out", openEnded: true })(
+      ...flat([
+        createsBots(bot),
+        Story.when(Thread.send(bot, "Check the deploy")),
+        Story.turnStarts(bot, /Check the deploy/),
+        failure,
+        Story.when(Thread.cancelQueued(bot)),
+        answers(bot, "Deployed."),
+        after(600),
+        assertTold(1),
+      ]),
+    ),
+  );
+
+  it.effect("1f2d2e4ec1 a turn someone stopped does not start again at once", () =>
+    newsWaitsBehindATurn(
+      { name: "stopped" },
+      failure,
+      Story.turnStarts(bot, /ONE failed/),
+      Story.when(Thread.stop(bot)),
+      Story.turnInterrupts(bot),
+      after(29),
+      assertTurns(2),
+      after(2),
+      Story.turnStarts(bot, /ONE failed/),
+    ),
+  );
+
+  it.effect(
+    "1f2d2e4ec1 each try waits twice as long as the last while the provider stays broken",
+    () =>
+      newsWaitsBehindATurn(
+        { name: "broken-provider" },
+        failure,
+        Story.turnStarts(bot, /ONE failed/),
+        turnFails,
+        [2, 4, 8, 16, 32, 64, 128, 240, 240].map((pause, tries) => [
+          after(pause - 1),
+          assertTurns(2 + tries),
+          after(1),
+          Story.turnStarts(bot, /ONE failed/),
+          turnFails,
+        ]),
+      ),
+  );
+});

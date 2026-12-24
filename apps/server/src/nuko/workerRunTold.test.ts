@@ -11,10 +11,16 @@ import { followLinkedWorker } from "./linkedWorkerWatches.ts";
 import { botThreadId, run, scope, target, worker } from "./linkedWorkerWatches.testkit.ts";
 import {
   bot,
+  botRun,
+  iso,
   openWorkOf,
   provideSql,
   remote,
+  sendMessage,
+  settled,
   START,
+  worker as localWorker,
+  workerRun,
   world,
 } from "./openWork/OpenWorkService.testkit.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
@@ -446,4 +452,52 @@ it.effect("open work does not remind a Bot of a run whose end already reached it
     const listed = openWorkOf(w.shells.get(bot)).filter((item) => item.unreported === true);
     assert.lengthOf(listed, 2);
   }).pipe(provideSql),
+);
+
+it.effect.each([
+  { turn: "completed", reminders: 0 },
+  { turn: "running", reminders: 0 },
+  { turn: "failed", reminders: 1 },
+] as const)(
+  "open work nobody asked for: the Bot's turn about its end $turn, so it gets $reminders reminders",
+  ({ turn, reminders }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotWakeBatch(sql);
+      const w = world();
+      w.wakeRuns.add(botRun);
+      yield* TestClock.setTime(START);
+      const key = `run:${workerRun}:${bot}`;
+      const at = iso(START);
+      yield* sql`
+        INSERT INTO nuko_bot_wakes
+          (wake_key, bot_thread_id, text, notification_json, queued_at, sent_at, batch_id)
+        VALUES (${key}, ${bot}, 'turn completed', '{}', ${START}, ${START}, ${key})
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('run-of-the-wake', ${bot}, 9, 'claudeAgent', ${turn}, ${at},
+          ${JSON.stringify({ startedAt: at })})
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${`bot-wake:${key}`}, ${bot}, 'run-of-the-wake', 'user', 0, ${at}, ${at}, '{}')
+      `;
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, localWorker, workerRun));
+          w.runs.set(`${localWorker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          w.shells.get(localWorker)!.activeRunId = null;
+          yield* service.onMilestone(settled(localWorker, workerRun));
+          w.shells.get(bot)!.activeRunId = null;
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* service.sweep;
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+          yield* service.sweep;
+        }),
+      );
+      assert.lengthOf(w.wakes, reminders);
+    }).pipe(provideSql),
 );

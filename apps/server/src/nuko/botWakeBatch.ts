@@ -371,13 +371,13 @@ const ENDED_BEFORE_WATCH_MS = 10 * 60_000;
  * once all of them ended and none is still to come. An update taken out of the queue before it ran
  * is not listed: whoever took it out knew it.
  */
-const untoldBatches = (sql: SqlClient) => sql`
+export const untoldBatches = (sql: SqlClient, wakes = sql`wake.text <> ''`) => sql`
   WITH RECURSIVE carrying(batch_id, run_id) AS (
     SELECT wake.batch_id, message.run_id
     FROM nuko_bot_wakes AS wake
     JOIN orchestration_v2_projection_messages AS message
       ON message.message_id = ${NUKO_UPDATE_PREFIX} || wake.batch_id
-    WHERE wake.sent_at IS NOT NULL AND wake.text <> ''
+    WHERE wake.sent_at IS NOT NULL AND ${wakes}
     UNION
     SELECT carrying.batch_id, later.run_id
     FROM carrying
