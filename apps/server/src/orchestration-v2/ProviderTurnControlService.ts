@@ -27,6 +27,7 @@ import {
   nukoPrepareSteerPrompt,
 } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
+import { nukoRunsNextHoweverTheTurnEnds } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { nukoMessagePrompt, nukoMessageSkills, nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
@@ -477,7 +478,10 @@ export const layer: Layer.Layer<
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
-              ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
+              ...(isLaunchCompletion(storedMessage) ||
+              nukoRunsNextHoweverTheTurnEnds(nukoThread, message) // nuko:
+                ? { requeuedIfUnread: true }
+                : {}),
               message: {
                 messageId: message.id,
                 text: nukoSteer.text,

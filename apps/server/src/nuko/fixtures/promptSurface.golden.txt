@@ -7718,7 +7718,8 @@ Check the login screen.
           "never",
           "running",
           "succeeded",
-          "failed"
+          "failed",
+          "skipped"
         ]
       },
       "lastResult": {
@@ -8098,7 +8099,8 @@ Check the login screen.
           "never",
           "running",
           "succeeded",
-          "failed"
+          "failed",
+          "skipped"
         ]
       },
       "lastResult": {
