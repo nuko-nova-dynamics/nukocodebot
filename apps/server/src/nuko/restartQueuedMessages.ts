@@ -10,6 +10,8 @@ import {
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
+import { isBufferedProviderNotification } from "../orchestration-v2/NotificationMailbox.ts";
+
 export const nukoContinueAfterRestart = (
   settings: ServerSettings | null | undefined,
   projectId: ProjectId | null | undefined,
@@ -26,6 +28,19 @@ export const nukoShouldAutoResendUnstartedBotRun = (
   thread: NukoBotCandidate | null | undefined,
   continueAfterRestart: boolean,
 ): boolean => continueAfterRestart && nukoIsBot(thread);
+
+const recoveryOffersItAnotherWay = (message: OrchestrationV2ConversationMessage): boolean =>
+  message.delegatedCompletion !== undefined ||
+  message.id.startsWith("limit-resume:") ||
+  message.idleCompaction !== undefined ||
+  message.id.startsWith("pre-compact-flush:");
+
+export const nukoResendsUnstartedBotRun = (
+  message: OrchestrationV2ConversationMessage | undefined,
+): boolean =>
+  message !== undefined &&
+  !isBufferedProviderNotification(message) &&
+  !recoveryOffersItAnotherWay(message);
 
 /**
  * On a Bot thread with restart continuation enabled, queued messages that were not already held
