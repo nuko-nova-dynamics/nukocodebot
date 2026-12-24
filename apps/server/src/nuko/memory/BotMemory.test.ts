@@ -16,6 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
@@ -41,6 +42,7 @@ import { recordMemoryExpiry, resetMemoryExpiriesForTest } from "./expiries.ts";
 import { isoDayEndMs } from "./hygiene.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { retireInBank } from "./hindsight.ts";
+import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
 import {
   persistRecallPromotionStats,
   recordRecallPromotionHitsSync,
@@ -125,6 +127,7 @@ async function startHindsight() {
   const { promise: stalledRequest, resolve: markStalled } = Promise.withResolvers<void>();
   const unavailable = new Set<string>();
   const missing = new Set<string>();
+  const answers422 = new Set<string>();
   /** Ids the ingest-time window (`time_field=created_at`) returns per bank, for any end date. */
   const ingestWindow = new Map<string, string[]>();
   /** Banks whose server ignores the time window, as one without the filter does. */
@@ -152,6 +155,10 @@ async function startHindsight() {
     }
     if (unavailable.has(bank)) {
       response.writeHead(503).end();
+      return;
+    }
+    if (answers422.has(bank)) {
+      response.writeHead(422).end();
       return;
     }
     if (missing.has(bank)) {
@@ -254,6 +261,7 @@ async function startHindsight() {
     stalledRequest,
     unavailable,
     missing,
+    answers422,
     ingestWindow,
     ignoresTimeFilter,
     setAvailable: (value: boolean) => {
@@ -959,6 +967,93 @@ it.live.each([{ withHeader: true }, { withHeader: false }])(
       const resaved = (yield* memory.recall(threadId, "OpenAI competing models")).matches;
       expect(resaved.some(({ text }) => text.includes("prohibits"))).toBe(true);
     }),
+);
+
+type Hindsight = Awaited<ReturnType<typeof startHindsight>>;
+const sentSaves = (hindsight: Hindsight) =>
+  hindsight.retains().map(({ path, body }) => ({
+    bank: path.split("/")[4],
+    ...(body as { items: { content: string; document_id: string }[] }).items[0]!,
+  }));
+
+const untilSent = (hindsight: Hindsight, content: string) =>
+  Effect.suspend(() =>
+    sentSaves(hindsight).some((save) => save.content === content)
+      ? Effect.void
+      : Effect.fail(`Not sent: ${content}`),
+  ).pipe(Effect.retry({ times: 200, schedule: Schedule.spaced("20 millis") }), TestClock.withLive);
+
+it.effect("keeps saves while Hindsight is down, across a restart, and sends them later", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const graphiti = yield* graphitiFixture;
+    const store = yield* makeOutboxStore();
+    const startServer = Effect.gen(function* () {
+      const settings = { hindsight: hindsight.configure(), graphiti: graphiti.config };
+      BotMemory.memoryEngines(settings);
+      yield* attachOutboxStore(store);
+      return BotMemory.make(settings, () => Effect.succeed(bot), { background: inline });
+    });
+    const before = yield* startServer;
+    hindsight.setAvailable(false);
+    const receipt = yield* before.remember(threadId, "Acme pays on the 5th.");
+    expect(receipt.destinations).toEqual(["hindsight", "graphiti"]);
+    expect(graphiti.episodes.map(({ body }) => body)).toEqual(["Acme pays on the 5th."]);
+    yield* before.share(threadId, "Invoices go out on Mondays.", "save-1");
+    expect(sentSaves(hindsight)).toEqual([]);
+
+    yield* startServer;
+    hindsight.setAvailable(true);
+    yield* TestClock.adjust("30 seconds");
+    yield* untilSent(hindsight, "Acme pays on the 5th.");
+    yield* untilSent(hindsight, "Invoices go out on Mondays.");
+    const banks = sentSaves(hindsight).map(({ bank, content }) => `${bank}: ${content}`);
+    expect([...new Set(banks)].toSorted()).toEqual([
+      "acme: Acme pays on the 5th.",
+      "team: Invoices go out on Mondays.",
+    ]);
+    const shared = sentSaves(hindsight).find(({ bank }) => bank === "team");
+    expect(shared?.document_id).toBe("nuko-save-save-1");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a queued save that is undone or forgotten is never sent", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const settings = { hindsight: hindsight.config };
+    const [engine] = BotMemory.memoryEngines(settings);
+    yield* attachOutboxStore(yield* makeOutboxStore());
+    const memory = BotMemory.make(settings, () => Effect.succeed(bot), {
+      background: () => Effect.void,
+    });
+    hindsight.setAvailable(false);
+    yield* memory.remember(threadId, "The spare key is with Marta.", "save-1");
+    yield* memory.remember(threadId, "The alarm code changed in May.");
+    yield* memory.remember(threadId, "Marta works on Fridays.");
+
+    yield* engine!.forget!({
+      saveId: "save-1",
+      bot: threadId,
+      memory: "own",
+      text: "The spare key is with Marta.",
+      hindsightBank: "acme",
+    });
+    yield* memory.forget(threadId, "The alarm code changed in May.", "wrong");
+    hindsight.setAvailable(true);
+    yield* TestClock.adjust("30 seconds");
+    yield* untilSent(hindsight, "Marta works on Fridays.");
+    expect(sentSaves(hindsight).map(({ content }) => content)).toEqual(["Marta works on Fridays."]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.live("still fails a save that Hindsight refuses, instead of queueing it", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+    hindsight.answers422.add("acme");
+    const error = yield* Effect.flip(memory.remember(threadId, "Acme pays on the 5th."));
+    expect(error.message).toBe("Hindsight is unavailable.");
+  }),
 );
 
 it.live("retires an older save in the same words, and not a newer or undoable one", () =>
