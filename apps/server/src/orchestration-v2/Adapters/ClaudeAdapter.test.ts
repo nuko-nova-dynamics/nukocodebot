@@ -11925,6 +11925,58 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  // nuko:
+  describe("a report that went to another provider as text", () => {
+    const SECOND = { taskId: "second-agent", toolUseId: "toolu_second_agent" };
+    const secondReport = F.taskNotification({ ...SECOND, summary: "SECOND_DONE" });
+    const twoAgents = Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Start two agents in the background.");
+      for (const task of [{ taskId: WAKE_TASK_ID, toolUseId: WAKE_TOOL_USE_ID }, SECOND]) {
+        yield* h.claude.emitAndWait(
+          F.taskStarted({
+            ...task,
+            description: WAKE_TASK_DESCRIPTION,
+            isBackgrounded: true,
+            taskType: "local_agent",
+          }),
+        );
+      }
+      yield* h.finishTurn("Started.");
+      yield* h.claude.emitAndWait(wakeNotification);
+      const first = yield* h.awaitContinuation(1);
+      yield* h.claude.emitAndWait(wakeTurnInit);
+      yield* h.claude.emitAndWait(wakeAssistant);
+      return { h, first };
+    });
+
+    it.effect(
+      "#309 is dropped once, so a report that ends before a second drop still goes out",
+      () =>
+        Effect.gen(function* () {
+          const { h, first } = yield* twoAgents;
+          yield* first.nukoLetGo!();
+          yield* h.claude.emitAndWait(secondReport);
+          yield* first.nukoLetGo!();
+          yield* h.claude.emitAndWait(wakeResult);
+          assert.include((yield* h.awaitContinuation(2)).detail, "SECOND_DONE");
+          assert.lengthOf(h.continuationRequests, 2);
+        }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("#309 holds a later report back until it is dropped, as after a usage limit", () =>
+      Effect.gen(function* () {
+        const { h, first } = yield* twoAgents;
+        yield* h.claude.emitAndWait(wakeResult);
+        yield* h.claude.emitAndWait(secondReport);
+        assert.lengthOf(h.continuationRequests, 1);
+        yield* first.nukoLetGo!();
+        assert.include((yield* h.awaitContinuation(2)).detail, "SECOND_DONE");
+        assert.lengthOf(h.continuationRequests, 2);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+  });
+
   it.effect.each([
     { marked: "never marked", unawaited: true },
     { marked: "marked as awaited", unawaited: undefined },
