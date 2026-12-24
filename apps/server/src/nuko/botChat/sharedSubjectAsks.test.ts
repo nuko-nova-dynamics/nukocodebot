@@ -359,6 +359,97 @@ it.effect("a named owner with they pronouns reads singular verbs after the name"
   }).pipe(Effect.scoped),
 );
 
+const pull = "https://github.com/acme/site/pull/12";
+const asksToMerge = { question: "Merge PR #12, the new booth page?", options };
+const answerOn = (chat: Chat, botThreadId: ThreadId, questionId: string) =>
+  chat.recordAnswer({ threadId: botThreadId, questionId, answer: { option: 0 }, source: "web" });
+
+it.effect("a second card for a pull request is refused under any name the Bot gives it", () =>
+  Effect.gen(function* () {
+    const chat = yield* chatOnServer;
+    const ask = asBot(home, acme, chat);
+    const first = cardOf(yield* ask(nukoBotAskAction({ ...asksToMerge, subject: pull })));
+    yield* answerOn(chat, acme, first);
+
+    const byNumber = yield* Effect.flip(
+      ask(nukoBotAskAction({ ...asksToMerge, subject: "pr-12-merge" })),
+    );
+    assert.include(byNumber.message, "pull request 12 without its repository");
+    for (const again of [
+      { question: `Confirm the merge of ${pull}?`, options, subject: "booth-page-go" },
+      { question: "Confirm the merge of acme/site#12?", options },
+      { question: "Confirm it?", options, subject: `merge ${pull}` },
+    ]) {
+      const refused = yield* ask(nukoBotAskAction(again));
+      assert.isUndefined("nukoChat" in refused ? refused.nukoChat : undefined);
+      assert.include(refused.next, `already answered this on your card (questionId ${first})`);
+      assert.include(refused.next, `asked ${JSON.stringify(asksToMerge.question)}`);
+      assert.include(refused.next, 'the answer was "Yes"');
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a different question about an answered pull request still reaches Alex", () =>
+  Effect.gen(function* () {
+    const chat = yield* chatOnServer;
+    const ask = asBot(home, acme, chat);
+    const first = cardOf(yield* ask(nukoBotAskAction({ ...asksToMerge, subject: pull })));
+    yield* answerOn(chat, acme, first);
+
+    const next = {
+      question: "The slow tests failed on #12. Drop the booth page, or fix it first?",
+      options: [{ label: "Drop it" }, { label: "Fix it first" }],
+      subject: pull,
+      overrideAlreadyHandled: true,
+    };
+    const second = cardOf(yield* ask(nukoBotAskAction(next)));
+    assert.notStrictEqual(second, first);
+    yield* answerOn(chat, acme, second);
+    const repeated = yield* ask(nukoBotAskAction(next));
+    assert.include(repeated.next, `(questionId ${second})`);
+    const sameAsFirst = yield* ask(
+      nukoBotAskAction({ ...asksToMerge, subject: pull, overrideAlreadyHandled: true }),
+    );
+    assert.include(sameAsFirst.next, `(questionId ${first})`);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a card about several pull requests, or a mail, keeps the subject its Bot gave", () =>
+  Effect.gen(function* () {
+    const chat = yield* chatOnServer;
+    const ask = asBot(home, acme, chat);
+    const keyOf = (result: object) =>
+      chat.delivery.find(cardOf(result)).pipe(Effect.map((card) => card?.subjectKey));
+    assert.strictEqual(
+      yield* keyOf(
+        yield* ask(
+          nukoBotAskAction({
+            question: "Merge acme/site#12 and acme/site#13?",
+            options,
+            subject: "booth-batch",
+          }),
+        ),
+      ),
+      "subject:booth-batch",
+    );
+    assert.strictEqual(
+      yield* keyOf(yield* ask(nukoBotAskAction({ question, options, subject: mailThread }))),
+      `subject:${mailThread}`,
+    );
+    const draft = {
+      kind: "message" as const,
+      to: "Dana",
+      body: `It is in ${pull}.`,
+    };
+    const drafted = yield* keyOf(
+      yield* ask(
+        nukoBotAskAction({ question: `Send this about ${pull}?`, options, subject: "wa-1", draft }),
+      ),
+    );
+    assert.match(drafted ?? "", /^subject:wa-1#draft-[0-9a-f]{16}$/u);
+  }).pipe(Effect.scoped),
+);
+
 // Sol round 1 on U5: Alex's answer about a mail held the draft reply to it for a day.
 it.effect("a draft about a mail gets its own card, which Bots sending the same draft share", () =>
   Effect.gen(function* () {
