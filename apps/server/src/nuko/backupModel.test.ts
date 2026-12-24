@@ -767,14 +767,57 @@ it.effect("moves the queue on once the backup's turn finishes", () =>
     const failed = yield* end("failed", "provider_error", active.id);
     yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
     const queuedId = MessageId.make(`queued:${threadId}`);
-    const queueHeld = state.pipe(
-      Effect.map(({ runs }) => runs.find((run) => run.userMessageId === queuedId)?.queueHeld),
+    const queued = state.pipe(
+      Effect.map(({ runs }) => runs.find((run) => run.userMessageId === queuedId)?.status),
     );
-    assert.isTrue(yield* queueHeld);
+    assert.strictEqual(yield* queued, "queued");
     const retry = (yield* state).runs.find((run) => run.manualContinuationOfRunId === failed.id)!;
     yield* end("completed", "provider_error", retry.id);
     yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
-    assert.notStrictEqual(yield* queueHeld, true);
+    assert.notStrictEqual(yield* queued, "queued");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("runs what Alex wrote next when the backup cannot take the failed turn", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, threadId, end, state } = yield* setup(
+      "thread:backup-declines",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+          refreshInstance: () => Effect.succeed([]),
+          streamChanges: Stream.empty,
+        }),
+      ),
+    );
+    const write = (
+      name: string,
+      by: "user" | "agent",
+      type: "defer_start" | "queue_after_active",
+    ) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(name),
+        threadId,
+        messageId: MessageId.make(name),
+        text: name,
+        attachments: [],
+        dispatchMode: { type },
+        createdBy: by,
+        creationSource: by === "user" ? "web" : "server",
+      });
+    const runOf = (name: string) =>
+      state.pipe(Effect.map(({ runs }) => runs.find((run) => run.userMessageId === name)!));
+    yield* write("wake", "agent", "defer_start");
+    yield* write("from-a-bot", "agent", "queue_after_active");
+    yield* write("from-alex", "user", "queue_after_active");
+    const failed = yield* end("failed", "transport_error", (yield* runOf("wake")).id);
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    assert.notStrictEqual((yield* runOf("from-alex")).status, "queued");
+    assert.deepInclude(yield* runOf("from-a-bot"), { status: "queued", queueHeld: true });
   }).pipe(Effect.provide(layerTest)),
 );
 

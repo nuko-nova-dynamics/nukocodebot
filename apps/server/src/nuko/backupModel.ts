@@ -36,6 +36,7 @@ import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
 import { nukoAnswersHeldByStop } from "./botChat/stopHeld.ts";
 import { nukoCopyBotTurn } from "./botTurnNote.ts";
 import { nukoHeldElsewhere } from "./heldReports.ts";
+import { nukoOwnersNextRun } from "./ownerRunsNext.ts";
 import { nukoHadSafetyStop } from "./safetyStop.ts";
 
 const latestCheck = (providers: ReadonlyArray<ServerProvider>) =>
@@ -159,6 +160,19 @@ const nukoBackupMessageId = (runId: string) => MessageId.make(`${BACKUP_MESSAGE_
 export const nukoIsBackupMessage = (messageId: string) =>
   messageId.startsWith(BACKUP_MESSAGE_PREFIX);
 
+/**
+ * Whether the Bot's backup could continue this failed turn, before any provider check. Once: the
+ * backup's own continuation is never retried, whatever the setting says now.
+ */
+export const nukoBackupMayTake = (
+  thread: Parameters<typeof nukoIsBot<NukoChainConfig>>[0],
+  run: Pick<OrchestrationV2Run, "userMessageId" | "modelSelection">,
+) =>
+  nukoIsBot<NukoChainConfig>(thread) &&
+  thread.botConfig.backupModel !== undefined &&
+  !nukoIsBackupMessage(run.userMessageId) &&
+  !modelSelectionsEqual(run.modelSelection, thread.botConfig.backupModel);
+
 /** The command id of the backup's retry of `runId`, so a replayed settle retries once. */
 const nukoBackupRetryCommandId = (runId: string) => CommandId.make(`nuko-backup:${runId}`);
 
@@ -226,9 +240,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     );
     const run = runs.find((candidate) => candidate.id === runId);
     if (run === undefined || run.status !== "failed") return;
-    // Once: the backup's own continuation is never retried, whatever the setting says now.
-    if (run.userMessageId.startsWith(BACKUP_MESSAGE_PREFIX)) return;
-    if (modelSelectionsEqual(run.modelSelection, backup)) return;
+    if (!nukoBackupMayTake(thread, run)) return;
     const threadHasLeftThisAgent = nukoHeldElsewhere(thread, run.nukoHolder) !== undefined;
     if (threadHasLeftThisAgent) return;
     const failure = latestRootProviderFailure(run, turnItems);
@@ -287,6 +299,51 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       runId,
       trouble,
     });
+  });
+
+  const startWhatTheOwnerWroteUnlessTheBackupRuns = Effect.fn("Nuko.startWhatTheOwnerWrote")(
+    function* (threadId: ThreadId) {
+      const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+        includeLatestExecutedRun: true,
+      });
+      const failed = latestExecutedRun(runs);
+      if (failed?.status !== "failed") return;
+      const thread = yield* projections.findThread(threadId);
+      if (thread === null || !nukoBackupMayTake(thread, failed)) return;
+      const waitingForThatProvider = runs.filter(
+        (run) => run.status === "queued" && run.providerInstanceId === failed.providerInstanceId,
+      );
+      if (waitingForThatProvider.length === 0) return;
+      const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+        messageIds: waitingForThatProvider.map((run) => run.userMessageId),
+      });
+      const next = nukoOwnersNextRun({ thread, runs: waitingForThatProvider, messages });
+      if (next === undefined) return;
+      yield* dispatch({
+        type: "queued-run.start",
+        commandId: CommandId.make(`nuko-owner-next:${failed.id}:${next.id}`),
+        threadId,
+        runId: next.id,
+      });
+    },
+  );
+
+  const afterFailure = (threadId: ThreadId, runId: OrchestrationV2Run["id"]) =>
+    retryOnBackup(threadId, runId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logInfo("A Bot's backup model step did not apply.", { threadId, cause }),
+      ),
+      Effect.andThen(startWhatTheOwnerWroteUnlessTheBackupRuns(threadId)),
+    );
+
+  const afterRequeue = Effect.fn("Nuko.afterRequeue")(function* (threadId: ThreadId) {
+    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+      runStatuses: ["preparing", "starting", "running", "waiting"],
+      includeLatestExecutedRun: true,
+    });
+    const latest = latestExecutedRun(runs);
+    if (latest?.status === "failed") yield* afterFailure(threadId, latest.id);
   });
 
   /** Takes a Bot on its backup back to its main model when that can answer; true if it did. */
@@ -400,7 +457,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     const threadId = event.threadId;
     return (
       event.outcome === "failed"
-        ? retryOnBackup(threadId, event.runId)
+        ? afterFailure(threadId, event.runId)
         : // Before the slow provider check, so a Stop pressed after it is not undone.
           (event.outcome === "completed"
             ? resumeAfterBackup(threadId, event.runId)
@@ -416,15 +473,21 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
   };
 
   // A turn whose provider failed before it started, such as a session that could not open, never
-  // settles as a milestone, so its failure is read from the run itself.
-
-  const onDomainEvent = (event: OrchestrationV2DomainEvent) =>
-    event.type !== "run.updated" ||
-    event.payload.status !== "failed" ||
-    event.payload.startedAt !== null ||
-    event.payload.completedAt === null
+  // settles as a milestone, so its failure is read from the run itself. A message the failed turn
+  // never read can reach the queue only after the backup declined that turn.
+  const onDomainEvent = (event: OrchestrationV2DomainEvent) => {
+    const step =
+      event.type === "run.updated" &&
+      event.payload.status === "failed" &&
+      event.payload.startedAt === null &&
+      event.payload.completedAt !== null
+        ? afterFailure(event.threadId, event.payload.id)
+        : event.type === "run.created" && event.payload.status === "queued"
+          ? afterRequeue(event.threadId)
+          : undefined;
+    return step === undefined
       ? Effect.undefined
-      : retryOnBackup(event.threadId, event.payload.id).pipe(
+      : step.pipe(
           backupSteps.withPermits(1),
           Effect.catchCause((cause) =>
             Effect.logInfo("A Bot's backup model step did not apply.", {
@@ -434,6 +497,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
           ),
           Effect.forkDetach,
         );
+  };
 
   /** Bots on their backup go back as soon as a provider check shows their main model can answer. */
   const follow = Option.match(registry, {

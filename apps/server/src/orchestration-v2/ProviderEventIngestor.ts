@@ -47,6 +47,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
+import { nukoRunsNextHoweverTheTurnEnds } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { nukoWithoutBotImageBytes } from "../nuko/fileRead/storedImage.ts"; // nuko:
 import { nukoSettleSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { capToolItemForStorage } from "./toolItemStorage.ts";
@@ -879,7 +880,16 @@ export const layer: Layer.Layer<
                 input.event.status,
                 input.event.unconfirmedCleanup === true,
               ); // nuko:
-              if (item.status === input.event.status) {
+              const status =
+                input.event.status === "cancelled" &&
+                item.type === "user_message" &&
+                nukoRunsNextHoweverTheTurnEnds(
+                  yield* projections.findThread(input.event.threadId),
+                  item,
+                )
+                  ? "pending"
+                  : input.event.status; // nuko:
+              if (item.status === status) {
                 return [];
               }
               const occurredAt = yield* DateTime.now;
@@ -889,8 +899,8 @@ export const layer: Layer.Layer<
                   threadId: item.threadId,
                   payload: {
                     ...item,
-                    status: input.event.status,
-                    completedAt: input.event.status === "pending" ? null : occurredAt,
+                    status,
+                    completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },
                   runId: item.runId,
