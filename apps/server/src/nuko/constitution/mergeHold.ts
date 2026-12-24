@@ -185,12 +185,9 @@ const standingInTurn = Effect.fn("NukoMergeHold.standingInTurn")(function* (
     readonly sql: SqlClient.SqlClient;
     readonly works: ReadonlyArray<HeldWork>;
     readonly work: HeldWork | undefined;
-    readonly approvedAtMs: number | undefined;
   },
   hold: LineageHold,
 ): Effect.fn.Return<StandingHold | null> {
-  const approved = (atMs: number) => input.approvedAtMs !== undefined && input.approvedAtMs > atMs;
-  if (approved(hold.grantedAtMs)) return null;
   const unread: StandingHold = { grantedAtMs: hold.grantedAtMs };
   const turn = yield* readHoldTurn(input.threads, hold).pipe(
     Effect.catchCause(() => Effect.undefined),
@@ -227,10 +224,7 @@ const standingInTurn = Effect.fn("NukoMergeHold.standingInTurn")(function* (
     wordsOf(work.title).size > 0 &&
     !mayMean(message, work);
   const standing = messages.find(
-    (message) =>
-      !(turn.wholeTurn && approved(message.atMs)) &&
-      !meansOtherWork(message) &&
-      !answersOtherCard(message),
+    (message) => !meansOtherWork(message) && !answersOtherCard(message),
   );
   if (standing === undefined) return null;
   const { atMs } = standing;

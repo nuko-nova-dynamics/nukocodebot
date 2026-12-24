@@ -196,7 +196,6 @@ export class OpenWork extends Context.Service<
       readonly environmentId?: EnvironmentId | undefined;
       readonly pullRequestUrl?: string | undefined;
       readonly pullRequestTitle?: string | undefined;
-      readonly approvedAtMs?: number | undefined;
       readonly includeAllBots?: boolean | undefined;
     }) => Effect.Effect<{
       readonly source: "pr_binding" | "stale_binding" | "worker" | "mismatch" | "not_found";
@@ -208,7 +207,6 @@ export class OpenWork extends Context.Service<
       readonly threadId?: ThreadId | undefined;
       readonly pullRequestUrl?: string | undefined;
       readonly pullRequestTitle?: string | undefined;
-      readonly approvedAtMs?: number | undefined;
     }) => Effect.Effect<StandingHold | null>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
@@ -1560,7 +1558,6 @@ const make = Effect.gen(function* () {
     about: {
       readonly pullRequestUrl?: string | undefined;
       readonly pullRequestTitle?: string | undefined;
-      readonly approvedAtMs?: number | undefined;
     },
   ) {
     const newest = holds.toSorted((left, right) => right.grantedAtMs - left.grantedAtMs)[0];
@@ -1585,7 +1582,6 @@ const make = Effect.gen(function* () {
                     ? work.pullRequestUrls
                     : [...work.pullRequestUrls, about.pullRequestUrl],
               },
-        approvedAtMs: about.approvedAtMs,
       });
     }).pipe(Effect.catchCause(() => Effect.succeed(unread)));
   });

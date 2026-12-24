@@ -8,16 +8,7 @@ import { OpenWork } from "../../openWork/OpenWorkService.ts";
 import { provideSql } from "../../openWork/OpenWorkService.testkit.ts";
 import { swapNukoOwner } from "../../owner.ts";
 import { TEST_OWNER } from "../../testOwner.ts";
-import {
-  checkout,
-  chief,
-  harbor,
-  makeHoldWorld,
-  menu,
-  pm,
-  studio,
-  withHoldStore,
-} from "./mergeHold.testkit.ts";
+import { checkout, harbor, makeHoldWorld, menu, pm, withHoldStore } from "./mergeHold.testkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
@@ -58,6 +49,8 @@ it.effect("#281 a hold about a new design leaves the worker that was already und
             const unrelated = yield* world.check(checkout);
             assert.deepStrictEqual(unrelated.reasons, [], `${starter}, ${turn} the turn`);
             assert.isTrue(unrelated.autoMerge);
+            const donations = yield* world.check(checkout, "convex/giving/donations.ts");
+            assert.isFalse(donations.autoMerge);
             const held = yield* world.check(menu);
             assert.strictEqual(held.grantStatus, "withheld");
             assert.deepStrictEqual(held.reasons, [
@@ -242,46 +235,18 @@ it.effect("#281 a later hold about other work does not replace an earlier one", 
 );
 
 // Regression for #281
-it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () =>
+it.effect("#281 a Bot's yes never lifts a hold, and the owner's own newer yes does", () =>
   story((world) =>
     Effect.gen(function* () {
-      const yes = "The menu design looks great. Ship it.";
-      const early = yield* world.says("owner", studio, "studio-1", yes, pm(4, 30));
       yield* world.says("owner", harbor, "turn-2", MENU_FIRST, pm(4, 45));
-      const tied = yield* world.says("owner", studio, "studio-2", yes, pm(4, 45));
       yield* world.messages(menu, "Cafe menu design", pm(4, 47));
-      const fromBot = yield* world.says("bot", studio, "studio-3", yes, pm(6));
-      const unclear = yield* world.says("owner", studio, "studio-4", "Looks good.", pm(6, 1));
-      const approved = yield* world.says("owner", studio, "studio-5", yes, pm(6, 30));
+      yield* world.says("bot", harbor, "turn-3", "Yes, merge it.", pm(5));
+      yield* world.messages(menu, "Cafe menu design", pm(5, 1));
+      assert.strictEqual((yield* world.check(menu)).grantStatus, "withheld");
+      yield* world.says("owner", harbor, "turn-4", "Yes, merge it.", pm(6));
+      yield* world.messages(menu, "Cafe menu design", pm(6, 1));
       yield* world.endTurn;
-      const lift = (messageId: typeof approved, by = chief, path?: string) =>
-        world.check(menu, {
-          by,
-          approval: { botThreadId: studio, messageId },
-          ...(path === undefined ? {} : { path }),
-        });
-      for (const [messageId, why] of [
-        [early, "does not lift it"],
-        [tied, "does not lift it"],
-        [fromBot, "Alex did not write the message"],
-        [unclear, "is not a clear yes on its own"],
-      ] as const) {
-        const refused = yield* lift(messageId);
-        assert.strictEqual(refused.grantStatus, "withheld", why);
-        assert.include(refused.reasons.join(" "), why);
-      }
-      const notChief = yield* lift(approved, harbor);
-      assert.strictEqual(notChief.grantStatus, "withheld");
-      assert.include(notChief.reasons.join(" "), "Only the chief of staff");
-
-      const lifted = yield* lift(approved);
-      assert.deepStrictEqual(lifted.reasons, []);
-      assert.isTrue(lifted.autoMerge);
-      for (const path of ["convex/giving/donations.ts", "apps/server/src/auth/session.ts"]) {
-        const kept = yield* lift(approved, chief, path);
-        assert.isFalse(kept.autoMerge, path);
-        assert.include(kept.reasons.join(" "), "It touches");
-      }
+      assert.deepStrictEqual((yield* world.check(menu)).reasons, []);
     }),
   ),
 );

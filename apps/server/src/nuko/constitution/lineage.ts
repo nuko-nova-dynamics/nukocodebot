@@ -254,11 +254,6 @@ const sentencesWhere = (
   return (found.length === 0 ? [text] : found).map((sentence) => sentence.trim());
 };
 
-const withoutOptionLetters = (replyText: string, pickedOptions: ReadonlyArray<string>): string =>
-  pickedOptions.length > 0
-    ? replyText.replace(/^[A-F](?:\s*,\s*[A-F])*(?:\r?\n|$)/u, "").trim()
-    : replyText;
-
 export const evaluateSingleOwnerMessage = (
   rawOwner: string,
 ): {
@@ -270,7 +265,10 @@ export const evaluateSingleOwnerMessage = (
   const { isCardAnswer, quotedQuestion, pickedOptions, replyText } = splitCardAnswer(rawOwner);
   // Strip only the standalone option-letter line ("A" or "B, C") emitted when options were picked;
   // never strip leading letters from free-text replies like "Don't merge it".
-  const typedReply = withoutOptionLetters(replyText, pickedOptions);
+  const typedReply =
+    isCardAnswer && pickedOptions.length > 0
+      ? replyText.replace(/^[A-F](?:\s*,\s*[A-F])*(?:\r?\n|$)/u, "").trim()
+      : replyText;
   const pickedJoined = pickedOptions.join("\n");
   const declinedPicked = pickedOptions.some((opt) => NEGATIVE_CHOICE_RE.test(opt));
   const declinedTyped = isCardAnswer && typedReply !== "" && NEGATIVE_CHOICE_RE.test(typedReply);
@@ -349,30 +347,6 @@ export const evaluateSingleOwnerMessage = (
 /** Returns true when an owner message or card reply withholds automatic merging. */
 export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
-
-const SAYS_NO_OR_WAIT_RE = /\b(?:no|not|never|\w+n't|wait|hold|pause|stop|cancel)\b/iu;
-
-const CLEAR_YES_RE =
-  /^(?:(?:yes|yep|yeah|ok(?:ay)?|sure|great|perfect|please|now|you\s+can|go\s+ahead\s+and)[,\s]+)*(?:yes|yep|yeah|approved?|i\s+approve(?:\s+(?:it|this))?|go\s+ahead|do\s+it|(?:merge|ship)\s+(?:it|this|them)|lift\s+(?:the|that|this|my)\s+hold(?:,?\s+and\s+(?:merge|ship)\s+(?:it|this|them))?)(?:\s+(?:now|please))?[.!]*$/iu;
-
-export const ownerMessageClearlyApproves = (text: string): boolean => {
-  const { pickedOptions, replyText } = splitCardAnswer(text.trim());
-  const typed = withoutOptionLetters(replyText, pickedOptions);
-  const isClearYes = (sentence: string) => CLEAR_YES_RE.test(sentence.trim());
-  const sentences = typed === "" ? [] : typed.split(/(?<=[.!?])\s+/u);
-  const last = sentences.at(-1) ?? pickedOptions.at(-1);
-  return (
-    last !== undefined &&
-    isClearYes(last) &&
-    pickedOptions.every(isClearYes) &&
-    !ownerMessageWithholdsMerge(text) &&
-    !sentences.some(
-      (sentence) =>
-        !isClearYes(sentence) &&
-        (NEGATIVE_CHOICE_RE.test(sentence) || SAYS_NO_OR_WAIT_RE.test(sentence)),
-    )
-  );
-};
 
 /**
  * Derives a server-attested task merge grant from a Bot turn that the owner started (typed messages

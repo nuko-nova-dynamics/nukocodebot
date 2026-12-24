@@ -27,8 +27,6 @@ import { nukoBotMergeCheckAction } from "../../pullRequests/tools.ts";
 import { answers, input, withGh } from "../../pullRequests/tools.testkit.ts";
 
 export const harbor = ThreadId.make("bot-harbor");
-export const studio = ThreadId.make("bot-studio");
-export const chief = ThreadId.make("bot-chief");
 export const checkout = ThreadId.make("worker-checkout");
 export const menu = ThreadId.make("worker-menu");
 
@@ -58,11 +56,7 @@ const shellOf = (id: ThreadId, title: string, botConfig: object | null) => ({
 });
 
 export const makeHoldWorld = () => {
-  const shells = new Map([
-    [harbor, shellOf(harbor, "Harbor", { enabled: true })],
-    [studio, shellOf(studio, "Studio", { enabled: true })],
-    [chief, shellOf(chief, "Chief", { enabled: true, chief: true })],
-  ]);
+  const shells = new Map([[harbor, shellOf(harbor, "Harbor", { enabled: true })]]);
   const said: Array<Said> = [];
   const runsOf = (threadId: ThreadId) =>
     [...new Set(said.filter((one) => one.threadId === threadId).map(({ runId }) => runId))].map(
@@ -76,14 +70,6 @@ export const makeHoldWorld = () => {
     );
   const threads = {
     getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
-    getMessagesById: (threadId: ThreadId, ids: ReadonlyArray<MessageId>) =>
-      Effect.succeed(
-        new Map(
-          said
-            .filter((one) => one.threadId === threadId && ids.includes(one.id))
-            .map((one) => [one.id, one]),
-        ),
-      ),
     getThreadRecords: (
       threadId: ThreadId,
       _fields: unknown,
@@ -189,25 +175,14 @@ export const makeHoldWorld = () => {
     } as unknown as OrchestrationV2DomainEvent);
   }, asBot(harbor));
 
-  const check = (
-    worker: ThreadId,
-    options: {
-      readonly by?: ThreadId;
-      readonly path?: string;
-      readonly approval?: { readonly botThreadId: ThreadId; readonly messageId: MessageId };
-    } = {},
-  ) =>
-    nukoBotMergeCheckAction({
-      ...input,
-      workerThreadId: worker,
-      ...(options.approval === undefined ? {} : { ownerApproval: options.approval }),
-    }).pipe(
-      withGh(answers(options.path ?? "apps/web/src/components/Footer.tsx")).provide,
-      asBot(options.by ?? harbor),
+  const check = (worker: ThreadId, path = "apps/web/src/components/Footer.tsx") =>
+    nukoBotMergeCheckAction({ ...input, workerThreadId: worker }).pipe(
+      withGh(answers(path)).provide,
+      asBot(harbor),
     );
 
   const endTurn = Effect.sync(() => {
-    for (const bot of [harbor, studio, chief]) shells.get(bot)!.activeRunId = null;
+    shells.get(harbor)!.activeRunId = null;
   });
 
   const play = <A, E>(

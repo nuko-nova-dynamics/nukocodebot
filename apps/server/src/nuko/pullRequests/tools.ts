@@ -1,12 +1,10 @@
 import {
   EnvironmentId,
-  MessageId,
   nukoIsBot,
   OrchestratorMcpFailure,
   PullRequestMergeMethod,
   ThreadId,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -17,11 +15,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import {
-  holdsOfGrant,
-  type LineageTaskGrant,
-  ownerMessageClearlyApproves,
-} from "../constitution/lineage.ts";
+import { holdsOfGrant, type LineageTaskGrant } from "../constitution/lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import type { StandingHold } from "../constitution/mergeHold.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
@@ -30,7 +24,6 @@ import { openPullRequests, pullRequestFacts } from "./github.ts";
 import { type MergeTaskGrant, nukoMergeGate } from "./mergeGate.ts";
 import { mergeRecheck } from "./recheck.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
-import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 
 const dependencies = [McpInvocationContext.McpInvocationContext, BotService.BotService];
 
@@ -91,15 +84,6 @@ const MergeCheckParameters = Schema.Struct({
   }),
   environmentId: Schema.optional(EnvironmentId).annotate({
     description: "That worker's linked machine environmentId, when it ran on another machine.",
-  }),
-  ownerApproval: Schema.optional(
-    Schema.Struct({
-      botThreadId: ThreadId.annotate({ description: "The Bot chat {{owner}} wrote it in." }),
-      messageId: MessageId,
-    }),
-  ).annotate({
-    description:
-      "Chief of staff only, to lift a hold: {{owner's}} own message that approves this same work, written after the hold in any Bot's chat (messageId from t3_thread_read). Its last sentence must be a clear yes, such as 'Ship it.' Never a Bot's message.",
   }),
   bugFix: Schema.optional(
     Schema.Struct({
@@ -249,11 +233,6 @@ const unreadable = () =>
     "Nothing was checked, so do not merge it and do not ask {{owner}} to approve the merge yet. Check the link and the GitHub sign-in, then run this check again. If GitHub still cannot be read, tell {{owner}} that with the proof.",
   );
 
-const approvedElsewhere = () =>
-  renderOwnerText(
-    " If {{owner}} already approved this same work after the hold, in any Bot's chat, the chief of staff can lift it: run this check with ownerApproval pointing to that message.",
-  );
-
 const fixFirst = () =>
   renderOwnerText(
     "Do not ask {{owner}} yet. Fix everything in toFix, or have the worker fix it, then run this check again: only what is left after that can need {{their}} Yes / No. If something in toFix cannot be fixed, tell {{owner}} what blocks it.",
@@ -294,40 +273,9 @@ const isCallerChief = Effect.fn("Nuko.isMergeCheckCallerChief")(function* (
   );
 });
 
-const readOwnerApproval = Effect.fn("Nuko.readOwnerApproval")(function* (
-  pointer: NonNullable<(typeof MergeCheckParameters.Type)["ownerApproval"]>,
-  callerIsChief: boolean,
-): Effect.fn.Return<{ readonly atMs: number } | { readonly refused: string }> {
-  if (!callerIsChief) return { refused: "Only the chief of staff can lift a hold." };
-  const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
-  const unread = { refused: "The approval message could not be read, so the hold stays." };
-  if (Option.isNone(threads)) return unread;
-  const { botThreadId, messageId } = pointer;
-  return yield* Effect.gen(function* () {
-    const shell = yield* threads.value.getThreadShell(botThreadId);
-    const message = (yield* threads.value.getMessagesById(botThreadId, [messageId])).get(messageId);
-    if (!nukoIsBot(shell) || message === undefined || message.threadId !== botThreadId)
-      return unread;
-    if (message.role !== "user" || !nukoIsOwnerMessage(message))
-      return {
-        refused: renderOwnerText(
-          "{{Owner}} did not write the message ownerApproval points to, so the hold stays.",
-        ),
-      };
-    if (!ownerMessageClearlyApproves(message.text))
-      return {
-        refused: renderOwnerText(
-          "The message ownerApproval points to is not a clear yes on its own: its last sentence must be one, such as 'Ship it.', and nothing in it may say no or wait. The hold stays. Ask {{owner}} one Yes / No question about this merge.",
-        ),
-      };
-    return { atMs: DateTime.toEpochMillis(message.createdAt) };
-  }).pipe(Effect.catchCause(() => Effect.succeed(unread)));
-});
-
 const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (input: {
   readonly pullRequestUrl: string;
   readonly pullRequestTitle?: string | undefined;
-  readonly approvedAtMs?: number | undefined;
   readonly workerThreadId?: ThreadId | undefined;
   readonly environmentId?: EnvironmentId | undefined;
   readonly callerIsChief: boolean;
@@ -349,7 +297,6 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
           threadId,
           pullRequestUrl: input.pullRequestUrl,
           pullRequestTitle: input.pullRequestTitle,
-          approvedAtMs: input.approvedAtMs,
         }) ?? Effect.succeed({ grantedAtMs: grant.grantedAtMs }));
 
   // 1. Active Bot turn started by the owner: a hold wins unless it clearly means other held work.
@@ -371,7 +318,6 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
           environmentId: input.environmentId,
           pullRequestUrl: input.pullRequestUrl,
           pullRequestTitle: input.pullRequestTitle,
-          approvedAtMs: input.approvedAtMs,
           ...(input.callerIsChief ? { includeAllBots: true } : {}),
         })
       : null;
@@ -451,14 +397,11 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
         const hold = yield* standingHold(tg, input.workerThreadId);
         if (hold !== null) {
           bundleGrant = { kind: "withheld", ...hold };
-        } else if (
-          bundle.payload.rootBotThreadId === callerId &&
-          (!tg.mergeWithheld || input.approvedAtMs !== undefined)
-        ) {
+        } else if (bundle.payload.rootBotThreadId === callerId && !tg.mergeWithheld) {
           bundleGrant = {
             kind: "owner",
             allowedBaseBranches: tg.allowedBaseBranches,
-            ...(tg.mergeWithheld ? {} : { grantedAtMs: tg.grantedAtMs }),
+            grantedAtMs: tg.grantedAtMs,
           };
         }
       }
@@ -594,16 +537,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   // Resolve chief status and task grants AFTER reading GitHub so any hold signed while reading
   // PR facts is visible when evaluating the merge gate.
   const callerIsChief = yield* isCallerChief(callerId);
-  const approval =
-    input.ownerApproval === undefined
-      ? undefined
-      : yield* readOwnerApproval(input.ownerApproval, callerIsChief);
-  const about = {
-    pullRequestTitle: read._tag === "Success" ? read.success.title : undefined,
-    approvedAtMs: approval !== undefined && "atMs" in approval ? approval.atMs : undefined,
-  };
+  const pullRequestTitle = read._tag === "Success" ? read.success.title : undefined;
   let taskGrant = yield* resolveTaskGrant({
-    ...about,
+    pullRequestTitle,
     pullRequestUrl: input.pullRequestUrl,
     workerThreadId: input.workerThreadId,
     environmentId: input.environmentId,
@@ -626,7 +562,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     normalizePrUrlKey(facts.url) !== normalizePrUrlKey(input.pullRequestUrl)
   ) {
     const canonical = yield* resolveTaskGrant({
-      ...about,
+      pullRequestTitle,
       pullRequestUrl: facts.url,
       workerThreadId: input.workerThreadId,
       environmentId: input.environmentId,
@@ -656,14 +592,6 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     ...(input.verifiedFlake === undefined ? {} : { verifiedFlake: input.verifiedFlake }),
     ...(taskGrant === undefined ? {} : { taskGrant }),
   });
-  const stillHeld =
-    taskGrant?.kind !== "withheld" || approval === undefined
-      ? undefined
-      : "refused" in approval
-        ? approval.refused
-        : renderOwnerText(
-            "{{Owner}} wrote the message ownerApproval points to before this hold, or at the same moment, so it does not lift it.",
-          );
   return {
     pullRequest: {
       url: facts.url || input.pullRequestUrl,
@@ -674,9 +602,8 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     },
     autoMerge: gate.autoMerge,
     grantStatus,
-    reasons: [...gate.reasons, bugFixGrant.reason, stillHeld].filter(
-      (reason) => reason !== undefined,
-    ),
+    reasons:
+      bugFixGrant.reason === undefined ? gate.reasons : [...gate.reasons, bugFixGrant.reason],
     ...(gate.toFix === undefined ? {} : { toFix: gate.toFix }),
     proof: input.proof,
     next: gate.autoMerge
@@ -695,7 +622,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
         )
       : gate.toFix !== undefined
         ? fixFirst()
-        : `${waitsForOwner()}${taskGrant?.kind === "withheld" && approval === undefined ? approvedElsewhere() : ""}`,
+        : waitsForOwner(),
   };
 });
 

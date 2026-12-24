@@ -4787,22 +4787,6 @@ Check the login screen.
         "type": "string",
         "description": "That worker's linked machine environmentId, when it ran on another machine."
       },
-      "ownerApproval": {
-        "type": "object",
-        "properties": {
-          "botThreadId": {
-            "type": "string"
-          },
-          "messageId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "botThreadId",
-          "messageId"
-        ],
-        "description": "Chief of staff only, to lift a hold: Alex's own message that approves this same work, written after the hold in any Bot's chat (messageId from t3_thread_read). Its last sentence must be a clear yes, such as 'Ship it.' Never a Bot's message."
-      },
       "bugFix": {
         "type": "object",
         "properties": {
