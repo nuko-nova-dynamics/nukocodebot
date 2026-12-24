@@ -12,6 +12,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
 import { sentMessageFromToolItem, sentUrgentFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -73,7 +74,10 @@ interface ShownText {
   readonly text: string;
   readonly at: number;
   readonly startedAt?: number | undefined;
+  readonly fullAnswer?: string | undefined;
 }
+
+export const nukoAlertTextOf = (reply: ShownText): string => reply.fullAnswer ?? reply.text;
 
 /**
  * What the chat showed the owner last from one run, the same way the Bot's chat picks its rows: what
@@ -94,8 +98,8 @@ export function nukoShownText(input: {
     undefined,
   );
   if (reply === undefined) return sent?.text;
-  if (sent === undefined) return reply.text;
-  return sent.at > reply.at ? sent.text : reply.text;
+  if (sent === undefined) return nukoAlertTextOf(reply);
+  return sent.at > reply.at ? sent.text : nukoAlertTextOf(reply);
 }
 
 type RunUserOwnershipInput = Pick<
@@ -216,7 +220,12 @@ function nukoRunHumanRepliesFromTurnItems(
   let gaveLabelledAnswer = false;
   let labelledAnswer: ShownText | undefined;
   let textWithoutWorkAfter: ShownText | undefined;
+  let lastText:
+    | { reply: ShownText; thenNoted: boolean; fuller: ReadonlyArray<ShownText> }
+    | undefined;
+  const showFullerTexts = () => lastText?.fuller.forEach((text) => answered.add(text));
   for (const [index, item] of items.entries()) {
+    if (item.type === "user_message" || isWrittenByOwner(item)) showFullerTexts();
     if (isWrittenByOwner(item, isBotChatReplyInput)) {
       answered.add(textWithoutWorkAfter).add(labelledAnswer);
       if (finalAnswerOnly) {
@@ -239,6 +248,8 @@ function nukoRunHumanRepliesFromTurnItems(
           : undefined;
       if (text !== undefined) sentSinceHeWrote.add(plainText(text));
       textWithoutWorkAfter = undefined;
+      if (!nukoIsBookkeeping(item)) lastText = undefined;
+      else if (lastText !== undefined) lastText.thenNoted = true;
       if (finalAnswerOnly && !labelled) finalAnswer = undefined;
       if (sentSinceHeWrote.size > 0 && answerIsCommentary) {
         answer = answerBeforeJoin;
@@ -253,10 +264,13 @@ function nukoRunHumanRepliesFromTurnItems(
         ? (options.messageTextById?.get(item.messageId) ?? item.text)
         : item.text;
     if (text.trim() === "" || sentSinceHeWrote.has(plainText(text))) continue;
+    const isFuller = lastText?.thenNoted === true && lastText.reply.text.length > text.length;
+    const fuller = isFuller && lastText !== undefined ? [...lastText.fuller, lastText.reply] : [];
     const reply = {
       id: item.messageId,
       text,
       at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
+      ...(fuller[0] === undefined ? {} : { fullAnswer: fuller[0].text }),
     };
     texts.push(reply);
     if (finalAnswerOnly) {
@@ -271,8 +285,10 @@ function nukoRunHumanRepliesFromTurnItems(
     if (gaveLabelledAnswer && !isLabelledAnswer) continue;
     gaveLabelledAnswer = isLabelledAnswer;
     answer = reply;
+    if (answersSomeone) lastText = { reply, thenNoted: false, fuller };
     answerIsCommentary = item.phase === "commentary";
   }
+  showFullerTexts();
   if (finalAnswerOnly) answer = finalAnswer;
   else if (answerIsCommentary && !options.completed) answer = undefined;
   return texts.filter((text) => text === answer || answered.has(text));

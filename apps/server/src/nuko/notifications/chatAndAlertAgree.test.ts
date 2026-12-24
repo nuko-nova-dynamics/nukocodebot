@@ -9,6 +9,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -32,7 +33,17 @@ type TurnItemOf<T extends OrchestrationV2TurnItem["type"]> = Extract<
 >;
 type Shown = TurnItemOf<"user_message" | "assistant_message" | "dynamic_tool" | "notification">;
 type Start = "owner" | "another bot" | "continuation" | "final only" | "private" | "result joined";
-type Step = "news" | "final" | "comment" | "plain" | "repeat" | "tool" | "send" | "owner" | "relay";
+type Step =
+  | "news"
+  | "note"
+  | "final"
+  | "comment"
+  | "plain"
+  | "repeat"
+  | "tool"
+  | "send"
+  | "owner"
+  | "relay";
 
 const STARTS: ReadonlyArray<Start> = [
   "owner",
@@ -51,8 +62,9 @@ const LABELLED: ReadonlyArray<Step> = [
   "owner",
   "relay",
   "news",
+  "note",
 ];
-const UNLABELLED: ReadonlyArray<Step> = ["plain", "tool", "send", "owner", "relay", "news"];
+const UNLABELLED: ReadonlyArray<Step> = ["plain", "tool", "send", "owner", "relay", "news", "note"];
 const LONGEST_TURN = 4;
 
 const runId = RunId.make("run:1");
@@ -125,6 +137,13 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
           toolName: "mcp__t3-code__t3_thread_read",
           output: {},
         };
+      case "note":
+        return {
+          ...base(ordinal),
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__t3_bot_note_write",
+          output: {},
+        };
       case "send":
         lastSent = `sent ${ordinal}`;
         return {
@@ -138,9 +157,9 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
       case "final":
         return text(ordinal, `text ${ordinal}`, "final_answer");
       case "comment":
-        return text(ordinal, `text ${ordinal}`, "commentary");
+        return text(ordinal, `longer text ${ordinal}`, "commentary");
       case "plain":
-        return text(ordinal, `text ${ordinal}`);
+        return text(ordinal, `${ordinal % 2 === 0 ? "longer " : ""}text ${ordinal}`);
     }
   };
   const starter = start === "owner" ? byOwner : start === "another bot" ? byBot : byServer;
@@ -204,7 +223,9 @@ const chatEntryOf = (item: Shown): NukoPeerScanEntry => {
     };
   if (item.type === "notification") return { kind: "work", runId };
   const text = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
-  return text === undefined ? { kind: "work", runId } : { kind: "sent-to-user", runId, text };
+  return text === undefined
+    ? { kind: "work", runId, bookkeeping: nukoIsBookkeeping(item) }
+    : { kind: "sent-to-user", runId, text };
 };
 
 it.effect("the alert picks the replies the chat shows, in every short turn", () =>

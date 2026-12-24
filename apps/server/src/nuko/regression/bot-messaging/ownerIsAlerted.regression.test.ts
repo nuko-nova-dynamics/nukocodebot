@@ -75,6 +75,15 @@ const assertUnreadMark = (bot: ThreadId, expected: "none" | "list only" | "alert
     }),
   );
 
+const assertPreview = (bot: ThreadId, expected: string): Steps =>
+  Story.perform(
+    `the notification quotes ${JSON.stringify(expected)}`,
+    Effect.gen(function* () {
+      const shell = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadShell(bot);
+      assert.strictEqual(shell?.botConfig?.messagePreview, expected);
+    }),
+  );
+
 const wakeStarts = (messageId: string): ReadonlyArray<Steps> => [
   Story.when(
     Thread.send(guide, "Look around.", {
@@ -239,5 +248,20 @@ it.effect("fe2699fd0b alerts with the final answer when a partial one follows it
     writes("partial_answer", "partial", "One more"),
     ends,
     assertPhoneAlerts(guide, ["All is paid."]),
+  ),
+);
+
+// Regression for 5f34d45382
+it.effect("5f34d45382 quotes the answer, not the shorter line after it saved a note", () =>
+  story(
+    "answer-then-note",
+    createsBots(guide),
+    ownerStarts(guide, "When does the plumber come?"),
+    writes("commentary", "answer", "The plumber comes on Tuesday at 9."),
+    marksWorkReported,
+    writes("final_answer", "closing", "Saved that."),
+    ends,
+    assertPhoneAlerts(guide, ["The plumber comes on Tuesday at 9."]),
+    assertPreview(guide, "The plumber comes on Tuesday at 9."),
   ),
 );
