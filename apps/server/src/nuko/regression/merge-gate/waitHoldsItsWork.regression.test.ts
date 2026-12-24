@@ -243,7 +243,7 @@ it.effect("#413 the pull request a card was asked about decides before its words
         subject,
       ).pipe(Effect.map(({ grantStatus }) => grantStatus)),
     );
-    assert.deepStrictEqual(
+    assert.deepStrictEqual<ReadonlyArray<string | undefined>>(
       statuses,
       cases.map(([, , status]) => status),
     );
