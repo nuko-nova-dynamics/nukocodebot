@@ -317,7 +317,7 @@ function replayWakes(file: string, from: string, to: string): ReadonlyArray<Repl
         const merged = (since: string, before: string) =>
           number > 0 && mergedIt(wake.thread, number, since, before);
         const kind = `check-back${until === undefined ? "" : `: ${until.type}`}`;
-        return merged(checkBack.created, wake.at)
+        return until?.type === "pr_checks_done" && merged(checkBack.created, wake.at)
           ? [
               {
                 kind: `${kind}, after its own merge`,

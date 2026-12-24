@@ -1369,11 +1369,12 @@ const make = Effect.gen(function* () {
     }
     const told = yield* toldElsewhere(input, worker);
     if (told === "waiting") return told;
-    yield* unwatched
+    const { pending: _, held, ...rest } = entry;
+    const answered = unwatched
       .answered(input.botThreadId, worker)
       .pipe(Effect.mapError(ioError(input.botThreadId)));
-    const { pending: _, held, ...rest } = entry;
     if (told === "told") {
+      yield* answered;
       if (before !== undefined) yield* saveReply(key, { ...rest, ended: true }, input.botThreadId);
       return told;
     }
@@ -1397,6 +1398,7 @@ const make = Effect.gen(function* () {
     } else {
       yield* deliverLinkedWake(input);
     }
+    yield* answered;
     if (before !== undefined) yield* saveReply(key, { ...rest, ended: true }, input.botThreadId);
     return "sent" as const;
   });
