@@ -40,6 +40,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { noticeFate, noticeForLater } from "../wakeNews.ts";
 import {
   cardAnsweredAt,
+  cardSubjectOf,
   nukoAttestedTurn,
   nukoBotTurnOrigin,
   nukoBotTurnReachesPerson,
@@ -1905,6 +1906,7 @@ const make = Effect.gen(function* () {
                 sentAtMs,
                 tappedAtMs: isCardAnswer ? yield* cardAnsweredAt(threadId, message) : sentAtMs,
                 isCardAnswer,
+                subject: isCardAnswer ? yield* cardSubjectOf(message) : undefined,
                 text: message.text,
                 chat,
                 isPrivate: isPrivate(message) || turnRunIds.some((id) => privateRunIds.has(id)),

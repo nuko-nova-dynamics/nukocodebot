@@ -43,6 +43,7 @@ import { nukoMachineMcpImages } from "./machineMcp/imageResult.ts";
 import { NUKO_BOT_REPLY_NAMESPACE, NukoLinkedBotReplyHolder } from "./botChat/linkedReply.ts";
 import { recordTurnObservation } from "./constitution/turnObservations.ts";
 import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
+import { nukoSubjectOfKey } from "./botChat/askSource.ts";
 import { NukoBotChat } from "./botChat/BotChatService.ts";
 import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import { holdsSecretValue, quotesHoldSecretValue } from "./memory/secrets.ts";
@@ -111,6 +112,16 @@ const ownerQuote = (
     return undefined;
   return { text, cardAnswer: messages.some((message) => nukoIsQuestionAnswerMessage(message.id)) };
 };
+
+export const cardSubjectOf = Effect.fn("Nuko.cardSubjectOf")(function* (
+  message: Pick<OrchestrationV2ConversationMessage, "id">,
+) {
+  const chat = yield* Effect.serviceOption(NukoBotChat);
+  const questionId = nukoQuestionAnswerQuestionId(message.id);
+  if (Option.isNone(chat) || questionId === null) return undefined;
+  const card = yield* chat.value.delivery.find(questionId).pipe(Effect.orElseSucceed(() => null));
+  return card?.subjectKey == null ? undefined : nukoSubjectOfKey(card.subjectKey);
+});
 
 /**
  * When the owner answered the card a card-answer message carries, from the card itself: a resend of the

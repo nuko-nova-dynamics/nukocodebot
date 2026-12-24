@@ -20,7 +20,10 @@ const WAIT = "We still have to go over it. Let me see the new version first, wai
 const url = input.pullRequestUrl;
 const card = (question: string, picked: string) => `> ${question}\n>\n> ${picked}\n\nA`;
 
-const checkAfter = (said: ReadonlyArray<readonly [string, ReturnType<Reading>]>) =>
+const checkAfter = (
+  said: ReadonlyArray<readonly [string, ReturnType<Reading>]>,
+  subject?: string,
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     setConstitutionStoreForTest(yield* createHydratedConstitutionStore({ sql }));
@@ -32,7 +35,14 @@ const checkAfter = (said: ReadonlyArray<readonly [string, ReturnType<Reading>]>)
         yield* world.messages(menu, "Cafe menu design", pm(3, 2));
         for (const [index, [words]] of said.entries()) {
           yield* words.startsWith(">")
-            ? world.taps(`card-${index}`, `turn-said-${index}`, words, pm(4 + index), pm(4 + index))
+            ? world.taps(
+                `card-${index}`,
+                `turn-said-${index}`,
+                words,
+                pm(4 + index),
+                pm(4 + index),
+                subject,
+              )
             : world.says("owner", harbor, `turn-said-${index}`, words, pm(4 + index));
           yield* world.messages(checkout, "Checkout totals", pm(4 + index, 1));
         }
@@ -99,6 +109,12 @@ it.effect("#413 a refusal that names another pull request can be that one's", ()
     assert.strictEqual((yield* checkAfter([[picked, ofTheOther]])).grantStatus, "owner_task");
     const both = picked.concat("\nAnd don't merge #88 either.");
     assert.strictEqual((yield* checkAfter([[both, ofTheOther]])).grantStatus, "withheld");
+    const no = card(`Merge ${url}?`, "B. No\n> Finish #87 first.");
+    assert.strictEqual((yield* checkAfter([[no, ofTheOther]])).grantStatus, "withheld");
+    const unlinked = card("Merge the totals?", "B. No\n> Finish #87 first.");
+    assert.strictEqual((yield* checkAfter([[unlinked, ofTheOther]])).grantStatus, "withheld");
+    const typed = "No, finish #87 first. Don't merge it.";
+    assert.strictEqual((yield* checkAfter([[typed, ofTheOther]])).grantStatus, "withheld");
     const unnamed = yield* checkAfter([["Don't merge it yet.", ofTheOther]]);
     assert.strictEqual(unnamed.grantStatus, "withheld");
   }),
@@ -108,22 +124,24 @@ it.effect("#413 a refusal that names another pull request can be that one's", ()
 it.effect("#413 a card's yes ends a wait only for the pull requests it names", () =>
   Effect.gen(function* () {
     const yes = "A. Yes, merge it";
+    const other = "https://github.com/acme/web/pull/87";
     const cases = [
       [[card(`Merge ${url}?`, yes)], "owner_task"],
-      [[card("Merge PR #88?", yes)], "owner_task"],
-      [[card("Merge #87 and #88?", yes)], "owner_task"],
-      [[card("Merge #87?", yes)], "withheld"],
+      [[card("Merge acme/web#88?", yes)], "owner_task"],
+      [[card("Merge acme/web PR #88?", "A. Yes, merge #88")], "owner_task"],
+      [[card(`Merge ${other} and ${url}?`, yes)], "owner_task"],
+      [[card(`Merge ${other}?`, yes)], "withheld"],
+      [[card("Merge PR #88?", yes)], "withheld"],
       [[card("Put the new menu live?", yes)], "withheld"],
       [[card("Merge other/place#88?", yes)], "withheld"],
-      [[card("Merge #87 or #88?", "A. Merge #87")], "withheld"],
-      [[card("Merge #87 or #88?", "A. Merge #88")], "owner_task"],
-      [[card("Merge #88?", yes), "Don't merge it after all."], "withheld"],
-      [[card("Which ones?", "A. Merge #87").concat("\nShow me #88 tomorrow.")], "withheld"],
-      [[card("Merge #87?", yes).concat("\nAnd show me #88 tomorrow.")], "withheld"],
-      [[card("Merge acme/mobile#88?", "A. Yes, merge #88")], "withheld"],
-      [[card("Merge acme/web#88?", "A. Yes, merge #88")], "owner_task"],
-      [["> Merge which?\n\nYes, merge #88"], "owner_task"],
-      [["> Merge #87?\n\nShow me #88 tomorrow."], "withheld"],
+      [[card("Merge other/place PR #88?", "A. Yes, merge #88")], "withheld"],
+      [[card(`Merge ${other} or ${url}?`, "A. Merge #87")], "withheld"],
+      [[card(`Merge ${other} or ${url}?`, "A. Merge #88")], "owner_task"],
+      [[card(`Merge ${other} or ${url}?`, "A. Merge #87\n> I show you #88 tomorrow.")], "withheld"],
+      [[card(`Merge ${url}?`, yes), "Don't merge it after all."], "withheld"],
+      [[card(`Merge ${other}?`, yes).concat("\nAnd show me #88 tomorrow.")], "withheld"],
+      [[`> Merge ${other} or ${url}?\n\nYes, merge #87. Show me #88 tomorrow.`], "withheld"],
+      [[`> Merge ${other} or ${url}?\n\nYes, merge #88.`], "owner_task"],
     ] as const;
     const results = yield* Effect.forEach(cases, ([said]) =>
       checkAfter([
@@ -135,7 +153,7 @@ it.effect("#413 a card's yes ends a wait only for the pull requests it names", (
       results.map(({ grantStatus }, index) => [cases[index]![0], grantStatus]),
       cases.map(([said, status]) => [said, status]),
     );
-    assert.include(results[3]!.reasons.join(" "), "This yes does not name this pull request");
+    assert.include(results[4]!.reasons.join(" "), "This yes does not name this pull request");
   }),
 );
 
@@ -200,5 +218,34 @@ it.effect("#413 a no on a card about something else is set aside, and always lis
     assert.include(results[0]!.next, "Should we ask the donor?");
     const held = yield* checkAfter([[cases[0][0], holds]]);
     assert.strictEqual(held.grantStatus, "withheld");
+  }),
+);
+
+// Regression for #413
+it.effect("#413 the pull request a card was asked about decides before its words", () =>
+  Effect.gen(function* () {
+    const other = "https://github.com/acme/web/pull/87";
+    const nothing = { means: "nothing" } as const;
+    const cases = [
+      [[["Good as it is?", "B. No", nothing]], url, "withheld"],
+      [[["Ship it?", "B. No", nothing]], other, "owner_task"],
+      [[["Ship it?", "B. No", nothing]], undefined, "withheld"],
+      [[["Ship it?", "B. No\n> Nothing merges today, do not merge.", nothing]], other, "withheld"],
+      [[["Ship it?", "A. Yes, merge it", allows]], url, "owner_task"],
+      [[["Ship it?", "A. Yes, merge it", allows]], other, "withheld"],
+    ] as const;
+    const statuses = yield* Effect.forEach(cases, ([steps, subject]) =>
+      checkAfter(
+        [
+          ...(steps[0][2] === allows ? [[WAIT, holds] as const] : []),
+          ...steps.map(([question, picked, read]) => [card(question, picked), read] as const),
+        ],
+        subject,
+      ).pipe(Effect.map(({ grantStatus }) => grantStatus)),
+    );
+    assert.deepStrictEqual(
+      statuses,
+      cases.map(([, , status]) => status),
+    );
   }),
 );

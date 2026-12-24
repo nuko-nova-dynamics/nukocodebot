@@ -385,15 +385,13 @@ const ABOUT_MERGING_RE = new RegExp(
   "iu",
 );
 
-export const isNoToSomethingElse = (text: string): boolean => {
+export const isPlainNo = (label: string): boolean => /^\s*(?:no|nope|nah|not)\b/iu.test(label);
+
+export const isNoWithoutMergeWords = (text: string): "nowhere" | "in the card" | undefined => {
   const { choices, replyText } = splitCardAnswer(text.trim());
   const isPickOnly = /^[A-F](?:\s*,\s*[A-F])*$/u.test(replyText);
-  return (
-    choices.length > 0 &&
-    isPickOnly &&
-    !choices.some(withholds) &&
-    !ABOUT_MERGING_RE.test(text.replace(SERVER_NOTE_RE, ""))
-  );
+  if (choices.length === 0 || !isPickOnly || choices.some(withholds)) return undefined;
+  return ABOUT_MERGING_RE.test(text.replace(SERVER_NOTE_RE, "")) ? "in the card" : "nowhere";
 };
 
 export const ownerMessageMayAllowMerge = (text: string): boolean =>

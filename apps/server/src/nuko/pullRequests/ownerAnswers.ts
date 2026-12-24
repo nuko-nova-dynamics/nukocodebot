@@ -3,7 +3,6 @@ import * as DateTime from "effect/DateTime";
 
 import {
   evaluateSingleOwnerMessage,
-  isNoToSomethingElse,
   type LineageHold,
   ownerMessageMayAllowMerge,
   ownerMessageWithholdsMerge,
@@ -11,7 +10,12 @@ import {
 } from "../constitution/lineage.ts";
 import type { ShownHold } from "../constitution/mergeHold.ts";
 import { nukoTakesBack } from "../takesBack.ts";
-import { cardAnswerNames, refusalNames } from "./namedPullRequests.ts";
+import {
+  isNoToSomethingElse,
+  refusalIsAbout,
+  refusalNames,
+  yesNames,
+} from "./namedPullRequests.ts";
 
 export const OWNER_MEANINGS = ["holds", "allows", "otherJob", "unclear", "nothing"] as const;
 
@@ -29,6 +33,7 @@ export interface OwnerMessage {
   readonly sentAtMs: number;
   readonly tappedAtMs: number | undefined;
   readonly isCardAnswer: boolean;
+  readonly subject?: string | undefined;
   readonly text: string;
   readonly chat?: string | undefined;
   readonly isPrivate: boolean;
@@ -58,8 +63,8 @@ export interface OwnerDecision {
   readonly yesForOthers: ReadonlyArray<OwnerMessage>;
 }
 
-const endsWaitFor = (urls: ReadonlyArray<string>, { isCardAnswer, text }: OwnerMessage) =>
-  !isCardAnswer || urls.some((url) => cardAnswerNames(text, url));
+const endsWaitFor = (urls: ReadonlyArray<string>, message: OwnerMessage) =>
+  !message.isCardAnswer || urls.some((url) => yesNames(message, url));
 
 export const decideByOwnerAnswers = (
   { messages, isOtherJob }: OwnerMessagesOfJob,
@@ -79,14 +84,14 @@ export const decideByOwnerAnswers = (
       const { means, job } = answerTo.get(message.id)!;
       const { sentAtMs, tappedAtMs, text } = message;
       const refuses = ownerMessageWithholdsMerge(text);
-      const isNamed = pullRequestUrls.some((url) => refusalNames(text, url));
-      const isSetAside = means === "nothing" && isNoToSomethingElse(text);
+      const isNamed = pullRequestUrls.some((url) => refusalNames(message, url));
+      const isSetAside = means === "nothing" && isNoToSomethingElse(message, pullRequestUrls);
       const isKnownElsewhere =
         isSetAside ||
         (means === "otherJob" &&
           !isNamed &&
           job !== undefined &&
-          (isOtherJob(job) || refusalNames(text, job)));
+          (isOtherJob(job) || refusalIsAbout(message, job)));
       const isElsewhere = isKnownElsewhere || (means === "otherJob" && !refuses);
       const latestMs = Math.max(sentAtMs, tappedAtMs ?? sentAtMs);
       if (means === "allows" && tappedAtMs !== undefined && ownerMessageMayAllowMerge(text))

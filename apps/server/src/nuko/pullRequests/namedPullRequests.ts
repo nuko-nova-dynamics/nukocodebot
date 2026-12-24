@@ -1,53 +1,89 @@
-import { ownerMessageWithholdsMerge, splitCardAnswer } from "../constitution/lineage.ts";
+import { nukoSubjectKey, nukoSubjectOfKey } from "../botChat/askSource.ts";
+import {
+  isNoWithoutMergeWords,
+  isPlainNo,
+  ownerMessageWithholdsMerge,
+  splitCardAnswer,
+} from "../constitution/lineage.ts";
+
+export interface SaidAbout {
+  readonly text: string;
+  readonly subject?: string | undefined;
+}
 
 const PULL_REQUEST_URL = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/iu;
-const ANY_PULL_REQUEST = /github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|#\d+|\bPR\s*\d+/iu;
-const NAMED_REPOSITORY =
-  /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+|(?<![\w./-])([\w.-]+\/[\w.-]+)#\d+/giu;
-const SAYS_YES = /\b(?:yes|ok(?:ay)?|merge|ship|publish|go\s+ahead|do\s+it)\b/iu;
+const ANY_PULL_REQUEST = /\/pull\/\d+|#\d+|\bPR\s*\d+/iu;
+const CLAUSES = /[.!?;,\n]+(?=\s|$)|\s(?:and|but|then)\s/iu;
+const MERGES = /\b(?:merge|ship|publish|release|deploy)\b/iu;
+const WAITS = /\b(?:don't|dont|do\s+not|not|never|hold|wait|stop|keep)\b/iu;
 
-const partsOf = (url: string) => {
+const subjectOf = (url: string) => {
+  const key = nukoSubjectKey(url);
+  return key === null ? undefined : nukoSubjectOfKey(key);
+};
+
+const refersTo = (text: string, url: string, form: "in full" | "by number"): boolean => {
   const [, repository, number] = PULL_REQUEST_URL.exec(url) ?? [];
-  return repository === undefined || number === undefined
-    ? undefined
-    : { repository: repository.toLowerCase(), number };
+  if (repository === undefined || number === undefined) return false;
+  const name = repository.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const start =
+    form === "in full"
+      ? `github\\.com/${name}/pull/|(?<![\\w./-])${name}(?:#|\\s+PR\\s*#?)`
+      : `/pull/|#|\\bPR\\s*#?`;
+  return new RegExp(`(?:${start})${number}(?!\\d)`, "iu").test(text);
 };
 
-const names = (text: string, url: string, countsBareNumber: boolean): boolean => {
-  const pullRequest = partsOf(url);
-  if (pullRequest === undefined) return false;
-  const name = pullRequest.repository.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const bare = countsBareNumber ? "|(?<![\\w./-])#|\\bPR\\s*#?" : "";
-  return new RegExp(
-    `(?:github\\.com/${name}/pull/|(?<![\\w./-])${name}#${bare})${pullRequest.number}(?!\\d)`,
-    "iu",
-  ).test(text);
+const cardOf = ({ text, subject }: SaidAbout) => {
+  const { isCardAnswer, quotedQuestion, choices, replyText } = splitCardAnswer(text.trim());
+  const isAbout = (url: string, form: "in full" | "by number") =>
+    (subject !== undefined && subject === subjectOf(url)) || refersTo(quotedQuestion, url, form);
+  return {
+    isCardAnswer,
+    isAbout,
+    labels: choices.map(({ label }) => label),
+    details: choices.flatMap(({ details }) => details).join("\n"),
+    replyText,
+  };
 };
 
-const isOnlyRepositoryIn = (text: string, url: string): boolean =>
-  [...text.matchAll(NAMED_REPOSITORY)].every(
-    ([, linked, written]) => (linked ?? written)?.toLowerCase() === partsOf(url)?.repository,
-  );
-
-export const refusalNames = (text: string, url: string): boolean => {
-  const { isCardAnswer, quotedQuestion, pickedOptions, replyText } = splitCardAnswer(text.trim());
-  const picked = pickedOptions.join("\n");
+export const refusalNames = (said: SaidAbout, url: string): boolean => {
+  const { isAbout, labels, details, replyText } = cardOf(said);
+  const picksOther = labels.some((label) => ANY_PULL_REQUEST.test(label) && !isPlainNo(label));
   return (
-    names(replyText, url, true) ||
-    (isCardAnswer && names(ANY_PULL_REQUEST.test(picked) ? picked : quotedQuestion, url, true))
+    (said.subject !== undefined && said.subject === subjectOf(url)) ||
+    [replyText, details, ...labels].some((text) => refersTo(text, url, "by number")) ||
+    (!picksOther && isAbout(url, "by number"))
   );
 };
 
-export const cardAnswerNames = (text: string, url: string): boolean => {
-  const { quotedQuestion, pickedOptions, replyText } = splitCardAnswer(text.trim());
-  const picked = pickedOptions.join("\n");
-  const countsBareNumber = isOnlyRepositoryIn(text, url);
-  if (ANY_PULL_REQUEST.test(picked)) return names(picked, url, countsBareNumber);
-  if (pickedOptions.length > 0 || !ANY_PULL_REQUEST.test(replyText))
-    return names(quotedQuestion, url, countsBareNumber);
+export const refusalIsAbout = (said: SaidAbout, url: string): boolean => {
+  const { isCardAnswer, isAbout, labels, replyText } = cardOf(said);
+  const picks = labels.filter((label) => ANY_PULL_REQUEST.test(label) && !isPlainNo(label));
+  if (picks.length > 0) return picks.some((label) => refersTo(label, url, "by number"));
+  if (labels.length > 0) return isAbout(url, "by number");
   return (
-    SAYS_YES.test(replyText) &&
+    replyText
+      .split(CLAUSES)
+      .some((clause) => WAITS.test(clause) && refersTo(clause, url, "by number")) ||
+    (isCardAnswer && !ANY_PULL_REQUEST.test(replyText) && isAbout(url, "by number"))
+  );
+};
+
+export const yesNames = (said: SaidAbout, url: string): boolean => {
+  const { isAbout, labels, replyText } = cardOf(said);
+  const allows = (text: string) =>
+    refersTo(text, url, "in full") || (refersTo(text, url, "by number") && isAbout(url, "in full"));
+  const picks = labels.filter((label) => ANY_PULL_REQUEST.test(label));
+  if (picks.length > 0) return picks.some(allows);
+  if (labels.length > 0 || !ANY_PULL_REQUEST.test(replyText)) return isAbout(url, "in full");
+  return (
     !ownerMessageWithholdsMerge(replyText) &&
-    names(replyText, url, countsBareNumber)
+    replyText.split(CLAUSES).some((clause) => MERGES.test(clause) && allows(clause))
   );
+};
+
+export const isNoToSomethingElse = (said: SaidAbout, urls: ReadonlyArray<string>): boolean => {
+  if (urls.some((url) => refusalNames(said, url))) return false;
+  const no = isNoWithoutMergeWords(said.text);
+  return no === "nowhere" || (no === "in the card" && said.subject !== undefined);
 };

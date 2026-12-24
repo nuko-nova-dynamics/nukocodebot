@@ -22,6 +22,7 @@ import {
   resetConstitutionStoreForTest,
   setConstitutionStoreForTest,
 } from "../../constitution/store.ts";
+import { nukoSubjectKey } from "../../botChat/askSource.ts";
 import { NukoBotChat } from "../../botChat/BotChatService.ts";
 import { world } from "../../openWork/OpenWorkService.testkit.ts";
 import { OpenWork } from "../../openWork/OpenWorkService.ts";
@@ -209,6 +210,7 @@ export const makeHoldWorld = () => {
   }, asBot(harbor));
 
   const tapped = new Map<string, number>();
+  const subjects = new Map<string, string>();
   const cards = {
     delivery: {
       find: (questionId: string) =>
@@ -217,6 +219,7 @@ export const makeHoldWorld = () => {
           answer: {},
           closed: false,
           shared: null,
+          subjectKey: subjects.get(questionId) ?? null,
           answeredAt: tapped.has(questionId)
             ? DateTime.formatIso(DateTime.makeUnsafe(tapped.get(questionId)!))
             : null,
@@ -230,7 +233,9 @@ export const makeHoldWorld = () => {
     text: string,
     tappedAtMs: number | undefined,
     atMs: number,
+    subject?: string,
   ) => {
+    if (subject !== undefined) subjects.set(question, nukoSubjectKey(subject)!);
     if (tappedAtMs !== undefined) tapped.set(question, tappedAtMs);
     return says("owner", harbor, turn, text, atMs, {
       id: MessageId.make(`nuko-question-answer:${question}`),
