@@ -37,6 +37,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["task_result", "TEXT"],
   ["launch_linked_at", "TEXT"],
   ["launch_owner_run", "TEXT"],
+  ["job_by_owner", "INTEGER"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -240,7 +241,16 @@ export interface OpenWorkRow {
   readonly block_kind: string | null;
   readonly block_reason: string | null;
   readonly task_result: string | null;
+  /**
+   * Who asked for the job a worker got after an earlier one was settled. Null while the row is on
+   * its first job. `by_owner` and `merge_grant_json` still cover the earlier jobs' pull requests,
+   * so they never say that the owner asked for this one: read `jobOrigin`.
+   */
+  readonly job_by_owner: OpenWorkOrigin | null;
 }
+
+export const jobOrigin = (row: Pick<OpenWorkRow, "by_owner" | "job_by_owner">): OpenWorkOrigin =>
+  row.job_by_owner ?? row.by_owner;
 
 const OPEN: ReadonlyArray<string> = ["running", "needsInput", "ended"];
 const TASK_OPEN_STATES: ReadonlyArray<OpenWorkTaskState> = [
@@ -465,10 +475,6 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     `.pipe(Effect.map((rows) => rows[0]));
 
   /**
-   * An assignment (a launch, a delegated task, a hand-off) starts an item, or a new round of a
-   * settled one. A follow-up only starts a new round of an item that is still open.
-   */
-  /**
    * Starts the next round of `existing`, only if the row is still as it was read. False when
    * something changed it meanwhile.
    */
@@ -479,6 +485,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly machine: string | null;
       /** Null keeps the item's origin, as a follow-up does. */
       readonly byOwner: OpenWorkOrigin | null;
+      readonly jobByOwner?: OpenWorkOrigin | null | undefined;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
@@ -493,6 +500,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
         by_owner = COALESCE(${input.byOwner}, by_owner),
+        job_by_owner = ${input.jobByOwner ?? null},
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
         state = 'running', outcome = NULL,
@@ -515,7 +523,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
-        by_owner = COALESCE(${byOwner}, by_owner)
+        by_owner = COALESCE(${byOwner}, by_owner),
+        job_by_owner = COALESCE(${byOwner}, job_by_owner)
       WHERE id = ${existing.id} AND round = ${existing.round}
         AND merge_grant_json IS ${existing.merge_grant_json}
       RETURNING id
@@ -525,7 +534,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
 
   /**
    * An assignment (a launch, a delegated task, a hand-off) starts an item, or a new round of a
-   * settled one. A follow-up only starts a new round of an item that is still open.
+   * settled one. A follow-up starts a new round of an item the Bot already has: more of the same
+   * job while it is open, the worker's next job once it is settled.
    */
   const open = Effect.fn("OpenWorkStore.open")(function* (
     input: {
@@ -579,19 +589,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         }
         return false;
       }
-      if (kind === "followUp" && !OPEN.includes(existing.state)) {
-        // Even after an item settled (reported/closed), reconcile any newer the owner hold/grant on
-        // the same assignment generation so canonical PR bindings see post-report holds.
-        if (input.reconcileGrant !== undefined) {
-          const nextGrant = input.reconcileGrant(existing.merge_grant_json);
-          if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
-            continue;
-          }
-        }
-        return false;
-      }
+      const startsNextJob = kind === "followUp" && !OPEN.includes(existing.state);
       // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
       const byOwner =
         kind === "assignment" || input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
@@ -607,11 +605,26 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         yield* reopen(existing, {
           ...input,
           byOwner,
+          jobByOwner:
+            kind === "assignment"
+              ? null
+              : startsNextJob
+                ? input.byOwner
+                : (byOwner ?? existing.job_by_owner),
           mergeGrantJson,
           nextGeneration: kind === "assignment",
         })
-      )
+      ) {
+        // The Bot still hears when a pull request of the settled job is merged or closed.
+        if (startsNextJob)
+          yield* sql`
+            UPDATE nuko_open_work_pull_requests
+            SET round = ${existing.round + 1}, run_id = ${input.runId}
+            WHERE item_id = ${existing.id} AND round = ${existing.round}
+              AND run_id = ${existing.run_id}
+          `;
         return true;
+      }
     }
     return false;
   });

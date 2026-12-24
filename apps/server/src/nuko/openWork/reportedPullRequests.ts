@@ -267,8 +267,10 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
       readonly id: string;
       readonly round: number;
       readonly assignment_generation: number;
+      readonly by_owner: number;
+      readonly job_by_owner: number | null;
     }>`
-      SELECT id, round, assignment_generation FROM nuko_open_work WHERE environment_id = ''
+      SELECT id, round, assignment_generation, by_owner, job_by_owner FROM nuko_open_work WHERE environment_id = ''
         AND thread_id = ${event.threadId} AND run_id = ${origin.runId}
         AND state IN ('running', 'needsInput', 'ended', 'reported')
       LIMIT 2
@@ -276,6 +278,8 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
     // Multiple legitimate delegators must not be guessed from the current grouping.
     if (items.length !== 1) return;
     const item = items[0]!;
+    const approvalIsForAnEarlierJob = item.by_owner === 1 && (item.job_by_owner ?? 1) !== 1;
+    if (approvalIsForAnEarlierJob) return;
     yield* sql`
       INSERT OR IGNORE INTO nuko_open_work_pull_requests
         (thread_id, pr_key, linked_at, item_id, round, run_id, project_id, link_identity, origin_event_id, assignment_generation)
