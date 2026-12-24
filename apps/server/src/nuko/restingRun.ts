@@ -7,6 +7,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -92,8 +93,12 @@ export const nukoShellRestingSince = (
   {
     messages,
     runs,
+    runtimeRequests,
   }: {
     readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+    readonly runtimeRequests: ReadonlyArray<
+      Pick<OrchestrationV2RuntimeRequest, "kind" | "createdAt">
+    >;
     readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "status" | "completedAt">>;
   },
 ) =>
@@ -102,6 +107,10 @@ export const nukoShellRestingSince = (
     (run) =>
       run.status === "failed" &&
       (run.completedAt === null || DateTime.isGreaterThan(run.completedAt, since)),
+  ) ||
+  runtimeRequests.some(
+    (request) =>
+      request.kind !== "auth_refresh" && DateTime.isGreaterThan(request.createdAt, since),
   ) ||
   messages.some(
     (message) =>
@@ -121,6 +130,11 @@ export const nukoRestingSinceColumn = (sql: SqlClient, alias: string) => {
       SELECT 1 FROM orchestration_v2_projection_runs failure
       WHERE failure.thread_id = ${run}.thread_id AND failure.status = 'failed'
         AND (failure.completed_at IS NULL OR failure.completed_at > ${since})
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_runtime_requests request
+      WHERE request.thread_id = ${run}.thread_id AND request.kind <> 'auth_refresh'
+        AND request.created_at > ${since}
     )
     AND NOT EXISTS (
       SELECT 1 FROM orchestration_v2_projection_messages asked
@@ -169,13 +183,18 @@ export const makeNukoReturnSettled =
       for (const event of events) {
         out.push(event);
         const runId = runThatNeedsSomeone(event);
-        if (runId === null || returned.has(event.threadId)) continue;
+        const startsAwaitedWork =
+          event.type === "provider-thread.updated" &&
+          backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? []);
+        if ((runId === null && !startsAwaitedWork) || returned.has(event.threadId)) continue;
         const thread = yield* projections.findThread(event.threadId);
         if (thread?.settledOverride !== "settled") continue;
-        const { runs } = yield* projections.getThreadRecords(event.threadId, ["runs"], {
-          runIds: [runId],
-        });
-        if (!runs.some((run) => run.id === runId && run.nukoRestingSince !== undefined)) continue;
+        const { runs } = yield* projections.getThreadRecords(
+          event.threadId,
+          ["runs"],
+          runId === null ? { runStatuses: ["running"] } : { runIds: [runId] },
+        );
+        if (!runs.some((run) => run.nukoRestingSince !== undefined)) continue;
         returned.add(event.threadId);
         out.push({
           id: EventId.make(`${event.id}:nuko-return`),
