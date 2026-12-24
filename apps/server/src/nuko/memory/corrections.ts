@@ -3,13 +3,8 @@ import * as Effect from "effect/Effect";
 
 import { ownerWords } from "../owner.ts";
 import { cachedServiceAccountMappings, type ServiceAccountMapping } from "../serviceAccounts.ts";
-import {
-  getAttachedMemoryControlSql,
-  isMessageSuppressedByControlRules,
-  listActiveControlRules,
-} from "./controlRules.ts";
+import type { BotMemorySaveOptions } from "./BotMemory.ts";
 import type { MemoryMatch } from "./engines.ts";
-import { mirrorStructuredFactToKnowledge } from "./modalityRouter.ts";
 import {
   canonicalAccountName,
   extractAccountTokens,
@@ -339,14 +334,16 @@ export function parseMemoryCorrection(
       words === undefined ? [] : extractServiceMentions(words, mappings),
     ),
   );
-  const servicesIn = (text: string) =>
-    extractServiceMentions(text, mappings).filter((service) => !notTheScope.has(service));
-  const contextText = [quotedContext, priorBotReply ?? ""].filter((s) => s !== "").join(" ");
+  const namesService = extractServiceMentions(ownText, mappings).length > 0;
+  const contextText = namesService ? "" : `${quotedContext} ${priorBotReply ?? ""}`;
   const target = cleanPhrase((forService ?? retired)?.groups?.target);
-  const ownServices = servicesIn(target ?? ownText);
+  const services = extractServiceMentions(
+    namesService ? (target ?? ownText) : contextText,
+    mappings,
+  ).filter((service) => !notTheScope.has(service));
   const purposes = extractPurposeCategories(`${ownText} ${contextText}`);
   const scope = normalizeMemoryScope({
-    service: formatDisplayList(ownServices.length > 0 ? ownServices : servicesIn(contextText)),
+    service: formatDisplayList(services),
     account: extractAccountHint(ownText, rejected, mappings),
     machine: formatDisplayList(extractMachineMentions(`${ownText} ${contextText}`, mappings)),
     purpose: purposes.length === 1 ? purposes[0] : undefined,
@@ -371,6 +368,8 @@ export const saveOwnerCorrection = Effect.fn("NukoMemory.saveOwnerCorrection")(f
       caller: ThreadId,
       text: string,
       saveId?: string,
+      until?: string,
+      options?: BotMemorySaveOptions,
     ) => Effect.Effect<unknown, Error>;
   };
 }) {
@@ -381,26 +380,11 @@ export const saveOwnerCorrection = Effect.fn("NukoMemory.saveOwnerCorrection")(f
     source: ownerWords().name,
   });
   // The message's id names the save, so a turn accepted twice saves it once.
-  yield* input.memory.remember(input.botThreadId, line, `owner-correction-${input.messageId}`);
-  const sql = getAttachedMemoryControlSql();
-  if (
-    sql === undefined ||
-    isMessageSuppressedByControlRules(
-      listActiveControlRules(input.botThreadId),
-      input.messageId,
-      line,
-      correction.scope,
-    )
-  ) {
-    return;
-  }
-  yield* mirrorStructuredFactToKnowledge(sql, {
-    botThreadId: input.botThreadId,
-    memory: "own",
-    text: line,
-    evidenceRef: `owner-correction:${input.messageId}`,
-    isOwnerCorrection: true,
-    originClass: "owner",
-    sessionKind: "interactive",
-  }).pipe(Effect.ignoreCause({ log: true }));
+  yield* input.memory.remember(
+    input.botThreadId,
+    line,
+    `owner-correction-${input.messageId}`,
+    undefined,
+    { provenance: { originClass: "owner" } },
+  );
 });
