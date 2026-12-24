@@ -4,12 +4,8 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
-
-import { loadActiveControlRulesReadOnly } from "./memory/controlRules.ts";
-import { nukoAskedPrivately } from "./privateTurn.ts";
 
 const MAX_CONTINUATION_HOPS = 20;
 const encodeRunIds = (runIds: ReadonlyArray<RunId>): string => JSON.stringify(runIds);
@@ -228,18 +224,13 @@ export const nukoChatOwnedSources = Effect.fnUntraced(function* <
   const shown = yield* readNukoChatRunIds(sql, thread.id, runIds).pipe(
     Effect.orElseSucceed((): ReadonlyArray<RunId> => []),
   );
-  const nowMs = yield* Clock.currentTimeMillis;
-  const rules = yield* loadActiveControlRulesReadOnly(sql, thread.id, { nowMs });
-  const askedPrivately = yield* Effect.filter(shown, (runId) =>
-    nukoAskedPrivately(sql, thread.id, runId, rules, nowMs),
-  ).pipe(Effect.orElseSucceed((): ReadonlyArray<RunId> => []));
   const others = yield* sql<{ readonly runId: RunId }>`
     SELECT run_id AS "runId" FROM orchestration_v2_projection_runs
     WHERE thread_id = ${thread.id} AND ${sql.in("run_id", runIds)}
       AND (status = 'running' OR json_extract(payload_json, '$.nukoOwnerWaits') = 1)
     ORDER BY status = 'running'
   `.pipe(Effect.orElseSucceed(() => []));
-  const named = askedPrivately[0] ?? shown[0] ?? others[0]?.runId;
+  const named = shown[0] ?? others[0]?.runId;
   return named === undefined
     ? { sources, mixedOriginWake: false }
     : { sources: sources.filter((source) => source.runId === named), mixedOriginWake: true };

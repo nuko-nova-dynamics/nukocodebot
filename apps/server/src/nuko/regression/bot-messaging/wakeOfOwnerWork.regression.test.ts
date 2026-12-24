@@ -409,6 +409,8 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
     });
     const { wake, shown } = yield* wakeReporting(bot, [mail, owner, second], `${name} done`);
     assert.isTrue(shown.inServerChat);
+    const { runs } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(bot);
+    assert.equal(runs.find((run) => run.id === wake)?.backgroundContinuationOfRunId, owner);
     return yield* nukoGuardListOnlySend("The backup disk is 81% full.").pipe(
       Effect.as(true),
       Effect.orElseSucceed(() => false),

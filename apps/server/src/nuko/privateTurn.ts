@@ -1,10 +1,13 @@
-import type { RunId, ThreadId } from "@t3tools/contracts";
+import type { MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import {
+  addMemoryControlRule,
   isIncognitoActiveForTurn,
   isMessageSuppressedByControlRules,
+  loadActiveControlRulesReadOnly,
   type MemoryControlRule,
 } from "./memory/controlRules.ts";
 
@@ -48,3 +51,36 @@ export const nukoAskedPrivately = Effect.fn("Nuko.askedPrivately")(function* (
       (createdBy === "user" && isIncognitoActiveForTurn(threadId, text ?? "", nowMs, rules)),
   );
 });
+
+export const nukoWithholdPrivateWake = Effect.fn("Nuko.withholdPrivateWake")(
+  function* (
+    sql: SqlClient.SqlClient,
+    thread: {
+      readonly id: ThreadId;
+      readonly botConfig?: { readonly enabled: boolean } | null | undefined;
+    },
+    messageId: MessageId,
+    sources: ReadonlyArray<{ readonly runId: RunId }>,
+  ) {
+    const runIds = [...new Set(sources.map((source) => source.runId))];
+    if (runIds.length < 2 || thread.botConfig?.enabled !== true) return;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const rules = yield* loadActiveControlRulesReadOnly(sql, thread.id, { nowMs });
+    for (const runId of runIds) {
+      if (!(yield* nukoAskedPrivately(sql, thread.id, runId, rules, nowMs))) continue;
+      yield* addMemoryControlRule(
+        {
+          botThreadId: thread.id,
+          mode: "withhold",
+          excludedMessageIds: [messageId],
+          createdBy: "owner",
+          reason: "Wake reports on a private turn",
+          createdAtMs: nowMs,
+        },
+        sql,
+      );
+      return;
+    }
+  },
+  Effect.ignoreCause({ log: true }),
+);
