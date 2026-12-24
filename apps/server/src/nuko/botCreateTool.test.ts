@@ -18,6 +18,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Project from "../project/ProjectService.ts";
+import { activeConstitutionStore } from "./constitution/store.ts";
 import { nukoBotCreateAction, nukoIsOwnerMessage } from "./botCreateTool.ts";
 import { nukoTestBotRun } from "./testing/botRun.ts";
 import { swapNukoOwner } from "./owner.ts";
@@ -121,6 +122,7 @@ describe("t3_bot_create", () => {
         projectId: ProjectId.make("project:studio"),
       });
       const plain = yield* create();
+      assert.strictEqual(activeConstitutionStore().readAttestedPreferences(plain.threadId), "");
       assert.isUndefined(orchestration.threads.get(plain.threadId)?.botConfig?.homeProject);
       // Alex gave the name, so the new Bot keeps it.
       assert.strictEqual(orchestration.threads.get(plain.threadId)?.botConfig?.named, true);

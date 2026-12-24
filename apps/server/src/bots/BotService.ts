@@ -268,7 +268,9 @@ export class BotService extends Context.Service<
     readonly start: (input: {
       readonly threadId: ThreadId;
     }) => Effect.Effect<BotStartResult, BotError>;
-    readonly create: (input: BotCreateInput) => Effect.Effect<BotStartResult, BotError>;
+    readonly create: (
+      input: BotCreateInput & { readonly nukoInstructionsByBot?: true },
+    ) => Effect.Effect<BotStartResult, BotError>;
   }
 >()("t3/bots/BotService") {}
 
@@ -1919,6 +1921,10 @@ const make = Effect.gen(function* () {
         reason: "cannot_start",
         detail: "A Bot's home project must be on the machine the Bot runs on.",
       });
+    if (input.nukoInstructionsByBot === true)
+      yield* activeConstitutionStore()
+        .freezeAttestedPreferencesIfUnset(botThreadId, "")
+        .pipe(Effect.mapError(ioError(botThreadId)));
     if (instructions !== "")
       yield* store(botThreadId, preferencesPath(botThreadId), `${instructions}\n`);
     const { projectId } = yield* managedFolders.ensureScratchProject.pipe(Effect.mapError(failed));
