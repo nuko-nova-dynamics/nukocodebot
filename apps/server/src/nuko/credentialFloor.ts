@@ -16,7 +16,7 @@ const SECRET_BASENAME = new RegExp(SECRET_FILE_STEM, "iu");
 export const namesCredentialFile = (path: string) => SECRET_BASENAME.test(path.split("/").at(-1)!);
 const NETWORK_TOOL = String.raw`\b(?:curl|wget|nc|ncat|netcat|socat|scp|sftp|rsync|ftp|telnet|ssh|http|https|xh)\b`;
 
-const OP_COMMAND = String.raw`(?:^\s*|[;&|(]\s*|\bsudo\s+|/)op\s+`;
+const OP_COMMAND = String.raw`(?:^[^\S\n]*|[;&|(]\s*|\bsudo\s+|/)op\s+`;
 const OP_FIELD = String.raw`(?:concealed|password|passwd|passphrase|(?:api|access|private)[ _-]?key|(?:access[ _-]?)?token|secret|pin|otp)`;
 const OP_SECRET_READS = [
   new RegExp(String.raw`${OP_COMMAND}read\b(?![^|;&)\n]*\|\s*[^|;&)\s])`, "im"),
@@ -213,11 +213,10 @@ export function credentialFloorMatch(
   );
 }
 
-const unquoteCommand = (text: string) =>
-  text
-    .replace(/\\\r?\n/gu, "")
-    .replace(/\\(.)/gu, "$1")
-    .replace(/["'`]/gu, "");
+const unquoteCommand = (text: string) => text.replace(/\\(.)/gu, "$1").replace(/["'`]/gu, "");
 
 export const printsOnePasswordSecret = (command: string) =>
-  OP_SECRET_READS.some((pattern) => pattern.test(unquoteCommand(command)));
+  command.split(/\\\r?\n/u).some((_, index, parts) => {
+    const text = unquoteCommand(parts.slice(index).join(""));
+    return OP_SECRET_READS.some((pattern) => pattern.test(text));
+  });

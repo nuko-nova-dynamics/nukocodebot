@@ -30,12 +30,15 @@ describe.skipIf(NodePath.sep === "\\")("a Bot command with line breaks", () => {
     const command = "for name in a b\ndo\n  echo $name\ndone\necho end";
     expect(accepts({ command })).toBe(true);
     expect(await run(command)).toMatchObject({ exitCode: 0, stdout: "a\nb\nend\n" });
+    expect(accepts({ command: "echo a\0b" })).toBe(false);
   });
 
   it.each([
     "if true\nthen\n  op read op://Work/GitHub/token\nfi",
     "op \\\n  read op://Work/GitHub/token",
     "cd /\n\top item get GitHub --reveal",
+    "true \\\\\nop read op://Work/GitHub/token",
+    "true # note \\\nop \\\n  read op://Work/GitHub/token",
   ])("still hides what op prints: %j", async (command) => {
     expect(accepts({ command })).toBe(true);
     const result = await run(command);
