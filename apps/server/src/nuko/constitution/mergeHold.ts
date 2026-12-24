@@ -24,6 +24,7 @@ export interface ShownHold {
   readonly private?: true;
   readonly chat?: string;
   readonly words?: OwnerHoldWords;
+  readonly seemsAbout?: string;
 }
 
 const RECENT_OWNER_MESSAGES = 64;

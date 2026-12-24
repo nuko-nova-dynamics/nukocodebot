@@ -140,7 +140,9 @@ it.effect("d991b7afd64 a refusal holds in every later turn, whatever the Bot did
         yield* wakes(world);
         for (const means of ["holds", "nothing", "allows"] as const) {
           const check = world.check(checkout, undefined, reading({ [REFUSAL]: { means } }));
-          const held = yield* how === "restarted" ? world.restart(check) : check;
+          const held = yield* how === "restarted"
+            ? world.restart(check).pipe(Effect.scoped)
+            : check;
           assert.isFalse(held.autoMerge);
           assert.strictEqual(held.grantStatus, "withheld", `${how}, ${means}`);
           assert.include(held.reasons.join(" "), `in the chat with Harbor: "${REFUSAL}"`);
@@ -422,8 +424,8 @@ it.effect("d991b7afd64 an older message still in the queue is not taken for the 
 it.effect("d991b7afd64 a card's yes counts from its tap, and its refusal from its arrival", () =>
   Effect.gen(function* () {
     type Step = readonly [words: string, tappedAtMs?: number | "unknown"];
-    const yes = "> Merge the checkout totals?\n>\n> A. Yes, merge it\n\nA";
-    const squash = "> Merge the checkout totals?\n\nMerge it. Use squash merge only.";
+    const yes = "> Merge the checkout totals, #88?\n>\n> A. Yes, merge it\n\nA";
+    const squash = "> Merge the checkout totals, #88?\n\nMerge it. Use squash merge only.";
     const no = "> Merge the checkout totals?\n>\n> B. No, not yet\n\nB";
     const cancel = "Actually, cancel that.";
     const typedYes = "Fine now, go.";

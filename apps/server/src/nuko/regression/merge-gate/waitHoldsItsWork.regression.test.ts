@@ -1,0 +1,188 @@
+import { assert, beforeEach, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import {
+  createHydratedConstitutionStore,
+  resetConstitutionStoreForTest,
+  setConstitutionStoreForTest,
+} from "../../constitution/store.ts";
+import { ownerMessageWithholdsMerge } from "../../constitution/lineage.ts";
+import { provideSql } from "../../openWork/OpenWorkService.testkit.ts";
+import { swapNukoOwner } from "../../owner.ts";
+import { input } from "../../pullRequests/tools.testkit.ts";
+import { TEST_OWNER } from "../../testOwner.ts";
+import { checkout, harbor, makeHoldWorld, menu, pm, type Reading } from "./mergeHold.testkit.ts";
+
+beforeEach(() => swapNukoOwner(TEST_OWNER));
+
+const WAIT = "We still have to go over it. Let me see the new version first, wait for me.";
+const url = input.pullRequestUrl;
+const card = (question: string, picked: string) => `> ${question}\n>\n> ${picked}\n\nA`;
+
+const checkAfter = (said: ReadonlyArray<readonly [string, ReturnType<Reading>]>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    setConstitutionStoreForTest(yield* createHydratedConstitutionStore({ sql }));
+    const world = makeHoldWorld();
+    return yield* world.play(
+      Effect.gen(function* () {
+        yield* world.says("owner", harbor, "turn-1", "Fix the totals and draw a new menu.", pm(3));
+        yield* world.messages(checkout, "Checkout totals", pm(3, 1));
+        yield* world.messages(menu, "Cafe menu design", pm(3, 2));
+        for (const [index, [words]] of said.entries()) {
+          yield* words.startsWith(">")
+            ? world.taps(`card-${index}`, `turn-said-${index}`, words, pm(4 + index), pm(4 + index))
+            : world.says("owner", harbor, `turn-said-${index}`, words, pm(4 + index));
+          yield* world.messages(checkout, "Checkout totals", pm(4 + index, 1));
+        }
+        yield* world.says("report", harbor, "turn-watch", "All checks passed.", pm(9));
+        const readings = Object.fromEntries(said);
+        return yield* world.check(
+          checkout,
+          undefined,
+          (text) => readings[text] ?? { means: "nothing" },
+        );
+      }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+    );
+  }).pipe(Effect.ensuring(Effect.sync(resetConstitutionStoreForTest)), provideSql);
+
+const holds = { means: "holds" } as const;
+const allows = { means: "allows" } as const;
+const ofTheMenu = { means: "otherJob", job: menu } as const;
+
+// Regression for #413
+it.effect("#413 a wait of an unknown job holds, and says what to ask the owner", () =>
+  Effect.gen(function* () {
+    const held = yield* checkAfter([[WAIT, { means: "unclear", seemsAbout: "the menu draft" }]]);
+    assert.isFalse(held.autoMerge);
+    assert.strictEqual(held.grantStatus, "withheld");
+    const reasons = held.reasons.join(" ");
+    assert.include(reasons, "He wrote on Dec 23, 4:00 PM ET, in the chat with Harbor");
+    assert.include(reasons, WAIT);
+    assert.include(reasons, "It seems to be about: the menu draft.");
+    assert.include(held.next, "one question for every pull request that message holds");
+  }),
+);
+
+// Regression for #413
+it.effect("#413 a wait of another job is set aside with its quote and that job", () =>
+  Effect.gen(function* () {
+    const passed = yield* checkAfter([[WAIT, ofTheMenu]]);
+    assert.isTrue(passed.autoMerge);
+    assert.lengthOf(passed.setAside ?? [], 1);
+    assert.strictEqual(passed.setAside![0]!.job, menu);
+    assert.include(passed.setAside![0]!.quote, "wait for me");
+  }),
+);
+
+// Regression for #413
+it.effect("#413 a refusal that names the pull request is never another job's", () =>
+  Effect.forEach([`Don't merge ${url} yet.`, "Don't merge #88 or the menu yet."], (refusal) =>
+    Effect.gen(function* () {
+      const checked = yield* checkAfter([[refusal, ofTheMenu]]);
+      assert.strictEqual(checked.grantStatus, "withheld", refusal);
+      assert.isUndefined(checked.setAside);
+    }),
+  ),
+);
+
+// Regression for #413
+it.effect("#413 a refusal that names another pull request can be that one's", () =>
+  Effect.gen(function* () {
+    const other = "https://github.com/acme/web/pull/87";
+    const ofTheOther = { means: "otherJob", job: other } as const;
+    const passed = yield* checkAfter([["Don't merge #87 yet.", ofTheOther]]);
+    assert.strictEqual(passed.grantStatus, "owner_task");
+    assert.strictEqual(passed.setAside![0]!.job, other);
+    const unnamed = yield* checkAfter([["Don't merge it yet.", ofTheOther]]);
+    assert.strictEqual(unnamed.grantStatus, "withheld");
+  }),
+);
+
+// Regression for #413
+it.effect("#413 a card's yes ends a wait only for the pull requests it names", () =>
+  Effect.gen(function* () {
+    const yes = "A. Yes, merge it";
+    const cases = [
+      [[card(`Merge ${url}?`, yes)], "owner_task"],
+      [[card("Merge PR #88?", yes)], "owner_task"],
+      [[card("Merge #87 and #88?", yes)], "owner_task"],
+      [[card("Merge #87?", yes)], "withheld"],
+      [[card("Put the new menu live?", yes)], "withheld"],
+      [[card("Merge other/place#88?", yes)], "withheld"],
+      [[card("Merge #87 or #88?", "A. Merge #87")], "withheld"],
+      [[card("Merge #87 or #88?", "A. Merge #88")], "owner_task"],
+      [[card("Merge #88?", yes), "Don't merge it after all."], "withheld"],
+    ] as const;
+    const results = yield* Effect.forEach(cases, ([said]) =>
+      checkAfter([
+        [WAIT, holds],
+        ...said.map((text) => [text, text.startsWith(">") ? allows : holds] as const),
+      ]),
+    );
+    assert.deepStrictEqual(
+      results.map(({ grantStatus }, index) => [cases[index]![0], grantStatus]),
+      cases.map(([said, status]) => [said, status]),
+    );
+    assert.include(results[3]!.reasons.join(" "), "This yes does not name this pull request");
+  }),
+);
+
+// Regression for #413
+it("#413 the small print under a picked yes to merge is not a refusal", () => {
+  const answers = [
+    [
+      "A. Yes, merge all three once they pass\n> Recommended. If one fails, I don't merge it.",
+      false,
+    ],
+    ["A. Yes, merge\n> No app update needed; it applies to the next publish", false],
+    ["A. Yes, merge #87\n> If one fails, I don't merge it. Don't merge #88.", true],
+    ["A. Yes, merge #87 but don't merge #88\n> If it fails, I don't merge it.", true],
+    ["A. Yes, merge it\n> Ask me first before the next one.", true],
+    ["C. Skip screenshots, ship it\n> I'll check it myself after the update", false],
+    ["A. Stop-hook checks for workers\n> A worker cannot finish early.", false],
+    ["B. On my phone later\n> Skip the screenshots for now", false],
+    ["B. Tomorrow\n> Wait until I looked at it", true],
+    ["C. Skip it", true],
+    ["B. Stop", true],
+    ["A. Yes, both\n> If one fails, I don't merge it.", true],
+    ["B. No, leave it\n> If one fails, I don't merge it.", true],
+  ] as const;
+  assert.deepStrictEqual(
+    answers.map(([picked]) => [picked, ownerMessageWithholdsMerge(card("Merge them?", picked))]),
+    answers.map(([picked, holds]) => [picked, holds]),
+  );
+  const typed = card("Merge them?", "A. Yes, merge it").concat("\nBut don't merge it before noon.");
+  assert.isTrue(ownerMessageWithholdsMerge(typed));
+});
+
+// Regression for #413
+it.effect("#413 a no on a card about something else is set aside, and always listed", () =>
+  Effect.gen(function* () {
+    const no = (question: string, picked = "B. No, leave it") => card(question, picked);
+    const cases = [
+      [no("Someone may have given $500 twice. Should we ask the donor?"), "owner_task"],
+      [no("Replace the 8 access tokens?"), "owner_task"],
+      [no("Merge the new totals?"), "withheld"],
+      [no("Put the new totals live tonight?"), "withheld"],
+      [no("Is PR 88 fine as it is?"), "withheld"],
+      [no("Install the new app version?"), "withheld"],
+      [no("Ask the donor?").concat("\nHold this for now."), "withheld"],
+      [no("Ask the donor?", "B. No, and don't merge anything today"), "withheld"],
+      ["No, leave it.", "owner_task"],
+      ["Wait for me.", "withheld"],
+    ] as const;
+    const results = yield* Effect.forEach(cases, ([said]) =>
+      checkAfter([[said, { means: "nothing" }]]),
+    );
+    assert.deepStrictEqual(
+      results.map(({ grantStatus }, index) => [cases[index]![0], grantStatus]),
+      cases.map(([said, status]) => [said, status]),
+    );
+    assert.include(results[0]!.setAside![0]!.quote, "Should we ask the donor?");
+    assert.include(results[0]!.next, "Should we ask the donor?");
+    const held = yield* checkAfter([[cases[0][0], holds]]);
+    assert.strictEqual(held.grantStatus, "withheld");
+  }),
+);

@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 
 import {
   evaluateSingleOwnerMessage,
+  isNoToSomethingElse,
   type LineageHold,
   ownerMessageMayAllowMerge,
   ownerMessageWithholdsMerge,
@@ -10,13 +11,15 @@ import {
 } from "../constitution/lineage.ts";
 import type { ShownHold } from "../constitution/mergeHold.ts";
 import { nukoTakesBack } from "../takesBack.ts";
+import { cardAnswerNames, namesPullRequest } from "./namedPullRequests.ts";
 
-export const OWNER_MEANINGS = ["holds", "allows", "otherJob", "nothing"] as const;
+export const OWNER_MEANINGS = ["holds", "allows", "otherJob", "unclear", "nothing"] as const;
 
 export interface OwnerAnswer {
   readonly messageId: string;
   readonly means: (typeof OWNER_MEANINGS)[number];
   readonly job?: string | undefined;
+  readonly seemsAbout?: string | undefined;
 }
 
 export interface OwnerMessage {
@@ -51,32 +54,46 @@ export interface OwnerDecision {
   readonly holds: ReadonlyArray<OwnerMessage>;
   readonly allows?: OwnerMessage;
   readonly elsewhere: ReadonlyArray<OwnerMessage>;
+  readonly unclear: ReadonlyMap<OwnerMessage, string>;
+  readonly yesForOthers: ReadonlyArray<OwnerMessage>;
 }
+
+const endsWaitFor = (urls: ReadonlyArray<string>, { isCardAnswer, text }: OwnerMessage) =>
+  !isCardAnswer || urls.some((url) => cardAnswerNames(text, url));
 
 export const decideByOwnerAnswers = (
   { messages, isOtherJob }: OwnerMessagesOfJob,
   answers: ReadonlyArray<OwnerAnswer>,
+  pullRequestUrls: ReadonlyArray<string>,
 ): OwnerDecision => {
   const answerTo = new Map(answers.map((answer) => [answer.messageId, answer]));
   const known = new Set<string>(messages.map(({ id }) => id));
   const unanswered = answers.every(({ messageId }) => known.has(messageId))
     ? messages.filter(({ id }) => !answerTo.has(id))
     : messages;
-  if (unanswered.length > 0) return { unanswered, holds: [], elsewhere: [] };
+  if (unanswered.length > 0)
+    return { unanswered, holds: [], elsewhere: [], unclear: new Map(), yesForOthers: [] };
 
   const readings = messages
     .map((message) => {
       const { means, job } = answerTo.get(message.id)!;
       const { sentAtMs, tappedAtMs, text } = message;
       const refuses = ownerMessageWithholdsMerge(text);
-      const isKnownElsewhere = means === "otherJob" && job !== undefined && isOtherJob(job);
+      const isNamed = pullRequestUrls.some((url) => namesPullRequest(text, url));
+      const isSetAside = means === "nothing" && isNoToSomethingElse(text);
+      const isKnownElsewhere =
+        isSetAside ||
+        (means === "otherJob" &&
+          !isNamed &&
+          job !== undefined &&
+          (isOtherJob(job) || namesPullRequest(text, job)));
       const isElsewhere = isKnownElsewhere || (means === "otherJob" && !refuses);
       const latestMs = Math.max(sentAtMs, tappedAtMs ?? sentAtMs);
       if (means === "allows" && tappedAtMs !== undefined && ownerMessageMayAllowMerge(text))
         return { message, isKnownElsewhere, counts: "allows" as const, atMs: tappedAtMs };
       const counts = isElsewhere
         ? ("elsewhere" as const)
-        : means === "holds" || refuses
+        : means === "holds" || means === "unclear" || refuses
           ? ("holds" as const)
           : ("nothing" as const);
       return { message, isKnownElsewhere, counts, atMs: latestMs };
@@ -90,6 +107,7 @@ export const decideByOwnerAnswers = (
   let holds: Array<OwnerMessage> = [];
   let heldBeforeTheYes: Array<OwnerMessage> = [];
   let allows: OwnerMessage | undefined;
+  const yesForOthers: Array<OwnerMessage> = [];
   for (const { message, isKnownElsewhere, counts } of readings) {
     if (allows?.isCardAnswer === true && !isKnownElsewhere && nukoTakesBack(message)) {
       holds = heldBeforeTheYes;
@@ -98,6 +116,10 @@ export const decideByOwnerAnswers = (
     if (counts === "holds") {
       holds.push(message);
       allows = undefined;
+    }
+    if (counts === "allows" && holds.length > 0 && !endsWaitFor(pullRequestUrls, message)) {
+      yesForOthers.push(message);
+      continue;
     }
     if (counts === "allows") {
       heldBeforeTheYes = [...(allows?.isCardAnswer === true ? heldBeforeTheYes : []), ...holds];
@@ -108,22 +130,34 @@ export const decideByOwnerAnswers = (
   const elsewhere = readings.flatMap(({ message, counts }) =>
     counts === "elsewhere" ? [message] : [],
   );
-  return { unanswered: [], holds, elsewhere, ...(allows === undefined ? {} : { allows }) };
+  const unclear = new Map(
+    holds.flatMap((message) => {
+      const { means, seemsAbout = "unknown" } = answerTo.get(message.id)!;
+      return means === "unclear" ? [[message, seemsAbout] as const] : [];
+    }),
+  );
+  return {
+    unanswered: [],
+    holds,
+    elsewhere,
+    unclear,
+    yesForOthers,
+    ...(allows === undefined ? {} : { allows }),
+  };
 };
 
-export const showOwnerMessage = ({
-  sentAtMs,
-  tappedAtMs: atMs = sentAtMs,
-  chat,
-  isPrivate,
-  text,
-}: OwnerMessage): ShownHold =>
+export const showOwnerMessage = (
+  { sentAtMs, tappedAtMs: atMs = sentAtMs, chat, isPrivate, isCardAnswer, text }: OwnerMessage,
+  part: "what holds" | "all of it" = "what holds",
+): ShownHold =>
   isPrivate
     ? { atMs, private: true }
     : {
         atMs,
         ...(chat === undefined ? {} : { chat }),
-        words: evaluateSingleOwnerMessage(text.trim()).hold ?? { said: quoteHold(text) },
+        words: (part === "what holds" || isCardAnswer
+          ? evaluateSingleOwnerMessage(text.trim()).hold
+          : undefined) ?? { said: quoteHold(text) },
       };
 
 export interface ListedOwnerMessage {

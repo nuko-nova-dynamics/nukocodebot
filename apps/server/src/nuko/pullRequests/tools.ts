@@ -34,6 +34,7 @@ import {
   isRefusalOf,
   listForBot,
   OWNER_MEANINGS,
+  type OwnerMessage,
   showOwnerMessage,
 } from "./ownerAnswers.ts";
 import { mergeRecheck } from "./recheck.ts";
@@ -110,11 +111,12 @@ const MergeCheckParameters = Schema.Struct({
         messageId: Text,
         means: Schema.Literals(OWNER_MEANINGS),
         job: Schema.optional(Text),
+        seemsAbout: Schema.optional(Text),
       }),
     ),
   ).annotate({
     description:
-      "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), otherJob (it is about another job: give that worker's threadId or pull request URL as job) or nothing (not about merging). Unsure: holds.",
+      "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), otherJob (it is about another job: give that worker's threadId or pull request URL as job), unclear (it asks to wait, and you cannot tell for which job: say in seemsAbout, in a few words, what it seems to be about; it holds until {{owner}} answers) or nothing (not about merging). A yes on a card ends a wait only for the pull requests the card names. Unsure in any other way: holds.",
   }),
   bugFix: Schema.optional(
     Schema.Struct({
@@ -166,6 +168,11 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
           private: Schema.optional(Schema.Boolean),
           text: Schema.optional(Schema.String),
         }),
+      ),
+    ),
+    setAside: Schema.optional(
+      Schema.Array(
+        Schema.Struct({ messageId: Schema.String, quote: Schema.String, job: Schema.String }),
       ),
     ),
     proof: Proof,
@@ -267,7 +274,12 @@ const callerIsBot = Effect.gen(function* () {
 
 const waitsForOwner = () =>
   renderOwnerText(
-    "It waits for {{owner}}. Ask {{them}} one Yes / No question with t3_bot_ask: what the pull request does, these reasons, and the proof. Do not merge or let a worker merge it until {{they}} {{verb:says|say}} yes. After a yes, merge that head with pull_request_merge (expectedHeadSha), run t3_bot_merge_recheck and follow its next, and report merged, installed and verified as separate states in one short batched line.",
+    "It waits for {{owner}}. Ask {{them}} one Yes / No question with t3_bot_ask that links this pull request, because a yes counts only for the ones the card names: what it does, these reasons, and the proof. Do not merge or let a worker merge it until {{they}} {{verb:says|say}} yes. After a yes, merge that head with pull_request_merge (expectedHeadSha), run t3_bot_merge_recheck and follow its next, and report merged, installed and verified as separate states in one short batched line.",
+  );
+
+const askWhichJob = () =>
+  renderOwnerText(
+    "It waits for {{owner}}, because you cannot tell which job {{their}} message is about. Ask {{them}} one question for every pull request that message holds, with t3_bot_ask: quote it with its date, say what it seems to be about, link each pull request, and offer that it holds only that job, or these too. Do not merge any of them before {{they}} {{verb:answers|answer}}. Then run this check again.",
   );
 
 const unreadable = () =>
@@ -736,7 +748,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       ),
     });
   }
-  const said = decideByOwnerAnswers(ofJob, input.ownerMeant ?? []);
+  const said = decideByOwnerAnswers(ofJob, input.ownerMeant ?? [], urls);
   const isAnswered = (hold: LineageHold) =>
     said.unanswered.length === 0 && ofJob.messages.some((message) => isRefusalOf(hold, message));
   if (taskGrant?.kind === "withheld" && said.holds.length === 0)
@@ -757,7 +769,15 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     const elsewhere = yield* openWork.explainHolds(taskGrant.holds ?? []);
     taskGrant = {
       ...taskGrant,
-      shown: [...said.holds.toReversed().map(showOwnerMessage), ...elsewhere],
+      shown: [
+        ...said.holds.toReversed().map((message) => {
+          const seemsAbout = said.unclear.get(message);
+          return seemsAbout === undefined
+            ? showOwnerMessage(message)
+            : { ...showOwnerMessage(message, "all of it"), seemsAbout };
+        }),
+        ...elsewhere,
+      ],
     };
   }
   const gate = nukoMergeGate({
@@ -789,18 +809,30 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   const jobUnknown =
     gate.autoMerge && !ofJob.isJobKnown && saidNow === undefined ? [whichJob()] : [];
   const autoMerge = gate.autoMerge && answer.length === 0 && jobUnknown.length === 0;
-  const quoted = (messages: typeof restsOn) =>
+  const quoted = (messages: ReadonlyArray<OwnerMessage>) =>
     messages.map((message) => holdReason(showOwnerMessage(message))).join(" ");
   const refusedElsewhere = said.elsewhere.filter(({ text }) => ownerMessageWithholdsMerge(text));
+  const jobOf = (message: OwnerMessage) => {
+    const answer = input.ownerMeant?.find(({ messageId }) => messageId === message.id);
+    return answer?.means === "otherJob" ? answer.job : undefined;
+  };
+  const ofOtherJobs = refusedElsewhere.filter((message) => jobOf(message) !== undefined);
+  const ofOtherCards = refusedElsewhere.filter((message) => jobOf(message) === undefined);
   const quotes = [
     ...(restsOn.length === 0 ? [] : [`It rests on this: ${quoted(restsOn)}`]),
     ...(restsOn.length > 0 || saidNow === undefined
       ? []
       : [`It rests on this turn's words: "${quoteHold(saidNow)}"`]),
-    ...(refusedElsewhere.length === 0
+    ...(ofOtherJobs.length === 0 ? [] : [`You read this as another job's: ${quoted(ofOtherJobs)}`]),
+    ...(ofOtherCards.length === 0
       ? []
-      : [`You read this as another job's: ${quoted(refusedElsewhere)}`]),
+      : [`You set this aside, because its card is about something else: ${quoted(ofOtherCards)}`]),
   ];
+  const setAside = refusedElsewhere.map((message) => ({
+    messageId: message.id,
+    quote: holdReason(showOwnerMessage(message)),
+    job: jobOf(message) ?? "",
+  }));
   const answerCountsNext =
     callerId !== undefined &&
     (!gate.autoMerge || jobUnknown.length > 0) &&
@@ -820,12 +852,16 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       ...answer,
       ...jobUnknown,
       ...gate.reasons,
+      ...(taskGrant?.kind === "withheld" && said.yesForOthers.length > 0
+        ? [`This yes does not name this pull request: ${quoted(said.yesForOthers)}`]
+        : []),
       ...(bugFixGrant.reason === undefined ? [] : [bugFixGrant.reason]),
     ],
     ...(toFix.length === 0 ? {} : { toFix }),
     ...(answer.length === 0
       ? {}
       : { ownerSaid: listForBot(hasNoOrderLeft ? ofJob.orderedIn : said.unanswered) }),
+    ...(setAside.length === 0 ? {} : { setAside }),
     proof: input.proof,
     next: autoMerge
       ? renderOwnerText(
@@ -847,9 +883,11 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
         ) + quotes.map((quote) => ` ${quote}`).join("")
       : toFix.length > 0
         ? fixFirst()
-        : answerCountsNext
-          ? nukoAnswerCountsNext()
-          : waitsForOwner(),
+        : said.unclear.size > 0
+          ? askWhichJob()
+          : answerCountsNext
+            ? nukoAnswerCountsNext()
+            : waitsForOwner(),
   };
 });
 
