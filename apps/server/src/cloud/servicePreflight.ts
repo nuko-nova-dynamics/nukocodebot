@@ -16,7 +16,11 @@ import {
   LATEST_DEADLINE_BREAKING_MIGRATION_ID,
 } from "../persistence/Migrations.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { bootServiceUnitPath } from "./bootService.ts";
+import {
+  BOOT_SERVICE_LAUNCHD_LABEL, // nuko:
+  BOOT_SERVICE_UNIT_FILE, // nuko:
+  bootServiceUnitPath,
+} from "./bootService.ts";
 import {
   pinnedRuntimeCommand,
   PinnedRuntimeInstallError,
@@ -132,10 +136,10 @@ export function runServicePreflight(input: {
         "Before stopping the service, disconnect all T3 Code SSH environments for this home. Keep them disconnected on every desktop until recovery is complete. Regular SSH terminals can stay open.",
         "On the server, if you started `__service-launcher` in the foreground, press Ctrl-C in its terminal. Otherwise,",
         trial.platform === "darwin"
-          ? "run `launchctl bootout gui/$(id -u)/com.t3tools.t3code.service`. Keep the plist."
+          ? `run \`launchctl bootout gui/$(id -u)/${BOOT_SERVICE_LAUNCHD_LABEL}\`. Keep the plist.` // nuko: install identity.
           : trial.platform === "win32"
             ? `disable the \`${trial.windowsTask}\` task in Task Scheduler, then end it. Keep the task.`
-            : "run `systemctl --user stop t3code.service`. Keep the unit installed.",
+            : `run \`systemctl --user stop ${BOOT_SERVICE_UNIT_FILE}\`. Keep the unit installed.`, // nuko: install identity.
         `Wait for the launcher and server to exit, then copy ${input.databasePath} and any -wal and -shm files beside it (this way makes no backup).`,
         `In a fresh ${trial.platform === "win32" ? "PowerShell window" : "terminal"} outside T3 Code, run \`${trial.updateCommand}\`.`,
         "With the updated CLI and the same `--base-dir`, check `t3 service status` and run `t3 service install` if stopped, disabled or missing.",
