@@ -10349,7 +10349,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* emitNotice(context, {
               severity: "warning",
               title: `The agent used ${nameOf(modelChange!.to)}, not ${nameOf(modelChange!.from)}`,
-              description: `This turn was meant to run on ${nameOf(modelChange!.from)}. With your next message, Nuko asks the agent for this thread's picked model again. If you want ${nameOf(modelChange!.to)}, pick it in the model menu.`,
+              description: `This turn was meant to run on ${nameOf(modelChange!.from)}. Your next message uses the model this thread is set to. If the agent is on another one, Nuko asks for it again. To stay on ${nameOf(modelChange!.to)}, pick it in the model menu.`,
             });
           }
           const configured = yield* Ref.get(configuredModes);
