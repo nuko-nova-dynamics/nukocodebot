@@ -179,9 +179,11 @@ it.effect("5. closes the question of the request that resolved, and only that on
       projections
         .getThread(ada)
         .pipe(Effect.map((thread) => thread.botConfig?.approvalQuestions ?? []));
-    assert.isFalse(yield* nukoWakesOnAnswer(resolved(requestB), projections, orchestrator));
+    assert.deepEqual(yield* nukoWakesOnAnswer(resolved(requestB), projections, orchestrator), []);
     assert.lengthOf(yield* questions(), 1);
-    assert.isTrue(yield* nukoWakesOnAnswer(resolved(requestA), projections, orchestrator));
+    assert.deepEqual(yield* nukoWakesOnAnswer(resolved(requestA), projections, orchestrator), [
+      ada,
+    ]);
     assert.deepEqual(yield* questions(), []);
   }).pipe(Effect.provide(layerTest)),
 );
