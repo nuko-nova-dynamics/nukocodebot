@@ -43,6 +43,7 @@ import {
   type ProjectOpenPullRequest,
 } from "../pullRequests/github.ts";
 import { RsiService } from "../rsi/RsiService.ts";
+import { nukoBriefForBots } from "../morningBrief.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
 import { ACTIVE_RUN_STATUSES, WORKER_STALL_THRESHOLD_MS } from "../workerStallWatch.ts";
 
@@ -747,17 +748,24 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     last_result_started_at: string | null;
     last_result_thread_id: string | null;
     consecutive_failures: number;
+    brief: number;
   }>`
     SELECT r.task_id, t.title, r.last_result_kind, r.last_result_text, r.last_result_at,
-      r.last_result_started_at, r.last_result_thread_id, r.consecutive_failures
+      r.last_result_started_at, r.last_result_thread_id, r.consecutive_failures,
+      EXISTS (SELECT 1 FROM nuko_morning_brief AS b WHERE b.task_id = r.task_id) AS brief
     FROM nuko_routines AS r JOIN scheduled_tasks AS t ON t.task_id = r.task_id
     WHERE r.bot_thread_id = ${input.botThreadId} AND r.disabled_reason IS NULL
     ORDER BY t.title
   `.pipe(Effect.orElseSucceed(() => failedRead([])));
-  const result = (row: (typeof rows)[number]) =>
-    row.last_result_kind === null || row.last_result_at === null
-      ? null
-      : { kind: row.last_result_kind, text: row.last_result_text ?? "", at: row.last_result_at };
+  const result = (row: (typeof rows)[number]) => {
+    if (row.last_result_kind === null || row.last_result_at === null) return null;
+    const last = {
+      kind: row.last_result_kind,
+      text: row.last_result_text ?? "",
+      at: row.last_result_at,
+    };
+    return row.brief === 1 ? nukoBriefForBots(last) : last;
+  };
   const own = rows.find((row) => row.task_id === input.taskId);
   const lastReportedRows = yield* input.sql<{
     result_kind: string | null;
