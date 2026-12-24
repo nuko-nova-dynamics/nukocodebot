@@ -2318,15 +2318,12 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         }
         yield* cancelPendingPrompts(completedAt);
         const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
-        // Stop or process exit drops Pi's queue, so an unread steer was lost; a failed turn leaves
-        // delivery unconfirmed; otherwise Pi read it before settling.
+        // Stop drops Pi's queue. A failed turn or process exit leaves delivery unconfirmed, so the
+        // steer stays pending and is sent again; otherwise Pi read it before settling.
+        const unread = interrupted ? "cancelled" : "pending"; // nuko:
+        const settled = interrupted || closed || failure !== null ? unread : "completed"; // nuko:
         for (const messageId of turn.unreadSteers.splice(0)) {
-          yield* emitSteerStatus(
-            turn,
-            messageId,
-            interrupted || closed ? "cancelled" : "completed",
-            !interrupted && !closed && failure !== null ? true : undefined,
-          );
+          yield* emitSteerStatus(turn, messageId, settled); // nuko:
         }
         // Any steer still awaiting its prompt response or held during compaction was never confirmed.
         // Keep pendingPromptResponses intact so late ACKs still drain before the next turn starts.
@@ -2336,12 +2333,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             pending.kind === "steer" &&
             pending.steer !== undefined
           ) {
-            yield* emitSteerStatus(
-              turn,
-              pending.steer.messageId,
-              interrupted ? "cancelled" : "completed",
-              true,
-            );
+            yield* emitSteerStatus(turn, pending.steer.messageId, settled, true); // nuko:
           }
         }
         let droppedHeldTurnStart = false;
@@ -2350,12 +2342,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           if (pending.providerTurnId === turn.providerTurn.id) {
             heldPrompts.splice(index, 1);
             if (pending.kind === "steer" && pending.steer !== undefined) {
-              yield* emitSteerStatus(
-                turn,
-                pending.steer.messageId,
-                interrupted ? "cancelled" : "completed",
-                true,
-              );
+              // nuko: Pi never got a held steer, however the turn ended
+              yield* emitSteerStatus(turn, pending.steer.messageId, unread, true);
             } else if (pending.kind === "turn_start") {
               droppedHeldTurnStart = true;
             }
@@ -3096,10 +3084,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 errorLength: recordString(event, "error")?.length,
               });
               if (pendingPrompt?.steer !== undefined && responseTurn !== null) {
+                // nuko: it waits and runs once this turn ends
                 yield* emitSteerStatus(
                   responseTurn,
                   pendingPrompt.steer.messageId,
-                  "completed",
+                  "pending",
                   true,
                 );
               }
@@ -4665,6 +4654,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 turn.settleProbeGeneration += 1;
               }),
             );
+            // nuko: Pi's answer to the prompt reports it; `/compact` has none
+            return compactCommand === null ? ProviderAdapter.SteerNotReadYet : undefined;
           },
           (effect, steerInput) =>
             effect.pipe(

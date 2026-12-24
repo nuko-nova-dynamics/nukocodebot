@@ -12655,16 +12655,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     );
                   }),
                 ),
+                // nuko: a steer reported as pending is reported again once the agent reads it
+                Effect.map((accepted) => ({
+                  accepted,
+                  unread: pendingSteer?.pendingEmitted === true,
+                })),
                 Effect.forkIn(sessionScope),
               );
             }),
           );
-          if (dispatch === undefined || !(yield* Fiber.join(dispatch))) {
+          const steer = dispatch === undefined ? undefined : yield* Fiber.join(dispatch); // nuko:
+          if (steer?.accepted !== true) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
               driver,
               detail: `Provider turn ${turnInput.providerTurnId} ended before it could be steered.`,
             });
           }
+          return steer.unread ? ProviderAdapter.SteerNotReadYet : undefined; // nuko:
         });
 
         yield* Effect.addFinalizer(() =>
@@ -13045,8 +13052,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 const outcome = yield* Effect.raceFirst(
                   Deferred.await(injected).pipe(Effect.as("injected" as const)),
                   Deferred.await(context.promptWireSettled).pipe(Effect.as("settled" as const)),
-                ).pipe(Effect.timeoutOption(STEER_DELIVERY_BOUND));
-                steerInjections.delete(steerId);
+                ).pipe(Effect.timeoutOption(STEER_DELIVERY_BOUND)); // nuko: the id stays for a late read
                 if (Option.contains(outcome, "settled") && !(yield* Deferred.isDone(injected))) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver,
@@ -13055,6 +13061,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 }
                 // A steer still unread at the bound may yet be dropped, so its notes stay unsent.
                 steerConfirmed = yield* Deferred.isDone(injected);
+                // nuko: past the bound the agent may still read it, or drop it with the turn.
+                if (!steerConfirmed) {
+                  yield* Effect.raceFirst(
+                    Deferred.await(injected).pipe(
+                      Effect.andThen(
+                        emitSteerStatus(context, turnInput.message.messageId, "completed"),
+                      ),
+                    ),
+                    Deferred.await(context.completed),
+                  ).pipe(Effect.forkIn(sessionScope));
+                }
               }
               if (
                 steerConfirmed &&
@@ -13074,6 +13091,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   sequence: appContextSequence,
                 });
               }
+              return steerConfirmed ? undefined : ProviderAdapter.SteerNotReadYet; // nuko:
             },
             (effect, turnInput) =>
               effect.pipe(

@@ -6079,6 +6079,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           turn.acceptedSteers.add(inboxID);
           // A failed move must never cause a retry of the accepted prompt.
           yield* backgroundForSteers(state, turn);
+          return ProviderAdapter.SteerNotReadYet; // nuko: `settleSteer` reports the read
         },
         (effect, steerInput) =>
           effect.pipe(

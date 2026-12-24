@@ -5350,6 +5350,23 @@ describe("AcpAdapter", () => {
         });
         yield* Fiber.join(injectedFiber);
         assert.include(steeredTexts.at(-1) ?? "", tag("Note D"));
+
+        // nuko: a steer the agent reads after the call returned is reported then, not before.
+        const lateSent = yield* Deferred.make<void>();
+        steerOutcomes.push({ _tag: "waitId", steerId: "steer-late-1", sent: lateSent });
+        const lateFiber = yield* t3.steer("Late steer").pipe(Effect.forkScoped);
+        yield* Deferred.await(lateSent);
+        yield* TestClock.adjust("2 seconds");
+        const messageId = yield* Fiber.join(lateFiber);
+        assert.deepEqual(acp.eventsOf("steer.updated"), []);
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "session_info_update",
+          _meta: { injectedSteerId: "steer-late-1" },
+        });
+        assert.deepInclude(yield* acp.harness.awaitEventOf("steer.updated", () => true), {
+          messageId,
+          status: "completed",
+        });
         yield* Deferred.succeed(g3.gate, END_TURN);
         yield* t3.awaitTerminal();
 

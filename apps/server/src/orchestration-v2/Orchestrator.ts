@@ -966,6 +966,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
     case "runtime-request.delivery.confirm": // nuko:
+    case "message.delivery.confirm": // nuko:
     case "runtime-request.release-to-message":
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":
@@ -4689,7 +4690,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .map((message) => message.id),
     );
     const now = yield* DateTime.now;
-    const released = held.filter((run) => unattended.has(run.userMessageId));
+    const released = held.filter(
+      (run) =>
+        unattended.has(run.userMessageId) ||
+        // nuko: a question was answered once; only the restart that cut its delivery holds it.
+        (run.nukoHeldByRestart === true && run.userMessageId.startsWith("async-answer:")),
+    );
     if (released.length === 0) return;
     yield* writeSystemEvents(
       released.map((run) => ({
@@ -8866,9 +8872,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdAt: now,
           updatedAt: now,
         };
+        // nuko: for every agent, or a restart before it took the message would lose it.
         const awaitingReceipt =
           messageInput.providerTurnId !== null &&
-          session.reportsSteerAcceptance &&
           message.delegatedCompletion === undefined &&
           (message.notification === undefined || isLaunchCompletion(message));
         const turnItem: OrchestrationV2TurnItem = {
@@ -15395,6 +15401,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ...answerSender, // nuko:
               }
             : undefined;
+      // nuko: saved as delivered, an answer the agent never took would be lost with its turn. Only
+      // a thread that accepts messages can send it again.
+      const replyWaits =
+        userReply !== undefined &&
+        providerSessionId !== null &&
+        requestNode?.runId != null &&
+        !isProviderNativeSubagentThread(
+          yield* projectionStore.getThread(command.threadId).pipe(mapDispatchError(command)),
+        );
       if (userReply !== undefined) {
         const { messageId } = userReply;
         // Record the reply for every client without dispatching a prompt to the parent agent.
@@ -15449,10 +15464,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
                 ),
               ),
-            status: "completed",
+            status: replyWaits ? "pending" : "completed", // nuko:
             title: null,
             startedAt: now,
-            completedAt: now,
+            completedAt: replyWaits ? null : now, // nuko:
             updatedAt: now,
             type: "user_message",
             messageId,
@@ -15629,6 +15644,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
             ...(answers === undefined ? {} : { answers }),
             ...(answerContext.live === undefined ? {} : { answers: answerContext.live }), // nuko:
+            ...(replyWaits ? { messageId: userReply.messageId } : {}), // nuko:
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);
@@ -15666,6 +15682,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: { ...request, deliveryStatus: "delivered" },
     });
   });
+
+  // nuko: the agent took it. A message that already waits as its own turn is no longer a steer.
+  const dispatchMessageDeliveryConfirm = Effect.fn("Orchestrator.dispatchMessageDeliveryConfirm")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "message.delivery.confirm" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const item = yield* projectionStore
+        .getTurnItem({
+          threadId: command.threadId,
+          itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+        })
+        .pipe(mapDispatchError(command));
+      if (item === null || !isUnreadSteer(item)) return;
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        ...(item.runId === null ? {} : { runId: item.runId }),
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        occurredAt: now,
+        payload: { ...item, status: "completed", completedAt: now, updatedAt: now },
+      });
+    },
+  );
 
   /**
    * Respond resolves the request before delivery, and a failed delivery cannot
@@ -21224,6 +21271,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "runtime-request.delivery.confirm": // nuko:
         yield* dispatchRuntimeRequestDeliveryConfirm(command, events);
         break;
+      case "message.delivery.confirm": // nuko:
+        yield* dispatchMessageDeliveryConfirm(command, events);
+        break;
       case "runtime-request.release-to-message":
         yield* dispatchRuntimeRequestReleaseToMessage(command, events, effects);
         break;
@@ -22281,6 +22331,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
           ),
         );
+        // nuko: what the agent took at the last moment is recorded before the rest is queued.
+        if (run.status === "completed")
+          yield* awaitActiveSteerDelivery(threadId).pipe(Effect.timeoutOption("10 seconds"));
         yield* threadDispatch
           .withLock(
             threadId,
