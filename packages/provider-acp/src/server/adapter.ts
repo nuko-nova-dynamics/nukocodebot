@@ -2062,6 +2062,11 @@ interface PendingPromptSteer {
   released: boolean;
 }
 
+/** nuko: output answers this steer once no earlier prompt it could belong to is still open. */
+interface SentPromptSteer extends Pick<PendingPromptSteer, "messageId" | "dispatched"> {
+  readonly earlierPrompts: ReadonlyArray<object>;
+}
+
 interface ActiveAcpTurn {
   readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
@@ -2164,8 +2169,8 @@ interface ActiveAcpTurn {
   readonly steerBoundary: AcpPromptSteerBoundary | undefined;
   /** Prompt-steers deferred until the agent finishes its prior reply and starts answering them. */
   readonly pendingPromptSteers: Array<PendingPromptSteer>;
-  /** nuko: other prompt-steers on the wire, unread until the agent shows output after them. */
-  sentPromptSteers: ReadonlyArray<Pick<PendingPromptSteer, "messageId" | "dispatched">>;
+  /** nuko: other prompt-steers on the wire, unread until the agent answers them. */
+  sentPromptSteers: ReadonlyArray<SentPromptSteer>;
   /**
    * Step completed by `steerBoundary` while deferred steers are pending, with its assistant reply
    * when it wrote one; a tool-only step has none.
@@ -4329,22 +4334,27 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         });
 
         // nuko: writing a prompt to the agent's pipe does not prove that the agent took it.
-        const settleSentPromptSteers = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
-          const sent = context.sentPromptSteers;
-          context.sentPromptSteers = sent.filter(
-            (steer) => !Deferred.isDoneUnsafe(steer.dispatched),
+        const settleSentPromptSteers = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          turnCompleted: boolean,
+        ) {
+          const read = context.sentPromptSteers.filter(
+            (steer) =>
+              Deferred.isDoneUnsafe(steer.dispatched) &&
+              (turnCompleted ||
+                !steer.earlierPrompts.some((prompt) => pendingWirePrompts.has(prompt))),
           );
-          for (const steer of sent) {
-            if (!context.sentPromptSteers.includes(steer))
-              yield* emitSteerStatus(context, steer.messageId, "completed");
-          }
+          context.sentPromptSteers = context.sentPromptSteers.filter(
+            (steer) => !read.includes(steer),
+          );
+          for (const steer of read) yield* emitSteerStatus(context, steer.messageId, "completed");
         });
 
         const settlePendingPromptSteers = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           settledStatus: "completed" | "interrupted" | "failed" | "cancelled",
         ) {
-          if (settledStatus === "completed") yield* settleSentPromptSteers(context); // nuko:
+          if (settledStatus === "completed") yield* settleSentPromptSteers(context, true); // nuko:
           context.completedPreSteerStep = null;
           for (const steer of context.pendingPromptSteers.splice(0)) {
             const everDispatched = yield* Deferred.isDone(steer.dispatched);
@@ -7886,7 +7896,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             acpRootSessionUpdateIngestsOutput(notification)
           ) {
             yield* emitProviderRetry(context, "completed");
-            yield* settleSentPromptSteers(context); // nuko:
+            yield* settleSentPromptSteers(context, false); // nuko:
           }
           yield* applySteerBoundaryUpdate(context, notification);
           if (
@@ -12504,7 +12514,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   if (trackSteer && pendingSteer === undefined)
                     context.sentPromptSteers = [
                       ...context.sentPromptSteers,
-                      { messageId, dispatched },
+                      {
+                        messageId,
+                        dispatched,
+                        // A boundary classifier already gives the next reply to this steer.
+                        earlierPrompts:
+                          context.steerBoundary === undefined
+                            ? [...pendingWirePrompts].flatMap(([prompt, turn]) =>
+                                turn === context ? [prompt] : [],
+                              )
+                            : [],
+                      },
                     ]; // nuko:
                   if (previousPromptSettled) {
                     context.promptWireSettled = yield* Deferred.make<void, never>();

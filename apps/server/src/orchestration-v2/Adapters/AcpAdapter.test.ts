@@ -5201,7 +5201,19 @@ describe("AcpAdapter", () => {
         yield* Deferred.await(firstStarted);
         yield* t1.steer("Also say PINEAPPLE");
         yield* Deferred.await(steerSent);
-        assert.deepEqual(acp.eventsOf("steer.updated"), []); // nuko: sent, not yet read
+        // nuko: the first prompt is still open, so its output does not show that the steer was read.
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "call-before-steer",
+          kind: "read",
+          title: "Read a file",
+          status: "completed",
+        });
+        yield* acp.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.nativeItemRef?.nativeId === "call-before-steer",
+        );
+        assert.deepEqual(acp.eventsOf("steer.updated"), []);
         const stop = outcome === "stopped" ? yield* Effect.forkChild(t1.interrupt()) : undefined;
         if (stop) yield* Effect.yieldNow;
         yield* Deferred.succeed(releaseSteer, undefined);
