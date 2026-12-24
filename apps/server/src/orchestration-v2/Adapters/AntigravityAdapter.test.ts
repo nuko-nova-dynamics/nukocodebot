@@ -398,6 +398,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
   const promptCallbacks = yield* Queue.unbounded<void>();
   const inactivityChecks = yield* Queue.unbounded<"done" | "rearm" | "retired">();
   const parkedPollerAsleep = yield* Latch.make(false);
+  let parkedPolls = 0; // nuko:
   const controllers: Array<FakeAcpRuntimeController> = [];
   let spawnCount = 0;
 
@@ -486,7 +487,10 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
             Queue.offer(promptSettledWithBackgroundWork, undefined),
           onPromptInactivityCheck: (outcome) => Queue.offer(inactivityChecks, outcome),
           onParkedSubagentPollSleep: (asleep) =>
-            Effect.asVoid(asleep ? parkedPollerAsleep.open : parkedPollerAsleep.close),
+            Effect.suspend(() => {
+              if (!asleep) parkedPolls += 1; // nuko:
+              return Effect.asVoid(asleep ? parkedPollerAsleep.open : parkedPollerAsleep.close);
+            }),
         },
       })
     : yield* makeAntigravityAdapter(adapterOptions);
@@ -530,7 +534,13 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     promptCallbacks,
     inactivityChecks,
     /** Runs the parked-subagent poller's next read; advancing during a real file read would skip it. */
-    pollParkedSubagents: Effect.andThen(parkedPollerAsleep.await, TestClock.adjust("3 seconds")),
+    pollParkedSubagents: Effect.gen(function* () {
+      const polls = parkedPolls;
+      yield* parkedPollerAsleep.await;
+      // nuko: the poller says it sleeps just before it does, and a clock moved in between skips the poll.
+      do yield* TestClock.adjust("3 seconds");
+      while (parkedPolls === polls);
+    }),
     continuation: { createdBy: "agent" as const, creationSource: "provider" as const },
   };
 });
