@@ -10,7 +10,6 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { linkedReadEnded } from "../linkedWorkerWatches.ts";
 import { type InstaboxBox, type InstaboxClientShape, InstaboxError } from "./instabox.ts";
 import {
   BOT_DECIDES_MS,
@@ -27,7 +26,7 @@ import {
   nukoBoxForward,
   setSavedThreadLookup,
 } from "./registry.ts";
-import { boxStore, insertBox, readBox, updateBox } from "./store.ts";
+import { boxStore, insertBox, isDeletedBox, readBox, updateBox } from "./store.ts";
 import { upperBoundCostUsd } from "./lifetimeRules.ts";
 import { ensureUsageTables } from "./usage.ts";
 import { observeLedger } from "./watcher.ts";
@@ -1990,7 +1989,7 @@ it.effect("reading the thread of a deleted box names the saved copy with its fin
         Effect.fail(new OrchestratorMcpFailure({ code: "invalid_request", message: notLinked })),
       ).pipe(Effect.flip);
     const told = yield* read("box-thread");
-    assert.isTrue(linkedReadEnded(told));
+    assert.isTrue(yield* isDeletedBox(sql, "box-env"));
     assert.include(told.message, "/base/boxes/archive/nuko-box-1/thread.json");
     assert.equal((yield* read("another-thread")).message, notLinked);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
