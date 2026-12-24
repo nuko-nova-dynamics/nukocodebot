@@ -62,10 +62,11 @@ import {
   type NukoSharedCard,
   type NukoStoredAskSource,
   type NukoSubjectCard,
+  type NukoCardClosing,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
-import { tellBotsOfDismissal } from "./dismissedCards.ts";
-import { withholdIncognitoAnswer } from "./heldCards.ts";
+import { ARCHIVED_BOT_REASON, endFollowedCard, tellBotsOfDismissal } from "./dismissedCards.ts";
+import { withholdIncognitoAnswer, withoutHeldCards } from "./heldCards.ts";
 import { ensureRuleCopies, makeRuleCopies } from "./ruleCopies.ts";
 import { nukoStartingVoice, nukoVoicePath } from "../voice/store.ts";
 import { ownerWords } from "../owner.ts";
@@ -98,7 +99,6 @@ import {
   findProposal,
   findOpenQuestionLike,
   findQuestion,
-  endSharedRow,
   listOfferedSubjectRows,
   listRemoteRows,
   repointSharedRows,
@@ -189,6 +189,7 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly sourceKey: string | null;
   /** True when the underlying row has status `'closed'` (dismissed or closed without an answer). */
   readonly closed: boolean;
+  readonly closing: NukoCardClosing | null;
   readonly sourceState: QuestionSourceState | null;
   readonly subjectKey: string | null;
   /** No card: the row carries the owner's answer on this other Bot's card about the same subject. */
@@ -905,6 +906,13 @@ const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
   source: parseSource(row.source_json),
   sourceKey: row.source_key,
   closed: row.status === "closed",
+  closing:
+    row.status !== "closed" || row.closed_by === null
+      ? null
+      : {
+          by: row.closed_by,
+          ...(row.closed_reason === null ? {} : { reason: row.closed_reason }),
+        },
   sourceState: row.source_state,
   subjectKey: row.source_key?.startsWith("subject:") === true ? row.source_key : null,
   shared: row.status === "shared" ? parseSharedCard(row.shared_json) : null,
@@ -977,6 +985,7 @@ export const nukoSubjectCardOf = (
   ...(question.status !== "open" && question.answeredAt !== null
     ? { answeredAt: question.answeredAt }
     : {}),
+  ...(question.closing === null ? {} : { closing: question.closing }),
   ...(question.movedTo === null ? {} : { movedTo: question.movedTo }),
 });
 
@@ -1501,6 +1510,11 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     row.source_key?.startsWith("subject:") !== true
       ? null
       : storedOf(row);
+  const withoutPrivateReason = Effect.fnUntraced(function* (row: QuestionRow) {
+    if (row.status !== "closed" || row.closed_reason === null) return row;
+    const shareable = yield* withoutHeldCards(sql, [row]);
+    return shareable.length > 0 ? row : { ...row, closed_reason: null };
+  }, Effect.mapError(unreadable));
   const remoteId = (environmentId: EnvironmentId, questionId: string) =>
     `remote:${environmentId}:${questionId}`;
   const remoteSince = DateTime.now.pipe(
@@ -1513,7 +1527,11 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         Effect.mapError(unreadable),
         Effect.map(subjectCardRow),
       ),
-    cardById: (questionId) => readQuestion(questionId).pipe(Effect.map(subjectCardRow)),
+    cardById: (questionId) =>
+      readQuestion(questionId).pipe(
+        Effect.flatMap((row) => (row === null ? Effect.succeed(null) : withoutPrivateReason(row))),
+        Effect.map(subjectCardRow),
+      ),
     follow: (botThreadId, subjectKey, shared, question) =>
       followUnlocked(botThreadId, subjectKey, shared, question).pipe(oneAtATime(botThreadId)),
     yieldTo: Effect.fn("NukoBotChat.yieldSubject")(function* (questionId, shared) {
@@ -1560,17 +1578,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         ),
         Effect.mapError(unreadable),
       ),
-    end: (question) =>
-      endSharedRow(sql, question.questionId, question.shared?.questionId ?? "").pipe(
-        Effect.mapError(unreadable),
-      ),
+    end: (question) => endFollowedCard(sql, question).pipe(Effect.mapError(unreadable)),
     retire: (questionId) =>
       now.pipe(
         Effect.flatMap((at) =>
           closeQuestionRow(sql, {
             questionId,
             by: "bot",
-            reason: "Its Bot was archived or removed",
+            reason: ARCHIVED_BOT_REASON,
             at,
           }),
         ),
@@ -1583,6 +1598,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       ),
     offered: subjectHeldSince.pipe(
       Effect.flatMap((since) => listOfferedSubjectRows(sql, since)),
+      Effect.flatMap(Effect.forEach(withoutPrivateReason)),
       Effect.map((rows) => rows.map(storedOf)),
       Effect.mapError(unreadable),
     ),
@@ -1707,6 +1723,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       return yield* failure("That question is not yours.");
     }
     const reason = nukoClip(input.reason.trim(), 300);
+    yield* withholdIncognitoAnswer(sql, input.botThreadId, row.question_id, reason).pipe(
+      Effect.mapError(() => failure("The question could not be closed.")),
+    );
     const closed = yield* closeQuestionRow(sql, {
       questionId: row.question_id,
       by: "bot",

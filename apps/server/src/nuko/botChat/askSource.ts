@@ -46,6 +46,11 @@ export interface NukoSharedCard {
 }
 
 /** A card about a subject, as a linked machine reports it. */
+export interface NukoCardClosing {
+  readonly by: "owner" | "bot";
+  readonly reason?: string;
+}
+
 export interface NukoSubjectCard {
   readonly questionId: string;
   readonly owner: string;
@@ -58,6 +63,7 @@ export interface NukoSubjectCard {
   readonly answerSource?: "web" | "mobile";
   /** Chief-of-staff Bot that answered the card; absent when the owner answered. */
   readonly answeredBy?: { readonly botThreadId: ThreadId; readonly name: string };
+  readonly closing?: NukoCardClosing;
   /** Closed in favor of this card, as its own machine names it. */
   readonly movedTo?: NukoSharedCard;
   /** When the owner answered it or it closed. */
