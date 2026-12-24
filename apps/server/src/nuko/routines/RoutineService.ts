@@ -1080,11 +1080,13 @@ const make = Effect.gen(function* () {
       (outcome !== "cancelled" || takenBackFromTheQueue)
     )
       return "open" as const;
+    const resume = (yield* threads.getThreadShell(botThreadId))?.limitRecovery;
+    const resumesFrom = run.startedAt === null ? run.usageLimitContinuationOfRunId : undefined;
+    if (resume?.autoResume === true && [run.id, resumesFrom].includes(resume.runId))
+      return "open" as const;
     const end = yield* continuationEnd(botThreadId, run.id, outcome);
     if (end.state === "waiting") return "undecided" as const;
     if (end.outcome === "completed" || end.outcome === "cancelled") return "handled" as const;
-    const resume = (yield* threads.getThreadShell(botThreadId))?.limitRecovery;
-    if (resume?.autoResume === true && resume.runId === run.id) return "open" as const;
     const endedMs = run.completedAt == null ? 0 : DateTime.toEpochMillis(run.completedAt);
     return nowMs - endedMs < Duration.toMillis(BACKUP_MODEL_TAKES_OVER)
       ? ("undecided" as const)
