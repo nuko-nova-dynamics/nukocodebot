@@ -1285,7 +1285,7 @@ export const make = Effect.gen(function* () {
           noticeEventId: yield* allocateEventId(),
           thread: projection.thread,
           reason: NUKO_LOST_WORK_REASONS.restart,
-          startAgain: nukoCommandsToStartAgain(projection, loss.work),
+          startAgain: nukoCommandsToStartAgain(projection, loss.work), // nuko:
           continues:
             loss.run.id === continuationRun?.id ||
             (Option.isSome(queued) && queued.value.status === "pending"),

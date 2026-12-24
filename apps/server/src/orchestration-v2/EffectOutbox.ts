@@ -157,7 +157,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     key: Schema.String,
     message: Schema.String,
     continues: Schema.Boolean,
-    /** The thread itself hears it, and starts its commands again. */
+    /** nuko: the thread itself hears it, and starts its commands again. */
     tellsThread: Schema.optional(Schema.Literal(true)),
   }),
 ]);

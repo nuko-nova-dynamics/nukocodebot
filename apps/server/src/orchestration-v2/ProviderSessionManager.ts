@@ -1735,7 +1735,7 @@ export const layerWithOptions = (
       ) {
         if (event.type !== "provider_thread.updated" || entry.supportsMultipleProviderThreads)
           return event;
-        const providerThread = nukoWithKeptCommands(event.providerThread);
+        const providerThread = nukoWithKeptCommands(event.providerThread); // nuko:
         if (providerThread.appThreadId === null || providerThread.ownerNodeId !== null)
           return event;
         const pendingBackgroundTasks = withDetached(
@@ -1743,7 +1743,7 @@ export const layerWithOptions = (
           yield* refreshDetachedCommands(entry, providerThread.appThreadId, providerThread.id),
         );
         return pendingBackgroundTasks === undefined
-          ? { ...event, providerThread }
+          ? { ...event, providerThread } // nuko:
           : { ...event, providerThread: { ...providerThread, pendingBackgroundTasks } };
       });
       const syncDetachedCommands = Effect.fn("ProviderSessionManager.syncDetachedCommands")(
