@@ -311,11 +311,21 @@ function ThreadListDuration(props: {
 /** The status a row with `status` shows, or undefined when it shows none. */
 export function threadRowStatusLabel(
   status: ThreadListStatus,
-  options: { readonly goalActive: boolean; readonly unread: boolean },
+  options: {
+    readonly goalActive: boolean;
+    readonly unread: boolean;
+    readonly bot?: string | undefined;
+  },
 ): StatusLabel | undefined {
   const label = STATUS_LABEL_BY_STATUS[status];
   if (label && status === "working" && options.goalActive) {
     return { ...label, label: msg({ context: "thread status, working toward a goal" })`Goal` };
+  }
+  if (label && status === "waiting" && options.bot !== undefined) {
+    return {
+      ...label,
+      label: msg({ context: "thread status" })`Waiting for ${{ bot: options.bot }}`,
+    };
   }
   return label ?? (options.unread ? DONE_STATUS_LABEL : undefined);
 }
@@ -1601,6 +1611,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const syncing = !props.preview && liveSyncing;
   const statusEntry = threadRowStatusLabel(status, {
     goalActive: thread.goal?.status === "active",
+    bot: thread.waitingForBot,
     // A completion read from rows that are still checking in can be old news.
     unread: isUnread && !syncing,
   });

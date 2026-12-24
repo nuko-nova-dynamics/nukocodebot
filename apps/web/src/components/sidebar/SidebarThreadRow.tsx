@@ -737,6 +737,8 @@ export function resolveThreadStatusPresentation(
     readonly status: ThreadListStatus;
     /** The thread works on an active goal. */
     readonly goal: boolean;
+    /** nuko: the Bot a waiting thread handed its step to. */
+    readonly bot?: string | undefined;
     readonly woke: boolean;
     readonly unread: boolean;
   },
@@ -754,7 +756,10 @@ export function resolveThreadStatusPresentation(
       }
     : input.status === "waiting"
       ? {
-          label: gt({ context: "thread status" })`Waiting`,
+          label:
+            input.bot === undefined
+              ? gt({ context: "thread status" })`Waiting`
+              : gt({ context: "thread status" })`Waiting for ${{ bot: input.bot }}`,
           icon: "waiting" as const,
           className: "text-muted-foreground",
         }
@@ -842,6 +847,7 @@ export function resolveSidebarThreadStatus(
       : resolveThreadStatusPresentation(gt, {
           status,
           goal: thread.goal?.status === "active",
+          bot: thread.waitingForBot,
           woke: isWoke,
           unread: isUnread,
         });

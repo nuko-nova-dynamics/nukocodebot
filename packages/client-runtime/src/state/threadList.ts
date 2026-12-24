@@ -188,6 +188,7 @@ export type PartitionableThread = Pick<
   | "pinnedAt"
   | "projectId"
   | "remoteWorking"
+  | "waitingForBot"
   | "runtime"
   | "settledAt"
   | "settledOverride"

@@ -4,6 +4,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  type NukoOpenWorkItem,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
@@ -758,6 +759,66 @@ describe("v2 thread shell lists", () => {
     expect(isThreadWorking(registry.get(parent)!)).toBe(true);
     disposeInputs();
     disposeParent();
+    registry.dispose();
+  });
+
+  it("keeps a worker under Working until its Bot has reported the job", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const worker = {
+      ...v2ThreadShell,
+      id: ThreadId.make("worker"),
+      status: "completed" as const,
+      latestRunId: RunId.make("run:worker"),
+      latestRunRequestedAt: v2Now,
+      latestRunCompletedAt: v2Now,
+    };
+    const ended = {
+      id: "work:1",
+      title: "Job",
+      threadId: worker.id,
+      environmentId: remoteEnvironmentId,
+      state: "ended" as const,
+      outcome: "completed" as const,
+      startedAt: DateTime.formatIso(v2Now),
+      changedAt: DateTime.formatIso(v2Now),
+    };
+    const listed = (
+      openWork: ReadonlyArray<NukoOpenWorkItem>,
+      overrides: Partial<OrchestrationV2ThreadShell> = {},
+    ) => {
+      const bot = {
+        ...v2ThreadShell,
+        id: ThreadId.make("bot"),
+        title: "Ada",
+        botConfig: { enabled: true as const, muteChildren: false, openWork },
+      };
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [bot] });
+      registry.set(snapshotAtom(remoteEnvironmentId), {
+        ...v2ShellSnapshot,
+        threads: [{ ...worker, ...overrides }],
+      });
+      const row = registry.get(threads.threadShellsAtom).find((thread) => thread.id === worker.id)!;
+      return [isThreadWorking(row), resolveThreadListStatus(row), row.waitingForBot];
+    };
+    const disposeThreads = registry.mount(threads.threadShellsAtom);
+    const inView = [false, "ready", undefined];
+
+    expect(listed([ended])).toEqual([true, "waiting", "Ada"]);
+    expect(listed([{ ...ended, state: "running" }])).toEqual([true, "waiting", "Ada"]);
+    expect(listed([])).toEqual(inView);
+    expect(listed([{ ...ended, unreported: true }])).toEqual(inView);
+    expect(listed([ended], { status: "failed" })).toEqual([false, "failed", undefined]);
+    expect(
+      listed([ended], {
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("which-one"),
+          kind: "user_input",
+          createdAt: v2Now,
+        },
+      }),
+    ).toEqual([false, "input", undefined]);
+    expect(listed([ended], { settledOverride: "settled", settledAt: v2Now })[2]).toBeUndefined();
+    disposeThreads();
     registry.dispose();
   });
 
