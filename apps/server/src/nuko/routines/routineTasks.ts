@@ -1234,12 +1234,13 @@ export const routineLaunches = Layer.effect(
     });
     return ThreadLaunchService.ThreadLaunchService.of({
       ...launches,
-      launch: (input) =>
+      launch: Effect.fn("RoutineLaunch.trackStart")((input) =>
         Effect.acquireUseRelease(
           Effect.sync(() => events.startsInProgress.add(input.commandId)),
           () => launches.launch(input),
           () => Effect.sync(() => events.startsInProgress.delete(input.commandId)),
         ),
+      ),
     });
   }),
 );
