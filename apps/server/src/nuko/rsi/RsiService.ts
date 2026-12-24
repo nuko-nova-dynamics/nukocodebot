@@ -83,11 +83,13 @@ import {
 import {
   computeBehaviorActiveSignature,
   curateBehaviorPolicy,
+  dropOp,
   getActiveStrategies,
   isStrategyRetired,
   preserveUtilityOnBehaviorRollback,
   renderActiveBehaviorRulesText,
   scoreBehaviorStrategiesForOutcome,
+  takeBackRule,
   weakestRulesToDrop,
 } from "./behaviorCurator.ts";
 import {
@@ -286,9 +288,7 @@ const buildCandidateBehaviorPolicy = (input: {
     const curated = curateBehaviorPolicy(
       input.currentPolicy,
       [
-        ...drops
-          .filter((id) => active.has(id))
-          .map((id) => ({ op: "retire" as const, id, reason: `Dropped for ${input.itemId}.` })),
+        ...drops.filter((id) => active.has(id)).map((id) => dropOp(id, input.itemId)),
         existingActive !== undefined
           ? {
               op: "edit",
@@ -1377,7 +1377,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       getActiveBehaviorPolicy(sql, botThreadId),
       listPolicyCheckpoints(sql, botThreadId, 30),
       listWeaknesses(sql, botThreadId, 50),
-      listImprovements(sql, botThreadId, 50),
+      listImprovements(sql, botThreadId, 50, true),
       listEvaluations(sql, botThreadId, 40),
       listBotKnowledge(sql, botThreadId, 60),
       listDreamReports(sql, botThreadId, 25),
@@ -3411,14 +3411,24 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               botThreadId,
               snap.policyKind,
             );
-            if (activeCheckpoint === null || activeCheckpoint.improvementId !== item.id) {
+            const isNewest = activeCheckpoint?.improvementId === item.id;
+            const isLearnedRule =
+              snap.policyKind === "behavior" && item.targetArtifact.startsWith("hypothesis:");
+            if (!isNewest && !isLearnedRule) {
               return yield* new NukoRsiError({
                 message: `Cannot roll back improvement "${item.id}": a newer ${snap.policyKind} policy checkpoint is currently active.`,
               });
             }
-            let restoredPolicy = snap.previousPolicy;
+            const previousVersion = isNewest ? snap.previousVersion : undefined;
+            let restoredPolicy = isNewest
+              ? snap.previousPolicy
+              : (takeBackRule(
+                  (yield* getActiveBehaviorPolicy(sql, botThreadId)).policy,
+                  item.id,
+                  nowIso,
+                ) as unknown as Record<string, unknown>);
             let behaviorUtilityPreserved = false;
-            if (snap.policyKind === "behavior" && snap.previousPolicy !== undefined) {
+            if (isNewest && snap.policyKind === "behavior" && snap.previousPolicy !== undefined) {
               const decodedPrev = decodeBehaviorPolicy(snap.previousPolicy);
               if (Option.isSome(decodedPrev)) {
                 const currentBehavior = yield* getActiveBehaviorPolicy(sql, botThreadId);
@@ -3433,13 +3443,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
                 }
               }
             }
-            if (typeof snap.previousVersion === "number" && snap.previousVersion >= 1) {
-              yield* activatePolicyVersion(sql, botThreadId, snap.policyKind, snap.previousVersion);
+            if (typeof previousVersion === "number" && previousVersion >= 1) {
+              yield* activatePolicyVersion(sql, botThreadId, snap.policyKind, previousVersion);
               if (behaviorUtilityPreserved && restoredPolicy !== undefined) {
                 yield* updateActivePolicyJson(sql, {
                   botThreadId,
                   policyKind: snap.policyKind,
-                  expectedVersion: snap.previousVersion,
+                  expectedVersion: previousVersion,
                   policyJson: encodeRsiJson(restoredPolicy),
                 });
               }

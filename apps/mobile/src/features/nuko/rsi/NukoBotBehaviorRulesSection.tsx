@@ -331,7 +331,7 @@ export function NukoBotBehaviorRulesSection(props: { readonly threadRef: ScopedT
           item={openProposal}
           steps={rsiBehaviorRuleSteps(openProposal, snapshot.behaviorPolicy)}
           canDecide={canDecide}
-          canRollback={canRollbackRsiImprovement(openProposal, snapshot.policyCheckpoints)}
+          canRollback={canRollbackRsiImprovement(openProposal, snapshot)}
           busyDecision={busyDecision}
           onDecide={(decision) => handleDecide(openProposal, decision)}
           onRollback={() => confirmProposalRollback(openProposal)}
