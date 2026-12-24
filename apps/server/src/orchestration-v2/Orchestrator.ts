@@ -10777,6 +10777,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : {}), // nuko:
             }
           : {}),
+        ...(queuedRunStop !== undefined && command.createdBy === "user"
+          ? { nukoPlacedByHand: true as const }
+          : {}), // nuko:
         queuePosition:
           queuedRunStop !== undefined
             ? 1

@@ -133,6 +133,27 @@ describe("the owner's answer to a card", () => {
     ),
   );
 
+  it.effect("#271 waits for a message the owner stopped the turn for", () =>
+    Story.make({
+      name: "owner-restarts",
+      openEnded: true,
+      providers: { codex: { capabilities: { turns: { supportsSteeringByInterruptRestart: false } } } },
+    })(() =>
+      flat([
+        createsBots(asks, follows),
+        starts(asks, "WORKER_DONE"),
+        starts(follows, "OTHER_DONE"),
+        ownerAnswersTheSharedCard,
+        Story.when(Thread.restart(asks, "Do the header now")),
+        Story.turnInterrupts(asks),
+        Story.turnStarts(asks, /Do the header now/),
+        answers(asks, "Done."),
+        answerIsNext(asks),
+        Story.projection(asks, ({ runs }) => assert.strictEqual(runs.at(-1)?.queuePosition, 1)),
+      ]),
+    ),
+  );
+
   it("#271 cannot come from a client under the card's own id", () => {
     const sent = ThreadManagementService.withCreationProvenance(
       {
