@@ -83,11 +83,12 @@ export const nukoOwnerMode = (
       : { type: "queue_after_active" };
   const mayBeOlderThanTheTurn = message.creationSource === "mobile";
   const { modelSelection } = message;
-  const inUse = [projection.thread.modelSelection, active.modelSelection];
   if (
     mayBeOlderThanTheTurn &&
     modelSelection !== undefined &&
-    !inUse.every((selection) => modelSelectionsEqual(modelSelection, selection))
+    ![projection.thread, active].every((inUse) =>
+      modelSelectionsEqual(modelSelection, inUse.modelSelection),
+    )
   )
     return { type: "queue_after_active" };
   const opener = projection.messages.find(({ id }) => id === active.userMessageId);
