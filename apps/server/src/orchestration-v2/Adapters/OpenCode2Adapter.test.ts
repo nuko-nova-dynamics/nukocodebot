@@ -2217,6 +2217,26 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  // nuko: any other status than pending would lose it.
+  it.effect("leaves a steer OpenCode dropped without a Stop unread", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed([
+        ...promptSeq(),
+        execStart(),
+        ...steerSeq(STEER_ID, "follow up"),
+        ev("session.inbox.cancelled", { sessionID: SESSION, inboxID: STEER_ID }),
+        execOk(),
+      ]);
+      const turn = yield* thread.startTurn("hi");
+      yield* turn.steer("follow up");
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.deepEqual(
+        harness.eventsOf("steer.updated").map((e) => e.status),
+        ["pending"],
+      );
+    }),
+  );
+
   it.effect("keeps a steer accepted when moving a Code Mode script fails", () =>
     Effect.gen(function* () {
       const script = toolOk("call-script", "execute", { code: "work()" }, [

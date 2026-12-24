@@ -117,9 +117,12 @@ describe("the owner's message to a running turn of an agent that confirms nothin
     story("message-last-moment")(
       ...ownerJoins,
       Story.emit(Provider.turnCompleted(bot)),
+      Story.when(Thread.send(bot, "And the footer?")),
       Story.succeed(Provider.steerTurn),
+      ...Story.turnStarts(bot, /And the footer/),
       assertShown(bot, /And the poster/, "completed"),
-      assertRuns(bot, ["completed"]),
+      Story.emit(Provider.turnCompleted(bot)),
+      assertRuns(bot, ["completed", "completed"]),
     ),
   );
 });

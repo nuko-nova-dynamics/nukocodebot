@@ -2567,7 +2567,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         assert.include(finals, secondSteerAnswer);
         assert.deepStrictEqual(
           steerEvents(agy.harness.events()).filter(([id]) => id === secondSteerId),
-          [],
+          [[secondSteerId, "completed", false]], // nuko: read once agy answers
         );
       }).pipe(Effect.provide(layerSession)),
     );

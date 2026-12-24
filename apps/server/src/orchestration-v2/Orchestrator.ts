@@ -4905,7 +4905,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         message === undefined ||
         message.runId !== run.id ||
         isActiveRun(run) ||
-        (yield* awaitsCheckpointCapture(run))
+        (yield* awaitsCheckpointCapture(run)) ||
+        // nuko: a send that beats the run-end reaction leaves it what the agent may be taking.
+        (runIds === undefined &&
+          (yield* effectOutbox.listUnsettledSteerEffectIds(threadId, message.id)).length > 0)
       ) {
         continue;
       }
@@ -15405,6 +15408,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // a thread that accepts messages can send it again.
       const replyWaits =
         userReply !== undefined &&
+        runtimeRequest.kind === "user_input" &&
         providerSessionId !== null &&
         requestNode?.runId != null &&
         !isProviderNativeSubagentThread(

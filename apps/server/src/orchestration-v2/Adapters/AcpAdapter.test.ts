@@ -5201,12 +5201,17 @@ describe("AcpAdapter", () => {
         yield* Deferred.await(firstStarted);
         yield* t1.steer("Also say PINEAPPLE");
         yield* Deferred.await(steerSent);
+        assert.deepEqual(acp.eventsOf("steer.updated"), []); // nuko: sent, not yet read
         const stop = outcome === "stopped" ? yield* Effect.forkChild(t1.interrupt()) : undefined;
         if (stop) yield* Effect.yieldNow;
         yield* Deferred.succeed(releaseSteer, undefined);
         const terminal = yield* t1.awaitTerminal();
         if (stop) yield* Fiber.join(stop);
         assert.equal(terminal.status, outcome === "stopped" ? "interrupted" : "completed");
+        assert.deepEqual(
+          acp.eventsOf("steer.updated").map((e) => e.status),
+          outcome === "stopped" ? [] : ["completed"],
+        ); // nuko:
         if (outcome === "superseded")
           assert.isTrue(
             acp.eventsOf("message.updated").some((e) => e.message.text.includes("after the steer")),

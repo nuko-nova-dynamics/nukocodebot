@@ -2164,6 +2164,8 @@ interface ActiveAcpTurn {
   readonly steerBoundary: AcpPromptSteerBoundary | undefined;
   /** Prompt-steers deferred until the agent finishes its prior reply and starts answering them. */
   readonly pendingPromptSteers: Array<PendingPromptSteer>;
+  /** nuko: other prompt-steers on the wire, unread until the agent shows output after them. */
+  sentPromptSteers: ReadonlyArray<Pick<PendingPromptSteer, "messageId" | "dispatched">>;
   /**
    * Step completed by `steerBoundary` while deferred steers are pending, with its assistant reply
    * when it wrote one; a tool-only step has none.
@@ -4326,10 +4328,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* emitSteerStatus(context, steer.messageId, "pending");
         });
 
+        // nuko: writing a prompt to the agent's pipe does not prove that the agent took it.
+        const settleSentPromptSteers = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          const sent = context.sentPromptSteers;
+          context.sentPromptSteers = sent.filter(
+            (steer) => !Deferred.isDoneUnsafe(steer.dispatched),
+          );
+          for (const steer of sent) {
+            if (!context.sentPromptSteers.includes(steer))
+              yield* emitSteerStatus(context, steer.messageId, "completed");
+          }
+        });
+
         const settlePendingPromptSteers = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           settledStatus: "completed" | "interrupted" | "failed" | "cancelled",
         ) {
+          if (settledStatus === "completed") yield* settleSentPromptSteers(context); // nuko:
           context.completedPreSteerStep = null;
           for (const steer of context.pendingPromptSteers.splice(0)) {
             const everDispatched = yield* Deferred.isDone(steer.dispatched);
@@ -7871,6 +7886,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             acpRootSessionUpdateIngestsOutput(notification)
           ) {
             yield* emitProviderRetry(context, "completed");
+            yield* settleSentPromptSteers(context); // nuko:
           }
           yield* applySteerBoundaryUpdate(context, notification);
           if (
@@ -12080,6 +12096,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               turnOutcomeCheck: undefined,
               steerBoundary: flavor.promptSteerBoundary?.(),
               pendingPromptSteers: [],
+              sentPromptSteers: [], // nuko:
               completedPreSteerStep: null,
             };
             const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
@@ -12483,6 +12500,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       context.pendingPromptSteers.push(pendingSteer);
                     }
                   }
+                  const { messageId } = turnInput.message; // nuko:
+                  if (trackSteer && pendingSteer === undefined)
+                    context.sentPromptSteers = [
+                      ...context.sentPromptSteers,
+                      { messageId, dispatched },
+                    ]; // nuko:
                   if (previousPromptSettled) {
                     context.promptWireSettled = yield* Deferred.make<void, never>();
                     context.promptDispatched = yield* Deferred.make<void, never>();
@@ -12589,7 +12612,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         superseded,
                       ).pipe(
                         Effect.tapError(() =>
-                          trackSteer && context.steerBoundary !== undefined && superseded()
+                          trackSteer && superseded() // nuko: also without a boundary
                             ? runRuntimeCallbackAtGeneration(
                                 generation,
                                 Effect.gen(function* () {
@@ -12605,6 +12628,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                                       yield* emitPendingSteer(context, trackedSteer);
                                     }
                                   } else if (yield* Deferred.isDone(dispatched)) {
+                                    // nuko: later output answers the steer that replaced it
+                                    context.sentPromptSteers = context.sentPromptSteers.filter(
+                                      (steer) => steer.messageId !== messageId,
+                                    );
                                     yield* emitSteerStatus(
                                       context,
                                       turnInput.message.messageId,
@@ -12658,7 +12685,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 // nuko: a steer reported as pending is reported again once the agent reads it
                 Effect.map((accepted) => ({
                   accepted,
-                  unread: pendingSteer?.pendingEmitted === true,
+                  unread: pendingSteer === undefined || pendingSteer.pendingEmitted,
                 })),
                 Effect.forkIn(sessionScope),
               );
