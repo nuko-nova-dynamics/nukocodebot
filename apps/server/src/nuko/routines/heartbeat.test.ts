@@ -440,6 +440,7 @@ it.effect("a heartbeat needs Alex now once for a Bot that waits on him with no o
         { kind: "bot" },
       );
       yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
+      yield* TestClock.adjust("2 minutes");
       yield* runOnce(world, heartbeat.task.id, "The model is not available.", "failed");
       const urgent = world.sent.at(-1)!;
       assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
@@ -466,6 +467,7 @@ it.effect("a heartbeat whose record check failed leaves the news for the next on
         { kind: "bot" },
       );
       yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
+      yield* TestClock.adjust("2 minutes");
       yield* TestClock.adjust("1 second");
       const { scheduled } = yield* services;
       yield* scheduled.runNow({ id: heartbeat.task.id });
@@ -496,6 +498,7 @@ it.effect("a heartbeat leaves Alex alone about a question an open card already s
       );
       const at = DateTime.formatIso(yield* DateTime.now);
       yield* waitingBot(world, sql, at);
+      yield* TestClock.adjust("2 minutes");
       yield* sql`INSERT INTO nuko_bot_questions
         (question_id, bot_thread_id, created_at, question, options_json, status, source_json)
         VALUES ('card-1', ${botId}, ${at}, 'Which plan?', '[]', 'open',
@@ -503,11 +506,13 @@ it.effect("a heartbeat leaves Alex alone about a question an open card already s
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
 
-      yield* TestClock.adjust("1 second");
-      const later = DateTime.formatIso(yield* DateTime.now);
+      const writtenLate = DateTime.formatIso(
+        DateTime.subtract(yield* DateTime.now, { seconds: 5 }),
+      );
       yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
         (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
-        VALUES ('request-2', 'thread:ana', 'node', 'user_input', 'pending', ${later}, '{}')`;
+        VALUES ('request-2', 'thread:ana', 'node', 'user_input', 'pending', ${writtenLate}, '{}')`;
+      yield* TestClock.adjust("2 minutes");
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
     }),
@@ -540,6 +545,7 @@ it.effect("a heartbeat needs Alex now for work he asked for that failed", () => 
           outcome: "failed",
         });
       }
+      yield* TestClock.adjust("2 minutes");
       yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
       const urgent = world.sent.at(-1)!;
       assert.isTrue(urgent.commandId.startsWith("routine-wake:"));

@@ -3,10 +3,16 @@ import {
   type OrchestrationV2AppThread,
   type ScheduledTaskId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { OPEN_WORK_BY_OWNER } from "../openWork/openWorkStore.ts";
+
+const WRITE_LAG_MS = 60_000;
+
+const beforeWriteLag = (at: string) =>
+  DateTime.formatIso(DateTime.makeUnsafe(Date.parse(at) - WRITE_LAG_MS));
 
 export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
   sql: SqlClient.SqlClient,
@@ -24,7 +30,9 @@ export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
     WHERE task_id = ${taskId} AND state = 'settled' AND started_at < ${startedAt}
       AND (needs_owner_now = 1 OR (needs_owner_now = 0 AND result_kind = 'attention'))
   `;
-  const since = reports[0]?.at ?? "";
+  const lastCheck = reports[0]?.at ?? null;
+  const since = lastCheck === null ? "" : beforeWriteLag(lastCheck);
+  const until = beforeWriteLag(checkedAt);
   const owed = yield* sql<{ readonly threadId: string }>`
     SELECT thread_id AS threadId FROM nuko_open_work
     WHERE bot_thread_id = ${bot.id} AND environment_id = ''
@@ -37,7 +45,7 @@ export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
   );
   const waiting = yield* sql<{ readonly threadId: string }>`
     SELECT DISTINCT thread_id AS threadId FROM orchestration_v2_projection_runtime_requests
-    WHERE status = 'pending' AND created_at > ${since} AND created_at <= ${checkedAt}
+    WHERE status = 'pending' AND created_at > ${since} AND created_at <= ${until}
       AND ${sql.in(
         "thread_id",
         area.map((other) => other.id),
@@ -52,7 +60,7 @@ export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
     SELECT title FROM nuko_open_work
     WHERE bot_thread_id = ${bot.id} AND by_owner = ${OPEN_WORK_BY_OWNER}
       AND state = 'ended' AND outcome = 'failed'
-      AND ended_at > ${since} AND ended_at <= ${checkedAt}
+      AND ended_at > ${since} AND ended_at <= ${until}
   `;
   return [
     ...area
