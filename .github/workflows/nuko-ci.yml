@@ -28,12 +28,12 @@ on:
 permissions:
   contents: read
 
-# A newer push to a PR cancels that PR's older run. A newer push to main cancels the older main
-# run too: the main tier checks the tip, and the next run covers every commit the canceled one
-# had. A body edit has its own group, so it never cancels a run testing the code.
+# A newer push to a PR cancels that PR's older run. Each main commit has its own group, as in
+# ci.yml, so a merge never cancels the checks of the commit before it: an install waits for them.
+# A body edit has its own group, so it never cancels a run testing the code.
 concurrency:
-  group: nuko-ci-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.action == 'edited' && 'body' || 'code') || 'main' }}
-  cancel-in-progress: true
+  group: nuko-ci-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.action == 'edited' && 'body' || 'code') || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # pnpm 12 reads pnpm_config_*; setup-ci-deps' `vp pm cache dir` then reports this path too.
