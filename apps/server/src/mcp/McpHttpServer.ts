@@ -71,6 +71,7 @@ import {
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { nukoCompactOutputSchemaField } from "../nuko/botTools/compactSchema.ts"; // nuko:
 import { nukoOwnerToolText } from "../nuko/ownerToolText.ts"; // nuko:
+import { nukoSaysTextLength } from "../nuko/tooLongText.ts"; // nuko:
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { registerNukoMaintenance } from "../nuko/maintenanceStatus.ts";
@@ -1587,7 +1588,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
 >(toolkit: Toolkit.Toolkit<Tools>, registration: Effect.Effect<A, E, R>) {
   const server = yield* McpServer.McpServer;
   const tools: Record<string, Tool.Any> = toolkit.tools;
-  const owner = nukoOwnerToolText((options) => server.addTool(options)); // nuko: owner-aware tool text
+  const owner = nukoOwnerToolText((options) => server.addTool(nukoSaysTextLength(options))); // nuko: owner-aware tool text
   const advertisingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
