@@ -486,30 +486,36 @@ it.effect("another Bot's different question about an item with an open card reac
 
 it.effect("a Bot that asks both the open question and another one hears both answers", () =>
   Effect.gen(function* () {
-    const chat = yield* chatOnServer;
     const merge = { ...asksToMerge, subject: pull };
-    const first = cardOf(yield* asBot(home, acme, chat)(nukoBotAskAction(merge)));
-    const askToo = asBot(home, acmeWeb, chat);
-    for (const again of [offline, merge, { ...merge, overrideAlreadyHandled: true }]) {
-      const refused = yield* askToo(nukoBotAskAction(again));
-      assert.strictEqual("sharedCard" in refused ? refused.sharedCard?.questionId : "", first);
-    }
-    cardOf(yield* askToo(nukoBotAskAction(theirsIsDifferent)));
-    assert.lengthOf(yield* chat.openQuestions(acmeWeb), 1);
+    const sameWords = { ...merge, overrideAlreadyHandled: true };
+    for (const asked of [
+      [offline, merge, sameWords, theirsIsDifferent],
+      [offline, theirsIsDifferent, merge, sameWords],
+    ]) {
+      const chat = yield* chatOnServer;
+      const first = cardOf(yield* asBot(home, acme, chat)(nukoBotAskAction(merge)));
+      const askToo = asBot(home, acmeWeb, chat);
+      for (const question of asked) {
+        const result = yield* askToo(nukoBotAskAction(question));
+        if (question === theirsIsDifferent) cardOf(result);
+        else assert.strictEqual("sharedCard" in result ? result.sharedCard?.questionId : "", first);
+      }
+      assert.lengthOf(yield* chat.openQuestions(acmeWeb), 1);
 
-    const onServer = deliveryOn(chat);
-    const delivery = yield* onServer.make;
-    yield* delivery.answer({
-      threadId: acme,
-      questionId: first,
-      answer: { option: 0 },
-      client: "web",
-    });
-    yield* delivery.reconcile;
-    assert.deepStrictEqual(
-      onServer.sent.map((message) => message.threadId),
-      [acme, acmeWeb],
-    );
+      const onServer = deliveryOn(chat);
+      const delivery = yield* onServer.make;
+      yield* delivery.answer({
+        threadId: acme,
+        questionId: first,
+        answer: { option: 0 },
+        client: "web",
+      });
+      yield* delivery.reconcile;
+      assert.deepStrictEqual(
+        onServer.sent.map((message) => message.threadId),
+        [acme, acmeWeb],
+      );
+    }
   }).pipe(Effect.scoped),
 );
 

@@ -495,7 +495,7 @@ export const listOpenSourcedQuestions = (sql: SqlClient.SqlClient) =>
 
 /**
  * Stores that `bot` follows another Bot's card about a subject, unless it already waits on one
- * for it or followed this card before (so a second ask is not a second answer): the row that
+ * for it or got this card's answer before (so a second ask is not a second answer): the row that
  * follows it, new or not. Until the answer comes, the row keeps the question the Bot asked, or none
  * once it asked more than one.
  */
@@ -517,8 +517,8 @@ export const insertSharedRow = (
     WHERE NOT EXISTS (
       SELECT 1 FROM nuko_bot_questions
       WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
-        AND status = 'shared' AND (source_state = 'open'
-          OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+        AND status = 'shared' AND (source_state = 'open' OR (answer_json IS NOT NULL
+          AND json_extract(shared_json, '$.questionId') = ${row.shared.questionId}))
     )
   `.pipe(
     Effect.andThen(sql`
@@ -530,8 +530,8 @@ export const insertSharedRow = (
       sql<QuestionRow>`
         SELECT * FROM nuko_bot_questions
         WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
-          AND status = 'shared' AND (source_state = 'open'
-            OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+          AND status = 'shared' AND (source_state = 'open' OR (answer_json IS NOT NULL
+            AND json_extract(shared_json, '$.questionId') = ${row.shared.questionId}))
         ORDER BY source_state = 'open' DESC, created_at ASC LIMIT 1
       `,
     ),

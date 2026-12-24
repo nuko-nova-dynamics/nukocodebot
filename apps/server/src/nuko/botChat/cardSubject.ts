@@ -61,7 +61,7 @@ export const nukoEarlierCardText = (card: {
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
   readonly answer?: NukoBotQuestionAnswer | null | undefined;
 }) => {
-  const question = JSON.stringify(nukoClip(card.question, 300));
+  const question = JSON.stringify(card.question);
   const said =
     card.answer == null
       ? `That card asks ${question}.`
