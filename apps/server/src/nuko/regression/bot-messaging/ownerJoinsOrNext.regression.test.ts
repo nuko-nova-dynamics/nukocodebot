@@ -1,0 +1,202 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import type { Step } from "../../../../testkit/story/Step.ts";
+import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import * as ServerConfig from "../../../config.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as NukoBotChat from "../../botChat/BotChatService.ts";
+import { makeNukoQuestionDelivery } from "../../botChat/questions.ts";
+import { nukoStopRequestedSince } from "../../botChat/stopHeld.ts";
+import { nukoDeriveBotTurnTaskGrant } from "../../constitution/propagate.ts";
+import { answers, createsBots, linkedTurnEnds, messagesBot, QUEUE } from "./ownerChat.testkit.ts";
+
+const bot = Thread.ref("bot-guide");
+const other = Thread.ref("bot-studio");
+
+type Nested = Steps | ReadonlyArray<Nested>;
+const flat = (steps: Nested): ReadonlyArray<Step> =>
+  Array.isArray(steps) ? steps.flatMap(flat) : [steps as Step];
+const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
+  Story.make({
+    name,
+    openEnded: true,
+    providers: { codex: { reportsSteerAcceptance: true } },
+  })(
+    ...flat([
+      createsBots(bot, other),
+      linkedTurnEnds(other, "OTHER_DONE"),
+      Story.turnStarts(other, /OTHER_DONE/),
+      steps,
+    ]),
+  );
+
+const ownerSends = (text: string) => Story.when(Thread.send(bot, text, { deliveryIntent: "auto" }));
+const ownerQueues = (text: string) => Story.when(Thread.queue(bot, text));
+const later = Story.advance("1 second");
+const starts = (text: RegExp) => Story.turnStarts(bot, text);
+const joins = (text: RegExp) => [
+  Story.call(Provider.steerTurn, { threadId: bot, text }),
+  Story.succeed(Provider.steerTurn),
+  Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
+];
+const ownerWorks = [ownerSends("Check the deploy"), starts(/Check the deploy/)];
+const twoFromTheOther = [
+  messagesBot(other, bot, "ONE", QUEUE),
+  messagesBot(other, bot, "TWO", QUEUE),
+];
+const inTheGapBeforeOne = [
+  ownerWorks,
+  twoFromTheOther,
+  answers(bot, "Checked."),
+  Story.call(Provider.startTurn, { threadId: bot, text: /ONE/ }),
+  later,
+  ownerSends("And the poster?"),
+];
+const assertDone = (...expected: ReadonlyArray<string>) =>
+  Story.projection(bot, ({ runs }) =>
+    assert.deepEqual(
+      runs.flatMap(({ status }) => (status === "cancelled" ? [] : [status])),
+      expected,
+    ),
+  );
+const oneRuns = [Story.succeed(Provider.startTurn), Story.emit(Provider.turnRunning(bot))];
+
+// Regression for #335
+describe("what the owner sends to a busy Bot", () => {
+  it.effect("#335 joins a turn that was only starting as soon as it runs", () =>
+    story(
+      "gap",
+      inTheGapBeforeOne,
+      oneRuns,
+      joins(/And the poster/),
+      assertDone("completed", "running", "queued"),
+      answers(bot, "Both done."),
+      starts(/TWO/),
+    ),
+  );
+
+  it.effect("#335 joins a turn that another Bot's message started", () =>
+    story(
+      "bot-turn",
+      messagesBot(other, bot, "ONE", QUEUE),
+      starts(/ONE/),
+      later,
+      ownerSends("And the poster?"),
+      joins(/And the poster/),
+      assertDone("running"),
+    ),
+  );
+
+  it.effect("#335 runs next, before every Bot's message, when the turn did not take it", () =>
+    story(
+      "declined",
+      inTheGapBeforeOne,
+      oneRuns,
+      Story.call(Provider.steerTurn, { threadId: bot, text: /And the poster/ }),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+      answers(bot, "One done."),
+      starts(/And the poster/),
+      answers(bot, "Poster done."),
+      starts(/TWO/),
+      assertDone("completed", "completed", "completed", "running"),
+    ),
+  );
+
+  it.effect("#335 keeps its place in the queue when the owner put it there", () =>
+    story(
+      "queued-by-hand",
+      ownerWorks,
+      twoFromTheOther,
+      ownerQueues("Later the poster"),
+      answers(bot, "Checked."),
+      starts(/ONE/),
+      answers(bot, "One done."),
+      starts(/TWO/),
+      answers(bot, "Two done."),
+      starts(/Later the poster/),
+      assertDone("completed", "completed", "completed", "running"),
+    ),
+  );
+
+  const layerCards = Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "nuko-owner-joins-" })),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  const ownerAnswersACard = Story.perform(
+    "the owner answers the Bot's card",
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const { questionId } = yield* chat.ask({
+        botThreadId: bot,
+        question: "Merge it?",
+        options: [{ label: "Yes" }, { label: "No" }],
+        runId: null,
+      });
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const delivery = yield* makeNukoQuestionDelivery({
+        chat,
+        projections: yield* ProjectionStore.ProjectionStoreV2,
+        dispatch: orchestrator.dispatch,
+        continuationPending: () => Effect.succeed(false),
+        stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
+      });
+      yield* delivery.answer({
+        threadId: bot,
+        questionId,
+        answer: { option: 0 },
+        client: "ios",
+      });
+      yield* delivery.reconcile;
+    }).pipe(Effect.provide(layerCards), Effect.scoped),
+  );
+  const answered = /> Merge it\?.*> A\. Yes/su;
+  const assertApproved = Story.perform(
+    "the turn carries the owner's approval",
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const shell = yield* threads.getThreadShell(bot);
+      const derived = yield* nukoDeriveBotTurnTaskGrant(bot, {
+        callerRun: { id: shell!.activeRunId!, enteredAt: Number.MAX_SAFE_INTEGER },
+        threads,
+      });
+      assert.include(derived?.ownerText, "A. Yes");
+    }),
+  );
+
+  it.effect("#335 joins the owner's own turn as a card answer, with its approval", () =>
+    story(
+      "card-joins",
+      ownerWorks,
+      later,
+      ownerAnswersACard,
+      joins(answered),
+      later,
+      assertApproved,
+      assertDone("running"),
+    ),
+  );
+
+  it.effect("#335 is the next turn as a card answer when a Bot wrote into the running one", () =>
+    story(
+      "card-next",
+      messagesBot(other, bot, "ONE", QUEUE),
+      starts(/ONE/),
+      messagesBot(other, bot, "TWO", QUEUE),
+      later,
+      ownerAnswersACard,
+      answers(bot, "One done."),
+      starts(answered),
+      assertApproved,
+      answers(bot, "Merged."),
+      starts(/TWO/),
+      assertDone("completed", "completed", "running"),
+    ),
+  );
+});

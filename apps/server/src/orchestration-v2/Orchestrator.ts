@@ -17,10 +17,8 @@ import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoRestingSince, nukoUnsettled } from "../nuko/restingRun.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
-import {
-  nukoCardAnswerPosition,
-  nukoIsQuestionAnswerMessage,
-} from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoOwnerPosition, nukoOwnerSends } from "../nuko/ownerJoins.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
@@ -10548,8 +10546,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             .get(target.providerInstanceId)
             .pipe(mapDispatchError(command));
           const capabilities = yield* adapter.getCapabilities().pipe(mapDispatchError(command));
-          // nuko: an agent's message never joins by a restart, so this one waits.
-          if (nukoSendNow && !capabilities.turns.supportsActiveSteering) nukoWaitsFor = "turn";
+          // nuko: only an explicit steer of the owner joins by a restart, so any other one waits.
+          if (
+            (nukoSendNow || command.deliveryIntent === "auto") &&
+            !capabilities.turns.supportsActiveSteering
+          )
+            nukoWaitsFor = "turn";
           else {
             yield* commandPolicy
               .decideSteeringExecution({
@@ -10923,7 +10925,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
               })
               .pipe(mapDispatchError(command)));
-      let steerFollowUpQueuePosition = nukoCardAnswerPosition(projection, command); // nuko:
+      const nukoPosition = nukoOwnerPosition(projection, command); // nuko:
+      let steerFollowUpQueuePosition = nukoPosition; // nuko:
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
         const steerOrdinal = existingItem?.ordinal ?? -1;
@@ -10945,9 +10948,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               )
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
+        if (nukoPosition !== undefined && nukoPosition < steerFollowUpQueuePosition)
+          steerFollowUpQueuePosition = nukoPosition; // nuko: before every Bot's message
       }
-      // nuko:
-      if (command.createdBy === "agent" && (nukoSendNow || command.creationSource === "mcp"))
+      const nukoOwnerNow = nukoOwnerSends(command); // nuko: what they send shows why it waits
+      if (
+        nukoOwnerNow ||
+        (command.createdBy === "agent" && (nukoSendNow || command.creationSource === "mcp"))
+      )
         nukoWaitsFor ??=
           steerWhenReadyRunId !== undefined
             ? "starting"
@@ -10958,7 +10966,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : activeRun !== undefined &&
                     (yield* stopReachedRun(command, command.threadId, activeRun.id))
                   ? "stopping"
-                  : nukoSendNow
+                  : nukoSendNow || nukoOwnerNow // nuko:
                     ? "turn"
                     : undefined;
       const run: OrchestrationV2Run = {

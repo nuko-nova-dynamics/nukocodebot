@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import { nukoRunsAsCommand, type NukoSkillMessage } from "../nuko/messageSkills.ts"; // nuko:
+import { nukoOwnerMode } from "../nuko/ownerJoins.ts"; // nuko:
 
 export const CanRememberProjectApproval = Context.Reference<boolean>(
   "t3/orchestration-v2/CanRememberProjectApproval",
@@ -118,29 +119,21 @@ export function resolveMessageDispatch(
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     "dispatchMode" | "deliveryIntent"
   > &
-    NukoSkillMessage, // nuko: who sent it
+    NukoSkillMessage & { readonly messageId?: string }, // nuko: who sent it
 ): MessageDispatchMode {
-  const mode = resolveMessageDispatchIntent(
+  const mode = nukoOwnerMode(
     projection,
-    message.dispatchMode,
-    message.deliveryIntent,
-  );
-  // Give a Bot request its own answer by default. The owner can still explicitly steer.
+    message,
+    resolveMessageDispatchIntent(projection, message.dispatchMode, message.deliveryIntent),
+  ); // nuko:
+  // Give a Bot request its own answer by default. nuko: the owner's message joins any turn.
   if (
     message.deliveryIntent === "auto" &&
     (mode.type === "steer_active" || mode.type === "restart_active") &&
-    nukoIsBot(projection.thread)
-  ) {
-    const active = projection.runs.find((run) => run.id === mode.targetRunId);
-    if (
-      message.nukoBotTurn !== undefined ||
-      (message.createdBy === "user" &&
-        projection.messages.some(
-          (input) => input.id === active?.userMessageId && input.nukoBotTurn !== undefined,
-        ))
-    )
-      return { type: "queue_after_active" };
-  }
+    nukoIsBot(projection.thread) &&
+    message.nukoBotTurn !== undefined
+  )
+    return { type: "queue_after_active" };
   // A provider runs a steered command in place of the turn's task, so commands wait.
   return mode.type === "steer_active" && nukoRunsAsCommand(projection.thread, message) // nuko:
     ? { type: "queue_after_active" }
