@@ -53,12 +53,14 @@ import {
   delegateA,
   delegateB,
   startDelegates,
+  endsTurn,
 } from "./OpenWorkService.testkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 it.effect("reminds with the id, refuses a mark Alex never heard, and settles a real report", () =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const w = world();
     yield* TestClock.setTime(START);
     let id = "";
@@ -68,6 +70,7 @@ it.effect("reminds with the id, refuses a mark Alex never heard, and settles a r
         id = openWorkOf(w.shells.get(bot))[0]!.id;
         w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(worker, workerRun));
+        endsTurn(w);
         yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
       }),
@@ -84,6 +87,12 @@ it.effect("reminds with the id, refuses a mark Alex never heard, and settles a r
         assert.strictEqual(listed?.unreported, true);
         assert.isDefined(listed?.listedAt);
         assert.deepStrictEqual(w.messaged, []);
+        const [log] = yield* sql<{ events: number; stamped: number }>`
+          SELECT COUNT(*) AS events, SUM(payload_json LIKE '%"messagedAt"%') AS stamped
+          FROM orchestration_events
+        `;
+        assert.isAbove(log!.events, 0);
+        assert.strictEqual(log!.stamped, 0);
         const wakeRun = RunId.make("run-bot-wake");
         w.shells.get(bot)!.activeRunId = wakeRun;
         w.starts.set(`${bot}:${wakeRun}`, {
@@ -130,6 +139,7 @@ it.effect("reminds with the id, refuses a mark Alex never heard, and settles a r
 
 const linkedEndTold = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
+  w: ReturnType<typeof world>,
   service: OpenWork["Service"],
   toldIn: RunId,
   how: "update" | "message" = "update",
@@ -147,10 +157,15 @@ const linkedEndTold = Effect.fnUntraced(function* (
   yield* sql`INSERT INTO nuko_bot_wakes
     (wake_key, bot_thread_id, text, notification_json, queued_at, sent_at, batch_id)
     VALUES (${key}, ${bot}, '', '{}', ${START}, ${START}, ${how === "update" ? "end-batch" : null})`;
-  yield* sql`INSERT INTO orchestration_v2_projection_messages
-    (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
-    VALUES (${how === "update" ? "bot-wake:end-batch" : "worker-says"}, ${bot}, ${toldIn}, 'user', 0,
-      ${iso(START)}, ${iso(START)}, '{}')`;
+  const told = {
+    id: MessageId.make(how === "update" ? "bot-wake:end-batch" : "worker-says"),
+    role: "user" as const,
+    text: "Linked worker's turn completed.",
+    createdBy: "agent" as const,
+    creationSource: how === "update" ? ("server" as const) : ("mcp" as const),
+    at: START,
+  };
+  w.runUserMessages.set(`${bot}:${toldIn}`, [told]);
 });
 
 it.effect("a Bot that took a worker's end is reminded once before the report is overdue", () =>
@@ -168,7 +183,7 @@ it.effect("a Bot that took a worker's end is reminded once before the report is 
           createdBy: "agent",
           creationSource: "server",
         });
-        yield* linkedEndTold(sql, service, told);
+        yield* linkedEndTold(sql, w, service, told);
         w.shells.get(bot)!.activeRunId = null;
         yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
@@ -200,7 +215,7 @@ it.effect.each([
       w.ownerRuns.add(botRun);
       yield* w.start((service) =>
         Effect.gen(function* () {
-          yield* linkedEndTold(sql, service, botRun, by);
+          yield* linkedEndTold(sql, w, service, botRun, by);
           const replied = restarted ? RunId.make("run-bot-continued") : botRun;
           if (restarted) {
             w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "cancelled" });
@@ -460,10 +475,10 @@ it.effect("settles a mark in Alex's turn only on a finished reply of a completed
         yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
         const id = openWorkOf(w.shells.get(bot))[0]!.id;
         yield* service.onMilestone(settled(worker, workerRun));
-        for (const [name, reply, outcome, left] of [
-          ["run-alex-1", undefined, "completed", 1],
-          ["run-alex-2", "The login test is fixed.", "interrupted", 1],
-          ["run-alex-3", "The login test is fixed.", "completed", 0],
+        for (const [ordinal, name, reply, outcome, left] of [
+          [2, "run-alex-1", undefined, "completed", 1],
+          [3, "run-alex-2", "The login test is fixed.", "interrupted", 1],
+          [4, "run-alex-3", "The login test is fixed.", "completed", 0],
         ] as const) {
           const run = RunId.make(name);
           w.shells.get(bot)!.activeRunId = run;
@@ -478,6 +493,7 @@ it.effect("settles a mark in Alex's turn only on a finished reply of a completed
           );
           if (reply !== undefined)
             w.replies.set(`${bot}:${run}`, [{ text: reply, at: START + MINUTE }]);
+          w.runs.set(`${bot}:${run}`, { ordinal, status: outcome });
           yield* service.onMilestone(settled(bot, run, outcome));
           assert.lengthOf(openWorkOf(w.shells.get(bot)), left);
         }
@@ -662,6 +678,7 @@ it.effect("retries refused wakes once available and never wakes an archived Bot"
       Effect.gen(function* () {
         yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
         yield* service.onMilestone(settled(worker, workerRun));
+        endsTurn(w);
         w.refuseWakes.now = true;
         yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
@@ -889,10 +906,10 @@ it.effect("shows what a Bot closed with its reason, and prunes settled items aft
           ["closed", "Not needed", "bot"],
         );
         yield* service.onDomainEvent(sendMessage(bot, other, RunId.make("run-ana"), "ask"));
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.keepSettledMs + MINUTE);
-        yield* service.sweep;
       }),
     );
+    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.keepSettledMs + MINUTE);
+    yield* w.start((service) => service.sweep);
     const rows = yield* sql<{ thread_id: string; state: string }>`
       SELECT thread_id, state FROM nuko_open_work
     `;
@@ -1179,6 +1196,7 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
       const w = world();
       if (origin === "owner") w.ownerRuns.add(botRun);
       if (origin === "wake") w.wakeRuns.add(botRun);
+      if (origin === "unknown") w.shells.get(bot)!.activeRunId = null;
       yield* TestClock.setTime(START);
       yield* w.start((service) =>
         Effect.gen(function* () {
@@ -1199,7 +1217,7 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
       );
       assert.lengthOf(w.wakes, 1);
       return w.wakes[0]!.text;
-    });
+    }, provideSql);
     const alex = yield* reminder("owner");
     assert.include(alex, "Alex asked for it");
     assert.notInclude(alex, "t3_bot_open_work_close");
@@ -1217,7 +1235,7 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
     assert.include(samWake, "If they asked for it or it needs them, tell them with send_to_user");
     assert.include(samWake, "and send them nothing.");
     assert.notInclude(sam + samWake, "Alex");
-  }).pipe(provideSql),
+  }),
 );
 
 it.effect(
@@ -1238,6 +1256,7 @@ it.effect(
             kind: "assignment",
           });
           yield* service.linkedEnded({ ...at, outcome: "completed" });
+          endsTurn(w);
           yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
           yield* service.sweep;
           yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
@@ -1712,18 +1731,18 @@ it.effect(
               at: START + 2,
             },
           ]);
-          w.replies.set(`${bot}:${mixedRun}`, [{ text: "The login fix is out.", at: START + 3 }]);
-          w.runs.set(`${bot}:${mixedRun}`, {
-            ordinal: 2,
-            status: "completed",
-            completedAt: DateTime.makeUnsafe(START + 3),
-          });
           const marked = yield* service.markReported({
             botThreadId: bot,
             id,
             callerRun: { id: mixedRun, enteredAt: START + 10 },
           });
           assert.deepStrictEqual(marked, { status: "pending" });
+          w.replies.set(`${bot}:${mixedRun}`, [{ text: "The login fix is out.", at: START + 3 }]);
+          w.runs.set(`${bot}:${mixedRun}`, {
+            ordinal: 2,
+            status: "completed",
+            completedAt: DateTime.makeUnsafe(START + 3),
+          });
           w.shells.get(bot)!.activeRunId = null;
           yield* service.onMilestone(settled(bot, mixedRun));
           assert.lengthOf(openWorkOf(w.shells.get(bot)), 0);

@@ -438,11 +438,15 @@ export class NukoBotChat extends Context.Service<
       readonly cardById: (
         questionId: string,
       ) => Effect.Effect<NukoStoredQuestion | null, NukoBotChatError>;
-      /** The Bot gets the owner's answer on another Bot's card about the subject; once per subject. */
+      /**
+       * The Bot, which asked `question`, gets the owner's answer on another Bot's card about the
+       * subject; once per subject.
+       */
       readonly follow: (
         botThreadId: ThreadId,
         subjectKey: string,
         shared: NukoSharedCard,
+        question?: string,
       ) => Effect.Effect<void, NukoBotChatError>;
       /**
        * Closes this open card in favor of another Bot's card about the same subject, which its Bot
@@ -1488,12 +1492,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     botThreadId: ThreadId,
     subjectKey: string,
     shared: NukoSharedCard,
+    question = "",
   ) {
     const row = yield* insertSharedRow(sql, {
       question_id: yield* newId,
       bot_thread_id: botThreadId,
       created_at: yield* now,
       source_key: subjectKey,
+      question: question.trim(),
       shared,
     }).pipe(Effect.mapError(() => failure("Could not record that this Bot shares the card.")));
     if (row === null) return yield* failure("Could not record that this Bot shares the card.");
@@ -1528,8 +1534,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         Effect.map(subjectCardRow),
       ),
     cardById: (questionId) => readQuestion(questionId).pipe(Effect.map(subjectCardRow)),
-    follow: (botThreadId, subjectKey, shared) =>
-      followUnlocked(botThreadId, subjectKey, shared).pipe(oneAtATime(botThreadId)),
+    follow: (botThreadId, subjectKey, shared, question) =>
+      followUnlocked(botThreadId, subjectKey, shared, question).pipe(oneAtATime(botThreadId)),
     yieldTo: Effect.fn("NukoBotChat.yieldSubject")(function* (questionId, shared) {
       const row = yield* readQuestion(questionId);
       if (row === null || row.status !== "open" || row.source_key?.startsWith("subject:") !== true)
@@ -1551,7 +1557,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
               }).pipe(Effect.mapError(unreadable));
               if (!closed) return false;
               yield* repointSharedRows(sql, questionId, shared).pipe(Effect.mapError(unreadable));
-              yield* followUnlocked(botThreadId, row.source_key!, shared);
+              yield* followUnlocked(botThreadId, row.source_key!, shared, row.question);
               return true;
             }),
           )

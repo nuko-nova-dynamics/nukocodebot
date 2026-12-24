@@ -507,12 +507,16 @@ export const listOpenSourcedQuestions = (sql: SqlClient.SqlClient) =>
 
 /**
  * Stores that `bot` follows another Bot's card about a subject, unless it already waits on one
- * for it or followed this card before (so a second ask is not a second answer): the row that
- * follows it, new or not.
+ * for it or got this card's answer before (so a second ask is not a second answer): the row that
+ * follows it, new or not. Until the answer comes, the row keeps the question the Bot asked, or none
+ * once it asked more than one.
  */
 export const insertSharedRow = (
   sql: SqlClient.SqlClient,
-  row: Pick<QuestionRow, "question_id" | "bot_thread_id" | "created_at" | "source_key"> & {
+  row: Pick<
+    QuestionRow,
+    "question_id" | "bot_thread_id" | "created_at" | "source_key" | "question"
+  > & {
     readonly shared: NukoSharedCard;
   },
 ) =>
@@ -520,21 +524,26 @@ export const insertSharedRow = (
     INSERT INTO nuko_bot_questions
       (question_id, bot_thread_id, created_at, question, options_json, status, anchor,
         source_key, source_state, shared_json)
-    SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, '', '[]', 'shared',
+    SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question}, '[]', 'shared',
       'composer', ${row.source_key}, 'open', ${JSON.stringify(row.shared)}
     WHERE NOT EXISTS (
       SELECT 1 FROM nuko_bot_questions
       WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
-        AND status = 'shared' AND (source_state = 'open'
-          OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+        AND status = 'shared' AND (source_state = 'open' OR (answer_json IS NOT NULL
+          AND json_extract(shared_json, '$.questionId') = ${row.shared.questionId}))
     )
   `.pipe(
+    Effect.andThen(sql`
+      UPDATE nuko_bot_questions SET question = ''
+      WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
+        AND status = 'shared' AND source_state = 'open' AND question <> ${row.question}
+    `),
     Effect.andThen(
       sql<QuestionRow>`
         SELECT * FROM nuko_bot_questions
         WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
-          AND status = 'shared' AND (source_state = 'open'
-            OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+          AND status = 'shared' AND (source_state = 'open' OR (answer_json IS NOT NULL
+            AND json_extract(shared_json, '$.questionId') = ${row.shared.questionId}))
         ORDER BY source_state = 'open' DESC, created_at ASC LIMIT 1
       `,
     ),
