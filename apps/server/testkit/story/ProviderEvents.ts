@@ -452,7 +452,12 @@ export const ProviderEvents = {
 
   userInputRequest: (
     threadId: ThreadId,
-    input: { readonly id: string; readonly responseMode?: "live" | "message" },
+    input: {
+      readonly id: string;
+      readonly responseMode?: "live" | "message";
+      /** nuko: shows a card with this question, whose id is `question`. */
+      readonly question?: string;
+    },
   ) =>
     builder(
       threadId,
@@ -460,8 +465,11 @@ export const ProviderEvents = {
       Effect.fn("Story.Provider.userInputRequest")(function* (turn) {
         const now = yield* DateTime.now;
         const requestId = RuntimeRequestId.make(input.id);
-        if (input.responseMode !== "message") {
-          const capability = { type: "live" as const, providerSessionId: turn.providerSessionId };
+        const live = input.responseMode !== "message"; // nuko:
+        const capability = live
+          ? { type: "live" as const, providerSessionId: turn.providerSessionId }
+          : { type: "message" as const };
+        if (live && input.question === undefined) {
           return {
             events: [runtimeRequest(turn, requestId, "user_input", capability, now)],
             ingested: runtimeRequestIs(turn, requestId),
@@ -470,7 +478,7 @@ export const ProviderEvents = {
         const itemId = TurnItemId.make(`item:${input.id}`);
         return {
           events: [
-            runtimeRequest(turn, requestId, "user_input", { type: "message" }, now),
+            runtimeRequest(turn, requestId, "user_input", capability, now), // nuko:
             {
               type: "turn_item.updated",
               driver: turn.driver,
@@ -488,8 +496,18 @@ export const ProviderEvents = {
                 status: "waiting",
                 title: null,
                 requestId,
-                questions: [],
-                responseMode: "message",
+                questions:
+                  input.question === undefined
+                    ? []
+                    : [
+                        {
+                          id: "question",
+                          header: "Question",
+                          question: input.question,
+                          options: [],
+                        },
+                      ],
+                ...(live ? {} : { responseMode: "message" as const }), // nuko:
                 startedAt: now,
                 completedAt: null,
                 updatedAt: now,
@@ -1150,10 +1168,14 @@ export const ProviderEvents = {
           // A repeated status, or a launch notice dropped unread, changes nothing.
           ...(steer.status === input.status ||
           (steer.type === "notification" && input.status === "cancelled") ||
-          // nuko: nor does what the owner wrote to a Bot, dropped unread
+          // nuko: nor does what a person wrote, dropped unread without their Stop
           (steer.type === "user_message" &&
             input.status === "cancelled" &&
-            nukoRunsNextHoweverTheTurnEnds(thread, steer))
+            (nukoRunsNextHoweverTheTurnEnds(thread, steer) ||
+              (steer.createdBy === "user" &&
+                !turnItems.some(
+                  (item) => item.type === "run_interrupt_request" && item.runId === steer.runId,
+                ))))
             ? {}
             : {
                 ingested: (event: OrchestrationV2DomainEvent) =>
