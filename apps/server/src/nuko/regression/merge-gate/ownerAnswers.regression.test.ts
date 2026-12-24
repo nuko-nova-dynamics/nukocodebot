@@ -192,6 +192,8 @@ it.effect("d991b7afd64 an approval quotes the yes it rests on and the refusal it
     assert.isTrue(aside.autoMerge);
     assert.include(aside.next, "You read this as another job's: He wrote on Dec 23, 4:00 PM ET");
     assert.include(aside.next, "Don't merge the menu yet.");
+    const menuOrder = yield* ordered((world) => world.check(menu));
+    assert.include(menuOrder.next, '"New menu for the cafe site."');
   }),
 );
 
@@ -252,6 +254,8 @@ it.effect("d991b7afd64 setting a refusal aside never makes a Bot's own idea the 
       yield* world.says("report", harbor, "turn-3", "Time for the daily look.", pm(4));
       yield* world.says("owner", harbor, "turn-3", refusal, pm(4, 1));
       yield* world.messages(idea, "Own idea", pm(4, 2));
+      yield* world.says("owner", harbor, "turn-4", refusal, pm(5));
+      yield* world.messages(idea, "Own idea", pm(5, 1));
       yield* wakes(world);
       const checked = yield* world.check(
         idea,
@@ -264,17 +268,58 @@ it.effect("d991b7afd64 setting a refusal aside never makes a Bot's own idea the 
 );
 
 // Regression for d991b7afd64
-it.effect("d991b7afd64 a private message is listed without its words", () =>
+it.effect("d991b7afd64 a private turn is listed without its words", () =>
   Effect.gen(function* () {
     const world = makeHoldWorld();
     yield* world.play(
       Effect.gen(function* () {
         yield* world.says("owner", harbor, "turn-1", `Off the record. ${ORDER}`, pm(3));
         yield* world.messages(checkout, "Checkout totals", pm(3, 1));
-        const [listed] = (yield* world.checkWith(checkout)).ownerSaid!;
-        assert.isTrue(listed!.private);
-        assert.isUndefined(listed!.text);
+        yield* world.says("owner", harbor, "turn-1", "And don't merge it.", pm(3, 2));
+        const { ownerSaid } = yield* world.checkWith(checkout);
+        assert.deepStrictEqual(
+          ownerSaid?.map((listed) => [listed.private, listed.text]),
+          [
+            [true, undefined],
+            [true, undefined],
+          ],
+        );
       }),
     );
   }).pipe(withHoldStore, provideSql),
+);
+
+// Regression for d991b7afd64
+it.effect(
+  "d991b7afd64 a refusal in a turn that a restart cut before the worker started counts",
+  () =>
+    inStore((world) =>
+      Effect.gen(function* () {
+        const order = "Fix the checkout totals. Show me first.";
+        yield* world.says("owner", harbor, "turn-1", order, pm(3));
+        yield* world.restartsInto("turn-1", "turn-1b", pm(3, 1));
+        yield* world.messages(checkout, "Checkout totals", pm(3, 2));
+        yield* world.says("owner", harbor, "turn-1b", "Thanks.", pm(3, 3));
+        yield* wakes(world);
+        const { ownerSaid } = yield* world.checkWith(checkout);
+        assert.deepStrictEqual(
+          ownerSaid?.map(({ text }) => text),
+          [order, "Thanks."],
+        );
+        const checked = yield* world.check(checkout, undefined, reading({}));
+        assert.strictEqual(checked.grantStatus, "withheld");
+      }),
+    ),
+);
+
+// Regression for d991b7afd64
+it.effect("d991b7afd64 a pull request of an unknown job never merges on standing approval", () =>
+  ordered((world) =>
+    Effect.gen(function* () {
+      yield* wakes(world);
+      const checked = yield* world.checkWith(undefined);
+      assert.isFalse(checked.autoMerge);
+      assert.include(checked.reasons.join(" "), "check again with its workerThreadId");
+    }),
+  ),
 );

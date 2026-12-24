@@ -1,8 +1,9 @@
-import type { MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import type { MessageId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {
   evaluateSingleOwnerMessage,
+  type LineageHold,
   ownerMessageMayAllowMerge,
   ownerMessageWithholdsMerge,
   quoteHold,
@@ -20,7 +21,7 @@ export interface OwnerAnswer {
 export interface OwnerMessage {
   readonly id: MessageId;
   readonly threadId: ThreadId;
-  readonly runId: RunId | null;
+  readonly turnRunIds: ReadonlyArray<string>;
   readonly atMs: number;
   readonly text: string;
   readonly chat?: string | undefined;
@@ -30,7 +31,17 @@ export interface OwnerMessage {
 export interface OwnerMessagesOfJob {
   readonly messages: ReadonlyArray<OwnerMessage>;
   readonly isOtherJob: (job: string) => boolean;
+  readonly isJobKnown: boolean;
+  readonly order?: OwnerMessage | undefined;
 }
+
+export const isRefusalOf = (
+  hold: LineageHold,
+  { threadId, turnRunIds, atMs, text }: OwnerMessage,
+): boolean =>
+  threadId === hold.originBotThreadId &&
+  (turnRunIds.includes(hold.originRunId) || atMs === hold.grantedAtMs) &&
+  ownerMessageWithholdsMerge(text);
 
 export interface OwnerDecision {
   readonly unanswered: ReadonlyArray<OwnerMessage>;

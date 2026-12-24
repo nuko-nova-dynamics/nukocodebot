@@ -24,6 +24,7 @@ import { openPullRequests, pullRequestFacts } from "./github.ts";
 import { holdReason, type MergeTaskGrant, nukoMergeGate, OWNER_ONLY_EFFECTS } from "./mergeGate.ts";
 import {
   decideByOwnerAnswers,
+  isRefusalOf,
   listForBot,
   OWNER_MEANINGS,
   showOwnerMessage,
@@ -626,6 +627,11 @@ const launchersOnThisMachine = (worker: ThreadId) => {
   return { launchers, orderedAtMs: bundle?.taskGrant?.grantedAtMs };
 };
 
+const whichJob = () =>
+  renderOwnerText(
+    "Nuko does not know which job this pull request came from, so it cannot show what {{owner}} wrote about it. If one of your workers made it, check again with its workerThreadId instead of asking {{owner}}.",
+  );
+
 const answerFirst = () =>
   renderOwnerText(
     "Read every message in ownerSaid and pass ownerMeant for all of them, with any you answered for before.",
@@ -689,7 +695,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       : launchersOnThisMachine(input.workerThreadId);
   const ofJob =
     callerId === undefined || openWork?.ownerMessagesOfJob === undefined
-      ? { messages: [], isOtherJob: () => false }
+      ? { messages: [], isOtherJob: () => false, isJobKnown: true }
       : yield* openWork.ownerMessagesOfJob({
           botThreadId: callerId,
           workerThreadIds: [
@@ -711,12 +717,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   }
   const said = decideByOwnerAnswers(ofJob, input.ownerMeant ?? []);
   const isAnswered = (hold: LineageHold) =>
-    said.unanswered.length === 0 &&
-    ofJob.messages.some(
-      ({ threadId, runId, atMs }) =>
-        threadId === hold.originBotThreadId &&
-        (runId === hold.originRunId || atMs === hold.grantedAtMs),
-    );
+    said.unanswered.length === 0 && ofJob.messages.some((message) => isRefusalOf(hold, message));
   if (taskGrant?.kind === "withheld" && said.holds.length === 0)
     taskGrant = yield* grantOnRecord(isAnswered);
   if (said.holds.length > 0)
@@ -753,8 +754,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   });
   const answer = said.unanswered.length === 0 ? [] : [answerFirst()];
   const toFix = [...answer, ...(gate.toFix ?? [])];
-  const autoMerge = gate.autoMerge && answer.length === 0;
-  const restsOn = said.allows ?? (taskGrant?.kind === "owner" ? ofJob.messages[0] : undefined);
+  const jobUnknown = gate.autoMerge && !ofJob.isJobKnown ? [whichJob()] : [];
+  const autoMerge = gate.autoMerge && answer.length === 0 && jobUnknown.length === 0;
+  const restsOn = said.allows ?? (taskGrant?.kind === "bugfix" ? undefined : ofJob.order);
   const quotes = [
     ...(restsOn === undefined
       ? []
@@ -775,6 +777,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     grantStatus,
     reasons: [
       ...answer,
+      ...jobUnknown,
       ...gate.reasons,
       ...(bugFixGrant.reason === undefined ? [] : [bugFixGrant.reason]),
     ],

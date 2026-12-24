@@ -68,6 +68,7 @@ export const makeHoldWorld = () => {
   const shells = new Map([[harbor, shellOf(harbor, "Harbor", { enabled: true })]]);
   const said: Array<Said> = [];
   const ended = new Map<RunId, DateTime.Utc>();
+  const continues = new Map<RunId, RunId>();
   const endOf = (threadId: ThreadId, id: RunId) => {
     const last = said.findLastIndex(({ runId }) => runId === id);
     const next = said.slice(last + 1).find((one) => one.threadId === threadId);
@@ -81,6 +82,7 @@ export const makeHoldWorld = () => {
         userMessageId: said.find(({ runId }) => runId === id)!.id,
         startedAt: said.find(({ runId }) => runId === id)!.createdAt,
         completedAt: endOf(threadId, id),
+        ...(continues.has(id) ? { restartContinuationOfRunId: continues.get(id) } : {}),
       }),
     );
   const threads = {
@@ -177,7 +179,8 @@ export const makeHoldWorld = () => {
       ordinal: launching ? 1 : 2,
       status: "running",
     });
-    const starter = said.find((one) => one.runId === bot.activeRunId);
+    const startedIn = bot.activeRunId === null ? null : continues.get(bot.activeRunId);
+    const starter = said.find((one) => one.runId === (startedIn ?? bot.activeRunId));
     yield* service.onDomainEvent({
       type: "message.updated",
       threadId: worker,
@@ -192,20 +195,20 @@ export const makeHoldWorld = () => {
         creationSource: "mcp",
         nukoBotTurn: {
           bot: "Harbor",
-          ...(starter?.createdBy === "user" ? { personRunId: starter.runId } : {}),
+          ...(starter?.createdBy === "user" ? { personRunId: bot.activeRunId! } : {}),
         },
       },
     } as unknown as OrchestrationV2DomainEvent);
   }, asBot(harbor));
 
   const checkWith = (
-    worker: ThreadId,
+    worker: ThreadId | undefined,
     ownerMeant?: ReadonlyArray<OwnerAnswer>,
     path = "apps/web/src/components/Footer.tsx",
   ) =>
     nukoBotMergeCheckAction({
       ...input,
-      workerThreadId: worker,
+      ...(worker === undefined ? {} : { workerThreadId: worker }),
       ...(ownerMeant === undefined ? {} : { ownerMeant }),
     }).pipe(withGh(answers(path)).provide, asBot(harbor));
 
@@ -232,6 +235,13 @@ export const makeHoldWorld = () => {
       bot.activeRunId = null;
     }),
   );
+
+  const restartsInto = (turn: string, next: string, atMs: number) => {
+    continues.set(RunId.make(next), RunId.make(turn));
+    return says("report", harbor, next, "Continue.", atMs, {
+      id: MessageId.make(`message:restart-continuation:${turn}`),
+    });
+  };
 
   const whileStillRunning = <A, E, R>(turn: string, use: Effect.Effect<A, E, R>) =>
     Effect.suspend(() => {
@@ -261,7 +271,17 @@ export const makeHoldWorld = () => {
       ),
     );
 
-  return { says, messages, check, checkWith, endTurn, whileStillRunning, restart, play };
+  return {
+    says,
+    messages,
+    check,
+    checkWith,
+    endTurn,
+    restartsInto,
+    whileStillRunning,
+    restart,
+    play,
+  };
 };
 
 export const withHoldStore = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
