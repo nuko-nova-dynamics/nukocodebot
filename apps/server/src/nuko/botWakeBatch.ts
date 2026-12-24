@@ -414,7 +414,9 @@ export const untoldBatches = (sql: SqlClient, wakes = sql`wake.text <> ''`) => s
     )) AS over,
     max(CASE WHEN ${heldByAFailedTurn(sql)} THEN run.run_id END) AS held_run_id,
     max(COALESCE(
-      run.completed_at, json_extract(run.payload_json, '$.nukoHeldSince'), run.requested_at
+      CASE WHEN run.status <> 'cancelled' OR json_extract(run.payload_json, '$.queueHeld') IS NOT 1
+        THEN run.completed_at END,
+      json_extract(run.payload_json, '$.nukoHeldSince'), run.requested_at
     )) AS ended_at,
     max(EXISTS (
       SELECT 1 FROM orchestration_v2_projection_turn_items AS stop

@@ -253,6 +253,7 @@ describe("a worker's news in a Bot turn that did not complete", () => {
     newsWaits(
       "withdrawn-then-stopped",
       turnFails,
+      Story.advance("1 minute"),
       Story.perform(
         "the server withdraws the held update and stops",
         Effect.gen(function* () {
@@ -267,7 +268,7 @@ describe("a worker's news in a Bot turn that did not complete", () => {
           });
         }),
       ),
-      after(2),
+      after(1),
       Story.turnStarts(bot, /ONE failed/),
       answers(bot, "Read."),
       after(600),
