@@ -1,6 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A stable entry id from SHA-256.
 import * as NodeCrypto from "node:crypto";
 
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -466,6 +467,22 @@ export const listCleanupEntries = (sql: SqlClient.SqlClient, nightKey: string) =
   sql<EntryRow>`
     SELECT * FROM nuko_memory_cleanup_entries WHERE night_key = ${nightKey} ORDER BY removed_at, id
   `.pipe(Effect.map((rows) => rows.map(entryFromRow)));
+
+const RECENT_DAYS = 14;
+
+export const listRecentCleanupEntries = Effect.fn("NightlyCleanup.listRecent")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: string,
+) {
+  const since = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { days: RECENT_DAYS }));
+  const rows = yield* sql<EntryRow>`
+    SELECT * FROM nuko_memory_cleanup_entries
+    WHERE status IN ('removed', 'restored') AND removed_at >= ${since}
+      AND (memory = 'shared' OR bot_thread_id = ${botThreadId})
+    ORDER BY removed_at DESC, id
+  `;
+  return rows.map(entryFromRow);
+});
 
 /**
  * Lines the owner restored with Undo, in one Bot's own memory or the shared one. None when the log

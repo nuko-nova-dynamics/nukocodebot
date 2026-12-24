@@ -1,6 +1,7 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
+import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
 import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
@@ -18,6 +19,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlError from "effect/sql/SqlError";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 
 import {
   increment,
@@ -121,6 +123,7 @@ export const layerExecutor: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | ServerSettings.ServerSettingsService
+  | SqlClient.SqlClient // nuko:
   | EventSink.EventSinkV2 // nuko:
   | IdAllocator.IdAllocatorV2 // nuko:
 > = Layer.effect(
@@ -136,6 +139,7 @@ export const layerExecutor: Layer.Layer<
     const threadTitleRegeneration =
       yield* ThreadTitleRegenerationService.ThreadTitleRegenerationService;
     const threads = yield* ThreadManagementService.ThreadManagementService;
+    const nukoQuiet = makeNukoQuietNotices(yield* SqlClient.SqlClient); // nuko:
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
@@ -226,20 +230,18 @@ export const layerExecutor: Layer.Layer<
                 ),
               ),
               Effect.andThen(showOpenOwnerMessages(effect.threadId, sourceRunId)), // nuko:
-              Effect.tapError(
-                () =>
-                  willRetry
-                    ? Effect.void
-                    : threads
-                        .recoverDelegatedTask(effect.threadId, { sourceRunId })
-                        .pipe(
-                          Effect.ensuring(
-                            Effect.ignoreCause(
-                              showOpenOwnerMessages(effect.threadId, sourceRunId),
-                              { log: true },
-                            ),
-                          ),
-                        ), // nuko:
+              Effect.tapError(() =>
+                willRetry
+                  ? Effect.void
+                  : threads.recoverDelegatedTask(effect.threadId, { sourceRunId }),
+              ),
+              // nuko:
+              Effect.tapError(() =>
+                willRetry
+                  ? Effect.void
+                  : Effect.ignoreCause(showOpenOwnerMessages(effect.threadId, sourceRunId), {
+                      log: true,
+                    }),
               ),
               Effect.mapError(
                 (cause) =>
@@ -869,9 +871,15 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
-          case "nuko.bot-reply": // nuko:
-            return showOpenOwnerMessages(effect.threadId, effect.request.runId).pipe(
-              Effect.andThen(nukoDeliverBotReply(threads, effect.threadId, effect.request.runId)),
+          // nuko:
+          case "nuko.bot-reply": {
+            const { runId } = effect.request;
+            return Effect.exit(showOpenOwnerMessages(effect.threadId, runId)).pipe(
+              Effect.flatMap((shown) =>
+                nukoDeliverBotReply(threads, effect.threadId, runId, { quiet: nukoQuiet }).pipe(
+                  Effect.andThen(shown),
+                ),
+              ),
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({
@@ -881,6 +889,7 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
+          }
         }
       }),
       // nuko: if a restart continuation settles without starting a run, promote unheld queued runs.

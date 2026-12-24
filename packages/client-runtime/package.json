@@ -387,6 +387,10 @@
       "types": "./src/nuko/standbyChat.ts",
       "default": "./src/nuko/standbyChat.ts"
     },
+    "./nuko/memory-cleanup": {
+      "types": "./src/nuko/memoryCleanup.ts",
+      "default": "./src/nuko/memoryCleanup.ts"
+    },
     "./nuko/boxes": {
       "types": "./src/nuko/boxes.ts",
       "default": "./src/nuko/boxes.ts"

@@ -622,7 +622,7 @@ export const nukoBriefReadsMail = (
 export const BRIEF_MAIL_MANAGED_HOOKS: SentMail = {
   threads: [],
   events: [],
-  gap: "this machine's Claude managed settings run hooks that would see it, so mail and calendars are left out",
+  gap: "this machine's administrator manages Claude's hooks or MCP servers, or Claude did not say whether it does, so mail and calendars are left out",
 };
 
 export const BRIEF_MAIL_NO_SETTINGS: SentMail = {

@@ -157,7 +157,7 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
   if (run === undefined) return;
   const wasNeverCut = run.status === "completed" && nukoContinues(run) === undefined;
   if (wasNeverCut) return;
-  const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
+  const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"], {});
   if (runs.some((later) => nukoContinues(later) === runId)) return;
   const turnIds = new Set(nukoTurnRunIds(runs, run));
   const resumed = runs.some(
@@ -173,9 +173,10 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
           (task) => task.runId === undefined || turnIds.has(task.runId),
         ),
       ));
-  if (!endedForGood || (yield* restartStopRequested(threads.getThreadRecords, thread, run))) return;
+  if (!endedForGood) return;
   const open = yield* nukoOpenOwnerMessages(threads, threadId, runs, run);
-  if (open.length === 0) return;
+  if (open.length === 0 || (yield* restartStopRequested(threads.getThreadRecords, thread, run)))
+    return;
   const now = yield* DateTime.now;
   yield* eventSink.write({
     events: [

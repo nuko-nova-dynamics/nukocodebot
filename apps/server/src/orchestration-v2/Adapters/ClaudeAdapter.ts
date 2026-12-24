@@ -21,6 +21,7 @@ import {
   nukoIsSafetyStopResult,
   nukoModelSwitch,
   nukoSafetyCut,
+  nukoWithoutKeptMessages, // nuko:
   nukoSafetyLines,
   nukoSafetyThreadFields,
   nukoStayOnChosenModel,
@@ -286,6 +287,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
   claudeSignedOutMessage,
+  hasClaudeManagedMcpConfig, // nuko:
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
@@ -3059,6 +3061,8 @@ export function makeClaudeQueryOptions(input: {
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly strictMcpConfig?: true;
+  /** nuko: an administrator's managed-mcp.json is here, next to which Claude refuses strict mode. */
+  readonly nukoManagedMcpConfig?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `preview` capability. */
   readonly browserToolsAvailable?: boolean;
@@ -3124,10 +3128,20 @@ export function makeClaudeQueryOptions(input: {
   // Ordinary sessions still let Claude report a bare --plugin-dir as missing its path.
   if (!noTools && launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
   // nuko: Claude still loads a config named on its command line in strict mode.
-  if (input.strictMcpConfig === true) delete extraArgs["mcp-config"];
+  if (input.strictMcpConfig === true) {
+    for (const flag of ["mcp-config", "strict-mcp-config"]) delete extraArgs[flag];
+  }
   // nuko: a run given no tools (the morning brief) keeps none, whatever launch arguments add.
   if (noTools) {
-    for (const flag of ["tools", "allowedTools", "allowed-tools"]) delete extraArgs[flag];
+    for (const flag of [
+      "tools",
+      "allowedTools",
+      "allowed-tools",
+      "disallowedTools",
+      "disallowed-tools",
+    ]) {
+      delete extraArgs[flag];
+    }
   }
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
@@ -3248,7 +3262,10 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
-    ...(input.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
+    // nuko: Claude refuses to start in strict mode beside an administrator's managed-mcp.json.
+    ...(input.strictMcpConfig === true && input.nukoManagedMcpConfig !== true
+      ? { strictMcpConfig: true }
+      : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -3403,6 +3420,7 @@ export function claudeMcpQueryOverrides(input: {
   readonly sdkSettings?: ClaudeSdkSettings;
   readonly strictMcpConfig?: true;
   readonly tools?: ClaudeAgentSdkQueryToolList;
+  readonly disallowedTools?: ReadonlyArray<string>; // nuko:
 } {
   const session = input.mcpSession;
   if (session === undefined) {
@@ -3411,7 +3429,13 @@ export function claudeMcpQueryOverrides(input: {
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   // nuko: a run that reads untrusted text gets no built-in tool and no MCP server, T3's included.
   if (tools.nukoNoTools === true) {
-    return { tools: [], strictMcpConfig: true, sdkSettings: { disableAllHooks: true } };
+    return {
+      tools: [],
+      // nuko: an administrator's servers start even so; this keeps their tools from the model.
+      disallowedTools: ["mcp__*"],
+      strictMcpConfig: true,
+      sdkSettings: { disableAllHooks: true },
+    };
   }
   const fresh = input.workspaceMcpJsonServers;
   const blocked = (fresh === undefined ? tools.nukoBlockedProjectServers : fresh) ?? [];
@@ -4081,7 +4105,11 @@ function claudeRetainedBudget(entries: ReadonlyArray<object>) {
 const makeClaudeAttachmentBudget = (used?: { pagesUsed: number; bytesUsed: number }) => ({
   committed: { pages: used?.pagesUsed ?? 0, bytes: used?.bytesUsed ?? 0 },
   pending: { pages: 0, bytes: 0 },
-  compacting: null as { pages: number; bytes: number } | null,
+  compacting: null as {
+    pages: number;
+    bytes: number;
+    readonly nukoSent?: ReadonlyArray<string>; // nuko:
+  } | null,
   get remainingPages() {
     return CLAUDE_ATTACHMENT_MAX_PAGES - this.committed.pages - this.pending.pages;
   },
@@ -6498,6 +6526,7 @@ interface ActiveClaudeTurnContext {
     leaves?: NukoSafetyEnd["leaves"];
     removed?: Parameters<typeof nukoAddRemoved>[1];
     reopening?: Deferred.Deferred<void>;
+    readonly sent: Map<string, { readonly refund: () => void }>; // nuko:
   };
   promptEcho: "pending" | "confirmed";
   // MCP app notes this turn's prompt carries, recorded as delivered only if the turn completes.
@@ -13160,6 +13189,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           } else if (
             retired != null &&
             (isClaudeRootTurnFrame(message) ||
+              nukoStoppedPrompt(message) !== undefined || // nuko: the retired wake's own notice
               message.type === "result" ||
               message.type === "rate_limit_event")
           ) {
@@ -14031,6 +14061,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const endsWork = yield* liveProcessRunsBackgroundWork(live);
           yield* nukoDetach(live, "active");
           // Left pending, an unread steer runs as the next turn.
+          const unread = [...context.pendingSteers.keys()]; // nuko:
           for (const [, { messageId }] of context.pendingSteers)
             yield* nukoDropPendingSteerCommit(turn.threadId, messageId);
           context.pendingSteers.clear();
@@ -14056,6 +14087,24 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   Effect.orElseSucceed(() => undefined),
                 );
             const cut = nukoSafetyCut(transcript?.entries);
+            // nuko: Claude Code puts a compaction's kept messages back whenever it loads the session.
+            const { emptiedCompaction } = cut ?? {};
+            const gone =
+              emptiedCompaction === undefined ||
+              transcript === undefined ||
+              (yield* rewriteTranscript(transcript.path, (line) =>
+                nukoWithoutKeptMessages(line, emptiedCompaction),
+              ).pipe(
+                Effect.as(true),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Could not take removed messages out of a compaction.", {
+                    cause,
+                  }).pipe(Effect.as(false)),
+                ),
+              ));
+            const removedIds = gone ? (cut?.removedIds ?? safety.sent.keys()) : [];
+            for (const id of [...unread, ...removedIds]) safety.sent.get(id)?.refund();
+            yield* persistAttachmentBudget(live.nativeThreadId);
             if (cut === undefined) {
               const at = safety.startedAt;
               safety.end = { at, leaves: at === undefined ? "history" : undefined };
@@ -15083,7 +15132,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const budget = pdfBudgets.get(context.nativeThreadId);
               // Offers made while compaction runs are outside the history it
               // removes. Pending reservations must survive its boundary too.
-              if (budget !== undefined) budget.compacting = { ...budget.committed };
+              if (budget !== undefined)
+                budget.compacting = {
+                  ...budget.committed,
+                  nukoSent: [...context.nukoSafety.sent.keys()], // nuko:
+                };
               context.compaction = compaction;
               yield* emitProviderEvent({
                 type: "turn_item.updated",
@@ -15105,6 +15158,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 const compacted = budget.compacting ?? { ...budget.committed };
                 budget.committed.pages -= compacted.pages;
                 budget.committed.bytes -= compacted.bytes;
+                // nuko: compacted away, so a safety stop has nothing to give back for these.
+                for (const id of budget.compacting?.nukoSent ?? [...context.nukoSafety.sent.keys()])
+                  context.nukoSafety.sent.delete(id);
               }
               budget.compacting = null;
               yield* persistAttachmentBudget(context.nativeThreadId);
@@ -17800,9 +17856,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
+            // nuko: no MCP tool for a brief run, and no strict mode beside managed-mcp.json.
+            ...(mcpOverrides.disallowedTools === undefined
+              ? {}
+              : { disallowedTools: mcpOverrides.disallowedTools }),
             ...(mcpOverrides.strictMcpConfig === undefined
               ? {}
-              : { strictMcpConfig: mcpOverrides.strictMcpConfig }),
+              : {
+                  strictMcpConfig: mcpOverrides.strictMcpConfig,
+                  nukoManagedMcpConfig: yield* hasClaudeManagedMcpConfig().pipe(
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  ),
+                }),
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             homeWidgetsAvailable: Option.exists(
@@ -18438,6 +18503,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   turnInput.providerThread.nativeConversationHeadRef?.nativeId ??
                   settledTurnByNativeThread.get(querySession.nativeThreadId)?.nativeMessageCursor ??
                   undefined,
+                sent: new Map(),
               }, // nuko:
               promptEcho:
                 isClaudeProviderContinuationTurn(turnInput) || turnInput.resume
@@ -18576,6 +18642,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (offerCommitted) return;
               offerCommitted = true;
               pdfReservation.commit();
+              if (promptUuid !== null) context.nukoSafety.sent.set(promptUuid, pdfReservation); // nuko:
               if (appContextSent) {
                 context.appContextOffered = claudeAppContextDigests(appContext);
               }
@@ -19139,6 +19206,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (offerCommitted) return;
               offerCommitted = true;
               pdfReservation.commit();
+              currentTurn.nukoSafety.sent.set(steerUuid, pdfReservation); // nuko:
               if (appContextOffered !== undefined) {
                 currentTurn.appContextOffered = appContextOffered;
               }
@@ -19367,16 +19435,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
 
         // Rewrites the copy through a sibling file, so a failure leaves the copy as it was.
-        const detachCopyTasks = Effect.fn("ClaudeAdapter.detachCopyTasks")(function* (
+        // nuko: also takes messages a safety stop removed out of a compaction's record.
+        const rewriteTranscript = Effect.fn("ClaudeAdapter.rewriteTranscript")(function* (
           copyPath: string,
-          sourceSessionId: string,
+          rewrite: (line: string) => string,
         ) {
           const nextPath = `${copyPath}.${yield* random.uuidV4()}.tmp`;
           let changed = false;
           let output: Array<Uint8Array> = [];
           const detach = (bytes: Uint8Array) => {
             const line = new TextDecoder().decode(bytes);
-            const detached = detachClaudeCompactionTask(line, sourceSessionId);
+            const detached = rewrite(line); // nuko:
             if (detached === line) return bytes;
             changed = true;
             return Buffer.from(detached);
@@ -19674,7 +19743,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   "Claude could not detach background tasks from the copy",
                 );
               }
-              yield* detachCopyTasks(copy.path, sourceNativeThreadId);
+              yield* rewriteTranscript(copy.path, (line) =>
+                detachClaudeCompactionTask(line, sourceNativeThreadId),
+              ); // nuko:
             }
             const compaction = yield* compactCopy(live, threadId, prepared.nativeThreadId).pipe(
               Effect.timeout(CLAUDE_BACKGROUND_COMPACTION_TIMEOUT),

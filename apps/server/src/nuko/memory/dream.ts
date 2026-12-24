@@ -32,6 +32,7 @@ import {
   NUKO_LIST_ONLY_MESSAGE_PREFIX,
   nukoRunContinuationChain,
 } from "../notifications/messagedKind.ts";
+import type { ClaudeManaged } from "../promises/claudeManagedHooks.ts";
 import { isToolFreeThread } from "../promises/toolFree.ts";
 import { readBotCopyFiles, readRetiredBotNoteSlugs } from "../standby/botFiles.ts";
 import {
@@ -1169,7 +1170,7 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   /** How the provider of a selection keeps the run tool-free; null when it cannot. */
   readonly isolationOf: (selection: ModelSelection) => DreamIsolation | null;
   /** Read only on Claude: its managed hooks would see the dream's input. */
-  readonly managedHooks: Effect.Effect<boolean>;
+  readonly managedHooks: ClaudeManaged;
   /**
    * The nightly day review, the dream's first stage: it runs (or replays its saved record) even
    * when the dream then skips, and yields its section for the dream's material.
@@ -1193,14 +1194,15 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
     }
     // Always recheck current isolation constraints even when reusing a persisted launch snapshot.
     // The persisted model runs, so its provider is the one checked.
-    const isolation = input.isolationOf(existing.modelSelection ?? input.modelSelection);
+    const persistedModel = existing.modelSelection ?? input.modelSelection;
+    const isolation = input.isolationOf(persistedModel);
     if (isolation === null) {
       return {
         skipReason: DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
         avoidedEligibleRun: false,
       } as const;
     }
-    if (isolation === "claude" && (yield* input.managedHooks)) {
+    if (isolation === "claude" && (yield* input.managedHooks(persistedModel))) {
       return { skipReason: DREAM_MANAGED_HOOKS_REASON, avoidedEligibleRun: false } as const;
     }
     if (existing.builtInText !== null && existing.modelSelection !== null) {
@@ -1266,7 +1268,7 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   if (isolation === null) {
     return yield* persistSkip(DREAM_NEEDS_ISOLATING_PROVIDER_REASON, false);
   }
-  if (isolation === "claude" && (yield* input.managedHooks)) {
+  if (isolation === "claude" && (yield* input.managedHooks(input.modelSelection))) {
     return yield* persistSkip(DREAM_MANAGED_HOOKS_REASON, false);
   }
 

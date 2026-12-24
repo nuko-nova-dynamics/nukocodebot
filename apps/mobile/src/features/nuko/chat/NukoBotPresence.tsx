@@ -1,13 +1,15 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
 import {
   type NukoBotPresence,
   type NukoBotStep,
   nukoBotPresenceActivity,
   nukoBotPresencePose,
+  nukoPresenceWaitingOnBots,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { nukoOnComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing";
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 import {
   Animated as NativeAnimated,
@@ -25,6 +27,7 @@ import type { BotIdentity } from "../../bots/useBotSenders";
 import { useBotAvatarReaction } from "../../bots/useBotAvatarReaction";
 import { useBotFidget, useBotPressGreet } from "../../bots/useBotFidget";
 import { ShimmeringWorkContent } from "../../threads/thread-work-log";
+import { waitingOnBotsAtom } from "../botChat/botChatState";
 import { NUKO_STATUS_SYMBOL, useNukoBotSteps } from "./NukoBotSteps";
 
 const PLATE_SIZE = 28;
@@ -154,7 +157,12 @@ export function NukoBotPresenceRow(props: {
   readonly steps?: ReadonlyArray<NukoBotStep>;
 }) {
   const gt = useGT();
-  const { presence, bot } = props;
+  const { bot } = props;
+  const presence = nukoPresenceWaitingOnBots(
+    props.presence,
+    useAtomValue(waitingOnBotsAtom(bot.threadId)),
+    useMessages(),
+  );
   const reducedMotion = useReduceMotionEnabled();
   const appIsActive = useAppActive();
   const screenIsFocused = useIsFocused();
@@ -240,6 +248,18 @@ export function NukoBotPresenceRow(props: {
               label={status}
               showIcon={false}
             />
+          </View>
+        ) : presence.kind === "waiting-on-bots" ? (
+          <View className="min-w-0 shrink flex-row items-center gap-1.5">
+            <SymbolView
+              name={NUKO_STATUS_SYMBOL.message}
+              size={13}
+              tintColorClassName="accent-foreground-muted"
+              type="monochrome"
+            />
+            <Text numberOfLines={1} className="shrink text-sm text-foreground-muted">
+              {presence.action}
+            </Text>
           </View>
         ) : presence.kind === "waiting" ? (
           <View className="min-w-0 shrink flex-row items-center gap-1.5">
