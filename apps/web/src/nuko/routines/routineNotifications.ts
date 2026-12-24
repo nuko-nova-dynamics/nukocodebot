@@ -1,6 +1,8 @@
 import { isRoutineRunThread } from "@t3tools/client-runtime/nuko/routines";
-import type { EnvironmentId, OrchestrationV2ThreadShell } from "@t3tools/contracts";
-import { AsyncResult, type AtomRegistry } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { routineEnvironment } from "./state";
 

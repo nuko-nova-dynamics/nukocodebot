@@ -1,11 +1,9 @@
+import type { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { scheduledTaskThreadMode } from "@t3tools/contracts/scheduledTask";
 import {
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
-  scheduledTaskThreadMode,
-  type MessageId,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -21,6 +19,7 @@ import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { loadNukoCompactionState } from "../nuko/botCompaction.ts"; // nuko:
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
 /**
  * Sends `/compact` to an idle Claude thread shortly before its prompt cache expires, or right
@@ -33,6 +32,7 @@ export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const backgroundCompactions = yield* BackgroundCompactions;
+  const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
 
   /** When the scheduled task that sent this run fires again in the same session, or null. */
   const nextScheduledRunMs = Effect.fn("IdleCompactionService.nextScheduledRunMs")(function* (
@@ -151,8 +151,10 @@ export const make = Effect.gen(function* () {
           idleCompactionWindow(records, nowMs),
         ); // nuko:
         if (window?.runId !== run.id) return;
-        // The next scheduled run would miss the cache, so compact while it is warm.
-        const compactNow = nextRunMs !== null && nextRunMs > window.endMs;
+        // The next scheduled run would miss the cache, so compact while it is warm, unless
+        // this run's own native background work is still running.
+        const compactNow =
+          nextRunMs !== null && nextRunMs > window.endMs && !window.hasNativeBackgroundWork;
         if (!compactNow && recordsMode !== "beforeCacheExpires") return;
         deadlineMs = yield* nuko.keepDeadline(threadId, deadlineMs, window.startMs); // nuko:
         if (!compactNow && nowMs < deadlineMs) {
@@ -177,6 +179,23 @@ export const make = Effect.gen(function* () {
         }
         // nuko: A run that just finished still has its checkpoint capture queued; read again after it.
         if (yield* nuko.awaitCheckpointCapture(run.id)) continue;
+        // An owed wake is about to start its own run; a /compact now would get ahead of it.
+        if (window.hasNativeBackgroundWork) {
+          const providerThread = records.providerThreads.find(
+            (candidate) => candidate.id === records.thread.activeProviderThreadId,
+          );
+          const session =
+            providerThread?.providerSessionId == null
+              ? Option.none()
+              : yield* providerSessions.get(providerThread.providerSessionId);
+          if (
+            providerThread !== undefined &&
+            Option.isSome(session) &&
+            session.value.owesBackgroundWake !== undefined &&
+            (yield* session.value.owesBackgroundWake(providerThread))
+          )
+            return;
+        }
         yield* nuko.dispatchNext(orchestrator.dispatch, records, run.id, window, nowMs); // nuko:
         return;
       }

@@ -1,13 +1,9 @@
-import type {
-  EnvironmentId,
-  OrchestrationV2Notification,
-  ThreadId,
-  RunId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import { FOLDED_WORKER_REPLY_LINE } from "./workerReplies.ts";
 
@@ -28,7 +24,7 @@ export const BATCH_WATCH_HOLD_MS = 9 * 60_000;
 // Well under the 120,000 characters a dispatched message may carry.
 const BATCH_MAX_CHARS = 100_000;
 
-export const ensureBotWakeBatch = (sql: SqlClient) =>
+export const ensureBotWakeBatch = (sql: SqlClient.SqlClient) =>
   sql`
     CREATE TABLE IF NOT EXISTS nuko_bot_wakes (
       wake_key TEXT NOT NULL PRIMARY KEY,
@@ -343,7 +339,7 @@ const ENDED_BEFORE_WATCH_MS = 10 * 60_000;
  * Sent rows keep their key, without their text, so a source that repeats a wake never sends it
  * twice.
  */
-export const makeBotWakeBatch = (sql: SqlClient) => ({
+export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
   /** Whether a wake with one of these keys was already queued or sent. */
   hasAny: (keys: ReadonlyArray<string>) =>
     sql<{ n: number }>`

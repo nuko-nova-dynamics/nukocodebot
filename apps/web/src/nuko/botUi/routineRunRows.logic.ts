@@ -1,5 +1,5 @@
 import { nukoRoutineRunLine } from "@t3tools/client-runtime/nuko/bot-transcript";
-import type { ScheduledTaskId } from "@t3tools/contracts";
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 
 import type { MessagesTimelineRow } from "~/components/chat/MessagesTimeline.logic";
 

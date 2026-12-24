@@ -1,9 +1,6 @@
-import {
-  NUKO_CHAT_OUTPUT_KEY,
-  NukoBotChatEvent,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_CHAT_OUTPUT_KEY, NukoBotChatEvent } from "@t3tools/contracts/nuko/botChat";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

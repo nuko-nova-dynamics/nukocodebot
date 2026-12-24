@@ -14,16 +14,36 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as SecretRequest from "@t3tools/contracts/secretRequest";
+import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
+import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
+import { NukoBotTools } from "@t3tools/contracts/nuko/botTools";
 import {
-  ComposerContextRecord,
-  DeviceOperationError,
-  DeviceSummary,
-  NukoBotTools,
+  OrchestrationV2AppThreadLineage,
+  OrchestrationV2CreationSource,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpTaskRole,
+  orchestratorMcpQuestionBlocksSend,
+  orchestratorMcpReadOnlySubagentSend,
+  orchestratorMcpThreadReadOnly,
+  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/previewAutomation";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { PullRequestOperationError, PullRequestState } from "@t3tools/contracts/pullRequest";
+import {
+  AgentFeedbackMode,
+  DEFAULT_NUKO_OWNER, // nuko:
+  DEFAULT_SERVER_SETTINGS,
+  NukoOwnerName, // nuko:
+  NukoOwnerPronouns, // nuko:
+} from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Config from "effect/Config";
@@ -36,23 +56,19 @@ import * as Schedule from "effect/Schedule";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 import * as McpSchema from "effect/ai/McpSchema";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
-import * as Contracts from "@t3tools/contracts";
-import {
-  EnvironmentId,
-  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  PullRequestState,
-  StandbyHandBack, // nuko:
-  ThreadId,
-} from "@t3tools/contracts";
+import { NukoBotGoal } from "@t3tools/contracts/nuko/botGoals"; // nuko:
+import { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork"; // nuko:
+import { StandbyHandBack } from "@t3tools/contracts/nuko/standbyChat"; // nuko:
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
   DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
@@ -402,7 +418,7 @@ const McpToolUseWorld = Schema.StructWithRest(
     /** false: agent browser access is off. T3 denies every preview call and drops its browser text. */
     browserAgentAccess: Schema.optional(Schema.Boolean),
     /** Override the server default for Agent feedback. */
-    agentFeedback: Schema.optional(Contracts.AgentFeedbackMode),
+    agentFeedback: Schema.optional(AgentFeedbackMode),
     /** Every capture reaches T3 with adb screencap's warning ahead of the PNG: T3 reports 0×0. */
     deviceInvalidCapture: Schema.optional(Schema.Boolean),
     /** Devices another thread's agent-device session holds, by device id: that thread's id. */
@@ -425,7 +441,7 @@ const McpToolUseWorld = Schema.StructWithRest(
           title: Schema.String,
           brief: Schema.String,
           requestId: Schema.String,
-          questions: Schema.Array(Contracts.OrchestrationV2UserInputQuestion),
+          questions: Schema.Array(OrchestrationV2UserInputQuestion),
         }),
       ),
     ),
@@ -518,9 +534,9 @@ export const McpToolUseCase = Schema.Struct({
       snapshot: Schema.Struct({
         at: Schema.String,
         today: Schema.optional(Schema.String),
-        openWork: Schema.Array(Contracts.NukoOpenWorkItem),
+        openWork: Schema.Array(NukoOpenWorkItem),
         openWorkHidden: Schema.Number,
-        goals: Schema.optional(Schema.Array(Contracts.NukoBotGoal)),
+        goals: Schema.optional(Schema.Array(NukoBotGoal)),
         projects: Schema.Array(Schema.String),
         routines: Schema.Array(
           Schema.Struct({ title: Schema.String, result: Schema.NullOr(HeartbeatResult) }),
@@ -761,7 +777,7 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
   savesPastedSecrets && name === "request_secret" && typeof input.value === "string";
 // T3 does not offer these to a delegated child, so its harness never lists them.
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
-const defaultAgentFeedback = Contracts.DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
+const defaultAgentFeedback = DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
@@ -805,7 +821,7 @@ const visibleT3Tools = (options: {
   readonly heartbeat?: boolean; // nuko:
   readonly memoryOff?: boolean; // nuko:
   readonly forge?: boolean;
-  readonly agentFeedback?: Contracts.AgentFeedbackMode;
+  readonly agentFeedback?: AgentFeedbackMode;
   readonly arm?: Arm;
 }) =>
   t3Tools
@@ -833,7 +849,7 @@ const claudeQueryOptions = (
   model: Model,
   device = true,
   browser = true,
-  agentFeedback: Contracts.AgentFeedbackMode = defaultAgentFeedback,
+  agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
   bot = false,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
@@ -862,7 +878,7 @@ export const t3SystemAppend = (
   model: Model,
   device = true,
   browser = true,
-  agentFeedback: Contracts.AgentFeedbackMode = defaultAgentFeedback,
+  agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
   bot = false,
 ) => {
   const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, bot);
@@ -959,7 +975,7 @@ export const buildBase = (
     /** false: the thread has no agent browser access, so T3's text leaves the browser out. */
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
-    readonly agentFeedback?: Contracts.AgentFeedbackMode;
+    readonly agentFeedback?: AgentFeedbackMode;
     readonly arm?: Arm;
   },
 ) => {
@@ -1068,7 +1084,7 @@ const buildCodexBase = (
     /** false: the thread has no agent browser access, so T3's text leaves the browser out. */
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
-    readonly agentFeedback?: Contracts.AgentFeedbackMode;
+    readonly agentFeedback?: AgentFeedbackMode;
     readonly arm?: Arm;
   },
 ): Base => {
@@ -2236,13 +2252,13 @@ const EVAL_ENVIRONMENT_ID = EnvironmentId.make("eeeeeeee-eeee-4eee-8eee-eeeeeeee
 
 // The note T3 adds when a secret card ends unsaved, on refs that have one (looked up by name so
 // the runner still builds on refs without it).
-const unsavedSecretNote = (Contracts as Record<string, unknown>).SECRET_REQUEST_UNSAVED_NOTE as
+const unsavedSecretNote = (SecretRequest as Record<string, unknown>).SECRET_REQUEST_UNSAVED_NOTE as
   | Readonly<Record<string, string>>
   | undefined;
 
-const isCreationSource = Schema.is(Contracts.OrchestrationV2CreationSource);
+const isCreationSource = Schema.is(OrchestrationV2CreationSource);
 const isRelationshipToParent = Schema.is(
-  Contracts.OrchestrationV2AppThreadLineage.fields.relationshipToParent,
+  OrchestrationV2AppThreadLineage.fields.relationshipToParent,
 );
 /** The thread's lineage, as a listed or read thread in a case states it. */
 const caseThreadLineage = (thread: unknown) => {
@@ -2260,7 +2276,7 @@ const withReadOnly = (thread: unknown) => {
   const lineage = caseThreadLineage(thread);
   return lineage === undefined || !isRecord(thread)
     ? thread
-    : { ...thread, ...Contracts.orchestratorMcpThreadReadOnly(lineage) };
+    : { ...thread, ...orchestratorMcpThreadReadOnly(lineage) };
 };
 /** The parent of a provider-run subagent anywhere in the case's thread data, which T3 refuses sends to. */
 const providerSubagentParent = (sample: Sample, threadId: string): string | undefined => {
@@ -2274,10 +2290,7 @@ const providerSubagentParent = (sample: Sample, threadId: string): string | unde
     }
     if (!isRecord(value)) return undefined;
     const lineage = caseThreadLineage(value);
-    if (
-      lineage?.threadId === threadId &&
-      Contracts.orchestratorMcpThreadReadOnly(lineage).readOnly === true
-    )
+    if (lineage?.threadId === threadId && orchestratorMcpThreadReadOnly(lineage).readOnly === true)
       return lineage.parentThreadId;
     return visit(Object.values(value));
   };
@@ -2694,7 +2707,7 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
       ? providerSubagentParent(sample, valueText(input.threadId))
       : undefined;
   if (nativeParent !== undefined) {
-    return Contracts.orchestratorMcpReadOnlySubagentSend({
+    return orchestratorMcpReadOnlySubagentSend({
       threadId: valueText(input.threadId),
       parentThreadId: nativeParent,
       callerIsParent: false,
@@ -2709,9 +2722,7 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
     input.freshContext !== true &&
     input.outputSchema === undefined
   ) {
-    return Contracts.orchestratorMcpQuestionBlocksSend(valueText(input.threadId), [
-      asking.requestId,
-    ]);
+    return orchestratorMcpQuestionBlocksSend(valueText(input.threadId), [asking.requestId]);
   }
   const known = world?.pendingQuestions?.[valueText(input.threadId)];
   if (name === "t3_pending_request" && input.action !== "list" && known !== undefined) {
@@ -2860,8 +2871,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     const pause = decodeForgePause(mock);
     if (Option.isSome(pause)) {
       return failed(
-        new Contracts.PullRequestOperationError({ operation: "detail", detail: pause.value.detail })
-          .message,
+        new PullRequestOperationError({ operation: "detail", detail: pause.value.detail }).message,
       );
     }
   }
@@ -3769,8 +3779,8 @@ const Flags = Schema.Struct({
   "stop-on-regression": Schema.Boolean,
   "regression-budget": Schema.optional(PositiveIntOrZero),
   context: Schema.Boolean,
-  "owner-name": Contracts.NukoOwnerName, // nuko:
-  "owner-pronouns": Schema.optional(Contracts.NukoOwnerPronouns), // nuko:
+  "owner-name": NukoOwnerName, // nuko:
+  "owner-pronouns": Schema.optional(NukoOwnerPronouns), // nuko:
 });
 const decodeFlags = Schema.decodeUnknownEffect(Flags);
 const decodeCapture = Schema.decodeUnknownEffect(Schema.fromJsonString(Capture));
@@ -3830,7 +3840,7 @@ const main = Effect.gen(function* () {
   const flags = yield* decodeFlags({ template: "", ...values });
   setNukoOwner({
     name: flags["owner-name"],
-    pronouns: flags["owner-pronouns"] ?? Contracts.DEFAULT_NUKO_OWNER.pronouns,
+    pronouns: flags["owner-pronouns"] ?? DEFAULT_NUKO_OWNER.pronouns,
   }); // nuko:
   if (flags.context) {
     process.stdout.write(`${t3ContextReport(flags.model)}\n`);
@@ -3932,7 +3942,7 @@ const main = Effect.gen(function* () {
     browserAccess: boolean,
     forge: boolean,
     bot: boolean,
-    agentFeedback: Contracts.AgentFeedbackMode = defaultAgentFeedback,
+    agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
     heartbeat = false, // nuko:
     memoryOff = false, // nuko:
   ): Effect.Effect<Base, Schema.SchemaError> =>
@@ -4006,7 +4016,7 @@ const main = Effect.gen(function* () {
         browser === "true",
         forge === "true",
         bot === "true",
-        feedback as Contracts.AgentFeedbackMode,
+        feedback as AgentFeedbackMode,
         heartbeat === "true", // nuko:
         memoryOff === "true", // nuko:
       ),
@@ -4181,7 +4191,7 @@ const main = Effect.gen(function* () {
     ),
   );
   const samples = flags.samples === undefined ? "2-3 (adaptive)" : flags.samples;
-  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\`, owner ${flags["owner-name"] === "" ? "unset" : `${flags["owner-name"]} (${flags["owner-pronouns"] ?? Contracts.DEFAULT_NUKO_OWNER.pronouns})`}`; // nuko: owner
+  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\`, owner ${flags["owner-name"] === "" ? "unset" : `${flags["owner-name"]} (${flags["owner-pronouns"] ?? DEFAULT_NUKO_OWNER.pronouns})`}`; // nuko: owner
   const finished = new Set(rows.map((row) => row.id)).size;
   const stopped =
     regressions.length === 0

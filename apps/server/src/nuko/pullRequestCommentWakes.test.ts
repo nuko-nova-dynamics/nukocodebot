@@ -1,12 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  MessageId,
-  type MilestoneEvent,
-  MilestoneId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 

@@ -1,7 +1,7 @@
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpEnvironmentLinkMachine,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import {
   nukoMarkHandoff,
   nukoStampForwardedHandoffEnvironment,

@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { nukoEmptySidebarLayout, type NukoRoster } from "@t3tools/client-runtime/nuko/bot-roster";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 

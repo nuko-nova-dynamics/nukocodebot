@@ -2,8 +2,10 @@ import {
   createRoutineEnvironmentAtoms,
   routineApprovals,
 } from "@t3tools/client-runtime/nuko/routines";
-import type { EnvironmentId, RoutineListResult } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RoutineListResult } from "@t3tools/contracts/nuko/routines";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../../../connection/runtime";
 

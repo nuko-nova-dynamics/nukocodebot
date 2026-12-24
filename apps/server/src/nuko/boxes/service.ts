@@ -5,19 +5,21 @@ import * as NodePath from "node:path";
 
 import {
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   MessageId,
   type NodeId,
-  type NukoBoxOption,
-  nukoBoxSize,
-  nukoIsBot,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoBoxOption } from "@t3tools/contracts/nuko/boxOption";
+import { nukoBoxSize } from "@t3tools/contracts/nuko/boxes";
+import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
-  type ProviderDriverKind,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Tool from "effect/ai/Tool";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";

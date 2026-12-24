@@ -1,12 +1,10 @@
+import type { ProviderThreadId, RunAttemptId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isDeliveredProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2TurnItem,
-  type ProviderThreadId,
-  type RunAttemptId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
 

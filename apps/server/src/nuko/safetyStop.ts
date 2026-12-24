@@ -3,9 +3,12 @@ import type {
   SDKMessage,
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { OrchestrationV2ProviderThread, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ProviderAdapterTurnMessage } from "@t3tools/provider-core/server/ProviderAdapter";
-import { ProviderDriverKind } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

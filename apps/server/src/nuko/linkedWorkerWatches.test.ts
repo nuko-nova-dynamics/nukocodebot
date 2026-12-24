@@ -1,10 +1,8 @@
+import { EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   OrchestratorMcpFailure,
-  ThreadId,
-  RunId,
   type OrchestratorMcpThreadReadResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, it } from "@effect/vitest";

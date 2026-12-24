@@ -5,7 +5,7 @@ import { botHasUnseenMessage } from "@t3tools/client-runtime/state/bot-avatar";
 import { botWorkersBoard, groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import type { AvatarMood } from "@t3tools/client-runtime/state/bot-avatar";
-import type { BotAvatarChoice } from "@t3tools/contracts";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
 import { useGT } from "gt-react";
 import { useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, PlusIcon, SettingsIcon } from "lucide-react";

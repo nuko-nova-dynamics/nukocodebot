@@ -4,15 +4,10 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  PeerLinkError,
-  ProjectId,
-  RunId,
-  ServerSettings,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
+import { ServerSettings } from "@t3tools/contracts/settings";
 import { assert, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

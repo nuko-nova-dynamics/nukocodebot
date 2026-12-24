@@ -1,4 +1,5 @@
-import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS, ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import { ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts/nuko/routines";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { markdownFlowLineLookup } from "@t3tools/shared/markdownChunks";
 

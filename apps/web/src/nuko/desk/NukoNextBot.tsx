@@ -5,7 +5,7 @@ import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import { nukoHeldOffer, nukoNextWaiting } from "@t3tools/client-runtime/nuko/next-bot";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useEffect, useRef, useState } from "react";

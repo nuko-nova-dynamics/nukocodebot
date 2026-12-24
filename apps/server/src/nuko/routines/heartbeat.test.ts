@@ -1,19 +1,16 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  NUKO_HEARTBEAT_CHECKLIST,
-  RunId,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_HEARTBEAT_CHECKLIST } from "@t3tools/contracts/nuko/routines";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";

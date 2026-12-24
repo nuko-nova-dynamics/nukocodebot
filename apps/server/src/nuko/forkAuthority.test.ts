@@ -1,11 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  MessageId,
-  RunId,
-  ThreadId,
-  TurnItemId,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 import { nukoForcePortableFork } from "./forkAuthority.ts";

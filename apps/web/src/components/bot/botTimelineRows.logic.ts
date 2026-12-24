@@ -1,15 +1,14 @@
+import { type EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
 import {
   type BotSystemActivityKind,
   botSystemMessageKind,
-  type EnvironmentId,
   isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
   isRestartContinuationTurnItemId,
-  MessageId,
-  type OrchestrationV2ProjectedTurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { turnItemIsWithdrawnReply } from "@t3tools/client-runtime/state/turn-item-presentation";

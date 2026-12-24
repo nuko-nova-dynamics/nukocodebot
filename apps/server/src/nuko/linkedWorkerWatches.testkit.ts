@@ -1,11 +1,9 @@
 /** Shared fixtures for linkedWorkerWatches.test.ts and its moved regression tests. */
+import { EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   OrchestratorMcpFailure,
-  ThreadId,
-  RunId,
   type OrchestratorMcpThreadReadResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import { type BotWake } from "../bots/BotService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";

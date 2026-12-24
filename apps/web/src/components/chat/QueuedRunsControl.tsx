@@ -18,17 +18,12 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
-import {
-  isBotSystemMessage,
-  nukoIsBot,
-  parseGoalCommand,
-  type ChatAttachment as ContractChatAttachment,
-  type EnvironmentId,
-  type KeybindingShortcut,
-  type MessageId,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotSystemMessage } from "@t3tools/contracts/bots";
+import type { ChatAttachment as ContractChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { KeybindingShortcut } from "@t3tools/contracts/keybindings";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import {

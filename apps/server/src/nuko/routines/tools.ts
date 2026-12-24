@@ -1,23 +1,26 @@
 import {
   IsoDateTime,
-  ModelSelection,
-  NukoChatOutputFields,
-  OrchestratorMcpFailure,
   ProjectId,
-  RoutineApproval,
-  RoutineResult,
   ScheduledTaskId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { NukoChatOutputFields } from "@t3tools/contracts/nuko/botChat";
+import { RoutineApproval, RoutineResult } from "@t3tools/contracts/nuko/routines";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
   ScheduledTaskWebhookFilter,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";

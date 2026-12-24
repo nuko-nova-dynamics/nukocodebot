@@ -1,13 +1,10 @@
-import {
-  CommandId,
-  MessageId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  nukoIsBot,
-  type NukoBotCandidate,
-  type ProjectId,
-  type ServerSettings,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 export const nukoContinueAfterRestart = (

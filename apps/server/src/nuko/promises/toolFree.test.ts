@@ -3,11 +3,11 @@ import { assert, beforeEach, it } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
-  type OrchestrationV2ServerCommand,
   ProjectId,
   ScheduledTaskId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

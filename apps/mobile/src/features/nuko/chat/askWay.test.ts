@@ -1,6 +1,6 @@
 import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "vite-plus/test";
 
 import { askRequest, askWay } from "./askWay";

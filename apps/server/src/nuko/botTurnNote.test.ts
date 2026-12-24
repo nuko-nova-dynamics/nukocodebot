@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
-import { ThreadId, GuestMessageId, MessageId, RunId, nukoBotTurnMarkers } from "@t3tools/contracts";
+import { ThreadId, GuestMessageId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import { nukoBotTurnMarkers } from "@t3tools/contracts/nuko/botTurnNote";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";

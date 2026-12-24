@@ -1,16 +1,13 @@
+import { type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  type ModelSelection,
   NUKO_DREAM_CHECKLIST,
-  NukoRsiError,
-  nukoIsBot,
-  type ProjectId,
-  type ServerSettings,
-} from "@t3tools/contracts";
-import {
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
-  ScheduledTaskError,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
+import { NukoRsiError } from "@t3tools/contracts/nuko/rsi";
+import { ScheduledTaskError } from "@t3tools/contracts/scheduledTask";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -22,7 +19,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Random from "effect/Random";
 import * as SqlClient from "effect/sql/SqlClient";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 

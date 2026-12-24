@@ -1,4 +1,6 @@
-import type { NukoBotTools, StandbyExchange, ThreadBotConfig } from "@t3tools/contracts";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import type { NukoBotTools } from "@t3tools/contracts/nuko/botTools";
+import type { StandbyExchange } from "@t3tools/contracts/nuko/standbyChat";
 
 import { isNoteExpired } from "../../bots/botNotes.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";

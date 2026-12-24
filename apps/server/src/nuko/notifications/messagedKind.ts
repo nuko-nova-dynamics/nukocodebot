@@ -1,16 +1,16 @@
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   botReplyNotificationOwner,
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
-  nukoBotMessagePlainText,
-  nukoBotMessagePreview,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import { nukoBotMessagePlainText, nukoBotMessagePreview } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { sentMessageFromToolItem, sentUrgentFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -13,16 +13,15 @@ import {
   routinesForBot,
   routineRunsFast,
 } from "@t3tools/client-runtime/nuko/routines";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
   type Routine,
   type RoutinePendingChange,
   type RoutineRun,
-  type ScheduledTaskId,
-  type ScopedThreadRef,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, type ViewInstance, View } from "react-native";

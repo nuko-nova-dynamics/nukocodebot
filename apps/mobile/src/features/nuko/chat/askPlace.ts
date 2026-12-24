@@ -1,4 +1,4 @@
-import type { NukoBotQuestion } from "@t3tools/contracts";
+import type { NukoBotQuestion } from "@t3tools/contracts/nuko/botChat";
 
 export interface AskPlace {
   readonly conversations: boolean;

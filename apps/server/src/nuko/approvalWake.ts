@@ -1,12 +1,10 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import {
-  CommandId,
-  type RuntimeRequestId,
-  type ThreadId,
-  type MilestoneEvent,
-  type OrchestrationV2Notification,
-  type OrchestrationV2ServerCommand,
-} from "@t3tools/contracts";
+import { CommandId, type RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2Notification,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

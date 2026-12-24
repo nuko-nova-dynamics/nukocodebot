@@ -9,17 +9,23 @@ import {
 } from "../errors/translatable.ts";
 import {
   EnvironmentAuthorizationError,
-  clientRpcRequiredScopes,
   authScopeRequiredResponse,
   type AuthEnvironmentScope,
-  type EnvironmentId,
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  clientRpcRequiredScopes,
   type ClientGuardedRpcTag,
-  NUKO_ROUTINE_WS_METHODS,
+} from "@t3tools/contracts/clientRpcPermissions";
+import {
   NUKO_BOT_CHAT_WS_METHODS, // nuko:
+} from "@t3tools/contracts/nuko/botChat";
+import { NUKO_ROUTINE_WS_METHODS } from "@t3tools/contracts/nuko/routines";
+import {
   NUKO_RSI_WS_METHODS, // nuko:
-  ORCHESTRATION_V2_WS_METHODS,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -28,7 +34,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { RpcClientError } from "effect/rpc";
+import * as RpcClientError from "effect/rpc/RpcClientError";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";

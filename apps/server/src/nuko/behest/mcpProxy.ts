@@ -7,7 +7,8 @@
  */
 import * as NodeCrypto from "node:crypto";
 
-import { mcpServerVariableRecord, type RunId, type ThreadId } from "@t3tools/contracts";
+import { mcpServerVariableRecord } from "@t3tools/contracts/agentTools";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   McpProviderSessionConfig,
   McpProviderSessionTools,
@@ -17,15 +18,13 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import {
-  HttpClient,
-  HttpClientRequest,
-  HttpClientResponse,
-  HttpMethod,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpMethod from "effect/http/HttpMethod";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { parseBearerToken } from "../../auth/EnvironmentAuth.ts";
 import { requestUrl } from "../../requestUrl.ts";

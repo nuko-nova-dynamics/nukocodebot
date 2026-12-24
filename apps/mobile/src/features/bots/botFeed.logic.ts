@@ -24,19 +24,17 @@ import {
   nukoSameBotSteps,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { type EnvironmentId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type BotSystemActivityKind,
   botSystemMessageKind,
-  type EnvironmentId,
   isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
   isRestartContinuationTurnItemId,
-  MessageId,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import {
   nukoIsFoldedCardAnswerMessage,
   nukoMarkFoldedCardAnswerMessage,

@@ -8,11 +8,9 @@ import {
   nukoTroubleText,
 } from "@t3tools/client-runtime/nuko/backup-model";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { msg, useMessages } from "gt-react";
 import { ArrowLeftRightIcon, LifeBuoyIcon } from "lucide-react";
 import { useState } from "react";

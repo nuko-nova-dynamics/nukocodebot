@@ -1,12 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type {
-  EnvironmentId,
-  NukoBotChatEvent,
-  NukoInstructionsProposal,
-  OrchestrationV2TurnItem,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotChatEvent, NukoInstructionsProposal } from "@t3tools/contracts/nuko/botChat";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import {
   type NukoMemoryOutcome,
   nukoKeyedLines,

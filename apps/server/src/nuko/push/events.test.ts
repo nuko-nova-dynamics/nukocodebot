@@ -1,20 +1,21 @@
 import { assert, it } from "@effect/vitest";
 import {
-  botAvatarLook,
   EnvironmentId,
   EventId,
   NodeId,
-  NUKO_BOT_APPROVAL_GRACE_MS,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2ThreadShell,
-  type ProviderApprovalDecision,
   ProviderSessionId,
   RuntimeRequestId,
   ScheduledTaskId,
-  type ThreadBotConfig,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { botAvatarLook, type ThreadBotConfig } from "@t3tools/contracts/bots";
+import { NUKO_BOT_APPROVAL_GRACE_MS } from "@t3tools/contracts/nuko/notifications";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Clock from "effect/Clock";

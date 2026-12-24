@@ -2,13 +2,15 @@ import { assert, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
-  NUKO_BOT_APPROVAL_GRACE_MS,
-  type NukoBotNotifications,
   RunId,
   RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  NUKO_BOT_APPROVAL_GRACE_MS,
+  type NukoBotNotifications,
+} from "@t3tools/contracts/nuko/notifications";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

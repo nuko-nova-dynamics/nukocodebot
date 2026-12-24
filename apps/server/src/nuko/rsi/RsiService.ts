@@ -1,12 +1,11 @@
+import { CommandId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoBotQuestionAnswer } from "@t3tools/contracts/nuko/botChat";
 import {
-  CommandId,
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
-  type NukoBotQuestionAnswer,
   NukoRsiError,
-  nukoIsBot,
-  type ProjectId,
   type RsiAvoidedWorkKind,
   RsiBehaviorPolicy,
   RsiBehaviorStrategyDeltaOp,
@@ -28,8 +27,7 @@ import {
   type RsiPolicyKind,
   type RsiRecipeSummary,
   type RsiWeaknessSource,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -546,7 +544,7 @@ export interface RsiServiceShape {
     botThreadId: ThreadId,
     weaknessId: string,
     reopen?: boolean,
-  ) => Effect.Effect<import("@t3tools/contracts").RsiWeakness, NukoRsiError>;
+  ) => Effect.Effect<import("@t3tools/contracts/nuko/rsi").RsiWeakness, NukoRsiError>;
   readonly observeWeakness: (input: {
     readonly botThreadId: ThreadId;
     readonly domain: RsiDomain;
@@ -555,7 +553,7 @@ export interface RsiServiceShape {
     readonly evidence: string;
     readonly fingerprint?: string;
     readonly severity?: number;
-  }) => Effect.Effect<import("@t3tools/contracts").RsiWeakness, NukoRsiError>;
+  }) => Effect.Effect<import("@t3tools/contracts/nuko/rsi").RsiWeakness, NukoRsiError>;
   readonly recordOwnerCorrection: (
     correction: FoundCorrection,
   ) => Effect.Effect<void, NukoRsiError>;
@@ -563,13 +561,16 @@ export interface RsiServiceShape {
     {
       readonly weaknessesFound: number;
       readonly proposalsCreated: number;
-      readonly openPrioritized: ReadonlyArray<import("@t3tools/contracts").RsiWeakness>;
+      readonly openPrioritized: ReadonlyArray<import("@t3tools/contracts/nuko/rsi").RsiWeakness>;
     },
     NukoRsiError
   >;
   readonly prioritize: (
     botThreadId: ThreadId,
-  ) => Effect.Effect<ReadonlyArray<import("@t3tools/contracts").RsiWeakness>, NukoRsiError>;
+  ) => Effect.Effect<
+    ReadonlyArray<import("@t3tools/contracts/nuko/rsi").RsiWeakness>,
+    NukoRsiError
+  >;
   readonly proposeImprovement: (
     input: RsiProposeImprovementInput,
   ) => Effect.Effect<RsiImprovement, NukoRsiError>;
@@ -651,7 +652,7 @@ export interface RsiServiceShape {
     botThreadId: ThreadId,
     policyKind: RsiPolicyKind,
     version: number,
-  ) => Effect.Effect<import("@t3tools/contracts").RsiPolicyCheckpoint, NukoRsiError>;
+  ) => Effect.Effect<import("@t3tools/contracts/nuko/rsi").RsiPolicyCheckpoint, NukoRsiError>;
   readonly runEval: (input: {
     readonly botThreadId: ThreadId;
     readonly suite: RsiEvalSuite;
@@ -708,7 +709,7 @@ export interface RsiServiceShape {
   readonly listLiveEvalCases: (input: {
     readonly botThreadId: ThreadId;
     readonly domain?: RsiBenchmarkDomain | undefined;
-    readonly split?: import("@t3tools/contracts").RsiEvalSplit | undefined;
+    readonly split?: import("@t3tools/contracts/nuko/rsi").RsiEvalSplit | undefined;
     readonly limit?: number | undefined;
   }) => Effect.Effect<ReadonlyArray<RsiLiveEvalCase>, NukoRsiError>;
   readonly recordAvoidedWork: (input: {
@@ -748,7 +749,7 @@ export interface RsiServiceShape {
         readonly currentVersion: number;
         readonly recipeId: string;
         readonly version: number;
-        readonly status: import("@t3tools/contracts").RsiRecipeStatus;
+        readonly status: import("@t3tools/contracts/nuko/rsi").RsiRecipeStatus;
         readonly snapshotHash: string;
         readonly outputChars: number;
         readonly durationMs: number;
@@ -807,7 +808,7 @@ export interface RsiServiceShape {
     }) => Effect.Effect<RsiRecipeSummary, NukoRsiError>;
   };
   readonly handleDomainEvent: (
-    event: import("@t3tools/contracts").OrchestrationV2DomainEvent,
+    event: import("@t3tools/contracts/orchestrationV2").OrchestrationV2DomainEvent,
   ) => Effect.Effect<void>;
   readonly knowledge: {
     readonly record: (input: {
@@ -828,7 +829,7 @@ export interface RsiServiceShape {
       readonly taintedByExternal?: boolean;
     }) => Effect.Effect<
       {
-        readonly entry: import("@t3tools/contracts").RsiKnowledgeEntry;
+        readonly entry: import("@t3tools/contracts/nuko/rsi").RsiKnowledgeEntry;
         readonly action: "created" | "consolidated" | "contradicted_prior" | "minority_retained";
         readonly contradictedId: string | null;
         readonly minorityHypothesisId?: string | undefined;
@@ -839,7 +840,7 @@ export interface RsiServiceShape {
       readonly botThreadId: ThreadId;
       readonly allowedProjectIds: ReadonlyArray<ProjectId>;
       readonly knowledgeId: string;
-    }) => Effect.Effect<import("@t3tools/contracts").RsiKnowledgeEntry, NukoRsiError>;
+    }) => Effect.Effect<import("@t3tools/contracts/nuko/rsi").RsiKnowledgeEntry, NukoRsiError>;
     readonly search: (input: {
       readonly botThreadId: ThreadId;
       readonly allowedProjectIds: ReadonlyArray<ProjectId>;
@@ -847,7 +848,7 @@ export interface RsiServiceShape {
       readonly includeStale?: boolean;
       readonly limit?: number;
     }) => Effect.Effect<
-      ReadonlyArray<import("@t3tools/contracts").RsiKnowledgeEntry>,
+      ReadonlyArray<import("@t3tools/contracts/nuko/rsi").RsiKnowledgeEntry>,
       NukoRsiError
     >;
     readonly verify: (input: {
@@ -856,29 +857,32 @@ export interface RsiServiceShape {
       readonly confidence?: number;
       readonly addEvidence?: ReadonlyArray<string>;
       readonly freshnessDays?: number;
-    }) => Effect.Effect<import("@t3tools/contracts").RsiKnowledgeEntry, NukoRsiError>;
+    }) => Effect.Effect<import("@t3tools/contracts/nuko/rsi").RsiKnowledgeEntry, NukoRsiError>;
     readonly share: (input: {
       readonly botThreadId: ThreadId;
       readonly knowledgeId: string;
       readonly targetScope: "project" | "shared";
       readonly projectId?: ProjectId | null;
       readonly allowedProjectIds?: ReadonlyArray<ProjectId>;
-    }) => Effect.Effect<import("@t3tools/contracts").RsiKnowledgeEntry, NukoRsiError>;
+    }) => Effect.Effect<import("@t3tools/contracts/nuko/rsi").RsiKnowledgeEntry, NukoRsiError>;
     readonly retract: (input: {
       readonly botThreadId: ThreadId;
       readonly knowledgeId: string;
       readonly reason: string;
-    }) => Effect.Effect<import("@t3tools/contracts").RsiKnowledgeEntry, NukoRsiError>;
+    }) => Effect.Effect<import("@t3tools/contracts/nuko/rsi").RsiKnowledgeEntry, NukoRsiError>;
     readonly rollback: (input: {
       readonly botThreadId: ThreadId;
       readonly knowledgeId: string;
       readonly targetVersion: number;
-    }) => Effect.Effect<import("@t3tools/contracts").RsiKnowledgeEntry, NukoRsiError>;
+    }) => Effect.Effect<import("@t3tools/contracts/nuko/rsi").RsiKnowledgeEntry, NukoRsiError>;
     readonly gaps: (
       botThreadId: ThreadId,
       limit?: number,
       allowedProjectIds?: ReadonlyArray<ProjectId>,
-    ) => Effect.Effect<ReadonlyArray<import("@t3tools/contracts").RsiKnowledgeEntry>, NukoRsiError>;
+    ) => Effect.Effect<
+      ReadonlyArray<import("@t3tools/contracts/nuko/rsi").RsiKnowledgeEntry>,
+      NukoRsiError
+    >;
   };
 }
 
@@ -2068,7 +2072,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   const loadLiveEvalCasesForSuite = Effect.fn("NukoRsi.loadLiveEvalCasesForSuite")(function* (
     botThreadId: ThreadId,
     suite: RsiEvalSuite,
-    split: import("@t3tools/contracts").RsiEvalSplit,
+    split: import("@t3tools/contracts/nuko/rsi").RsiEvalSplit,
   ) {
     // Query each applicable domain independently with its own quota so a noisy domain
     // (e.g. frequent behavior/software failures) can never starve another suite's cases.
@@ -4065,7 +4069,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
 
       const activeCandidates: Array<{
         readonly policyKind: "memory" | "dream";
-        readonly activeCheckpoint: import("@t3tools/contracts").RsiPolicyCheckpoint;
+        readonly activeCheckpoint: import("@t3tools/contracts/nuko/rsi").RsiPolicyCheckpoint;
         readonly activeAdopted: RsiImprovement;
         readonly snap: Partial<{
           ownerApproved?: boolean;
@@ -4554,7 +4558,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     : () => Effect.void;
 
   const bindVerifierRunOnCreate = Effect.fn("NukoRsi.bindVerifierRunOnCreate")(function* (
-    event: import("@t3tools/contracts").OrchestrationV2DomainEvent,
+    event: import("@t3tools/contracts/orchestrationV2").OrchestrationV2DomainEvent,
   ) {
     if (event.type !== "run.created" || Option.isNone(projectionsOpt)) return;
     const projections = projectionsOpt.value;
@@ -4784,7 +4788,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   const listLiveEvalCasesForBot = Effect.fn("NukoRsi.listLiveEvalCases")(function* (input: {
     readonly botThreadId: ThreadId;
     readonly domain?: RsiBenchmarkDomain | undefined;
-    readonly split?: import("@t3tools/contracts").RsiEvalSplit | undefined;
+    readonly split?: import("@t3tools/contracts/nuko/rsi").RsiEvalSplit | undefined;
     readonly limit?: number | undefined;
   }) {
     return yield* listLiveEvalCases(sql, input).pipe(Effect.mapError(sqlErr));

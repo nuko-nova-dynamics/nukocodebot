@@ -2,10 +2,9 @@ import { nukoBotRoster } from "./botRoster.ts";
 import {
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
-  CommandId,
-  nukoChief,
-  ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { nukoChief } from "@t3tools/contracts/nuko";
 import * as ByteSize from "effect/ByteSize";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -14,12 +13,10 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import {
-  HttpIncomingMessage,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";

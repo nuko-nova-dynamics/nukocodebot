@@ -1,13 +1,12 @@
 import { resetAnswerGuardForTests } from "@t3tools/client-runtime/nuko/answer-guard";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   NUKO_BOT_DRAFT_BODY_MAX_CHARS,
-  ThreadId,
   type NukoBotChatState,
   type NukoBotDraft,
   type NukoBotQuestion,
   type NukoQuestionAnswerInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 import { NUKO_DRAFT_DISCARD_ANSWER } from "@t3tools/shared/nuko/draftCard";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";

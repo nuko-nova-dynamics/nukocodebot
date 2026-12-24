@@ -1,24 +1,29 @@
 import {
+  MessageId,
+  type EnvironmentId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type BotAvatarChoice,
   isBotRestartBackgroundWorkNoticeMessage,
-  MessageId,
+  NukoLinkedBot,
+} from "@t3tools/contracts/bots";
+import { type NukoBotCandidate, nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoBotGroupMeta } from "@t3tools/contracts/nuko/botGroupChat";
+import {
   NUKO_OWNER_QUOTE_MAX_CHARS,
   type NukoAskingRun,
   NukoBotTurn,
-  type NukoBotCandidate,
-  type NukoBotGroupMeta,
   nukoAgentText,
-  nukoIsBot,
-  NukoLinkedBot,
-  type EnvironmentId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2LinkedSender,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { McpSchema } from "effect/ai";
+} from "@t3tools/contracts/nuko/botTurnNote";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2LinkedSender,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

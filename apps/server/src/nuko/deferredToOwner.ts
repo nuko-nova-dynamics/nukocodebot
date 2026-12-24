@@ -1,8 +1,5 @@
-import {
-  type MessageId,
-  OrchestrationV2ConversationMessageJson,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

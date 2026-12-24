@@ -1,4 +1,4 @@
-import { RunId } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
 import { msg, mSource, part, plural } from "gt-react";
 
 import type { MessageResolver } from "~/i18n/messages";

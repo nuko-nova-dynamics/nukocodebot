@@ -1,10 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type Project as ProjectRecord,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Project as ProjectRecord } from "@t3tools/contracts/project";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

@@ -3,20 +3,17 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import type { EnvironmentId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { type NukoBotGoal, nukoOpenBotGoals } from "@t3tools/contracts/nuko/botGoals";
+import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
 import {
-  type EnvironmentId,
-  type ModelSelection,
   NUKO_HEARTBEAT_CHECKLIST,
-  type NukoBotGoal,
-  nukoOpenBotGoals,
-  type NukoOpenWorkItem,
   routineNeedsNowMarker,
   ROUTINE_NOTHING_TO_REPORT,
-  type ScheduledTaskId,
-  type ServerProvider,
-  textGeneratorForSelection,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { textGeneratorForSelection } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

@@ -14,15 +14,14 @@ import { routineApprovals } from "@t3tools/client-runtime/nuko/routines";
 import { NukoAlwaysAllowButton, useNukoWorkerBot } from "./approvalRules/NukoApprovalRuleActions";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { BotGroups } from "@t3tools/client-runtime/state/thread-grouping";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ProviderApprovalDecision,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import { nukoQuestionTicks } from "@t3tools/shared/nuko/chatCards";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { part, plural, T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";

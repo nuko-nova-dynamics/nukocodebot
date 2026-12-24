@@ -1,18 +1,19 @@
-import {
-  EnvironmentId,
-  type StandbyApproval,
-  type StandbyEnrollment,
-  type StandbyEnrollmentDecision,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { StandbyApproval } from "@t3tools/contracts/nuko/standby";
+import type {
+  StandbyEnrollment,
+  StandbyEnrollmentDecision,
+} from "@t3tools/contracts/nuko/standbyChat";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { standbyError } from "./peerCopy.ts";
 
-const ensureStandbyApprovals = Effect.fn("StandbyChat.ensureApprovals")(function* (sql: SqlClient) {
+const ensureStandbyApprovals = Effect.fn("StandbyChat.ensureApprovals")(function* (
+  sql: SqlClient.SqlClient,
+) {
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_standby_chat_approval (
       enrollment_id TEXT PRIMARY KEY,
@@ -38,7 +39,9 @@ interface ApprovalRow {
 
 const enrollmentError = () => standbyError("This incoming standby copy is unavailable.");
 
-export const standbyApprovals = Effect.fn("StandbyChat.approvals")(function* (sql: SqlClient) {
+export const standbyApprovals = Effect.fn("StandbyChat.approvals")(function* (
+  sql: SqlClient.SqlClient,
+) {
   const links = yield* PeerLinks.PeerLinks;
   yield* ensureStandbyApprovals(sql).pipe(Effect.mapError(enrollmentError));
   const labels = links.names.pipe(

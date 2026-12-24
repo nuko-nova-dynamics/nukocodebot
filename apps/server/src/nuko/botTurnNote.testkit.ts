@@ -1,15 +1,12 @@
 /** Shared fixtures for botTurnNote.test.ts and its moved regression tests. */
+import { ThreadId, EnvironmentId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotTurn } from "@t3tools/contracts/nuko/botTurnNote";
 import {
-  type NukoBotTurn,
   type OrchestrationV2ConversationMessage,
-  ThreadId,
-  EnvironmentId,
-  ProviderInstanceId,
-  MessageId,
-  RunId,
   withMessageSenderNote,
-  NukoOwner,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { NukoOwner } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

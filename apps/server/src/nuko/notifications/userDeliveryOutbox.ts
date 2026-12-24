@@ -3,19 +3,22 @@ import * as NodeCrypto from "node:crypto";
 import {
   CommandId,
   type EnvironmentId,
-  type NukoBotChatLine,
+  type RunId,
+  type ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import { type NukoBotChatLine, nukoIsBot } from "@t3tools/contracts/nuko";
+import {
   nukoBotMessageKind,
   nukoBotMessageListOnly,
   nukoBotMessageUrgent,
-  nukoIsBot,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2ThreadShell,
-  type RunId,
-  type ThreadBotConfig,
-  type ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/notifications";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2StoredEvent,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   sentMessageFromToolItem,
   sentPushedFromToolItem,

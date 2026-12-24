@@ -10,6 +10,7 @@ import {
   summarizeRsiSnapshot,
   type PolicyCheckpointSummary,
 } from "@t3tools/client-runtime/nuko/rsi";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   NukoRsiUpdateBudgetInput,
   RsiDreamReport,
@@ -17,8 +18,7 @@ import type {
   RsiImprovement,
   RsiPolicyKind,
   RsiWeakness,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import { formatCount, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import {

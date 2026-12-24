@@ -1,9 +1,5 @@
-import {
-  type Routine,
-  type RoutineListResult,
-  type RoutineRun,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Routine, RoutineListResult, RoutineRun } from "@t3tools/contracts/nuko/routines";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

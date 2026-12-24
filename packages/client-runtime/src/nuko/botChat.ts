@@ -1,14 +1,13 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- A sighting is stamped and retried where the client sees it, outside an Effect runtime.
+import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   NUKO_BOT_CHAT_WS_METHODS,
-  NUKO_PUSH_WS_METHODS,
-  type NukoDesktopPresenceClient,
   type NukoMessageSeenClient,
-  type ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/nuko/botChat";
+import { NUKO_PUSH_WS_METHODS, type NukoDesktopPresenceClient } from "@t3tools/contracts/nuko/push";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type * as Persistence from "../platform/persistence.ts";

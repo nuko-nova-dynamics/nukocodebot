@@ -2,16 +2,18 @@ import {
   CommandId,
   type EnvironmentId,
   MessageId,
-  type NukoAskingRun,
-  NUKO_OWNER_RELAY_PREFIX,
-  nukoIsBot,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2TurnItem,
   type RunId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { NUKO_OWNER_RELAY_PREFIX } from "@t3tools/contracts/bots";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoAskingRun } from "@t3tools/contracts/nuko/botTurnNote";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2StoredEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
@@ -21,7 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import { interactionModeRank, runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import {
@@ -357,7 +359,7 @@ const completedRuns = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
   );
 
 // Reads the projection before this batch applies, so a run already completed is not new.
-const owedReplies = (sql: SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) =>
+const owedReplies = (sql: SqlClient.SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) =>
   sql<{ readonly runId: RunId; readonly threadId: ThreadId }>`
     SELECT run.run_id AS runId, run.thread_id AS threadId
     FROM orchestration_v2_projection_runs AS run
@@ -390,7 +392,7 @@ const owedReplies = (sql: SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) =>
  * that asked, as an outbox effect: a restart at any point after the commit resumes it, nothing scans.
  */
 export const nukoStageBotReplies = Effect.fnUntraced(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   outbox: Pick<EffectOutboxV2Shape, "enqueue">,
   events: ReadonlyArray<OrchestrationV2StoredEvent>,
 ) {

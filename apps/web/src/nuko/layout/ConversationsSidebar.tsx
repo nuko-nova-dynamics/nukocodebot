@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isDecision } from "@t3tools/client-runtime/nuko/home-brief";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import type { ReactNode } from "react";
 
 import { useSidebar } from "~/components/ui/sidebar";

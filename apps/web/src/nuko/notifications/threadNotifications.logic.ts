@@ -1,4 +1,4 @@
-import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
 import {
   nukoBotMessageKind,
   nukoBotMessageListOnly,
@@ -6,7 +6,7 @@ import {
   type NukoNotifyBotConfig,
   type NukoNotifyKind,
   nukoNotifyDecision,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/notifications";
 
 export interface NotifyThread extends NukoBotCandidate<
   NukoNotifyBotConfig & { readonly standbyOf?: unknown }

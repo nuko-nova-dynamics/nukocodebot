@@ -13,22 +13,22 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  type RsiDomain,
-  type RsiDreamReport,
-  type RsiImprovement,
-  type RsiKnowledgeEntry,
-  type RsiKnowledgeScope,
-  type RsiKnowledgeSourceType,
-  type RsiKnowledgeStatus,
-  type RsiRiskTier,
-  type RsiStage,
-  type RsiVerifierVerdict,
-  type RsiWeakness,
-  type RsiWeaknessSource,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  RsiDomain,
+  RsiDreamReport,
+  RsiImprovement,
+  RsiKnowledgeEntry,
+  RsiKnowledgeScope,
+  RsiKnowledgeSourceType,
+  RsiKnowledgeStatus,
+  RsiRiskTier,
+  RsiStage,
+  RsiVerifierVerdict,
+  RsiWeakness,
+  RsiWeaknessSource,
+} from "@t3tools/contracts/nuko/rsi";
 import { getMessages, msg, T, useGT } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";

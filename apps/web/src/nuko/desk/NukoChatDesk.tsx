@@ -1,5 +1,5 @@
 import { deskChatShowsItem } from "@t3tools/client-runtime/nuko/desk";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react";
 
 import { useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";

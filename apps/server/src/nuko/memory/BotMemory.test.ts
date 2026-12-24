@@ -3,14 +3,14 @@ import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
-  OrchestrationV2ConversationMessageJson,
-  ProviderInstanceId,
-  DEFAULT_NUKO_OWNER,
   RunId,
   ScheduledTaskId,
   ThreadId,
-  type ThreadBotConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_NUKO_OWNER } from "@t3tools/contracts/settings";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -18,7 +18,8 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeHttp from "node:http";
 

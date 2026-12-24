@@ -2,7 +2,7 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2RunAttempt,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as Effect from "effect/Effect";

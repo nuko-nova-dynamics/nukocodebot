@@ -1,4 +1,5 @@
-import { type NukoProposalsWaiting, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoProposalsWaiting } from "@t3tools/contracts/nuko/botChat";
 
 /** One open proposal, as its store lists it. */
 export interface NukoWaitingProposalRow {

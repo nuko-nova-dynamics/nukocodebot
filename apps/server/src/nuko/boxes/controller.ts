@@ -1,15 +1,11 @@
+import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBoxSize } from "@t3tools/contracts/nuko/boxOption";
+import type { NukoBoxLaunchPending } from "@t3tools/contracts/nuko/boxes";
 import {
-  type EnvironmentId,
-  type NukoBoxLaunchPending,
-  type NukoBoxSize,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
-  type PeerLinkCreateInput,
-  type PeerLinkError,
-  type ProjectId,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLinkCreateInput, PeerLinkError } from "@t3tools/contracts/peerLink";
 import type * as Tool from "effect/ai/Tool";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";

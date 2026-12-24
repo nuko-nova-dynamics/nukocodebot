@@ -1,14 +1,16 @@
 import {
   CommandId,
   MessageId,
-  type ModelSelection,
-  nukoProviderTrouble,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
   type ScheduledTaskId,
-  type ServerProvider,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoProviderTrouble } from "@t3tools/contracts/nuko/backupModel";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";

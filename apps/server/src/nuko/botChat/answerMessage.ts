@@ -1,4 +1,5 @@
-import { MessageId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import {
   nukoIsQuestionAnswerMessage,
   nukoQuestionAnswerMessageId as answerMessageId,

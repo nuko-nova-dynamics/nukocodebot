@@ -2,7 +2,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, type ServerDirectEndpoint } from "@t3tools/contracts"; // nuko:
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas"; // nuko:
+import type { ServerDirectEndpoint } from "@t3tools/contracts/server"; // nuko:
 import { it as effectIt } from "@effect/vitest";
 import * as NodeNet from "node:net";
 import type * as NodeOS from "node:os";

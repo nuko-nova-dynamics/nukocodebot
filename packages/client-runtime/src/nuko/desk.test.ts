@@ -2,13 +2,10 @@ import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import type { NukoNeedsYouItem } from "./botChain.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import { groupBots } from "../state/threadGrouping.ts";
-import {
-  EnvironmentId,
-  type NukoBotQuestion,
-  type NukoOpenWorkItem,
-  nukoBotMessagePreview,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoBotMessagePreview } from "@t3tools/contracts/nuko";
+import type { NukoBotQuestion } from "@t3tools/contracts/nuko/botChat";
+import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

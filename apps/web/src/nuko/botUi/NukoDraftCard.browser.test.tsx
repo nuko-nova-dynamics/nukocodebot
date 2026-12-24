@@ -1,6 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import { MessageId, type ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
-  MessageId,
   NUKO_BOT_CHAT_WS_METHODS,
   type NukoBotChatState,
   type NukoBotDraft,
@@ -8,10 +8,8 @@ import {
   type NukoQuestionAnswerInput,
   type NukoQuestionAnswerResult,
   type NukoQuestionReplyInput,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { nukoQuestionAnswerMessageId } from "@t3tools/shared/nuko/chatCards";
 import type * as Context from "effect/Context";

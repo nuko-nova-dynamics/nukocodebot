@@ -1,4 +1,4 @@
-import type { MilestoneEvent } from "@t3tools/contracts";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as Effect from "effect/Effect";
 

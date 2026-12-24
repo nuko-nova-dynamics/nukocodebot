@@ -1,18 +1,13 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import {
-  CommandId,
-  EnvironmentId,
-  type NukoBotProject,
-  nukoSameProject,
-  OrchestratorMcpFailure,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import { type NukoBotProject, nukoSameProject } from "@t3tools/contracts/nuko/botProjects";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";

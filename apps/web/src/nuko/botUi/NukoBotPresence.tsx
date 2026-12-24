@@ -3,7 +3,7 @@ import {
   nukoBotPresenceActivity,
   nukoBotPresencePose,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
-import type { BotAvatarChoice } from "@t3tools/contracts";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
 import { useGT } from "gt-react";
 import { useEffect, useState, type ReactNode } from "react";
 

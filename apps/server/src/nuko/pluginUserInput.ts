@@ -1,18 +1,20 @@
 import {
   type CommandId,
   type EventId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderRef,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-  type OrchestratorMcpDelegateTaskResult,
-  type ProviderInstanceId,
   type RuntimeRequestId,
   type ThreadId,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderRef,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpDelegateTaskResult } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 

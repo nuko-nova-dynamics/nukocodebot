@@ -4,11 +4,8 @@ import {
   type WorkLogPresentationEntry,
   workEntryDisplayIndicatesToolFailure,
 } from "../work-log/presentation.ts";
-import {
-  type BotSystemActivityKind,
-  isBotSetupPromptCandidate,
-  type ScheduledTaskId,
-} from "@t3tools/contracts";
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { type BotSystemActivityKind, isBotSetupPromptCandidate } from "@t3tools/contracts/bots";
 import { nukoBotToolStatus, type NukoBotStatusIcon } from "@t3tools/shared/nuko/botToolStatus";
 import { mSource, msg, type M } from "gt-i18n";
 

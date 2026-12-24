@@ -1,16 +1,15 @@
 import {
   CommandId,
-  NUKO_OWNER_RELAY_PREFIX,
-  nukoIsBot,
-  type NukoBotCandidate,
   type EnvironmentId,
   type NodeId,
   type RunId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { NUKO_OWNER_RELAY_PREFIX } from "@t3tools/contracts/bots";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import {
   ThreadManagementService,
@@ -56,7 +55,7 @@ const epochMs = (iso: string | null | undefined) => {
   return Number.isFinite(ms) ? ms : undefined;
 };
 
-const remoteDelegatedTasksOfRun = (sql: SqlClient, run: WorkerRun) =>
+const remoteDelegatedTasksOfRun = (sql: SqlClient.SqlClient, run: WorkerRun) =>
   run.local
     ? Effect.succeed([])
     : sql<{ readonly taskId: NodeId; readonly status: string; readonly delivery: string | null }>`
@@ -71,7 +70,7 @@ const remoteDelegatedTasksOfRun = (sql: SqlClient, run: WorkerRun) =>
 const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 const workerMessagesAtRunEnd = Effect.fn("Nuko.workerMessagesAtRunEnd")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   run: Pick<
     WorkerRun,
     "botThreadId" | "local" | "environmentId" | "threadId" | "startedAt" | "completedAt"
@@ -126,7 +125,7 @@ const completionReachedBot = (delivery: string | null) =>
   delivery === "delivered" || delivery === "acknowledged";
 
 export const workerRunTold = Effect.fn("Nuko.workerRunTold")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   run: WorkerRun,
 ) {
   const tasks = yield* remoteDelegatedTasksOfRun(sql, run);
@@ -155,7 +154,7 @@ export const workerRunTold = Effect.fn("Nuko.workerRunTold")(function* (
 });
 
 export const workerEndReachedBot = Effect.fn("Nuko.workerEndReachedBot")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   run: WorkerRun,
 ) {
   const endWakeSent = yield* sql<{ readonly n: number }>`
@@ -171,7 +170,7 @@ export const workerEndReachedBot = Effect.fn("Nuko.workerEndReachedBot")(functio
 const REPLY_BEFORE_SEEN_END_MS = 60_000;
 
 export const botTookReplyOfEndedRun = Effect.fn("Nuko.botTookReplyOfEndedRun")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   ended: { readonly botThreadId: ThreadId; readonly runId: RunId; readonly endedAtMs: number },
 ) {
   const replyIds = [NUKO_BOT_REPLY_NAMESPACE, NUKO_OWNER_RELAY_PREFIX].map(
@@ -189,7 +188,7 @@ export const botTookReplyOfEndedRun = Effect.fn("Nuko.botTookReplyOfEndedRun")(f
 });
 
 const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReportedRemoteTask")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   threads: Pick<ThreadManagementServiceShape, "dispatch">,
   task: {
     readonly botThreadId: ThreadId;
@@ -213,7 +212,7 @@ const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReportedRemoteT
 });
 
 export const nukoReportedRemoteTaskAck = Effect.gen(function* () {
-  const sql = yield* SqlClient;
+  const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagementService;
   return (
     parent: NukoBotCandidate<object> | null,

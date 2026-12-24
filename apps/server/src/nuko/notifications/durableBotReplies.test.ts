@@ -1,14 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  applyNukoBotChainUpdate,
-  EventId,
-  MessageId,
-  type NukoBotChainUpdate,
-  type OrchestrationV2StoredEvent,
-  RunId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { EventId, MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { applyNukoBotChainUpdate, type NukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
