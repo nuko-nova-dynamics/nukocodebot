@@ -15,6 +15,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -33,6 +34,7 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { limitRecoveryCommand } from "../../../orchestration-v2/usageLimitRecovery.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -121,7 +123,7 @@ const sendToBot = Effect.fn("OwnerChat.sendToBot")(function* (
 
 const mac = EnvironmentId.make("env:linked-mac");
 const linkedBot = (bot: ThreadId) => ThreadId.make(`${bot}-on-the-mac`);
-const layerBots = BotService.layer.pipe(
+export const layerBots = BotService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -198,6 +200,35 @@ export const linkedTurnEnds = (
       Effect.updateService(ThreadManagementService.ThreadManagementService, seen),
       Effect.scoped,
     ),
+  );
+
+export const wakesFlush: Steps = Story.perform(
+  "the server sends the updates that wait",
+  Effect.flatMap(BotService.BotService, (bots) => bots.flushWakeBatches()).pipe(
+    Effect.provide(layerBots),
+    Effect.provideService(BotWakeBatchWindowMs, 0),
+    Effect.scoped,
+  ),
+);
+
+export const usageLimitSweep = (thread: ThreadId): Steps =>
+  Story.perform(
+    "usage-limit recovery sweep",
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
+        ({ id }) => id === thread,
+      )!;
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const command = limitRecoveryCommand(shell, true, now);
+      if (command?.type === "thread.metadata.update" && command.limitRecovery != null)
+        yield* orchestrator.autoArmLimitRecovery({
+          commandId: command.commandId,
+          threadId: thread,
+          limitRecovery: command.limitRecovery,
+        });
+      else if (command !== null) yield* orchestrator.dispatch(command);
+    }),
   );
 
 const postToGroup = Effect.fn("OwnerChat.postToGroup")(

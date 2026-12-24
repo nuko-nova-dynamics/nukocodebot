@@ -46,7 +46,7 @@ import {
   type NukoStoredAskSource,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
-import { nukoCardSubject, nukoEarlierAnswerText } from "./cardSubject.ts";
+import { nukoCardSubject, nukoEarlierCardText } from "./cardSubject.ts";
 import { NukoBotChat, nukoQuestionHoldsSecret, nukoSubjectCardOf } from "./BotChatService.ts";
 import { NukoQuestionDelivery, nukoQuestionAnswerText } from "./questions.ts";
 import { findOpenQuestionLike, isOwnerOnlyCardRow } from "./store.ts";
@@ -420,7 +420,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     OrchestratorMcpFailure
   > {
     yield* chat.value.subjects
-      .follow(callerId, subject!, shared)
+      .follow(callerId, subject!, shared, input.question)
       .pipe(Effect.mapError((error) => failure(error.message)));
     const where = shared.machine === undefined ? "" : ` on ${shared.machine}`;
     const owner = ownerWords();
@@ -430,8 +430,8 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
           ? `${opts.answeredBy.name} (chief of staff) already answered this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); that answer comes to you too. Do not ask it again or another way.${opts.earlier ?? ""}`
           : `${owner.Name} already answered this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); ${owner.their} answer comes to you as ${owner.their} message. Do not ask it again or another way.${opts?.earlier ?? ""}`
         : opts?.canChiefAnswer === true
-          ? `${owner.Name} is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}). As chief of staff, you can answer it directly with t3_bot_question_answer (questionId ${shared.questionId}), or wait for ${owner.their} answer. Do not ask it again or another way.`
-          : `${owner.Name} is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); ${owner.their} answer comes to you too, as ${owner.their} message. Do not ask it again or another way.`,
+          ? `${owner.Name} is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}). As chief of staff, you can answer it directly with t3_bot_question_answer (questionId ${shared.questionId}), or wait for ${owner.their} answer. Do not ask it again or another way.${opts.earlier ?? ""}`
+          : `${owner.Name} is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); ${owner.their} answer comes to you too, as ${owner.their} message. Do not ask it again or another way.${opts?.earlier ?? ""}`,
       sharedCard: {
         questionId: shared.questionId,
         bot: shared.owner,
@@ -490,12 +490,12 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     foundThere.set(key, there);
     return there;
   });
-  const answeredAnotherQuestion = Effect.fnUntraced(function* (key: string) {
+  const heldByAnotherQuestion = Effect.fnUntraced(function* (key: string) {
     const here = yield* chat.value.subjects
       .card(key)
       .pipe(Effect.mapError((error) => failure(error.message)));
     const held = here ?? (yield* cardThere(key))?.card;
-    return held?.status === "answered" && held.question.trim() !== input.question.trim();
+    return held !== undefined && held.question.trim() !== input.question.trim();
   });
   const nextKey =
     about.key === undefined || draft !== undefined
@@ -514,7 +514,21 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     about.key !== undefined &&
     nextKey !== undefined &&
     ((yield* askedAsNextQuestion(nextKey)) ||
-      (input.overrideAlreadyHandled === true && (yield* answeredAnotherQuestion(about.key))));
+      (input.overrideAlreadyHandled === true && (yield* heldByAnotherQuestion(about.key))));
+  if (isNextQuestion) {
+    const { waiting, end } = chat.value.subjects;
+    const waitedOnTheOtherCardForThisOnly = (yield* waiting.pipe(
+      Effect.mapError((error) => failure(error.message)),
+    )).filter(
+      (row) =>
+        row.botThreadId === callerId &&
+        row.subjectKey === about.key &&
+        row.question === input.question.trim(),
+    );
+    yield* Effect.forEach(waitedOnTheOtherCardForThisOnly, end, { discard: true }).pipe(
+      Effect.mapError((error) => failure(error.message)),
+    );
+  }
   // A draft is its own approval: an earlier answer about the mail must not stand in for it.
   const subject =
     about.key === undefined
@@ -524,8 +538,8 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
         : isNextQuestion
           ? nextKey
           : about.key;
-  const earlierOn = (card: Parameters<typeof nukoEarlierAnswerText>[0] | null) =>
-    card === null || draft !== undefined ? "" : nukoEarlierAnswerText(card);
+  const earlierOn = (card: Parameters<typeof nukoEarlierCardText>[0] | null) =>
+    card === null || draft !== undefined ? "" : nukoEarlierCardText(card);
   let existingLocalSubject = false;
   if (subject !== undefined) {
     const subjects = chat.value.subjects;
@@ -674,11 +688,9 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   if (relayedBy !== undefined) {
     const name = yield* titleOf(relayedBy.botThreadId);
     if (subject !== undefined) {
-      const earlier = relayedBy.answered
-        ? earlierOn(
-            yield* chat.value.delivery.find(questionId).pipe(Effect.orElseSucceed(() => null)),
-          )
-        : "";
+      const earlier = earlierOn(
+        yield* chat.value.delivery.find(questionId).pipe(Effect.orElseSucceed(() => null)),
+      );
       if (relayedBy.botThreadId !== callerId) {
         let canChiefAnswer = false;
         if (
@@ -748,18 +760,30 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       .find(questionId)
       .pipe(Effect.mapError((error) => failure(error.message)));
     if (now?.movedTo != null) {
+      const { movedTo } = now;
+      const standing =
+        movedTo.environmentId === undefined
+          ? null
+          : yield* chat.value.subjects
+              .remoteById(movedTo.environmentId, movedTo.questionId)
+              .pipe(Effect.orElseSucceed(() => null));
       return yield* follow(
-        nukoSharedSeenFrom(now.movedTo, { questionId, owner: "" }, scope.environmentId),
+        nukoSharedSeenFrom(movedTo, { questionId, owner: "" }, scope.environmentId),
         false,
+        { earlier: earlierOn(standing) },
       );
     }
     yield* chat.value.announce(questionId).pipe(Effect.mapError((error) => failure(error.message)));
   }
+  const ownCardAsksAnother =
+    subject !== undefined && card !== undefined && card.question.trim() !== input.question.trim()
+      ? earlierOn(card)
+      : "";
   if (drawn) {
     return {
-      next: renderOwnerText(
+      next: `${renderOwnerText(
         "That question is already open on a card in your chat; {{owner's}} answer arrives as {{their}} message. Do not ask it again.",
-      ),
+      )}${ownCardAsksAnother}`,
     };
   }
   // A card asked before draws as it was stored: the owner's tap is read against those options.
@@ -781,9 +805,9 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     next:
       card === undefined && chiefReview !== undefined
         ? `${chiefReview.name} (chief of staff) sees this card first and will handle it or pass it to ${ownerWords().name}; the answer arrives as a message. Do not repeat the question.`
-        : renderOwnerText(
+        : `${renderOwnerText(
             "{{Owner}} sees the card in your chat; {{their}} answer arrives as {{their}} message. Do not repeat the question.",
-          ),
+          )}${ownCardAsksAnother}`,
   };
 });
 

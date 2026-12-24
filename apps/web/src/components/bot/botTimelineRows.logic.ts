@@ -17,7 +17,7 @@ import {
   nukoMarkFoldedCardAnswerMessage,
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards"; // nuko:
-import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
+import { nukoBotActionOf, nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput"; // nuko:
 import {
   createPeerGapBuffer,
@@ -228,7 +228,12 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         continue;
       }
       const quiet = entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list";
-      if (!quiet) result.push({ kind: "work", runId: entry.entry.runId ?? item?.runId ?? null });
+      if (!quiet)
+        result.push({
+          kind: "work",
+          runId: entry.entry.runId ?? item?.runId ?? null,
+          bookkeeping: nukoIsBookkeeping(item),
+        });
       continue;
     }
     if (entry.kind === "event") {
@@ -278,11 +283,15 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         });
         continue;
       }
-      result.push({ kind: "work", runId: entry.projectedItem.item.runId ?? null });
+      result.push({
+        kind: "work",
+        runId: item.runId ?? null,
+        bookkeeping: nukoIsBookkeeping(item),
+      });
       continue;
     }
     if (entry.kind === "sent-message") {
-      result.push({ kind: "sent-to-user", runId: entry.runId });
+      result.push({ kind: "sent-to-user", runId: entry.runId, text: entry.text });
       continue;
     }
     const workRunId = entry.kind === "html-render" || entry.kind === "mcp-app" ? entry.runId : null;
@@ -360,6 +369,10 @@ export function deriveBotPeerConversationsFromItems(
         continue;
       }
       const action = nukoBotActionOf(item);
+      const sentText =
+        item.type === "dynamic_tool" && item.status === "completed"
+          ? sentMessageFromToolItem({ toolName: item.toolName, output: item.output })
+          : undefined;
       if (action?.kind === "handoff") {
         entries.push({
           kind: "handoff",
@@ -382,12 +395,8 @@ export function deriveBotPeerConversationsFromItems(
           text: nukoOutboundHandoffText(item, action.text),
           createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
         });
-      } else if (
-        item.type === "dynamic_tool" &&
-        item.status === "completed" &&
-        sentMessageFromToolItem({ toolName: item.toolName, output: item.output }) !== undefined
-      ) {
-        entries.push({ kind: "sent-to-user", runId: item.runId });
+      } else if (sentText !== undefined) {
+        entries.push({ kind: "sent-to-user", runId: item.runId, text: sentText });
       } else if (
         item.type !== "reasoning" &&
         item.type !== "todo_list" &&
@@ -495,7 +504,7 @@ export function deriveBotTimelineRows(
         ];
       }
       if (entry.kind === "sent-message") {
-        return [{ role: "sent-to-user", runId: entry.runId }];
+        return [{ role: "sent-to-user", runId: entry.runId, text: entry.text }];
       }
       const quiet =
         entry.kind === "work" &&
@@ -835,8 +844,12 @@ export interface BotChatLine {
 /** A message, or anything else the Bot did except thinking and plan updates. */
 export type BotChatEntry =
   | BotChatLine
-  | { readonly role: "sent-to-user"; readonly runId: string | null }
-  | { readonly role: "work"; readonly runId?: string | null | undefined };
+  | { readonly role: "sent-to-user"; readonly runId: string | null; readonly text: string }
+  | {
+      readonly role: "work";
+      readonly runId?: string | null | undefined;
+      readonly bookkeeping?: boolean;
+    };
 
 /**
  * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another
@@ -863,8 +876,9 @@ export function botChatRules(
   }
   const classified = nukoExtractPeerChat(
     lines.map((line): NukoPeerScanEntry => {
-      if (line.role === "sent-to-user") return { kind: "sent-to-user", runId: line.runId };
-      if (line.role === "work") return { kind: "work", runId: line.runId };
+      if (line.role === "sent-to-user")
+        return { kind: "sent-to-user", runId: line.runId, text: line.text };
+      if (line.role === "work") return { ...line, kind: "work" };
       if (line.role === "user") {
         return {
           kind: "user",

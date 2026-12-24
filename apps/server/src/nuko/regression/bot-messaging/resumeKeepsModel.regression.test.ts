@@ -1,11 +1,8 @@
 import { ProviderInstanceId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
-import * as DateTime from "effect/DateTime";
-import * as Effect from "effect/Effect";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
-import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import { limitRecoveryCommand } from "../../../orchestration-v2/usageLimitRecovery.ts";
+import { usageLimitSweep } from "./ownerChat.testkit.ts";
 
 const worker = Thread.ref("worker");
 const owners = "gpt-5-owner";
@@ -25,21 +22,7 @@ const assertModel = (expected: string) =>
     ),
   );
 const resumes = Story.turnStarts(worker, /Continue where you left off/);
-const limitStep = Story.perform(
-  "usage-limit recovery sweep",
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const shell = (yield* orchestrator.getShellSnapshot()).threads.find(({ id }) => id === worker)!;
-    const command = limitRecoveryCommand(shell, true, DateTime.toEpochMillis(yield* DateTime.now));
-    if (command?.type === "thread.metadata.update" && command.limitRecovery != null)
-      yield* orchestrator.autoArmLimitRecovery({
-        commandId: command.commandId,
-        threadId: worker,
-        limitRecovery: command.limitRecovery,
-      });
-    else if (command !== null) yield* orchestrator.dispatch(command);
-  }),
-);
+const limitStep = usageLimitSweep(worker);
 
 // Regression for #283
 describe("a turn the server resumes by itself runs on the thread's model", () => {

@@ -63,6 +63,7 @@ import {
   type NukoSubjectCard,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
+import { tellBotsOfDismissal } from "./dismissedCards.ts";
 import { withholdIncognitoAnswer } from "./heldCards.ts";
 import { nukoStartingVoice, nukoVoicePath } from "../voice/store.ts";
 import { ownerWords } from "../owner.ts";
@@ -130,6 +131,7 @@ import {
   type QuestionSourceState,
   setMailStateRow,
   setSourceStateRow,
+  openOwnTurnRow,
   rearmDeliveryRow,
   reaskQuestionRow,
   recordAnswerRow,
@@ -175,6 +177,7 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly anchor: "timeline" | "composer" | null;
   /** The owner pressed Send again: a held answer starts whatever ran before it. */
   readonly startRequested: boolean;
+  readonly ownTurn: boolean;
   readonly source: NukoStoredAskSource | null;
   readonly sourceKey: string | null;
   /** True when the underlying row has status `'closed'` (dismissed or closed without an answer). */
@@ -284,6 +287,7 @@ export class NukoBotChat extends Context.Service<
     >;
     readonly asked: Stream.Stream<NukoAskedQuestion>;
     readonly chiefReview: Stream.Stream<NukoStoredQuestion>;
+    readonly ownTurns: Stream.Stream<NukoStoredQuestion>;
     /** Notifies the owner (or chief) of a card asked with `holdAnnounce`, if it is still open, once. */
     readonly announce: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
     /** Announces cards held longer than two minutes, such as by an ask that was cut off. */
@@ -378,6 +382,7 @@ export class NukoBotChat extends Context.Service<
         nextAttempt: number,
         from?: ReadonlyArray<QuestionDelivery>,
       ) => Effect.Effect<void, NukoBotChatError>;
+      readonly openOwnTurn: (questionId: string) => Effect.Effect<boolean, NukoBotChatError>;
       readonly place: (
         question: NukoStoredQuestion,
         anchor: "timeline" | "composer",
@@ -415,11 +420,15 @@ export class NukoBotChat extends Context.Service<
       readonly cardById: (
         questionId: string,
       ) => Effect.Effect<NukoStoredQuestion | null, NukoBotChatError>;
-      /** The Bot gets the owner's answer on another Bot's card about the subject; once per subject. */
+      /**
+       * The Bot, which asked `question`, gets the owner's answer on another Bot's card about the
+       * subject; once per subject.
+       */
       readonly follow: (
         botThreadId: ThreadId,
         subjectKey: string,
         shared: NukoSharedCard,
+        question?: string,
       ) => Effect.Effect<void, NukoBotChatError>;
       /**
        * Closes this open card in favor of another Bot's card about the same subject, which its Bot
@@ -895,6 +904,7 @@ const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
   askedRunId: row.asked_run_id,
   anchor: row.anchor,
   startRequested: row.start_requested === 1,
+  ownTurn: row.own_turn === 1,
   mailState: row.mail_state,
   mailRecord: parseMailRecord(row.mail_json),
   answeredBy:
@@ -984,6 +994,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const changed = yield* PubSub.unbounded<ThreadId>();
   const askedHub = yield* PubSub.unbounded<NukoAskedQuestion>();
   const chiefReviewHub = yield* PubSub.unbounded<NukoStoredQuestion>();
+  const ownTurnHub = yield* PubSub.unbounded<NukoStoredQuestion>();
   const layoutChanged = yield* PubSub.unbounded<NukoSidebarLayout>();
   const layoutLock = yield* Semaphore.make(1);
   const memory = yield* Effect.serviceOption(BotMemory.BotMemory);
@@ -1449,12 +1460,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     botThreadId: ThreadId,
     subjectKey: string,
     shared: NukoSharedCard,
+    question = "",
   ) {
     const row = yield* insertSharedRow(sql, {
       question_id: yield* newId,
       bot_thread_id: botThreadId,
       created_at: yield* now,
       source_key: subjectKey,
+      question: question.trim(),
       shared,
     }).pipe(Effect.mapError(() => failure("Could not record that this Bot shares the card.")));
     if (row === null) return yield* failure("Could not record that this Bot shares the card.");
@@ -1489,8 +1502,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         Effect.map(subjectCardRow),
       ),
     cardById: (questionId) => readQuestion(questionId).pipe(Effect.map(subjectCardRow)),
-    follow: (botThreadId, subjectKey, shared) =>
-      followUnlocked(botThreadId, subjectKey, shared).pipe(oneAtATime(botThreadId)),
+    follow: (botThreadId, subjectKey, shared, question) =>
+      followUnlocked(botThreadId, subjectKey, shared, question).pipe(oneAtATime(botThreadId)),
     yieldTo: Effect.fn("NukoBotChat.yieldSubject")(function* (questionId, shared) {
       const row = yield* readQuestion(questionId);
       if (row === null || row.status !== "open" || row.source_key?.startsWith("subject:") !== true)
@@ -1512,7 +1525,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
               }).pipe(Effect.mapError(unreadable));
               if (!closed) return false;
               yield* repointSharedRows(sql, questionId, shared).pipe(Effect.mapError(unreadable));
-              yield* followUnlocked(botThreadId, row.source_key!, shared);
+              yield* followUnlocked(botThreadId, row.source_key!, shared, row.question);
               return true;
             }),
           )
@@ -1659,14 +1672,18 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     yield* withholdIncognitoAnswer(sql, input.threadId, row.question_id, "").pipe(
       Effect.mapError(() => failure("The question could not be dismissed. Try again.")),
     );
+    const at = yield* now;
     const closed = yield* closeQuestionRow(sql, {
       questionId: row.question_id,
       by: "owner",
       reason: null,
-      at: yield* now,
+      at,
     }).pipe(Effect.mapError(() => failure("The question could not be dismissed. Try again.")));
     const after = (yield* readQuestion(input.questionId)) ?? row;
-    if (closed) yield* notify(input.threadId);
+    if (closed) {
+      yield* tellBotsOfDismissal(sql, row, at).pipe(Effect.ignoreCause({ log: true }));
+      yield* notify(input.threadId);
+    }
     return questionOf(after);
   });
 
@@ -1838,6 +1855,17 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         Effect.mapError(unreadable),
         Effect.flatMap((moved) => (moved ? notify(question.botThreadId) : Effect.void)),
       ),
+    openOwnTurn: Effect.fn("NukoBotChat.openOwnTurn")(function* (questionId) {
+      const [opened] = yield* openOwnTurnRow(sql, { questionId, at: yield* now }).pipe(
+        Effect.mapError(unreadable),
+      );
+      const row = yield* readQuestion(questionId);
+      if (opened !== undefined && row !== null) {
+        yield* notify(ThreadId.make(opened.bot_thread_id));
+        yield* PubSub.publish(ownTurnHub, storedOf(row));
+      }
+      return row?.own_turn === 1;
+    }),
     place: (question, anchor) =>
       setAnchorRow(sql, {
         questionId: question.questionId,
@@ -1998,6 +2026,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     ask,
     asked: Stream.fromPubSub(askedHub),
     chiefReview: Stream.fromPubSub(chiefReviewHub),
+    ownTurns: Stream.fromPubSub(ownTurnHub),
     announce,
     announceStale: Effect.gen(function* () {
       const before = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 2 }));

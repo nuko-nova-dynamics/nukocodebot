@@ -308,6 +308,7 @@ const QUESTION_COLUMNS = [
   ["chief_review_until", "TEXT"],
   ["escalated_at", "TEXT"],
   ["delivered_at", "TEXT"],
+  ["own_turn", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 /**
@@ -414,6 +415,7 @@ export interface QuestionRow {
   readonly chief_review_bot_id: string | null;
   readonly chief_review_until: string | null;
   readonly escalated_at: string | null;
+  readonly own_turn: number;
 }
 
 /** True for cards marked owner-only (draft sends, RSI safety cards, and held box cards). */
@@ -495,12 +497,16 @@ export const listOpenSourcedQuestions = (sql: SqlClient.SqlClient) =>
 
 /**
  * Stores that `bot` follows another Bot's card about a subject, unless it already waits on one
- * for it or followed this card before (so a second ask is not a second answer): the row that
- * follows it, new or not.
+ * for it or got this card's answer before (so a second ask is not a second answer): the row that
+ * follows it, new or not. Until the answer comes, the row keeps the question the Bot asked, or none
+ * once it asked more than one.
  */
 export const insertSharedRow = (
   sql: SqlClient.SqlClient,
-  row: Pick<QuestionRow, "question_id" | "bot_thread_id" | "created_at" | "source_key"> & {
+  row: Pick<
+    QuestionRow,
+    "question_id" | "bot_thread_id" | "created_at" | "source_key" | "question"
+  > & {
     readonly shared: NukoSharedCard;
   },
 ) =>
@@ -508,21 +514,26 @@ export const insertSharedRow = (
     INSERT INTO nuko_bot_questions
       (question_id, bot_thread_id, created_at, question, options_json, status, anchor,
         source_key, source_state, shared_json)
-    SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, '', '[]', 'shared',
+    SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question}, '[]', 'shared',
       'composer', ${row.source_key}, 'open', ${JSON.stringify(row.shared)}
     WHERE NOT EXISTS (
       SELECT 1 FROM nuko_bot_questions
       WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
-        AND status = 'shared' AND (source_state = 'open'
-          OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+        AND status = 'shared' AND (source_state = 'open' OR (answer_json IS NOT NULL
+          AND json_extract(shared_json, '$.questionId') = ${row.shared.questionId}))
     )
   `.pipe(
+    Effect.andThen(sql`
+      UPDATE nuko_bot_questions SET question = ''
+      WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
+        AND status = 'shared' AND source_state = 'open' AND question <> ${row.question}
+    `),
     Effect.andThen(
       sql<QuestionRow>`
         SELECT * FROM nuko_bot_questions
         WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
-          AND status = 'shared' AND (source_state = 'open'
-            OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+          AND status = 'shared' AND (source_state = 'open' OR (answer_json IS NOT NULL
+            AND json_extract(shared_json, '$.questionId') = ${row.shared.questionId}))
         ORDER BY source_state = 'open' DESC, created_at ASC LIMIT 1
       `,
     ),
@@ -921,6 +932,20 @@ export const rearmDeliveryRow = (
       AND ${sql.in("delivery", input.from ?? ["failed"])}
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
+
+export const openOwnTurnRow = (
+  sql: SqlClient.SqlClient,
+  input: { readonly questionId: string; readonly at: string },
+) =>
+  sql<{ bot_thread_id: string }>`
+    UPDATE nuko_bot_questions
+    SET own_turn = 1, delivery = 'pending', delivery_attempt = delivery_attempt + 1,
+      delivery_since = ${input.at}
+    WHERE question_id = ${input.questionId} AND own_turn = 0
+      AND status IN ('answered', 'shared') AND answered_by_bot_id IS NULL
+      AND delivery IN ('pending', 'sent', 'delivered')
+    RETURNING bot_thread_id
+  `;
 
 /** Records where the card draws, for the turn that asked it; false when nothing changed. */
 export const setAnchorRow = (

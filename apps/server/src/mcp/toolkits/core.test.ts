@@ -29,6 +29,7 @@ import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
@@ -66,6 +67,10 @@ import * as ToolFailures from "../ToolFailures.ts";
 import * as AttachmentHandlers from "./attachment/handlers.ts";
 import { McpAttachmentInput } from "./attachment/input.ts";
 import * as EnvironmentHandlers from "./environment/handlers.ts";
+import {
+  addMemoryControlRule,
+  resetMemoryControlStoreForTest,
+} from "../../nuko/memory/controlRules.ts"; // nuko:
 import { nukoOwner, setNukoOwner } from "../../nuko/owner.ts"; // nuko:
 import { NukoPush } from "../../nuko/push/service.ts"; // nuko:
 
@@ -441,6 +446,56 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
           layerCoreSupport({
             seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
             // nuko: send_to_user reads the caller's run chain and messages; this thread has none.
+            wrapThreads: () => ({
+              getThreadRecords: () => Effect.succeed({ runs: [], messages: [] } as never),
+            }),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
+// nuko:
+it.effect("lists a Bot's finding, but never a secret or what the owner asked to forget", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const sql = yield* SqlClient.SqlClient;
+    yield* addMemoryControlRule(
+      { botThreadId: threadId, mode: "forget", claim: "lighthouse party" },
+      sql,
+    );
+    // Only the stored rule is left, as after a restart.
+    resetMemoryControlStoreForTest();
+    const send = (message: string) =>
+      server.callTool({ name: "send_to_user", arguments: { message, listOnly: true } }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...scope,
+          thread: { ...scope.thread!, bot: true },
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    const finding = "The backup disk is 81% full.";
+    expect((yield* send(finding)).structuredContent).toMatchObject({
+      sentMessage: finding,
+      listOnly: true,
+    });
+    for (const message of [
+      "The billing login changed: api_key=abcdef123456.",
+      "The lighthouse party moved to Friday.",
+    ]) {
+      expect(declaredFailure(yield* send(message))).toMatchObject({ code: "capability_denied" });
+    }
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+    Effect.provide(
+      McpHttpServer.layerMessageToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(McpProviderSessions.layer),
+        Layer.provide(Layer.succeed(NukoPush, {} as unknown as NukoPush["Service"])),
+        Layer.provideMerge(
+          layerCoreSupport({
+            seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
             wrapThreads: () => ({
               getThreadRecords: () => Effect.succeed({ runs: [], messages: [] } as never),
             }),

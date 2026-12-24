@@ -36,6 +36,10 @@ export const makeUnwatchedWorkers = (sql: SqlClient) => {
       `.pipe(Effect.asVoid),
     watch: (botThreadId: ThreadId, worker: Worker) =>
       sql`DELETE FROM nuko_unwatched_workers WHERE ${row(botThreadId, worker)}`.pipe(Effect.asVoid),
+    has: (botThreadId: ThreadId, worker: Worker) =>
+      sql`SELECT 1 FROM nuko_unwatched_workers WHERE ${row(botThreadId, worker)}`.pipe(
+        Effect.map((rows) => rows.length > 0),
+      ),
     asked: (botThreadId: ThreadId, worker: Worker) =>
       sql`UPDATE nuko_unwatched_workers SET owes_answer = 1 WHERE ${row(botThreadId, worker)}`.pipe(
         Effect.asVoid,

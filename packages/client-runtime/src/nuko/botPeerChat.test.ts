@@ -702,6 +702,25 @@ describe("nukoExtractPeerChat", () => {
       }
     });
 
+    it("keeps the answer it gave before the owner joined when only a note and a sent message follow", () => {
+      expect(
+        shown([
+          reply("answer", 2, "Stay on Opus 5.5.", "final_answer"),
+          {
+            kind: "user",
+            id: "join",
+            messageId: "join",
+            runId: rWake,
+            text: "And the fees?",
+            createdAt: at(3),
+            createdBy: "user",
+          },
+          reply("note", 4, "Checking the fees.", "commentary"),
+          { kind: "sent-to-user", runId: rWake, text: "The fees match." },
+        ]),
+      ).toEqual(new Set(["answer"]));
+    });
+
     it("#178 shows nothing when it ends without a final answer", () => {
       expect(
         shown([
@@ -716,6 +735,120 @@ describe("nukoExtractPeerChat", () => {
           { kind: "work", runId: rWake },
         ]),
       ).toEqual(new Set());
+    });
+  });
+
+  describe("which text of the owner's turn is the reply", () => {
+    const run = RunId.make("run-owner-asked");
+    const ask: NukoPeerScanEntry = {
+      kind: "user",
+      id: "ask",
+      messageId: "ask",
+      runId: run,
+      text: "What did the landlord say?",
+      createdAt: at(1),
+      createdBy: "user",
+    };
+    const says = (
+      id: string,
+      phase?: "commentary" | "final_answer",
+      text = id,
+    ): NukoPeerScanEntry => ({
+      kind: "assistant",
+      id,
+      runId: run,
+      text,
+      createdAt: at(2),
+      ...(phase === undefined ? {} : { phase }),
+    });
+    const tool: NukoPeerScanEntry = { kind: "work", runId: run };
+    const sent = (text: string): NukoPeerScanEntry => ({ kind: "sent-to-user", runId: run, text });
+    const steer: NukoPeerScanEntry = { ...ask, id: "steer", messageId: "steer" };
+    const shown = (...entries: NukoPeerScanEntry[]) => {
+      const peer = nukoExtractPeerChat([ask, ...entries], { activeRunId: null });
+      return [...peer.humanAnsweredReplyIds, ...peer.humanFinalReplyIds];
+    };
+
+    it("keeps the final answer when a progress note follows it", () => {
+      expect(shown(says("answer", "final_answer"), says("note", "commentary"), tool)).toEqual([
+        "answer",
+      ]);
+    });
+
+    it("shows what follows the owner's next message, also a note", () => {
+      const note = says("progress", "commentary");
+      expect(shown(says("answer", "final_answer"), note, tool, steer, says("next"))).toEqual([
+        "answer",
+        "next",
+      ]);
+      expect(shown(says("answer", "final_answer"), steer, says("note", "commentary"))).toEqual([
+        "answer",
+        "note",
+      ]);
+    });
+
+    it("leaves out a closing text that repeats a sent message, and the note before it", () => {
+      const result = "He accepts 1,200 a month.";
+      expect(
+        shown(
+          says("note", "commentary"),
+          sent(result),
+          says("closing", "final_answer", `${result}\n`),
+        ),
+      ).toEqual([]);
+      expect(shown(sent(result), says("more", "final_answer", "I noted the date too."))).toEqual([
+        "more",
+      ]);
+      const corrected = says("corrected", "final_answer", "for x in y:\n  a()\nb()");
+      expect(shown(sent("for x in y:\n  a()\n  b()"), corrected)).toEqual(["corrected"]);
+    });
+
+    it("does not hold a message sent before the owner's next question against its answer", () => {
+      expect(shown(sent("Yes."), steer, says("answer", "final_answer", "Yes."))).toEqual([
+        "answer",
+      ]);
+      expect(shown(sent("Yes."), steer, says("last"), tool)).toEqual(["last"]);
+    });
+
+    it("shows a sent message once and keeps the answer after another Bot's relayed reply", () => {
+      const relay: NukoPeerScanEntry = {
+        ...ask,
+        id: "relay",
+        messageId: "nuko-bot-reply:owner:1:studio",
+        createdBy: "agent",
+        creationSource: "server",
+        senderThreadId: nicoId,
+      };
+      const closing = says("closing", "final_answer", "Yes.");
+      expect(shown(sent("Yes."), relay, closing)).toEqual([]);
+      expect(shown(sent("Yes."), relay, says("note", "commentary"), tool, closing)).toEqual([]);
+      expect(shown(sent("Yes."), relay, says("answer"), tool, closing)).toEqual(["answer"]);
+    });
+
+    it("shows the full answer too when only a note was saved before a shorter closing line", () => {
+      const note: NukoPeerScanEntry = { ...tool, bookkeeping: true };
+      const answer = says("answer", "commentary", "The plumber comes on Tuesday at 9.");
+      const closing = says("closing", "final_answer", "Saved that.");
+      const longer = says(
+        "longer",
+        "final_answer",
+        "The plumber comes on Tuesday at 9, for the sink.",
+      );
+      expect(shown(answer, note, closing)).toEqual(["answer", "closing"]);
+      expect(shown(answer, note, tool, closing)).toEqual(["closing"]);
+      expect(shown(answer, note, says("next"), tool, closing)).toEqual(["closing"]);
+      expect(shown(answer, note, closing, steer, says("later"))).toEqual([
+        "closing",
+        "answer",
+        "later",
+      ]);
+      const first = says("first", "final_answer");
+      expect(shown(first, answer, note, says("done"))).toEqual(["first"]);
+      expect(shown(answer, note, longer)).toEqual(["longer"]);
+    });
+
+    it("shows a turn's last text when it gave no final answer and sent nothing", () => {
+      expect(shown(says("only", "commentary"), tool)).toEqual(["only"]);
     });
   });
 
@@ -986,7 +1119,7 @@ describe("nukoExtractPeerChat", () => {
           createdAt: at(1),
           createdBy: "user",
         },
-        { kind: "sent-to-user", runId: rSentThenWorker },
+        { kind: "sent-to-user", runId: rSentThenWorker, text: "Sent." },
         {
           kind: "user",
           id: "w-2",

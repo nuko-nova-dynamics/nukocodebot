@@ -1,6 +1,7 @@
 import {
   type BotAvatarChoice,
   type EnvironmentId,
+  isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
   type NukoBotGroupMember,
@@ -132,10 +133,12 @@ export type NukoPeerScanEntry =
   | {
       readonly kind: "sent-to-user";
       readonly runId: string | null;
+      readonly text: string;
     }
   | {
       readonly kind: "work";
       readonly runId?: string | null | undefined;
+      readonly bookkeeping?: boolean;
     };
 
 export interface NukoPeerChatExtraction {
@@ -531,6 +534,14 @@ export function nukoExtractPeerChat(
     }
   >();
   const lastHumanCandidateByRun = new Map<string, string>();
+  const gaveFinalAnswerRunIds = new Set<string>();
+  const commentaryIds = new Set<string>();
+  const answeredBeforeJoinByRun = new Map<string, string>();
+  const sentTextsByRun = new Map<string, Set<string>>();
+  const lastTextByRun = new Map<
+    string,
+    { id: string; length: number; thenNoted: boolean; fullerIds: ReadonlyArray<string> }
+  >();
   const finalAnswerOnly = (runId: string) => options.finalAnswerOnlyRunIds?.has(runId) === true;
   const wasPrivate = (runId: string) =>
     options.finalAnswerOnlyRunIds?.has(nukoPrivateUntilJoined(runId)) === true;
@@ -569,8 +580,9 @@ export function nukoExtractPeerChat(
     return settled ? candidate.id : undefined;
   };
 
-  const noteWork = (runId: string | null | undefined) => {
+  const noteWork = (runId: string | null | undefined, bookkeeping = false) => {
     if (runId == null) {
+      lastTextByRun.clear();
       pendingAnswerByRun.clear();
       for (const [key, candidate] of lastPeerCandidateByRun) {
         lastPeerCandidateByRun.set(key, { ...candidate, followedByWork: true });
@@ -580,7 +592,15 @@ export function nukoExtractPeerChat(
       }
       return;
     }
+    const lastText = lastTextByRun.get(runId);
+    if (!bookkeeping) lastTextByRun.delete(runId);
+    else if (lastText !== undefined) lastText.thenNoted = true;
     pendingAnswerByRun.delete(runId);
+    if (sentTextsByRun.has(runId) && commentaryIds.has(lastHumanCandidateByRun.get(runId) ?? "")) {
+      const answered = answeredBeforeJoinByRun.get(runId);
+      if (answered === undefined) lastHumanCandidateByRun.delete(runId);
+      else lastHumanCandidateByRun.set(runId, answered);
+    }
     const finalAnswer = finalAnswerByRun.get(runId);
     if (finalAnswer !== undefined) {
       finalAnswerByRun.set(runId, { ...finalAnswer, followedByWork: true });
@@ -605,22 +625,28 @@ export function nukoExtractPeerChat(
           pendingAnswerByRun.delete(runId);
         }
         const peerKey = peerKeyByEntryId.get(entry.id);
+        const answeredFinal = lastHumanFinalAnswerByRun.get(runId);
+        if (answeredFinal !== undefined) humanAnsweredReplyIds.add(answeredFinal);
+        for (const id of lastTextByRun.get(runId)?.fullerIds ?? []) humanAnsweredReplyIds.add(id);
         if (isBotChatReplyInput({ ...entry, id: entry.messageId })) {
           if (finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
             const answerId = wasPrivate(runId) ? undefined : settledFinalAnswerId(runId);
             if (answerId === undefined) lastHumanCandidateByRun.delete(runId);
-            else lastHumanCandidateByRun.set(runId, answerId);
+            else {
+              lastHumanCandidateByRun.set(runId, answerId);
+              answeredBeforeJoinByRun.set(runId, answerId);
+            }
           }
           humanJoinedRunIds.add(runId);
           ownerByRun.set(runId, { kind: "human" });
           lastHumanFinalAnswerByRun.delete(runId);
+          gaveFinalAnswerRunIds.delete(runId);
+          if (isBotChatMessage(entry)) sentTextsByRun.delete(runId);
         } else if (peerKey !== undefined) {
           // Another Bot's message never takes a run of the human's chat over: its sender gets an
           // answer only through a tool, and the closing text is the human's.
           const showsFromItsStart =
             options.knownHumanChatRunIds?.has(runId) === true && !finalAnswerOnly(runId);
-          const answeredFinal = lastHumanFinalAnswerByRun.get(runId);
-          if (answeredFinal !== undefined) humanAnsweredReplyIds.add(answeredFinal);
           if (ownerByRun.get(runId)?.kind !== "human") {
             ownerByRun.set(
               runId,
@@ -652,19 +678,40 @@ export function nukoExtractPeerChat(
     } else if (entry.kind === "group-passive") {
       continue;
     } else if (entry.kind === "sent-to-user") {
+      if (entry.runId !== null) {
+        const sent = sentTextsByRun.get(entry.runId) ?? new Set();
+        sentTextsByRun.set(entry.runId, sent.add(entry.text.trim()));
+      }
       noteWork(entry.runId);
     } else if (entry.kind === "work") {
-      noteWork(entry.runId);
+      noteWork(entry.runId, entry.bookkeeping);
     } else if (entry.kind === "assistant") {
       if (entry.text.trim() === "" || entry.runId === null) continue;
       const runId = entry.runId;
       const owner = getOwner(runId);
       const eligible = isEligibleAnswer(entry);
+      const showsToOwner =
+        owner.kind === "human" || owner.kind === "setup" || finalAnswerOnly(runId);
+      if (showsToOwner && sentTextsByRun.get(runId)?.has(entry.text.trim())) continue;
       if (eligible && finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
         finalAnswerByRun.set(runId, { id: entry.id, phase: entry.phase, followedByWork: false });
       }
+      if (owner.kind === "human" || owner.kind === "setup") {
+        const isFinal = eligible && entry.phase === "final_answer";
+        if (isFinal) gaveFinalAnswerRunIds.add(runId);
+        else if (entry.phase === "commentary") commentaryIds.add(entry.id);
+        if (isFinal || !gaveFinalAnswerRunIds.has(runId)) {
+          lastHumanCandidateByRun.set(runId, entry.id);
+          if (owner.kind === "human" && entry.streaming !== true) {
+            const before = lastTextByRun.get(runId);
+            const { length } = entry.text;
+            const fullerIds =
+              before?.thenNoted && before.length > length ? [...before.fullerIds, before.id] : [];
+            lastTextByRun.set(runId, { id: entry.id, length, thenNoted: false, fullerIds });
+          }
+        }
+      }
       if (owner.kind === "human") {
-        lastHumanCandidateByRun.set(runId, entry.id);
         if (eligible) {
           if (entry.phase === "final_answer") lastHumanFinalAnswerByRun.set(runId, entry.id);
           pendingAnswerByRun.set(runId, { id: entry.id, owner });
@@ -674,7 +721,6 @@ export function nukoExtractPeerChat(
       } else if (owner.kind === "setup") {
         // Setup prompts are detected by position (which a windowed history can confuse with an
         // internal wake), so they only contribute a settled-run final reply, never mid-turn answers.
-        lastHumanCandidateByRun.set(runId, entry.id);
         pendingAnswerByRun.delete(runId);
       } else if (owner.kind === "peer") {
         if (eligible) {
@@ -713,6 +759,7 @@ export function nukoExtractPeerChat(
       const answerId = settledFinalAnswerId(runId);
       if (answerId !== undefined) humanFinalReplyIds.add(answerId);
     } else if (owner.kind === "human" || owner.kind === "setup") {
+      for (const id of lastTextByRun.get(runId)?.fullerIds ?? []) humanFinalReplyIds.add(id);
       const finalId = lastHumanCandidateByRun.get(runId);
       if (finalId !== undefined && !peerReplyPeerById.has(finalId)) {
         humanFinalReplyIds.add(finalId);

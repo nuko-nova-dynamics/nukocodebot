@@ -17,6 +17,8 @@ export const LATER_NOTICE_WAIT_MS = 30 * 60_000;
 const NOTICES_TOLD_AT_ONCE = 20;
 const KEEP_TOLD_MS = 24 * 60 * 60_000;
 
+export const DISMISSED_CARD_NOTICE = "nuko-card-dismissed:";
+
 export const ensureLaterNotices = (sql: SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_later_notices (
     thread_id TEXT NOT NULL,
@@ -85,9 +87,11 @@ export const forgetLaterNotice = (sql: SqlClient, threadId: ThreadId, subject: s
     DELETE FROM nuko_later_notices WHERE thread_id = ${threadId} AND subject = ${subject}
   `.pipe(Effect.asVoid);
 
+export const toldNothing = (sql: SqlClient) => sql`('failed', 'cancelled', 'interrupted')`;
+
 const untold = (sql: SqlClient) => sql`(told_run_id IS NULL OR EXISTS (
   SELECT 1 FROM orchestration_v2_projection_runs AS told
-  WHERE told.run_id = told_run_id AND told.status IN ('failed', 'cancelled', 'interrupted')
+  WHERE told.run_id = told_run_id AND told.status IN ${toldNothing(sql)}
 ))`;
 
 export const nukoLaterNotices = Effect.fn("Nuko.laterNotices")(function* (
@@ -96,17 +100,20 @@ export const nukoLaterNotices = Effect.fn("Nuko.laterNotices")(function* (
   commandMessageIds: ReadonlySet<string>,
 ) {
   if (commandMessageIds.has(run.userMessageId)) return "";
+  const dismissal = sql`subject LIKE ${`${DISMISSED_CARD_NOTICE}%`}`;
   const notices = yield* sql<{
     readonly text: string;
     readonly at: number;
     readonly waitsBehindAnswers: number;
   }>`
     UPDATE nuko_later_notices SET told_run_id = ${run.id}
-    WHERE rowid IN (
-      SELECT rowid FROM nuko_later_notices
-      WHERE thread_id = ${run.threadId} AND (told_run_id = ${run.id} OR ${untold(sql)})
-      ORDER BY subject NOT LIKE 'nuko-bot-reply:%', noted_at LIMIT ${NOTICES_TOLD_AT_ONCE}
-    )
+    WHERE thread_id = ${run.threadId} AND (told_run_id = ${run.id} OR ${untold(sql)})
+      AND (${dismissal} OR rowid IN (
+        SELECT rowid FROM nuko_later_notices
+        WHERE thread_id = ${run.threadId} AND (told_run_id = ${run.id} OR ${untold(sql)})
+          AND NOT ${dismissal}
+        ORDER BY subject NOT LIKE 'nuko-bot-reply:%', noted_at LIMIT ${NOTICES_TOLD_AT_ONCE}
+      ))
     RETURNING text, noted_at AS at, subject NOT LIKE 'nuko-bot-reply:%' AS waitsBehindAnswers
   `;
   return notices.length === 0
@@ -139,6 +146,7 @@ export const threadsWithOverdueNotices = Effect.fn("Nuko.threadsWithOverdueNotic
   return yield* sql<{ readonly threadId: ThreadId; readonly oldest: number }>`
     SELECT thread_id AS threadId, min(noted_at) AS oldest FROM nuko_later_notices AS notice
     WHERE ${untold(sql)} AND noted_at <= ${now - LATER_NOTICE_WAIT_MS}
+      AND subject NOT LIKE ${`${DISMISSED_CARD_NOTICE}%`}
       AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs AS run
         WHERE run.thread_id = notice.thread_id

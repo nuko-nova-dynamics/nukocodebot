@@ -1,4 +1,5 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
+import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
@@ -46,6 +47,10 @@ export function nukoBotLibrarySources(
 ): NukoLibrarySource[] {
   const lines: BotChatEntry[] = [];
   for (const { item } of items) {
+    const sentText =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? sentMessageFromToolItem(item)
+        : undefined;
     if (item.type === "user_message") {
       lines.push({
         id: item.messageId,
@@ -82,18 +87,14 @@ export function nukoBotLibrarySources(
         phase: item.phase,
         delivery: item.delivery,
       });
-    } else if (
-      item.type === "dynamic_tool" &&
-      item.status === "completed" &&
-      sentMessageFromToolItem(item) !== undefined
-    ) {
-      lines.push({ role: "sent-to-user", runId: item.runId });
+    } else if (sentText !== undefined) {
+      lines.push({ role: "sent-to-user", runId: item.runId, text: sentText });
     } else if (
       item.type !== "reasoning" &&
       item.type !== "todo_list" &&
       item.type !== "checkpoint"
     ) {
-      lines.push({ role: "work", runId: item.runId });
+      lines.push({ role: "work", runId: item.runId, bookkeeping: nukoIsBookkeeping(item) });
     }
   }
   const rules = botChatRules(lines, greets, chatRunIds, finalAnswerOnlyRunIds);
