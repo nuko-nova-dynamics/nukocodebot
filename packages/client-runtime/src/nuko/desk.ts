@@ -345,8 +345,9 @@ export function deskChatShowsItem<T extends EnvironmentThreadShell>(item: DeskIt
   const { bot, kind, worker } = item;
   if (kind === "approval")
     return (
+      (worker === null || item.requestId !== undefined || item.approval !== undefined) &&
       (worker?.environmentId ?? item.work?.thread.environmentId ?? bot.environmentId) ===
-      bot.environmentId
+        bot.environmentId
     );
   return (
     kind === "message" ||

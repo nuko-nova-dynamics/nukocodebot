@@ -7,6 +7,7 @@ import {
   type NukoBotQuestion,
   type NukoOpenWorkItem,
   nukoBotMessagePreview,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -262,7 +263,14 @@ it("leaves a worker's approval to its Bot's chat, unless the worker is on anothe
   const asks = (worker: EnvironmentThreadShell | null) =>
     deskChatShowsItem(item(scout, "approval", "2026-11-01T14:00:00.000Z", worker));
   expect(asks(null)).toBe(true);
-  expect(asks(shell("near", { under: "scout" }))).toBe(true);
+  const near = item(
+    scout,
+    "approval",
+    "2026-11-01T14:00:00.000Z",
+    shell("near", { under: "scout" }),
+  );
+  expect(deskChatShowsItem({ ...near, requestId: RuntimeRequestId.make("ask") })).toBe(true);
+  expect(deskChatShowsItem(near)).toBe(false);
   expect(asks(shell("far", { environment: MAC, under: "scout" }))).toBe(false);
   const thread = scopeThreadRef(MAC, ThreadId.make("far"));
   const unreached = item(scout, "approval", "2026-11-01T14:00:00.000Z");

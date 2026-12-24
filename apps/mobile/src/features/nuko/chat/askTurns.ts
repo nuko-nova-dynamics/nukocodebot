@@ -13,3 +13,12 @@ export const askLater = (skipped: ReadonlyArray<string>, key: string): ReadonlyA
   ...skipped.filter((other) => other !== key),
   key,
 ];
+
+export const askStartingWith = <T>(
+  waiting: ReadonlyArray<T>,
+  start: string | null,
+  keyOf: (item: T) => string,
+): ReadonlyArray<T> => [
+  ...waiting.filter((item) => keyOf(item) === start),
+  ...waiting.filter((item) => keyOf(item) !== start),
+];
