@@ -391,6 +391,184 @@ it.effect(
   },
 );
 
+const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) {
+  const { routines, scheduled } = yield* services;
+  const { task } = yield* routines.save(
+    {
+      botThreadId: botId,
+      title: "Inbox",
+      prompt: "Answer this message:\n{{body.text}}",
+      schedule: {
+        type: "webhook",
+        ...(replayKey === undefined ? {} : { dedupe: { replayKey } }),
+      },
+      ...(webhookEveryMs === undefined ? {} : { webhookEveryMs }),
+    },
+    { kind: "user" },
+  );
+  return {
+    task,
+    receive: (text: string) => {
+      const bodyText = JSON.stringify({ text });
+      return scheduled
+        .triggerWebhook({
+          hookId: task.id,
+          token: task.webhook?.path.split("/").at(-1) ?? "",
+          method: "POST",
+          path: `/api/hooks/${task.id}`,
+          query: "",
+          headers: { "content-type": "application/json" },
+          body: new TextEncoder().encode(bodyText),
+          bodyText,
+        })
+        .pipe(Effect.andThen(TestClock.adjust("1 second")));
+    },
+  };
+});
+const textOf = (world: ReturnType<typeof makeRoutineWorld>, index: number) =>
+  world.launched[index]?.initialMessage?.text ?? "";
+const finishLast = Effect.fn(function* (world: ReturnType<typeof makeRoutineWorld>) {
+  const { routines } = yield* services;
+  const threadId = world.launched.at(-1)!.threadId!;
+  const settled = world.finishRun(threadId, "completed", "NOTHING TO REPORT");
+  yield* routines.handleRunSettled({ threadId, runId: settled.id, outcome: "completed" });
+});
+const onServer = <A, E>(
+  world: ReturnType<typeof makeRoutineWorld>,
+  body: Effect.Effect<
+    A,
+    E,
+    RoutineService.RoutineService | ScheduledTaskService.ScheduledTaskService | SqlClient.SqlClient
+  >,
+) => body.pipe(Effect.provide(world.layer), Effect.provideService(ServerActivation, Effect.void));
+
+it.effect.each(["keeps running", "stops and starts again"] as const)(
+  "one run handles every event an hourly routine could not take, when the server %s",
+  (server) => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      const events = Effect.gen(function* () {
+        const { receive } = yield* inbox(3_600_000);
+        yield* receive("message one");
+        assert.lengthOf(world.launched, 1);
+        yield* finishLast(world);
+        yield* TestClock.adjust("10 minutes");
+        yield* receive("message two");
+        yield* TestClock.adjust("10 minutes");
+        yield* receive("message three");
+        yield* TestClock.adjust("30 minutes");
+        assert.lengthOf(world.launched, 1);
+      });
+      const afterTheHour = Effect.gen(function* () {
+        yield* TestClock.adjust("11 minutes");
+        assert.lengthOf(world.launched, 2);
+        const text = textOf(world, 1);
+        assert.notInclude(text, "message one");
+        assert.isBelow(text.indexOf("message two"), text.indexOf("message three"));
+        assert.include(text, "An outside event started this run.");
+        const sql = yield* SqlClient.SqlClient;
+        assert.isFalse((yield* routineRunOwner(sql, world.launched[1]!.threadId!))?.servers);
+        yield* finishLast(world);
+        yield* TestClock.adjust("3 hours");
+        assert.lengthOf(world.launched, 2);
+      });
+      if (server === "keeps running")
+        yield* onServer(world, events.pipe(Effect.andThen(afterTheHour)));
+      else {
+        yield* onServer(world, events);
+        yield* onServer(world, afterTheHour);
+      }
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect("an event that arrives while a run works gets its run when that one ends", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox();
+      yield* receive("message one");
+      yield* receive("message two");
+      yield* TestClock.adjust("20 minutes");
+      assert.lengthOf(world.launched, 1);
+      yield* finishLast(world);
+      yield* TestClock.adjust("31 seconds");
+      assert.lengthOf(world.launched, 2);
+      assert.include(textOf(world, 1), "message two");
+      assert.notInclude(textOf(world, 1), "events, from Nuko");
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("a sender's retry of an event that waits is a duplicate", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox(3_600_000, "{{body.text}}");
+      yield* receive("message one");
+      yield* finishLast(world);
+      yield* receive("message two");
+      yield* TestClock.adjust("5 minutes");
+      yield* receive("message two");
+      yield* TestClock.adjust("61 minutes");
+      assert.lengthOf(world.launched, 2);
+      assert.lengthOf(textOf(world, 1).split("message two"), 2);
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("a launch the server gave up on leaves its event to one later run", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const launch = (command: ThreadLaunchService.ThreadLaunchInput) =>
+      ThreadLaunchService.ThreadLaunchService.pipe(
+        Effect.flatMap((launches) => launches.launch(command)),
+        Effect.provide(routineLaunches.pipe(Layer.provideMerge(world.layer))),
+        Effect.provideService(ServerActivation, Effect.never),
+      );
+    yield* onServer(
+      world,
+      Effect.gen(function* () {
+        const { receive } = yield* inbox();
+        yield* receive("message one");
+      }),
+    );
+    const cut = world.launched[0]!;
+    yield* sql`UPDATE nuko_routine_runs SET state = 'launching'`;
+    yield* sql`UPDATE nuko_routine_kept_events SET run_id = ${cut.commandId}`;
+    world.threads.delete(cut.threadId!);
+    yield* onServer(world, TestClock.adjust("1 minute"));
+    assert.lengthOf(world.launched, 2);
+    assert.include(textOf(world, 1), "message one");
+    yield* Effect.flip(launch(cut));
+    yield* onServer(world, TestClock.adjust("20 minutes"));
+    assert.lengthOf(world.launched, 2);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("an event whose run could not start is tried again until it does", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox();
+      world.failLaunches(new Error("No space left on device."));
+      yield* receive("message one");
+      assert.lengthOf(world.launched, 0);
+      world.failLaunches(null);
+      yield* TestClock.adjust("16 minutes");
+      assert.lengthOf(world.launched, 1);
+      assert.include(textOf(world, 0), "message one");
+      yield* finishLast(world);
+      yield* TestClock.adjust("1 hour");
+      assert.lengthOf(world.launched, 1);
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
 it.effect("keeps a routine's task out of other editors and out of bound threads (2)", () => {
   const world = makeRoutineWorld();
   return run(
