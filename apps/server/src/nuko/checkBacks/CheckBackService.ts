@@ -18,8 +18,8 @@ import { forkParkedFiber } from "../../serverActivation.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import { NukoRestartPause } from "../restartPause.ts";
-import { nukoCheckBackFate, nukoWantsMoreAfterMerge } from "./ended.ts";
-import { noticeForLater } from "../wakeNews.ts";
+import { nukoCheckBackCanWait, nukoWantsMoreAfterMerge } from "./ended.ts";
+import { noticeFate, noticeForLater } from "../wakeNews.ts";
 import { deliverNukoBotWake, deliverNukoThreadReminder } from "../wakeDelivery.ts";
 import { renderOwnerText } from "../owner.ts";
 import {
@@ -260,15 +260,14 @@ const make = Effect.gen(function* () {
     nowMs: number,
   ) {
     const text = formatCheckBackWakeText(row, nowMs);
-    const fate = yield* nukoCheckBackFate(sql, row);
-    if (fate !== "wake") {
-      if (fate === "later")
-        yield* noticeForLater(
-          sql,
-          row.targetThreadId ?? row.botThreadId,
-          `check-back:${row.checkBackId}`,
-          text,
-        );
+    const fate = noticeFate({ known: false, canWait: yield* nukoCheckBackCanWait(sql, row) });
+    if (fate === "later") {
+      yield* noticeForLater(
+        sql,
+        row.targetThreadId ?? row.botThreadId,
+        `check-back:${row.checkBackId}`,
+        text,
+      );
       yield* finishCheckBack(sql, row, "dropped", nowIso);
       return;
     }

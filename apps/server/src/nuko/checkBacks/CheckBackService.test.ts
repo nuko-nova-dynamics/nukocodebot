@@ -343,7 +343,7 @@ it.effect.each([
 );
 
 it.effect.each([
-  ["Once checks pass, merge #12.", 0, ""],
+  ["Once checks pass, merge #12.", 0, "Once checks pass, merge #12."],
   ["Merge #12, then deploy.", 1, ""],
   ["Merge #12 & deploy", 1, ""],
   ["Tell the worker the result.", 0, "Tell the worker the result."],

@@ -1,16 +1,21 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   MessageId,
   type OrchestrationV2ThreadProjection,
   RunId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as Sqlite from "../../../persistence/Sqlite.ts";
+import { ensureBotWakeBatch, makeBotWakeBatch } from "../../botWakeBatch.ts";
 import { ensureCheckBacksTable } from "../../checkBacks/store.ts";
+import { nukoQueuedNewsIsOver } from "../../queuedNews.ts";
 import { nukoReadHoldsTheEnd } from "../../readAnswers.ts";
 import { answers, createsBots, linkedTurnEnds } from "../bot-messaging/ownerChat.testkit.ts";
 
@@ -165,3 +170,55 @@ it("#190 a read holds an answer only when that turn is the newest, over, and rea
   assert.isFalse(holds(threadRead(), { afterPosition: 2 }));
   assert.isFalse(holds({ structuredContent: { thread: { threadId: worker } } }));
 });
+
+// Regression for #190
+it.effect("#190 an update the worker's end replaced does not keep a read answer waiting", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureBotWakeBatch(sql);
+    const batches = makeBotWakeBatch(sql);
+    const at = { environmentId: EnvironmentId.make("mac"), threadId: worker };
+    const update = (key: string) => ({
+      key,
+      text: key,
+      notification: {
+        source: { kind: "system" as const },
+        outcome: "completed" as const,
+        summary: key,
+      },
+    });
+    yield* batches.queue(bot, update("stalled"), 1, undefined, undefined, at, true);
+    yield* batches.queue(
+      bot,
+      update(`["mac","${worker}","${bot}","run:${RUN}"]`),
+      2,
+      undefined,
+      at,
+    );
+    const batch = yield* batches.next(bot, "1", new Set());
+    const message = { id: `bot-wake:${batch!.id}`, createdBy: "agent", notification: {}, text: "" };
+    const over = nukoQueuedNewsIsOver(
+      sql,
+      { threadId: bot, userMessageId: message.id, nukoVisibility: "private" } as never,
+      [message] as never,
+    );
+    assert.isFalse(yield* over);
+
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs (
+        run_id, thread_id, ordinal, provider, status, requested_at, payload_json
+      ) VALUES ('reader', ${bot}, 1, 'codex', 'completed', ${now}, '{}')
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+      ) VALUES ('read', ${bot}, 'reader', 1, 'dynamic_tool', 'completed', ${now}, ${JSON.stringify({
+        toolName: "mcp__t3-code__t3_thread_read",
+        input: {},
+        output: threadRead(),
+      })})
+    `;
+    assert.isTrue(yield* over);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);

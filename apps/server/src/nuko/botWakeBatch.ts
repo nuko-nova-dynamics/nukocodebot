@@ -505,6 +505,20 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     const extended = combineWakes(filterSupersededRows(rows).map(queued), waitingId);
     return extended.text.length > BATCH_MAX_CHARS ? undefined : extended;
   }),
+  delivers: (batchId: string) =>
+    sql<Row>`
+      SELECT rowid AS row_id, wake_key, text, notification_json, batch_id, solo, worker_key,
+             subject_key, is_terminal, supersedable, origin_run_id, needs_you
+      FROM nuko_bot_wakes WHERE batch_id = ${batchId} OR join_to = ${batchId}
+      ORDER BY queued_at ASC, rowid ASC
+    `.pipe(
+      Effect.map((rows) =>
+        filterSupersededRows(rows).map((row) => ({
+          key: row.wake_key,
+          worker: row.worker_key ?? null,
+        })),
+      ),
+    ),
   joins: (batchId: string, waitingId: string) =>
     sql`UPDATE nuko_bot_wakes SET join_to = ${waitingId} WHERE batch_id = ${batchId}`.pipe(
       Effect.asVoid,

@@ -8,7 +8,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
 
-import { nukoCheckBackFate } from "./checkBacks/ended.ts";
+import { makeBotWakeBatch } from "./botWakeBatch.ts";
+import { nukoCheckBackCanWait } from "./checkBacks/ended.ts";
 import { checkBackOfWake } from "./checkBacks/store.ts";
 import { nukoBotReadTheEnd, nukoEndedRunOf } from "./readAnswers.ts";
 import { NUKO_UPDATE_PREFIX, nukoTakesUpdates } from "./waitingUpdate.ts";
@@ -22,10 +23,7 @@ const botReadEveryEnd = Effect.fn("Nuko.botReadEveryEnd")(function* (
   botThreadId: ThreadId,
   batchId: string,
 ) {
-  const updates = yield* sql<{ readonly key: string; readonly worker: string | null }>`
-    SELECT wake_key AS key, worker_key AS worker FROM nuko_bot_wakes
-    WHERE bot_thread_id = ${botThreadId} AND (batch_id = ${batchId} OR join_to = ${batchId})
-  `;
+  const updates = yield* makeBotWakeBatch(sql).delivers(batchId);
   const now = yield* Clock.currentTimeMillis;
   for (const { key, worker } of updates) {
     const runId = nukoEndedRunOf(key, botThreadId);
@@ -52,11 +50,9 @@ export const nukoQueuedNewsIsOver = Effect.fn("Nuko.queuedNewsIsOver")(
         run.userMessageId.slice(NUKO_UPDATE_PREFIX.length),
       );
     const checkBack = yield* checkBackOfWake(sql, run.userMessageId);
-    if (checkBack === undefined) return false;
-    const fate = yield* nukoCheckBackFate(sql, checkBack);
-    if (fate === "later")
-      yield* noticeForLater(sql, run.threadId, `check-back:${checkBack.checkBackId}`, message.text);
-    return fate !== "wake";
+    if (checkBack === undefined || !(yield* nukoCheckBackCanWait(sql, checkBack))) return false;
+    yield* noticeForLater(sql, run.threadId, `check-back:${checkBack.checkBackId}`, message.text);
+    return true;
   },
   Effect.catchCause((cause) =>
     Effect.logWarning("Could not check whether queued news is over.", { cause }).pipe(
