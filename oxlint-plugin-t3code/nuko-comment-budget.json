@@ -502,7 +502,7 @@
   "apps/server/src/nuko/nukoSchema.test.ts": 2,
   "apps/server/src/nuko/nukoSchema.ts": 13,
   "apps/server/src/nuko/openWork/OpenWorkService.test.ts": 19,
-  "apps/server/src/nuko/openWork/OpenWorkService.testkit.ts": 5,
+  "apps/server/src/nuko/openWork/OpenWorkService.testkit.ts": 4,
   "apps/server/src/nuko/openWork/OpenWorkService.ts": 31,
   "apps/server/src/nuko/openWork/openWorkStore.test.ts": 28,
   "apps/server/src/nuko/openWork/openWorkStore.ts": 49,
