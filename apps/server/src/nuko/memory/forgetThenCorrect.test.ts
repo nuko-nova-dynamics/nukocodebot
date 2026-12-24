@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect";
 
 import * as BotMemory from "./BotMemory.ts";
 import { resetMemoryControlStoreForTest } from "./controlRules.ts";
-import { clearRecentRecallsForTest } from "./corrections.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 
 const botA = ThreadId.make("bot-forget-a");
@@ -22,7 +21,6 @@ const RIGHT_REPEATING_WRONG = [
 ];
 
 afterEach(() => {
-  clearRecentRecallsForTest();
   resetMemoryControlStoreForTest();
 });
 
@@ -82,4 +80,18 @@ it.live.each([...RIGHT, ...RIGHT_REPEATING_WRONG])(
       expect(yield* recalls(botB)).toContainEqual(lineOf(right));
       expect(yield* recalls(botA)).toContainEqual(lineOf(right));
     }),
+);
+
+it.live("a forgotten two-word command stays forgotten when the owner's correction is saved", () =>
+  Effect.gen(function* () {
+    const { graphiti, memory, recalls } = yield* setup;
+    graphiti.facts.set("nuko-shared", []);
+    const correction = "Don't use Vercel, use Railway.";
+    yield* memory.remember(botA, "Use Vercel.");
+    yield* memory.forget(botA, "Use Vercel.", "The owner said it is wrong.");
+    yield* memory.remember(botA, correction);
+    const after = yield* recalls(botA);
+    expect(after).toContainEqual(lineOf(correction));
+    expect(after).not.toContainEqual(expect.stringMatching(/(?<!Don't )use vercel\./iu));
+  }),
 );

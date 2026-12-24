@@ -815,7 +815,7 @@ const claimOf = (rule: MemoryControlRule) => {
   const { tokens } = claimWords(text);
   const isSentence =
     !mayEndInsideAWord &&
-    tokens.length >= 4 &&
+    tokens.length >= 2 &&
     /[.!?]$/u.test(stripMemoryEnvelope(stripRecallMetaSuffix(text)));
   const claim = { tokens, symbols: symbolTokens(tokens), facts: factsOf(text), isSentence };
   readClaims.set(rule, claim);
