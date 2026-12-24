@@ -841,8 +841,12 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       );
       if (recent.some((entry) => isOwnersOwn(entry) && entry.textTruncated)) return null;
       items.push(...recent);
-      for (const { runId, completedAt } of read.value.recentRuns)
-        turnEnds.set(runId, completedAt === null ? Infinity : Date.parse(completedAt));
+      for (const run of read.value.recentRuns.toSorted((a, b) => b.ordinal - a.ordinal)) {
+        const ended = run.completedAt === null ? Infinity : Date.parse(run.completedAt);
+        const end = Math.max(turnEnds.get(run.runId) ?? 0, ended);
+        for (const runId of [run.runId, run.nukoContinuesRunId ?? run.runId])
+          turnEnds.set(runId, Math.max(turnEnds.get(runId) ?? 0, end));
+      }
       if (earlierPosition == null || recent.length < read.value.items.length) {
         const byRun = Map.groupBy(items, ({ runId }) => runId);
         return items.flatMap((entry) =>
