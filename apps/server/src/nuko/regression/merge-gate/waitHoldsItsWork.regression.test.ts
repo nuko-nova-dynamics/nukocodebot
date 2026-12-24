@@ -113,6 +113,11 @@ it.effect("#413 a refusal that names another pull request can be that one's", ()
     assert.strictEqual((yield* checkAfter([[no, ofTheOther]])).grantStatus, "withheld");
     const unlinked = card("Merge the totals?", "B. No\n> Finish #87 first.");
     assert.strictEqual((yield* checkAfter([[unlinked, ofTheOther]])).grantStatus, "withheld");
+    for (const question of [`Merge ${url}?`, "Merge #88?", "Merge the totals?"]) {
+      const first = card(question, "B. Wait for #87 first");
+      const checked = yield* checkAfter([[first, ofTheOther]]);
+      assert.strictEqual(checked.grantStatus, "withheld", question);
+    }
     const typed = "No, finish #87 first. Don't merge it.";
     assert.strictEqual((yield* checkAfter([[typed, ofTheOther]])).grantStatus, "withheld");
     const unnamed = yield* checkAfter([["Don't merge it yet.", ofTheOther]]);
@@ -142,6 +147,16 @@ it.effect("#413 a card's yes ends a wait only for the pull requests it names", (
       [[card(`Merge ${other}?`, yes).concat("\nAnd show me #88 tomorrow.")], "withheld"],
       [[`> Merge ${other} or ${url}?\n\nYes, merge #87. Show me #88 tomorrow.`], "withheld"],
       [[`> Merge ${other} or ${url}?\n\nYes, merge #88.`], "owner_task"],
+      [[card("Merge acme/web#88 or other/place#88?", "A. Merge other/place#88")], "withheld"],
+      [[card("Merge acme/web#88 or other/place#88?", "A. Merge #88")], "withheld"],
+      [[card("Merge acme/web#88 or other/place#88?", "A. Merge acme/web#88")], "owner_task"],
+      [[card(`Merge ${other} and ${url}?`, yes).concat("\nMerge #87 only.")], "withheld"],
+      [[card(`Merge ${other} and ${url}?`, yes).concat("\nMerge #88 only.")], "owner_task"],
+      [[card(`Merge ${other} and ${url}?`, yes).concat("\nThanks!")], "owner_task"],
+      [[card(`Merge ${other} and ${url}?`, "A. Merge all but #88")], "withheld"],
+      [[card(`Merge everything except ${url}?`, yes)], "withheld"],
+      [[card(`Add screenshots to ${url}?`, "A. Yes, add them")], "withheld"],
+      [[card(`Put ${url} live?`, "A. Yes, tonight")], "owner_task"],
     ] as const;
     const results = yield* Effect.forEach(cases, ([said]) =>
       checkAfter([
@@ -247,5 +262,15 @@ it.effect("#413 the pull request a card was asked about decides before its words
       statuses,
       cases.map(([, , status]) => status),
     );
+  }),
+);
+
+// Regression for #413
+it.effect("#413 a yes that ordered the job stays its order when it says nothing of merging", () =>
+  Effect.gen(function* () {
+    const order = card("Fix the checkout totals?", "A. Yes, fix them");
+    const checked = yield* checkAfter([[order, { means: "nothing" }]]);
+    assert.isTrue(checked.autoMerge);
+    assert.isUndefined(checked.setAside);
   }),
 );

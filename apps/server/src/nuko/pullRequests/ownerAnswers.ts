@@ -85,7 +85,8 @@ export const decideByOwnerAnswers = (
       const { sentAtMs, tappedAtMs, text } = message;
       const refuses = ownerMessageWithholdsMerge(text);
       const isNamed = pullRequestUrls.some((url) => refusalNames(message, url));
-      const isSetAside = means === "nothing" && isNoToSomethingElse(message, pullRequestUrls);
+      const isSetAside =
+        refuses && means === "nothing" && isNoToSomethingElse(message, pullRequestUrls);
       const isKnownElsewhere =
         isSetAside ||
         (means === "otherJob" &&

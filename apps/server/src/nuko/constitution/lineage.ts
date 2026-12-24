@@ -376,22 +376,24 @@ export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
 
 const SERVER_NOTE_RE = /^>\s*Nuko: .*$/gmu;
-const ABOUT_MERGING_RE = new RegExp(
+const NAMES_PULL_REQUEST_RE = /\bPRs?\b|\bpull\s+requests?\b|\/pull\/\d|#\d/iu;
+const MERGE_WORDS_RE = new RegExp(
   [
-    String.raw`\bmerg|\bPRs?\b|\bpull\s+requests?\b|/pull/\d|#\d|\bdeploy|\bpublish|\breleas|\bship|\bproduction\b|\binstall|\blaunch|\broll(?:s|ed|ing)?[\s-]*out\b|\bapp\s+update`,
+    String.raw`\bmerg|\bdeploy|\bpublish|\breleas|\bship|\bproduction\b|\binstall|\blaunch|\broll(?:s|ed|ing)?[\s-]*(?:it\s+|them\s+)?out\b|\bapp\s+update`,
     String.raw`\b(?:go|goes|going|went|is|are|put|puts)\s+(?:\S+\s+){0,4}live\b`,
     String.raw`\bpubli[cq]|\bfusion|\bmezcl|\bdespl[ie]|\blanz|\binstal|\bproducci|\ben\s+vivo\b|\ben\s+l[ií]nea\b`,
   ].join("|"),
   "iu",
 );
 
-export const isPlainNo = (label: string): boolean => /^\s*(?:no|nope|nah|not)\b/iu.test(label);
+export const speaksOfMerging = (text: string): boolean => MERGE_WORDS_RE.test(text);
 
 export const isNoWithoutMergeWords = (text: string): "nowhere" | "in the card" | undefined => {
   const { choices, replyText } = splitCardAnswer(text.trim());
   const isPickOnly = /^[A-F](?:\s*,\s*[A-F])*$/u.test(replyText);
   if (choices.length === 0 || !isPickOnly || choices.some(withholds)) return undefined;
-  return ABOUT_MERGING_RE.test(text.replace(SERVER_NOTE_RE, "")) ? "in the card" : "nowhere";
+  const card = text.replace(SERVER_NOTE_RE, "");
+  return speaksOfMerging(card) || NAMES_PULL_REQUEST_RE.test(card) ? "in the card" : "nowhere";
 };
 
 export const ownerMessageMayAllowMerge = (text: string): boolean =>
