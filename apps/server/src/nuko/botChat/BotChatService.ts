@@ -54,6 +54,7 @@ import {
   parseThreadSegmentFromAttachmentId,
   PENDING_ATTACHMENT_THREAD_SEGMENT,
 } from "../../attachmentStore.ts";
+import { listNoticesNoLongerInReview, type NukoQueuedChiefNotice } from "./chiefNotice.ts";
 import { nukoClip } from "./clip.ts";
 import {
   NUKO_SUBJECT_ANSWER_HOLD_MS,
@@ -63,7 +64,6 @@ import {
   type NukoSubjectCard,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
-import { listNoticesNoLongerInReview, type NukoQueuedChiefNotice } from "./chiefNotice.ts";
 import { withholdIncognitoAnswer } from "./heldCards.ts";
 import { nukoStartingVoice, nukoVoicePath } from "../voice/store.ts";
 import { ownerWords } from "../owner.ts";
