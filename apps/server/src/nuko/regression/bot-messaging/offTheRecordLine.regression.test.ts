@@ -93,6 +93,26 @@ describe("the chat says when a message turns saving off", () => {
     ),
   );
 
+  it.effect("6c1cce9906 the line stays under its message when another one is right behind it", () =>
+    story("off-the-record-two-join")(
+      ...createsBot,
+      starts(ORDINARY),
+      Story.when(Thread.steer(bot, JOINS), Thread.steer(bot, "And is it in stock?")),
+      Story.call(Provider.steerTurn, { threadId: bot }),
+      Story.succeed(Provider.steerTurn),
+      Story.call(Provider.steerTurn, { threadId: bot }),
+      Story.succeed(Provider.steerTurn),
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(chatFromTopToBottom(projection), [
+          ORDINARY,
+          JOINS,
+          line("6:00 PM", "do not log this"),
+          "And is it in stock?",
+        ]),
+      ),
+    ),
+  );
+
   it.effect("6c1cce9906 the line follows a joined message that the Bot reads later", () =>
     Story.make({
       name: "off-the-record-follows",

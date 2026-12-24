@@ -9,6 +9,7 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -25,9 +26,26 @@ export type NukoTellOffTheRecord = (off: {
 const lineOfMessage = (messageId: MessageId) =>
   TurnItemId.make(`turn-item:nuko-off-the-record:${messageId}`);
 
+const itemBelowMessage = Effect.fn("Nuko.itemBelowMessage")(function* (
+  projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
+  threadId: ThreadId,
+  runId: RunId,
+  messageId: MessageId,
+) {
+  const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+    turnItemRunIds: [runId],
+  });
+  const messageItemId = IdAllocator.derive.userTurnItem({ messageId });
+  const at = turnItems.find(({ id }) => id === messageItemId)?.ordinal ?? Infinity;
+  return turnItems
+    .filter(({ id, ordinal }) => ordinal > at && id !== lineOfMessage(messageId))
+    .toSorted((left, right) => left.ordinal - right.ordinal)[0]?.id;
+});
+
 export const nukoOffTheRecordLine =
   (
     eventSink: Pick<EventSinkV2Shape, "write">,
+    projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
     thread: (NukoBotCandidate & { readonly id: ThreadId }) | null,
     run: Pick<OrchestrationV2Run, "id" | "providerInstanceId" | "providerThreadId">,
   ): NukoTellOffTheRecord =>
@@ -37,17 +55,20 @@ export const nukoOffTheRecordLine =
       const now = yield* DateTime.now;
       const threadId = thread.id;
       const runId = message.runId ?? run.id;
+      const itemId = lineOfMessage(message.id);
+      const beforeItemId = yield* itemBelowMessage(projections, threadId, runId, message.id);
       yield* eventSink.write({
+        ...(beforeItemId === undefined ? {} : { moveTurnItemBefore: { itemId, beforeItemId } }),
         events: [
           {
-            id: EventId.make(`event:${lineOfMessage(message.id)}:${DateTime.toEpochMillis(now)}`),
+            id: EventId.make(`event:${itemId}:${DateTime.toEpochMillis(now)}`),
             type: "turn-item.updated",
             threadId,
             runId,
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
             payload: {
-              id: lineOfMessage(message.id),
+              id: itemId,
               threadId,
               runId,
               nodeId: null,

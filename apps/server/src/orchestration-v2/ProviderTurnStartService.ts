@@ -1998,7 +1998,12 @@ export const layer: Layer.Layer<
           isLive: providerSessions.isLive(providerSessionId),
           fullSkillsNote: nukoToolsFullNote,
           noteCommitted: nukoToolsNoteCommitted,
-          tellOffTheRecord: nukoOffTheRecordLine(eventSink, projection.thread, run), // nuko:
+          tellOffTheRecord: nukoOffTheRecordLine(
+            eventSink,
+            projectionStore,
+            projection.thread,
+            run,
+          ), // nuko:
         },
       ); // nuko:
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
