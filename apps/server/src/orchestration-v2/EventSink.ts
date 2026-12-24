@@ -57,6 +57,7 @@ import {
 } from "../nuko/botChain.ts"; // nuko:
 import { nukoBotRoster } from "../nuko/botRoster.ts"; // nuko:
 import { makeNukoReturnSettled } from "../nuko/restingRun.ts"; // nuko:
+import { makeNukoReadWithTheStart } from "../nuko/messagesTogether.ts"; // nuko:
 import { makeNukoRunVisibility } from "../nuko/runVisibility.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
@@ -613,6 +614,8 @@ const layerBase: Layer.Layer<
     });
 
     const nukoReturnSettled = makeNukoReturnSettled(projectionStore);
+    // nuko: "read" commits with the start of the provider's turn, so a crash between never sends twice
+    const nukoReadWithTheStart = makeNukoReadWithTheStart(projectionStore);
     const nukoStampRunVisibility = makeNukoRunVisibility(sql, projectionStore); // nuko:
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
@@ -700,7 +703,8 @@ const layerBase: Layer.Layer<
           ),
         { concurrency: 1 },
       ).pipe(
-        Effect.flatMap((groups) => nukoStampRunVisibility(groups.flat())), // nuko:
+        Effect.flatMap((groups) => nukoReadWithTheStart(groups.flat())), // nuko:
+        Effect.flatMap(nukoStampRunVisibility), // nuko:
         Effect.flatMap(nukoReturnSettled), // nuko:
       );
     };

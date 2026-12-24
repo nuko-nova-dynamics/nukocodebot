@@ -131,9 +131,11 @@ describe("the owner's answer to a card", () => {
       assertAppsShowTheOrder,
       answers(asks, "Finishing."),
       ...expected.map((text) => [Story.turnStarts(asks, text), answers(asks, "Done.")]),
-      Story.projection(asks, ({ runs }) =>
-        assert.isTrue(runs.every((run) => run.status === "completed")),
-      ),
+      Story.projection(asks, ({ runs, messages }) => {
+        const turns = new Map(runs.map((run) => [run.id as string | null, run.status]));
+        for (const { role, runId, text } of messages)
+          if (role === "user") assert.strictEqual(turns.get(runId), "completed", text);
+      }),
     );
 
   it.effect("#271 waits only for what the owner wrote before the first Bot", () =>
@@ -183,9 +185,7 @@ describe("the owner's answer to a card", () => {
         ],
       },
       answered,
-      /TWO/,
-      /THREE/,
-      /ONE/,
+      /TWO.*THREE.*ONE/su,
     ),
   );
 

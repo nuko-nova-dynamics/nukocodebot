@@ -34,6 +34,11 @@ import {
   nukoRunsNextHoweverTheTurnEnds,
   nukoUsageLimitResetMs,
 } from "../nuko/ownerRunsNext.ts"; // nuko:
+import {
+  nukoCameWithTheStart,
+  nukoEventsAlong,
+  nukoMessagesAlong,
+} from "../nuko/messagesTogether.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoBackupMayTake, nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
@@ -4391,6 +4396,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const detachReason = freshContext
         ? FRESH_CONTEXT_DETACH_REASON
         : "Provider or model selection changed.";
+      // nuko: what other threads sent meanwhile begins this turn too. "Send now" names one message.
+      const nukoAlong =
+        options?.queuedRunId === undefined
+          ? yield* nukoMessagesAlong(
+              nukoSql,
+              projection,
+              { run: queuedRun, message: queuedMessage },
+              (run) => queuedRunModelSelection(projection, run),
+            )
+          : [];
       const nukoThread = nukoReport
         ? undefined
         : nukoThreadAfter(projection.thread, queuedRun.modelSelection, nukoPickTime(queuedMessage)); // nuko:
@@ -4538,6 +4553,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: startingRun,
           },
+          ...nukoEventsAlong(
+            projection,
+            { run: startingRun, message: queuedMessage },
+            nukoAlong,
+            now,
+          ), // nuko:
         ],
         [
           ...sessionsToDetach.map((session) => ({
@@ -5003,6 +5024,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         item.type === "user_message" &&
         !nukoRunsNextHoweverTheTurnEnds(projection.thread, message) && // nuko:
+        !nukoCameWithTheStart(item) && // nuko: it only waited in the queue
         (yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
       ) {
         yield* nukoDropPendingSteerCommit(threadId, message.id); // nuko:
@@ -5070,7 +5092,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (left, right) =>
         left.afterRunOrdinal - right.afterRunOrdinal || left.item.ordinal - right.item.ordinal,
     );
-    for (const { run, message, afterRunOrdinal } of placed) {
+    for (const { run, message, afterRunOrdinal, item } of placed) {
       // nuko:
       const followUp = {
         type: "message.dispatch",
@@ -5094,7 +5116,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: message.scheduledTaskId }),
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
-        ...nukoCopyBotTurn(message), // nuko:
+        ...nukoCopyBotTurn(
+          item.type === "user_message" && nukoCameWithTheStart(item)
+            ? { ...message, nukoAnswerBy: item.nukoAnswerBy }
+            : message,
+        ), // nuko: alone again, it is answered as it was before it stood with others
       } as const;
       yield* dispatchWithReceiptEffect(followUp).pipe(
         // Older servers recorded planning failures permanently. Only a confirmed
@@ -9829,12 +9855,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       nukoRunsNextHoweverTheTurnEnds(projection.thread, command); // nuko:
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
+      const nukoNeverDropped =
+        nukoRequeued ||
+        nukoCameWithTheStart(
+          yield* projectionStore
+            .getTurnItem({
+              threadId: command.threadId,
+              itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+            })
+            .pipe(mapDispatchError(command)),
+        ); // nuko: a Stop drops steers, not what only waited in the queue
       const nukoStop =
-        nukoRequeued && source !== undefined
+        nukoNeverDropped && source !== undefined
           ? yield* nukoStopOf(command.threadId, source.id).pipe(mapDispatchError(command))
           : undefined;
-      nukoReplacedByTheOwner = nukoStop !== undefined && nukoIsOwnersNextMessage(nukoStop); // nuko:
-      stoppedFollowUp = nukoRequeued
+      nukoReplacedByTheOwner =
+        nukoRequeued && nukoStop !== undefined && nukoIsOwnersNextMessage(nukoStop); // nuko:
+      stoppedFollowUp = nukoNeverDropped
         ? nukoStop !== undefined && nukoIsOwnersOwnStop(nukoStop) // nuko:
         : source !== undefined && (yield* stopReachedRun(command, command.threadId, source.id));
       if (
@@ -9845,7 +9882,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        (stoppedFollowUp && !launchNotice && !nukoRequeued) // nuko:
+        (stoppedFollowUp && !launchNotice && !nukoNeverDropped) // nuko:
       ) {
         yield* emit(
           events,

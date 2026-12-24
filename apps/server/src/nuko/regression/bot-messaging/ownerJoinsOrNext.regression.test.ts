@@ -51,15 +51,12 @@ const joins = (text: RegExp) => [
   Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
 ];
 const ownerWorks = [ownerSends("Check the deploy"), starts(/Check the deploy/)];
-const twoFromTheOther = [
-  messagesBot(other, bot, "ONE", QUEUE),
-  messagesBot(other, bot, "TWO", QUEUE),
-];
 const oneStarts = [
   ownerWorks,
-  twoFromTheOther,
+  messagesBot(other, bot, "ONE", QUEUE),
   answers(bot, "Checked."),
   Story.call(Provider.startTurn, { threadId: bot, text: /ONE/ }),
+  messagesBot(other, bot, "TWO", QUEUE),
   later,
 ];
 const inTheGapBeforeOne = [oneStarts, ownerSends("And the poster?")];
@@ -190,15 +187,15 @@ describe("what the owner sends to a busy Bot", () => {
     story(
       "queued-by-hand",
       ownerWorks,
-      twoFromTheOther,
+      messagesBot(other, bot, "ONE", QUEUE),
+      messagesBot(other, bot, "TWO", QUEUE),
       ownerQueues("Later the poster"),
+      messagesBot(other, bot, "THREE", QUEUE),
       answers(bot, "Checked."),
-      starts(/ONE/),
-      answers(bot, "One done."),
-      starts(/TWO/),
-      answers(bot, "Two done."),
+      starts(/ONE.*TWO/su),
+      answers(bot, "Both done."),
       starts(/Later the poster/),
-      assertDone("completed", "completed", "completed", "running"),
+      assertDone("completed", "completed", "running", "queued"),
     ),
   );
 
