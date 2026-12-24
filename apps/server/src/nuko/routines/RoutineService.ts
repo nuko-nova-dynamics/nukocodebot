@@ -106,6 +106,7 @@ import {
   stripWebhookData,
 } from "./checklist.ts";
 import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
+import { heartbeatNeedsOwner } from "./heartbeatNeedsOwner.ts";
 import {
   isDreamFallbackStatus,
   nukoDreamFallbackDispatch,
@@ -303,6 +304,7 @@ const wakeText = (input: {
   readonly taskId: string;
   readonly outcome: RoutineRunOutcome;
   readonly heartbeat?: "listOnly" | "now" | undefined;
+  readonly ownerNews?: ReadonlyArray<string> | null | undefined;
   readonly autoPaused?: boolean | undefined;
 }) =>
   [
@@ -329,7 +331,13 @@ const wakeText = (input: {
         ? [
             "",
             renderOwnerText(
-              "This is your heartbeat, and {{owner}} needs to hear this now if it is a failure, a decision that is {{theirs}}, or a result {{they}} asked for. Check that before you tell {{them}}.",
+              [
+                "This is your heartbeat, and {{owner}} needs to hear this now if {{they}} did not hear it yet:",
+                ...(input.ownerNews?.length
+                  ? input.ownerNews
+                  : ["The heartbeat itself failed."]
+                ).map((news) => `- ${news}`),
+              ].join("\n"),
             ),
           ]
         : []),
@@ -1392,7 +1400,30 @@ const make = Effect.gen(function* () {
       }
     }
     const title = shell?.title ?? "A routine";
-    const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
+    const ownerName = nukoOwner().name;
+    const marked = routineNeedsOwnerNow(result.text, ownerName);
+    let ownerNews: ReadonlyArray<string> | null = [];
+    if (owner?.kind === "heartbeat") {
+      if (marked)
+        result = { ...result, text: result.text.trim().split("\n").slice(1).join("\n").trim() };
+      ownerNews = yield* nukoBotRoster(projections).pipe(
+        Effect.flatMap((roster) => {
+          const bot = roster.find((candidate) => candidate.id === owner.botThreadId);
+          return bot === undefined
+            ? Effect.succeed(null)
+            : heartbeatNeedsOwner(sql, {
+                bot,
+                roster,
+                taskId: occurrence.taskId,
+                startedAt: occurrence.startedAt,
+              });
+        }),
+        Effect.orElseSucceed(() => null),
+      );
+      if (ownerNews !== null && ownerNews.length > 0 && result.kind === "nothing")
+        result = { kind: "attention", text: "The heartbeat itself found nothing new." };
+    }
+    const needsOwnerNow = owner?.kind === "heartbeat" ? (ownerNews?.length ?? 0) > 0 : marked;
     const heartbeat =
       owner?.kind !== "heartbeat"
         ? undefined
@@ -1438,6 +1469,7 @@ const make = Effect.gen(function* () {
               taskId: occurrence.taskId,
               outcome: result,
               heartbeat,
+              ownerNews,
             });
     const unclippedAttention = (finalReply ?? "").trim();
     const dedupAttentionSig =
@@ -1462,7 +1494,7 @@ const make = Effect.gen(function* () {
                   ? `Routine ${title} failed`
                   : `Routine ${title} needs attention`,
           listOnly: text !== null && (heartbeat === "listOnly" || owner?.kind === "dream"),
-          needsOwnerNow,
+          needsOwnerNow: ownerNews === null ? null : needsOwnerNow,
           dream: owner?.kind === "dream",
           failureSig,
           autoPauseAt: !isBuiltIn && owner !== null ? ROUTINE_AUTO_PAUSE_FAILURES : null,

@@ -1,0 +1,60 @@
+import {
+  nukoDirectReports,
+  type OrchestrationV2AppThread,
+  type ScheduledTaskId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+import { OPEN_WORK_BY_OWNER } from "../openWork/openWorkStore.ts";
+
+export const heartbeatNeedsOwner = Effect.fn("Heartbeat.needsOwner")(function* (
+  sql: SqlClient.SqlClient,
+  heartbeat: {
+    readonly bot: OrchestrationV2AppThread;
+    readonly roster: ReadonlyArray<OrchestrationV2AppThread>;
+    readonly taskId: ScheduledTaskId;
+    readonly startedAt: string;
+  },
+) {
+  const { bot, roster, taskId, startedAt } = heartbeat;
+  const reports = yield* sql<{ readonly at: string | null }>`
+    SELECT max(settled_at) AS at FROM nuko_routine_runs
+    WHERE task_id = ${taskId} AND state = 'settled' AND started_at < ${startedAt}
+      AND (needs_owner_now = 1 OR (needs_owner_now = 0 AND result_kind = 'attention'))
+  `;
+  const since = reports[0]?.at ?? "";
+  const owed = yield* sql<{ readonly threadId: string }>`
+    SELECT thread_id AS threadId FROM nuko_open_work
+    WHERE bot_thread_id = ${bot.id} AND environment_id = ''
+      AND state IN ('running', 'needsInput', 'ended')
+  `;
+  const owedHere = new Set<string>(owed.map((item) => item.threadId));
+  const directReports = nukoDirectReports(bot, roster);
+  const area = roster.filter(
+    (other) => other.id === bot.id || owedHere.has(other.id) || directReports.includes(other),
+  );
+  const waiting = yield* sql<{ readonly threadId: string }>`
+    SELECT DISTINCT thread_id AS threadId FROM orchestration_v2_projection_runtime_requests
+    WHERE status = 'pending' AND created_at > ${since}
+      AND ${sql.in(
+        "thread_id",
+        area.map((other) => other.id),
+      )}
+      AND NOT EXISTS (
+        SELECT 1 FROM nuko_bot_questions AS card
+        WHERE card.status = 'open' AND json_extract(card.source_json, '$.threadId') = thread_id
+      )
+  `;
+  const failed = yield* sql<{ readonly title: string }>`
+    SELECT title FROM nuko_open_work
+    WHERE bot_thread_id = ${bot.id} AND by_owner = ${OPEN_WORK_BY_OWNER}
+      AND state = 'ended' AND outcome = 'failed' AND ended_at > ${since}
+  `;
+  return [
+    ...area
+      .filter((other) => waiting.some(({ threadId }) => threadId === other.id))
+      .map(({ title }) => `"${title}" waits for {{their}} answer, and no open card shows it.`),
+    ...failed.map(({ title }) => `"${title}", which {{they}} asked for, failed.`),
+  ];
+});

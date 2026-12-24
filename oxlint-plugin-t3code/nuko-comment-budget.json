@@ -595,7 +595,7 @@
   "apps/server/src/nuko/routines/dreamFallback.test.ts": 4,
   "apps/server/src/nuko/routines/dreamFallback.ts": 6,
   "apps/server/src/nuko/routines/handlers.ts": 10,
-  "apps/server/src/nuko/routines/heartbeat.test.ts": 11,
+  "apps/server/src/nuko/routines/heartbeat.test.ts": 8,
   "apps/server/src/nuko/routines/heartbeat.testkit.ts": 1,
   "apps/server/src/nuko/routines/heartbeat.ts": 53,
   "apps/server/src/nuko/routines/heartbeatCaller.ts": 3,

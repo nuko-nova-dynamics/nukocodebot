@@ -842,7 +842,7 @@ export const settleOccurrence = (
     /** Marks a nightly dream wake with a durable server-attested prefix. */
     readonly dream?: boolean;
     /** The result's first line is a needs-now marker for the owner; shown as "Needs you". */
-    readonly needsOwnerNow?: boolean;
+    readonly needsOwnerNow?: boolean | null;
     /** Normalized failure signature for countable failures; null for non-failures/interruptions. */
     readonly failureSig?: string | null;
     /** Auto-pause threshold for custom routines; null/undefined for built-in routines. */
@@ -907,7 +907,7 @@ export const settleOccurrence = (
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
             failure_sig = ${failureSig},
-            needs_owner_now = ${result.needsOwnerNow === true ? 1 : 0},
+            needs_owner_now = ${result.needsOwnerNow === null ? null : result.needsOwnerNow === true ? 1 : 0},
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
             handled_at = NULL,
