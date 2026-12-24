@@ -40,6 +40,8 @@ export const makeMailSightLook = Effect.gen(function* () {
       Effect.map((mailboxes) => ({ mailboxes })),
       Effect.catch((error) => Effect.succeed({ failed: error.message })),
     );
+    if ("mailboxes" in reading && reading.mailboxes.length === 0)
+      return yield* forgetMailSight(sql);
     const change = judgeMailSight(
       yield* readMailSight(sql),
       reading,

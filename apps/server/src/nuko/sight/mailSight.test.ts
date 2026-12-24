@@ -486,6 +486,15 @@ it.effect("leaves a mailbox out once the owner removes it from Behest", () => {
       test.behest.mailboxes = [test.work, test.home];
       yield* server.pass(3 * 60);
       assert.strictEqual(test.posts().length, 1);
+      test.refuse(test.work);
+      yield* server.pass(5);
+      test.behest.mailboxes = [];
+      yield* server.pass(5);
+      assert.strictEqual(
+        (yield* test.runRoutine(check, "NOTHING TO REPORT")).result.kind,
+        "nothing",
+      );
+      assert.strictEqual(test.posts().length, 1);
     }),
   );
 });
