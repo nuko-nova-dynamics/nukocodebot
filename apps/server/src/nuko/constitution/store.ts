@@ -61,8 +61,6 @@ export interface ConstitutionStoreOptions {
 }
 
 export interface PreferenceDifference {
-  readonly botSaved: number;
-  readonly gone: number;
   readonly retired: number;
   readonly unreadable: boolean;
 }
@@ -425,21 +423,10 @@ function makeInternalConstitutionStore(
   };
 
   const comparePreferences = (botThreadId: ThreadId): PreferenceDifference => {
-    const keys = (text: string) => [
-      ...new Set(preferenceTextLines(text).filter(carriesText).map(ruleKey)),
-    ];
     const file = readDiskPreferences(botThreadId);
-    if (file === null) return { botSaved: 0, gone: 0, retired: 0, unreadable: true };
-    const attested = attestedPreferences.get(botThreadId) ?? "";
-    const approved = keys(attested).filter((rule) => !isTombstonedRule(rule));
-    const current = keys(file);
-    const live = current.filter((rule) => !isTombstonedRule(rule));
-    return {
-      botSaved: live.filter((rule) => !approved.includes(rule)).length,
-      gone: approved.filter((rule) => !live.includes(rule)).length,
-      retired: current.length - live.length,
-      unreadable: false,
-    };
+    if (file === null) return { retired: 0, unreadable: true };
+    const keys = [...new Set(preferenceTextLines(file).filter(carriesText).map(ruleKey))];
+    return { retired: keys.filter((rule) => isTombstonedRule(rule)).length, unreadable: false };
   };
 
   const listActiveSharedRules = (): ReadonlyArray<LineageRuleEntry> =>

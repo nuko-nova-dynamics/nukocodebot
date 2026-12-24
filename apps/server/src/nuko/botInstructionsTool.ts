@@ -62,7 +62,7 @@ const Parameters = Schema.Struct({
   text: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(BOT_FILE_MAX_CHARS)).annotate({
       description:
-        "rewrite, propose: the whole new instructions in {{owner's}} terms, every line you keep included. To change some lines, send edits instead.",
+        "rewrite, propose: the whole new instructions as short rules, every line you keep included. To change some lines, send edits instead.",
     }),
   ),
   replaceAll: Schema.optional(

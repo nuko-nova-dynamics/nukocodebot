@@ -106,7 +106,6 @@ describe("Bot rules in the session channel", () => {
         const { store, file } = yield* start(unsaid);
         expect(yield* rulesShown(store)).toBe("- [Bot-saved] Sort the mail.");
         expect(yield* sql`SELECT * FROM nuko_attested_preferences`).toEqual([]);
-        expect(store.comparePreferences(botId).botSaved).toBe(1);
 
         const base = file.text;
         file.text += "- File the receipts.\n";
