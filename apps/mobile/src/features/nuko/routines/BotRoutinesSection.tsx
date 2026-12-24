@@ -248,6 +248,7 @@ const SCROLL_MARGIN = 96;
 const RUN_DOT_CLASS: Record<RoutineRunStatus, string> = {
   running: "bg-primary",
   nothing: "bg-foreground-tertiary",
+  blind: "bg-foreground-muted",
   reported: "bg-foreground-muted",
   needsYou: "bg-warning",
   failed: "bg-foreground-muted",
