@@ -36,16 +36,23 @@ export const isKeptCommand = (taskId: string) =>
 export const hasKeptCommand = (threadId: ThreadId) =>
   keptCommands.running().some((kept) => kept.threadId === threadId);
 
-const STOPS = new Set(["run.interrupt", "thread.stop", "thread.background-work.settle"]);
-const CLOSES = new Set(["thread.settle", "thread.archive", "thread.delete"]);
+const STOPS = new Set(["run.interrupt", "thread.stop"]);
+const STOPS_IF_IT_CHANGED_SOMETHING = new Set([
+  "thread.background-work.settle",
+  "thread.settle",
+  "thread.archive",
+  "thread.delete",
+]);
 
 export const nukoStopKeptCommands = (
   command: { readonly type: string; readonly threadId?: ThreadId; readonly subagent?: unknown },
   result: { readonly replayed?: true; readonly storedEvents: ReadonlyArray<unknown> },
 ) => {
   const endsItsWork =
-    (STOPS.has(command.type) && command.subagent === undefined) ||
-    (CLOSES.has(command.type) && result.storedEvents.length > 0);
+    STOPS.has(command.type) ||
+    (STOPS_IF_IT_CHANGED_SOMETHING.has(command.type) &&
+      command.subagent === undefined &&
+      result.storedEvents.length > 0);
   if (!endsItsWork || result.replayed === true) return;
   for (const kept of keptCommands.running())
     if (kept.threadId === command.threadId) keptCommands.add({ ...kept, stopping: true });

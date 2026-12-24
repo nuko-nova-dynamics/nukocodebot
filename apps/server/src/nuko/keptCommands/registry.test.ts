@@ -27,6 +27,11 @@ it("only what ends the thread's own work stops its kept commands", () => {
   assert.isFalse(
     stops({ type: "thread.background-work.settle", threadId, subagent: { id: "one" } }, happened),
   );
+  assert.isTrue(stops({ type: "thread.background-work.settle", threadId }, happened));
+  assert.isFalse(
+    stops({ type: "thread.background-work.settle", threadId }, { storedEvents: [] }),
+    "a newer turn runs, so the late settle changed nothing",
+  );
   assert.isFalse(stops({ type: "message.dispatch", threadId }, happened));
   assert.isFalse(stops({ type: "thread.stop", threadId: ThreadId.make("other") }, happened));
   keptCommands.clear();
