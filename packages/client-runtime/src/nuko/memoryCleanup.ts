@@ -15,6 +15,7 @@ export function createMemoryCleanupEnvironmentAtoms<R, E>(
       label: "environment-data:nuko:memory-cleanup:log",
       tag: NUKO_RSI_WS_METHODS.memoryCleanupLog,
       staleTimeMs: 15_000,
+      refreshIntervalMs: 5 * 60_000,
     }),
     undo: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:memory-cleanup:undo",

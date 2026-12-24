@@ -20,7 +20,7 @@ import { memoryCleanupEnvironment } from "./state";
 const SHOWN_AT_FIRST = 4;
 
 type UndoResult = NukoRsiUndoMemoryCleanupResult["result"];
-type Undo = (entryId: string) => Promise<UndoResult | null>;
+type Undo = (entryId: string) => Promise<UndoResult>;
 
 function RemovedLine(props: { entry: NukoRsiMemoryCleanupEntry; canUndo: boolean; undo: Undo }) {
   const gt = useGT();
@@ -149,7 +149,7 @@ export function NukoRemovedMemorySection(props: { threadRef: ScopedThreadRef }) 
       undo={async (entryId) => {
         const answer = await undo({ environmentId, input: { entryId } });
         log.refresh();
-        return answer._tag === "Success" ? answer.value.result : null;
+        return answer._tag === "Success" ? answer.value.result : "unavailable";
       }}
     />
   );

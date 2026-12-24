@@ -469,7 +469,6 @@ export const listCleanupEntries = (sql: SqlClient.SqlClient, nightKey: string) =
   `.pipe(Effect.map((rows) => rows.map(entryFromRow)));
 
 const RECENT_DAYS = 14;
-const RECENT_MAX = 100;
 
 export const listRecentCleanupEntries = Effect.fn("NightlyCleanup.listRecent")(function* (
   sql: SqlClient.SqlClient,
@@ -480,7 +479,7 @@ export const listRecentCleanupEntries = Effect.fn("NightlyCleanup.listRecent")(f
     SELECT * FROM nuko_memory_cleanup_entries
     WHERE status IN ('removed', 'restored') AND removed_at >= ${since}
       AND (memory = 'shared' OR bot_thread_id = ${botThreadId})
-    ORDER BY removed_at DESC, id LIMIT ${RECENT_MAX}
+    ORDER BY removed_at DESC, id
   `;
   return rows.map(entryFromRow);
 });

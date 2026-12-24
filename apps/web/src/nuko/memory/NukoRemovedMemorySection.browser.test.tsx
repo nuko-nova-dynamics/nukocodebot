@@ -27,7 +27,7 @@ it("puts a removed line back, and says when to try again while memory is being c
     <NukoRemovedMemory
       entries={[freeze]}
       canUndo
-      undo={async (entryId) => answers[asked.push(entryId) - 1] ?? null}
+      undo={async (entryId) => answers[asked.push(entryId) - 1] ?? "unavailable"}
     />,
   );
   await expect.element(screen.getByText("Past its end date", { exact: false })).toBeVisible();
