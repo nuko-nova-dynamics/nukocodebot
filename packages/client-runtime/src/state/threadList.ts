@@ -188,7 +188,7 @@ export type PartitionableThread = Pick<
   | "pinnedAt"
   | "projectId"
   | "remoteWorking"
-  | "waitingForBot"
+  | "waitingForBot" // nuko:
   | "runtime"
   | "settledAt"
   | "settledOverride"

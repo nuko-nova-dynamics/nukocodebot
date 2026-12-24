@@ -756,7 +756,7 @@ export function resolveThreadStatusPresentation(
       }
     : input.status === "waiting"
       ? {
-          label:
+          label: // nuko:
             input.bot === undefined
               ? gt({ context: "thread status" })`Waiting`
               : gt({ context: "thread status" })`Waiting for ${{ bot: input.bot }}`,
@@ -847,7 +847,7 @@ export function resolveSidebarThreadStatus(
       : resolveThreadStatusPresentation(gt, {
           status,
           goal: thread.goal?.status === "active",
-          bot: thread.waitingForBot,
+          bot: thread.waitingForBot, // nuko:
           woke: isWoke,
           unread: isUnread,
         });

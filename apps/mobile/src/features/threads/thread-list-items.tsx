@@ -312,6 +312,7 @@ function ThreadListDuration(props: {
 export function threadRowStatusLabel(
   status: ThreadListStatus,
   options: {
+    // nuko:
     readonly goalActive: boolean;
     readonly unread: boolean;
     readonly bot?: string | undefined;
@@ -1611,7 +1612,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const syncing = !props.preview && liveSyncing;
   const statusEntry = threadRowStatusLabel(status, {
     goalActive: thread.goal?.status === "active",
-    bot: thread.waitingForBot,
+    bot: thread.waitingForBot, // nuko:
     // A completion read from rows that are still checking in can be old news.
     unread: isUnread && !syncing,
   });

@@ -377,7 +377,7 @@ function sameQuietThreadShell(
     previous.connectionPhase === next.connectionPhase &&
     previous.pendingSubagentRequest === next.pendingSubagentRequest &&
     previous.remoteWorking === next.remoteWorking &&
-    previous.waitingForBot === next.waitingForBot &&
+    previous.waitingForBot === next.waitingForBot && // nuko:
     sameQuietThread(previous.source, next.source, threadRuntimeIsActive(next.runtime))
   );
 }
@@ -945,7 +945,7 @@ export function createEnvironmentThreadShellAtoms(input: {
             get(pendingSubagentRequestsAtom(ref.environmentId)),
             get(input.connectionPhaseAtom(ref.environmentId)),
             get(remoteWorkAtom),
-            get(botsOwingAtom),
+            get(botsOwingAtom), // nuko:
           );
     }).pipe(Atom.withLabel(`environment-thread-shell:${key}`));
   });
@@ -1113,7 +1113,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     return Atom.make((get) => {
       const next: EnvironmentThreadShell[] = [];
       const remote = get(remoteWorkAtom);
-      const botsOwing = get(botsOwingAtom);
+      const botsOwing = get(botsOwingAtom); // nuko:
       const seen = new Set<string>();
       for (const projectRef of projectRefs) {
         const refs =
@@ -1134,6 +1134,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           if (thread !== undefined) {
             next.push(
               scopedThread(
+                // nuko:
                 ref.environmentId,
                 thread,
                 subagentRequests,
@@ -1169,7 +1170,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
     const next: EnvironmentThreadShell[] = [];
     const remote = get(remoteWorkAtom);
-    const botsOwing = get(botsOwingAtom);
+    const botsOwing = get(botsOwingAtom); // nuko:
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
@@ -1332,7 +1333,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     const hidden = get(hiddenThreadKeysAtom);
     const liveDestinationCopies = get(movedCopyKeysAtom);
     const remote = get(remoteWorkAtom);
-    const botsOwing = get(botsOwingAtom);
+    const botsOwing = get(botsOwingAtom); // nuko:
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
@@ -1347,6 +1348,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           continue;
         }
         next.push(
+          // nuko:
           scopedThread(environmentId, thread, subagentRequests, connectionPhase, remote, botsOwing),
         );
       }

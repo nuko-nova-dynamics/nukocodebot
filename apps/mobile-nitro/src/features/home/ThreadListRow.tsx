@@ -566,7 +566,7 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
 }
 
 type StatusThread = Parameters<typeof resolveThreadListRowStatus>[0] &
-  Pick<EnvironmentThreadShell, "goal" | "runtime" | "titleRegeneration" | "waitingForBot">;
+  Pick<EnvironmentThreadShell, "goal" | "runtime" | "titleRegeneration" | "waitingForBot">; // nuko:
 
 /** What a card shows of its thread's state; the list row and the Thread rows preview share it. */
 function threadCardStatus(
@@ -591,7 +591,7 @@ function threadCardStatus(
     entry:
       status === "working" && thread.goal?.status === "active"
         ? GOAL_STATUS
-        : status === "waiting" && thread.waitingForBot !== undefined
+        : status === "waiting" && thread.waitingForBot !== undefined // nuko:
           ? {
               ...STATUS_BY_STATUS.waiting!,
               label: msg({
