@@ -7,6 +7,7 @@ import {
   ThreadId,
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -58,15 +59,21 @@ const addThread = (id: ThreadId, payload: object) =>
       )
     `,
   );
-const addRun = (id: string, threadId: ThreadId, status: string, ordinal = 1) =>
-  Effect.flatMap(
-    SqlClient.SqlClient,
-    (sql) => sql`
+const addRun = (id: string, threadId: ThreadId, status: string, ordinal = 1, minute = 0) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => {
+    const at = (offset: number) =>
+      status === "queued"
+        ? null
+        : DateTime.formatIso(DateTime.makeUnsafe(Date.parse(TS) + (minute + offset) * MINUTE));
+    return sql`
       INSERT INTO orchestration_v2_projection_runs (
-        run_id, thread_id, ordinal, provider, status, requested_at, payload_json
-      ) VALUES (${id}, ${threadId}, ${ordinal}, 'claudeAgent', ${status}, ${TS}, '{}')
-    `,
-  );
+        run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
+      ) VALUES (${id}, ${threadId}, ${ordinal}, 'claudeAgent', ${status}, ${TS}, ${at(1)},
+        ${JSON.stringify({ startedAt: at(0) })})
+      ON CONFLICT (run_id) DO UPDATE SET status = excluded.status,
+        completed_at = excluded.completed_at, payload_json = excluded.payload_json
+    `;
+  });
 const addMerge = (threadId: ThreadId, id: string, repository: string) =>
   Effect.flatMap(
     SqlClient.SqlClient,
@@ -276,15 +283,19 @@ it.effect("#190 an answer the Bot asked for wakes it, also when a follow-up turn
     const isIgnored = (run: string) => unwatched.ignores(leader, here, RunId.make(run));
     const told = (run: string) => batches.told(leader, `run:${run}:${leader}`, 1, here);
     yield* unwatched.unwatch(leader, here);
-    for (const ordinal of [1, 2, 3, 4]) yield* addRun(`r${ordinal}`, worker, "completed", ordinal);
+    yield* addRun("asked", worker, "completed", 1, 0);
+    yield* addRun("follow-up", worker, "completed", 2, 2);
+    yield* asks("asked");
+    assert.isFalse(yield* isIgnored("follow-up"));
+    yield* told("follow-up");
 
-    yield* asks("r1");
-    assert.isFalse(yield* isIgnored("r2"));
-    yield* told("r2");
-    yield* asks("r4");
-    assert.isTrue(yield* isIgnored("r3"));
-    yield* told("r3");
-    assert.isFalse(yield* isIgnored("r4"));
+    yield* addRun("asked-again", worker, "queued", 3);
+    yield* asks("asked-again");
+    yield* addRun("went-ahead", worker, "completed", 4, 4);
+    assert.isTrue(yield* isIgnored("went-ahead"));
+    yield* told("went-ahead");
+    yield* addRun("asked-again", worker, "completed", 3, 6);
+    assert.isFalse(yield* isIgnored("asked-again"));
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

@@ -17,6 +17,11 @@ export const ensureUnwatchedWorkers = (sql: SqlClient) => sql`
   )
 `;
 
+const askedAt = (sql: SqlClient) => sql`COALESCE(
+  json_extract(asked.payload_json, '$.startedAt'),
+  CASE WHEN asked.status <> 'queued' THEN asked.requested_at END
+)`;
+
 export const makeUnwatchedWorkers = (sql: SqlClient) => {
   const row = (botThreadId: ThreadId, worker: Worker) => sql`
     bot_thread_id = ${botThreadId} AND environment_id = ${worker.environmentId}
@@ -51,13 +56,13 @@ export const makeUnwatchedWorkers = (sql: SqlClient) => {
           JOIN orchestration_v2_projection_runs AS ended ON ended.run_id = ${runId}
           WHERE message.thread_id = ${worker.threadId} AND message.role = 'user'
             AND json_extract(message.payload_json, '$.senderThreadId') = ${botThreadId}
-            AND asked.ordinal <= ended.ordinal
-            AND asked.ordinal > COALESCE((
-              SELECT max(told.ordinal) FROM orchestration_v2_projection_runs AS told
+            AND ${askedAt(sql)} <= COALESCE(ended.completed_at, '9999')
+            AND ${askedAt(sql)} >= COALESCE((
+              SELECT max(told.completed_at) FROM orchestration_v2_projection_runs AS told
               JOIN nuko_bot_wakes AS wake
                 ON wake.wake_key = 'run:' || told.run_id || ':' || ${botThreadId}
               WHERE told.thread_id = ${worker.threadId}
-            ), 0)
+            ), '')
         ) AS owes
         FROM nuko_unwatched_workers WHERE ${row(botThreadId, worker)}
       `;
