@@ -124,12 +124,12 @@ const outageWorld = () => {
     id: ScheduledTaskId,
     reply: string,
     call?: unknown,
-    meanwhile: Effect.Effect<unknown, unknown> = Effect.void,
+    meanwhile: Effect.Effect<unknown> = Effect.void,
   ) {
     const { routines, scheduled } = yield* services;
     yield* TestClock.adjust("1 second");
     yield* scheduled.runNow({ id });
-    yield* Effect.orDie(meanwhile);
+    yield* meanwhile;
     const worker = world.launched.at(-1)!.threadId!;
     const run = world.finishRun(worker, "completed", reply);
     if (call !== undefined)
@@ -399,7 +399,9 @@ it.effect("files a quiet run as blind only when a mailbox it checks could not be
         other,
         "NOTHING TO REPORT",
         undefined,
-        sql`UPDATE scheduled_tasks SET prompt = 'Check mbx_work-1.' WHERE task_id = ${other}`,
+        sql`UPDATE scheduled_tasks SET prompt = 'Check mbx_work-1.' WHERE task_id = ${other}`.pipe(
+          Effect.orDie,
+        ),
       );
       assert.strictEqual(editedMeanwhile.result.kind, "nothing");
       const loud = yield* test.runRoutine(byPrompt, "The school wrote about the account.");
@@ -451,7 +453,7 @@ it.effect("ends the brief with what its checks can see, on quiet days too", () =
       );
 
       const team = yield* test.save("Team mail", "Check mbx_home_2 and the team inbox.");
-      yield* test.runRoutine(team, "NOTHING TO REPORT", { mailbox: "mbx_work-1" });
+      yield* test.runRoutine(team, "Home has news.", { mailbox: "mbx_work-1" });
       assert.include(yield* line, "2 are blind (Team mail: ");
       yield* sql`UPDATE scheduled_tasks SET prompt = 'Check mbx_home_2.' WHERE task_id = ${team}`;
       assert.include(yield* line, "Checks: 2 can see, 1 is blind (Work mail: ");

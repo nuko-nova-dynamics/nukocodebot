@@ -1425,10 +1425,10 @@ const make = Effect.gen(function* () {
     const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
     const launchPrompt = routinePromptFromRunText(runPromptText);
     const sight =
-      !isBuiltIn && result.kind === "nothing"
+      !isBuiltIn && result.kind !== "failed"
         ? yield* mailSightOf(occurrence, threadId, run.id, launchPrompt)
         : null;
-    if (sight?.kind === "blind") {
+    if (result.kind === "nothing" && sight?.kind === "blind") {
       result = {
         kind: "blind",
         text: `Couldn't see ${sight.blind}.\n\n${result.text}`.trimEnd(),
