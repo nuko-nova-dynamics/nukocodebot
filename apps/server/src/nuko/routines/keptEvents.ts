@@ -5,7 +5,12 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import type { RoutineOwnerRow } from "./routineStore.ts";
-import { activeOccurrences, lastStartedAt, type Occurrence } from "./routineStore.ts";
+import {
+  activeOccurrences,
+  insertOccurrence,
+  lastStartedAt,
+  type Occurrence,
+} from "./routineStore.ts";
 import { webhookEveryMs } from "./routineTriggers.ts";
 
 interface KeptEvent {
@@ -49,11 +54,25 @@ export const keepEvent = Effect.fn("RoutineKeptEvents.keep")(function* (
     readonly receivedAt: string;
   },
 ) {
-  yield* sql`
-    INSERT INTO nuko_routine_kept_events (occurrence_id, task_id, text, received_at)
-    VALUES (${event.occurrenceId}, ${event.taskId}, ${event.text}, ${event.receivedAt})
-    ON CONFLICT (occurrence_id) DO NOTHING
-  `;
+  yield* sql.withTransaction(
+    sql`
+      INSERT INTO nuko_routine_kept_events (occurrence_id, task_id, text, received_at)
+      VALUES (${event.occurrenceId}, ${event.taskId}, ${event.text}, ${event.receivedAt})
+      ON CONFLICT (occurrence_id) DO NOTHING
+    `.pipe(
+      Effect.andThen(
+        insertOccurrence(sql, {
+          occurrenceId: event.occurrenceId,
+          taskId: event.taskId,
+          threadId: null,
+          messageId: null,
+          state: "skipped",
+          startedAt: event.receivedAt,
+          skipReason: "Its event waits for the next run.",
+        }),
+      ),
+    ),
+  );
   const dropped = yield* sql`
     DELETE FROM nuko_routine_kept_events WHERE occurrence_id IN (
       SELECT occurrence_id FROM nuko_routine_kept_events
@@ -67,6 +86,17 @@ export const keepEvent = Effect.fn("RoutineKeptEvents.keep")(function* (
       dropped: dropped.length,
     });
 });
+
+export const decideOccurrence = <A, E>(
+  sql: SqlClient.SqlClient,
+  occurrenceId: string,
+  decided: Effect.Effect<A, E>,
+) =>
+  sql.withTransaction(
+    sql`DELETE FROM nuko_routine_runs WHERE occurrence_id = ${occurrenceId} AND state = 'skipped'`.pipe(
+      Effect.andThen(decided),
+    ),
+  );
 
 export const takeWaitingEvents = Effect.fn("RoutineKeptEvents.take")(function* (
   sql: SqlClient.SqlClient,

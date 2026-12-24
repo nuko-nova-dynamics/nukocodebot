@@ -510,6 +510,7 @@ it.effect("a sender's retry of an event that waits is a duplicate", () => {
       yield* receive("message one");
       yield* finishLast(world);
       yield* receive("message two");
+      yield* TestClock.adjust("5 minutes");
       yield* receive("message two");
       yield* TestClock.adjust("61 minutes");
       assert.lengthOf(world.launched, 2);
@@ -542,7 +543,7 @@ it.effect("a launch the server gave up on leaves its event to one later run", ()
     yield* onServer(world, TestClock.adjust("1 minute"));
     assert.lengthOf(world.launched, 2);
     assert.include(textOf(world, 1), "message one");
-    yield* Effect.flip(launch({ ...cut, commandId: cut.commandId }));
+    yield* Effect.flip(launch(cut));
     yield* onServer(world, TestClock.adjust("20 minutes"));
     assert.lengthOf(world.launched, 2);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));

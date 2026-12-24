@@ -121,6 +121,7 @@ import {
 import { nukoReadVoice } from "../voice/store.ts";
 import { isRenderedForKnownOwner, renderOwnerText } from "../owner.ts";
 import {
+  decideOccurrence,
   isRunForWaitingEvents,
   keepEvent,
   stillRunning,
@@ -428,15 +429,19 @@ export const routineLaunches = Layer.effect(
       startedAt: string,
       reason: string,
     ) {
-      yield* insertOccurrence(sql, {
-        occurrenceId: input.commandId,
-        taskId: owner.taskId,
-        threadId: null,
-        messageId: null,
-        state: "skipped",
-        startedAt,
-        skipReason: reason,
-      });
+      yield* decideOccurrence(
+        sql,
+        input.commandId,
+        insertOccurrence(sql, {
+          occurrenceId: input.commandId,
+          taskId: owner.taskId,
+          threadId: null,
+          messageId: null,
+          state: "skipped",
+          startedAt,
+          skipReason: reason,
+        }),
+      );
       yield* PubSub.publish(events.changed, undefined);
       return yield* refused(input, reason);
     });
@@ -1062,11 +1067,13 @@ export const routineLaunches = Layer.effect(
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
         memoryTools: owner.memoryTools && !brief && !voice && owner.kind !== "dream",
       });
-      yield* kept
-        ? sql.withTransaction(
-            claimed.pipe(Effect.andThen(takeWaitingEvents(sql, taskId, input.commandId))),
-          )
-        : claimed;
+      yield* decideOccurrence(
+        sql,
+        input.commandId,
+        kept
+          ? claimed.pipe(Effect.andThen(takeWaitingEvents(sql, taskId, input.commandId)))
+          : claimed,
+      );
       yield* PubSub.publish(events.changed, undefined);
       return yield* routine(
         threadId,
