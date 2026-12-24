@@ -736,6 +736,7 @@ it.effect("counts a run handled once the Bot finishes the turn its wake started"
       assert.isFalse(yield* handled);
 
       const wake = world.messages.get(botId)!.at(-1)!;
+      assert.include(wake.text, `t3_thread_organize (action settle, threadId ${runThread})`);
       const botRun = {
         id: RunId.make("run:bot:1"),
         ordinal: 1,
