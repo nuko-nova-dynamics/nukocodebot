@@ -91,11 +91,13 @@ jobs:
           git fetch -q --depth=1 --filter=blob:none https://github.com/pingdotgg/t3code.git main:refs/upstream/main
           node scripts/nuko/upstream-guard.ts --base "$BASE_REF" --upstream refs/upstream/main
 
-      - name: Format, lint, type check and tests of the changed packages
+      # ci.yml tests every package it says a change affects, and its `Check` fails with them. The
+      # tests of any other package, or of none, run here.
+      - name: Format, lint, type check and the tests ci.yml leaves out
         env:
           NUKO_PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: origin/${{ github.base_ref }}
-        run: vp run check:changed "$BASE_REF" --compact
+        run: vp run check:changed "$BASE_REF" --compact --skip-ci-tests
 
   regression-suite:
     name: nuko/regression-suite

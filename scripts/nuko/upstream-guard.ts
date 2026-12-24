@@ -169,6 +169,21 @@ export function findViolations(
 export const formatViolation = (violation: Violation) =>
   `  ${violation.file}${violation.line === undefined ? "" : `:${violation.line}`} ${MESSAGES[violation.kind]}`;
 
+export const patchesByHeader = (diff: string) =>
+  new Map(
+    `\n${diff}`
+      .split("\ndiff --git ")
+      .slice(1)
+      .map((section) => `diff --git ${section.replace(/\n?$/u, "\n")}`)
+      .reduce<Array<[string, string]>>((patches, section) => {
+        const header = section.slice(0, section.indexOf("\n"));
+        const last = patches.at(-1);
+        if (last?.[0] === header) last[1] += section;
+        else patches.push([header, section]);
+        return patches;
+      }, []),
+  );
+
 const git = (args: ReadonlyArray<string>) => {
   const result = NodeChildProcess.spawnSync("git", ["-c", "core.quotePath=false", ...args], {
     encoding: "utf8",
@@ -196,6 +211,7 @@ function main(argv: ReadonlyArray<string>) {
   const upstreamPaths = new Set(
     git(["ls-tree", "-r", "-z", "--name-only", upstream]).split("\0").filter(Boolean),
   );
+  const patches = patchesByHeader(git(["diff", "-U3", "--no-renames", mergeBase, "HEAD"]));
   const changed = git(["diff", "--name-status", "--no-renames", "-z", mergeBase, "HEAD"])
     .split("\0")
     .filter(Boolean)
@@ -205,7 +221,8 @@ function main(argv: ReadonlyArray<string>) {
         const patch =
           status === "D"
             ? ""
-            : git(["diff", "-U3", "--no-renames", mergeBase, "HEAD", "--", entry]);
+            : (patches.get(`diff --git a/${entry} b/${entry}`) ??
+              git(["diff", "-U3", "--no-renames", mergeBase, "HEAD", "--", entry]));
         files.push({ status, path: entry, patch });
       }
       return files;

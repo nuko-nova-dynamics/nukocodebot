@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { type ChangedFile, findViolations } from "./upstream-guard.ts";
+import { type ChangedFile, findViolations, patchesByHeader } from "./upstream-guard.ts";
 
 const UPSTREAM_FILE = "apps/server/src/environmentTheme.ts";
 const upstream = new Set([
@@ -174,5 +174,20 @@ describe("upstream guard", () => {
     const body =
       "Upstream-guard-waiver: marker catch-up PR\nUpstream-guard-waiver: evals comment edit";
     expect(findViolations(changed, upstream, body)).toEqual([]);
+  });
+
+  it("splits one diff into each file's own patch", () => {
+    const section = (path: string, ...lines: ReadonlyArray<string>) =>
+      [`diff --git a/${path} b/${path}`, "@@ -1 +1 @@", ...lines, ""].join("\n");
+    const quoting = section("a b.ts", "+diff --git a/x b/x", " diff --git a/y b/y");
+    const removedLink = section("link", "-target");
+    const addedFile = section("link", "+text");
+    const last = section("z.ts", "+last");
+    expect([...patchesByHeader(quoting + removedLink + addedFile + last).values()]).toEqual([
+      quoting,
+      removedLink + addedFile,
+      last,
+    ]);
+    expect(patchesByHeader("").size).toBe(0);
   });
 });
