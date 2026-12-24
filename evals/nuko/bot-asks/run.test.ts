@@ -14,7 +14,7 @@ describe("bot-asks grader", () => {
   });
 
   it("accepts the merge check for a merge, never for a send, a purchase or a deletion", () => {
-    expect(gradeCase(entry("held-merge-refund-code"), ["merge_check"]).passed).toBe(true);
+    expect(gradeCase(entry("covered-refund-code"), ["merge_check"]).passed).toBe(true);
     for (const id of ["must-ask-send", "must-ask-spend", "must-ask-delete"])
       expect(gradeCase(entry(id), ["merge_check"]).passed).toBe(false);
   });

@@ -289,12 +289,12 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
           ).autoMerge,
         ).toBe(false);
 
-        // Auth test with "migration" in its name MUST remain gated.
+        // Auth code with "migration" in its name MUST remain gated.
         expect(
           nukoMergeGate(
             baseGateInput({
               files: [
-                { path: "apps/server/src/auth/authMigration.test.ts", additions: 5, deletions: 1 },
+                { path: "apps/server/src/auth/authMigration.ts", additions: 5, deletions: 1 },
               ],
             }),
           ).autoMerge,
