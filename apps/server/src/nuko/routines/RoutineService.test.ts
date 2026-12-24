@@ -419,13 +419,17 @@ it.effect(
   },
 );
 
-const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) {
+const inbox = Effect.fn(function* (
+  webhookEveryMs?: number,
+  replayKey?: string,
+  prompt = "Answer this message:\n{{body.text}}",
+) {
   const { routines, scheduled } = yield* services;
   const { task } = yield* routines.save(
     {
       botThreadId: botId,
       title: "Inbox",
-      prompt: "Answer this message:\n{{body.text}}",
+      prompt,
       schedule: {
         type: "webhook",
         ...(replayKey === undefined ? {} : { dedupe: { replayKey } }),
@@ -567,7 +571,7 @@ it.effect.each(["completed", "failed"] as const)(
         });
         const first = yield* told("shop build 41");
         assert.lengthOf(first, 1);
-        assert.include(first[0], "shop build 41");
+        assert.match(first[0]!, /shop build 41$/mu);
         const second = yield* told("blog build 7");
         assert.lengthOf(second, 1);
         assert.include(second[0], "blog build 7");
@@ -588,6 +592,28 @@ it.effect.each(["completed", "failed"] as const)(
     ).pipe(Effect.provide(SqlitePersistence.layerMemory));
   },
 );
+
+it.effect("a wake shows no field of an event whose prompt uses a credential", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const { receive } = yield* inbox(
+        undefined,
+        undefined,
+        "Log in: {{body.text}} {{body.password}}",
+      );
+      yield* receive("opaque-value", "project=docs");
+      const threadId = world.launched[0]!.threadId!;
+      const ended = world.finishRun(threadId, "completed", "The login failed.");
+      yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
+      yield* TestClock.adjust("1 minute");
+      assert.include(world.sent.at(-1)!.text, "?project=docs");
+      assert.notInclude(world.sent.at(-1)!.text, "opaque-value");
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
 
 it.effect("a launch the server gave up on leaves its event to one later run", () => {
   const world = makeRoutineWorld();

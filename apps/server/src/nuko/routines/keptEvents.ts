@@ -31,6 +31,8 @@ const FAILED_LAUNCH_RETRY_MS = 15 * 60_000;
 const EVENTS_NAMED_IN_A_WAKE = 3;
 const EVENT_NAME_MAX_CHARS = 300;
 const EVENT_QUERY_MAX_CHARS = 100;
+const CREDENTIAL_PLACEHOLDER =
+  /\{\{[^{}]*(?:pass|pwd|secret|token|key|auth|cookie|signature|credential)[^{}]*\}\}/iu;
 const EVENTS_KEPT_PER_ROUTINE = 200;
 const EVENTS_TEXT_MAX_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2;
 
@@ -131,6 +133,7 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
     readonly body_bytes: number | null;
     readonly body_truncated: number | null;
     readonly prompt: string | null;
+    readonly template: string | null;
   }>`
     WITH kept AS (
       SELECT occurrence_id, received_at, text FROM nuko_routine_kept_events
@@ -140,7 +143,8 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
       UNION ALL SELECT ${run.id}, ${run.startedAt}, NULL WHERE NOT EXISTS (SELECT 1 FROM kept)
     )
     SELECT event.occurrence_id, event.received_at, log.query, log.body, log.body_bytes,
-      log.body_truncated, COALESCE(event.text, log.rendered_prompt) AS prompt
+      log.body_truncated, COALESCE(event.text, log.rendered_prompt) AS prompt,
+      (SELECT prompt FROM scheduled_tasks WHERE task_id = ${run.taskId}) AS template
     FROM event LEFT JOIN scheduled_task_webhook_deliveries log
       ON log.task_id = ${run.taskId}
         AND event.occurrence_id = 'scheduled-task:' || log.task_id || ':webhook:' || log.delivery_id
@@ -152,7 +156,9 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
       : `${event.query}\n${event.body_bytes}\n${event.body}`,
   );
   const named = events.slice(0, EVENTS_NAMED_IN_A_WAKE).map((event) => {
-    const chosen = webhookDataIn(event.prompt ?? "")
+    const chosen = webhookDataIn(
+      CREDENTIAL_PLACEHOLDER.test(event.template ?? "") ? "" : (event.prompt ?? ""),
+    )
       .replaceAll('\\"', '"')
       .replace(/"([\w.-]+)"\s*:/gu, "$1:");
     const query = nukoClip(maskSecretsIn(event.query ?? "").text, EVENT_QUERY_MAX_CHARS);

@@ -214,7 +214,9 @@ export function webhookDataIn(prompt: string): string {
   const match = WEBHOOK_TRAILER.exec(prompt);
   if (match === null) return "";
   const tag = match[1]!;
-  const data = prompt.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "gu"));
+  const data = prompt
+    .slice(0, match.index)
+    .matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "gu"));
   return [...data].map((part) => part[1]).join(" ");
 }
 
