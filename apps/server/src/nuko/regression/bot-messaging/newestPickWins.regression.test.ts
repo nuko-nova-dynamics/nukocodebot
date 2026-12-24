@@ -1,4 +1,4 @@
-import { CommandId, ProviderInstanceId } from "@t3tools/contracts";
+import { ChatImageAttachment, CommandId, MessageId, ProviderInstanceId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
@@ -10,6 +10,13 @@ import { backgroundWorkReports, createsBots } from "./ownerChat.testkit.ts";
 const bot = Thread.ref("bot-guide");
 const model = (name: string, provider = "codex") => ({
   modelSelection: { instanceId: ProviderInstanceId.make(provider), model: name },
+});
+const image = ChatImageAttachment.make({
+  type: "image",
+  id: "footer",
+  name: "footer.png",
+  mimeType: "image/png",
+  sizeBytes: 4,
 });
 const later = Story.advance("1 second");
 
@@ -44,6 +51,11 @@ const assertRunsOn = (run: string, thread = run) =>
       [run, thread],
     ),
   );
+const assertLatestStarted = (run: string) =>
+  Story.projection(bot, ({ runs, thread }) => {
+    assert.equal(runs.findLast(({ status }) => status === "running")?.modelSelection.model, run);
+    assert.equal(thread.modelSelection.model, "newest");
+  });
 const joins = (text: string, name: string) => [
   Story.when(Thread.steer(bot, text, model(name))),
   Story.call(Provider.steerTurn, { threadId: bot }),
@@ -114,6 +126,102 @@ describe("the owner's newest model pick", () => {
     ),
   );
 
+  const twoWait = [
+    Story.when(Thread.queue(bot, "And the footer", model("older"))),
+    later,
+    Story.when(Thread.queue(bot, "And the menu", model("newest"))),
+    later,
+  ];
+
+  it.effect("#292 still wins when it waits too and the owner edits the older message", () =>
+    story(
+      "edited-before-a-newer-one",
+      twoWait,
+      Story.when(Thread.editQueued(bot, 0, { text: "And the imprint", ...model("older") })),
+      ends,
+      Story.turnStarts(bot, /And the imprint/),
+      ends,
+      Story.turnStarts(bot, /And the menu/),
+      assertRunsOn("newest"),
+    ),
+  );
+
+  it.effect("#292 still wins when it waits too and the older message joins the turn", () =>
+    story(
+      "promoted-before-a-newer-one",
+      twoWait,
+      Story.when(Thread.promoteQueued(bot)),
+      Story.call(Provider.steerTurn, { threadId: bot }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
+      ends,
+      Story.turnStarts(bot, /And the menu/),
+      assertRunsOn("newest"),
+    ),
+  );
+
+  it.effect(
+    "#292 stays through a Bot's backup, which a waiting message uses while it lasts",
+    () => {
+      const since = "2026-12-01T00:00:00.000Z";
+      const switchesProvider = [
+        Story.call(Provider.unloadThread, { threadId: bot }),
+        Story.succeed(Provider.unloadThread),
+      ];
+      return story(
+        "backup",
+        Story.when(Thread.queue(bot, "And the footer", model("test-model"))),
+        later,
+        Story.emit(
+          Provider.turnFailed(bot, { message: "Connection lost", class: "transport_error" }),
+        ),
+        Story.perform(
+          "the Bot goes on with its backup",
+          Effect.gen(function* () {
+            const { dispatch, getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+            const { runs } = yield* getThreadProjection(bot);
+            yield* dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("command:backup"),
+              threadId: bot,
+              messageId: MessageId.make("message:backup"),
+              text: "",
+              attachments: [],
+              ...model("backup", "claudeAgent"),
+              nukoOntoBackup: { reason: "provider_down", since },
+              manualContinuationOfRunId: runs[0]!.id,
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+          }),
+        ),
+        switchesProvider,
+        Story.turnStarts(bot, undefined, { model: "backup" }),
+        ends,
+        Story.when(Thread.resumeQueue(bot)),
+        Story.turnStarts(bot, /And the footer/, { model: "backup" }),
+        ends,
+        Story.perform(
+          "the main provider is back",
+          Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
+            dispatch({
+              type: "thread.model-selection.set",
+              commandId: CommandId.make("command:main-again"),
+              threadId: bot,
+              ...model("test-model"),
+              nukoOnBackupSince: since,
+            }),
+          ),
+        ),
+        Story.when(Thread.send(bot, "And the menu")),
+        switchesProvider,
+        Story.turnStarts(bot, /And the menu/, { model: "test-model" }),
+        assertRunsOn("test-model"),
+      );
+    },
+  );
+
   it.effect(
     "#292 is not what a waiting message names when the thread was on that model anyway",
     () =>
@@ -161,7 +269,9 @@ describe("the owner's newest model pick", () => {
   it.effect("#292 takes a waiting message along to another provider after a usage limit", () =>
     story(
       "usage-limit",
-      Story.when(Thread.queue(bot, "And the footer", model("test-model"))),
+      Story.when(
+        Thread.queue(bot, "And the footer", { ...model("test-model"), attachments: [image] }),
+      ),
       Story.emit(
         Provider.turnFailed(bot, {
           message: "You have hit your usage limit.",
@@ -175,7 +285,12 @@ describe("the owner's newest model pick", () => {
       Story.succeed(Provider.unloadThread),
       Story.turnStarts(bot, /Go on here/),
       ends,
-      Story.turnStarts(bot, /And the footer/),
+      Story.call(Provider.startTurn, {
+        threadId: bot,
+        model: "newest",
+        text: /And the footer/,
+        attachments: ["footer.png"],
+      }),
       Story.projection(bot, ({ runs, thread }) => {
         assert.isTrue(runs.slice(1).every((run) => run.modelSelection.model === "newest"));
         assert.equal(thread.modelSelection.model, "newest");
@@ -195,29 +310,44 @@ describe("the owner's newest model pick", () => {
     ),
   );
 
-  it.effect("#292 stays on another provider after such a wake, which runs where its work was", () =>
-    story(
-      "wake-of-another-provider",
-      Story.when(Thread.queue(bot, "And the footer", model("newest", "claudeAgent"))),
-      later,
-      backgroundWorkReports(bot, "Check the deploy", "BUILD_DONE"),
-      ends,
-      Story.call(Provider.unloadThread, { threadId: bot }),
-      Story.succeed(Provider.unloadThread),
-      Story.turnStarts(bot, /And the footer/),
-      ends,
-      Story.call(Provider.unloadThread, { threadId: bot }),
-      Story.succeed(Provider.unloadThread),
-      Story.call(Provider.startTurn, { threadId: bot }),
-      Story.succeed(Provider.startTurn),
-      Story.emit(Provider.turnRunning(bot)),
-      assertRunsOn("test-model", "newest"),
-      ends,
-      Story.when(Thread.send(bot, "Now the menu")),
-      Story.call(Provider.unloadThread, { threadId: bot }),
-      Story.succeed(Provider.unloadThread),
-      Story.turnStarts(bot, /Now the menu/),
-      assertRunsOn("newest"),
-    ),
+  it.effect.each([
+    { kind: "output", delivery: "adapter_buffered" },
+    { kind: "a report", delivery: "message_text" },
+  ] as const)(
+    "#292 stays on another provider after wakes with $kind, which run where the work was",
+    ({ delivery }) => {
+      const wakes = (summary: string) =>
+        backgroundWorkReports(bot, "Check the deploy", summary, "completed", delivery);
+      const runsWhereTheWorkWas = [
+        Story.call(Provider.startTurn, { threadId: bot }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(bot)),
+        assertLatestStarted("test-model"),
+      ];
+      const switchesProvider = [
+        Story.call(Provider.unloadThread, { threadId: bot }),
+        Story.succeed(Provider.unloadThread),
+      ];
+      return story(
+        `wakes-${delivery}`,
+        Story.when(Thread.queue(bot, "And the footer", model("newest", "claudeAgent"))),
+        later,
+        wakes("BUILD_DONE"),
+        ends,
+        switchesProvider,
+        Story.turnStarts(bot, /And the footer/),
+        ends,
+        switchesProvider,
+        runsWhereTheWorkWas,
+        wakes("TESTS_DONE"),
+        ends,
+        runsWhereTheWorkWas,
+        ends,
+        Story.when(Thread.send(bot, "Now the menu")),
+        switchesProvider,
+        Story.turnStarts(bot, /Now the menu/),
+        assertRunsOn("newest"),
+      );
+    },
   );
 });

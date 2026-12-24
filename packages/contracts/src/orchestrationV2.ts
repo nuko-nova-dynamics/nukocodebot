@@ -1813,7 +1813,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   /** A message that named no model; it runs on the thread's selection at start. */
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
-  nukoKeepsModel: Schema.optional(Schema.Boolean), // nuko: it named the model the thread was on
+  nukoPickedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)), // nuko: when it picked its model, null for no pick
+  nukoWorkedOn: Schema.optional(ModelSelection), // nuko: the model of the turn whose background work it reports
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   ...nukoBotTurnFields, // nuko:
@@ -3389,6 +3390,7 @@ export type OrchestrationV2RuntimeRequestJson = typeof OrchestrationV2RuntimeReq
 export const OrchestrationV2ConversationMessageJson = OrchestrationV2ConversationMessage.mapFields(
   (fields) => ({
     ...fields,
+    nukoPickedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)), // nuko:
     createdAt: Schema.DateTimeUtcFromString,
     updatedAt: Schema.DateTimeUtcFromString,
   }),
@@ -4062,6 +4064,8 @@ export const OrchestrationV2Command = Schema.Union([
     requireOwnerBotThreadId: Schema.optional(ThreadId),
     /** nuko: only the server sets it: this moves the Bot onto its backup model. */
     nukoOntoBackup: Schema.optional(NukoOntoBackup),
+    /** nuko: only the server sets it: the model of the turn whose background work this reports. */
+    nukoWorkedOn: Schema.optional(ModelSelection),
     /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
     nukoAutoBotReply: Schema.optional(Schema.Boolean),
     commandId: CommandId,

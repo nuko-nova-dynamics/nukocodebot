@@ -4,7 +4,6 @@ import {
   type NukoChainConfig,
   type NukoOntoBackup,
   type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -49,14 +48,3 @@ export const nukoOnModel = (
     onto === undefined ? {} : { onBackup: { ...onto, main, backup: modelSelection } };
   return { ...moved, botConfig: { ...botConfig, ...onBackup } as typeof thread.botConfig };
 };
-
-export const nukoFollowsModel = (
-  thread: OrchestrationV2AppThread,
-  run: Pick<OrchestrationV2Run, "providerInstanceId">,
-  message: OrchestrationV2ConversationMessage | undefined,
-) =>
-  message !== undefined &&
-  (message.nukoKeepsModel === true ||
-    (thread.nukoModelPickedAt !== undefined &&
-      DateTime.isGreaterThan(thread.nukoModelPickedAt, message.updatedAt))) &&
-  (message.notification === undefined || run.providerInstanceId === thread.providerInstanceId);

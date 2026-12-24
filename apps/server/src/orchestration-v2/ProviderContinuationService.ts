@@ -22,6 +22,7 @@ import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 import { nukoChatOwnedSources } from "../nuko/nukoChatRunIds.ts";
+import { nukoWorkOrigin } from "../nuko/modelPick.ts"; // nuko:
 import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -322,6 +323,7 @@ export const layer = Layer.effectDiscard(
         const owned = yield* nukoChatOwnedSources(sql, projection.thread, sources); // nuko:
         const { backgroundContinuationOfRunId, backgroundContinuationLaunchItemId } =
           resolveBackgroundContinuationAttribution(owned.sources);
+        const nukoWorkedOn = yield* nukoWorkOrigin(threads, request, owned.sources); // nuko:
         const messageId =
           request.messageId ??
           (yield* ids.allocate.message({
@@ -350,6 +352,7 @@ export const layer = Layer.effectDiscard(
                     : { backgroundContinuationLaunchItemId }),
                   ...(owned.mixedOriginWake ? { nukoMixedOriginWake: true as const } : {}), // nuko:
                 }),
+            ...(nukoWorkedOn === undefined ? {} : { nukoWorkedOn }), // nuko:
             attachments: [],
             dispatchMode: { type: "queue_after_active" },
             createdBy: "agent",
