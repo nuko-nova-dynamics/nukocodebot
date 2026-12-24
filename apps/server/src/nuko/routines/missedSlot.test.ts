@@ -139,9 +139,10 @@ it.effect("a reminder that comes late says when it was due", () => {
 });
 
 it.effect.each([
-  { name: "one-time", schedule: null },
-  { name: "daily", schedule: daily },
-])("a $name routine that cannot start tells its Bot the first time", ({ schedule }) => {
+  { name: "one-time", why: "The database is busy.", schedule: null },
+  { name: "daily", why: "The database is busy.", schedule: daily },
+  { name: "one-time", why: "The routine's Bot could not be read.", schedule: null },
+])("a $name routine that cannot start tells its Bot the first time: $why", ({ schedule, why }) => {
   const world = makeRoutineWorld();
   return Effect.gen(function* () {
     const at = yield* clockTimes;
@@ -151,14 +152,16 @@ it.effect.each([
       Effect.gen(function* () {
         const runAt = DateTime.formatIso(DateTime.makeUnsafe(at(1, "08:00")));
         yield* saved("Call the bank", schedule ?? { type: "once", runAt });
-        world.failLaunches("The database is busy.");
-        yield* TestClock.adjust("61 minutes");
+        yield* TestClock.adjust("59 minutes");
+        if (why.includes("read")) world.failNextBotProjectionRead();
+        else world.failLaunches(why);
+        yield* TestClock.adjust("2 minutes");
         world.failLaunches(null);
         yield* TestClock.adjust("22 hours");
         assert.lengthOf(world.launched, 0);
         assert.lengthOf(world.sent, 1);
         assert.include(world.sent[0]!.text, "Call the bank");
-        assert.include(world.sent[0]!.text, "The database is busy.");
+        assert.include(world.sent[0]!.text, why);
         if (schedule === null) assert.include(world.sent[0]!.text, dueText(at(1, "08:00")));
       }),
     );
@@ -192,11 +195,13 @@ it.effect("a late run is told when startup recovery looks while it is still laun
 });
 
 it.effect.each([
-  { name: "daily", schedule: daily },
-  { name: "one-time", schedule: null },
+  { name: "daily", schedule: daily, back: "08:03" },
+  { name: "daily", schedule: daily, back: "08:30" },
+  { name: "one-time", schedule: null, back: "08:03" },
+  { name: "one-time", schedule: null, back: "08:30" },
 ])(
-  "a $name run cut by a crash before its worker existed runs once when the server is back",
-  ({ schedule }) => {
+  "a $name run cut by a crash before its worker existed runs once: back at $back",
+  ({ schedule, back }) => {
     const world = makeRoutineWorld();
     return Effect.gen(function* () {
       const at = yield* clockTimes;
@@ -211,14 +216,17 @@ it.effect.each([
       );
       release();
       assert.lengthOf(world.launched, 0);
-      yield* TestClock.setTime(at(1, "08:30"));
+      yield* TestClock.setTime(at(1, back));
       yield* serve(
         world,
         Effect.gen(function* () {
           yield* TestClock.adjust("1 hour");
           assert.lengthOf(world.launched, 1);
           yield* reply(world, "The notes are written.");
-          assert.include(world.sent[0]?.text, `was due at ${dueText(at(1, "08:00"))}`);
+          assert.lengthOf(world.sent, 1);
+          if (back === "08:30") {
+            assert.include(world.sent[0]?.text, `was due at ${dueText(at(1, "08:00"))}`);
+          }
         }),
       );
     }).pipe(Effect.provide(SqlitePersistence.layerMemory));
