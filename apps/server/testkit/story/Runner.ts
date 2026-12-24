@@ -62,8 +62,8 @@ export interface StoryOptions extends Pick<
   readonly defaultModel?: ModelSelection;
   readonly settings?: {
     readonly backgroundCompactionEnabled?: boolean;
-    readonly autoResumeLimitedThreads?: boolean; // nuko:
     readonly nukoCoreDecidesBotTurns?: boolean; // nuko:
+    readonly autoResumeLimitedThreads?: boolean; // nuko:
   };
 }
 

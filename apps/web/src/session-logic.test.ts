@@ -1294,11 +1294,14 @@ describe("HTML renders in the timeline", () => {
       input: { message: sentMessage },
       ...(output === undefined ? {} : { output }),
     });
-    const entries = turn(send("completed", { structuredContent: { sentMessage }, content: [] }));
+    const entries = turn(
+      send("completed", { structuredContent: { sentMessage, listOnly: true }, content: [] }), // nuko:
+    );
     expect(entries.find((entry) => entry.kind === "sent-message")).toMatchObject({
       id: "render",
       runId,
       text: sentMessage,
+      listOnly: true, // nuko:
     });
     expect(rowsFor(entries, false)).toEqual(["message", "turn-fold", "sent-message", "message"]);
     expect(turn(send("running")).some((entry) => entry.kind === "sent-message")).toBe(false);

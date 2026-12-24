@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -46,19 +47,25 @@ function waitingOf(
   const open = questions
     .filter((q) => q.status === "open" && q.closed === undefined)
     .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
-  const failed = questions.filter((q) => q.status === "answered" && q.delivery === "failed");
-  const count = open.length + failed.length;
+  const failedCards = questions
+    .filter((q) => q.status === "answered" && q.delivery === "failed")
+    .map(({ questionId, question, answeredAt, createdAt }) => ({
+      questionId,
+      question,
+      answeredAt: answeredAt ?? createdAt,
+    }));
+  const count = open.length + failedCards.length;
   if (count === 0) return [];
   const newest = open[0] ?? null;
   const since = [
     ...open.map((q) => q.createdAt),
-    ...failed.map((q) => q.answeredAt ?? q.createdAt),
+    ...failedCards.map(({ answeredAt }) => answeredAt),
   ].toSorted()[0]!;
   return [
     {
       threadId,
       count,
-      failed: failed.length,
+      failed: failedCards.length,
       since,
       newest:
         newest === null
@@ -68,15 +75,13 @@ function waitingOf(
               question: newest.question,
               createdAt: newest.createdAt,
             },
-      ...(newest === null && failed[0] !== undefined
-        ? { failedCard: { questionId: failed[0].questionId, question: failed[0].question } }
-        : {}),
+      failedCards,
     },
   ];
 }
 
-describe("Nuko sidebar Needs you question dismissal", () => {
-  it("clears an open question card and a failed-delivery card from Needs you without sending a chat message", async () => {
+describe("Nuko sidebar, a Bot that waits on the user", () => {
+  it("leads the list and says what it wants, until its cards are dismissed in its chat", async () => {
     const style = document.createElement("style");
     style.textContent = stylesheet;
     document.head.append(style);
@@ -84,6 +89,12 @@ describe("Nuko sidebar Needs you question dismissal", () => {
     const bot = {
       ...base,
       title: "Acme Ops",
+      botConfig: { enabled: true as const, muteChildren: false },
+    };
+    const quiet = {
+      ...threadWithHistory("bot-needs-nothing", 1),
+      title: "Pinned Press",
+      pinnedAt: DateTime.makeUnsafe("2026-12-01T00:00:00Z"),
       botConfig: { enabled: true as const, muteChildren: false },
     };
     let current: ReadonlyArray<NukoBotQuestion> = [
@@ -125,7 +136,7 @@ describe("Nuko sidebar Needs you question dismissal", () => {
       for (const q of waitingQueues) Queue.offerUnsafe(q, waitingState);
     };
 
-    const env = installFakeEnvironment([bot], { acceptCommands: true });
+    const env = installFakeEnvironment([quiet, bot], { acceptCommands: true });
     const sub = answerRpc(NUKO_BOT_CHAT_WS_METHODS.subscribe, () =>
       Stream.unwrap(
         Effect.gen(function* () {
@@ -180,45 +191,37 @@ describe("Nuko sidebar Needs you question dismissal", () => {
     });
     await page.viewport(1280, 760);
     const router = getRouter(
-      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${bot.id}`] }),
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${quiet.id}`] }),
     );
     await router.load();
     const screen = await render(<AppRoot router={router} />, { router: false });
     try {
-      const needsYou = page.getByRole("region", { name: "Needs you" });
-      await expect.element(needsYou).toBeVisible();
-      await expect
-        .element(needsYou.getByText("Accept the viewer invite to the media channel before Jan 5?"))
-        .toBeVisible();
-
-      // Dismiss the open card right from the sidebar Needs you row.
-      await userEvent.click(
-        needsYou.getByRole("button", { name: "Dismiss question from Acme Ops" }),
-      );
-      await vi.waitFor(() =>
-        expect(dismissals).toEqual([{ threadId: bot.id, questionId: "card-invite" }]),
+      const asks = page.getByRole("button", {
+        name: /Acme Ops.*Accept the viewer invite.*and 1 more/,
+      });
+      await expect.element(asks).toBeVisible();
+      expect(page.getByRole("region", { name: "Needs you" }).query()).toBeNull();
+      const other = page.getByRole("button", { name: /Pinned Press/ }).first();
+      expect(asks.element().getBoundingClientRect().top).toBeLessThan(
+        other.element().getBoundingClientRect().top,
       );
 
-      // Next, the remaining failed-delivery card surfaces under Needs you naming its question and can be dismissed.
-      await expect
-        .element(needsYou.getByText("Answer did not reach it: Retry webhook setup?"))
-        .toBeVisible();
-      await userEvent.click(
-        needsYou.getByRole("button", { name: "Dismiss question from Acme Ops" }),
-      );
-      expect(dismissals).toHaveLength(1);
-      await userEvent.hover(needsYou.getByText("Answer did not reach it: Retry webhook setup?"));
-      await userEvent.click(
-        needsYou.getByRole("button", { name: "Dismiss question from Acme Ops" }),
-      );
-      await vi.waitFor(() =>
-        expect(dismissals).toEqual([
-          { threadId: bot.id, questionId: "card-invite" },
-          { threadId: bot.id, questionId: "card-failed" },
-        ]),
-      );
-
-      await expect.element(needsYou).not.toBeInTheDocument();
+      await userEvent.click(asks);
+      const card = (id: string) =>
+        page.elementLocator(
+          screen.container.querySelector(`[data-nuko-question-card="${id}"]`) ?? document.body,
+        );
+      const dismiss = async (id: string) => {
+        await vi.waitFor(() => expect(card(id).element()).not.toBe(document.body));
+        await userEvent.click(card(id).getByRole("button", { name: /Dismiss/ }));
+        await vi.waitFor(() => expect(dismissals.at(-1)?.questionId).toBe(id));
+      };
+      await dismiss("card-invite");
+      const failed = page.getByRole("button", { name: /Answer did not reach it: Retry webhook/ });
+      await expect.element(failed).toBeVisible();
+      await dismiss("card-failed");
+      await expect.element(failed).not.toBeInTheDocument();
+      await expect.element(page.getByRole("button", { name: /Acme Ops/ }).first()).toBeVisible();
       expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(0);
     } finally {
       await screen[Symbol.asyncDispose]();

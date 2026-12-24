@@ -20,11 +20,11 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import { PullRequestService } from "../../pullRequest/PullRequestService.ts";
 import { nukoClip } from "../botChat/clip.ts";
-import { nukoAttestedTurn, nukoCallerRunFor } from "../botTurnNote.ts";
+import { nukoAttestedTurn, nukoCallerRunFor, nukoOpenAnswersOwnTurn } from "../botTurnNote.ts";
 import { nukoBotCheckBackHandler } from "../checkBacks/tool.ts";
 import { heartbeatMaintenanceView } from "../maintenanceStatus.ts";
 import { nukoBotHistorySearchHandler } from "../memory/historySearch.ts";
-import { isMorningBrief } from "../morningBrief.ts";
+import { isMorningBrief, nukoBriefForBots } from "../morningBrief.ts";
 import { isVoiceCheck } from "../voice/check.ts";
 import { nukoBotKnowledgeHandler, nukoBotRecipeHandler, nukoBotRsiHandler } from "../rsi/tools.ts";
 import { nukoBotRoutineProgramHandler } from "../script/tool.ts";
@@ -93,7 +93,12 @@ const botActor = Effect.fn("RoutineTools.botActor")(function* (botThreadId: Thre
   const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
   const ownerMessageId = turn?.ownerMessageId ?? null;
   return ownerMessageId === null
-    ? { kind: "bot" as const }
+    ? {
+        kind: "bot" as const,
+        answerCountsNext: nukoOpenAnswersOwnTurn(threads, botThreadId, run).pipe(
+          Effect.provideContext(yield* Effect.context<never>()),
+        ),
+      }
     : { kind: "bot" as const, ownerMessageId };
 });
 
@@ -116,6 +121,9 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (
   const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const watchers = yield* WatcherService.WatcherService;
   const { task } = routine;
+  const brief = yield* isMorningBrief(yield* SqlClient.SqlClient, task.id).pipe(
+    Effect.orElseSucceed(() => true),
+  );
   const watcher = (yield* watchers.list().pipe(Effect.orElseSucceed(() => []))).find(
     (candidate) => candidate.taskId === task.id,
   );
@@ -128,8 +136,11 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (
     projectId: (yield* folders.isScratchProject(task.projectId)) ? null : task.projectId,
     nextRunAt: task.nextRunAt,
     lastRunAt: task.lastRunAt,
-    lastRunStatus: task.lastRunStatus,
-    lastResult: routine.lastResult,
+    lastRunStatus: routine.recentRuns?.[0]?.state === "skipped" ? "skipped" : task.lastRunStatus,
+    lastResult:
+      brief && routine.lastResult !== null
+        ? nukoBriefForBots(routine.lastResult)
+        : routine.lastResult,
     waitingForUser: routine.pendingChange !== null,
     memoryTools: routine.memoryTools ?? false,
     pauseWhenAway: routine.pauseWhenAway ?? false,

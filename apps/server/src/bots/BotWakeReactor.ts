@@ -129,11 +129,7 @@ const make = Effect.gen(function* () {
   const nukoQuestions = yield* Effect.serviceOption(NukoQuestionDelivery);
 
   // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
-  const nukoBackup = yield* makeNukoBackupModel(
-    projections,
-    engine.dispatch,
-    engine.nukoBackupDecided,
-  );
+  const nukoBackup = yield* makeNukoBackupModel(projections, engine);
   const nukoSafetyStops = makeNukoSafetyStopTeller({ projections, threads: threadManagement, sql });
   // nuko: wakes watching Bots once when a local worker's active run goes quiet.
   const nukoWorkerStall = makeLocalWorkerStallWatcher({

@@ -2,6 +2,7 @@ import {
   CommandId,
   nukoIsBot,
   NukoBotChatError,
+  type MessageId,
   type NukoBotDraft,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
@@ -38,6 +39,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
@@ -47,6 +49,7 @@ import {
   nukoDraftReplyMessageId,
   nukoQuestionAnswerMessageId,
 } from "./answerMessage.ts";
+import type { NukoQueuedChiefNotice } from "./chiefNotice.ts";
 import { earlierAnswersText } from "./earlierAnswers.ts";
 import {
   NukoAskSourceHolder,
@@ -61,9 +64,11 @@ import {
   nukoAnswerTaken,
   nukoIsSteer,
   nukoRunPromptFate,
+  nukoRunPromptTaker,
 } from "./answerTaken.ts";
 import { nukoStopRequestedSince } from "./stopHeld.ts";
 import {
+  NUKO_CHIEF_REVIEW_UNREAD_MS,
   NukoBotChat,
   type NukoStoredQuestion,
   nukoQuestionHoldsSecret,
@@ -71,7 +76,7 @@ import {
 } from "./BotChatService.ts";
 import type { QuestionMailRecord, QuestionMailState } from "./store.ts";
 import { NukoDraftMail, type NukoDraftMailPort, type NukoMailStep } from "../behest/draftMail.ts";
-import { ownerWords } from "../owner.ts";
+import { ownerWords, renderOwnerText } from "../owner.ts";
 import { parseRsiCardSourceKey, type RsiCardKind } from "../rsi/approvalCards.ts";
 import { RsiService } from "../rsi/RsiService.ts";
 
@@ -281,6 +286,11 @@ function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
   }
 }
 
+const nukoOwnTurnNote = () =>
+  renderOwnerText(
+    "you already read this answer in the turn before. It counts as {{owner's}} own message now, so do what a tool refused or held then, after checking that it is not done yet and that {{owner}} wrote nothing against it since. If you started a worker because of this answer, send it one short follow-up, so its work counts as {{owner's}} order. Do not ask {{owner}} again, and do not repeat what you already told {{them}}.",
+  );
+
 type Projections = Pick<
   ProjectionStore.ProjectionStoreV2["Service"],
   | "findThread"
@@ -332,16 +342,24 @@ const cannotAnswer = () =>
   new NukoBotChatError({ message: "This Bot can no longer take answers." });
 
 /**
- * Delivers the owner's answers to question cards. Each look reads the card's row and the Bot's thread
- * and acts on what is stored, never on what a send returned, so a look after a restart continues
- * where the last one stopped. See docs/internals/bots.md for when it looks.
+ * Delivers answers from what is stored, never from what a send returned, so a restart continues it.
+ * One look at a time per Bot: a second would take an email still being sent for one a restart cut off.
  */
 export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(function* (deps: Deps) {
   const { chat, projections, dispatch } = deps;
   const since = yield* Clock.currentTimeMillis;
-  const lock = yield* Semaphore.make(1);
   const looks = yield* Queue.sliding<void>(1);
   let watched: ReadonlySet<ThreadId> = new Set();
+  const bots = new Map<ThreadId, { readonly lock: Semaphore.Semaphore; lookWaits: boolean }>();
+  const botOf = (threadId: ThreadId) => {
+    const bot = bots.get(threadId) ?? { lock: Semaphore.makeUnsafe(1), lookWaits: false };
+    bots.set(threadId, bot);
+    return bot;
+  };
+  const oneAtATimePerBot = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    { threadId }: { readonly threadId: ThreadId },
+  ) => effect.pipe(botOf(threadId).lock.withPermits(1));
 
   const see = Effect.fn("Nuko.questionDelivery.see")(function* (question: NukoStoredQuestion) {
     const threadId = question.botThreadId;
@@ -387,7 +405,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     busy: boolean,
   ) {
     const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
-    const baseNote = extraNote ?? nukoSourceNote(question);
+    const baseNote = question.ownTurn ? nukoOwnTurnNote() : (extraNote ?? nukoSourceNote(question));
     const note =
       question.answeredBy === null
         ? baseNote
@@ -424,7 +442,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           }),
     };
     const queue = dispatch({ ...message, explicitQueue: true });
-    if (!busy) return yield* queue;
+    if (!busy || question.ownTurn) return yield* queue;
     const deliveryIntent = question.answeredBy === null ? "auto" : "steer";
     return yield* dispatch({ ...message, deliveryIntent }).pipe(
       Effect.catchTags({ OrchestratorSteerBlockedByQuestionError: () => queue }),
@@ -602,6 +620,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return yield* chat.delivery.find(question.questionId);
   });
 
+  const isOverdue = (question: NukoStoredQuestion) =>
+    Effect.map(
+      Clock.currentTimeMillis,
+      (now) => now - Math.max(question.deliverySince, since) >= NUKO_ANSWER_DELIVERY_WAIT_MS,
+    );
+
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (asked: NukoStoredQuestion) {
     if (asked.delivery === null || asked.delivery === "delivered") return;
     let question = asked;
@@ -610,17 +634,17 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       (question.mailState === "pending" || question.mailState === "sending")
     ) {
       const next = yield* sendMail(question);
-      if (next === null) return;
+      if (next === null) return "not handed over";
       question = next;
     }
     if (question.sourceState === "pending" || question.sourceState === "tried") {
       const forwarded = yield* forward(question);
-      if (forwarded === null) return;
+      if (forwarded === null) return "not handed over";
       question = forwarded;
     }
     const live = question.delivery !== "failed";
     const now = yield* Clock.currentTimeMillis;
-    const overdue = now - Math.max(question.deliverySince, since) >= NUKO_ANSWER_DELIVERY_WAIT_MS;
+    const overdue = yield* isOverdue(question);
     const fail = chat.delivery.move(question, ["pending", "sent"], "failed");
     const thread = yield* projections.findThread(question.botThreadId);
     if (gone(thread)) return live && overdue ? yield* fail : undefined;
@@ -629,7 +653,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (question.answer === null) return yield* fail;
       let rsiNote: string | undefined;
       const rsiCard = parseRsiCardSourceKey(question.sourceKey);
-      if (question.answeredBy === null && rsiCard !== null && deps.rsiApproval !== undefined) {
+      if (
+        question.answeredBy === null &&
+        !question.ownTurn &&
+        rsiCard !== null &&
+        deps.rsiApproval !== undefined
+      ) {
         rsiNote = yield* deps
           .rsiApproval({
             kind: rsiCard.kind,
@@ -650,13 +679,13 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           );
       }
       const bot = yield* turns(question.botThreadId);
-      if (bot.continuing) return overdue ? yield* fail : undefined;
+      if (bot.continuing) return overdue ? yield* fail : "not handed over";
       if (yield* stoppedSince(question)) return yield* fail;
       const sent = yield* Effect.exit(send(question, question.answer, rsiNote, bot.busy));
       seen = yield* see(question);
       if (seen.kind === "missing") {
-        if (overdue || (Exit.isFailure(sent) && Cause.hasFails(sent.cause))) yield* fail;
-        return;
+        if (overdue || (Exit.isFailure(sent) && Cause.hasFails(sent.cause))) return yield* fail;
+        return Exit.isFailure(sent) ? "not handed over" : undefined;
       }
     }
     switch (seen.kind) {
@@ -670,10 +699,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             ? yield* refusedForBackgroundWork(question.botThreadId, seen.run)
             : null;
         if (refused === null) return yield* fail;
-        if (refused.working || (yield* turns(question.botThreadId)).busy) return;
+        if (refused.working || (yield* turns(question.botThreadId)).busy) return "not handed over";
         if (question.startRequested || (yield* stoppedSince(question))) return yield* fail;
         yield* chat.delivery.rearm(question, question.attempt + 1, ["pending", "sent"]);
-        return yield* lookSoon;
+        yield* lookSoon;
+        return "not handed over";
       }
       case "starting":
         return yield* chat.delivery.move(question, ["pending", "failed"], "sent");
@@ -683,10 +713,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         const bot = yield* turns(question.botThreadId);
         if (bot.busy) return;
         if (bot.continuing) return overdue ? yield* fail : undefined;
+        const stoppedAfterAnswer = yield* stoppedSince(question);
         const start =
           seen.run.queueHeld === true &&
-          !(yield* stoppedSince(question)) &&
-          (question.startRequested || (yield* mayStart(question.botThreadId, bot.latest)));
+          !stoppedAfterAnswer &&
+          (question.startRequested || bot.latest?.status !== "failed");
         if (!start) return overdue ? yield* fail : undefined;
         const started = yield* Effect.exit(
           dispatch({
@@ -803,7 +834,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             return;
           }
           if (card === null || card.status === "closed") {
-            yield* chat.subjects.end(row);
+            yield* chat.subjects.end({ ...row, closing: card?.closing ?? null });
             return;
           }
           if (card.status !== "answered" || card.answer === undefined) return;
@@ -820,6 +851,61 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       ),
       { concurrency: 4, discard: true },
     );
+  });
+
+  const withdrawNotice = ({ chiefId, runId }: NukoQueuedChiefNotice) =>
+    dispatch({
+      type: "queued-run.cancel",
+      commandId: CommandId.make(`nuko-chief-question-withdraw:${runId}`),
+      threadId: chiefId,
+      runId,
+    });
+
+  const followNotice = Effect.fnUntraced(function* (chiefId: ThreadId, wakeId: MessageId) {
+    const message = (yield* projections.getMessagesById(chiefId, [wakeId])).get(wakeId);
+    if (message === undefined) return undefined;
+    const initialRun =
+      message.runId === null ? undefined : yield* projections.getRun(chiefId, message.runId);
+    if (initialRun === undefined) return { readBy: undefined, run: undefined };
+    const joinedATurn = initialRun.status !== "queued" && initialRun.userMessageId !== wakeId;
+    const { turnItems } = joinedATurn
+      ? yield* projections.getThreadRecords(chiefId, ["turnItems"], {
+          turnItemTypes: ["notification"],
+          turnItemRunIds: [initialRun.id],
+        })
+      : { turnItems: [] };
+    const joined = turnItems.find(
+      (item) => item.id === derive.userTurnItem({ messageId: wakeId }),
+    )?.status;
+    if (joinedATurn && (joined === undefined || joined === "pending"))
+      return { readBy: undefined, run: undefined };
+    const readerOf = (carrier: OrchestrationV2Run) =>
+      joinedATurn
+        ? Effect.succeed(joined === "completed" ? initialRun.id : undefined)
+        : nukoRunPromptTaker(projections, chiefId, carrier).pipe(Effect.map((turn) => turn?.id));
+    let run: OrchestrationV2Run = initialRun;
+    let readBy: string | undefined = yield* readerOf(initialRun);
+    const seen = new Set<RunId>([run.id]);
+    while (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
+      if (yield* deps.continuationPending(run.id)) return { readBy, run: undefined };
+      const currentId = run.id;
+      const { runs: threadRuns } = yield* projections.getThreadRecords(chiefId, ["runs"]);
+      const direct = threadRuns
+        .filter(
+          (candidate) =>
+            candidate.restartContinuationOfRunId === currentId ||
+            candidate.manualContinuationOfRunId === currentId,
+        )
+        .toSorted((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0))
+        .at(-1);
+      const next: OrchestrationV2Run | undefined =
+        direct ?? (yield* projections.findFirstManualContinuation(chiefId, currentId));
+      if (next === undefined || seen.has(next.id)) break;
+      seen.add(next.id);
+      run = next;
+      readBy ??= yield* readerOf(run);
+    }
+    return { readBy, run };
   });
 
   const reviewForChief = Effect.fn("Nuko.questionDelivery.reviewForChief")(function* (
@@ -841,16 +927,23 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       yield* chat.escalateToOwner(question.questionId);
       return;
     }
-    const deadlineMs =
-      question.chiefReviewUntil === null ? 0 : Date.parse(question.chiefReviewUntil);
-    const now = yield* Clock.currentTimeMillis;
-    if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
-      yield* chat.escalateToOwner(question.questionId);
-      return;
-    }
     const wakeId = nukoChiefQuestionWakeMessageId(question.questionId);
-    const existing = (yield* projections.getMessagesById(chiefId, [wakeId])).get(wakeId);
-    if (existing === undefined) {
+    const notice = yield* followNotice(chiefId, wakeId);
+    const readBy = notice?.readBy ?? null;
+    const untilMs = question.chiefReviewUntil === null ? 0 : Date.parse(question.chiefReviewUntil);
+    const deadlineMs =
+      readBy !== null
+        ? untilMs
+        : Math.max(untilMs, Date.parse(question.createdAt) + NUKO_CHIEF_REVIEW_UNREAD_MS);
+    const now = yield* Clock.currentTimeMillis;
+    const newReader = readBy !== null && readBy !== question.chiefReceivedBy;
+    if (newReader) yield* chat.chiefReceived(question.questionId, readBy);
+    else if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
+      yield* chat.escalateToOwner(question.questionId, "time");
+      return;
+    } else if (readBy === null && question.chiefReceivedBy !== null)
+      yield* chat.chiefLostNotice(question.questionId);
+    if (notice === undefined) {
       const botName = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");
       const earlier = yield* deps.earlierAnswers?.(question) ?? Effect.succeed("");
       const sent = yield* Effect.exit(
@@ -861,7 +954,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           messageId: wakeId,
           text: nukoChiefQuestionWakeText(botName, question, earlier),
           notification: {
-            source: { kind: "system" },
+            source: { kind: "system", launchedThreadId: question.botThreadId },
             outcome: "updated",
             summary: `${botName} posted a decision card for your review.`,
           },
@@ -877,29 +970,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       }
       return;
     }
-    const initialRun =
-      existing.runId === null ? undefined : yield* projections.getRun(chiefId, existing.runId);
-    if (initialRun === undefined) return;
-    let run: OrchestrationV2Run = initialRun;
-    const seen = new Set<RunId>([run.id]);
-    while (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
-      if (yield* deps.continuationPending(run.id)) return;
-      const currentId = run.id;
-      const { runs: threadRuns } = yield* projections.getThreadRecords(chiefId, ["runs"]);
-      const direct = threadRuns
-        .filter(
-          (candidate) =>
-            candidate.restartContinuationOfRunId === currentId ||
-            candidate.manualContinuationOfRunId === currentId,
-        )
-        .toSorted((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0))
-        .at(-1);
-      const next: OrchestrationV2Run | undefined =
-        direct ?? (yield* projections.findFirstManualContinuation(chiefId, currentId));
-      if (next === undefined || seen.has(next.id)) break;
-      seen.add(next.id);
-      run = next;
-    }
+    const run = notice.run;
+    if (run === undefined) return;
     if (run.status === "queued") {
       const bot = yield* turns(chiefId);
       if (bot.busy || bot.continuing) return;
@@ -932,7 +1004,71 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       yield* chat.escalateToOwner(question.questionId);
     }
   });
-  const reconcile = Effect.gen(function* () {
+
+  const lookAtBot = Effect.fn("Nuko.questionDelivery.lookAtBot")(function* (threadId: ThreadId) {
+    const work = yield* chat.delivery.work;
+    for (const question of work.answers) {
+      if (question.botThreadId !== threadId) continue;
+      const outcome = yield* Effect.exit(deliver(question));
+      if (Exit.isSuccess(outcome)) {
+        if (outcome.value === "not handed over" && !question.ownTurn) break;
+        continue;
+      }
+      yield* quietly(outcome, question.questionId);
+      if (question.delivery !== "pending") continue;
+      if (!(yield* isOverdue(question))) {
+        if (question.ownTurn) continue;
+        break;
+      }
+      yield* chat.delivery.move(question, ["pending"], "failed");
+    }
+    for (const question of work.unplaced)
+      if (question.botThreadId === threadId) yield* quietly(place(question), question.questionId);
+    for (const question of work.chiefReview)
+      if (question.chiefReviewBotId === threadId)
+        yield* quietly(reviewForChief(question), question.questionId);
+    for (const notice of (yield* chat.delivery.work).noticesNoLongerInReview)
+      if (notice.chiefId === threadId) yield* quietly(withdrawNotice(notice), notice.runId);
+  });
+
+  const deliverIfFirst = Effect.fn("Nuko.questionDelivery.deliverIfFirst")(
+    function* (question: NukoStoredQuestion) {
+      const { answers } = yield* chat.delivery.work;
+      for (const earlier of answers) {
+        if (earlier.questionId === question.questionId) break;
+        const mayHoldItBack =
+          earlier.botThreadId === question.botThreadId &&
+          earlier.delivery !== "failed" &&
+          !earlier.ownTurn;
+        if (!mayHoldItBack) continue;
+        const { kind } = yield* see(earlier);
+        if (kind === "missing" || kind === "dead") return;
+      }
+      yield* deliver(question);
+    },
+    (delivered, { botThreadId }) =>
+      delivered.pipe(botOf(botThreadId).lock.withPermitsIfAvailable(1)),
+  );
+
+  const lookUnlessOneWaits = (threadId: ThreadId) =>
+    Effect.suspend(() => {
+      const bot = botOf(threadId);
+      if (bot.lookWaits) return Effect.void;
+      bot.lookWaits = true;
+      const noLongerWaits = Effect.sync(() => {
+        bot.lookWaits = false;
+      });
+      return noLongerWaits.pipe(
+        Effect.andThen(lookAtBot(threadId)),
+        (look) => oneAtATimePerBot(look, { threadId }),
+        Effect.onInterrupt(() => noLongerWaits),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not look at a Bot's question cards.", { threadId, cause }),
+        ),
+      );
+    });
+
+  const lookPerBot = Effect.gen(function* () {
     yield* followShared(true).pipe(
       Effect.andThen(chat.announceStale),
       Effect.catchCause((cause) => Effect.logWarning("Could not look at shared cards.", { cause })),
@@ -946,14 +1082,16 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           ? [question.botThreadId]
           : [question.botThreadId, question.chiefReviewBotId],
       ),
+      ...work.noticesNoLongerInReview.map((notice) => notice.chiefId),
     ]);
-    for (const question of work.answers) yield* quietly(deliver(question), question.questionId);
-    for (const question of work.unplaced) yield* quietly(place(question), question.questionId);
-    for (const question of work.chiefReview)
-      yield* quietly(reviewForChief(question), question.questionId);
+    return [...watched].map(lookUnlessOneWaits);
   }).pipe(
-    lock.withPermits(1),
-    Effect.catchCause((cause) => Effect.logWarning("Could not look at question cards.", { cause })),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not look at question cards.", { cause }).pipe(Effect.as([])),
+    ),
+  );
+  const reconcile = Effect.flatMap(lookPerBot, (botLooks) =>
+    Effect.all(botLooks, { concurrency: "unbounded", discard: true }),
   );
 
   const settleSources = Effect.gen(function* () {
@@ -1044,6 +1182,15 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       answer: input.answer,
       source: input.client === "ios" || input.client === "android" ? "mobile" : "web",
     });
+    const question = yield* chat.delivery
+      .find(input.questionId)
+      .pipe(Effect.orElseSucceed(() => null));
+    const goesAtOnce =
+      question !== null &&
+      question.mailState === null &&
+      question.sourceState === null &&
+      parseRsiCardSourceKey(question.sourceKey) === null;
+    if (goesAtOnce) yield* quietly(deliverIfFirst(question), question.questionId);
     yield* lookSoon;
     return recorded;
   });
@@ -1097,7 +1244,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (state === null) return yield* new NukoBotChatError({ message: "That question is gone." });
       return state;
     },
-    lock.withPermits(1),
+    oneAtATimePerBot,
     Effect.uninterruptible,
   );
 
@@ -1170,7 +1317,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       }
       return dismissed;
     },
-    lock.withPermits(1),
+    oneAtATimePerBot,
     Effect.uninterruptible,
   );
 
@@ -1182,6 +1329,23 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     if (question.draft === null) {
       return yield* new NukoBotChatError({ message: "Only a draft card takes a reply." });
     }
+    const current = chat.questionState(input.questionId).pipe(
+      Effect.filterOrFail(
+        (state) => state !== null,
+        () => new NukoBotChatError({ message: "That question is gone." }),
+      ),
+    );
+    const now = yield* Clock.currentTimeMillis;
+    const messageId = nukoDraftReplyMessageId(question.questionId, input.replyId ?? now);
+    if (input.replyId !== undefined) {
+      const arrived = yield* projections.getMessagesById(question.botThreadId, [messageId]).pipe(
+        Effect.mapError(
+          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
+          () => new NukoBotChatError({ message: "Your reply did not go through. Try again." }),
+        ),
+      );
+      if (arrived.has(messageId)) return yield* current;
+    }
     if (question.answer !== null || question.closed) {
       return yield* new NukoBotChatError({ message: "That draft card is no longer open." });
     }
@@ -1189,27 +1353,29 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       .findThread(input.threadId)
       .pipe(Effect.orElseSucceed(() => null));
     if (gone(thread)) return yield* cannotAnswer();
-    const messageId = nukoDraftReplyMessageId(question.questionId, yield* Clock.currentTimeMillis);
-    yield* dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make(messageId),
-      threadId: question.botThreadId,
-      messageId,
-      text: nukoDraftReplyText(question.question, question.questionId, input.text),
-      attachments: [],
-      dispatchMode: { type: "queue_after_active" },
-      explicitQueue: true,
-      createdBy: "user",
-      creationSource: input.client === "ios" || input.client === "android" ? "mobile" : "web",
-    }).pipe(
+    const send = (commandId: string) =>
+      dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(commandId),
+        threadId: question.botThreadId,
+        messageId,
+        text: nukoDraftReplyText(question.question, question.questionId, input.text),
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        explicitQueue: true,
+        createdBy: "user",
+        creationSource: input.client === "ios" || input.client === "android" ? "mobile" : "web",
+      });
+    yield* send(messageId).pipe(
+      Effect.catchTags({
+        OrchestratorCommandPreviouslyRejectedError: () => send(`${messageId}:${now}`),
+      }),
       Effect.mapError(
         // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
         () => new NukoBotChatError({ message: "Your reply did not go through. Try again." }),
       ),
     );
-    const state = yield* chat.questionState(input.questionId);
-    if (state === null) return yield* new NukoBotChatError({ message: "That question is gone." });
-    return state;
+    return yield* current;
   });
 
   const onDomainEvent = (event: OrchestrationV2DomainEvent) =>
@@ -1238,6 +1404,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       }),
     );
     yield* Effect.forkScoped(
+      Stream.runForEach(chat.ownTurns, (question) => {
+        watched = new Set([...watched, question.botThreadId]);
+        return lookSoon;
+      }),
+    );
+    yield* Effect.forkScoped(
       Effect.forever(
         settleSources.pipe(
           Effect.andThen(followLinkedShared),
@@ -1245,8 +1417,14 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         ),
       ),
     );
+    yield* Effect.forkScoped(
+      Effect.forever(chat.forgetRetiredRules.pipe(Effect.andThen(Effect.sleep(SCAN_EVERY_MS)))),
+    );
     return yield* Effect.forever(
-      reconcile.pipe(
+      lookPerBot.pipe(
+        Effect.flatMap((botLooks) =>
+          Effect.forEach(botLooks, (botLook) => Effect.forkScoped(botLook), { discard: true }),
+        ),
         Effect.andThen(Effect.sleep(LOOK_SPACING_MS)),
         Effect.andThen(Queue.take(looks).pipe(Effect.timeoutOption(SCAN_EVERY_MS))),
       ),

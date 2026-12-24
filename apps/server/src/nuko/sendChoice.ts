@@ -264,7 +264,7 @@ export const nukoDeliveryNote = (
         run.queueHeld === true
           ? "The queue is on hold, for example after a stop. This runs once the queue goes on."
           : run.nukoWaitsFor === undefined
-            ? "It runs as a turn of its own after the current one."
+            ? "It runs after the current turn, together with what other threads queued by then."
             : WAITS[run.nukoWaitsFor]
       }`;
   }

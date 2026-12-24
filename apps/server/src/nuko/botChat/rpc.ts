@@ -27,15 +27,18 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import { BotService } from "../../bots/BotService.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { NukoOtherMachines } from "../botTools/otherMachines.ts";
 import { NukoBotToolsService } from "../botTools/tag.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 import { nukoProposalsWaiting } from "./proposalsWaiting.ts";
 import { NukoQuestionDelivery } from "./questions.ts";
+import { nukoWaitingOnBots } from "./waitingOnBots.ts";
 import { NukoDraftMail } from "../behest/draftMail.ts";
 import { ownerWords } from "../owner.ts";
 
@@ -61,6 +64,8 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
   const otherMachines = yield* Effect.serviceOption(NukoOtherMachines);
   const questions = yield* Effect.serviceOption(NukoQuestionDelivery);
   const draftMail = yield* Effect.serviceOption(NukoDraftMail);
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
   const unavailable = new NukoBotChatError({ message: "This server has no Bot chat cards." });
   const noMail = new NukoBotChatError({ message: "This server cannot send email through Behest." });
   /** The Bot's open email card that sends through Behest; its Bot's Behest answers the lookup. */
@@ -147,6 +152,14 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
         Stream.map(nukoProposalsWaiting),
         Stream.changesWith((left, right) => JSON.stringify(left) === JSON.stringify(right)),
       ),
+    [NUKO_BOT_CHAT_WS_METHODS.waitingOnBots]: (input: NukoBotChatStateInput) =>
+      Option.isNone(sql) || Option.isNone(threads)
+        ? Stream.fail(unavailable)
+        : nukoWaitingOnBots(sql.value, threads.value.streamDomainEvents, input.threadId).pipe(
+            Stream.mapError(
+              () => new NukoBotChatError({ message: "Could not read whom the Bot waits for." }),
+            ),
+          ),
     [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: (input: NukoMemoryUndoInput) =>
       Option.isNone(service) ? Effect.fail(unavailable) : service.value.undo(input),
     [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: (input: NukoOpenWorkDismissInput) =>

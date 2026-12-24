@@ -16,7 +16,9 @@ import {
   ThreadManagementService,
   type ThreadManagementServiceShape,
 } from "../orchestration-v2/ThreadManagementService.ts";
+import { untoldBatches } from "./botWakeBatch.ts";
 import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
+import { replyNeedsBot } from "./workerReplies.ts";
 
 export type WorkerRunTold =
   | {
@@ -128,12 +130,15 @@ const completionReachedBot = (delivery: string | null) =>
 export const workerRunTold = Effect.fn("Nuko.workerRunTold")(function* (
   sql: SqlClient,
   run: WorkerRun,
+  completedAskingNothing: boolean,
 ) {
   const tasks = yield* remoteDelegatedTasksOfRun(sql, run);
   if (tasks.some((task) => completionReachedBot(task.delivery)))
     return { state: "told", acknowledge: [] } satisfies WorkerRunTold;
   const completionsToCome = tasks.filter((task) => task.delivery !== "disposed");
-  const reports = yield* workerMessagesAtRunEnd(sql, run);
+  const reports = completedAskingNothing
+    ? yield* workerMessagesAtRunEnd(sql, run)
+    : { accepted: [], pending: false };
   const observedByRunId = reports.accepted[0];
   if (observedByRunId !== undefined)
     return {
@@ -158,11 +163,13 @@ export const workerEndReachedBot = Effect.fn("Nuko.workerEndReachedBot")(functio
   sql: SqlClient,
   run: WorkerRun,
 ) {
-  const endWakeSent = yield* sql<{ readonly n: number }>`
-    SELECT 1 AS n FROM nuko_bot_wakes
-    WHERE wake_key = ${workerEndWakeKey(run)} AND sent_at IS NOT NULL LIMIT 1
+  const isEndWake = sql`wake.wake_key = ${workerEndWakeKey(run)}`;
+  const endWakeReached = yield* sql<{ readonly n: number }>`
+    SELECT 1 AS n FROM nuko_bot_wakes AS wake
+    WHERE ${isEndWake} AND wake.sent_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM (${untoldBatches(sql, isEndWake)}) WHERE over = 1)
   `;
-  if (endWakeSent.length > 0) return true;
+  if (endWakeReached.length > 0) return true;
   return (yield* remoteDelegatedTasksOfRun(sql, run)).some((task) =>
     completionReachedBot(task.delivery),
   );
@@ -221,8 +228,11 @@ export const nukoReportedRemoteTaskAck = Effect.gen(function* () {
     taskId: NodeId,
     remote: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
     run: { readonly startedAt: string | null; readonly completedAt: string | null } | undefined,
+    end: { readonly status: string; readonly text: string | undefined; readonly prompt: string },
   ) =>
-    nukoIsBot(parent)
+    nukoIsBot(parent) &&
+    end.status === "completed" &&
+    !replyNeedsBot(end.text ?? "", undefined, end.prompt)
       ? acknowledgeReportedRemoteTask(sql, threads, {
           botThreadId,
           taskId,

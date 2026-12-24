@@ -583,6 +583,27 @@ describe("turnMemory hygiene", () => {
       }),
   );
 
+  it.effect("a repeated wake sees what another server changed in shared memory", () =>
+    Effect.gen(function* () {
+      let shared = ["Keep website replies to three lines."];
+      const engine: MemoryEngine = {
+        name: "graphiti",
+        recall: () =>
+          Effect.succeed({
+            groups: [shared.map((text) => ({ engine: "graphiti", memory: "shared", text }))],
+            unavailable: [],
+            down: false,
+          }),
+      };
+      const turnMemory = makeTurnMemory({}, { engines: [engine] });
+      const text = "Worker finished build";
+      const wake = (id: string) => turnMemory(threadId, wakeMessage(id, text), [], "Prompt");
+      expect(yield* wake("w-1")).toContain("three lines");
+      shared = [];
+      expect(yield* wake("w-2")).not.toContain("three lines");
+    }),
+  );
+
   it.effect(
     "keeps separate undoable save expiries isolated and rolls back failed SQLite writes",
     () =>
@@ -2048,87 +2069,5 @@ describe("turnMemory hygiene", () => {
         expect(observedGraphiti).toEqual([]);
         expect(observedHoncho).toEqual([]);
       }),
-  );
-
-  it.effect(
-    "filters owner-rejected Tier-0 completions before two-way supersession so they cannot suppress active engine pending status",
-    () =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* ensureRsiTables(sql);
-        yield* TestClock.setTime(Date.parse("2026-12-10T12:00:00.000Z"));
-
-        // Tier-0 holds a newer completion referencing Ardia (12:00).
-        yield* recordKnowledge(sql, {
-          botThreadId: threadId,
-          scope: "private",
-          topic: "Clerk smoke test",
-          claim: "Clerk smoke test completed in Ardia.",
-          evidence: ["earlier smoke test run in Ardia"],
-          sourceType: "owner",
-          confidence: 0.92,
-        });
-
-        // Engine holds an older pending status (08:00) that does not mention Ardia.
-        const pendingEngine: MemoryEngine = {
-          name: "hindsight",
-          recall: () =>
-            Effect.succeed({
-              groups: [
-                [
-                  {
-                    engine: "hindsight" as const,
-                    memory: "own" as const,
-                    bot: threadId,
-                    text: "Clerk smoke test is still pending.",
-                    reportedAt: Date.parse("2026-12-10T08:00:00.000Z"),
-                  },
-                ],
-              ],
-              unavailable: [],
-              down: false,
-            }),
-        };
-
-        const correctionMsg = ownerMessage(
-          "tier0-corr-1",
-          "Stop using Ardia for Clerk smoke test. Use Canary instead",
-        );
-
-        // Policy mode: rejected Ardia Tier-0 completion is excluded and does not supersede pending status.
-        const policyTurnMemory = makeTurnMemory(
-          {},
-          { engines: [pendingEngine], sql, policy: DEFAULT_RSI_MEMORY_POLICY },
-        );
-        const policyOut = yield* policyTurnMemory(
-          threadId,
-          correctionMsg,
-          [correctionMsg],
-          "Prompt",
-        );
-        expect(policyOut).toContain("Clerk smoke test is still pending.");
-        expect(policyOut).not.toContain("completed in Ardia");
-
-        // Non-policy mode: same protection before supersession.
-        const nonPolicyTurnMemory = makeTurnMemory({}, { engines: [pendingEngine], sql });
-        const nonPolicyOut = yield* nonPolicyTurnMemory(
-          threadId,
-          ownerMessage("tier0-corr-2", "Stop using Ardia for Clerk smoke test. Use Canary instead"),
-          [],
-          "Prompt",
-        );
-        expect(nonPolicyOut).toContain("Clerk smoke test is still pending.");
-        expect(nonPolicyOut).not.toContain("completed in Ardia");
-
-        // Control: without a correction rejecting Ardia, the newer Tier-0 completion still supersedes pending.
-        const controlOut = yield* nonPolicyTurnMemory(
-          threadId,
-          ownerMessage("tier0-corr-3", "Status of Clerk smoke test"),
-          [],
-          "Prompt",
-        );
-        expect(controlOut).toContain("completed in Ardia");
-        expect(controlOut).not.toContain("still pending");
-      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

@@ -17,8 +17,8 @@ import {
   nukoMarkFoldedCardAnswerMessage,
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards"; // nuko:
-import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput"; // nuko:
+import { nukoBotActionOf, nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent"; // nuko:
+import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput"; // nuko:
 import {
   createPeerGapBuffer,
   nukoAnsweredCard,
@@ -26,6 +26,7 @@ import {
   nukoCardAnswerScan,
   nukoExtractPeerChat,
   nukoOutboundHandoffText,
+  nukoProgressLine,
   type NukoPeerConversation,
   type NukoPeerScanEntry,
 } from "@t3tools/client-runtime/nuko/bot-peer-chat"; // nuko:
@@ -227,7 +228,12 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         continue;
       }
       const quiet = entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list";
-      if (!quiet) result.push({ kind: "work", runId: entry.entry.runId ?? item?.runId ?? null });
+      if (!quiet)
+        result.push({
+          kind: "work",
+          runId: entry.entry.runId ?? item?.runId ?? null,
+          bookkeeping: nukoIsBookkeeping(item),
+        });
       continue;
     }
     if (entry.kind === "event") {
@@ -277,11 +283,20 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         });
         continue;
       }
-      result.push({ kind: "work", runId: entry.projectedItem.item.runId ?? null });
+      result.push({
+        kind: "work",
+        runId: item.runId ?? null,
+        bookkeeping: nukoIsBookkeeping(item),
+      });
       continue;
     }
     if (entry.kind === "sent-message") {
-      result.push({ kind: "sent-to-user", runId: entry.runId });
+      result.push({
+        kind: "sent-to-user",
+        runId: entry.runId,
+        text: entry.text,
+        listOnly: entry.listOnly === true,
+      });
       continue;
     }
     const workRunId = entry.kind === "html-render" || entry.kind === "mcp-app" ? entry.runId : null;
@@ -359,6 +374,10 @@ export function deriveBotPeerConversationsFromItems(
         continue;
       }
       const action = nukoBotActionOf(item);
+      const sentText =
+        item.type === "dynamic_tool" && item.status === "completed"
+          ? sentMessageFromToolItem({ toolName: item.toolName, output: item.output })
+          : undefined;
       if (action?.kind === "handoff") {
         entries.push({
           kind: "handoff",
@@ -381,12 +400,13 @@ export function deriveBotPeerConversationsFromItems(
           text: nukoOutboundHandoffText(item, action.text),
           createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
         });
-      } else if (
-        item.type === "dynamic_tool" &&
-        item.status === "completed" &&
-        sentMessageFromToolItem({ toolName: item.toolName, output: item.output }) !== undefined
-      ) {
-        entries.push({ kind: "sent-to-user", runId: item.runId });
+      } else if (sentText !== undefined) {
+        entries.push({
+          kind: "sent-to-user",
+          runId: item.runId,
+          text: sentText,
+          listOnly: item.type === "dynamic_tool" && sentListOnlyFromToolItem(item),
+        });
       } else if (
         item.type !== "reasoning" &&
         item.type !== "todo_list" &&
@@ -494,7 +514,8 @@ export function deriveBotTimelineRows(
         ];
       }
       if (entry.kind === "sent-message") {
-        return [{ role: "sent-to-user", runId: entry.runId }];
+        const { runId, text, listOnly = false } = entry;
+        return [{ role: "sent-to-user", runId, text, listOnly }];
       }
       const quiet =
         entry.kind === "work" &&
@@ -506,7 +527,8 @@ export function deriveBotTimelineRows(
     finalAnswerOnlyRunIds,
   );
   const { setupPromptId, chatRunIds } = rules;
-  const peer = nukoExtractPeerChat(toPeerScanEntries(input.timelineEntries), {
+  const scanEntries = toPeerScanEntries(input.timelineEntries);
+  const peer = nukoExtractPeerChat(scanEntries, {
     activeRunId,
     finalAnswerOnlyRunIds,
     homeEnvironmentId,
@@ -751,7 +773,7 @@ export function deriveBotTimelineRows(
       failed: !running && input.latestRun?.status === "failed",
       awaitingUser: (input.pendingApprovalRequestIds?.size ?? 0) > 0,
       replying: chatRunId !== null && replyIsStreaming(input.timelineEntries, chatRunId),
-      progressLine: chatRunId === null ? undefined : progressLine(input.timelineEntries, chatRunId),
+      progressLine: chatRunId === null ? undefined : nukoProgressLine(scanEntries, chatRunId),
       tools:
         chatRunId === null ? [] : nukoBotRunSteps(input.timelineEntries, chatRunId, true, resolve),
       sentToUser: input.timelineEntries.some(
@@ -833,8 +855,17 @@ export interface BotChatLine {
 /** A message, or anything else the Bot did except thinking and plan updates. */
 export type BotChatEntry =
   | BotChatLine
-  | { readonly role: "sent-to-user"; readonly runId: string | null }
-  | { readonly role: "work"; readonly runId?: string | null | undefined };
+  | {
+      readonly role: "sent-to-user";
+      readonly runId: string | null;
+      readonly text: string;
+      readonly listOnly: boolean;
+    }
+  | {
+      readonly role: "work";
+      readonly runId?: string | null | undefined;
+      readonly bookkeeping?: boolean;
+    };
 
 /**
  * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another
@@ -861,8 +892,8 @@ export function botChatRules(
   }
   const classified = nukoExtractPeerChat(
     lines.map((line): NukoPeerScanEntry => {
-      if (line.role === "sent-to-user") return { kind: "sent-to-user", runId: line.runId };
-      if (line.role === "work") return { kind: "work", runId: line.runId };
+      if (line.role === "sent-to-user") return { ...line, kind: "sent-to-user" };
+      if (line.role === "work") return { ...line, kind: "work" };
       if (line.role === "user") {
         return {
           kind: "user",
@@ -1107,28 +1138,4 @@ function replyIsStreaming(entries: ReadonlyArray<TimelineEntry>, activeRunId: st
     latest.message.runId === activeRunId &&
     latest.message.streaming
   );
-}
-
-/**
- * The last line of the running turn's latest progress message, as plain text. Text from before
- * the user's latest message is an answer the chat shows, not progress.
- */
-function progressLine(
-  entries: ReadonlyArray<TimelineEntry>,
-  activeRunId: string | null,
-): string | undefined {
-  const progress = entries.findLast(
-    (entry) =>
-      entry.kind === "message" &&
-      entry.message.runId === activeRunId &&
-      (entry.message.role === "user" || entry.message.text.trim() !== ""),
-  );
-  if (progress?.kind !== "message" || progress.message.role !== "assistant") return undefined;
-  return progress.message.text
-    .trim()
-    .split("\n")
-    .findLast((line) => line.trim() !== "")
-    ?.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replaceAll("`", "")
-    .trim();
 }

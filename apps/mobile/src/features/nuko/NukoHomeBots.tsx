@@ -1,45 +1,19 @@
-import { useAtomValue } from "@effect/atom-react";
-import {
-  createNukoBotsWorkerRequestsAtom,
-  nukoDismissMessageVisit,
-  nukoNeedsYou,
-  nukoLinkedWorkerApprovalItems,
-  type NukoNeedsYouItem,
-  nukoWorkerApprovalItems,
-} from "@t3tools/client-runtime/nuko/bot-chain";
+import { type NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
 import { tapRequest } from "@t3tools/client-runtime/nuko/answer-guard";
-import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { part, plural, useGT } from "gt-react-native";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { View } from "react-native";
 
 import { RelativeTime } from "../../components/RelativeTime";
 import { AppText as Text } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { cn } from "../../lib/cn";
-import { ThreadListSectionDivider } from "../threads/thread-list-items";
 import { THREAD_LIST_ROW_CONTENT_CLASS_NAME } from "../threads/thread-list-row-appearance";
 import { BotAvatar } from "../bots/BotAvatar";
 import { botRowAppearance } from "../bots/bot-row-appearance";
-import {
-  botWorkerRequestsAtom,
-  environmentThreadShells,
-  threadEnvironment,
-} from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { questionsWaitingAtom } from "./botChat/botChatState";
-import {
-  type HeldDecision,
-  heldInRow,
-  holdDecision,
-  keepOpenRow,
-  type OpenRow,
-  openedInRow,
-} from "./home/heldDecision";
+import { type HeldDecision, heldInRow, openedInRow } from "./home/heldDecision";
 import { nukoDecidesInPlace, NukoDecision } from "./home/NukoDecision";
-import { routineApprovalsAtom } from "./routines/routinesState";
 
 type Pane = "screen" | "sidebar";
 
@@ -69,37 +43,6 @@ export function NukoBotTitle(props: {
 function wakeDecision({ item, request }: HeldDecision) {
   const id = item.questionId ?? request?.requestId;
   if (id !== undefined) tapRequest(id);
-}
-
-function DismissMessageAction(props: {
-  readonly item: NukoNeedsYouItem<EnvironmentThreadShell>;
-  readonly pane: Pane;
-}) {
-  const gt = useGT();
-  const visit = useAtomCommand(threadEnvironment.visit, { label: "dismiss message" });
-  const [busy, setBusy] = useState(false);
-  const dismissal = nukoDismissMessageVisit(props.item);
-  if (dismissal === null) return null;
-  return (
-    <View
-      className={cn(
-        THREAD_LIST_ROW_CONTENT_CLASS_NAME,
-        "flex-row gap-2 pb-2 ps-[38px]",
-        props.pane === "sidebar" && "px-3 ps-[50px]",
-      )}
-    >
-      <Button
-        size="compact"
-        tone="secondary"
-        label={gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
-        loading={busy}
-        onPress={() => {
-          setBusy(true);
-          void visit(dismissal).finally(() => setBusy(false));
-        }}
-      />
-    </View>
-  );
 }
 
 export function NeedsYouRow(props: {
@@ -208,82 +151,6 @@ export function NeedsYouRow(props: {
           />
         </View>
       ) : null}
-      <DismissMessageAction item={item} pane={props.pane} />
-    </View>
-  );
-}
-
-const botsWorkerRequestsAtom = createNukoBotsWorkerRequestsAtom(botWorkerRequestsAtom);
-
-/** The current time, moved on when the next worker approval comes due. */
-function useNow(nextChangeAt: number | null) {
-  const [now, setNow] = useState(() => Date.now());
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the clock is outside React: a row appears when the Bot's time to answer runs out
-  useEffect(() => {
-    if (nextChangeAt === null) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, nextChangeAt - Date.now()) + 50);
-    return () => clearTimeout(timer);
-  }, [nextChangeAt]);
-  return now;
-}
-
-/**
- * Everything that waits on the owner across every Bot on every connected machine, newest first,
- * whatever machine the list below is filtered to. A row opens its Bot.
- */
-export function NukoNeedsYou(props: {
-  readonly pane: Pane;
-  readonly onSelect: (thread: EnvironmentThreadShell) => void;
-  /** Leaves out unread messages, for a list whose Bot rows already mark them. */
-  readonly omitMessages?: boolean;
-}) {
-  const gt = useGT();
-  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
-  const groups = groupBots(shells);
-  // Only machines with a Bot can hold a routine; sorted so the key is stable.
-  const environmentIds = [...new Set(groups.bots.map((bot) => bot.environmentId))].sort();
-  const approvals = useAtomValue(routineApprovalsAtom(JSON.stringify(environmentIds)));
-  const questionsWaiting = useAtomValue(questionsWaitingAtom(JSON.stringify(environmentIds)));
-  const workerRequests = useAtomValue(botsWorkerRequestsAtom(groups.bots));
-  const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
-  const [openRow, setOpenRow] = useState<OpenRow>("first");
-  const now = useNow(nextChangeAt);
-  const workerApprovals = nukoWorkerApprovalItems(groups, workerRequests, now);
-  const linkedApprovals = nukoLinkedWorkerApprovalItems(groups, shells, now);
-  const deadlines = [workerApprovals.nextChangeAt, linkedApprovals.nextChangeAt].filter(
-    (time) => time !== null,
-  );
-  const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
-  if (deadline !== nextChangeAt) setNextChangeAt(deadline);
-  const items = nukoNeedsYou(
-    groups,
-    approvals,
-    [...workerApprovals.items, ...linkedApprovals.items],
-    questionsWaiting,
-  ).filter((item) => !props.omitMessages || item.kind !== "message");
-  const nextOpenRow = keepOpenRow(
-    openRow,
-    items.filter(nukoDecidesInPlace).map((item) => item.key),
-  );
-  if (nextOpenRow !== openRow) setOpenRow(nextOpenRow);
-  if (items.length === 0) return null;
-  const openKey = typeof nextOpenRow === "string" ? null : nextOpenRow.key;
-  return (
-    <View>
-      <ThreadListSectionDivider label={gt`Needs you`} pane={props.pane} />
-      {items.map((item) => (
-        <NeedsYouRow
-          key={item.key}
-          item={item}
-          pane={props.pane}
-          open={item.key === openKey}
-          onToggle={() => {
-            wakeDecision(holdDecision(item));
-            setOpenRow(item.key === openKey ? "none" : { key: item.key });
-          }}
-          onSelect={props.onSelect}
-        />
-      ))}
     </View>
   );
 }

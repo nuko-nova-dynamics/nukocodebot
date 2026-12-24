@@ -143,7 +143,7 @@ const CARD_PROMISED_MANUAL_MERGE_RE =
 const EXPLICIT_MERGE_OVERRIDE_RE =
   /\b(?:yes,?\s*(?:auto[- ]?)?merge|merge\s+(?:it|all|them|this|when\s+green)|go\s+ahead\s+and\s+(?:auto[- ]?)?merge|(?:please|ok\s+to|you\s+can|allow|enable)\s+auto[- ]?merge|auto[- ]?merge\s+(?:it|all|them|this|when\s+green))\b/iu;
 const NEGATIVE_CHOICE_RE =
-  /^\s*(?:no\b|not\s+(?:now|yet)\b|wait\b|hold\b|cancel\b|stop\b|drop\s+it\b|leave\s+(?:it|them)\b|remind\s+me\b|skip\b|close\s+it\b)/iu;
+  /^\s*(?:no\b|nope\b|nah\b|never\b|not\s+(?:now|yet)\b|wait\b|hold\b|cancel\b|stop\b|drop\s+it\b|leave\s+(?:it|them)\b|remind\s+me\b|skip\b|close\s+it\b)/iu;
 const AFFIRMATIVE_CHOICE_RE =
   /\b(?:yes|merge|build|go\s+ahead|do\s+it|get\s+it\s+done|ship\s+it|proceed|all\s+\d+)\b/iu;
 
@@ -316,6 +316,11 @@ export const evaluateSingleOwnerMessage = (
   };
 };
 
+export const ownerSaid = (text: string): string => {
+  const { pickedOptions, replyText } = splitCardAnswer(text);
+  return [...pickedOptions, replyText].join("\n");
+};
+
 /** Returns true when an owner message or card reply withholds automatic merging. */
 export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
@@ -398,6 +403,14 @@ export const isRuleLine = (line: string): boolean => {
   const trimmed = line.trim();
   return !/^#{1,6}\s/u.test(trimmed) && !/^[-*_]{3,}$/u.test(trimmed) && ruleKey(trimmed) !== "";
 };
+
+export const cardRules = (added: ReadonlyArray<string>) => ({
+  rules: [...new Set(added.filter(isRuleLine).map(ruleKey))],
+  asOneText: added
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .join(" "),
+});
 
 export interface PreferenceLine {
   readonly text: string;

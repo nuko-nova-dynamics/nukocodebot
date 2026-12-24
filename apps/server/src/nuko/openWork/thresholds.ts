@@ -21,24 +21,25 @@ export const OPEN_WORK_THRESHOLDS = {
   unreportedEscalateMs: scaled(60 * MINUTE),
   /** Running with no activity on its thread this long: it wakes its Bot once as stalled. */
   stalledMs: scaled(45 * MINUTE),
+  awaitedWorkStalledMs: scaled(3 * HOUR),
   /** Active run with no new items, streaming output, or awaited background work this long: wakes its watching Bot once. */
   activeRunStalledMs: scaled(15 * MINUTE),
   /** Reported and closed items are kept this long, then pruned. */
   keepSettledMs: scaled(7 * DAY),
   /** At most this many settled items per Bot are kept, however recent. */
   keepSettledPerBot: 50,
-  /** How often the server checks for due wakes. */
+  /** How often the server checks for due wakes, and reads a linked worker that ended. */
   sweepEveryMs: scaled(MINUTE),
   /** A link that ends within this time wakes the chief once. */
   linkExpiresSoonMs: scaled(3 * DAY),
   /** A linked machine unreachable this long wakes the chief once. */
   linkUnreachableMs: scaled(DAY),
-  /** An ended linked item is checked for more work by its worker this long after it ended. */
-  resumeCheckForMs: scaled(6 * HOUR),
-  /** At most this many ended linked items are read in one check. */
-  resumeReadsPerPass: 8,
-  /** The longest wait before a peer that failed a read, or omits background work, is read again. */
-  resumePeerBackoffMaxMs: scaled(HOUR),
   /** How often linked machines are probed for the chief. */
   linkProbeEveryMs: scaled(10 * MINUTE),
 } as const;
+
+export const awaitedWorkActivityAt = (lastStepAtMs: number, nowMs: number) =>
+  Math.min(
+    nowMs,
+    lastStepAtMs + OPEN_WORK_THRESHOLDS.awaitedWorkStalledMs - OPEN_WORK_THRESHOLDS.stalledMs,
+  );

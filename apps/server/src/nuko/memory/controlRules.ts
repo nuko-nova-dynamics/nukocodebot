@@ -10,12 +10,13 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { retractKnowledge } from "../rsi/knowledge.ts";
 import { deleteForgottenRecallCases, encodeRsiJson } from "../rsi/store.ts";
 import { invalidateTurnRecallCache } from "./engines.ts";
-import { factWords, nearDuplicate, sameFact, stripRecallMetaSuffix } from "./hygiene.ts";
+import { factWords, sameFact, stripRecallMetaSuffix } from "./hygiene.ts";
 import { deleteForgottenRecallStats } from "./recallPromotion.ts";
 import {
   type MemoryScope,
   normalizeMemoryScope,
   parseScopedMemory,
+  sourceScopeCoveredByTarget,
   scopesEqualForRetire,
   stripMemoryEnvelope,
 } from "./scope.ts";
@@ -35,7 +36,6 @@ export interface MemoryControlRule {
   readonly mode: MemoryControlMode;
   readonly rawClaim: string;
   readonly normalizedClaim: string;
-  readonly topicTokens: ReadonlyArray<string>;
   readonly scope?: MemoryScope | undefined;
   readonly excludedMessageIds: ReadonlyArray<string>;
   readonly expiresAtMs: number | null;
@@ -51,7 +51,6 @@ interface ControlRuleRow {
   readonly mode: string;
   readonly raw_claim: string;
   readonly normalized_claim: string;
-  readonly topic_tokens_json: string;
   readonly scope_json: string | null;
   readonly excluded_message_ids_json: string;
   readonly expires_at_ms: number | null;
@@ -61,68 +60,13 @@ interface ControlRuleRow {
   readonly active: number;
 }
 
-const STOPWORDS = new Set([
-  "a",
-  "an",
-  "the",
-  "is",
-  "are",
-  "was",
-  "were",
-  "be",
-  "been",
-  "being",
-  "of",
-  "to",
-  "in",
-  "at",
-  "for",
-  "by",
-  "with",
-  "from",
-  "into",
-  "on",
-  "as",
-  "that",
-  "this",
-  "it",
-  "its",
-  "and",
-  "or",
-  "but",
-  "not",
-  "no",
-  "my",
-  "our",
-  "your",
-  "their",
-  "we",
-  "they",
-  "he",
-  "she",
-  "use",
-  "uses",
-  "using",
-  "used",
-  "has",
-  "have",
-  "had",
-  "will",
-  "would",
-  "should",
-  "could",
-  "can",
-  "do",
-  "does",
-  "did",
-]);
-
 const INCOGNITO_DIRECTIVE_RE =
   /\b(?:off\s+the\s+record|incognito(?:\s+mode)?|(?:do\s+not|don['\u2019]t)\s+(?:remember|save|store|record|log)\s+(?:this|that|anything(?:\s+(?:here|from\s+this\s+(?:chat|conversation|turn|session|thread)))?)|no\s+(?:guardes|recuerdes)\s+(?:esto|nada)|sin\s+guardar\s+en\s+memoria)\b/iu;
 
 /** How long an inline "off the record" keeps the Bot incognito. */
 export const INCOGNITO_SESSION_MS = 60 * 60_000;
 
+const CLAIM_LIMIT = 1_000;
 const rulesByBot = new Map<string, Map<string, MemoryControlRule>>();
 let attachedSql: SqlClient.SqlClient | undefined;
 
@@ -145,24 +89,6 @@ const exactClaimKey = (text: string): string =>
     .replace(/\s+/gu, " ")
     .trim()
     .replace(/\.$/u, "");
-
-// The numbers a claim states, in order: what makes "limit is 500" a different fact from "600".
-const claimValues = (text: string): string => (text.match(/\d+(?:[.,:]\d+)*/gu) ?? []).join(" ");
-
-function extractControlTopicTokens(text: string): ReadonlyArray<string> {
-  const cleaned = stripMemoryEnvelope(stripRecallMetaSuffix(text));
-  const raw = factWords(cleaned);
-  const tokens: string[] = [];
-  const seen = new Set<string>();
-  for (const word of raw) {
-    const token = word.toLowerCase().trim();
-    if (token.length < 3 || STOPWORDS.has(token) || seen.has(token)) continue;
-    seen.add(token);
-    tokens.push(token);
-    if (tokens.length >= 16) break;
-  }
-  return tokens;
-}
 
 const parseStringArray = (raw: string | null): ReadonlyArray<string> => {
   if (raw === null || raw === "") return [];
@@ -196,7 +122,6 @@ const ruleFromRow = (row: ControlRuleRow): MemoryControlRule | null => {
     mode: row.mode,
     rawClaim: row.raw_claim,
     normalizedClaim: row.normalized_claim,
-    topicTokens: parseStringArray(row.topic_tokens_json),
     ...(scope === undefined ? {} : { scope }),
     excludedMessageIds: parseStringArray(row.excluded_message_ids_json),
     expiresAtMs: row.expires_at_ms === null ? null : Number(row.expires_at_ms),
@@ -279,7 +204,7 @@ export function detectIncognitoDirective(messageText: string): boolean {
 const makeControlRuleId = (
   botThreadId: ThreadId,
   mode: MemoryControlMode,
-  normalizedClaim: string,
+  claimKey: string,
   scope: MemoryScope | undefined,
   createdAtMs: number,
 ): string => {
@@ -288,7 +213,7 @@ const makeControlRuleId = (
       JSON.stringify({
         botThreadId,
         mode,
-        normalizedClaim,
+        claimKey,
         scope: scope ?? null,
         createdAtMs,
       }),
@@ -302,7 +227,6 @@ export interface AddMemoryControlRuleInput {
   readonly botThreadId: ThreadId;
   readonly mode: MemoryControlMode;
   readonly claim?: string | undefined;
-  readonly topicTokens?: ReadonlyArray<string> | undefined;
   readonly scope?: MemoryScope | undefined;
   readonly excludedMessageIds?: ReadonlyArray<string> | undefined;
   readonly expiresAtMs?: number | null | undefined;
@@ -316,23 +240,12 @@ export const addMemoryControlRule = Effect.fn("MemoryControl.addRule")(function*
   sqlOverride?: SqlClient.SqlClient | undefined,
 ) {
   const nowMs = input.createdAtMs ?? (yield* Clock.currentTimeMillis);
-  const rawClaim = (input.claim ?? "").trim().slice(0, 1_000);
+  const rawClaim = (input.claim ?? "").trim().slice(0, CLAIM_LIMIT);
   const parsedScope =
     normalizeMemoryScope(input.scope) ??
     (rawClaim !== "" ? normalizeMemoryScope(parseScopedMemory(rawClaim).scope) : undefined);
   const normalizedClaim = rawClaim === "" ? "" : normalizeClaimText(rawClaim);
-  const topicTokens =
-    input.topicTokens !== undefined
-      ? [
-          ...new Set(
-            input.topicTokens
-              .map((token) => token.trim().toLowerCase())
-              .filter((token) => token.length >= 2),
-          ),
-        ]
-      : rawClaim === ""
-        ? []
-        : extractControlTopicTokens(rawClaim);
+  const claimKey = exactClaimKey(rawClaim);
   const excludedMessageIds = [
     ...new Set((input.excludedMessageIds ?? []).map((id) => id.trim()).filter((id) => id !== "")),
   ];
@@ -345,7 +258,7 @@ export const addMemoryControlRule = Effect.fn("MemoryControl.addRule")(function*
       if (
         existing.active &&
         existing.mode === input.mode &&
-        existing.normalizedClaim === normalizedClaim &&
+        exactClaimKey(existing.rawClaim) === claimKey &&
         scopesEqualForRetire(existing.scope, parsedScope)
       ) {
         const mergedMsgIds = [...new Set([...existing.excludedMessageIds, ...excludedMessageIds])];
@@ -374,12 +287,11 @@ export const addMemoryControlRule = Effect.fn("MemoryControl.addRule")(function*
   }
 
   const rule: MemoryControlRule = {
-    id: makeControlRuleId(input.botThreadId, input.mode, normalizedClaim, parsedScope, nowMs),
+    id: makeControlRuleId(input.botThreadId, input.mode, claimKey, parsedScope, nowMs),
     botThreadId: input.botThreadId,
     mode: input.mode,
     rawClaim,
     normalizedClaim,
-    topicTokens,
     ...(parsedScope === undefined ? {} : { scope: parsedScope }),
     excludedMessageIds,
     expiresAtMs: input.expiresAtMs ?? null,
@@ -394,7 +306,7 @@ export const addMemoryControlRule = Effect.fn("MemoryControl.addRule")(function*
     yield* ensureMemoryControlTable(sql);
     yield* sql`
       INSERT INTO nuko_memory_control_rules (
-        id, bot_thread_id, mode, raw_claim, normalized_claim, topic_tokens_json,
+        id, bot_thread_id, mode, raw_claim, normalized_claim,
         scope_json, excluded_message_ids_json, expires_at_ms, created_at_ms,
         created_by, reason, active
       ) VALUES (
@@ -403,7 +315,6 @@ export const addMemoryControlRule = Effect.fn("MemoryControl.addRule")(function*
         ${rule.mode},
         ${rule.rawClaim},
         ${rule.normalizedClaim},
-        ${encodeRsiJson(rule.topicTokens)},
         ${rule.scope === undefined ? null : encodeRsiJson(rule.scope)},
         ${encodeRsiJson(rule.excludedMessageIds)},
         ${rule.expiresAtMs},
@@ -514,19 +425,19 @@ const COPY_TABLES = [
 const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(function* (
   sql: SqlClient.SqlClient,
   rule: MemoryControlRule,
-  claimText: string,
   exactOnly: boolean,
 ) {
-  const claimRule = { ...rule, rawClaim: claimText.trim().slice(0, 1_000) };
-  const claimKey = exactClaimKey(claimRule.rawClaim);
+  const claimKey = exactClaimKey(rule.rawClaim);
   const statesForgotten = (text: string, cutAt: number): boolean => {
     const key = exactClaimKey(text);
     if (exactOnly && key !== claimKey) return false;
-    const cutFromClaim = text.length >= cutAt && key !== claimKey && claimKey.includes(key);
+    const cutFromClaim =
+      text.length >= cutAt &&
+      key !== claimKey &&
+      claimKey.includes(text.endsWith(".") ? `${key}.` : key);
     return (
-      isClaimSuppressedByControlRules([rule], text) &&
-      (isClaimForgotten([claimRule], text) ||
-        (cutFromClaim && isClaimForgotten([claimRule], text.replace(/\S+$/u, ""))))
+      isClaimSuppressedByControlRules([rule], text) ||
+      (cutFromClaim && isClaimForgotten([rule], text.replace(/\S+$/u, "")))
     );
   };
   const cleaned = yield* Effect.forEach(COPY_TABLES, ({ table, remove }) =>
@@ -611,7 +522,6 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
     copiesDeleted = yield* deleteForgottenCopies(
       sql,
       rule,
-      input.claim,
       input.exactCopiesOnly === true || isGeneralText(input.claim),
     );
   }
@@ -757,13 +667,15 @@ export const loadActiveControlRulesReadOnly = (
  * rule (`forget`, `withhold`, or `incognito`). Respects scope boundaries when both rule and
  * candidate carry a structured scope.
  */
+type ClaimMatch = "stated" | "mentioned" | "partly";
+
 function matchesControlRule(
   rule: MemoryControlRule,
   candidateText: string,
   candidateScope?: MemoryScope | undefined,
   candidateMessageId?: string | undefined,
   nowMs?: number | undefined,
-  claimOnly = false,
+  match: ClaimMatch = "stated",
 ): boolean {
   if (!rule.active) return false;
   if (rule.expiresAtMs !== null && nowMs !== undefined && rule.expiresAtMs <= nowMs) {
@@ -784,56 +696,10 @@ function matchesControlRule(
   ) {
     return false;
   }
-  if (rule.normalizedClaim === "" && rule.topicTokens.length === 0) {
-    return false;
-  }
-  if (claimOnly) return statesClaim(rule, candidateText);
-  const candidateBody = stripMemoryEnvelope(stripRecallMetaSuffix(candidateText));
-  const normalizedCandidate = normalizeClaimText(candidateText);
-  if (normalizedCandidate === "") return false;
-
-  if (rule.normalizedClaim !== "") {
-    if (normalizedCandidate === rule.normalizedClaim) return true;
-    if (nearDuplicate(rule.rawClaim || rule.normalizedClaim, candidateBody)) return true;
-    if (
-      rule.normalizedClaim.length >= 10 &&
-      (normalizedCandidate.includes(rule.normalizedClaim) ||
-        (normalizedCandidate.length >= 10 && rule.normalizedClaim.includes(normalizedCandidate)))
-    ) {
-      return true;
-    }
-  }
-
-  // Topic overlap is not the same claim when the values differ: forgetting "retry limit is 500"
-  // must not hide the current "retry limit is 600". Withhold rules cover a whole topic.
-  if (rule.mode !== "withhold" && rule.rawClaim !== "") {
-    const ruleValues = claimValues(stripMemoryEnvelope(rule.rawClaim));
-    const candidateValues = claimValues(candidateBody);
-    if (ruleValues !== "" && candidateValues !== "" && ruleValues !== candidateValues) return false;
-  }
-
-  if (rule.topicTokens.length >= 2) {
-    const candidateTokens = new Set(extractControlTopicTokens(candidateText));
-    let matchedCount = 0;
-    for (const token of rule.topicTokens) {
-      if (candidateTokens.has(token) || normalizedCandidate.includes(token)) {
-        matchedCount += 1;
-      }
-    }
-    if (rule.mode === "withhold" && matchedCount === rule.topicTokens.length) {
-      return true;
-    }
-    const threshold = rule.topicTokens.length === 2 ? 2 : Math.ceil(rule.topicTokens.length * 0.75);
-    if (matchedCount >= threshold) return true;
-  } else if (rule.mode === "withhold" && rule.topicTokens.length === 1) {
-    const single = rule.topicTokens[0]!;
-    if (single.length >= 5) {
-      const candidateTokens = new Set(extractControlTopicTokens(candidateText));
-      if (candidateTokens.has(single)) return true;
-    }
-  }
-
-  return false;
+  if (rule.normalizedClaim === "") return false;
+  return match === "partly"
+    ? partlyStatesClaim(rule, candidateText)
+    : statesClaim(rule, candidateText, match);
 }
 
 export function isClaimSuppressedByControlRules(
@@ -851,23 +717,47 @@ export function isClaimSuppressedByControlRules(
   return false;
 }
 
+export const isClaimHiddenFromRecall = (
+  rules: ReadonlyArray<MemoryControlRule>,
+  text: string,
+  scope: MemoryScope | undefined,
+  nowMs: number,
+): boolean =>
+  rules.some((rule) =>
+    isClaimSuppressedByControlRules(
+      [rule],
+      text,
+      scope !== undefined && sourceScopeCoveredByTarget(scope, rule.scope) ? rule.scope : scope,
+      nowMs,
+    ),
+  );
+
 // Whole tokens with operators kept, so "3000" is not "30001" and "< 500 ms" is not "> 500 ms".
 // List markers go only at the start of a line. Paired bold marks are formatting; inline code
 // keeps its text as written (so a glob's "**" stays) and loses only its backticks.
-const claimTokens = (text: string): ReadonlyArray<string> => {
+const BLOCK_END = "\u0001";
+const claimWords = (text: string) => {
   const code: Array<string> = [];
-  const prose = text
-    .split("\n")
-    .map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, ""))
-    .join(" ")
+  const prose = claimBlocks(text)
+    .map((lines) => lines.map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "")).join(" "))
+    .join(` ${BLOCK_END} `)
     .replace(/`([^`]*)`/gu, (_span, inner: string) => `\u0000${code.push(inner) - 1}\u0000`)
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/gu, "$1")
     .replace(/`/gu, "")
     .replace(/\u0000(\d+)\u0000/gu, (_slot, index: string) => code[Number(index)] ?? "");
-  return exactClaimKey(prose)
-    .split(" ")
-    .map((token) => token.replace(/^[("'“”‘’[]+|[.,;:!?)"'“”‘’\]]+$/gu, ""))
-    .filter((token) => token !== "");
+  const tokens: Array<string> = [];
+  const sentenceEnds = new Set<number>();
+  const introEnds = new Set<number>();
+  for (const word of exactClaimKey(prose).split(" ")) {
+    if (word === BLOCK_END) sentenceEnds.add(tokens.length - 1);
+    const token = word.replace(/^[("'“”‘’[]+|[.,;:!?)"'“”‘’\]]+$/gu, "");
+    if (token === "" || token === BLOCK_END) continue;
+    tokens.push(token);
+    if (/[.;!?]["'“”‘’)\]]*$/u.test(word)) sentenceEnds.add(tokens.length - 1);
+    if (/[,:]$/u.test(word)) introEnds.add(tokens.length - 1);
+  }
+  sentenceEnds.add(tokens.length - 1);
+  return { tokens, sentenceEnds, introEnds };
 };
 
 const containsRun = (tokens: ReadonlyArray<string>, run: ReadonlyArray<string>): boolean => {
@@ -876,6 +766,16 @@ const containsRun = (tokens: ReadonlyArray<string>, run: ReadonlyArray<string>):
   }
   return false;
 };
+
+const hasSentence = (
+  { tokens, sentenceEnds, introEnds }: ReturnType<typeof claimWords>,
+  sentence: ReadonlyArray<string>,
+): boolean =>
+  [...sentenceEnds].some((end) => {
+    const start = end - sentence.length + 1;
+    const isOpening = start === 0 || sentenceEnds.has(start - 1) || introEnds.has(start - 1);
+    return isOpening && sentence.every((token, offset) => tokens[start + offset] === token);
+  });
 
 const symbolTokens = (tokens: ReadonlyArray<string>): string =>
   tokens
@@ -890,7 +790,8 @@ const readOnce = <A>(read: (text: string) => A) => {
     return last.value;
   };
 };
-const tokensOf = readOnce(claimTokens);
+const wordsOf = readOnce(claimWords);
+const tokensOf = (text: string) => wordsOf(text).tokens;
 const symbolsOf = readOnce((text) => symbolTokens(tokensOf(text)));
 const factsOf = readOnce((text) => factWords(stripMemoryEnvelope(stripRecallMetaSuffix(text))));
 const scopeOf = readOnce((text) => normalizeMemoryScope(parseScopedMemory(text).scope));
@@ -901,19 +802,48 @@ const readClaims = new WeakMap<
     readonly tokens: ReadonlyArray<string>;
     readonly symbols: string;
     readonly facts: ReadonlyArray<string>;
+    readonly isSentence: boolean;
   }
 >();
 const claimOf = (rule: MemoryControlRule) => {
   const known = readClaims.get(rule);
   if (known !== undefined) return known;
-  const text = rule.rawClaim || rule.normalizedClaim;
-  const tokens = claimTokens(text);
-  const claim = { tokens, symbols: symbolTokens(tokens), facts: factWords(text) };
+  const kept = rule.rawClaim || rule.normalizedClaim;
+  const mayEndInsideAWord = kept.length >= CLAIM_LIMIT;
+  const text = mayEndInsideAWord ? kept.replace(/\s\S*$/u, "") : kept;
+  const { tokens } = claimWords(text);
+  const isSentence =
+    !mayEndInsideAWord &&
+    tokens.length >= 2 &&
+    /[.!?]$/u.test(stripMemoryEnvelope(stripRecallMetaSuffix(text)));
+  const claim = { tokens, symbols: symbolTokens(tokens), facts: factsOf(text), isSentence };
   readClaims.set(rule, claim);
   return claim;
 };
 
-function statesClaim(rule: MemoryControlRule, candidateText: string): boolean {
+/**
+ * A forgotten sentence is stated by a line that has it as a whole sentence: "the server is Osprey
+ * (was Falcon)" and "the server is Falcon West" are other facts, "For Gmail, use Falcon" is not.
+ * A name or topic counts anywhere.
+ */
+function statesClaim(rule: MemoryControlRule, candidateText: string, match: ClaimMatch): boolean {
+  const { tokens: claim, symbols, facts, isSentence } = claimOf(rule);
+  const candidate = tokensOf(candidateText);
+  if (claim.length === 0) return false;
+  const wholeSentence = isSentence && match === "stated";
+  if (wholeSentence && hasSentence(wordsOf(candidateText), claim)) return true;
+  // A forgotten word such as "alarm" is too short to hide every line that has it.
+  const longEnough =
+    claim.length >= 2 || rule.normalizedClaim.length >= 10 || candidate.length === 1;
+  if (!wholeSentence && longEnough && containsRun(candidate, claim)) return true;
+  return (
+    facts.length > 0 &&
+    symbols === symbolsOf(candidateText) &&
+    facts.join(" ") === factsOf(candidateText).join(" ")
+  );
+}
+
+function partlyStatesClaim(rule: MemoryControlRule, candidateText: string): boolean {
   const { tokens: claim, symbols, facts } = claimOf(rule);
   const candidate = tokensOf(candidateText);
   if (claim.length === 0 || candidate.length === 0) return false;
@@ -953,7 +883,7 @@ export function isClaimForgotten(
   return rules.some(
     (rule) =>
       rule.mode === "forget" &&
-      matchesControlRule(rule, candidateText, undefined, undefined, undefined, true),
+      matchesControlRule(rule, candidateText, undefined, undefined, undefined, "partly"),
   );
 }
 
@@ -969,13 +899,12 @@ export function isMessageSuppressedByControlRules(
     if (
       rule.mode === "incognito" &&
       rule.excludedMessageIds.length === 0 &&
-      rule.normalizedClaim === "" &&
-      rule.topicTokens.length === 0
+      rule.normalizedClaim === ""
     ) {
       // Session-wide incognito does not erase prior history unless messageIds/topics were specified.
       continue;
     }
-    if (matchesControlRule(rule, candidateText, candidateScope, messageId, nowMs)) {
+    if (matchesControlRule(rule, candidateText, candidateScope, messageId, nowMs, "mentioned")) {
       return true;
     }
   }
@@ -998,8 +927,8 @@ export function isIncognitoActiveForTurn(
   for (const rule of rules) {
     if (!rule.active || rule.mode !== "incognito") continue;
     if (rule.expiresAtMs !== null && nowMs !== undefined && rule.expiresAtMs <= nowMs) continue;
-    // Empty claim/topicTokens means whole-session incognito; otherwise topic-scoped incognito.
-    if (rule.normalizedClaim === "" && rule.topicTokens.length === 0) return true;
+    const wholeSession = rule.normalizedClaim === "";
+    if (wholeSession) return true;
     if (matchesControlRule(rule, messageText, undefined, undefined, nowMs)) return true;
   }
   return false;

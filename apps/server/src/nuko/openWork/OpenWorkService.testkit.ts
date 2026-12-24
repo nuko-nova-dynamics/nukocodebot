@@ -24,16 +24,16 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
-import * as BotService from "../../bots/BotService.ts";
-import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import type * as BotService from "../../bots/BotService.ts";
 import { type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoBotChatRpcHandlers } from "../botChat/rpc.ts";
 import * as OpenWork from "./OpenWorkService.ts";
+import { makeOpenWorkStarter, type WorldRun, type WorldState } from "./openWorkWorld.testkit.ts";
 
 export const bot = ThreadId.make("thread-bot");
 
@@ -56,6 +56,7 @@ export const iso = (epochMs: number) => DateTime.formatIso(DateTime.makeUnsafe(e
 export interface Shell {
   id: ThreadId;
   title: string;
+  createdBy?: "user" | "agent";
   lineage: { parentThreadId: null };
   botConfig: {
     enabled: true;
@@ -63,11 +64,14 @@ export interface Shell {
     chief?: true;
     openWork?: ReadonlyArray<NukoOpenWorkItem>;
     openWorkHidden?: number;
+    messagedAt?: string;
   } | null;
   archivedAt: string | null;
   deletedAt: string | null;
   activeRunId: RunId | null;
   pendingRuntimeRequest?: { readonly id: string } | null;
+  latestRunId?: RunId;
+  pendingBackgroundTasks?: ReadonlyArray<{ readonly taskId: string; readonly kind: "subagent" }>;
 }
 
 export interface Start {
@@ -116,18 +120,10 @@ export const world = (chats?: Layer.Layer<ThreadManagementService.ThreadManageme
       },
     ],
   ]);
-  const runs = new Map<
-    string,
-    {
-      ordinal: number;
-      status: string;
-      restartContinuationOfRunId?: RunId;
-      startedAt?: null;
-      completedAt?: DateTime.Utc;
-      queueHeld?: boolean;
-      restartCancelledBackgroundWork?: ReadonlyArray<{ kind: string }>;
-    }
-  >([[`${worker}:${workerRun}`, { ordinal: 1, status: "running" }]]);
+  const runs = new Map<string, WorldRun>([
+    [`${worker}:${workerRun}`, { ordinal: 1, status: "running" }],
+  ]);
+  const stops = new Set<RunId>();
   const starts = new Map<string, Start>([
     [
       `${bot}:${botRun}`,
@@ -135,11 +131,10 @@ export const world = (chats?: Layer.Layer<ThreadManagementService.ThreadManageme
     ],
   ]);
   const continuations = new Map<RunId, RunId>();
-  const stops = new Set<RunId>();
   const sent = new Map<string, Array<{ text: string; at: number }>>();
   const replies = new Map<string, Array<{ text: string; at: number }>>();
   const wakes: Array<BotService.BotWake> = [];
-  const messaged: Array<{ threadId: ThreadId; kind: unknown }> = [];
+  const messaged: Array<ThreadId> = [];
   const refuseWakes = { now: false };
   const ownerRuns = new Set<string>();
   const wakeRuns = new Set<string>();
@@ -170,245 +165,22 @@ export const world = (chats?: Layer.Layer<ThreadManagementService.ThreadManageme
   >();
   const steeredOwnerRuns = new Set<RunId>();
 
-  const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
-    getThreadShell: (threadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
-    getThreadRecords: ((
-      threadId: ThreadId,
-      _fields: ReadonlyArray<string>,
-      filter: { messageRunIds?: ReadonlyArray<RunId> } = {},
-    ) => {
-      const run = filter.messageRunIds?.[0];
-      const woken = run !== undefined && wakeRuns.has(run);
-      const steered = run !== undefined && steeredOwnerRuns.has(run);
-      if (run === undefined || (!ownerRuns.has(run) && !woken && !steered))
-        return Effect.succeed({ runs: [], turnItems: [], messages: [] } as never);
-      return Effect.succeed({
-        runs: [
-          { id: run, ordinal: 1, startedAt: DateTime.makeUnsafe(START - 2), completedAt: null },
-        ],
-        turnItems: [
-          { type: "user_message", inputIntent: "turn_start", messageId: `m-${run}`, ordinal: 0 },
-          ...(steered
-            ? [
-                {
-                  type: "user_message",
-                  inputIntent: "steer",
-                  messageId: `m-${run}-steer`,
-                  ordinal: 1,
-                },
-              ]
-            : []),
-        ],
-        messages: [
-          {
-            id: `m-${run}`,
-            threadId,
-            runId: run,
-            role: "user",
-            createdBy: woken || steered ? "agent" : "user",
-            creationSource: woken || steered ? "server" : "web",
-            text: "How did it go?",
-            attachments: [],
-            createdAt: DateTime.makeUnsafe(START - 2),
-          },
-          ...(steered
-            ? [
-                {
-                  id: `m-${run}-steer`,
-                  threadId,
-                  runId: run,
-                  role: "user",
-                  createdBy: "user",
-                  creationSource: "web",
-                  text: "Report on that task too.",
-                  attachments: [],
-                  createdAt: DateTime.makeUnsafe(START - 1),
-                },
-              ]
-            : []),
-        ],
-      } as never);
-    }) as never,
-    dispatch: ((command: {
-      threadId: ThreadId;
-      botMessagedAt?: string;
-      nukoBotChain?: { openWork?: unknown; openWorkHidden?: unknown; messagedKind?: unknown };
-    }) =>
-      Effect.sync(() => {
-        const shell = shells.get(command.threadId);
-        if (command.botMessagedAt !== undefined)
-          messaged.push({ threadId: command.threadId, kind: command.nukoBotChain?.messagedKind });
-        const openWork = command.nukoBotChain?.openWork;
-        if (shell?.botConfig != null && openWork !== undefined) {
-          const { openWork: _old, ...rest } = shell.botConfig;
-          shell.botConfig =
-            openWork === null
-              ? rest
-              : { ...rest, openWork: openWork as ReadonlyArray<NukoOpenWorkItem> };
-        }
-        return {} as never;
-      })) as never,
-  });
-  const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-    findThread: (id) => Effect.succeed((shells.get(id) ?? null) as never),
-    listBots: () =>
-      Effect.succeed(
-        [...shells.values()]
-          .filter((shell) => shell.botConfig != null && shell.archivedAt === null)
-          .map((shell) => ({ threadId: shell.id, title: shell.title })),
-      ),
-    getRun: (threadId, runId) => {
-      const run = runs.get(`${threadId}:${runId}`);
-      // A run's userMessageId is required; it names the message getRunMessage returns.
-      return Effect.succeed(
-        (run === undefined
-          ? undefined
-          : { id: runId, userMessageId: MessageId.make(`start-${runId}`), ...run }) as never,
-      );
-    },
-    hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(stops.has(runId)),
-    getMessagesById: (_threadId, ids) =>
-      Effect.succeed(
-        new Map(
-          ids.flatMap((id) => {
-            const source = id.replace("message:restart-continuation:", "") as RunId;
-            const runId = continuations.get(source);
-            return runId === undefined ? [] : [[id, { id, runId } as never] as const];
-          }),
-        ),
-      ),
-    getRunMessage: (threadId, runId) => {
-      const entry = starts.get(`${threadId}:${runId}`);
-      return Effect.succeed(
-        (entry === undefined
-          ? undefined
-          : { id: MessageId.make(`start-${runId}`), ...entry }) as never,
-      );
-    },
-    getThreadRecords: ((
-      threadId: ThreadId,
-      fields: ReadonlyArray<string>,
-      filter: {
-        turnItemRunId?: RunId;
-        messageRunIds?: ReadonlyArray<RunId>;
-        messageRoles?: ReadonlyArray<string>;
-        messageIds?: ReadonlyArray<MessageId>;
-        runIds?: ReadonlyArray<RunId>;
-        subagentChildThreadIds?: ReadonlyArray<ThreadId>;
-        delegatedTaskMessagesOnly?: true;
-      } = {},
-    ) =>
-      Effect.succeed(
-        (fields.includes("subagents")
-          ? {
-              subagents: (tasks.get(threadId) ?? []).filter((task) =>
-                filter.subagentChildThreadIds?.includes(task.childThreadId),
-              ),
-            }
-          : filter.delegatedTaskMessagesOnly === true
-            ? { messages: notices.get(threadId) ?? [] }
-            : fields.includes("runs")
-              ? {
-                  runs: [...runs]
-                    .filter(([key]) => key.startsWith(`${threadId}:`))
-                    .map(([key, run]) => {
-                      const id = key.slice(threadId.length + 1);
-                      return { id, userMessageId: MessageId.make(`start-${id}`), ...run };
-                    })
-                    .filter((run) => filter.runIds?.includes(run.id as RunId) ?? true),
-                  providerTurns: [],
-                  turnItems: [],
-                }
-              : fields.includes("turnItems")
-                ? {
-                    turnItems: (sent.get(`${threadId}:${filter.turnItemRunId}`) ?? []).map(
-                      (entry) => ({
-                        type: "dynamic_tool",
-                        toolName: "mcp__t3-code__send_to_user",
-                        output: { structuredContent: { sentMessage: entry.text } },
-                        completedAt: DateTime.makeUnsafe(entry.at),
-                        updatedAt: DateTime.makeUnsafe(entry.at),
-                      }),
-                    ),
-                  }
-                : filter.messageRoles?.includes("user")
-                  ? {
-                      messages: (filter.messageRunIds ?? []).flatMap((runId) => {
-                        const explicit = runUserMessages.get(`${threadId}:${runId}`);
-                        if (explicit !== undefined) {
-                          return explicit.map((entry) => ({
-                            ...entry,
-                            threadId,
-                            runId,
-                            createdAt: DateTime.makeUnsafe(entry.at),
-                            updatedAt: DateTime.makeUnsafe(entry.at),
-                            streaming: false,
-                            attachments: [],
-                          }));
-                        }
-                        if (ownerRuns.has(runId)) {
-                          return [
-                            {
-                              id: MessageId.make(`m-${runId}`),
-                              threadId,
-                              runId,
-                              role: "user",
-                              createdBy: "user",
-                              creationSource: "web",
-                              text: "How did it go?",
-                              attachments: [],
-                              createdAt: DateTime.makeUnsafe(START - 2),
-                              updatedAt: DateTime.makeUnsafe(START - 2),
-                              streaming: false,
-                            },
-                          ];
-                        }
-                        return [];
-                      }),
-                    }
-                  : {
-                      messages: (replies.get(`${threadId}:${filter.messageRunIds?.[0]}`) ?? []).map(
-                        (entry, index) => ({
-                          id: MessageId.make(`reply-${filter.messageRunIds?.[0] ?? "r"}-${index}`),
-                          role: "assistant",
-                          text: entry.text,
-                          streaming: false,
-                          createdAt: DateTime.makeUnsafe(entry.at),
-                          updatedAt: DateTime.makeUnsafe(entry.at),
-                        }),
-                      ),
-                    }) as never,
-      )) as never,
-  });
-  const bots = Layer.mock(BotService.BotService)({
-    isBot: (threadId) => {
-      const shell = shells.get(threadId);
-      return Effect.succeed(
-        shell?.botConfig != null && shell.archivedAt === null && shell.deletedAt === null,
-      );
-    },
-    wakeLinkedLaunch: (wake) =>
-      Effect.sync(() => {
-        const shell = shells.get(wake.botThreadId);
-        if (refuseWakes.now || shell?.archivedAt !== null || shell.deletedAt !== null) return false;
-        wakes.push(wake);
-        return true;
-      }),
-  });
-  const dependencies = Layer.mergeAll(
-    chats ?? threads,
-    projections,
-    bots,
-    NodeCrypto.layer,
-    Layer.mock(ServerEnvironment.ServerEnvironment)({
-      getEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
-    }),
-  );
-  const start = <A, E>(use: (service: OpenWork.OpenWork["Service"]) => Effect.Effect<A, E>) =>
-    OpenWork.OpenWork.pipe(
-      Effect.flatMap(use),
-      Effect.provide(OpenWork.layer.pipe(Layer.provide(dependencies))),
-    );
+  const state: WorldState = {
+    shells,
+    runs,
+    continuations,
+    stops,
+    starts,
+    sent,
+    replies,
+    runUserMessages,
+    ownerRuns,
+    wakeRuns,
+    steeredOwnerRuns,
+    tasks,
+    notices,
+  };
+  const start = makeOpenWorkStarter(state, { lead: bot, wakes, messaged, refuseWakes, chats });
   return {
     shells,
     runs,
@@ -428,6 +200,11 @@ export const world = (chats?: Layer.Layer<ThreadManagementService.ThreadManageme
     notices,
     start,
   };
+};
+
+export const endsTurn = (w: ReturnType<typeof world>, run = botRun) => {
+  w.runs.set(`${bot}:${run}`, { ordinal: 1, status: "completed" });
+  w.shells.get(bot)!.activeRunId = null;
 };
 
 export const sendMessage = (sender: ThreadId, target: ThreadId, runId: RunId, id = "message-1") =>

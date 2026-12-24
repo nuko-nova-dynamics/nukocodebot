@@ -72,19 +72,18 @@ const switchesProvider = [
   Story.call(Provider.unloadThread, { threadId: bot }),
   Story.succeed(Provider.unloadThread),
 ];
-const hasABackup = Story.perform(
-  "the owner gives the Bot a backup model",
-  Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
-    dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make("command:has-a-backup"),
-      threadId: bot,
-      nukoBotChain: { backupModel: model("backup", "claudeAgent").modelSelection },
-    }),
-  ),
-);
 const goesToItsBackup = [
-  hasABackup,
+  Story.perform(
+    "the Bot has a backup",
+    Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
+      dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:has-backup"),
+        threadId: bot,
+        nukoBotChain: { backupModel: model("backup", "claudeAgent").modelSelection },
+      }),
+    ),
+  ),
   Story.emit(Provider.turnFailed(bot, { message: "Connection lost", class: "transport_error" })),
   Story.perform(
     "the Bot goes on with its backup",

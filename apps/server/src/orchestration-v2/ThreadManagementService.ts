@@ -1,3 +1,4 @@
+import { NUKO_FORCE_STOP_REASON } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { promisesCheckBack, receivedLaunchCheck } from "../nuko/autoSettle/tier0.ts"; // nuko:
 import type { NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import type { NukoAskingRun, NukoOwedTo } from "@t3tools/contracts"; // nuko:
@@ -738,7 +739,7 @@ function latestSteerableRun(
 }
 
 const SETTLE_AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
-const FORCE_STOP_REASON = "Force stopped by user";
+const FORCE_STOP_REASON = NUKO_FORCE_STOP_REASON; // nuko: one text, by which an owner's Stop is known
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 

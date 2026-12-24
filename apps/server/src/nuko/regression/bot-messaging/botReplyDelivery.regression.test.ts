@@ -709,12 +709,17 @@ describe("nukoDeliverBotReply", () => {
   );
 
   // Regression for e14fee4cf8
-  it.effect("e14fee4cf8 skips a Bot it wrote to and a failed turn, not a refused send", () => {
+  it.effect("e14fee4cf8 skips a Bot it wrote to and failed text, not a refused send", () => {
     const wrote = world({
       messages: [fromBot(chief), answer("Done.")],
       toolCalls: [{ toolName: "t3_thread_send", input: { threadId: chief, message: "Done." } }],
     });
-    const failed = world({ messages: [fromBot(chief), answer("Partway.")], status: "failed" });
+    const failed = world({
+      messages: [fromBot(chief), answer("Partway.")],
+      runs: [
+        { id: runId, status: "failed", userMessageId: ask, completedAt: DateTime.makeUnsafe(0) },
+      ],
+    });
     // One provider marks the refused call failed, another completed with an error result.
     const refused = world({
       messages: [fromBot(chief), answer("Done.")],
@@ -735,7 +740,13 @@ describe("nukoDeliverBotReply", () => {
       yield* reply(wrote.threads);
       yield* reply(failed.threads);
       yield* reply(refused.threads);
-      assert.deepStrictEqual([...wrote.sent, ...failed.sent], []);
+      assert.deepStrictEqual(wrote.sent, []);
+      assert.deepStrictEqual(
+        failed.sent.map(({ text }) => text),
+        [
+          "SH Example Health has not answered your message: its turn failed. Ask again if you still need the answer.",
+        ],
+      );
       assert.strictEqual(refused.sent.length, 1);
     });
   });
@@ -1102,7 +1113,7 @@ it.effect(
     return Effect.gen(function* () {
       yield* reply(threads);
       assert.deepStrictEqual(sent, []);
-      assert.include(toldBot[0]!.text, "Work that turn started still runs");
+      assert.include(toldBot[0]!.text, "Work that turn started still ran when it ended");
       assert.isUndefined(toldBot[0]!.nukoOwedTo);
     });
   },

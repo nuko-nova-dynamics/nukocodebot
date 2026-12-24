@@ -151,6 +151,8 @@ export interface SaveRow {
   readonly removed_json: string | null;
   readonly kept_json: string | null;
   readonly knowledge_id?: string | null | undefined;
+  readonly rule_proposal_id?: string | null | undefined;
+  readonly hindsight_document?: string | null | undefined;
 }
 
 /** The diff is worked out once here; every card update reads it back. */
@@ -247,15 +249,23 @@ export const insertSave = (
   sql: SqlClient.SqlClient,
   row: Pick<
     SaveRow,
-    "save_id" | "bot_thread_id" | "created_at" | "memory" | "text" | "hindsight_bank"
+    | "save_id"
+    | "bot_thread_id"
+    | "created_at"
+    | "memory"
+    | "text"
+    | "hindsight_bank"
+    | "rule_proposal_id"
+    | "hindsight_document"
   > & { readonly destinations: ReadonlyArray<string>; readonly knowledge_id: string | null },
 ) =>
   sql`
     INSERT INTO nuko_memory_saves
       (save_id, bot_thread_id, created_at, memory, text, hindsight_bank, destinations_json,
-       knowledge_id)
+       knowledge_id, rule_proposal_id, hindsight_document)
     VALUES (${row.save_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.memory}, ${row.text},
-      ${row.hindsight_bank}, ${JSON.stringify(row.destinations)}, ${row.knowledge_id})
+      ${row.hindsight_bank}, ${JSON.stringify(row.destinations)}, ${row.knowledge_id},
+      ${row.rule_proposal_id ?? null}, ${row.hindsight_document ?? null})
   `.pipe(Effect.asVoid);
 
 export const findSave = (sql: SqlClient.SqlClient, saveId: string) =>
@@ -277,7 +287,7 @@ export const updateSave = (
 
 export const listSaves = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<SaveRow>`
-    SELECT * FROM nuko_memory_saves WHERE bot_thread_id = ${bot}
+    SELECT * FROM nuko_memory_saves WHERE bot_thread_id = ${bot} AND rule_proposal_id IS NULL
     ORDER BY created_at DESC LIMIT ${CARD_LIMIT}
   `;
 
@@ -308,6 +318,9 @@ const QUESTION_COLUMNS = [
   ["chief_review_until", "TEXT"],
   ["escalated_at", "TEXT"],
   ["delivered_at", "TEXT"],
+  ["chief_received_by", "TEXT"],
+  ["escalated_by", "TEXT"],
+  ["own_turn", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 /**
@@ -414,7 +427,16 @@ export interface QuestionRow {
   readonly chief_review_bot_id: string | null;
   readonly chief_review_until: string | null;
   readonly escalated_at: string | null;
+  readonly chief_received_by: string | null;
+  readonly escalated_by: QuestionEscalatedBy | null;
+  readonly own_turn: number;
 }
+
+export type QuestionEscalatedBy = "time";
+
+export const isOwnersToDecideRow = (
+  row: Pick<QuestionRow, "draft_json" | "source_key" | "escalated_at" | "escalated_by">,
+): boolean => isOwnerOnlyCardRow(row) || (row.escalated_at !== null && row.escalated_by !== "time");
 
 /** True for cards marked owner-only (draft sends, RSI safety cards, and held box cards). */
 export const isOwnerOnlyCardRow = (row: Pick<QuestionRow, "draft_json" | "source_key">): boolean =>
@@ -495,12 +517,16 @@ export const listOpenSourcedQuestions = (sql: SqlClient.SqlClient) =>
 
 /**
  * Stores that `bot` follows another Bot's card about a subject, unless it already waits on one
- * for it or followed this card before (so a second ask is not a second answer): the row that
- * follows it, new or not.
+ * for it or got this card's answer before (so a second ask is not a second answer): the row that
+ * follows it, new or not. Until the answer comes, the row keeps the question the Bot asked, or none
+ * once it asked more than one.
  */
 export const insertSharedRow = (
   sql: SqlClient.SqlClient,
-  row: Pick<QuestionRow, "question_id" | "bot_thread_id" | "created_at" | "source_key"> & {
+  row: Pick<
+    QuestionRow,
+    "question_id" | "bot_thread_id" | "created_at" | "source_key" | "question"
+  > & {
     readonly shared: NukoSharedCard;
   },
 ) =>
@@ -508,21 +534,26 @@ export const insertSharedRow = (
     INSERT INTO nuko_bot_questions
       (question_id, bot_thread_id, created_at, question, options_json, status, anchor,
         source_key, source_state, shared_json)
-    SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, '', '[]', 'shared',
+    SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question}, '[]', 'shared',
       'composer', ${row.source_key}, 'open', ${JSON.stringify(row.shared)}
     WHERE NOT EXISTS (
       SELECT 1 FROM nuko_bot_questions
       WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
-        AND status = 'shared' AND (source_state = 'open'
-          OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+        AND status = 'shared' AND (source_state = 'open' OR (answer_json IS NOT NULL
+          AND json_extract(shared_json, '$.questionId') = ${row.shared.questionId}))
     )
   `.pipe(
+    Effect.andThen(sql`
+      UPDATE nuko_bot_questions SET question = ''
+      WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
+        AND status = 'shared' AND source_state = 'open' AND question <> ${row.question}
+    `),
     Effect.andThen(
       sql<QuestionRow>`
         SELECT * FROM nuko_bot_questions
         WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
-          AND status = 'shared' AND (source_state = 'open'
-            OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+          AND status = 'shared' AND (source_state = 'open' OR (answer_json IS NOT NULL
+            AND json_extract(shared_json, '$.questionId') = ${row.shared.questionId}))
         ORDER BY source_state = 'open' DESC, created_at ASC LIMIT 1
       `,
     ),
@@ -586,10 +617,40 @@ export const clearAnnounceRow = (
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
-export const escalateQuestionRow = (sql: SqlClient.SqlClient, questionId: string, at: string) =>
+export const markChiefReceivedRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  by: string,
+  until: string,
+) =>
+  sql`
+    UPDATE nuko_bot_questions SET chief_received_by = ${by}, chief_review_until = ${until}
+    WHERE question_id = ${questionId} AND status = 'open'
+      AND chief_review_bot_id IS NOT NULL
+  `.pipe(Effect.asVoid);
+
+export const clearChiefReceivedRow = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql`
+    UPDATE nuko_bot_questions SET chief_received_by = NULL
+    WHERE question_id = ${questionId} AND status = 'open'
+  `.pipe(Effect.asVoid);
+
+export const keepWithOwnerRow = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql`
+    UPDATE nuko_bot_questions SET escalated_by = NULL
+    WHERE question_id = ${questionId} AND status = 'open' AND escalated_by = 'time'
+  `.pipe(Effect.asVoid);
+
+export const escalateQuestionRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  at: string,
+  by: QuestionEscalatedBy | null,
+) =>
   sql<QuestionRow>`
     UPDATE nuko_bot_questions
-    SET chief_review_bot_id = NULL, chief_review_until = NULL, escalated_at = ${at}
+    SET chief_review_bot_id = NULL, chief_review_until = NULL, escalated_at = ${at},
+      escalated_by = ${by}
     WHERE question_id = ${questionId}
       AND status = 'open'
       AND announce_pending = 0
@@ -803,7 +864,7 @@ export const recordAnswerRow = (
           chief_review_until = NULL
         WHERE question_id = ${questionId} AND status = 'open'
           AND announce_pending = 0
-          AND escalated_at IS NULL
+          AND (escalated_at IS NULL OR escalated_by = 'time')
           AND draft_json IS NULL
           AND (source_key IS NULL OR (
             source_key NOT LIKE 'rsi:%'
@@ -845,7 +906,8 @@ export const setMailStateRow = (
 
 /**
  * Closes an open question card (or, when the owner dismisses, a failed-delivery card) without sending
- * a message to the Bot. Returns false when the card is already settled.
+ * a message to the Bot. Returns false when the card is already settled. A Send whose email Nuko
+ * handled keeps its answer, so the card still says what became of the email.
  */
 export const closeQuestionRow = (
   sql: SqlClient.SqlClient,
@@ -859,7 +921,9 @@ export const closeQuestionRow = (
   input.by === "owner"
     ? sql<{ question_id: string }>`
         UPDATE nuko_bot_questions
-        SET status = 'closed', answer_json = NULL, answered_at = ${input.at},
+        SET status = CASE WHEN mail_state IS NULL THEN 'closed' ELSE status END,
+          answer_json = CASE WHEN mail_state IS NULL THEN NULL ELSE answer_json END,
+          answered_at = CASE WHEN mail_state IS NULL THEN ${input.at} ELSE answered_at END,
           delivery = NULL, closed_by = 'owner', closed_reason = ${input.reason},
           chief_review_bot_id = NULL, chief_review_until = NULL
         WHERE question_id = ${input.questionId}
@@ -919,6 +983,20 @@ export const rearmDeliveryRow = (
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
+export const openOwnTurnRow = (
+  sql: SqlClient.SqlClient,
+  input: { readonly questionId: string; readonly at: string },
+) =>
+  sql<{ bot_thread_id: string }>`
+    UPDATE nuko_bot_questions
+    SET own_turn = 1, delivery = 'pending', delivery_attempt = delivery_attempt + 1,
+      delivery_since = ${input.at}
+    WHERE question_id = ${input.questionId} AND own_turn = 0
+      AND status IN ('answered', 'shared') AND answered_by_bot_id IS NULL
+      AND delivery IN ('pending', 'sent', 'delivered')
+    RETURNING bot_thread_id
+  `;
+
 /** Records where the card draws, for the turn that asked it; false when nothing changed. */
 export const setAnchorRow = (
   sql: SqlClient.SqlClient,
@@ -955,12 +1033,16 @@ export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
     ORDER BY created_at ASC
   `;
 
-/** Per Bot, the cards that wait on the owner: open ones, and answers that did not reach the Bot. */
+/**
+ * Per Bot, the cards that wait on the owner: open ones, and answers that did not reach the Bot.
+ * `since` is the oldest open card's time; each failed answer is listed with its own.
+ */
 export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; count: number; failed: number; since: string }>`
     SELECT bot_thread_id, COUNT(*) AS count,
       SUM(CASE WHEN delivery = 'failed' THEN 1 ELSE 0 END) AS failed,
-      MIN(CASE WHEN status = 'open' THEN COALESCE(escalated_at, created_at) ELSE answered_at END) AS since
+      COALESCE(MIN(CASE WHEN status = 'open' THEN COALESCE(escalated_at, created_at) END),
+        MIN(answered_at)) AS since
     FROM nuko_bot_questions
     WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL)
       OR (status IN ('answered', 'shared') AND delivery = 'failed')
@@ -988,12 +1070,12 @@ export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
     GROUP BY bot_thread_id
   `;
 
-/** Per Bot, its newest failed-delivery card, so Needs you names and can dismiss it when no open card exists. */
-export const listNewestFailedQuestions = (sql: SqlClient.SqlClient) =>
+/** Every answer that did not reach its Bot, newest first, so Needs you lists each one. */
+export const listFailedQuestions = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; question_id: string; question: string; answered_at: string }>`
-    SELECT bot_thread_id, question_id, question, MAX(answered_at) AS answered_at
+    SELECT bot_thread_id, question_id, question, answered_at
     FROM nuko_bot_questions WHERE status IN ('answered', 'shared') AND delivery = 'failed'
-    GROUP BY bot_thread_id
+    ORDER BY answered_at DESC
   `;
 
 /** A Bot's open question cards, oldest first, for `t3_bot_memory_read`. */
@@ -1017,10 +1099,11 @@ export const listOpenQuestionsForBots = (sql: SqlClient.SqlClient, bots: Readonl
       | "draft_json"
       | "source_key"
       | "escalated_at"
+      | "escalated_by"
       | "created_at"
     >
   >`
-    SELECT question_id, bot_thread_id, question, options_json, multi_select, draft_json, source_key, escalated_at, created_at
+    SELECT question_id, bot_thread_id, question, options_json, multi_select, draft_json, source_key, escalated_at, escalated_by, created_at
     FROM nuko_bot_questions
     WHERE ${sql.in("bot_thread_id", bots)} AND status = 'open' AND announce_pending = 0
     ORDER BY created_at ASC

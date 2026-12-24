@@ -72,8 +72,8 @@ import {
 } from "./openWorkStore.ts";
 import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
-import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
-import { botTookReplyOfEndedRun, workerEndReachedBot } from "../workerRunTold.ts";
+import { awaitedWorkActivityAt, OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
+import { botTookReplyOfEndedRun, workerEndReachedBot, workerEndWakeKey } from "../workerRunTold.ts";
 
 type CallerRun = { readonly id: RunId; readonly enteredAt: number } | null;
 
@@ -113,19 +113,7 @@ export class OpenWork extends Context.Service<
       /** The run the worker ended at, when it went on past `runId`. */
       readonly endedRunId?: RunId;
     }) => Effect.Effect<void>;
-    /** Linked items that ended with a completed turn and wait for the Bot's report. */
-    readonly linkedEndedItems: Effect.Effect<
-      ReadonlyArray<{
-        readonly id: string;
-        readonly round: number;
-        readonly botThreadId: ThreadId;
-        readonly environmentId: EnvironmentId;
-        readonly threadId: ThreadId;
-        readonly runId: RunId | null;
-        readonly endedRunId: RunId | null;
-        readonly endedAtMs: number;
-      }>
-    >;
+    /** Linked items whose worker still works or waits for input: each must have a watch. */
     readonly linkedLiveItems: Effect.Effect<
       ReadonlyArray<{
         readonly botThreadId: ThreadId;
@@ -135,13 +123,15 @@ export class OpenWork extends Context.Service<
       }>
     >;
     /**
-     * The worker of an ended linked item kept working: the item runs again as a new round, so its
-     * reminder and the owner's list start over. False when the item changed meanwhile.
+     * The worker of an ended linked item works again: the item runs on that run as a new round, so
+     * its reminder and the owner's list start over. An item that did not end stays as it is.
      */
     readonly linkedResumed: (input: {
-      readonly id: string;
-      readonly round: number;
-    }) => Effect.Effect<boolean>;
+      readonly botThreadId: ThreadId;
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly runId: RunId;
+    }) => Effect.Effect<void>;
     /**
      * The Bot marks an ended item reported. It counts only when something from the Bot reached
      * The owner after the item ended: a send_to_user, or the reply of a completed turn he started. In
@@ -947,8 +937,26 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  const endWakeRuns = (row: OpenWorkRow) =>
+    sql<{ readonly runId: RunId }>`
+      SELECT run_id AS runId FROM orchestration_v2_projection_messages
+      WHERE run_id IS NOT NULL AND message_id IN (
+        SELECT 'bot-wake:' || batch_id FROM nuko_bot_wakes
+        WHERE wake_key = ${workerEndWakeKey({
+          botThreadId: ThreadId.make(row.bot_thread_id),
+          local: row.environment_id === HOME,
+          environmentId: row.environment_id as EnvironmentId,
+          threadId: ThreadId.make(row.thread_id),
+          runId: RunId.make(row.ended_run_id ?? row.run_id ?? ""),
+        })}
+      )
+    `.pipe(
+      Effect.map((rows) => rows.map((found) => found.runId)),
+      Effect.orElseSucceed(() => []),
+    );
+
   /**
-   * nuko: a delegated task's result reached the Bot in a completed turn the owner's own message
+   * nuko: a worker's result reached the Bot in a completed turn the owner's own message
    * started, and that turn's finished reply reached him after the work ended ("heard"), or that
    * turn still runs ("pending"). The result reaches the Bot through the completion notice,
    * task_status, or t3_thread_read of the final result; each records the Bot run that saw it.
@@ -956,7 +964,7 @@ const make = Effect.gen(function* () {
   const heardInOwnerTurn = Effect.fn("OpenWork.heardInOwnerTurn")(function* (
     row: OpenWorkRow,
   ): Effect.fn.Return<"heard" | "pending" | "no", ProjectionStore.ProjectionStoreV2Error> {
-    if (row.environment_id !== HOME || row.state !== "ended" || row.ended_at === null) return "no";
+    if (row.state !== "ended" || row.ended_at === null) return "no";
     const botThreadId = ThreadId.make(row.bot_thread_id);
     const { subagents } = yield* projections.getThreadRecords(botThreadId, ["subagents"], {
       subagentChildThreadIds: [ThreadId.make(row.thread_id)],
@@ -978,10 +986,21 @@ const make = Effect.gen(function* () {
           seenIn.add(notice.runId);
       }
     }
+    for (const runId of yield* endWakeRuns(row)) seenIn.add(runId);
     if (seenIn.size === 0) return "no";
-    const { runs } = yield* projections.getThreadRecords(botThreadId, ["runs"], {
+    const { runs: tookIt } = yield* projections.getThreadRecords(botThreadId, ["runs"], {
       runIds: [...seenIn].map((id) => RunId.make(id)),
     });
+    const runs = [...tookIt];
+    if (tookIt.some((run) => run.status === "cancelled" || run.status === "interrupted")) {
+      const { runs: recent } = yield* projections.getThreadRecords(botThreadId, ["runs"], {
+        latestRunLimit: HEARD_RUNS_READ,
+      });
+      for (const run of runs) {
+        const next = recent.find((later) => later.restartContinuationOfRunId === run.id);
+        if (next !== undefined && !runs.some((known) => known.id === next.id)) runs.push(next);
+      }
+    }
     const endedRun = yield* projections
       .getRun(ThreadId.make(row.thread_id), RunId.make(row.ended_run_id ?? row.run_id ?? ""))
       .pipe(Effect.orElseSucceed(() => undefined));
@@ -991,7 +1010,7 @@ const make = Effect.gen(function* () {
     );
     let pending = false;
     for (const run of runs) {
-      if (!seenIn.has(run.id) || !(yield* reachesOwner(botThreadId, run.id))) continue;
+      if (!(yield* reachesOwner(botThreadId, run.id))) continue;
       if (runOutcome(run.status) === null) pending = true;
       if (run.status !== "completed") continue;
       if (reachedOwnerAfter(endedAtMs, yield* sentInRun(botThreadId, run.id, true, false)))
@@ -1039,21 +1058,35 @@ const make = Effect.gen(function* () {
     runId: RunId,
     outcome: string,
   ) {
-    const pending = yield* store.pendingReports(botThreadId, runId);
+    if (outcome !== "completed") return false;
+    const pending = (yield* store.openForBot(botThreadId)).filter(
+      (row) => row.state === "ended" && row.report_run_id !== null,
+    );
     if (pending.length === 0) return false;
-    const sent = outcome === "completed" ? yield* sentInRun(botThreadId, runId, true) : [];
+    const { runs } = yield* projections.getThreadRecords(botThreadId, ["runs"], {
+      latestRunLimit: HEARD_RUNS_READ,
+    });
+    const turn = new Set<string>([runId]);
+    for (const id of turn) {
+      const cut = runs.find((run) => run.id === id)?.restartContinuationOfRunId;
+      if (cut !== undefined) turn.add(cut);
+    }
+    const marked = pending.filter((row) => turn.has(row.report_run_id!));
+    if (marked.length === 0) return false;
+    const sent = yield* sentInRun(botThreadId, runId, true);
     const at = yield* nowIso;
-    for (const row of pending) {
+    for (const row of marked) {
+      const reportRunId = row.report_run_id!;
       const reached = row.ended_at !== null && reachedOwnerAfter(ms(row.ended_at), sent);
       const moved =
         reached &&
         (yield* store.transition(
           row.id,
-          { states: ["ended"], round: row.round, reportRunId: runId },
+          { states: ["ended"], round: row.round, reportRunId },
           "reported",
           at,
         ));
-      if (!moved) yield* store.clearReportPending(row.id, runId);
+      if (!moved) yield* store.clearReportPending(row.id, reportRunId);
     }
     return true;
   });
@@ -1176,22 +1209,6 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
-  const linkedEndedItems: OpenWork["Service"]["linkedEndedItems"] = store.endedLinked.pipe(
-    Effect.map((rows) =>
-      rows.map((row) => ({
-        id: row.id,
-        round: row.round,
-        botThreadId: ThreadId.make(row.bot_thread_id),
-        environmentId: row.environment_id as EnvironmentId,
-        threadId: ThreadId.make(row.thread_id),
-        runId: row.run_id as RunId | null,
-        endedRunId: (row.ended_run_id ?? row.run_id) as RunId | null,
-        endedAtMs: ms(row.ended_at ?? row.changed_at),
-      })),
-    ),
-    Effect.orElseSucceed(() => []),
-  );
-
   const linkedLiveItems: OpenWork["Service"]["linkedLiveItems"] = store.liveLinked.pipe(
     Effect.map((rows) =>
       rows.map((row) => ({
@@ -1206,13 +1223,12 @@ const make = Effect.gen(function* () {
 
   const linkedResumed: OpenWork["Service"]["linkedResumed"] = Effect.fn("OpenWork.linkedResumed")(
     function* (input) {
-      const row = yield* store.byId(input.id);
-      if (row === undefined || row.state !== "ended" || row.round !== input.round) return false;
-      const moved = yield* store.followRun(row, row.run_id, yield* nowIso);
-      if (moved) yield* changed([row.bot_thread_id]);
-      return moved;
+      const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
+      if (row?.state !== "ended") return;
+      if (yield* store.followRun(row, input.runId, yield* nowIso))
+        yield* changed([input.botThreadId]);
     },
-    Effect.orElseSucceed(() => false),
+    Effect.ignoreCause({ log: true }),
   );
 
   const markReported: OpenWork["Service"]["markReported"] = Effect.fn("OpenWork.markReported")(
@@ -1403,6 +1419,8 @@ const make = Effect.gen(function* () {
       const botThreadId = ThreadId.make(row.bot_thread_id);
       const runId = RunId.make(ended);
       const local = row.environment_id === HOME;
+      const watchToldItIsGone = !local && row.outcome === "unreadable";
+      if (watchToldItIsGone) return true;
       if (
         yield* workerEndReachedBot(sql, {
           botThreadId,
@@ -1478,9 +1496,16 @@ const make = Effect.gen(function* () {
           const turnRuns = yield* ownerTurnRuns(ThreadId.make(row.bot_thread_id));
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
-          else if (heard === "no" && !turnRuns && !(yield* endReachedBot(row)))
-            yield* wake(row, "unreported", now);
-          else if (overdue && (yield* settleOverdue(row, now))) touched.add(row.bot_thread_id);
+          else {
+            const unasked = row.by_owner === OPEN_WORK_NOT_OWNER;
+            const reminded =
+              heard === "no" &&
+              !turnRuns &&
+              !(unasked && (yield* endReachedBot(row))) &&
+              (yield* wake(row, "unreported", now));
+            if (!reminded && overdue && (yield* settleOverdue(row, now)))
+              touched.add(row.bot_thread_id);
+          }
         } else if (row.unreported_woken === 1 && overdue && (yield* settleOverdue(row, now))) {
           touched.add(row.bot_thread_id);
         }
@@ -1499,10 +1524,13 @@ const make = Effect.gen(function* () {
           const shell = yield* threads
             .getThreadShell(threadId)
             .pipe(Effect.orElseSucceed(() => null));
-          if (shell?.activeRunId != null) {
-            const activeRun = yield* projections
-              .getRun(threadId, shell.activeRunId)
-              .pipe(Effect.orElseSucceed(() => undefined));
+          if (shell !== null) {
+            const activeRun =
+              shell.activeRunId === null
+                ? undefined
+                : yield* projections
+                    .getRun(threadId, shell.activeRunId)
+                    .pipe(Effect.orElseSucceed(() => undefined));
             const live = yield* nukoActiveRunActivity({
               sql,
               readRecords: (id, runId) =>
@@ -1517,9 +1545,22 @@ const make = Effect.gen(function* () {
               shell,
               activeRun,
             });
-            if (live.nukoAwaitingBackgroundWork === true) {
-              yield* store.touch(row.id, iso(now));
-              continue;
+            if (live.nukoAwaitingBackgroundWork === true && shell.pendingRuntimeRequest == null) {
+              const lastRun =
+                shell.latestRunId == null
+                  ? undefined
+                  : yield* projections
+                      .getRun(threadId, shell.latestRunId)
+                      .pipe(Effect.orElseSucceed(() => undefined));
+              const lastStepAt = Math.max(
+                live.nukoLastActivityAt === undefined ? 0 : ms(live.nukoLastActivityAt),
+                lastRun?.completedAt == null ? 0 : DateTime.toEpochMillis(lastRun.completedAt),
+              );
+              const heldAt = awaitedWorkActivityAt(lastStepAt, now);
+              if (now - heldAt < OPEN_WORK_THRESHOLDS.stalledMs) {
+                yield* store.touch(row.id, iso(heldAt));
+                continue;
+              }
             }
             if (live.nukoLastActivityAt !== undefined) {
               const liveAt = ms(live.nukoLastActivityAt);
@@ -1820,7 +1861,6 @@ const make = Effect.gen(function* () {
     ),
     linkedRead,
     linkedEnded,
-    linkedEndedItems,
     linkedLiveItems,
     linkedResumed,
     markReported,

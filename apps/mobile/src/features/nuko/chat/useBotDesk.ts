@@ -30,6 +30,7 @@ import { botChatEnvironment } from "../botChat/botChatState";
 import { useLostMachines } from "../home/lostMachines";
 import { useNukoBotOrder } from "../home/useNukoBotRoster";
 import { useNukoDecisions } from "../home/useNukoDecisions";
+import { useNukoLayout } from "../layout/nukoLayout";
 import { askWay } from "./askWay";
 import { useAnswersInChat } from "./useAnswersInChat";
 
@@ -42,6 +43,7 @@ export interface BotDesk {
   readonly bot: Shell | null;
   readonly ready: boolean;
   readonly asks: ReadonlyArray<Item>;
+  readonly onRow: string | null;
   readonly ownControls: boolean;
   readonly onTheWay: ReadonlyArray<NukoBotQuestion>;
   readonly failures: ReadonlyArray<HomeFailure<Shell>>;
@@ -74,9 +76,19 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
   const [held, setHeld] = useState(nextKey);
   const offer = nukoHeldOffer({ held, next: nextKey, waiting, pointing: false });
   if (offer !== held) setHeld(offer);
-  const next = reachable.find((item) => keyOfBot(item) === offer) ?? null;
+  const botsFirst = useNukoLayout().layout === "conversations";
+  const next = (botsFirst && reachable.find((item) => keyOfBot(item) === offer)) || null;
   if (bot === null)
-    return { bot, ready, asks: [], ownControls: false, onTheWay: [], failures: [], next };
+    return {
+      bot,
+      ready,
+      asks: [],
+      onRow: null,
+      ownControls: false,
+      onTheWay: [],
+      failures: [],
+      next,
+    };
   const approvals = requests.map(({ thread, title, approval }): Item => {
     const worker = shellByKey.get(scopedThreadKey(thread)) ?? null;
     return {
@@ -98,12 +110,12 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
       },
     };
   });
-  const linkedApprovals = decisions.filter(
+  const otherApprovals = decisions.filter(
     (item) =>
       isHere(item) &&
       item.kind === "approval" &&
-      item.worker !== null &&
-      item.worker.environmentId !== botRef.environmentId &&
+      ((item.worker !== null && item.requestId === undefined) ||
+        (item.work?.thread ?? item.worker ?? botRef).environmentId !== botRef.environmentId) &&
       !requests.some(({ approval }) => approval.requestId === item.requestId),
   );
   const questions = deskCardsForOwner(chat?.questions ?? []).map((card): Item => ({
@@ -135,16 +147,18 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
       item.answerFailed !== true,
   );
   const inChat = (item: Item) => askWay(item).kind === "chat";
+  const onRow = decisions.find(isHere);
   return {
     bot,
     ready,
     asks: [
       ...approvals,
-      ...linkedApprovals,
+      ...otherApprovals,
       ...questions,
       ...proposals,
       ...others.filter((item) => !inChat(item)),
     ],
+    onRow: onRow === undefined ? null : deskDecisionKey(onRow),
     ownControls: decisions.some((item) => isHere(item) && inChat(item)),
     onTheWay: (chat?.questions ?? []).filter(
       (card) =>

@@ -2464,7 +2464,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       message: Schema.String,
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
-      /** nuko: about one of a Bot's own tools, so the Bot's chat shows it. */
+      /** nuko: for the owner, so the Bot's chat shows it: about one of its tools, or an open message. */
       nukoBotTool: Schema.optional(Schema.Literal(true)),
     }),
     Schema.Struct({
@@ -4554,6 +4554,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
+  }),
+  /** The agent took the message or answer, so a restart or failed turn no longer sends it again. */
+  Schema.Struct({
+    // nuko: hand-over confirmation command
+    type: Schema.Literal("message.delivery.confirm"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
   }),
   /**
    * A Bot never blocks on the user: its provider's blocking question becomes a message

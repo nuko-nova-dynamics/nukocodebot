@@ -16,6 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
@@ -40,7 +41,8 @@ import {
 import { recordMemoryExpiry, resetMemoryExpiriesForTest } from "./expiries.ts";
 import { isoDayEndMs } from "./hygiene.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
-import { retireInBank } from "./hindsight.ts";
+import { hindsightDocumentId, retireInBank } from "./hindsight.ts";
+import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
 import {
   persistRecallPromotionStats,
   recordRecallPromotionHitsSync,
@@ -125,6 +127,7 @@ async function startHindsight() {
   const { promise: stalledRequest, resolve: markStalled } = Promise.withResolvers<void>();
   const unavailable = new Set<string>();
   const missing = new Set<string>();
+  const answers422 = new Set<string>();
   /** Ids the ingest-time window (`time_field=created_at`) returns per bank, for any end date. */
   const ingestWindow = new Map<string, string[]>();
   /** Banks whose server ignores the time window, as one without the filter does. */
@@ -152,6 +155,10 @@ async function startHindsight() {
     }
     if (unavailable.has(bank)) {
       response.writeHead(503).end();
+      return;
+    }
+    if (answers422.has(bank)) {
+      response.writeHead(422).end();
       return;
     }
     if (missing.has(bank)) {
@@ -254,6 +261,7 @@ async function startHindsight() {
     stalledRequest,
     unavailable,
     missing,
+    answers422,
     ingestWindow,
     ignoresTimeFilter,
     setAvailable: (value: boolean) => {
@@ -662,6 +670,7 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
       const server = yield* McpServer.McpServer;
       expect(server.tools.map(({ tool }) => tool.name).toSorted()).toEqual([
         "t3_bot_forget",
+        "t3_bot_memory_removals",
         "t3_bot_recall",
         "t3_bot_remember",
         "t3_bot_share",
@@ -713,7 +722,25 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
         unavailable: [expect.stringContaining("were not deleted because the text is too general")],
       });
       resetRecallPromotionStoreForTest();
-    }).pipe(Effect.provide(Layer.mergeAll(layer, SqlitePersistence.layerMemory)));
+
+      yield* addMemoryControlRule({
+        botThreadId: threadId,
+        mode: "incognito",
+        claim: "",
+        reason: "Private turn.",
+        createdBy: "owner",
+      });
+      const removals = (args: { undo?: string }) =>
+        server
+          .callTool({ name: "t3_bot_memory_removals", arguments: args })
+          .pipe(
+            Effect.provideService(McpSchema.McpServerClient, client),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          );
+      expect((yield* removals({})).structuredContent).toEqual({ lines: [], notListed: 0 });
+      expect(JSON.stringify(yield* removals({ undo: "mc_1" }))).toContain("Incognito is on");
+      resetMemoryControlStoreForTest();
+    }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
   }),
 );
 
@@ -959,6 +986,216 @@ it.live.each([{ withHeader: true }, { withHeader: false }])(
       const resaved = (yield* memory.recall(threadId, "OpenAI competing models")).matches;
       expect(resaved.some(({ text }) => text.includes("prohibits"))).toBe(true);
     }),
+);
+
+type Hindsight = Awaited<ReturnType<typeof startHindsight>>;
+const sentSaves = (hindsight: Hindsight) =>
+  hindsight.retains().map(({ path, body }) => ({
+    bank: path.split("/")[4],
+    ...(body as { items: { content: string; document_id: string }[] }).items[0]!,
+  }));
+
+const untilSent = (hindsight: Hindsight, content: string) =>
+  Effect.suspend(() =>
+    sentSaves(hindsight).some((save) => save.content === content)
+      ? Effect.void
+      : Effect.fail(`Not sent: ${content}`),
+  ).pipe(Effect.retry({ times: 200, schedule: Schedule.spaced("20 millis") }), TestClock.withLive);
+
+it.effect("keeps saves while Hindsight is down, across a restart, and sends them later", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const graphiti = yield* graphitiFixture;
+    const store = yield* makeOutboxStore();
+    const startServer = Effect.fnUntraced(function* (apiKey: string) {
+      const settings = {
+        hindsight: hindsight.configure({ NUKO_HINDSIGHT_API_KEY: apiKey }),
+        graphiti: graphiti.config,
+      };
+      BotMemory.memoryEngines(settings);
+      yield* attachOutboxStore(store);
+      return BotMemory.make(settings, () => Effect.succeed(bot), { background: inline });
+    });
+    const before = yield* startServer("a-key-that-never-works");
+    hindsight.setAvailable(false);
+    const receipt = yield* before.remember(threadId, "Acme pays on the 5th.");
+    expect(receipt.destinations).toEqual(["hindsight", "graphiti"]);
+    expect(graphiti.episodes.map(({ body }) => body)).toEqual(["Acme pays on the 5th."]);
+    yield* before.share(threadId, "Invoices go out on Mondays.", "save-1");
+    expect(sentSaves(hindsight)).toEqual([]);
+
+    yield* startServer("test-fixture");
+    hindsight.setAvailable(true);
+    yield* TestClock.adjust("30 seconds");
+    yield* untilSent(hindsight, "Acme pays on the 5th.");
+    yield* untilSent(hindsight, "Invoices go out on Mondays.");
+    const banks = sentSaves(hindsight).map(({ bank, content }) => `${bank}: ${content}`);
+    expect([...new Set(banks)].toSorted()).toEqual([
+      "acme: Acme pays on the 5th.",
+      "team: Invoices go out on Mondays.",
+    ]);
+    const shared = sentSaves(hindsight).find(({ bank }) => bank === "team");
+    expect(shared?.document_id).toBe("nuko-save-save-1");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a save Hindsight is slow to take gets minutes in the queue, as the same document", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const settings = { hindsight: hindsight.config };
+    BotMemory.memoryEngines(settings);
+    yield* attachOutboxStore(yield* makeOutboxStore());
+    const memory = BotMemory.make(settings, () => Effect.succeed(bot), {
+      background: () => Effect.void,
+    });
+    hindsight.stalled.add("acme");
+    const saving = yield* Effect.forkChild(memory.remember(threadId, "Acme pays on the 5th."));
+    yield* Effect.promise(() => hindsight.stalledRequest);
+    yield* TestClock.adjust("30 seconds");
+    yield* Fiber.join(saving);
+    const requests = (count: number) =>
+      Effect.suspend(() =>
+        sentSaves(hindsight).length >= count ? Effect.void : Effect.fail("not yet"),
+      ).pipe(
+        Effect.retry({ times: 200, schedule: Schedule.spaced("20 millis") }),
+        TestClock.withLive,
+      );
+    yield* requests(2);
+    yield* TestClock.adjust("4 minutes");
+    const [first, queued, ...more] = sentSaves(hindsight);
+    expect(more).toEqual([]);
+    expect(queued!.document_id).toBe(first!.document_id);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.live("neither fifty chat lines nor fifty later saves push a queued save out", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const settings = { graphiti: graphiti.config };
+    const memory = BotMemory.make(settings, () => Effect.succeed(bot), { background: inline });
+    const [engine] = BotMemory.memoryEngines(settings);
+    const line = (index: number) =>
+      engine!.observe!(threadId, [
+        { id: `line-${index}`, author: "owner", text: `Chat line ${index}.` },
+      ]);
+    const saves = Array.from({ length: 55 }, (_, index) => `Locker ${index} belongs to Marta.`);
+    graphiti.setMode("down");
+    yield* Effect.forEach(saves, (text) => memory.remember(threadId, text));
+    yield* Effect.forEach(
+      Array.from({ length: 60 }, (_, index) => index),
+      line,
+    );
+    graphiti.setMode("up");
+    yield* line(60);
+    const sent = graphiti.episodes.map(({ body }) => body);
+    expect(saves.filter((text) => !sent.includes(text))).toEqual([]);
+  }),
+);
+
+it.effect("an earlier rule copy is removed only once the waiting saves are read back", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const store = yield* makeOutboxStore();
+    const rule = "Never deploy on Fridays.";
+    const earlier = { hindsight: hindsight.configure() };
+    BotMemory.memoryEngines(earlier);
+    yield* attachOutboxStore(store);
+    hindsight.setAvailable(false);
+    yield* BotMemory.make(earlier, () => Effect.succeed(bot)).share(threadId, rule);
+    hindsight.setAvailable(true);
+
+    const [engine] = BotMemory.memoryEngines({ hindsight: hindsight.configure() });
+    const forget = engine!.forget!({
+      saveId: "earlier-card",
+      bot: threadId,
+      memory: "shared",
+      text: rule,
+      hindsightBank: "team",
+      hindsightDocument: yield* hindsightDocumentId("team", rule),
+    });
+    yield* attachOutboxStore({ ...store, load: () => Effect.undefined });
+    expect((yield* forget).removed).toBe(false);
+    yield* attachOutboxStore(store);
+    expect((yield* forget).removed).toBe(true);
+    const left = yield* store.load("Hindsight", hindsight.config.url.href);
+    expect(left).toEqual([]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a queued save that is undone or forgotten is never sent", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const settings = { hindsight: hindsight.config };
+    const [engine] = BotMemory.memoryEngines(settings);
+    yield* attachOutboxStore(yield* makeOutboxStore());
+    const memory = BotMemory.make(settings, () => Effect.succeed(bot), {
+      background: () => Effect.void,
+    });
+    hindsight.setAvailable(false);
+    yield* memory.remember(threadId, "The spare key is with Marta.", "save-1");
+    yield* memory.remember(threadId, "The alarm code changed in May.");
+    yield* memory.remember(threadId, "Marta works on Fridays.");
+    const rule = "Never deploy on Fridays.";
+    yield* memory.share(threadId, rule);
+    yield* memory.share(threadId, "Invoices go out on Mondays.");
+
+    const untilNotBeingSent = <A>(attempt: Effect.Effect<A>, beingSent: (result: A) => boolean) =>
+      attempt.pipe(
+        Effect.filterOrFail(
+          (result) => !beingSent(result),
+          () => "Still being sent",
+        ),
+        Effect.retry({ times: 200, schedule: Schedule.spaced("20 millis") }),
+        TestClock.withLive,
+      );
+    yield* untilNotBeingSent(
+      engine!.forget!({
+        saveId: "save-1",
+        bot: threadId,
+        memory: "own",
+        text: "The spare key is with Marta.",
+        hindsightBank: "acme",
+      }),
+      (result) => !result.removed && result.reason.includes("on its way"),
+    );
+    const ruleDocument = yield* hindsightDocumentId("team", rule);
+    yield* untilNotBeingSent(
+      engine!.forget!({
+        saveId: "earlier-card",
+        bot: threadId,
+        memory: "shared",
+        text: rule,
+        hindsightBank: "team",
+        hindsightDocument: ruleDocument,
+      }),
+      (result) => !result.removed && result.reason.includes("on its way"),
+    );
+    yield* untilNotBeingSent(
+      memory
+        .forget(threadId, "The alarm code changed in May.", "wrong", { quoteMayOmitScope: true })
+        .pipe(Effect.orDie),
+      ({ unavailable }) => unavailable.some((reason) => reason.includes("still be reading")),
+    );
+    hindsight.setAvailable(true);
+    yield* TestClock.adjust("30 seconds");
+    yield* untilSent(hindsight, "Marta works on Fridays.");
+    yield* untilSent(hindsight, "Invoices go out on Mondays.");
+    expect(
+      sentSaves(hindsight)
+        .map(({ content }) => content)
+        .toSorted(),
+    ).toEqual(["Invoices go out on Mondays.", "Marta works on Fridays."]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.live("still fails a save that Hindsight refuses, instead of queueing it", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+    hindsight.answers422.add("acme");
+    const error = yield* Effect.flip(memory.remember(threadId, "Acme pays on the 5th."));
+    expect(error.message).toBe("Hindsight is unavailable.");
+  }),
 );
 
 it.live("retires an older save in the same words, and not a newer or undoable one", () =>

@@ -256,7 +256,7 @@ it.effect(
         "thread:backup-nico",
         backup,
       );
-      const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
         Effect.provide(registry(signIn)),
       );
       yield* send;
@@ -334,7 +334,7 @@ it.effect("returns from the backup to the model the owner picked while the turn 
       "thread:backup-picked-in-turn",
       backup,
     );
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
       Effect.provide(registry(signIn)),
     );
     yield* send;
@@ -358,7 +358,7 @@ it.effect("keeps the model the owner picks while the Bot is on its backup", () =
       "thread:backup-picked-on-backup",
       backup,
     );
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
       Effect.provide(registry(signIn)),
     );
     yield* send;
@@ -384,7 +384,7 @@ it.effect.each([{ first: picked }, { first: backup }])(
         `thread:backup-picked-itself-${first.model}`,
         backup,
       );
-      const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
         Effect.provide(registry(signIn)),
       );
       yield* send;
@@ -411,15 +411,17 @@ it.effect("keeps a pick that lands while the Bot is about to return to its main 
       "thread:backup-picked-in-between",
       backup,
     );
-    const backupModel = yield* makeNukoBackupModel(projections, (command) =>
-      (command.type === "thread.model-selection.set"
-        ? picks(threadId, backup).pipe(Effect.orDie)
-        : Effect.void
-      ).pipe(
-        Effect.andThen(orchestrator.dispatch(command)),
-        Effect.provideService(Orchestrator.OrchestratorV2, orchestrator),
-      ),
-    ).pipe(Effect.provide(registry(signIn)));
+    const backupModel = yield* makeNukoBackupModel(projections, {
+      ...orchestrator,
+      dispatch: (command) =>
+        (command.type === "thread.model-selection.set"
+          ? picks(threadId, backup).pipe(Effect.orDie)
+          : Effect.void
+        ).pipe(
+          Effect.andThen(orchestrator.dispatch(command)),
+          Effect.provideService(Orchestrator.OrchestratorV2, orchestrator),
+        ),
+    }).pipe(Effect.provide(registry(signIn)));
     yield* send;
     const failed = yield* end("failed");
     yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
@@ -444,13 +446,15 @@ it.effect.each(["the switch to the backup", "a check that confirms the outage"] 
         Effect.provideService(Orchestrator.OrchestratorV2, orchestrator),
         Effect.orDie,
       );
-      const backupModel = yield* makeNukoBackupModel(projections, (command) =>
-        command.type === "message.dispatch" && moment === "the switch to the backup"
-          ? orchestrator.dispatch(command).pipe(Effect.tap(pick))
-          : command.type === "thread.metadata.update" && command.nukoBotChain?.onBackup != null
-            ? pick.pipe(Effect.andThen(orchestrator.dispatch(command)))
-            : orchestrator.dispatch(command),
-      ).pipe(Effect.provide(registry(signIn)));
+      const backupModel = yield* makeNukoBackupModel(projections, {
+        ...orchestrator,
+        dispatch: (command) =>
+          command.type === "message.dispatch" && moment === "the switch to the backup"
+            ? orchestrator.dispatch(command).pipe(Effect.tap(pick))
+            : command.type === "thread.metadata.update" && command.nukoBotChain?.onBackup != null
+              ? pick.pipe(Effect.andThen(orchestrator.dispatch(command)))
+              : orchestrator.dispatch(command),
+      }).pipe(Effect.provide(registry(signIn)));
       yield* send;
       const failed = yield* end("failed", "transport_error");
       yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
@@ -474,7 +478,7 @@ it.effect("keeps a backup picked by hand after a restart, when the main provider
       "thread:backup-picked-then-restart",
       backup,
     );
-    const startServer = makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+    const startServer = makeNukoBackupModel(projections, orchestrator).pipe(
       Effect.provide(registry(signIn)),
     );
     const before = yield* startServer;
@@ -509,12 +513,14 @@ it.effect("leaves a newer switch to the backup alone when it clears an older one
           nukoBotChain: { onBackup: { main, backup, reason: "signed_out", since } },
         })
         .pipe(Effect.orDie);
-    const backupModel = yield* makeNukoBackupModel(projections, (command) =>
-      (command.type === "thread.metadata.update"
-        ? onBackup("2026-12-02T00:00:00.000Z")
-        : Effect.void
-      ).pipe(Effect.andThen(orchestrator.dispatch(command))),
-    ).pipe(Effect.provide(registry({ signedIn: false })));
+    const backupModel = yield* makeNukoBackupModel(projections, {
+      ...orchestrator,
+      dispatch: (command) =>
+        (command.type === "thread.metadata.update"
+          ? onBackup("2026-12-02T00:00:00.000Z")
+          : Effect.void
+        ).pipe(Effect.andThen(orchestrator.dispatch(command))),
+    }).pipe(Effect.provide(registry({ signedIn: false })));
     yield* picks(threadId, picked);
     yield* onBackup("2026-12-01T00:00:00.000Z");
     yield* send;
@@ -531,7 +537,7 @@ it.effect("returns to the owner's pick when that model fails too, not to the one
       "thread:backup-picked-fails",
       backup,
     );
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
       Effect.provide(registry(signIn)),
     );
     yield* send;
@@ -563,7 +569,7 @@ it.effect.each(["stopped by the filter", "stopped, then failed in an outage"] as
         backup,
       );
       const events = yield* EventSink.EventSinkV2;
-      const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
         Effect.provide(registry({ signedIn: false })),
       );
       const run = yield* send;
@@ -615,17 +621,16 @@ it.effect("leaves a Bot without a backup, a failed backup turn, or a stopped tur
   Effect.gen(function* () {
     const signIn = { signedIn: false };
     const plain = yield* setup("thread:backup-plain", undefined);
-    const forPlain = yield* makeNukoBackupModel(
-      plain.projections,
-      plain.orchestrator.dispatch,
-    ).pipe(Effect.provide(registry(signIn)));
+    const forPlain = yield* makeNukoBackupModel(plain.projections, plain.orchestrator).pipe(
+      Effect.provide(registry(signIn)),
+    );
     yield* plain.send;
     const failed = yield* plain.end("failed");
     yield* joined(forPlain.onRunSettled(settled(plain.threadId, failed.id, "failed")));
     assert.lengthOf((yield* plain.state).runs, 1);
 
     const nico = yield* setup("thread:backup-twice", backup);
-    const forNico = yield* makeNukoBackupModel(nico.projections, nico.orchestrator.dispatch).pipe(
+    const forNico = yield* makeNukoBackupModel(nico.projections, nico.orchestrator).pipe(
       Effect.provide(registry(signIn)),
     );
     yield* nico.send;
@@ -642,10 +647,9 @@ it.effect("leaves a Bot without a backup, a failed backup turn, or a stopped tur
     assert.lengthOf((yield* nico.state).runs, 2);
 
     const stopped = yield* setup("thread:backup-stopped", backup);
-    const forStopped = yield* makeNukoBackupModel(
-      stopped.projections,
-      stopped.orchestrator.dispatch,
-    ).pipe(Effect.provide(registry(signIn)));
+    const forStopped = yield* makeNukoBackupModel(stopped.projections, stopped.orchestrator).pipe(
+      Effect.provide(registry(signIn)),
+    );
     yield* stopped.send;
     const failedStopped = yield* stopped.end("failed");
     yield* stopped.orchestrator.dispatch({
@@ -664,7 +668,7 @@ it.effect("stays on the owner's pick when an earlier agent fails to collect its 
       "thread:backup-report",
       backup,
     );
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
       Effect.provide(registry({ signedIn: false })),
     );
     const first = yield* send;
@@ -761,7 +765,7 @@ it.effect("moves the queue on once the backup's turn finishes", () =>
       "thread:backup-queue",
       backup,
     );
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
       Effect.provide(registry(signIn)),
     );
     yield* orchestrator.dispatch({
@@ -790,14 +794,57 @@ it.effect("moves the queue on once the backup's turn finishes", () =>
     const failed = yield* end("failed", "provider_error", active.id);
     yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
     const queuedId = MessageId.make(`queued:${threadId}`);
-    const queueHeld = state.pipe(
-      Effect.map(({ runs }) => runs.find((run) => run.userMessageId === queuedId)?.queueHeld),
+    const queued = state.pipe(
+      Effect.map(({ runs }) => runs.find((run) => run.userMessageId === queuedId)?.status),
     );
-    assert.notStrictEqual(yield* queueHeld, true);
+    assert.strictEqual(yield* queued, "queued");
     const retry = (yield* state).runs.find((run) => run.manualContinuationOfRunId === failed.id)!;
     yield* end("completed", "provider_error", retry.id);
     yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
-    assert.notStrictEqual(yield* queueHeld, true);
+    assert.notStrictEqual(yield* queued, "queued");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("runs what Alex wrote next when the backup cannot take the failed turn", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, threadId, end, state } = yield* setup(
+      "thread:backup-declines",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
+      Effect.provide(
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+          refreshInstance: () => Effect.succeed([]),
+          streamChanges: Stream.empty,
+        }),
+      ),
+    );
+    const write = (
+      name: string,
+      by: "user" | "agent",
+      type: "defer_start" | "queue_after_active",
+    ) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(name),
+        threadId,
+        messageId: MessageId.make(name),
+        text: name,
+        attachments: [],
+        dispatchMode: { type },
+        createdBy: by,
+        creationSource: by === "user" ? "web" : "server",
+      });
+    const runOf = (name: string) =>
+      state.pipe(Effect.map(({ runs }) => runs.find((run) => run.userMessageId === name)!));
+    yield* write("wake", "agent", "defer_start");
+    yield* write("from-a-bot", "agent", "queue_after_active");
+    yield* write("from-alex", "user", "queue_after_active");
+    const failed = yield* end("failed", "transport_error", (yield* runOf("wake")).id);
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    assert.notStrictEqual((yield* runOf("from-alex")).status, "queued");
+    assert.deepInclude(yield* runOf("from-a-bot"), { status: "queued", queueHeld: true });
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -867,7 +914,7 @@ it.effect("keeps another card's answer Alex held with Stop when a sent-again car
       "thread:backup-stop",
       backup,
     );
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
       Effect.provide(registry({ signedIn: false })),
     );
     yield* orchestrator.dispatch({
@@ -1016,10 +1063,9 @@ it.effect("honors project provider disable overrides for both failover and retur
     });
 
     const blocked = yield* setup("thread:backup-project-off", backup);
-    const forBlocked = yield* makeNukoBackupModel(
-      blocked.projections,
-      blocked.orchestrator.dispatch,
-    ).pipe(Effect.provide(Layer.merge(registry(signIn), settingsLayer)));
+    const forBlocked = yield* makeNukoBackupModel(blocked.projections, blocked.orchestrator).pipe(
+      Effect.provide(Layer.merge(registry(signIn), settingsLayer)),
+    );
     yield* blocked.send;
     const f1 = yield* blocked.end("failed");
     yield* joined(forBlocked.onRunSettled(settled(blocked.threadId, f1.id, "failed")));
@@ -1027,7 +1073,7 @@ it.effect("honors project provider disable overrides for both failover and retur
 
     disabled.codex = false;
     const stay = yield* setup("thread:backup-main-off", backup);
-    const forStay = yield* makeNukoBackupModel(stay.projections, stay.orchestrator.dispatch).pipe(
+    const forStay = yield* makeNukoBackupModel(stay.projections, stay.orchestrator).pipe(
       Effect.provide(Layer.merge(registry(signIn), settingsLayer)),
     );
     yield* stay.send;

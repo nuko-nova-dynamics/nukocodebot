@@ -647,6 +647,11 @@ it.effect(
       const heartbeatRun = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT"))
         .threadId!;
       const jobRun = (yield* runOnce(world, job.task.id, "NOTHING TO REPORT")).threadId!;
+      const { scheduled } = yield* services;
+      yield* TestClock.adjust("1 minute");
+      yield* scheduled.runNow({ id: job.task.id });
+      yield* TestClock.adjust("1 minute");
+      yield* scheduled.runNow({ id: job.task.id });
 
       const ownerOf = yield* heartbeatOwnerCheck;
       assert.strictEqual(yield* ownerOf(heartbeatRun), botId);
@@ -694,12 +699,20 @@ it.effect(
 
       assert.deepStrictEqual(yield* listed(heartbeatRun), ["t3_bot_routine_list"]);
       const own = (yield* call(heartbeatRun, "t3_bot_routine_list")).structuredContent as {
-        readonly routines: ReadonlyArray<{ readonly title: string }>;
+        readonly routines: ReadonlyArray<{
+          readonly title: string;
+          readonly lastRunStatus: string;
+          readonly note?: string;
+        }>;
       };
       assert.deepStrictEqual(own.routines.map((routine) => routine.title).sort(), [
         "Heartbeat",
         "PR queue",
       ]);
+      const skipped = own.routines.find((routine) => routine.title === "PR queue");
+      assert.strictEqual(skipped?.lastRunStatus, "skipped");
+      assert.strictEqual(skipped?.note, "Last occurrence skipped: The last run was still working.");
+      world.finishRun(world.launched.at(-1)!.threadId!, "completed", "NOTHING TO REPORT");
       assert.isTrue(
         yield* refused(heartbeatRun, "t3_bot_routine_list", {
           botThreadId: otherBot,
@@ -740,7 +753,6 @@ it.effect(
       assert.include(edited.warning ?? "", "t3_bot_routine_save");
       assert.notInclude(edited.warning ?? "", "t3_bot_routine_list");
       assert.deepStrictEqual(yield* listed(jobRun), []);
-      const { scheduled } = yield* services;
       yield* TestClock.adjust("1 second");
       yield* scheduled.runNow({ id: job.task.id });
       const workerId = world.launched.at(-1)!.threadId!;
@@ -879,6 +891,25 @@ it("injects localWorkers, peerLinks, and projectPullRequests into heartbeatRunTe
     NUKO_HEARTBEAT_CHECKLIST,
   );
   assert.strictEqual(hash1, hashNoisyTick);
+
+  const blindAt = (at: string) =>
+    heartbeatSnapshotFingerprint(
+      {
+        ...base,
+        routines: [
+          {
+            title: "Work mail",
+            result: { kind: "blind", text: "Couldn't see alex@work.example since Dec 5.", at },
+          },
+        ],
+      },
+      NUKO_HEARTBEAT_CHECKLIST,
+    );
+  assert.strictEqual(
+    blindAt("2026-12-08T10:00:00.000Z"),
+    blindAt("2026-12-08T11:00:00.000Z"),
+    "an hour later a blind check is no change",
+  );
 
   // For routines with outcome === "attention", routine.result.at MUST stay in the fingerprint!
   const attentionAt1 = heartbeatSnapshotFingerprint(

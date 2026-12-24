@@ -142,6 +142,35 @@ describe("deriveBotTimelineRows", () => {
     expect(greeted.map((row) => row.id)).toEqual(["bot-greeting", "ask"]);
   });
 
+  it("shows the full answer above the closing line when the Bot only saved a note in between", () => {
+    const shown = (toolName: string) => {
+      const item = { type: "dynamic_tool", status: "completed", runId, toolName };
+      const timelineEntries = [
+        message("ask", "user", 1),
+        message("answer", "assistant", 2, "The plumber comes on Tuesday at 9."),
+        work("tool", 3, { projectedItem: { item } as never }),
+        message("closing", "assistant", 4, "Saved that."),
+      ];
+      return chatRows({ timelineEntries, isWorking: false }).map((row) => row.id);
+    };
+    expect(shown("mcp__t3-code__t3_bot_note_write")).toEqual(["answer", "closing"]);
+    expect(shown("mcp__t3-code__t3_bot_note_read")).toEqual(["closing"]);
+  });
+
+  it("keeps the answer when the Bot only listed a finding after it", () => {
+    const shown = (listOnly: boolean) => {
+      const timelineEntries: TimelineEntry[] = [
+        message("ask", "user", 1),
+        message("answer", "assistant", 2, "The plumber comes on Tuesday at 9."),
+        { id: "finding", kind: "sent-message", createdAt: at(3), runId, text: "81%.", listOnly },
+        message("closing", "assistant", 4, "Listed that."),
+      ];
+      return chatRows({ timelineEntries, isWorking: false }).map((row) => row.id);
+    };
+    expect(shown(true)).toEqual(["answer", "finding", "closing"]);
+    expect(shown(false)).toEqual(["finding", "closing"]);
+  });
+
   it("keeps a private turn out of chat and idle on presence, except explicit send_to_user bubbles", () => {
     const wakeRun = RunId.make("turn-2");
     const timelineEntries: TimelineEntry[] = [
@@ -489,6 +518,43 @@ describe("deriveBotTimelineRows", () => {
           new Set([runId]),
         ),
       ).not.toContain("noting");
+    });
+  });
+
+  it("#55 keeps text from before a card's answer out of the status line", () => {
+    const presence = (...after: TimelineEntry[]) =>
+      presenceOf(
+        deriveBotTimelineRows(
+          {
+            timelineEntries: [
+              work("q-card", 2, {
+                projectedItem: {
+                  item: {
+                    type: "user_input_request",
+                    id: "q-card",
+                    status: "completed",
+                    runId,
+                    requestId: "req-2",
+                    responseMode: "message",
+                    questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
+                    completedAt: DateTime.makeUnsafe(at(5)),
+                  },
+                } as never,
+              }),
+              message("private", "assistant", 3, "Not telling Alex about the fee yet."),
+              work("mail-check", 6, { toolTitle: "Read mail", toolLifecycleStatus: "completed" }),
+              ...after,
+            ],
+            ...running,
+          },
+          null,
+          new Set([runId]),
+        ),
+      )?.presence;
+    expect(presence()).toEqual({ kind: "working", action: "Read mail" });
+    expect(presence(message("public", "assistant", 7, "Comparing the fees."))).toEqual({
+      kind: "working",
+      action: "Comparing the fees.",
     });
   });
 

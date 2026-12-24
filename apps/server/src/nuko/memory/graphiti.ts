@@ -110,14 +110,14 @@ const BOT_LINE_LIMIT = 4_000;
 const LINE_LIMIT = 12_000;
 
 /** One graph for what every Bot shares, and one for each Bot's own memory. */
-const SHARED_GROUP = "nuko-shared";
+export const SHARED_GROUP = "nuko-shared";
 const botGroup = (bot: ThreadId) =>
   ("nuko-bot-" + bot.replace(/[^A-Za-z0-9_-]/gu, "-")).slice(0, 100);
 const saveGroup = (bot: ThreadId, memory: "own" | "shared") =>
   memory === "own" ? botGroup(bot) : SHARED_GROUP;
 export const graphitiSaveEpisodeId = (bot: ThreadId, saveId: string) => `saved-${bot}-${saveId}`;
 const savedEpisodeId = graphitiSaveEpisodeId;
-const SHARED_SAYS = "shared this with every bot: ";
+export const SHARED_SAYS = "shared this with every bot: ";
 // The name may hold quotes of its own, so the prefix ends at the first closing quote before it.
 const SHARED_PREFIX = /^(?:A Nuko bot|The Nuko bot “.*?”) shared this with every bot: /su;
 
@@ -527,7 +527,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     if (options?.durable === true) {
       return yield* send.stage(group, [episode]);
     }
-    yield* send(group, [episode]);
+    yield* send(group, [episode], "lost");
     return true;
   });
 

@@ -96,6 +96,7 @@ export interface NukoAdvance {
   readonly nukoForceWorkspaceStart?: boolean;
   readonly nukoRunsRunId?: RunId;
   readonly nukoNotContinuedRunId?: RunId;
+  readonly nukoBackupDecides?: boolean;
 }
 
 const position = (run: OrchestrationV2Run) => run.queuePosition ?? run.ordinal;
@@ -979,9 +980,9 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       endedId === undefined ? latestExecutedRun(runs) : runs.find(({ id }) => id === endedId);
     const isNews = ended != null && ended.status !== "queued" && !runs.some(isActiveRun);
     const plan = backupPlans.get(threadId);
-    const isNotContinued =
-      plan !== undefined && !plan.isOver && plan.runId === options?.nukoNotContinuedRunId;
-    if (isNotContinued) dropBackupPlan(threadId);
+    const declined = options?.nukoNotContinuedRunId;
+    const isNotContinued = plan !== undefined && !plan.isOver && plan.runId === declined;
+    if (declined !== undefined) backupPlans.set(threadId, { runId: declined, isOver: true });
     const moveOn = Effect.gen(function* () {
       let anotherCanJoin = yield* isNotContinued
         ? notContinued(threadId, undefined)

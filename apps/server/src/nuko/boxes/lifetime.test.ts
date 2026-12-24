@@ -1,4 +1,8 @@
-import { EnvironmentId, type OrchestratorMcpThreadReadResult } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts";
 import { assert, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -11,11 +15,18 @@ import {
   BOT_DECIDES_MS,
   type BoxLifetime,
   type BoxLifetimeDeps,
+  type BoxThreadState,
   makeBoxLifetime,
 } from "./lifetime.ts";
 import { readLifetime, pullRequestsOf, updateLifetime } from "./lifetimeStore.ts";
-import { boxClosing, isManagedBox, managedBoxes, nukoBoxForward } from "./registry.ts";
-import { boxStore, insertBox, readBox, updateBox } from "./store.ts";
+import {
+  boxClosing,
+  isManagedBox,
+  managedBoxes,
+  nukoBoxForward,
+  setSavedThreadLookup,
+} from "./registry.ts";
+import { boxStore, insertBox, isDeletedBox, readBox, updateBox } from "./store.ts";
 import { upperBoundCostUsd } from "./lifetimeRules.ts";
 import { ensureUsageTables } from "./usage.ts";
 import { observeLedger } from "./watcher.ts";
@@ -54,11 +65,20 @@ const world = () => {
     /** Boxes whose link the owner removed: reads there fail. */
     unlinked: new Set<string>(),
     /** Threads on the box besides the box thread. */
-    otherThreads: [] as Array<{ threadId: string; updatedAt: string; busy: boolean }>,
+    otherThreads: [] as Array<{ -readonly [K in keyof BoxThreadState]: BoxThreadState[K] }>,
     /** Side chats on the box, which the box's own thread list over ssh includes. */
     sideChats: [] as Array<{ threadId: string; updatedAt: string; busy: boolean }>,
     /** Runs when the delete closes the box to clients. */
     onClose: () => {},
+    onGitCheck: () => {},
+    wakesFail: false,
+    items: [{ text: "hello" }] as Array<{
+      text: string;
+      type?: string;
+      itemId?: string;
+      status?: string;
+      textTruncated?: boolean;
+    }>,
     closeFails: false,
     openFails: false,
     closed: false,
@@ -89,12 +109,23 @@ const world = () => {
         if (command.includes("node -")) {
           calls.push(`threads ${id}`);
           const threads = [
-            { threadId: "box-thread", updatedAt: state.updatedAt, busy: state.running },
+            {
+              threadId: "box-thread",
+              updatedAt: state.updatedAt,
+              busy: state.running,
+              open: !state.settled,
+            },
             ...state.otherThreads,
-            ...state.sideChats,
+            ...state.sideChats.map((chat) => ({ ...chat, open: false })),
           ];
           const lines = threads.map((thread) =>
-            ["@@THREAD", thread.threadId, thread.updatedAt, thread.busy ? 1 : 0].join("\t"),
+            [
+              "@@THREAD",
+              thread.threadId,
+              thread.updatedAt,
+              thread.busy ? 1 : 0,
+              thread.open ? 1 : 0,
+            ].join("\t"),
           );
           return { exitCode: 0, stdout: [...lines, "@@THREADSDONE", ""].join("\n") };
         }
@@ -112,6 +143,7 @@ const world = () => {
           return { exitCode: 0, stdout: "@@OPENED\n" };
         }
         calls.push(`ssh ${id}`);
+        if (command.includes("@@DONE")) state.onGitCheck();
         return { exitCode: 0, stdout: command.includes("@@DONE") ? state.git : "" };
       }).pipe(Effect.map((result) => ({ stderr: "", ...result }))),
     remove: (id) =>
@@ -133,7 +165,7 @@ const world = () => {
         link: "t3-thread://box-thread",
       },
       recentRuns: [{ completedAt: state.running ? null : "2026-12-09T18:04:00.000Z" }],
-      items: [{ text: "hello" }],
+      items: state.items,
       nextPosition: null,
       hasMore: false,
     }) as unknown as OrchestratorMcpThreadReadResult;
@@ -194,7 +226,11 @@ const world = () => {
       }),
     needsOwnerAnswer: () => Effect.sync(() => state.answer),
     closeNeedsOwner: (input) => Effect.sync(() => void closedCards.push(input.questionId)),
-    wake: (input) => Effect.sync(() => void wakes.push(input)),
+    wake: (input) =>
+      Effect.sync(() => {
+        if (!state.wakesFail) wakes.push(input);
+        return !state.wakesFail;
+      }),
     fork: (effect) => effect,
   });
   return { state, calls, archives, cards, wakes, closedCards, deps };
@@ -1163,6 +1199,7 @@ it.effect("a second thread that starts a turn on the box during the delete keeps
           threadId: "second-thread",
           updatedAt: "2026-12-09T18:10:00.000Z",
           busy: true,
+          open: true,
         });
     };
     yield* lifetime.watchTick();
@@ -1171,10 +1208,93 @@ it.effect("a second thread that starts a turn on the box during the delete keeps
     assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
     yield* lifetime.watchTick();
     expect(calls).not.toContain("rm m_box1");
-    // The second turn ended: the next look deletes the box.
-    state.otherThreads[0]!.busy = false;
+    // The second thread ended and settled: the next look deletes the box.
+    Object.assign(state.otherThreads[0]!, { busy: false, open: false });
+    yield* TestClock.adjust("30 minutes");
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a box another open thread shares stays, with no card, until that thread settles", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, calls, cards, wakes, sql } = yield* setup();
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    state.otherThreads.push({
+      threadId: "second-thread",
+      updatedAt: "2026-12-09T18:00:00.000Z",
+      busy: false,
+      open: true,
+    });
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    const looks = reads(calls);
+    yield* lifetime.watchTick();
+    assert.equal(reads(calls), looks, "not looked at again at once, so an idle box can pause");
+    yield* botHourPasses(lifetime);
+    yield* botHourPasses(lifetime);
+    assert.deepEqual([cards, wakes], [[], []]);
+    expect(calls).not.toContain("rm m_box1");
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+
+    state.git = CLEAN_GIT;
+    state.otherThreads[0]!.open = false;
+    yield* lifetime.noteForwarded(
+      "box-env",
+      "t3_thread_organize",
+      { threadId: "second-thread", action: "settle" },
+      { sequence: 1 },
+    );
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+    assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "settled");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a second thread opened during the git check raises no wake for unsaved work", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, cards, wakes, sql } = yield* setup();
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    state.onGitCheck = () => {
+      if (state.otherThreads.length === 0)
+        state.otherThreads.push({
+          threadId: "second-thread",
+          updatedAt: "2026-12-09T18:10:00.000Z",
+          busy: false,
+          open: true,
+        });
+    };
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    assert.equal(state.otherThreads.length, 1);
+    assert.deepEqual([cards, wakes], [[], []]);
+    assert.isNull((yield* readLifetime(sql, "row-1")).held_reason);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a box kept for its work raises no card once another thread opens on it", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, cards, wakes, sql } = yield* setup();
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    assert.equal(wakes.length, 1);
+    state.otherThreads.push({
+      threadId: "second-thread",
+      updatedAt: "2026-12-09T18:10:00.000Z",
+      busy: false,
+      open: true,
+    });
+    yield* botHourPasses(lifetime);
+    yield* botHourPasses(lifetime);
+    assert.equal(cards.length, 0);
+    assert.isNull((yield* readLifetime(sql, "row-1")).held_reason);
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -1314,6 +1434,7 @@ it.effect("a thread whose background command still runs keeps the box", () =>
       threadId: "second-thread",
       updatedAt: "2026-12-09T18:00:00.000Z",
       busy: false,
+      open: false,
     });
     state.backgroundThreads.push("second-thread");
     yield* lifetime.watchTick();
@@ -1841,5 +1962,72 @@ it.effect.each(["pending", "keep"] as const)(
       assert.equal(life.kept_by_owner, answer === "keep" ? 1 : 0);
       assert.equal(cards.length, 1);
       yield* furtherPassesChangeNothing(world, restarted);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("reading the thread of a deleted box names the saved copy with its final answer", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, sql, archives } = yield* setup();
+    const url = "https://github.com/o/r/pull/529";
+    state.pullRequests = [{ url, state: null }];
+    yield* lifetime.watchTick();
+    state.running = false;
+    state.ghStates[url] = "MERGED";
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    yield* lifetime.prTick();
+    assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "merged");
+    assert.include(archives[0]?.files["thread.json"] ?? "", "hello");
+    setSavedThreadLookup(lifetime.savedThread);
+    yield* Effect.addFinalizer(() => Effect.sync(() => setSavedThreadLookup(undefined)));
+    const notLinked = "This environment is not linked to box-env.";
+    const read = (threadId: string) =>
+      nukoBoxForward(
+        "box-env",
+        "t3_thread_read",
+        { threadId },
+        Effect.fail(new OrchestratorMcpFailure({ code: "invalid_request", message: notLinked })),
+      ).pipe(Effect.flip);
+    const told = yield* read("box-thread");
+    assert.isTrue(yield* isDeletedBox(sql, "box-env"));
+    assert.include(told.message, "/base/boxes/archive/nuko-box-1/thread.json");
+    assert.equal((yield* read("another-thread")).message, notLinked);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["unread", "still being written when read", "cut off when read", "read"] as const)(
+  "a deleted box's caller gets the final answer in a wake only when no Bot read it: %s",
+  (answer) =>
+    Effect.gen(function* () {
+      const { lifetime, state, wakes, sql } = yield* setup();
+      const read = () =>
+        lifetime.noteForwarded(
+          "box-env",
+          "t3_thread_read",
+          { threadId: "box-thread" },
+          { items: state.items, hasMore: false },
+        );
+      const message = { type: "assistant_message", status: "completed" };
+      state.items = [{ ...message, itemId: "item-1", text: "Still on it." }];
+      yield* lifetime.watchTick();
+      yield* read();
+      state.items.push({ ...message, itemId: "item-2", status: "running", text: "Merged" });
+      if (answer === "still being written when read") yield* read();
+      state.items[1] = { ...message, itemId: "item-2", text: "Merged and live." };
+      if (answer === "cut off when read") state.items[1]!.textTruncated = true;
+      if (answer === "read" || answer === "cut off when read") yield* read();
+      state.running = false;
+      state.settled = true;
+      state.wakesFail = true;
+      yield* lifetime.watchTick();
+      yield* lifetime.watchTick();
+      assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+      state.wakesFail = false;
+      yield* lifetime.watchTick();
+      yield* lifetime.watchTick();
+      assert.lengthOf(wakes, answer === "read" ? 0 : 1);
+      if (answer === "read") return;
+      assert.include(wakes[0]!.text, "Merged and live.");
+      assert.include(wakes[0]!.text, "/base/boxes/archive/nuko-box-1/thread.json");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

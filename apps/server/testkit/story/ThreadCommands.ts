@@ -2,7 +2,7 @@ import {
   type ChatAttachment,
   type CommandId,
   IsoDateTime,
-  type MessageId,
+  MessageId, // nuko:
   type ModelSelection,
   type NukoBotTurn,
   type OrchestrationV2Command,
@@ -105,6 +105,7 @@ const delegatedTask = (
   );
 
 interface SendOptions {
+  readonly messageId?: string; // nuko:
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly createdBy?: "user" | "agent";
@@ -135,7 +136,8 @@ const dispatchMessage = (
   type: "message.dispatch",
   commandId: ctx.nextCommandId(prefix),
   threadId,
-  messageId: ctx.nextMessageId(prefix),
+  messageId:
+    options.messageId === undefined ? ctx.nextMessageId(prefix) : MessageId.make(options.messageId), // nuko:
   text,
   attachments: [...(options.attachments ?? [])],
   ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
@@ -169,7 +171,7 @@ export const Thread = {
       readonly interactionMode?: ProviderInteractionMode;
       readonly branch?: string;
       readonly worktreePath?: string;
-      readonly bot?: true; // nuko:
+      readonly bot?: true | "chief"; // nuko:
     } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -190,7 +192,11 @@ export const Thread = {
         ...(options.bot === undefined
           ? {}
           : {
-              botConfig: { enabled: true, muteChildren: false },
+              botConfig: {
+                enabled: true,
+                muteChildren: false,
+                ...(options.bot === "chief" ? { chief: true } : {}),
+              },
             }), // nuko:
         createdBy: "user",
         creationSource: "web",
@@ -596,6 +602,8 @@ export const Thread = {
       readonly decision?: ProviderApprovalDecision;
       readonly answers?: ProviderUserInputAnswers;
       readonly feedback?: string;
+      /** nuko: the server stamps this on what a person sends from an app. */
+      readonly createdBy?: "user";
     },
   ): CommandBuilder => ({
     _tag: "CommandBuilder",

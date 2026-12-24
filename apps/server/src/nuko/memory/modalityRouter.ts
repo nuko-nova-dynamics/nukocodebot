@@ -37,7 +37,7 @@ export interface ModalityClassification {
   readonly aliases: ReadonlyArray<string>;
   readonly autoExpiryMs?: number | undefined;
   readonly confidence: number;
-  readonly sourceType: "owner" | "experience";
+  readonly sourceType: "experience";
   readonly reason: string;
 }
 
@@ -126,7 +126,6 @@ export function classifyMemoryModality(
   text: string,
   options?: {
     readonly until?: string | undefined;
-    readonly isOwnerCorrection?: boolean | undefined;
     readonly originClass?: MemoryOriginClass | undefined;
   },
 ): ModalityClassification {
@@ -147,9 +146,21 @@ export function classifyMemoryModality(
     };
   }
 
+  if (options?.originClass === "owner") {
+    return {
+      modality: "episodic_note",
+      mirrorToKnowledge: false,
+      topic,
+      aliases,
+      confidence: 0.92,
+      sourceType: "experience",
+      reason: "owner's own words kept as said: a knowledge row could supersede unrelated facts",
+    };
+  }
+
   // Transient work-in-progress status lines get 24h auto-expiry and NEVER enter nuko_rsi_knowledge.
   const isCompleted = isCompletedStateClaim(body);
-  if (isStatusLine(body) && !isCompleted && options?.isOwnerCorrection !== true) {
+  if (isStatusLine(body) && !isCompleted) {
     return {
       modality: "transient_status",
       mirrorToKnowledge: false,
@@ -162,18 +173,13 @@ export function classifyMemoryModality(
     };
   }
 
-  const isOwner = options?.isOwnerCorrection === true || options?.originClass === "owner";
   const hasScope =
     parsed.scope?.service !== undefined ||
     parsed.scope?.account !== undefined ||
     parsed.scope?.machine !== undefined ||
     parsed.scope?.purpose !== undefined;
   const isStructured =
-    isOwner ||
-    hasScope ||
-    isCompleted ||
-    KEY_VALUE_FACT_RE.test(body) ||
-    DURABLE_RULE_CUE_RE.test(body);
+    hasScope || isCompleted || KEY_VALUE_FACT_RE.test(body) || DURABLE_RULE_CUE_RE.test(body);
 
   if (isStructured) {
     return {
@@ -181,17 +187,13 @@ export function classifyMemoryModality(
       mirrorToKnowledge: true,
       topic,
       aliases,
-      confidence:
-        options?.isOwnerCorrection === true ? 0.92 : isOwner ? 0.88 : hasScope ? 0.85 : 0.8,
-      sourceType: isOwner ? "owner" : "experience",
-      reason:
-        options?.isOwnerCorrection === true
-          ? "owner correction auto-mirrored to Tier-0 knowledge"
-          : hasScope
-            ? "scoped durable rule/fact auto-mirrored to Tier-0 knowledge"
-            : isCompleted
-              ? "completed state transition auto-mirrored to Tier-0 knowledge"
-              : "key-value/durable fact auto-mirrored to Tier-0 knowledge",
+      confidence: hasScope ? 0.85 : 0.8,
+      sourceType: "experience",
+      reason: hasScope
+        ? "scoped durable rule/fact auto-mirrored to Tier-0 knowledge"
+        : isCompleted
+          ? "completed state transition auto-mirrored to Tier-0 knowledge"
+          : "key-value/durable fact auto-mirrored to Tier-0 knowledge",
     };
   }
 
@@ -201,7 +203,7 @@ export function classifyMemoryModality(
     topic,
     aliases,
     confidence: 0.65,
-    sourceType: isOwner ? "owner" : "experience",
+    sourceType: "experience",
     reason: "free-form episodic note kept in vector/graph engines only",
   };
 }
@@ -220,7 +222,6 @@ export const mirrorStructuredFactToKnowledge = Effect.fn("MemoryModalityRouter.m
       readonly evidenceRef: string;
       readonly untilIso?: string | null | undefined;
       readonly projectId?: ProjectId | null | undefined;
-      readonly isOwnerCorrection?: boolean | undefined;
       readonly originClass?: MemoryOriginClass | undefined;
       readonly sessionKind?: MemorySessionKind | undefined;
       readonly sourceRunId?: string | null | undefined;
@@ -228,7 +229,6 @@ export const mirrorStructuredFactToKnowledge = Effect.fn("MemoryModalityRouter.m
   ): Effect.fn.Return<RecordKnowledgeResult | null> {
     const classification = classifyMemoryModality(input.text, {
       until: input.untilIso ?? undefined,
-      isOwnerCorrection: input.isOwnerCorrection,
       originClass: input.originClass,
     });
     if (!classification.mirrorToKnowledge) return null;
@@ -236,7 +236,7 @@ export const mirrorStructuredFactToKnowledge = Effect.fn("MemoryModalityRouter.m
     const provenance = resolveWriteProvenance({
       botThreadId: input.botThreadId,
       runId: input.sourceRunId,
-      explicitOriginClass: input.originClass ?? (input.isOwnerCorrection ? "owner" : "bot_derived"),
+      explicitOriginClass: input.originClass ?? "bot_derived",
       sessionKind: input.sessionKind,
       text: input.text,
     });
@@ -258,7 +258,7 @@ export const mirrorStructuredFactToKnowledge = Effect.fn("MemoryModalityRouter.m
       confidence: provenance.taintedByExternal
         ? Math.min(0.55, classification.confidence)
         : classification.confidence,
-      freshnessDays: input.isOwnerCorrection === true ? 90 : 45,
+      freshnessDays: 45,
       expiresAt: input.untilIso ?? null,
       originClass: provenance.originClass,
       sessionKind: provenance.sessionKind,

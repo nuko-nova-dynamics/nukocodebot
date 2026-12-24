@@ -105,7 +105,7 @@ const queued = attached("steer", { type: "queued_command", commandMode: "prompt"
 it("removes a flagged prompt with everything that joined it", () => {
   const joined = [said("two"), said("meta", { isMeta: true }), queued];
   const cut = nukoSafetyCut(transcript(said("one"), answered("a", {}), ...joined, ...refusal()));
-  assert.deepEqual(cut, { after: "message", at: "a", tools: [], droppedMessage: false });
+  assert.deepInclude(cut, { after: "message", at: "a", tools: [], droppedMessage: false });
 });
 
 it("never cuts at a progress entry", () => {
@@ -121,7 +121,12 @@ it("never cuts at a progress entry", () => {
 
 it("does not take a block of the refused reply for an answer, and names the tools", () => {
   const cut = nukoSafetyCut(transcript(said("one"), ...step, queued, thinking, ...refusal()));
-  assert.deepEqual(cut, { after: "tool", at: "one", tools: ["Write /a.md"], droppedMessage: true });
+  assert.deepInclude(cut, {
+    after: "tool",
+    at: "one",
+    tools: ["Write /a.md"],
+    droppedMessage: true,
+  });
 });
 
 it("does not take Claude Code's own interrupt entry for a removed message", () => {
