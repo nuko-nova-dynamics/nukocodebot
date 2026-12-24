@@ -135,15 +135,22 @@ describe("news that waits in a Bot's queue", () => {
     ),
   );
 
-  it.effect("#190 starts no turn for the checks of a pull request the Bot merged meanwhile", () =>
-    whileTheBotWorks(
-      "merged-meanwhile",
-      [
-        checkBackFires("If checks pass, merge #12."),
-        botCalls("mcp__t3-code__pull_request_merge", merged),
-      ],
-      assertTurnsLeft(0),
-    ),
+  it.effect(
+    "#190 leaves the checks of a pull request the Bot merged meanwhile for its next turn",
+    () =>
+      whileTheBotWorks(
+        "merged-meanwhile",
+        [
+          checkBackFires("If checks pass, merge #12."),
+          botCalls("mcp__t3-code__pull_request_merge", merged),
+        ],
+        assertTurnsLeft(0),
+        Story.when(Thread.send(bot, "What is next?")),
+        Story.turnStarts(
+          bot,
+          /did not start one[\s\S]*If checks pass, merge #12[\s\S]*What is next/,
+        ),
+      ),
   );
 
   it.effect("#190 starts a turn when the note asks for something after the merge", () =>
