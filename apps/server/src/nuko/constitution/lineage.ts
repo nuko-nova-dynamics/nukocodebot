@@ -230,21 +230,24 @@ const splitCardAnswer = (
 };
 
 export interface OwnerHoldWords {
-  readonly sentence: string;
-  readonly names: string;
-  readonly asksToSeeFirst: boolean;
-  readonly card?: { readonly question: string; readonly answer: string };
+  readonly said: string;
+  readonly card?: string;
 }
 
-const MERGE_OBJECT_RE =
-  /\bmerg(?:e|es|ed|ing)\b(.*?)(?=\b(?:until|till|before|unless|while|because|since|if|when|once|after|as|so|and|but|yet|for)\b|[,;:.!?](?:\s|$)|$)/iu;
+const MAX_QUOTE_CHARS = 300;
 
-const sentencesWhere = (
-  text: string,
-  matches: (sentence: string) => boolean,
-): ReadonlyArray<string> => {
-  const found = text.split(/(?<=[.!?])\s+|\n+/u).filter(matches);
-  return (found.length === 0 ? [text] : found).map((sentence) => sentence.trim());
+const quoteHold = (text: string): string => {
+  const line = text.replace(/\s+/gu, " ").trim();
+  if (line.length <= MAX_QUOTE_CHARS) return line;
+  const at = (MERGE_WITHHELD_RE().exec(line) ?? ASKS_FIRST_RE.exec(line))?.index ?? 0;
+  const start = Math.max(0, Math.min(at - MAX_QUOTE_CHARS / 2, line.length - MAX_QUOTE_CHARS));
+  const end = start + MAX_QUOTE_CHARS;
+  return `${start > 0 ? "…" : ""}${line.slice(start, end)}${end < line.length ? "…" : ""}`;
+};
+
+const quoteHoldSentences = (text: string): string => {
+  const holding = text.split(/(?<=[.!?])\s+|\n\s*\n/u).filter(holdsMerge);
+  return (holding.length === 0 ? [text] : holding).map(quoteHold).join(" ");
 };
 
 export const evaluateSingleOwnerMessage = (
@@ -253,7 +256,7 @@ export const evaluateSingleOwnerMessage = (
   readonly mergeWithheld: boolean;
   readonly explicitLift: boolean;
   readonly allowedBaseBranches: ReadonlyArray<string>;
-  readonly holds: ReadonlyArray<OwnerHoldWords>;
+  readonly hold?: OwnerHoldWords;
 } => {
   const { isCardAnswer, quotedQuestion, pickedOptions, replyText } = splitCardAnswer(rawOwner);
   // Strip only the standalone option-letter line ("A" or "B, C") emitted when options were picked;
@@ -278,33 +281,16 @@ export const evaluateSingleOwnerMessage = (
     declinedPicked || declinedTyped || cardWithheld || optionWithheld || replyWithheld;
 
   if (mergeWithheld) {
-    const sentences = replyWithheld
-      ? sentencesWhere(typedReply, holdsMerge)
-      : declinedTyped
-        ? sentencesWhere(typedReply, (part) => NEGATIVE_CHOICE_RE.test(part))
-        : optionWithheld || declinedPicked
-          ? [pickedJoined]
-          : sentencesWhere(quotedQuestion, (part) => CARD_PROMISED_MANUAL_MERGE_RE.test(part));
     return {
       mergeWithheld: true,
       explicitLift: false,
       allowedBaseBranches: [],
-      holds: sentences.map((sentence) => {
-        const asksToSeeFirst = !/\bmerg|\bpr\b|\bstaging\b/iu.test(sentence);
-        return {
-          sentence,
-          names: asksToSeeFirst ? typedReply : (MERGE_OBJECT_RE.exec(sentence)?.[1] ?? ""),
-          asksToSeeFirst,
-          ...(isCardAnswer
-            ? {
-                card: {
-                  question: quotedQuestion,
-                  answer: [pickedJoined, typedReply].filter((part) => part !== "").join("\n"),
-                },
-              }
-            : {}),
-        };
-      }),
+      hold: isCardAnswer
+        ? {
+            said: quoteHold([pickedJoined, typedReply].filter((part) => part !== "").join(" ")),
+            card: quoteHold(quotedQuestion),
+          }
+        : { said: quoteHoldSentences(typedReply) },
     };
   }
 
@@ -325,7 +311,6 @@ export const evaluateSingleOwnerMessage = (
   }
   return {
     mergeWithheld: false,
-    holds: [],
     explicitLift,
     allowedBaseBranches: [...branches].toSorted().slice(0, MAX_GRANT_BASE_BRANCHES),
   };

@@ -4,6 +4,7 @@ import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
 import { moneyNamesIn } from "./moneyNames.ts";
+import type { LineageHold } from "../constitution/lineage.ts";
 import type { ShownHold } from "../constitution/mergeHold.ts";
 import { formatOwnerTime } from "../dayReview/time.ts";
 import { renderOwnerText } from "../owner.ts";
@@ -53,7 +54,8 @@ export type MergeTaskGrant =
   | {
       readonly kind: "withheld";
       readonly grantedAtMs?: number | undefined;
-      readonly hold?: ShownHold | undefined;
+      readonly holds?: ReadonlyArray<LineageHold> | undefined;
+      readonly shown?: ReadonlyArray<ShownHold> | undefined;
     };
 
 export interface MergeGateInput {
@@ -427,31 +429,16 @@ const requiredStatusState = (
   return outcomes.find((outcome) => outcome !== "success" && !WAITING.has(outcome)) ?? "pending";
 };
 
-const withheldReason = (grant: Extract<MergeTaskGrant, { readonly kind: "withheld" }>): string => {
-  const waits = renderOwnerText(
-    "{{Owner}} asked not to merge this automatically, so it waits for {{their}} Yes / No.",
-  );
-  const { hold } = grant;
-  const atMs = hold?.atMs ?? grant.grantedAtMs;
-  if (atMs === undefined) return waits;
-  const at = formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(atMs)));
-  if (hold === undefined)
-    return `${waits} ${renderOwnerText("{{They}} wrote that")} on ${at}, in a message Nuko could not read back.`;
-  if (hold.private === true)
-    return `${waits} ${renderOwnerText("{{They}} wrote that")} on ${at}, in a private message.`;
-  const where = hold.chat === undefined ? "" : `, in the chat with ${hold.chat}`;
-  return [
-    hold.card === undefined
-      ? `${waits} ${renderOwnerText("{{They}} wrote")} on ${at}${where}: "${hold.sentence ?? ""}"`
-      : `${waits} ${renderOwnerText("{{They}} answered a card")} on ${at}${where}: "${hold.card}" with "${hold.sentence ?? ""}"`,
-    ...(hold.unclear === true
-      ? [
-          renderOwnerText(
-            "It is unclear which work {{they}} meant, so what that turn launched, messaged or checked after that sentence is held.",
-          ),
-        ]
-      : []),
-  ].join(" ");
+const holdReason = ({ atMs, chat, words, private: isPrivate }: ShownHold): string => {
+  const at = `on ${formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(atMs)))}`;
+  if (isPrivate === true)
+    return renderOwnerText(`{{They}} wrote that ${at}, in a private message.`);
+  if (words === undefined)
+    return renderOwnerText(`{{They}} wrote that ${at}, in a message Nuko could not read back.`);
+  const where = chat === undefined ? at : `${at}, in the chat with ${chat}`;
+  return words.card === undefined
+    ? `${renderOwnerText("{{They}} wrote")} ${where}: "${words.said}"`
+    : `${renderOwnerText("{{They}} answered a card")} ${where}: "${words.card}" with "${words.said}"`;
 };
 
 const requiredStatusLabel = (name: string) =>
@@ -488,7 +475,14 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     );
   }
   if (input.taskGrant?.kind === "withheld") {
-    reasons.push(withheldReason(input.taskGrant));
+    reasons.push(
+      [
+        renderOwnerText(
+          "{{Owner}} asked not to merge this automatically, so it waits for {{their}} Yes / No.",
+        ),
+        ...(input.taskGrant.shown ?? []).map(holdReason),
+      ].join(" "),
+    );
   }
   if (!input.codexApproved) fix("The Codex review has not approved it.");
   // A base moved since the review (a stacked pull request retargeted) brings changes nobody reviewed.

@@ -132,7 +132,6 @@ export const makeHoldWorld = () => {
     worker: ThreadId,
     title: string,
     atMs: number,
-    assignment: "same" | "new" = "same",
   ) {
     yield* TestClock.setTime(atMs);
     const service = yield* OpenWork;
@@ -151,7 +150,7 @@ export const makeHoldWorld = () => {
     }
     const runId = RunId.make(`run-${worker}-${atMs}`);
     openWork.runs.set(`${worker}:${runId}`, {
-      ordinal: launching || assignment === "new" ? 1 : 2,
+      ordinal: launching ? 1 : 2,
       status: "running",
     });
     const starter = said.find((one) => one.runId === bot.activeRunId);

@@ -540,7 +540,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly mergeGrantJson?: string | null | undefined;
       /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
       readonly reconcileGrant?:
-        | ((existingJson: string | null, origin: OpenWorkOrigin) => string | null | undefined)
+        | ((existingJson: string | null) => string | null | undefined)
         | undefined;
       readonly at: string;
     },
@@ -570,7 +570,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       // run): keep the round as-is, but still reconcile any newer the owner merge grant or hold.
       if (input.runId !== null && existing.run_id === input.runId) {
         if (input.reconcileGrant !== undefined) {
-          const nextGrant = input.reconcileGrant(existing.merge_grant_json, existing.by_owner);
+          const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
             if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
@@ -583,7 +583,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         // Even after an item settled (reported/closed), reconcile any newer the owner hold/grant on
         // the same assignment generation so canonical PR bindings see post-report holds.
         if (input.reconcileGrant !== undefined) {
-          const nextGrant = input.reconcileGrant(existing.merge_grant_json, existing.by_owner);
+          const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
             if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
@@ -599,7 +599,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         kind === "assignment"
           ? (input.mergeGrantJson ?? null)
           : input.reconcileGrant !== undefined
-            ? input.reconcileGrant(existing.merge_grant_json, existing.by_owner)
+            ? input.reconcileGrant(existing.merge_grant_json)
             : input.mergeGrantJson !== undefined && input.mergeGrantJson !== null
               ? input.mergeGrantJson
               : undefined;
@@ -727,16 +727,6 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         WHERE lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) = ${pullRequestUrl}
         ORDER BY pr.linked_at DESC
         LIMIT 20
-      `,
-    ofBotWithPullRequests: (botThreadId: string) =>
-      sql<OpenWorkRow & { readonly pull_request_urls: string | null }>`
-        SELECT w.*,
-          (SELECT group_concat(json_extract(pr.link_identity, '$[3]'), ' ')
-            FROM nuko_open_work_pull_requests pr
-            WHERE pr.item_id = w.id
-              AND pr.assignment_generation = w.assignment_generation) AS pull_request_urls
-        FROM nuko_open_work w
-        WHERE w.bot_thread_id = ${botThreadId}
       `,
     transition,
     forThread: (environmentId: string, threadId: string) =>
