@@ -18021,12 +18021,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const pendingItems = (yield* Ref.get(events)).flatMap((event) =>
       event.type === "turn-item.updated" ? [event.payload] : [],
     );
-    if (
-      pendingItems.some((item) => item.runId === run.id && item.type === "run_interrupt_request") ||
-      (yield* stopReachedRun(command, thread.id, run.id))
-    ) {
+    if (pendingItems.some((item) => item.runId === run.id && item.type === "run_interrupt_request"))
       return;
-    }
+    // nuko: the owner's Stop stays on record, also when an agent had stopped the run first.
+    const nukoRecorded = yield* nukoStopOf(thread.id, run.id).pipe(mapDispatchError(command));
+    const nukoOwnerStopsNow = nukoIsOwnersOwnStop({
+      stoppedBy: command.stoppedBy,
+      message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
+    });
+    if (nukoRecorded !== undefined && (!nukoOwnerStopsNow || nukoIsOwnersOwnStop(nukoRecorded)))
+      return;
     yield* emit(
       events,
       command,
@@ -18044,10 +18048,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: run.id,
         nodeId: run.rootNodeId,
         providerThreadId: run.providerThreadId,
-        providerTurnId: null,
+        providerTurnId: nukoRecorded?.providerTurnId ?? null, // nuko:
         nativeItemRef: null,
         parentItemId: null,
-        ordinal: yield* nextTurnItemOrdinal({ thread, turnItems: pendingItems }),
+        ordinal:
+          nukoRecorded?.ordinal ??
+          (yield* nextTurnItemOrdinal({ thread, turnItems: pendingItems })), // nuko:
         status: "completed",
         title: "Interrupt requested",
         startedAt: now,
@@ -18056,6 +18062,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         type: "run_interrupt_request",
         message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
         ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
+        ...(nukoRecorded?.unresponsiveAt === undefined
+          ? {}
+          : { unresponsiveAt: nukoRecorded.unresponsiveAt }), // nuko:
       },
     });
   });
