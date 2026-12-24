@@ -12,10 +12,7 @@ import {
 import * as Effect from "effect/Effect";
 
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
-import {
-  NUKO_CARD_ANSWERED_PREFIX,
-  NUKO_LIST_ONLY_MESSAGE_PREFIX,
-} from "../notifications/messagedKind.ts";
+import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
 
 export const nukoIsHandoff = (
@@ -66,12 +63,12 @@ type Written = Parameters<typeof nukoIsHandoff>[1];
 
 export const nukoIsSharedTurn = (
   selfId: ThreadId,
-  messages: ReadonlyArray<Written & { readonly id?: string }>,
+  messages: ReadonlyArray<Written>,
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
 ) => {
   const writers = new Set(
     messages.flatMap((message) =>
-      message.role !== "user" || message.id?.startsWith(NUKO_CARD_ANSWERED_PREFIX) === true
+      message.role !== "user"
         ? []
         : [nukoIsHandoff(selfId, message) ? nukoAskerOf(message).key : SOMEONE_ELSE],
     ),

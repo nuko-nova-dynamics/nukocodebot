@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
-import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import { Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
@@ -57,14 +57,6 @@ const ownerAnswersTheSharedCard = Story.perform(
     yield* delivery.reconcile;
   }).pipe(Effect.provide(layerCards), Effect.scoped),
 );
-const hearsOfIt = (bot: ThreadId) => [
-  Story.call(Provider.steerTurn, {
-    threadId: bot,
-    text: /answered your card "Merge it\?": "Yes"\..*next turn/su,
-  }),
-  Story.succeed(Provider.steerTurn),
-  Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
-];
 const answerIsNext = (bot: ThreadId) => Story.turnStarts(bot, /> Merge it\?.*> A\. Yes/su);
 const starts = (bot: ThreadId, text: string) => [
   linkedTurnEnds(bot, text),
@@ -73,41 +65,41 @@ const starts = (bot: ThreadId, text: string) => [
 
 // Regression for #271
 describe("the owner's answer to a card", () => {
-  it.effect(
-    "#271 is the next turn of both Bots that share the card, and both hear of it at once",
-    () =>
-      story(
-        "shared-card",
-        starts(asks, "WORKER_DONE"),
-        messagesBot(asks, follows, "Is it ready?", QUEUE),
-        Story.turnStarts(follows, /Is it ready/),
-        ["ONE", "TWO", "THREE"].map((text) => messagesBot(follows, asks, text, QUEUE)),
-        linkedTurnEnds(asks, "SECOND_WORKER_DONE"),
-        ownerAnswersTheSharedCard,
-        hearsOfIt(asks),
-        hearsOfIt(follows),
-        answers(asks, "Finishing."),
-        answerIsNext(asks),
-        Story.perform(
-          "the turn with the answer carries the owner's approval",
-          Effect.gen(function* () {
-            const threads = yield* ThreadManagementService.ThreadManagementService;
-            const shell = yield* threads.getThreadShell(asks);
-            const derived = yield* nukoDeriveBotTurnTaskGrant(asks, {
-              callerRun: { id: shell!.activeRunId!, enteredAt: Number.MAX_SAFE_INTEGER },
-              threads,
-            });
-            assert.include(derived?.ownerText, "A. Yes");
-          }),
-        ),
-        answers(asks, "Merged."),
-        Story.turnStarts(asks, /ONE/),
+  it.effect("#271 is the next turn of both Bots that share the card", () =>
+    story(
+      "shared-card",
+      starts(asks, "WORKER_DONE"),
+      starts(follows, "OTHER_DONE"),
+      ["ONE", "TWO", "THREE"].map((text) => messagesBot(follows, asks, text, QUEUE)),
+      messagesBot(asks, follows, "FOUR", QUEUE),
+      linkedTurnEnds(asks, "SECOND_WORKER_DONE"),
+      ownerAnswersTheSharedCard,
+      answers(asks, "Finishing."),
+      answerIsNext(asks),
+      Story.perform(
+        "the turn with the answer carries the owner's approval",
+        Effect.gen(function* () {
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const shell = yield* threads.getThreadShell(asks);
+          const derived = yield* nukoDeriveBotTurnTaskGrant(asks, {
+            callerRun: { id: shell!.activeRunId!, enteredAt: Number.MAX_SAFE_INTEGER },
+            threads,
+          });
+          assert.include(derived?.ownerText, "A. Yes");
+        }),
       ),
+      answers(asks, "Merged."),
+      Story.turnStarts(asks, /ONE/),
+      answers(follows, "Finishing too."),
+      answerIsNext(follows),
+      answers(follows, "Good."),
+      Story.turnStarts(follows, /FOUR/),
+    ),
   );
 
-  it.effect("#271 waits only for what the owner wrote before it", () =>
+  const assertOrder = (name: string, chooses: Nested, ...expected: ReadonlyArray<RegExp>) =>
     story(
-      "after-the-owner",
+      name,
       starts(asks, "WORKER_DONE"),
       starts(follows, "OTHER_DONE"),
       messagesBot(follows, asks, "ONE", QUEUE),
@@ -115,67 +107,29 @@ describe("the owner's answer to a card", () => {
       Story.when(Thread.queue(asks, "Look at the tests first")),
       Story.advance("1 second"),
       ownerAnswersTheSharedCard,
-      hearsOfIt(asks),
-      hearsOfIt(follows),
       Story.advance("1 second"),
       Story.when(Thread.queue(asks, "And then rest")),
-      Story.projection(asks, ({ runs }) => assert.lengthOf(runs, 5)),
+      chooses,
       answers(asks, "Finishing."),
-      Story.turnStarts(asks, /Look at the tests first/),
-      answers(asks, "Looked."),
-      answerIsNext(asks),
-      answers(asks, "Merged."),
-      Story.turnStarts(asks, /ONE/),
-    ),
+      ...expected.map((text) => [Story.turnStarts(asks, text), answers(asks, "Done.")]),
+      Story.projection(asks, ({ runs }) =>
+        assert.isTrue(runs.every((run) => run.status === "completed")),
+      ),
+    );
+  const answered = /> Merge it\?.*> A\. Yes/su;
+
+  it.effect("#271 waits only for what the owner wrote before it", () =>
+    assertOrder("after-the-owner", [], /Look at the tests first/, answered, /ONE/, /And then rest/),
   );
 
-  it.effect("#271 does not keep another Bot's answer from it", () =>
-    story(
-      "asked-meanwhile",
-      starts(asks, "WORKER_DONE"),
-      messagesBot(asks, follows, "Is it ready?", QUEUE),
-      Story.turnStarts(follows, /Is it ready/),
-      ownerAnswersTheSharedCard,
-      hearsOfIt(follows),
-      answers(follows, "It is ready."),
-      Story.projection(asks, ({ messages }) =>
-        assert.isTrue(messages.some((message) => message.text.includes("It is ready."))),
-      ),
-    ),
-  );
-
-  it.effect("#271 leaves no note behind for a turn that ended meanwhile", () =>
-    story(
-      "note-too-late",
-      starts(asks, "WORKER_DONE"),
-      answers(asks, "Done."),
-      Story.perform(
-        "a note for the turn that ended is refused",
-        Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const { runs } = yield* orchestrator.getThreadProjection(asks);
-          const refused = yield* orchestrator
-            .dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make("late-note"),
-              threadId: asks,
-              messageId: MessageId.make("nuko-list-only:card-answered:q-1:0"),
-              text: "The owner answered your card.",
-              attachments: [],
-              notification: {
-                source: { kind: "system" },
-                outcome: "updated",
-                summary: "The owner answered your card",
-              },
-              dispatchMode: { type: "steer_active", targetRunId: runs[0]!.id },
-              createdBy: "agent",
-              creationSource: "server",
-            })
-            .pipe(Effect.isFailure);
-          assert.isTrue(refused);
-        }),
-      ),
-      Story.projection(asks, ({ runs }) => assert.lengthOf(runs, 1)),
+  it.effect("#271 waits for a message the owner moved in front of it", () =>
+    assertOrder(
+      "moved-in-front",
+      Story.when(Thread.reorderQueued(asks, 3, 1)),
+      /And then rest/,
+      /Look at the tests first/,
+      answered,
+      /ONE/,
     ),
   );
 

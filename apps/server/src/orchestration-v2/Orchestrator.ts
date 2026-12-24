@@ -16,7 +16,6 @@ import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
-import { NUKO_CARD_ANSWERED_PREFIX } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
@@ -10108,14 +10107,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
-    // nuko: the note that a card was answered is only for the turn that ran then.
-    const nukoCardNote = command.messageId.startsWith(NUKO_CARD_ANSWERED_PREFIX);
     if (
       command.notification !== undefined &&
       (command.createdBy !== "agent" ||
         (command.creationSource !== "server" && command.creationSource !== "provider") ||
         (dispatchMode.type !== "queue_after_active" &&
-          !(nukoCardNote && dispatchMode.type === "steer_active") && // nuko:
           !(
             command.restartContinuationOfRunId !== undefined &&
             dispatchMode.type === "start_immediately"
@@ -10393,13 +10389,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         // Such a caller's message waits for its own turn instead. nuko: so does an agent's steer,
         // which a later promotion could otherwise deliver by restarting a turn that switched provider.
-        if (nukoCardNote) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "The turn that ran when the card was answered takes no messages now.",
-          });
-        }
         if (
           (command.createdBy === "agent" &&
             command.creationSource === "mcp" &&
@@ -15620,7 +15609,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, queuePosition: 1 },
+        payload: { ...queuedRun, queuePosition: 1, nukoPlacedByHand: true }, // nuko:
       });
       const stops =
         isLiveRun(target) && !(yield* stopReachedRun(command, command.threadId, target.id));
@@ -15707,7 +15696,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, queuePosition: 1 },
+        payload: { ...queuedRun, queuePosition: 1, nukoPlacedByHand: true }, // nuko:
       });
       return yield* stopRunForQueuedCommand({
         command,
@@ -15897,7 +15886,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (run, index) =>
         Effect.gen(function* () {
           const queuePosition = index + 1;
-          if (run.queuePosition === queuePosition) {
+          const placed = run === moving ? { nukoPlacedByHand: true as const } : {}; // nuko:
+          if (run.queuePosition === queuePosition && run !== moving) {
             return;
           }
           yield* emitEvent({
@@ -15910,6 +15900,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: {
               ...run,
               queuePosition,
+              ...placed, // nuko:
             },
           });
         }),
@@ -20787,6 +20778,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: {
               ...nukoClearedQueueHold(run), // nuko:
               ...(position === -1 ? {} : { queuePosition: position + 1 }),
+              ...(run === selectedRun ? { nukoPlacedByHand: true as const } : {}), // nuko:
             },
           });
         }

@@ -10,11 +10,20 @@ export const nukoOwnersAnswersFirst = (
 ): ReadonlyArray<OrchestrationV2Run> => {
   const owners = new Set(messages.filter(nukoIsOwnerMessage).map((message) => message.id));
   const byOwner = (run: OrchestrationV2Run) => owners.has(run.userMessageId);
-  const lastAnswer = queued.findLast(
-    (run) => byOwner(run) && nukoIsQuestionAnswerMessage(run.userMessageId),
+  const last = queued.findLastIndex(
+    (run) =>
+      byOwner(run) &&
+      nukoIsQuestionAnswerMessage(run.userMessageId) &&
+      run.nukoPlacedByHand !== true,
   );
-  if (lastAnswer === undefined) return queued;
-  const goesFirst = (run: OrchestrationV2Run) =>
-    byOwner(run) && !DateTime.isGreaterThan(run.requestedAt, lastAnswer.requestedAt);
-  return [...queued.filter(goesFirst), ...queued.filter((run) => !goesFirst(run))];
+  const answer = queued[last];
+  if (answer === undefined) return queued;
+  const first = new Set(
+    queued.filter((run, index) =>
+      run.nukoPlacedByHand === true
+        ? index < last
+        : byOwner(run) && !DateTime.isGreaterThan(run.requestedAt, answer.requestedAt),
+    ),
+  );
+  return [...first, ...queued.filter((run) => !first.has(run))];
 };
