@@ -1,3 +1,5 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -9,12 +11,16 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { BotService } from "../../../bots/BotService.ts";
 import { milestone, setupWorker } from "../../../bots/BotService.testkit.ts";
-import { provideBots } from "../../../bots/BotTestkit.ts";
+import { botLayer, provideBots } from "../../../bots/BotTestkit.ts";
+import * as ServerConfig from "../../../config.ts";
 import { evaluatePullRequestWatch } from "../../../orchestration-v2/pullRequestWatch.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import {
@@ -427,7 +433,9 @@ it.effect("#359 an answer that waits is read before twenty older notices, and on
       yield* noticeForLater(sql, leading.id, `older-${index}`, `Older ${index}`);
     yield* TestClock.adjust(MINUTE);
     yield* saveAnswer;
-    assert.include(yield* nextTurnReads(leading.id), "Merge #7 first.");
+    const read = yield* nextTurnReads(leading.id);
+    assert.include(read, "Merge #7 first.");
+    assert.isBelow(read.indexOf("Merge #7 first."), read.indexOf("Older 0"));
     yield* addRun("run:next", leading.id, "completed");
     yield* saveAnswer;
     const left = yield* nukoLaterNotices(
@@ -443,6 +451,69 @@ it.effect("#359 an answer that waits is read before twenty older notices, and on
     assert.notInclude(left, "Merge #7 first.");
   }).pipe(provideBots(orchestration));
 });
+
+// Regression for #359
+it.effect(
+  "#359 a waiting answer survives a restart, also one that cuts the turn reading it",
+  () => {
+    const { orchestration, leader: leading } = setupWorker();
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const file = `${yield* fs.makeTempDirectoryScoped()}/state.sqlite`;
+      const serverRuns = <A, E>(
+        effect: Effect.Effect<A, E, BotService | SqlClient.SqlClient | Scope.Scope>,
+      ) =>
+        effect.pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.fresh(
+              botLayer(orchestration).pipe(
+                Layer.provideMerge(
+                  ServerConfig.layerTest(process.cwd(), { prefix: "nuko-quiet-" }),
+                ),
+                Layer.provideMerge(Sqlite.layerFromPath(file)),
+                Layer.provideMerge(NodeCrypto.layer),
+                Layer.provideMerge(NodeServices.layer),
+              ),
+            ),
+          ),
+        );
+      const wakesSoFar = Effect.flatMap(BotService, (bots) =>
+        Effect.as(bots.flushWakeBatches(), orchestration.sent),
+      ).pipe(Effect.map((sent) => sent.length));
+
+      yield* serverRuns(
+        Effect.gen(function* () {
+          const quiet = makeNukoQuietNotices(yield* SqlClient.SqlClient);
+          yield* quiet.add(leading.id, "nuko-bot-reply:run:a:bot", "Merge #7 first.");
+          yield* TestClock.adjust(LATER_NOTICE_WAIT_MS - MINUTE);
+          assert.strictEqual(yield* wakesSoFar, 0);
+        }),
+      );
+      yield* serverRuns(
+        Effect.gen(function* () {
+          assert.strictEqual(yield* wakesSoFar, 0);
+          yield* TestClock.adjust(MINUTE);
+          assert.strictEqual(yield* wakesSoFar, 1);
+          assert.include(yield* nextTurnReads(leading.id), "Merge #7 first.");
+          yield* addRun("run:next", leading.id, "running");
+        }),
+      );
+      yield* serverRuns(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'interrupted' WHERE run_id = 'run:next'`;
+          const resumed = {
+            id: RunId.make("run:resumed"),
+            threadId: leading.id,
+            userMessageId: MessageId.make("message:resumed"),
+          };
+          assert.include(yield* nukoLaterNotices(sql, resumed, new Set()), "Merge #7 first.");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+  },
+);
 
 // Regression for #190
 it.effect("#190 a result, a question, a failure and a stop always wake the Bot at once", () => {

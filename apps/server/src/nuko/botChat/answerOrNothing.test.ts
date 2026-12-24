@@ -446,7 +446,12 @@ describe("a Bot that waits for work another Bot handed on", () => {
       const news = { threadId: peer, message: "x", needsAnswer: false };
       const workflow = (action: string) => ({ toolName: "t3_workflow", input: { action } });
       const started = (status: string) => ({
-        content: [{ type: "text", text: `{"run": {"id": "run-1", "status": "${status}"}}` }],
+        content: [
+          {
+            type: "text",
+            text: `{"run": {"id": "run-1", "status": "${status}"}, "steps": [{"result": {"status": "running"}}]}`,
+          },
+        ],
       });
       for (const [toolCall, lines] of [
         [{}, 0],
@@ -456,6 +461,10 @@ describe("a Bot that waits for work another Bot handed on", () => {
         [{ ...workflow("read"), output: started("running") }, 1],
         [{ ...workflow("start"), output: started("waiting") }, 0],
         [{ ...workflow("start"), output: started("completed") }, 1],
+        [
+          { ...workflow("start"), output: { structuredContent: { run: { status: "running" } } } },
+          0,
+        ],
       ] as const) {
         const turn = told(toolCall);
         yield* reply(turn.threads);

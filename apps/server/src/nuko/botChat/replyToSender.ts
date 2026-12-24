@@ -22,6 +22,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
@@ -335,13 +336,27 @@ const HANDS_WORK_ON = new Set([
   "t3_workflow",
 ]);
 
-const encodeOutput = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-const LIVE_RUN = /"status":"(?:running|waiting|paused)"/u;
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const LIVE_RUN = new Set<unknown>(["running", "waiting", "paused"]);
+
+const workflowRunStatus = (output: unknown): unknown => {
+  if (typeof output === "string")
+    return Option.match(decodeJson(output), {
+      onNone: () => undefined,
+      onSome: (json) => (typeof json === "string" ? undefined : workflowRunStatus(json)),
+    });
+  if (Array.isArray(output))
+    return output.map(workflowRunStatus).find((status) => status !== undefined);
+  if (typeof output !== "object" || output === null) return undefined;
+  const { run, structuredContent, content, text } = output as Readonly<Record<string, unknown>>;
+  if (typeof run === "object" && run !== null) return (run as { status?: unknown }).status;
+  return workflowRunStatus(structuredContent ?? content ?? text);
+};
 
 const startsNoWorkflow = (item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>) =>
   resolveT3McpToolId(item.toolName) === "t3_workflow" &&
   ((item.input as { readonly action?: unknown } | null)?.action !== "start" ||
-    !LIVE_RUN.test(encodeOutput(item.output ?? null).replace(/[\\\s]/gu, "")));
+    !LIVE_RUN.has(workflowRunStatus(item.output)));
 
 const needsAnswerIn = (input: unknown) =>
   typeof input === "object" && input !== null
