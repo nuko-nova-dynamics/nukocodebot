@@ -1730,8 +1730,12 @@ export const listImprovements = Effect.fn("NukoRsi.listImprovements")(function* 
         ORDER BY updated_at DESC
         LIMIT ${limit}
       )
-      OR (${withEveryRuleInUse ? 1 : 0} AND stage = 'adopted'
-        AND target_artifact LIKE 'hypothesis:behavior:%')
+      OR (${withEveryRuleInUse ? 1 : 0} AND id IN (
+        SELECT json_extract(rule.value, '$.id')
+        FROM nuko_rsi_policy_versions policy, json_each(policy.policy_json, '$.strategies') rule
+        WHERE policy.bot_thread_id = ${botThreadId} AND policy.policy_kind = 'behavior'
+          AND policy.active = 1 AND json_extract(rule.value, '$.retiredAt') IS NULL
+      ))
     )
     ORDER BY updated_at DESC
   `;

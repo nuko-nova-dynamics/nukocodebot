@@ -417,6 +417,13 @@ it.effect(
         });
         const kept = [...KNOWN.slice(0, 8), KNOWN[9]!, newer];
         assert.sameMembers(yield* activeRules("shop"), kept);
+        yield* sql`UPDATE nuko_rsi_improvements SET updated_at = '2026-12-31T00:00:00Z'
+          WHERE id LIKE 'dream-%'`;
+        const { improvements } = yield* rsi.getBotSnapshot(idOf("shop"));
+        assert.deepEqual(
+          improvements.filter(({ stage }) => stage !== "rejected").map(({ id }) => id),
+          ["imp-shop-stale_facts"],
+        );
 
         yield* Effect.gen(function* () {
           yield* (yield* RsiService.RsiService).reconcile();
