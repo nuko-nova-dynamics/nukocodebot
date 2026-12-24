@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
 import { stillRunning } from "./keptEvents.ts";
 import { run, services } from "./RoutineService.testkit.ts";
 import { botId, makeRoutineWorld } from "./RoutineTestkit.ts";
@@ -173,5 +174,26 @@ it.effect.each(["startsToWait", "reportIsComing"] as const)(
     Effect.gen(function* () {
       const runs = [turn(1, "completed", 2)];
       assert.isTrue(yield* answerFor("running", runs, { [sign]: true }));
+    }),
+);
+
+it.effect.each([
+  ["is gone", null, false],
+  ["is there", { deletedAt: null, archivedAt: null }, true],
+] as const)(
+  "a worker whose turns cannot be read counts only while its thread %s",
+  ([, shell, works]) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("worker");
+      const answer = yield* stillRunning(
+        {
+          getThreadShell: () => Effect.succeed(shell as never),
+          getThreadRecords: () => Effect.fail(new OrchestratorProjectionError({ threadId })),
+        },
+        { continuationEnd: () => Effect.succeed({ state: "waiting" }), reportTurns: {} },
+        { threadId, messageId: "start", state: "running", startedAt: "2026-01-01" } as never,
+        Date.parse("2026-01-01T00:11:00.000Z"),
+      );
+      assert.strictEqual(answer, works);
     }),
 );

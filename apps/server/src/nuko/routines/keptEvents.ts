@@ -243,8 +243,9 @@ export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function
     .getThreadRecords(threadId, ["runs"])
     .pipe(Effect.orElseSucceed(() => null));
   const worker = yield* ReadOutcome.fromNullable(threads.getThreadShell(threadId));
-  if (records === null || worker._tag === "unreadable") return true;
+  if (worker._tag === "unreadable") return true;
   if (worker._tag === "absent" || worker.value.deletedAt !== null) return false;
+  if (records === null) return true;
   const { runs } = records;
   const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
   if (run === undefined) return !launching;
