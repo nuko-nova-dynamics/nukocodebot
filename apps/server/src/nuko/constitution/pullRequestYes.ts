@@ -21,14 +21,15 @@ import {
 } from "../notifications/messagedKind.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { evaluateSingleOwnerMessage } from "./lineage.ts";
+import { OWNER_ONLY_EFFECTS, type OwnerOnlyEffect } from "../pullRequests/mergeGate.ts";
 import { isPrivateTurn, type ShownHold } from "./mergeHold.ts";
 import {
   asksAbout,
   asksForAnswer,
   effectsNamedIn,
   isClearYes,
-  type NamedEffect,
   ownWords,
+  type AskedText,
   type PullRequestId,
   readCardAnswer,
   readTypedAnswer,
@@ -45,7 +46,7 @@ export interface PullRequestDecision {
   readonly atMs: number;
   readonly bareSinceMs?: number;
   readonly coversLater: boolean;
-  readonly effects: ReadonlyArray<NamedEffect>;
+  readonly effects: ReadonlyArray<OwnerOnlyEffect>;
   readonly allowedBaseBranches: ReadonlyArray<string>;
   readonly shown: ShownHold;
 }
@@ -225,14 +226,16 @@ export const askedBefore = Effect.fn("NukoPullRequestYes.askedBefore")(function*
   threads: ContinuationRecordsReader<E>,
   botThreadId: ThreadId,
   atMs: number,
-  number?: number,
+  pullRequest?: PullRequestId,
 ) {
   const at = DateTime.formatIso(DateTime.makeUnsafe(atMs));
   const since = DateTime.formatIso(DateTime.makeUnsafe(atMs - DAY_MS));
-  if (number !== undefined) {
+  const subject = pullRequest === undefined ? null : subjectKeyOf(pullRequest);
+  if (pullRequest !== undefined) {
+    const number = pullRequest.number;
     const named = yield* sql`
       SELECT 1 FROM nuko_bot_questions
-      WHERE bot_thread_id = ${botThreadId} AND created_at < ${at} AND instr(question, ${`${number}`}) > 0
+      WHERE bot_thread_id = ${botThreadId} AND created_at < ${at} AND (source_key = ${subject} OR instr(question, ${`${number}`}) > 0)
       UNION ALL
       SELECT 1 FROM orchestration_v2_projection_messages
       WHERE thread_id = ${botThreadId} AND created_at < ${at} AND created_at > ${since}
@@ -277,14 +280,18 @@ export const askedBefore = Effect.fn("NukoPullRequestYes.askedBefore")(function*
     for (const one of [...replies, ...sent])
       if (one.at < atMs && one.at > lastOwnerMs && one.at > (last?.at ?? 0)) last = one;
   }
-  if (last !== undefined && asksForAnswer(last.text)) return [last.text];
-  const open = yield* sql<{ readonly question: string }>`
-    SELECT question FROM nuko_bot_questions
+  if (last !== undefined && asksForAnswer(last.text))
+    return [{ text: last.text, isSubject: false }];
+  const open = yield* sql<{ readonly question: string; readonly source_key: string | null }>`
+    SELECT question, source_key FROM nuko_bot_questions
     WHERE bot_thread_id = ${botThreadId} AND draft_json IS NULL
       AND status IN ('open', 'answered', 'closed') AND created_at < ${at}
       AND (answered_at IS NULL OR answered_at > ${at})
   `.pipe(Effect.orElseSucceed(() => []));
-  return open.map(({ question }) => question);
+  return open.map(({ question, source_key }): AskedText => ({
+    text: question,
+    isSubject: subject !== null && source_key === subject,
+  }));
 });
 
 const messageIn = (json: string) => JSON.parse(json) as Omit<Message, "createdAt">;
@@ -329,7 +336,10 @@ export const latestDecisionOn = Effect.fn("NukoPullRequestYes.latestDecision")(f
   const elsewhere = [...(yield* repositoriesWith(sql, pullRequest.number))].some(
     (repository) => repository !== pullRequest.repository,
   );
-  const bareCounts = (bots: ReadonlyArray<string>) => !elsewhere && bots.includes(botThreadId);
+  const bareCounts = (bots: ReadonlyArray<string>, verdict: PullRequestDecision["verdict"]) =>
+    verdict === "no"
+      ? !elsewhere || bots.includes(botThreadId)
+      : !elsewhere && bots.includes(botThreadId);
 
   interface Event {
     readonly atMs: number;
@@ -361,7 +371,8 @@ export const latestDecisionOn = Effect.fn("NukoPullRequestYes.latestDecision")(f
       );
       const read = Effect.gen(function* () {
         const read = decisionOnCard(card, pullRequest);
-        if (read === undefined || (read.bare && !bareCounts(card.bots))) return undefined;
+        if (read === undefined || (read.bare && !bareCounts(card.bots, read.verdict)))
+          return undefined;
         return {
           verdict: read.verdict,
           atMs: card.answeredAtMs,
@@ -371,6 +382,7 @@ export const latestDecisionOn = Effect.fn("NukoPullRequestYes.latestDecision")(f
             [card.question, ...picked.flatMap(({ label, detail }) => [label, detail ?? ""])].join(
               "\n",
             ),
+            OWNER_ONLY_EFFECTS,
           ),
           allowedBaseBranches: read.allowedBaseBranches,
           shown: yield* shown,
@@ -394,23 +406,26 @@ export const latestDecisionOn = Effect.fn("NukoPullRequestYes.latestDecision")(f
         if (first === "stop") {
           const answered = yield* askedBefore(sql, threads, message.threadId, atMs);
           const aboutSomethingElse =
-            answered.length > 0 && !answered.some((asked) => asksAbout(asked, pullRequest));
+            answered.length > 0 && !answered.some(({ text }) => asksAbout(text, pullRequest));
           return aboutSomethingElse ? undefined : "hold";
         }
         const before =
           first === undefined && isClearYes(text)
-            ? yield* askedBefore(sql, threads, message.threadId, atMs, pullRequest.number)
+            ? yield* askedBefore(sql, threads, message.threadId, atMs, pullRequest)
             : [];
         const read = first ?? readTypedAnswer(text, before, pullRequest);
         if (read === undefined || read === "hold") return read;
         if (read === "stop") return undefined;
-        if (read.bare && !bareCounts([message.threadId])) return undefined;
+        if (read.bare && !bareCounts([message.threadId], read.verdict)) return undefined;
         return {
           verdict: read.verdict,
           atMs,
           ...(read.bare ? { bareSinceMs: atMs } : {}),
           coversLater: read.coversLater,
-          effects: effectsNamedIn([...before, ownWords(text)].join("\n")),
+          effects: effectsNamedIn(
+            [...before.map((asked) => asked.text), ownWords(text)].join("\n"),
+            OWNER_ONLY_EFFECTS,
+          ),
           allowedBaseBranches: evaluateSingleOwnerMessage(ownWords(text)).allowedBaseBranches,
           shown: yield* shown,
         } satisfies PullRequestDecision;

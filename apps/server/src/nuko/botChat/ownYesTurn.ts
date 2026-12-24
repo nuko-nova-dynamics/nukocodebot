@@ -45,6 +45,6 @@ export const nukoYesNeedsOwnTurn = Effect.fn("Nuko.yesNeedsOwnTurn")(function* <
     threads,
     projection.thread.id,
     yield* Clock.currentTimeMillis,
-  ).pipe(Effect.catchCause(() => Effect.succeed<ReadonlyArray<string>>([])));
+  ).pipe(Effect.catchCause(() => Effect.succeed([])));
   return asked.length > 0;
 });

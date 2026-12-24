@@ -37,18 +37,54 @@ const read = <A>(schema: Schema.Codec<A, unknown>, path: string) =>
     Effect.mapError((cause) => new NukoGhError({ message: "GitHub could not be read.", cause })),
   );
 
-const hunksWithoutPlace = (patch: string) => patch.replace(/^@@ -\S+ \+\S+ @@.*$/gmu, "@@");
+interface Hunk {
+  readonly at: number;
+  readonly lengthBefore: number;
+  readonly grows: number;
+  readonly lines: string;
+}
+const hunksOf = (patch: string): ReadonlyArray<Hunk> =>
+  [
+    ...patch.matchAll(
+      /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@.*(?:\n|$)((?:(?!@@ -).*(?:\n|$))*)/gmu,
+    ),
+  ].map(([, at, before, after, lines]) => ({
+    at: Number(at),
+    lengthBefore: Number(before ?? 1),
+    grows: Number(after ?? 1) - Number(before ?? 1),
+    lines: lines!.trimEnd(),
+  }));
 
-const sameChange = (left: Changed, right: Changed, sameBase: boolean) =>
-  left.filename === right.filename &&
-  left.status === right.status &&
-  left.previous_filename === right.previous_filename &&
-  (left.patch !== undefined && right.patch !== undefined
-    ? hunksWithoutPlace(left.patch) === hunksWithoutPlace(right.patch)
-    : left.patch === right.patch &&
-      left.sha !== null &&
-      left.sha === right.sha &&
-      (sameBase || left.status !== "modified"));
+const movedBy = (hunk: Hunk, base: ReadonlyArray<Hunk>) =>
+  base
+    .filter(({ at, lengthBefore }) => at + lengthBefore <= hunk.at)
+    .reduce((sum, { grows }) => sum + grows, 0);
+
+const sameChange = (then: Changed, now: Changed, inBase: ReadonlyArray<Changed>): boolean => {
+  if (
+    then.filename !== now.filename ||
+    then.status !== now.status ||
+    then.previous_filename !== now.previous_filename
+  )
+    return false;
+  const touched = inBase.filter((file) =>
+    [file.filename, file.previous_filename].some(
+      (name) => name !== undefined && [then.filename, then.previous_filename].includes(name),
+    ),
+  );
+  if (touched.length === 0) return then.sha !== null && then.sha === now.sha;
+  const patches = [then.patch, now.patch, touched[0]!.patch];
+  if (touched.length > 1 || touched[0]!.status !== "modified" || patches.includes(undefined))
+    return false;
+  const [before, after, base] = patches.map((patch) => hunksOf(patch!));
+  return (
+    before!.length === after!.length &&
+    before!.every(
+      (hunk, index) =>
+        after![index]!.lines === hunk.lines && after![index]!.at === hunk.at + movedBy(hunk, base!),
+    )
+  );
+};
 
 export type ApprovedCommit =
   | { readonly covered: true }
@@ -85,15 +121,23 @@ export const yesCoversCommit = Effect.fn("NukoPullRequestYes.coversCommit")(func
     const [then, now] = yield* Effect.forEach([approved, headSha], (sha) =>
       read(Comparison, `${repo}/compare/${base}...${sha}`),
     );
-    const sameBase = then!.merge_base_commit.sha === now!.merge_base_commit.sha;
-    const complete = [then!, now!].every(({ files }) => files.length < GITHUB_LISTS_AT_MOST);
-    const changed = (files: ReadonlyArray<Changed>, others: ReadonlyArray<Changed>) =>
-      files.filter((file) => !others.some((other) => sameChange(file, other, sameBase)));
-    const different = new Set(
-      [...changed(now!.files, then!.files), ...changed(then!.files, now!.files)].map(
-        ({ filename }) => filename,
-      ),
-    );
+    const [from, to] = [then!.merge_base_commit.sha, now!.merge_base_commit.sha];
+    const taken =
+      from === to ? undefined : yield* read(Comparison, `${repo}/compare/${from}...${to}`);
+    const complete =
+      (taken === undefined || taken.merge_base_commit.sha === from) &&
+      [then!, now!, ...(taken === undefined ? [] : [taken])].every(
+        ({ files }) => files.length < GITHUB_LISTS_AT_MOST,
+      );
+    const inBase = taken?.files ?? [];
+    const different = new Set([
+      ...then!.files
+        .filter((file) => !now!.files.some((other) => sameChange(file, other, inBase)))
+        .map(({ filename }) => filename),
+      ...now!.files
+        .filter((file) => !then!.files.some((other) => sameChange(other, file, inBase)))
+        .map(({ filename }) => filename),
+    ]);
     if (complete && different.size === 0) return { covered: true } as const;
     const files = [...different].slice(0, 5).join(", ");
     return no(

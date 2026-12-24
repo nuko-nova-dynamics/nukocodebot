@@ -58,7 +58,9 @@ interface Push {
   readonly at: number;
   readonly patch: string;
 }
-const RULE_ADDED = "@@ -1,2 +1,3 @@\n line\n+rule";
+const RULE_ADDED = "@@ -100,2 +100,3 @@\n line\n+rule";
+const MOVED_BY_39 = RULE_ADDED.replace("-100,2 +100,3", "-139,2 +139,3");
+const BASE_ADDED_39 = "@@ -10,1 +10,40 @@\n+other";
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const github = (
   pushes: ReadonlyArray<Push> = [{ sha: HEAD, at: pm(1), patch: RULE_ADDED }],
@@ -82,6 +84,11 @@ const github = (
         files: [
           { filename: SAFETY_FILE, status: "modified", sha: compared.sha, patch: compared.patch },
         ],
+      });
+    if (path.endsWith(`/compare/${OLDER}...${HEAD}`))
+      return JSON.stringify({
+        merge_base_commit: { sha: OLDER },
+        files: [{ filename: SAFETY_FILE, status: "modified", sha: HEAD, patch: BASE_ADDED_39 }],
       });
     return base(args);
   };
@@ -170,6 +177,10 @@ describe("the owner's yes to a pull request", () => {
         ["a condition", { question: "Merge #88?", options: ["Yes, after I test it", "No"] }],
         ["no merge asked", { question: "Rewrite the header in #88?", subject: SUBJECT }],
         ["another Bot's bare number", { question: "Merge #88?", bot: studio }],
+        ["one to leave open", { question: "Merge #87 and leave #88 open?" }],
+        ["a merge conflict", { question: "Should I resolve the merge conflict in #88?" }],
+        ["the issue it fixes", { question: "Merge the fix for #88?" }],
+        ["the card's subject, not its target", { question: "Merge #87?", subject: SUBJECT }],
         ["words that are no yes", { question: "Merge #88?", answer: { text: "looks nice" } }],
       ] as ReadonlyArray<readonly [string, Partial<Card> & Pick<Card, "question">]>,
       ([why, card]) =>
@@ -190,6 +201,8 @@ describe("the owner's yes to a pull request", () => {
           senderThreadId: checkout,
         });
         yield* world.says("owner", harbor, "turn-1", "> Yes, merge #88.", pm(4, 2));
+        yield* world.says("owner", harbor, "turn-1", "\u201CYes, merge #88.\u201D", pm(4, 2));
+        yield* world.says("owner", harbor, "turn-1", "`yes, merge #88`", pm(4, 2));
         yield* world.says(
           "owner",
           harbor,
@@ -208,19 +221,9 @@ describe("the owner's yes to a pull request", () => {
     Effect.forEach(
       [
         (world: World) => world.says("owner", harbor, "turn-2", "Wait with #88.", pm(5)),
-        (world: World) => world.says("owner", harbor, "turn-2", "wait", pm(5)),
+        (world: World) => world.says("owner", harbor, "turn-2", "Wait please", pm(5)),
         (world: World) => world.says("owner", harbor, "turn-2", "Don't merge anything yet.", pm(5)),
-        (world: World) =>
-          world.says("owner", studio, "turn-2", "Hold off on #88", pm(5)).pipe(
-            Effect.andThen(
-              answersCard({
-                question: `Merge ${PULL_REQUEST}?`,
-                bot: studio,
-                answer: NO,
-                at: pm(5),
-              }),
-            ),
-          ),
+        (world: World) => world.says("owner", studio, "turn-2", "Hold off on #88", pm(5)),
         () => answersCard({ question: "Merge #88?", answer: NO, at: pm(5) }),
         () => answersCard({ question: SHIP_FOUR, answer: { text: "not yet" }, at: pm(5) }),
       ],
@@ -244,9 +247,11 @@ describe("the owner's yes to a pull request", () => {
     () =>
       Effect.forEach(
         [
-          [RULE_ADDED.replace("-1,2 +1,3", "-40,2 +40,3"), "Merge #88?", true],
+          [MOVED_BY_39, "Merge #88?", true],
+          [RULE_ADDED, "Merge #88?", false],
           [`${RULE_ADDED}\n+more`, "Merge #88?", false],
           [`${RULE_ADDED}\n+more`, "Merge #88 when it's green?", true],
+          [`${RULE_ADDED}\n+more`, "Merge #88 now? I will deploy #87 when ready.", false],
         ] as const,
         ([patch, question, covered]) =>
           story((world) =>
@@ -263,6 +268,20 @@ describe("the owner's yes to a pull request", () => {
             }),
           ),
       ),
+  );
+
+  it.effect("#268 counts when typed in answer to the pull request's open card", () =>
+    story((world) =>
+      Effect.gen(function* () {
+        yield* answersCard({ question: "Merge it?", subject: SUBJECT, answer: YES, at: pm(4) });
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE nuko_bot_questions
+          SET status = 'open', answer_json = NULL, answered_at = NULL`;
+        assert.isFalse((yield* check(world)).autoMerge);
+        yield* world.says("owner", harbor, "turn-1", "yes, merge", pm(5));
+        assert.isTrue((yield* check(world)).autoMerge);
+      }),
+    ),
   );
 
   it.effect("#268 is not undone by a no to another question", () =>
@@ -294,7 +313,8 @@ describe("the owner's yes to a pull request", () => {
       [
         ["Merge #88?", false],
         ["Merge #88? It deletes no data.", false],
-        ["Merge #88? It deletes the old gift records.", true],
+        ["Merge #88? It deletes an old button.", false],
+        ["Merge #88? It deletes data: the old gift records.", true],
       ] as const,
       ([question, merges]) =>
         story((world) =>

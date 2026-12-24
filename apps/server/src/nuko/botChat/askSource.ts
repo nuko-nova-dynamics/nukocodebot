@@ -10,6 +10,7 @@ import type {
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as SqlError from "effect/sql/SqlError";
+import type { AskedText } from "../constitution/yesText.ts";
 import type { ContinuationRecordsReader } from "../notifications/messagedKind.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 
@@ -241,7 +242,7 @@ export const NukoAskedBeforeHolder = Context.Reference<{
     threads: ContinuationRecordsReader<E>,
     botThreadId: ThreadId,
     atMs: number,
-  ) => Effect.Effect<ReadonlyArray<string>, E | SqlError.SqlError>;
+  ) => Effect.Effect<ReadonlyArray<AskedText>, E | SqlError.SqlError>;
 }>("t3/nuko/NukoAskedBefore", { defaultValue: () => ({}) });
 
 /** One open card per worker question on this server. */

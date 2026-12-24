@@ -684,7 +684,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     reasons.push(
       renderOwnerText(
         approvedPullRequest
-          ? `The Bot says it ${does}, and the question {{owner}} said yes to did not say so.`
+          ? `The Bot says it ${does}, and the question {{owner}} said yes to did not say so. Ask again with "It ${does}." in the question.`
           : `The Bot says it ${does}, so {{owner}} decides.`,
       ),
     );
