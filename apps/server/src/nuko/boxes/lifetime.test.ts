@@ -1721,6 +1721,9 @@ it.effect.each(["checkpoint", "close"] as const)(
       const restarted = makeBoxLifetime(deps(sql));
       yield* restarted.watchTick();
       assert.isFalse(state.closed, "open again, so its thread can be read");
+      state.readFails = true;
+      yield* restarted.watchTick();
+      state.readFails = false;
       yield* restarted.watchTick();
       assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
       expect(closedCards).toEqual(["card-1"]);
@@ -1754,6 +1757,25 @@ it.effect("a box the server closed for a delete and never deleted is opened and 
     yield* restarted.watchTick();
     yield* restarted.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+    yield* furtherPassesChangeNothing(world, restarted);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a box Alex keeps while its stopped delete waits for the restart is opened", () =>
+  Effect.gen(function* () {
+    const world = yield* setup();
+    const { state, calls, deps, sql } = world;
+    const reached = yield* Deferred.make<void>();
+    const stopping = makeBoxLifetime({ ...deps(sql), unlink: () => neverAnswers(reached) });
+    yield* cardOpenThenWorkSaved(world, stopping);
+    yield* serverStopsAt(stopping.checkNow("box-env", "box-thread"), reached);
+    state.answer = "keep";
+    const restarted = makeBoxLifetime(deps(sql));
+    yield* restarted.watchTick();
+    yield* restarted.watchTick();
+    assert.isFalse(state.closed);
+    expect(calls).not.toContain("rm m_box1");
+    assert.equal((yield* readLifetime(sql, "row-1")).kept_by_owner, 1);
     yield* furtherPassesChangeNothing(world, restarted);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

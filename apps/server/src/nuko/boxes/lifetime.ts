@@ -776,7 +776,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       const answer = yield* deps.needsOwnerAnswer(life.held_question_id);
       if (answer === "delete") return yield* deleteNestedAware(row, "owner");
       if (answer === "keep" || answer === "closed") {
-        yield* updateLifetime(sql, row.id, { kept_by_owner: 1 });
+        yield* updateLifetime(sql, row.id, {
+          kept_by_owner: 1,
+          ...(life.archive_path === null
+            ? {}
+            : { delete_reason: null, archive_path: null, reopen: 1 }),
+        });
         return "skipped" as const;
       }
       if (life.finishing === 1) {
@@ -786,13 +791,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
           return "skipped" as const;
         }
         const outcome = yield* deleteNestedAware(row, reason);
-        const after = yield* readLifetime(sql, row.id);
-        const finishing =
-          outcome === "undone" ||
-          (outcome === "retry" && after.delete_reason !== null && after.archive_path !== null)
-            ? 1
-            : 0;
-        if (after.finishing !== finishing) yield* updateLifetime(sql, row.id, { finishing });
+        const stillOwed = outcome === "undone" || outcome === "retry" || outcome === "skipped";
+        if (!stillOwed) yield* updateLifetime(sql, row.id, { finishing: 0 });
         return outcome;
       }
       return "skipped" as const;
