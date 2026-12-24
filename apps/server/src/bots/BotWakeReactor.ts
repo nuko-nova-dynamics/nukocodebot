@@ -35,7 +35,7 @@ import { nukoFollowBotToolsNeedYou } from "../nuko/botTools/needYouFollower.ts";
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
 import { NukoQuestionDelivery } from "../nuko/botChat/questions.ts"; // nuko:
 import { nukoIsPluginUserInput } from "../nuko/pluginUserInput.ts"; // nuko:
-import { nukoRecoverWorkflowEnds } from "../nuko/workflowEndWake.ts";
+import { nukoRecoverWorkflowNews } from "../nuko/workflowEndWake.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as BotService from "./BotService.ts";
 
@@ -251,7 +251,7 @@ const make = Effect.gen(function* () {
     }
     yield* forkParked(bots.recoverWorkerEnds(applyWorkerEnd));
     if (Option.isSome(workflows))
-      yield* forkParked(nukoRecoverWorkflowEnds(bots, projections, workflows.value));
+      yield* forkParked(nukoRecoverWorkflowNews(bots, projections, workflows.value));
     yield* forkParked(
       Effect.forever(
         Effect.sleep("5 seconds").pipe(

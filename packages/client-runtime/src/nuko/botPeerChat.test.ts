@@ -716,7 +716,7 @@ describe("nukoExtractPeerChat", () => {
             createdBy: "user",
           },
           reply("note", 4, "Checking the fees.", "commentary"),
-          { kind: "sent-to-user", runId: rWake, text: "The fees match." },
+          { kind: "sent-to-user", runId: rWake, text: "The fees match.", listOnly: false },
         ]),
       ).toEqual(new Set(["answer"]));
     });
@@ -762,7 +762,12 @@ describe("nukoExtractPeerChat", () => {
       ...(phase === undefined ? {} : { phase }),
     });
     const tool: NukoPeerScanEntry = { kind: "work", runId: run };
-    const sent = (text: string): NukoPeerScanEntry => ({ kind: "sent-to-user", runId: run, text });
+    const sent = (text: string, listOnly = false): NukoPeerScanEntry => ({
+      kind: "sent-to-user",
+      runId: run,
+      text,
+      listOnly,
+    });
     const steer: NukoPeerScanEntry = { ...ask, id: "steer", messageId: "steer" };
     const shown = (...entries: NukoPeerScanEntry[]) => {
       const peer = nukoExtractPeerChat([ask, ...entries], { activeRunId: null });
@@ -845,6 +850,16 @@ describe("nukoExtractPeerChat", () => {
       const first = says("first", "final_answer");
       expect(shown(first, answer, note, says("done"))).toEqual(["first"]);
       expect(shown(answer, note, longer)).toEqual(["longer"]);
+    });
+
+    it("does not count a finding it only listed as sent", () => {
+      const finding = sent("The disk is 81% full.", true);
+      const answer = says("answer", "commentary", "The plumber comes on Tuesday at 9.");
+      expect(shown(answer, finding)).toEqual(["answer"]);
+      expect(shown(answer, finding, says("closing", "final_answer", "Listed that."))).toEqual([
+        "answer",
+        "closing",
+      ]);
     });
 
     it("shows a turn's last text when it gave no final answer and sent nothing", () => {
@@ -1119,7 +1134,7 @@ describe("nukoExtractPeerChat", () => {
           createdAt: at(1),
           createdBy: "user",
         },
-        { kind: "sent-to-user", runId: rSentThenWorker, text: "Sent." },
+        { kind: "sent-to-user", runId: rSentThenWorker, text: "Sent.", listOnly: false },
         {
           kind: "user",
           id: "w-2",

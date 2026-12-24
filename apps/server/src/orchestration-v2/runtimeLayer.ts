@@ -73,6 +73,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import { routineScheduledTasks } from "../nuko/routines/routineTasks.ts";
 import { nukoLayerBotHome } from "../nuko/botHome.ts"; // nuko:
 import { nukoLayerBotTools } from "../nuko/botTools/runtimePolicy.ts"; // nuko:
+import * as NukoKeptCommands from "../nuko/keptCommands/service.ts"; // nuko:
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -429,6 +430,10 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
  * Production provides them with `layerLeaves`; tests provide their own, so both run this graph.
  */
 export const layerCore = Layer.mergeAll(
+  // nuko:
+  NukoKeptCommands.layer.pipe(
+    Layer.provide(Layer.mergeAll(layerThreadManagementProvided, layerEventSink, IdAllocator.layer)),
+  ),
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   layerOrchestratorProvided,
