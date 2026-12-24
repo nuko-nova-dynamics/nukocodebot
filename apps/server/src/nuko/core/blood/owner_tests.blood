@@ -17,7 +17,7 @@ pub enum Bug {
     NoSecondLook, SilentRetry, CardsWait, ForgetsToChase, LimitBurnsMessage, AnyTextAnswers,
     ChasesTwice, HoldsInSilence, StopForgetsJoins, AnyTurnFrees, LimitForAll, NeverResumes, NeverStops,
     KeepsThePlan, GivesUpInSilence, MoreIgnored, NextBlocks, NextIsForgotten, QueuedGoesBehind, ReadsOnlyTheFirst, NoticesKeptOut,
-    LaterOneOvertaken, NoGroups, PassesTheNext, CardLetsOthersIn,
+    LaterOneOvertaken, NoGroups, PassesTheNext, CardLetsOthersIn, FailedOnesShare,
 }
 
 /// States that must be reachable, so that nothing is proved about an empty world.
@@ -25,7 +25,7 @@ pub enum Bug {
 pub enum Goal {
     Nothing, OwnerJoined, JoinRefused, RestartWhileWaiting, PutBackThenRead, HeldByStop, GaveUp, ReadTwice,
     WaitsAtLimit, CardJoined, AgentJoined, ChasedAnswer, AllRead, StaleText,
-    PassedALimit, NextRan, FailedOver, HeldByAgent, SharedTurn, NoticeJoined,
+    PassedALimit, NextRan, FailedOver, HeldByAgent, SharedTurn, NoticeJoined, GoesOnWithout,
 }
 
 @derive(Copy, Eq, Hash)
@@ -65,6 +65,8 @@ pub struct World {
     pub refusing: bool,
     /// Bits: out of the order of writing on purpose, by "send now".
     pub jumped: u8,
+    /// Bits: the owner sent it now and it did not start since, so the server gives it no group.
+    pub alone: u8,
     /// Bits: what the owner's Stop, or a failure outside a Bot, keeps until the owner's next word.
     pub kept: u8,
     /// Bits: what somebody else's Stop keeps until a turn completes or the owner's next word.
@@ -89,7 +91,7 @@ pub struct World {
 
 @derive(Copy, Eq)
 pub enum Act {
-    Arrive, Read, Receipt { i: u8 }, ContinuationRuns, Decline, Closes, Completes, Fails, HitsLimit, StopLands,
+    Arrive, Read, Receipt { i: u8 }, ContinuationRuns, Decline, Closes, Completes, Fails, Breaks, HitsLimit, StopLands,
     OwnerStops, AgentStops, Crash, FailsOver, LateReceipt { i: u8 }, Resumes, ResumeFails, Begins, Finishes, Answers, Chased, Timer,
     LimitResets { model: u8 }, Blocks, Unblocks, Asks, AskAnswered, OwnerGoesOn, OwnerTries, SendsNow { i: u8 },
 }
@@ -110,6 +112,8 @@ pub struct M {
     pub silent: bool,
     /// What 5, 6 and 12 wrote may share a turn.
     pub together: bool,
+    /// The number of a message that breaks every turn it opens, or 0.
+    pub breaks: u8,
 }
 
 /// What a message is. The first five are the owner's words, and 11 asks for a turn of its own for an
@@ -201,7 +205,8 @@ fn take_hand(mut w: World) -> u64 {
     (id - 1).to_u64()
 }
 
-fn group(m: M, i: u64) -> u32 { if m.together && (m.story[i] == 5 || m.story[i] == 6 || m.story[i] == NOTICE) { 1 } else { 0 } }
+/// What the server says about sharing a turn. What the owner sent now goes alone until it has started.
+fn group(m: M, alone: u8, i: u64) -> u32 { if m.together && alone & bit(i) == 0 && (m.story[i] == 5 || m.story[i] == 6 || m.story[i] == NOTICE) { 1 } else { 0 } }
 
 /// Whose turn message `i` would spoil. Anybody but the server would spoil one that holds a card answer.
 fn clash(m: M, w: World, i: u64) -> core.owner.Clash {
@@ -214,7 +219,7 @@ fn facts(m: M, mut w: World) {
     if w.s.turn == core.owner.Turn.Idle { w.s.mine = false; w.s.approval = false }
     for i in 0..w.s.msgs.len() {
         let x = w.s.msgs[i]
-        w.s.msgs[i] = core.owner.Msg { stuck: stuck(m, w, (x.id - 1).to_u64()), clash: clash(m, w, (x.id - 1).to_u64()), group: group(m, (x.id - 1).to_u64()), ..x }
+        w.s.msgs[i] = core.owner.Msg { stuck: stuck(m, w, (x.id - 1).to_u64()), clash: clash(m, w, (x.id - 1).to_u64()), group: group(m, w.alone, (x.id - 1).to_u64()), ..x }
     }
     w.s.takes = if w.refusing { .Nothing } else { m.takes }
 }
@@ -241,6 +246,11 @@ fn owner_word(mut w: World) {
     w.owner_stopped = false
 }
 
+/// The turn opens with a message that always breaks the start.
+fn cannot_open(m: M, w: World) -> bool {
+    if msg_of(w.s, m.breaks.to_u32()) is .Some(x) { x.place == core.owner.Place.Opens } else { false }
+}
+
 fn msg_of(s: core.owner.State, id: u32) -> Option<core.owner.Msg> {
     for x in s.msgs { if x.id == id { return .Some(x) } }
     .None
@@ -258,18 +268,21 @@ fn feed(m: M, mut w: World, e: core.owner.Event) {
     let by_agent = e.msg is .Some(x) && !first(m, (x.id - 1).to_u64())
     let tried = e.kind == core.owner.EventKind.SendNow || e.kind == core.owner.EventKind.Release
     let started: u32 = 0
+    let alone = w.alone
     for a in r.actions {
         match a.kind {
             .Start => if msg_of(r.state, a.id) is .Some(x) {
                 let i = (a.id - 1).to_u64()
+                let its = group(m, alone, i)
+                w.alone &= ~bit(i)
                 // More than one prompt in a turn only for messages that may share it.
                 if started != 0 {
-                    if x.group == 0 || x.group != started { w.bad |= CANNOT }
+                    if its == 0 || its != started { w.bad |= CANNOT }
                     if !tried && stuck(m, w, i) != core.owner.Stuck.No { w.bad |= BURNT }
                     hand_over(m, mut w, r.state, x, false)
                     continue
                 }
-                started = if x.group == 0 { std.u32.MAX } else { x.group }
+                started = if its == 0 { std.u32.MAX } else { its }
                 let why = stuck(m, w, i)
                 if why == core.owner.Stuck.Blocked || why == core.owner.Stuck.Limit && !tried { w.bad |= BURNT }
                 if w.plan { w.bad |= PLANNED }
@@ -318,7 +331,8 @@ fn feed(m: M, mut w: World, e: core.owner.Event) {
             _ => {}
         }
     }
-    if started != 0 && !shares_right(r.state) { w.bad |= SHARES }
+    // Where one message breaks every start, only what happens to the others counts.
+    if started != 0 && m.breaks == 0 && !shares_right(m, alone, r.state) { w.bad |= SHARES }
 }
 
 fn event(kind: core.owner.EventKind) -> core.owner.Event { core.owner.Event { kind } }
@@ -361,7 +375,7 @@ impl verify.Named<Act> for M {
             .Arrive => "next message arrives", .Read => "agent takes what was handed over",
             .Receipt { i } => "receipt of ${i + 1} saved", .ContinuationRuns => "continuation runs",
             .Decline => "agent declines the join", .Closes => "agent is done, run still closing",
-            .Completes => "turn completes", .Fails => "turn fails", .HitsLimit => "turn hits the usage limit",
+            .Completes => "turn completes", .Fails => "turn fails", .Breaks => "the message that always breaks the start does it again", .HitsLimit => "turn hits the usage limit",
             .StopLands => "stopped turn ends", .OwnerStops => "owner presses Stop", .AgentStops => "another agent stops the turn",
             .Crash => "server restarts", .FailsOver => "turn fails, and another run will continue it", .LateReceipt { i } => "late receipt of ${i + 1}", .Resumes => "continuation starts",
             .ResumeFails => "server gives up continuing", .Begins => "agent begins a text",
@@ -412,7 +426,7 @@ impl verify.Model<World, Act> for M {
             s: core.owner.State { bot: m.bot, resumes: m.resumes, closed: false, turn: .Idle, run: 1, stop: .No, takes: m.takes,
                 confirms: m.confirms, asks: false, mine: false, approval: false, owed: .No, msgs: [] },
             arrived: 0, seen: [0, 0, 0, 0, 0, 0, 0, 0], gap: [0, 0, 0, 0, 0, 0, 0, 0], got: 0, answered: 0,
-            draft: 0, writing: false, told: 0, hand: [0, 0, 0, 0, 0, 0, 0, 0], refusing: false, jumped: 0, kept: 0,
+            draft: 0, writing: false, told: 0, hand: [0, 0, 0, 0, 0, 0, 0, 0], refusing: false, jumped: 0, alone: 0, kept: 0,
             paused: 0, owner_stopped: false, gave_up: 0, timer: 0, chase: false, cut: false, plan: false, limited: 0,
             blocked: false, other_model: false, left: m.budget, bad: 0,
         })
@@ -426,7 +440,7 @@ impl verify.Model<World, Act> for M {
         // A continuation opens with no message of its own.
         let bare = t == core.owner.Turn.Opening && w.hand[0] == 0 && settled
         if w.arrived < m.n { out.push(.Arrive) }
-        if live && t != core.owner.Turn.Closing && w.hand[0] != 0 && !w.refusing { out.push(.Read) }
+        if live && t != core.owner.Turn.Closing && w.hand[0] != 0 && !w.refusing && !cannot_open(m, w) { out.push(.Read) }
         for i: u8 in 0..m.n { if w.got & bit(i.to_u64()) != 0 { out.push(.Receipt { i }) } }
         if bare { out.push(.ContinuationRuns) }
         // Also while the turn stops: some agents report what they had not read as refused then.
@@ -434,6 +448,7 @@ impl verify.Model<World, Act> for M {
         if t == core.owner.Turn.Running && settled && !w.s.asks { out.push(.Closes) }
         if (t == core.owner.Turn.Running || t == core.owner.Turn.Closing) && settled && !w.s.asks { out.push(.Completes) }
         if live && settled && spare(w, w.left.fail) { out.push(.Fails) }
+        if live && cannot_open(m, w) { out.push(.Breaks) }
         if live && settled && !w.cut && spare(w, w.left.more) { out.push(.FailsOver) }
         if live && settled && !w.cut && spare(w, w.left.limit) { out.push(.HitsLimit) }
         if w.cut && settled { out.push(.StopLands) }
@@ -474,7 +489,7 @@ impl verify.Model<World, Act> for M {
                 w.arrived += 1
                 let id = i.to_u32() + 1
                 if owners(m, i) { owner_word(mut w) }
-                let sent = core.owner.Msg { id, seq: id, stuck: stuck(m, w, i), clash: clash(m, w, i), group: group(m, i), ..kind(m.story[i]) }
+                let sent = core.owner.Msg { id, seq: id, stuck: stuck(m, w, i), clash: clash(m, w, i), group: group(m, w.alone, i), ..kind(m.story[i]) }
                 if m.story[i] == NEXT {
                     let card = answer_read(m, w, i)
                     // A tool asks for it after the answer was read, in that turn or a later one, and it may
@@ -514,6 +529,7 @@ impl verify.Model<World, Act> for M {
             .Closes => { w.s.turn = .Closing },
             .Completes => ends(m, mut w, .Completed),
             .Fails => { w.left.fail -= 1; w.left.total -= 1; ends(m, mut w, .Failed) }
+            .Breaks => ends(m, mut w, .Failed),
             .HitsLimit => {
                 w.left.limit -= 1
                 w.left.total -= 1
@@ -599,6 +615,7 @@ impl verify.Model<World, Act> for M {
                 w.left.total -= 1
                 owner_word(mut w)
                 w.jumped |= bit(i.to_u64())
+                w.alone |= bit(i.to_u64())
                 feed(m, mut w, core.owner.Event { kind: .SendNow, id: i.to_u32() + 1, by: .Owner })
             }
         }
@@ -624,6 +641,7 @@ impl verify.Model<World, Act> for M {
         if w.bad & PLANNED != 0 { fault(mut bad, "a turn started although another run continues the last one") }
         if w.bad & HASTE != 0 { fault(mut bad, "started again without a pause") }
         if w.bad & SHARES != 0 { fault(mut bad, "a turn opened with the wrong messages") }
+        if m.breaks != 0 && w.gave_up & ~bit((m.breaks - 1).to_u64()) != 0 { fault(mut bad, "given up for what another message breaks") }
         if w.bad & DEAF != 0 { fault(mut bad, "the owner's word did nothing") }
         if (w.s.turn == core.owner.Turn.Stopping) != w.cut { fault(mut bad, "the turn is said to stop and nobody stops it") }
         if (w.s.turn == core.owner.Turn.Resuming) != w.plan { fault(mut bad, "the plan to continue and the state differ") }
@@ -680,19 +698,21 @@ fn card_joins(s: core.owner.State) -> bool {
 }
 
 /// One turn opens with neighbours in the line, and with every one behind the first that may share it.
-fn shares_right(line: core.owner.State) -> bool {
-    let group: u32 = 0
+/// One that failed to open before shares with nobody.
+fn shares_right(m: M, alone: u8, line: core.owner.State) -> bool {
+    let theirs: u32 = 0
     let opened = false
     let over = false
     for x in line.msgs {
+        let its = if x.tries == 0 { group(m, alone, (x.id - 1).to_u64()) } else { 0 }
         if x.place == core.owner.Place.Opens {
-            if over || opened && (group == 0 || x.group != group) { return false }
+            if over || opened && (theirs == 0 || its != theirs) { return false }
             opened = true
-            group = x.group
+            theirs = its
             continue
         }
         if !opened || over { continue }
-        if group != 0 && x.group == group && x.held == core.owner.Held.No && x.stuck == core.owner.Stuck.No { return false }
+        if theirs != 0 && its == theirs && x.held == core.owner.Held.No && x.stuck == core.owner.Stuck.No { return false }
         over = true
     }
     true
@@ -735,6 +755,7 @@ fn reached(m: M, w: World) -> bool {
         .FailedOver => w.plan && w.left.more < m.budget.more && w.s.owed == core.owner.Owed.Yes && w.s.msgs.len() > 0,
         .SharedTurn => w.s.turn == core.owner.Turn.Opening && w.s.msgs.len() == 2 && w.s.msgs[1].place == core.owner.Place.Opens,
         .NoticeJoined => w.s.approval && w.s.turn == core.owner.Turn.Running && w.s.msgs.len() > 0 && w.s.msgs[0].place == core.owner.Place.Joins && w.s.msgs[0].sender == 9,
+        .GoesOnWithout => w.gave_up == bit(1) && msg_of(w.s, 3) is .Some(x) && x.place == core.owner.Place.Opens && x.tries == 1,
         .HeldByAgent => w.paused != 0 && w.s.turn == core.owner.Turn.Running,
         .AgentJoined => w.s.msgs.len() > 0 && w.s.msgs[0].place == core.owner.Place.Joins && !core.owner.owners(w.s.msgs[0]),
         .ChasedAnswer => w.chase,
@@ -860,6 +881,19 @@ fn with_bug(m: M, was: core.owner.State, e: core.owner.Event, right: core.owner.
                 r.actions.push(core.owner.Action { kind: .Start, id: x.id })
             }
         },
+        .FailedOnesShare => {
+            let group: u32 = 0
+            let starts = false
+            for a in right.actions { if a.kind == core.owner.Do.Start { starts = true } }
+            for i in 0..r.state.msgs.len() {
+                let x = r.state.msgs[i]
+                if x.place == core.owner.Place.Opens { group = x.group; continue }
+                if !starts || group == 0 { continue }
+                if x.group != group || x.held != core.owner.Held.No || x.stuck != core.owner.Stuck.No { break }
+                r.state.msgs[i] = core.owner.Msg { place: .Opens, ..x }
+                r.actions.push(core.owner.Action { kind: .Start, id: x.id })
+            }
+        },
         .CardLetsOthersIn => if r.state.turn == core.owner.Turn.Running && was.mine {
             let card = false
             for a in right.actions { if a.kind == core.owner.Do.Join && msg_of(was, a.id) is .Some(x) && x.from == core.owner.From.Card { card = true } }
@@ -899,7 +933,7 @@ impl verify.Temporal<World, Act, Pred, Law> for M {
     fn law(_m: Self, a: Act) -> Option<Law> {
         match a {
             .Read => .Some(Law.Agent), .Receipt { .. } => .Some(Law.Receipts), .ContinuationRuns => .Some(Law.Agent),
-            .Completes => .Some(Law.Ends), .StopLands => .Some(Law.Stops), .Timer => .Some(Law.Clock),
+            .Completes | .Breaks => .Some(Law.Ends), .StopLands => .Some(Law.Stops), .Timer => .Some(Law.Clock),
             .LimitResets => .Some(Law.Reset), .Unblocks => .Some(Law.Ready), .AskAnswered => .Some(Law.Person),
             .OwnerGoesOn => .Some(Law.Says), .Resumes => .Some(Law.Resume), .Chased => .Some(Law.Chase),
             _ => .None,
@@ -936,7 +970,7 @@ const EACH: Budget = Budget { total: 2, crash: 2, fail: 2, limit: 1, owner_stop:
 
 fn story(a: u8, b: u8, c: u8, d: u8, n: u8, total: u8) -> M {
     M { story: [a, b, c, d, 0, 0, 0, 0], n, takes: .Freely, confirms: true, bot: true, resumes: true,
-        budget: Budget { total, ..EACH }, bug: .Clean, goal: .Nothing, old_news: true, silent: false, together: false }
+        budget: Budget { total, ..EACH }, bug: .Clean, goal: .Nothing, old_news: true, silent: false, together: false, breaks: 0 }
 }
 
 /// One line for a verdict: the counts of a proof, or the broken rule and the steps that break it.
@@ -1153,6 +1187,9 @@ test "every planted mistake is caught" {
     hush.silent = true
     let thrice = story(0, 5, 0, 0, 2, 4)
     thrice.budget = Budget { total: 4, crash: 2, fail: 4, ..NONE }
+    let fails = story(5, 6, 0, 0, 2, 1)
+    fails.together = true
+    let poison = both_wait()
     verify.assert_all_break([
         plant("a failed turn holds the owner's message (today)", .HoldAfterFailure, story(0, 5, 0, 0, 2, 2), .Custom("the owner's words are held")),
         plant("a Stop drops what was joining (today)", .StopDrops, ab, .Custom("lost")),
@@ -1185,6 +1222,8 @@ test "every planted mistake is caught" {
         plant("only the first message of a shared prompt counts as read", .ReadsOnlyTheFirst, both, .Custom("two prompts for one turn")),
         plant("each message of a group gets a turn of its own", .NoGroups, both, .Custom("a turn opened with the wrong messages")),
         plant("a group goes past the message in between", .PassesTheNext, between, .Custom("a turn opened with the wrong messages")),
+        plant("messages that failed to open together start together again", .FailedOnesShare, fails, .Custom("a turn opened with the wrong messages")),
+        plant("one that always breaks the start takes its neighbour with it", .FailedOnesShare, poison, .Custom("given up for what another message breaks")),
         plant("an agent joins in the same call as a card answer", .CardLetsOthersIn, story(0, 4, 5, 0, 3, 0), .Custom("joined a turn that cannot take it")),
         plant("a notice waits behind a card answer", .NoticesKeptOut, story(4, NOTICE, 0, 0, 2, 0), .Custom("it could have joined")),
         plant("a correction waits behind what this turn never takes", .LaterOneOvertaken, story(5, 9, 5, 0, 3, 0), .Custom("it could have joined")),
@@ -1213,6 +1252,40 @@ test "a shared turn that fails to open three times" {
     m.together = true
     assert prove("three that share, up to four failures and restarts", m) is .Proved { .. }
 }
+/// One of the messages breaks every turn it opens, and nobody resumes the queue for it. Its sender is told
+/// that it could not be sent. Every other one is read, or held by a Stop, and never given up: one failed
+/// start together is all that it costs them. One more fault on top, of any kind.
+fn one_breaks(which: u8) -> M {
+    let m = quick(1)
+    m.together = true
+    m.silent = true
+    m.breaks = which
+    m
+}
+/// Two that may share a turn wait for the owner's to end, the first of them always breaks the start, and
+/// nothing else goes wrong.
+fn both_wait() -> M {
+    let m = one_breaks(2)
+    m.story = [0, 5, 6, 0, 0, 0, 0, 0]
+    m.budget = NONE
+    m
+}
+fn never_opens(from: u8, to: u8) -> bool {
+    let bad: u64 = 0
+    for which: u8 in 1..4 {
+        let stories: Vec<[u8; 8]> = []
+        for a: u8 in from..to {
+            stories.push([a, 5, 6, 0, 0, 0, 0, 0])
+            stories.push([5, a, 6, 0, 0, 0, 0, 0])
+            stories.push([5, 6, a, 0, 0, 0, 0, 0])
+        }
+        bad += each_story("message ${which} always breaks the start", one_breaks(which), stories)
+    }
+    bad == 0
+}
+test "a message that always breaks the start takes nobody with it, part 1" { assert never_opens(0, 4) }
+test "a message that always breaks the start takes nobody with it, part 2" { assert never_opens(4, 8) }
+test "a message that always breaks the start takes nobody with it, part 3" { assert never_opens(8, 11) }
 test "messages that share a turn when the owner stops writing" {
     let m = quick(2)
     m.together = true
@@ -1271,6 +1344,7 @@ test "the interesting states are reached" {
         reach("reached: an answer gets its own turn", .NextRan, story(4, NEXT, 0, 0, 2, 0)),
         reach("reached: a failed turn goes on elsewhere while the owner waits", .FailedOver, story(0, 0, 0, 0, 2, 2)),
         reach("reached: two messages share a turn", .SharedTurn, both),
+        reach("reached: one is given up after a shared start, and the other is read", .GoesOnWithout, both_wait()),
         reach("reached: a notice joins a turn that holds a card answer", .NoticeJoined, story(4, NOTICE, 0, 0, 2, 0)),
         reach("reached: an agent's message joins", .AgentJoined, story(0, 5, 0, 0, 2, 1)),
         reach("reached: a missing answer is chased", .ChasedAnswer, ab),
@@ -1346,7 +1420,11 @@ fn any_input(mut t: std.Tape) -> bool {
     let may: bool = gone == 1 && e.kind == core.owner.EventKind.Read || gone == prompts && e.kind == core.owner.EventKind.Runs
     let moves = false
     for a in r.actions { if a.kind == core.owner.Do.Start || a.kind == core.owner.Do.Join || a.kind == core.owner.Do.Resume { moves = true } }
-    (gone == 0 || may) && !(s.closed && moves)
+    // Only messages that never failed to open start together.
+    let starts: u64 = 0
+    let failed = false
+    for a in r.actions { if a.kind == core.owner.Do.Start && msg_of(r.state, a.id) is .Some(x) { starts += 1; if x.tries != 0 { failed = true } } }
+    (gone == 0 || may) && !(s.closed && moves) && !(starts > 1 && failed)
 }
 
 fn any_msg(mut t: std.Tape, id: u32) -> core.owner.Msg {

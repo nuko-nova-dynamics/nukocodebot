@@ -180,6 +180,7 @@ test "table: somebody else's message arrives while a turn is on" {
         Row { what: "a notice of the server does not spoil a turn that holds a card answer", s: holds.clone(), e: arrives(agent(1)), did: "Join 1", left: "Running; 1 Joins" },
         Row { what: "an agent's would spoil it", s: holds.clone(), e: arrives(core.owner.Msg { clash: .OwnersTurn, ..agent(1) }), did: "Wait 1 Owner", left: "Running; 1 Waiting" },
         Row { what: "something of the owner's waits for the end", s: s(.Running, [unfit(m(1))]), e: arrives(agent(2)), did: "Wait 2 Owner", left: "Running; 1 Waiting; 2 Waiting" },
+        Row { what: "the same, for one about other work: the owner is the reason it hears", s: s(.Running, [unfit(m(1))]), e: arrives(core.owner.Msg { clash: .OtherWork, ..agent(2) }), did: "Wait 2 Owner", left: "Running; 1 Waiting; 2 Waiting" },
         Row { what: "the owner queued something", s: s(.Running, [own(m(1))]), e: arrives(agent(2)), did: "Wait 2 Owner", left: "Running; 1 Waiting Own; 2 Waiting" },
         Row { what: "an answer waits for its own turn", s: s(.Running, [next(5, 2)]), e: arrives(agent(6)), did: "Wait 6 Owner", left: "Running; 5 Waiting Next; 6 Waiting" },
         Row { what: "what the owner's Stop holds keeps nobody out", s: s(.Running, [by_owner(m(1))]), e: arrives(agent(2)), did: "Join 2", left: "Running; 2 Joins; 1 Waiting held Owner" },
@@ -212,6 +213,7 @@ test "table: the turn runs and takes what waits" {
         Row { what: "a continuation runs", s: s(.Opening, [m(1)]), e: ev(.Runs), did: "Join 1", left: "Running; 1 Joins" },
         Row { what: "a card answer joins the owner's turn, so agents wait", s: mine, e: ev(.Runs), did: "Join 2", left: "Running owed Yes; 2 Joins; 3 Waiting" },
         Row { what: "it keeps every agent out, and nothing of the owner's", s: core.owner.State { mine: true, ..s(.Opening, [opens(m(1)), card(2), m(3), agent(4), agent(5)]) }, e: ev(.Runs), did: "Join 2, Join 3", left: "Running owed Yes; 2 Joins; 3 Joins; 4 Waiting; 5 Waiting" },
+        Row { what: "a second card answer keeps agents out too", s: core.owner.State { mine: true, approval: true, ..s(.Opening, [opens(card(1)), card(2), agent(3)]) }, e: ev(.Runs), did: "Join 2", left: "Running owed Yes; 2 Joins; 3 Waiting" },
         Row { what: "words of the owner that are no card answer keep nobody out", s: core.owner.State { mine: true, ..s(.Opening, [opens(m(1)), m(2), agent(3)]) }, e: ev(.Runs), did: "Join 2, Join 3", left: "Running owed Yes; 2 Joins; 3 Joins" },
         Row { what: "said again while the turn stops: what was joining stays", s: stopping(.Owner, [joins(m(1))]), e: ev(.Runs), did: "", left: "Stopping by Owner; 1 Joins" },
         Row { what: "a card answer joins an agent's turn, and agents may too", s: shared, e: ev(.Runs), did: "Join 2, Join 3", left: "Running; 2 Joins; 3 Joins" },
@@ -233,6 +235,8 @@ test "table: a receipt" {
         Row { what: "late, after the owner's Stop: nobody chases it", s: s(.Idle, [by_owner(m(1))]), e: about(.Read, 1), did: "", left: "Idle owed Stopped" },
         Row { what: "late, for one that was given up: it was no Stop", s: s(.Idle, [by_owner(tried(m(1), 3))]), e: about(.Read, 1), did: "OwnerStillWaits", left: "Idle owed Yes" },
         Row { what: "late, for a prompt that was sent again", s: s(.Opening, [opens(m(1))]), e: about(.Read, 1), did: "Refuse 1 Late", left: "Opening; 1 Opens" },
+        Row { what: "taken by a turn the agent started by itself, before that turn has a run", s: s(.Resuming, [agent(1), agent(2)]), e: about(.Read, 1), did: "", left: "Resuming; 2 Waiting" },
+        Row { what: "the same for the owner's: that turn works on it, so nobody chases", s: s(.Resuming, [m(1)]), e: about(.Read, 1), did: "", left: "Resuming owed Yes" },
         Row { what: "late, it lets the owner's next one join", s: s(.Running, [unfit(m(1)), m(2)]), e: about(.Read, 1), did: "Join 2", left: "Running owed Yes; 2 Joins" },
         Row { what: "for a message that is gone", s: s(.Running, []), e: about(.Read, 1), did: "Refuse 1 Late", left: "Running" },
     ]) == 0
@@ -294,6 +298,7 @@ test "table: a turn hits a limit, or goes on elsewhere" {
         Row { what: "a continuation at the limit is not asked for again", s: owed(s(.Opening, [])), e: ended(.Limit), did: "OwnerStillWaits", left: "Idle owed Yes" },
         Row { what: "not a Bot: everything is held", s: plain(s(.Running, [m(1)])), e: ended(.Limit), did: "Hold 1", left: "Idle; 1 Waiting held Owner" },
         Row { what: "another run will continue it: the owner's next waits for that", s: owed(s(.Running, [joins(m(1)), agent(2)])), e: goes_on(.Failed), did: "Wait 1", left: "Resuming owed Yes; 1 Waiting; 2 Waiting" },
+        Row { what: "it completed, and the agent goes on by itself: nothing starts", s: s(.Running, [joins(agent(1)), agent(2)]), e: goes_on(.Completed), did: "Wait 1", left: "Resuming; 1 Waiting; 2 Waiting" },
         Row { what: "the same after a limit", s: s(.Running, [limited(m(1))]), e: goes_on(.Limit), did: "", left: "Resuming; 1 Waiting" },
         Row { what: "the same outside a Bot: nothing is held", s: plain(s(.Running, [m(1)])), e: goes_on(.Failed), did: "", left: "Resuming; 1 Waiting" },
         Row { what: "a prompt that did not open counts as a try", s: s(.Opening, [opens(m(1))]), e: goes_on(.Failed), did: "Wait 1", left: "Resuming; 1 Waiting try 1" },
@@ -392,7 +397,6 @@ test "table: send now and resume" {
 
 test "table: messages of others that may share a turn" {
     let two: Vec<core.owner.Msg> = [shares(agent(1), 4), shares(agent(2), 4)]
-    let opening: Vec<core.owner.Msg> = [opens(shares(agent(1), 4)), opens(shares(tried(agent(2), 2), 4))]
     let together: Vec<core.owner.Msg> = [opens(shares(agent(1), 4)), opens(shares(agent(2), 4))]
     assert wrong([
         Row { what: "all that stand together start one turn", s: s(.Closing, [shares(agent(1), 4), shares(agent(2), 4), shares(agent(3), 4)]), e: ended(.Completed), did: "Start 1, Start 2, Start 3", left: "Opening; 1 Opens; 2 Opens; 3 Opens" },
@@ -402,9 +406,19 @@ test "table: messages of others that may share a turn" {
         Row { what: "nothing moves past one that is held", s: s(.Idle, [shares(agent(1), 4), by_owner(shares(agent(2), 4)), shares(agent(3), 4)]), e: ev(.Look), did: "Start 1", left: "Opening; 1 Opens; 2 Waiting held Owner; 3 Waiting" },
         Row { what: "nothing moves past one that is at its limit", s: s(.Idle, [shares(agent(1), 4), limited(shares(agent(2), 4))]), e: ev(.Look), did: "Start 1", left: "Opening; 1 Opens; 2 Waiting" },
         Row { what: "the owner's goes first", s: s(.Closing, two), e: arrives(m(3)), did: "Wait 3 Turn", left: "Closing; 3 Waiting; 1 Waiting; 2 Waiting" },
-        Row { what: "the turn runs: all were read", s: s(.Opening, opening), e: ev(.Runs), did: "", left: "Running" },
-        Row { what: "it could not open: one try more for each", s: s(.Opening, opening), e: ended(.Failed), did: "Wait 1, Wait 2, Hold 2, GiveUp 2, LookLater", left: "Idle; 1 Waiting try 1; 2 Waiting held Owner try 3" },
-        Row { what: "a restart puts all of them back, and they start together", s: s(.Opening, [opens(shares(agent(1), 4)), opens(shares(agent(2), 4))]), e: ev(.Restarted), did: "Wait 1, Wait 2, Start 1, Start 2", left: "Opening; 1 Opens try 1; 2 Opens try 1" },
+        Row { what: "the turn runs: all were read", s: s(.Opening, together.clone()), e: ev(.Runs), did: "", left: "Running" },
+        Row { what: "it could not open: one try more for each", s: s(.Opening, together.clone()), e: ended(.Failed), did: "Wait 1, Wait 2, LookLater", left: "Idle; 1 Waiting try 1; 2 Waiting try 1" },
+        Row { what: "after that each goes alone", s: s(.Idle, [tried(shares(agent(1), 4), 1), tried(shares(agent(2), 4), 1)]), e: ev(.Look), did: "Start 1", left: "Opening; 1 Opens try 1; 2 Waiting try 1" },
+        Row { what: "one that failed takes no new one along", s: s(.Idle, [tried(shares(agent(1), 4), 1), shares(agent(2), 4)]), e: ev(.Look), did: "Start 1", left: "Opening; 1 Opens try 1; 2 Waiting" },
+        Row { what: "new ones take none along that failed, and go past none", s: s(.Idle, [shares(agent(1), 4), tried(shares(agent(2), 4), 1), shares(agent(3), 4)]), e: ev(.Look), did: "Start 1", left: "Opening; 1 Opens; 2 Waiting try 1; 3 Waiting" },
+        Row { what: "the owner resumes: fresh tries, so they start together again", s: s(.Idle, [by_owner(tried(shares(agent(1), 4), 3)), by_owner(tried(shares(agent(2), 4), 3))]), e: release(.Owner), did: "Free 1, Free 2, Start 1, Start 2", left: "Opening; 1 Opens; 2 Opens" },
+        Row { what: "the owner resumes at the limit: they start together", s: s(.Idle, [limited(shares(agent(1), 4)), limited(shares(agent(2), 4))]), e: release(.Owner), did: "Start 1, Start 2", left: "Opening; 1 Opens; 2 Opens" },
+        Row { what: "one that arrives in an idle thread shares with the one that waits", s: s(.Idle, [shares(agent(1), 4)]), e: arrives(shares(agent(2), 4)), did: "Start 1, Start 2", left: "Opening; 1 Opens; 2 Opens" },
+        Row { what: "one that the ended turn could not take shares the next", s: s(.Closing, [shares(agent(1), 4), unfit(shares(agent(2), 4))]), e: ended(.Completed), did: "Start 1, Start 2", left: "Opening; 1 Opens; 2 Opens" },
+        Row { what: "two that wanted to stop the turn share the next", s: s(.Closing, [stops(shares(agent(1), 4)), stops(shares(agent(2), 4))]), e: ended(.Completed), did: "Start 1, Start 2", left: "Opening; 1 Opens Stop; 2 Opens Stop" },
+        Row { what: "nothing moves past one that cannot start", s: s(.Idle, [shares(agent(1), 4), blocked(shares(agent(2), 4))]), e: ev(.Look), did: "Start 1", left: "Opening; 1 Opens; 2 Waiting" },
+        Row { what: "an agent sends one now, and an agent's Stop holds the next", s: s(.Idle, [by_other(shares(agent(1), 4)), by_other(shares(agent(2), 4))]), e: send(1, .Other), did: "Free 1, Start 1", left: "Opening; 1 Opens; 2 Waiting held Other" },
+        Row { what: "a restart puts all of them back, and the first starts alone", s: s(.Opening, together.clone()), e: ev(.Restarted), did: "Wait 1, Wait 2, Start 1", left: "Opening; 1 Opens try 1; 2 Waiting try 1" },
         Row { what: "the owner's Stop holds all of them", s: stopping(.Owner, [opens(shares(agent(1), 4)), opens(shares(agent(2), 4))]), e: ended(.Stopped), did: "Wait 1, Hold 1, Wait 2, Hold 2", left: "Idle; 1 Waiting held Owner; 2 Waiting held Owner" },
         Row { what: "the owner presses Stop before it runs", s: s(.Opening, together.clone()), e: stop(.Owner), did: "StopTurn", left: "Stopping by Owner; 1 Opens; 2 Opens" },
         Row { what: "an agent's Stop holds all of them, and the owner's goes on", s: stopping(.Other, [opens(shares(agent(1), 4)), opens(shares(agent(2), 4)), m(3)]), e: ended(.Stopped), did: "Wait 1, Hold 1, Wait 2, Hold 2, Start 3", left: "Opening; 3 Opens; 1 Waiting held Other; 2 Waiting held Other" },
@@ -449,4 +463,34 @@ test "table: what the owner stopped stays over other turns, until their next wor
 }
 test "table: a late receipt does not turn a failed start into a cut turn" {
     assert then(s(.Opening, [opens(m(1))]), about(.Read, 1), ended(.Failed)) == "Wait 1, LookLater | Idle; 1 Waiting try 1"
+}
+
+/// What each call answers, one after the other, and what is left at the end.
+fn calls(x: core.owner.State, events: Vec<core.owner.Event>) -> str {
+    let now = x.clone()
+    let out = ""
+    for e in events {
+        let r = core.owner.step(now, e)
+        if out.len() != 0 { out.push(" / ") }
+        out.push(did(r))
+        now = r.state.clone()
+    }
+    "${out} | ${left(core.owner.Step { state: now, waits: false, actions: [] })}"
+}
+
+test "table: a result comes as the turn ends, and the agent answers it in a turn of its own" {
+    let x = s(.Running, [joins(agent(1))])
+    assert calls(x, [goes_on(.Completed), arrives(m(2)), about(.Read, 1), ev(.Resumed), ev(.Runs)])
+        == "Wait 1 / Wait 2 Resuming /  /  / Join 2 | Running; 2 Joins"
+    // No such turn came: the result was not read, so it is next.
+    assert calls(x, [goes_on(.Completed), ev(.ResumeFailed)]) == "Wait 1 / Start 1 | Opening; 1 Opens"
+}
+test "table: a message that always breaks the start is given up alone" {
+    let end = ended(.Failed)
+    assert calls(s(.Idle, [shares(agent(1), 4), shares(agent(2), 4)]), [ev(.Look), end, ev(.Look), end, ev(.Look), end, ev(.Look)])
+        == "Start 1, Start 2 / Wait 1, Wait 2, LookLater / Start 1 / Wait 1, LookLater / Start 1 / Wait 1, Hold 1, GiveUp 1, LookLater / Start 2 | Opening; 2 Opens try 1; 1 Waiting held Owner try 3"
+}
+test "table: a shared turn that hit the limit is no failed try, so they start together again" {
+    assert calls(s(.Opening, [opens(shares(agent(1), 4)), opens(shares(agent(2), 4))]), [ended(.Limit), ev(.Look)])
+        == "Wait 1, Wait 2, LookLater / Start 1, Start 2 | Opening; 1 Opens; 2 Opens"
 }

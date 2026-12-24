@@ -47,7 +47,8 @@ pub struct Msg {
     pub fits: bool,
     pub stuck: Stuck,
     pub clash: Clash,
-    /// The same number above 0 on messages next to each other in the line: one turn can start with all.
+    /// The same number above 0 on messages next to each other in the line: one turn can start with all
+    /// that did not fail to open yet.
     pub group: u32 = 0,
     pub tries: u32,
 }
@@ -249,14 +250,18 @@ pub fn why_not(s: State, i: u64) -> Why {
     .Nothing
 }
 
+/// The group it may share a turn with, or 0. After a failed or cut start it goes alone, so one that
+/// always breaks the start cannot take its neighbours with it.
+fn shares(m: Msg) -> u32 { if m.tries == 0 { m.group } else { 0 } }
+
 /// Starts a turn with the message at `i` and with those right behind it that may share it. Nothing is in
 /// a turn now, so `msgs` is the line.
 fn start(mut s: State, mut out: Vec<Action>, i: u64) {
-    let group = s.msgs[i].group
+    let group = shares(s.msgs[i])
     s.turn = .Opening
     for k in i..s.msgs.len() {
         let m = s.msgs[k]
-        if k != i && (group == 0 || m.group != group || !ready(m)) { return }
+        if k != i && (group == 0 || shares(m) != group || !ready(m)) { return }
         s.msgs[k] = Msg { place: .Opens, ..m }
         say(mut out, .Start, m.id, .Nothing)
     }
