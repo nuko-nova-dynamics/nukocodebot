@@ -128,7 +128,7 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (
     projectId: (yield* folders.isScratchProject(task.projectId)) ? null : task.projectId,
     nextRunAt: task.nextRunAt,
     lastRunAt: task.lastRunAt,
-    lastRunStatus: task.lastRunStatus,
+    lastRunStatus: routine.recentRuns?.[0]?.state === "skipped" ? "skipped" : task.lastRunStatus,
     lastResult: routine.lastResult,
     waitingForUser: routine.pendingChange !== null,
     memoryTools: routine.memoryTools ?? false,
