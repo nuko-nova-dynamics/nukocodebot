@@ -932,12 +932,20 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const wakeArrived = (botThreadId: ThreadId, batchId: string) => {
+    const messageId = MessageId.make(`bot-wake:${batchId}`);
+    return projectionStore
+      .getMessagesById(botThreadId, [messageId])
+      .pipe(Effect.map((messages) => messages.has(messageId)));
+  };
+
   const deliverWake = Effect.fn("BotService.deliverWake")(function* (
     botThreadId: ThreadId,
     batch: WakeBatch,
   ) {
     const shell = yield* threads.getThreadShell(botThreadId);
     if (shell !== null && shell.deletedAt === null) {
+      if (yield* wakeArrived(botThreadId, batch.id)) return;
       if (yield* joinWaitingUpdate(botThreadId, batch)) return;
       yield* threads.sendToThread({
         projectId: shell.projectId,
@@ -1003,20 +1011,10 @@ const make = Effect.gen(function* () {
       const batch = yield* wakeBatch.next(botThreadId, yield* newId, skip);
       if (batch === undefined) return;
       const delivered = yield* deliverWake(botThreadId, batch).pipe(
-        Effect.catchTags({
-          ThreadManagementDurableRunProjectionError: (error) =>
-            projectionStore
-              .getMessagesById(botThreadId, [error.messageId])
-              .pipe(
-                Effect.flatMap((messages) =>
-                  messages.has(error.messageId) ? Effect.void : Effect.fail(error),
-                ),
-              ),
-        }),
         Effect.as(true),
         Effect.catchCause((cause) =>
           Effect.logWarning("A Bot wake could not be sent.", { botThreadId, cause }).pipe(
-            Effect.as(false),
+            Effect.andThen(wakeArrived(botThreadId, batch.id)),
           ),
         ),
       );

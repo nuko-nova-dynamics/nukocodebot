@@ -71,6 +71,10 @@ const cannotJoin = (threads: Threads): Threads => ({
   ...threads,
   dispatch: (command) => (command.type === "queued-run.edit" ? stops : threads.dispatch(command)),
 });
+const cannotReadBack = (threads: Threads): Threads => ({
+  ...threads,
+  sendToThread: (input) => threads.sendToThread(input).pipe(Effect.andThen(stops)),
+});
 const assertEachWaitsOnce = (...updates: ReadonlyArray<string>) =>
   Story.projection(bot, (projection) => {
     const texts = waiting(projection).map(({ text }) => text);
@@ -179,6 +183,38 @@ describe("watch updates that arrive while a Bot works", () => {
         ),
       ),
       ends("FOUR", { seen: cannotJoin }),
+      assertEachWaitsOnce("ONE completed", "TWO completed", "THREE completed"),
+    ),
+  );
+
+  it.effect("#300 arrive once when a sent message could not be read back", () =>
+    story(
+      "sent-but-not-read-back",
+      ends("ONE", { seen: cannotReadBack }),
+      answers(bot, "Deployed."),
+      Story.turnStarts(bot, /ONE completed/),
+      ends("TWO", { seen: cannotReadBack }),
+      ends("THREE"),
+      assertOneWaits("2 updates", "TWO completed", "THREE completed"),
+      Story.projection(bot, (projection) => {
+        assert.notInclude(waiting(projection)[0]!.text, "ONE completed");
+      }),
+    ),
+  );
+
+  it.effect("#300 arrive once when a sent batch could not be read back", () =>
+    story(
+      "batch-not-read-back",
+      ends("ONE", { seen: cannotSend("ONE") }),
+      ends("TWO", { seen: cannotSend("completed") }),
+      Story.perform(
+        "ONE and TWO were one message",
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`UPDATE nuko_bot_wakes SET batch_id = 'pair'`,
+        ),
+      ),
+      ends("THREE", { seen: cannotReadBack }),
       assertEachWaitsOnce("ONE completed", "TWO completed", "THREE completed"),
     ),
   );
