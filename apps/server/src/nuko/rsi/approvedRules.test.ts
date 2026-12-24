@@ -392,6 +392,27 @@ it.effect("a Bot that filled up after the card keeps its rules, and the rule is 
   ),
 );
 
+it.effect("a rule for many full Bots is asked about on more than one card", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      const { title } = lessonFor("asked_again");
+      const long = KNOWN.map((rule) => `${rule} Do this for every job, also a small one.`);
+      for (const bot of ["shop", "site", "mail", "desk"] as const) {
+        yield* knows(bot, long);
+        yield* idea(bot, "asked_again");
+      }
+      yield* answer((yield* rsi.askAboutRules(CHIEF, [title])).questionId, 0);
+      const after = yield* stages;
+      assert.isAbove(after.adopted ?? 0, 0);
+      assert.isAbove(after.verified ?? 0, 0);
+      assert.isTrue(yield* report(1));
+      yield* answer((yield* rsi.askAboutRules(CHIEF, [title])).questionId, 0);
+      assert.deepEqual(yield* stages, { adopted: 4 });
+    }),
+  ),
+);
+
 it.effect("a full Bot can still test a new rule", () =>
   run(
     Effect.gen(function* () {
