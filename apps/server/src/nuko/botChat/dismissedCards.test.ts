@@ -61,6 +61,40 @@ it.effect("a Bot reads in its next turn that its card was dismissed, and no turn
   }).pipe(provideBots(orchestration));
 });
 
+it.effect("a dismissal is read before twenty older notices", () => {
+  const { orchestration, leader } = setupWorker();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const chat = yield* NukoBotChat.make({});
+    for (let index = 0; index < 20; index += 1)
+      yield* noticeForLater(sql, leader.id, `older-${index}`, `Older ${index}`);
+    yield* TestClock.adjust("1 minute");
+    const { questionId } = yield* askAbout(chat, leader.id);
+    yield* chat.dismissQuestion({ threadId: leader.id, questionId });
+    assert.include(yield* nextTurnReads(leader.id), question);
+  }).pipe(provideBots(orchestration));
+});
+
+it.effect("dismissing an answer that never arrived does not say there was none", () => {
+  const { orchestration, leader } = setupWorker();
+  return Effect.gen(function* () {
+    const chat = yield* NukoBotChat.make({});
+    const { questionId } = yield* askAbout(chat, leader.id);
+    yield* chat.recordAnswer({
+      threadId: leader.id,
+      questionId,
+      answer: { option: 0 },
+      source: "web",
+    });
+    const answered = yield* chat.delivery.find(questionId);
+    yield* chat.delivery.move(answered!, ["pending"], "failed");
+    yield* chat.dismissQuestion({ threadId: leader.id, questionId });
+    const read = yield* nextTurnReads(leader.id);
+    assert.include(read, "did not reach you");
+    assert.notInclude(read, "without answering");
+  }).pipe(provideBots(orchestration));
+});
+
 it.effect("a card the Bot closed itself, or one that was answered, tells it nothing", () => {
   const { orchestration, leader } = setupWorker();
   return Effect.gen(function* () {

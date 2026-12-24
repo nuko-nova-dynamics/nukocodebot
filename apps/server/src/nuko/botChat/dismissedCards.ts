@@ -10,7 +10,11 @@ import type { QuestionRow } from "./store.ts";
 
 const dismissalText = (card: QuestionRow, dismissedAt: string) => {
   const owner = ownerWords();
-  return `${owner.Name} dismissed the card ${JSON.stringify(nukoClip(card.question, 300))} (questionId ${card.question_id}) on ${formatOwnerTime(dismissedAt)} without answering it. That is neither a yes nor a no. Do not put the same question on a new card, reworded or under another subject, unless ${owner.they} ${owner.verb("asks", "ask")} for it or something new changes the decision.`;
+  const what =
+    card.status === "open"
+      ? "without answering it. That is neither a yes nor a no."
+      : `after ${owner.their} answer to it did not reach you. Do not guess the answer.`;
+  return `${owner.Name} dismissed the card ${JSON.stringify(nukoClip(card.question, 300))} (questionId ${card.question_id}) on ${formatOwnerTime(dismissedAt)} ${what} Do not put the same question on a new card, reworded or under another subject, unless ${owner.they} ${owner.verb("asks", "ask")} for it or something new changes the decision.`;
 };
 
 export const tellBotsOfDismissal = Effect.fn("NukoBotChat.tellBotsOfDismissal")(function* (
