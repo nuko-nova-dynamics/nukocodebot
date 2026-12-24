@@ -49,7 +49,10 @@ import { isThreadPoppedOut, isThreadPopoutFocused, revealThreadPopout } from "..
 import { toastManager } from "./ui/toast";
 import { isQuietRoutineRun } from "../nuko/routines/routineNotifications"; // nuko:
 import { nukoBotNotificationWords, nukoPresents } from "../nuko/notifications/threadNotifications"; // nuko:
-import { nukoCountedCompletionAt } from "../nuko/notifications/threadNotifications.logic"; // nuko:
+import {
+  nukoAnsweredPastCard,
+  nukoCountedCompletionAt,
+} from "../nuko/notifications/threadNotifications.logic"; // nuko:
 import { BotAvatar } from "./bot/BotAvatar"; // nuko:
 import { nukoBotNotificationIcon } from "../nuko/notifications/botNotificationIcon"; // nuko:
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
@@ -423,7 +426,9 @@ export function startThreadNotifications(
         : requestId !== null
           ? `${status}:${requestId}`
           : `${thread.latestRun?.runId ?? ""}:${status}`;
-      const completed = status === "ready" && thread.latestRun?.status === "completed";
+      const completed =
+        (status === "ready" || (status === "input" && nukoAnsweredPastCard(rawThread))) && // nuko:
+        thread.latestRun?.status === "completed";
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
       // A Bot's finished turn is news only when it told the user something.
       const parsedCompletedAt = Date.parse(

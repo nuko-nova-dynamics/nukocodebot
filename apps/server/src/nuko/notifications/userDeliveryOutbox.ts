@@ -7,10 +7,12 @@ import {
   nukoBotMessageKind,
   nukoBotMessageListOnly,
   nukoBotMessageUrgent,
+  nukoCardCameWithMessage,
   nukoIsBot,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
   type RunId,
   type ThreadBotConfig,
   type ThreadId,
@@ -485,6 +487,51 @@ export const hasOutboxDeliveryForQuestion = (
     Effect.orElseSucceed(() => false),
   );
 
+const ownerJoinedBeforeSend = Effect.fnUntraced(function* (
+  projections: Pick<
+    ProjectionStore.ProjectionStoreV2["Service"],
+    "getRunMessage" | "getThreadRecords"
+  >,
+  row: NukoUserDeliveryRow,
+  send: OrchestrationV2TurnItem,
+) {
+  const { runId, threadId } = row;
+  if (runId === null) return { effectiveStartedBy: undefined, ownerJoined: false };
+  const startedBy = yield* projections.getRunMessage(threadId, runId);
+  const { chain, effectiveStartedBy, finalAnswerOnly, joinedItemId, shows } = yield* nukoRunChat(
+    projections,
+    threadId,
+    runId,
+    startedBy,
+  );
+  if (shows) {
+    if (joinedItemId === undefined || finalAnswerOnly)
+      return { effectiveStartedBy, ownerJoined: true };
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunId: runId,
+      turnItemTypes: ["user_message", "notification", "user_input_request"],
+    });
+    const joined = turnItems.find((item) => item.id === joinedItemId);
+    return {
+      effectiveStartedBy,
+      ownerJoined: joined !== undefined && joined.ordinal < send.ordinal,
+    };
+  }
+  const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+    messageRunIds: chain.length > 0 ? chain.map((run) => run.id) : [runId],
+    messageRoles: ["user"],
+  });
+  return {
+    effectiveStartedBy,
+    ownerJoined: messages.some(
+      (message) =>
+        nukoIsOwnerMessage(message) &&
+        (message.runId !== runId ||
+          DateTime.toEpochMillis(message.createdAt) <= Date.parse(row.occurredAt)),
+    ),
+  };
+});
+
 /**
  * Confirms thread-level delivery (`messagedAt`, `messagePreview`, `messagedPriority`, `chatLine`)
  * for staged `turn_reply` and `send_to_user` rows. Retries with backoff after transient failures
@@ -639,27 +686,11 @@ export const makeNukoUserDeliveryProcessor = (deps: {
         return;
       }
       const urgent = sentUrgentFromToolItem({ toolName: item.toolName, output: item.output });
-      const rawStartedBy =
-        row.runId === null ? undefined : yield* projections.getRunMessage(row.threadId, row.runId);
-      const { chain, effectiveStartedBy, shows } =
-        row.runId === null
-          ? { chain: [], effectiveStartedBy: rawStartedBy, shows: false }
-          : yield* nukoRunChat(projections, row.threadId, row.runId, rawStartedBy);
-      const chainRunIds =
-        chain.length > 0 ? chain.map((r) => r.id) : row.runId === null ? [] : [row.runId];
-      const ownerJoined =
-        shows ||
-        (chainRunIds.length === 0
-          ? false
-          : (yield* projections.getThreadRecords(row.threadId, ["messages"], {
-              messageRunIds: chainRunIds,
-              messageRoles: ["user"],
-            })).messages.some(
-              (message) =>
-                nukoIsOwnerMessage(message) &&
-                (message.runId !== row.runId ||
-                  DateTime.toEpochMillis(message.createdAt) <= Date.parse(row.occurredAt)),
-            ));
+      const { effectiveStartedBy, ownerJoined } = yield* ownerJoinedBeforeSend(
+        projections,
+        row,
+        item,
+      );
       const messaged = nukoMessagedKind(
         effectiveStartedBy,
         nukoStoredPreview(text),
@@ -793,14 +824,6 @@ export const makeNukoPushOutboxDeliverer = (deps: {
     }
 
     if (row.kind === "turn_reply") {
-      const pending = thread.pendingRuntimeRequest;
-      if (
-        pending !== null &&
-        pending.kind !== "auth_refresh" &&
-        pending.kind !== "dynamic_tool_call"
-      ) {
-        return null;
-      }
       const runId = (row.runId ?? row.sourceId) as RunId;
       const startedBy = yield* projections.getRunMessage(row.threadId, runId);
       const { chain, effectiveStartedBy, shows } = yield* nukoRunChat(
@@ -809,6 +832,10 @@ export const makeNukoPushOutboxDeliverer = (deps: {
         runId,
         startedBy,
       );
+      if (
+        nukoCardCameWithMessage(thread.pendingRuntimeRequest, chain[0]?.startedAt, row.occurredAt)
+      )
+        return null;
       const replies = yield* nukoLoadRunHumanReplies(
         projections as ProjectionStore.ProjectionStoreV2["Service"],
         row.threadId,
@@ -869,27 +896,11 @@ export const makeNukoPushOutboxDeliverer = (deps: {
       if (item === undefined || item.type !== "dynamic_tool" || text === undefined) return null;
       if (sentPushedFromToolItem({ toolName: item.toolName, output: item.output })) return null;
       const urgent = sentUrgentFromToolItem({ toolName: item.toolName, output: item.output });
-      const rawStartedBy =
-        row.runId === null ? undefined : yield* projections.getRunMessage(row.threadId, row.runId);
-      const { chain, effectiveStartedBy, shows } =
-        row.runId === null
-          ? { chain: [], effectiveStartedBy: rawStartedBy, shows: false }
-          : yield* nukoRunChat(projections, row.threadId, row.runId, rawStartedBy);
-      const chainRunIds =
-        chain.length > 0 ? chain.map((r) => r.id) : row.runId === null ? [] : [row.runId];
-      const ownerJoined =
-        shows ||
-        (chainRunIds.length === 0
-          ? false
-          : (yield* projections.getThreadRecords(row.threadId, ["messages"], {
-              messageRunIds: chainRunIds,
-              messageRoles: ["user"],
-            })).messages.some(
-              (message) =>
-                nukoIsOwnerMessage(message) &&
-                (message.runId !== row.runId ||
-                  DateTime.toEpochMillis(message.createdAt) <= Date.parse(row.occurredAt)),
-            ));
+      const { effectiveStartedBy, ownerJoined } = yield* ownerJoinedBeforeSend(
+        projections,
+        row,
+        item,
+      );
       const derived = nukoMessagedKind(
         effectiveStartedBy,
         nukoStoredPreview(text),

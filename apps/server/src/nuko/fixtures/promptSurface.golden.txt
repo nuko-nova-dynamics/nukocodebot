@@ -896,16 +896,6 @@ Check the login screen.
           }
         ]
       },
-      "recentAutoRetirements": {
-        "anyOf": [
-          {
-            "type": "array"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
       "tools": {
         "anyOf": [
           {
@@ -7676,7 +7666,8 @@ Check the login screen.
           "never",
           "running",
           "succeeded",
-          "failed"
+          "failed",
+          "skipped"
         ]
       },
       "lastResult": {
@@ -8056,7 +8047,8 @@ Check the login screen.
           "never",
           "running",
           "succeeded",
-          "failed"
+          "failed",
+          "skipped"
         ]
       },
       "lastResult": {

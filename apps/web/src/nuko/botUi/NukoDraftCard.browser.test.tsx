@@ -2,6 +2,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   MessageId,
   NUKO_BOT_CHAT_WS_METHODS,
+  NukoBotChatError,
   type NukoBotChatState,
   type NukoBotDraft,
   type NukoBotQuestion,
@@ -213,11 +214,14 @@ async function openDraftChat(
     },
   );
   const replies: Array<NukoQuestionReplyInput> = [];
+  const connection = { lost: false };
   const replyHandler = answerRpc(
     NUKO_BOT_CHAT_WS_METHODS.replyToQuestion,
     (input: NukoQuestionReplyInput) => {
       replies.push(input);
-      return Effect.succeed(current);
+      return connection.lost
+        ? Effect.fail(new NukoBotChatError({ message: "Connection lost." }))
+        : Effect.succeed(current);
     },
   );
   __setClientSettingsForTests({
@@ -237,6 +241,7 @@ async function openDraftChat(
     router,
     answers,
     replies,
+    connection,
     push,
     card: () =>
       page.elementLocator(
@@ -348,6 +353,24 @@ describe("Bot draft card", () => {
     await expect.element(card.getByRole("textbox", { name: "Email body" })).toHaveValue(draft.body);
     await expect.element(card.getByRole("button", { name: "Send", exact: true })).toBeVisible();
     await expect.element(card.getByRole("button", { name: "Discard" })).toBeVisible();
+  });
+
+  it("sends a reply again with the same id", async () => {
+    await using ctx = await openDraftChat("bot-draft-again", draftCard("draft-again"));
+    const card = ctx.card();
+    await userEvent.click(card.getByRole("button", { name: "Reply", exact: true }));
+    await userEvent.type(card.getByRole("textbox", { name: "Reply to the Bot" }), "Say Monday.");
+    ctx.connection.lost = true;
+    await userEvent.click(card.getByRole("button", { name: "Send to Bot" }));
+    await expect
+      .element(card.getByText("Your reply did not reach the Bot. Try again."))
+      .toBeVisible();
+    ctx.connection.lost = false;
+    await userEvent.click(card.getByRole("button", { name: "Send to Bot" }));
+    await expect.element(card.getByText("Your reply went to the Bot.")).toBeVisible();
+    expect(ctx.replies).toHaveLength(2);
+    expect(ctx.replies[0]!.replyId).toBeDefined();
+    expect(ctx.replies[1]!.replyId).toBe(ctx.replies[0]!.replyId);
   });
 
   it("keeps Alex's edits and reply while Alex looks at the next Bot, and sends the reply by key", async () => {

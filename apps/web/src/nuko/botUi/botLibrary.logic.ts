@@ -46,6 +46,10 @@ export function nukoBotLibrarySources(
 ): NukoLibrarySource[] {
   const lines: BotChatEntry[] = [];
   for (const { item } of items) {
+    const sentText =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? sentMessageFromToolItem(item)
+        : undefined;
     if (item.type === "user_message") {
       lines.push({
         id: item.messageId,
@@ -82,12 +86,8 @@ export function nukoBotLibrarySources(
         phase: item.phase,
         delivery: item.delivery,
       });
-    } else if (
-      item.type === "dynamic_tool" &&
-      item.status === "completed" &&
-      sentMessageFromToolItem(item) !== undefined
-    ) {
-      lines.push({ role: "sent-to-user", runId: item.runId });
+    } else if (sentText !== undefined) {
+      lines.push({ role: "sent-to-user", runId: item.runId, text: sentText });
     } else if (
       item.type !== "reasoning" &&
       item.type !== "todo_list" &&
