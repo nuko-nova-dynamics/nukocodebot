@@ -1273,8 +1273,7 @@ export const unhandledWakes = (sql: SqlClient.SqlClient, botThreadId?: ThreadId)
   }>`
     SELECT runs.occurrence_id, runs.wake_id, owners.bot_thread_id,
       (owners.last_attention_at = runs.settled_at
-        OR (owners.last_heartbeat_hash IS NOT NULL
-          AND owners.last_result_started_at = runs.started_at)) AS counts_as_told
+        OR owners.last_result_started_at = runs.started_at) AS counts_as_told
     FROM nuko_routine_runs AS runs
     JOIN nuko_routines AS owners ON owners.task_id = runs.task_id
     WHERE runs.wake_state = 'sent' AND runs.handled_at IS NULL
@@ -1290,17 +1289,29 @@ export const unhandledWakes = (sql: SqlClient.SqlClient, botThreadId?: ThreadId)
     ),
   );
 
-export const tellAgain = (sql: SqlClient.SqlClient, occurrenceId: string) =>
-  sql`
-    UPDATE nuko_routines
-    SET last_heartbeat_hash = NULL, last_attention_sig = NULL, last_attention_at = NULL
-    WHERE EXISTS (
-      SELECT 1 FROM nuko_routine_runs AS runs
-      WHERE runs.occurrence_id = ${occurrenceId} AND runs.task_id = nuko_routines.task_id
-        AND (nuko_routines.last_attention_at = runs.settled_at
-          OR nuko_routines.last_result_started_at = runs.started_at)
-    )
-  `.pipe(Effect.asVoid);
+export const tellAgain = (sql: SqlClient.SqlClient, occurrenceId: string, at: string) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      const [routine] = yield* sql<{ task_id: string }>`
+        UPDATE nuko_routines
+        SET last_heartbeat_hash = NULL, last_attention_sig = NULL, last_attention_at = NULL
+        WHERE EXISTS (
+          SELECT 1 FROM nuko_routine_runs AS runs
+          WHERE runs.occurrence_id = ${occurrenceId} AND runs.task_id = nuko_routines.task_id
+            AND (nuko_routines.last_attention_at = runs.settled_at
+              OR nuko_routines.last_result_started_at = runs.started_at)
+        )
+        RETURNING task_id
+      `;
+      if (routine === undefined) return;
+      yield* settleRoutinePreCheckSnapshot(sql, {
+        taskId: routine.task_id,
+        occurrenceId,
+        resultKind: "failed",
+        settledAt: at,
+      });
+    }),
+  );
 
 /**
  * The Bot finished the turn its wake started, so the run no longer waits on anyone. A replacement
