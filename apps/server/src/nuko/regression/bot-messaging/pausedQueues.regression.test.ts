@@ -63,6 +63,20 @@ describe("a Bot whose message waits in a paused queue", () => {
     ),
   );
 
+  it.effect("#313 hears nothing new when someone moves a message in the paused queue", () =>
+    Story.make({ name: "moved-while-paused", openEnded: true })(
+      ...createsBots(lead).flat(),
+      ...Story.runningTurn(worker, "Build the page"),
+      Story.when(Thread.queue(worker, "And the footer", fromLead)),
+      Story.when(Thread.queue(worker, "And the menu", fromLead)),
+      Story.when(Thread.interrupt(worker, { holdQueue: true })),
+      Story.advance("1 second"),
+      Story.when(Thread.reorderQueued(worker, 1, 0)),
+      Story.advance("1 second"),
+      assertTold(/And the footer.*And the menu/su),
+    ),
+  );
+
   it.effect("#313 hears nothing while its own queue is paused, so its Stop stands", () =>
     Story.make({ name: "stopped-itself", openEnded: true })(
       ...createsBots(lead).flat(),
