@@ -59,6 +59,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoReleasedTasks } from "../nuko/restartPause.ts"; // nuko:
+import { dropRefusedEvent, saveAcceptedEvent } from "../nuko/routines/acceptedEvents.ts"; // nuko:
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -2895,6 +2896,7 @@ export const layer = Layer.effect(
 
     const releaseFailedDelivery = Effect.fn("ScheduledTaskService.releaseFailedDelivery")(
       function* (deliveryId: string) {
+        yield* dropRefusedEvent(sql, deliveryId); // nuko: its routine never took it over.
         // nuko: the routine saved this event for a later run, so the sender's retry is a duplicate.
         const saved = yield* sql`
           SELECT 1 FROM nuko_routine_kept_events
@@ -3372,12 +3374,20 @@ export const layer = Layer.effect(
               if (outcome === "duplicate") {
                 if (yield* takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)))
                   yield* log("duplicate", { signatureVerified: signature !== null });
-              } else
+              } else {
                 yield* log("accepted", {
                   signatureVerified: signature !== null,
                   missing: rendered.missing,
                   renderedPrompt: rendered.prompt,
                 });
+                // nuko: until its launch starts, a routine's event lives only in the fiber below.
+                yield* saveAcceptedEvent(sql, {
+                  taskId: task.id,
+                  deliveryId,
+                  text: rendered.prompt,
+                  acceptedAt: iso(now),
+                });
+              }
               return outcome;
             }),
           ).pipe(Effect.onError(() => release));

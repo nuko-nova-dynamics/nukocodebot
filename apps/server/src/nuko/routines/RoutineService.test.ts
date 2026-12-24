@@ -549,6 +549,40 @@ it.effect("a launch the server gave up on leaves its event to one later run", ()
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
 
+it.effect("a server stop during a launch loses neither its event nor the one behind it", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    world.hangLaunches(true);
+    yield* onServer(
+      world,
+      Effect.gen(function* () {
+        const { receive } = yield* inbox();
+        yield* receive("message one");
+        yield* receive("message two");
+        yield* TestClock.adjust("5 minutes");
+        assert.lengthOf(yield* sql`SELECT * FROM nuko_routine_runs`, 1);
+      }),
+    );
+    world.hangLaunches(false);
+    assert.lengthOf(world.launched, 0);
+    yield* onServer(
+      world,
+      Effect.gen(function* () {
+        for (let hour = 0; hour < 3; hour++) {
+          yield* TestClock.adjust("1 hour");
+          yield* finishLast(world);
+        }
+        yield* TestClock.adjust("1 hour");
+      }),
+    );
+    const texts = world.launched.map((_, index) => textOf(world, index)).join("\n");
+    assert.lengthOf(texts.split("message one"), 2);
+    assert.lengthOf(texts.split("message two"), 2);
+    assert.lengthOf(yield* sql`SELECT * FROM nuko_routine_kept_events`, 0);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
 it.effect("an event whose run could not start is tried again until it does", () => {
   const world = makeRoutineWorld();
   return onServer(

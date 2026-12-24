@@ -127,6 +127,7 @@ export const makeRoutineWorld = () => {
   let failProjectRead = false;
   /** When set, every launch fails creating its thread with this cause. */
   let launchFailure: unknown = null;
+  let launchesHang = false;
   const threadShellFaults = new Map<ThreadId, { limit: number; used: number }>();
 
   const addThread = (id: ThreadId, fields: Partial<Omit<FakeThread, "id">> = {}) => {
@@ -229,6 +230,7 @@ export const makeRoutineWorld = () => {
             }),
           );
         }
+        if (launchesHang) return Effect.never;
         return Effect.sync(() => launchSync(input));
       }),
     isNonGitProject: () => Effect.succeed(false),
@@ -531,6 +533,9 @@ export const makeRoutineWorld = () => {
     },
     failLaunches: (cause: unknown) => {
       launchFailure = cause;
+    },
+    hangLaunches: (hang: boolean) => {
+      launchesHang = hang;
     },
     failNextProjectRead: () => {
       failProjectRead = true;

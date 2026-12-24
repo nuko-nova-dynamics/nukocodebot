@@ -113,6 +113,7 @@ import {
 } from "./dreamFallback.ts";
 import { nukoOwner, renderOwnerText } from "../owner.ts";
 import { NukoRestartPause } from "../restartPause.ts";
+import { keepEventsAcceptedBefore } from "./acceptedEvents.ts";
 import {
   forgetHandledEvents,
   routinesWithWaitingEvents,
@@ -345,6 +346,7 @@ const make = Effect.gen(function* () {
   const postToOwner = yield* makePostToOwner;
   const serviceScope = yield* Effect.scope;
   const events = yield* RoutineEvents.RoutineEvents;
+  const serverStartedAt = DateTime.formatIso(yield* DateTime.now);
   const random = yield* SecureRandom.SecureRandom;
   const maintenance = Option.all({
     config: yield* Effect.serviceOption(ServerConfig.ServerConfig),
@@ -2345,6 +2347,7 @@ const make = Effect.gen(function* () {
     );
 
   const runWaitingEvents = Effect.fn("RoutineService.runWaitingEvents")(function* () {
+    yield* keepEventsAcceptedBefore(sql, serverStartedAt);
     yield* forgetHandledEvents(sql);
     if (yield* restartPaused) return;
     yield* Effect.forEach(
