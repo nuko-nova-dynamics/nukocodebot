@@ -2,6 +2,7 @@ import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
+import { nukoLookAgain, nukoResumeIsDue } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
 import type { MessageId } from "@t3tools/contracts"; // nuko:
 import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
@@ -140,7 +141,8 @@ export const layerExecutor: Layer.Layer<
     const threadTitleRegeneration =
       yield* ThreadTitleRegenerationService.ThreadTitleRegenerationService;
     const threads = yield* ThreadManagementService.ThreadManagementService;
-    const nukoQuiet = makeNukoQuietNotices(yield* SqlClient.SqlClient); // nuko:
+    const nukoSql = yield* SqlClient.SqlClient;
+    const nukoQuiet = makeNukoQuietNotices(nukoSql); // nuko:
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
@@ -900,11 +902,17 @@ export const layerExecutor: Layer.Layer<
           // nuko:
           case "nuko.bot-reply": {
             const { runId } = effect.request;
-            return Effect.exit(showOpenOwnerMessages(effect.threadId, runId)).pipe(
+            const run = { runId, threadId: effect.threadId };
+            const look = nukoLookAgain(eventSink, effect, run);
+            const showUnlessResumeIsDue = Effect.flatMap(nukoResumeIsDue(nukoSql, runId), (due) =>
+              due ? Effect.void : showOpenOwnerMessages(effect.threadId, runId),
+            );
+            return Effect.exit(showUnlessResumeIsDue).pipe(
               Effect.flatMap((shown) =>
-                nukoDeliverBotReply(threads, effect.threadId, runId, { quiet: nukoQuiet }).pipe(
-                  Effect.andThen(shown),
-                ),
+                nukoDeliverBotReply(threads, effect.threadId, runId, {
+                  quiet: nukoQuiet,
+                  look,
+                }).pipe(Effect.andThen(shown)),
               ),
               Effect.mapError(
                 (cause) =>

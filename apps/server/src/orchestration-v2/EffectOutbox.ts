@@ -559,6 +559,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               candidate.effect_type = 'provider-turn.interrupt'
               AND active.effect_type = 'provider-turn.steer'
             )
+            -- nuko: a second look at an unfinished turn waits to see whether another turn of this
+            -- thread continues it, so it cannot hold that turn back.
+            AND NOT (
+              active.effect_type = 'nuko.bot-reply'
+              AND active.status = 'pending'
+              AND active.attempt_count = 0
+              AND active.available_at > active.created_at
+            )
         )
       `;
 
