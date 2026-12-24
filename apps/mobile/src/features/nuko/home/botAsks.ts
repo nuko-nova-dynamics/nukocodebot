@@ -17,7 +17,9 @@ export function asksByBot(items: ReadonlyArray<Item>): ReadonlyArray<BotAsk> {
     const ask = asks.get(key);
     asks.set(
       key,
-      ask === undefined ? { key, first: item, more: 0 } : { ...ask, more: ask.more + 1 },
+      ask === undefined
+        ? { key, first: item, more: item.moreQuestions ?? 0 }
+        : { ...ask, more: ask.more + 1 + (item.moreQuestions ?? 0) },
     );
   }
   return [...asks.values()];
