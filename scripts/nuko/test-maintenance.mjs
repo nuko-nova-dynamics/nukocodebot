@@ -3082,24 +3082,27 @@ NodeTest.test(
       publish("old");
       const checkout = NodePath.join(root, "checkout");
       git(root, "clone", NodePath.join(root, "origin.git"), checkout);
-      const nuko = NodePath.join(root, ".nuko");
-      refreshMaintenance(nuko, checkout, checkout);
-      const nightly = (...args) => {
+      refreshMaintenance(root, checkout, checkout);
+      const home = NodePath.join(root, "home");
+      NodeFS.mkdirSync(home);
+      const scriptsOf = (...action) => {
         const done = NodeChildProcess.spawnSync(
           "bash",
-          [NodePath.join(nuko, "maintenance", "nightly.sh"), ...args],
-          { encoding: "utf8", env: { ...process.env, HOME: root, NUKO_NODE: process.execPath } },
+          [NodePath.join(root, "maintenance", "nightly.sh"), ...action, "--sandbox", root],
+          { encoding: "utf8", env: { ...process.env, HOME: home, NUKO_NODE: process.execPath } },
         );
         NodeAssert.strict.equal(done.status, 0, done.stderr);
-        return done.stdout.trim();
+        return done.stdout.split(" ")[0];
       };
 
       publish("new");
-      NodeAssert.strict.equal(nightly("--scheduled"), "new fallback --scheduled");
-      NodeAssert.strict.equal(nightly("accept"), "old accept");
-
+      NodeAssert.strict.equal(scriptsOf("--scheduled"), "new");
+      NodeAssert.strict.equal(scriptsOf("accept"), "old");
+      git(checkout, "remote", "set-url", "origin", work);
+      NodeAssert.strict.equal(scriptsOf("--scheduled"), "old");
+      git(checkout, "remote", "set-url", "origin", NodePath.join(root, "origin.git"));
       publish("broken", ["no-such-file.ts"]);
-      NodeAssert.strict.equal(nightly("--scheduled"), "old fallback --scheduled");
+      NodeAssert.strict.equal(scriptsOf("--scheduled"), "old");
     }),
 );
 
