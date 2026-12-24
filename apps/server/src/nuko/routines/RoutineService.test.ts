@@ -1196,7 +1196,11 @@ it.effect(
         );
         yield* scheduled.runNow({ id: routine.task.id });
         const worker = world.launched[0]!.threadId!;
-        const first = world.finishRun(worker, "completed", "NEEDS ALEX NOW\nVerify is running in the background.");
+        const first = world.finishRun(
+          worker,
+          "completed",
+          "NEEDS ALEX NOW\nVerify is running in the background.",
+        );
         yield* routines.handleRunSettled({
           threadId: worker,
           runId: first.id,
