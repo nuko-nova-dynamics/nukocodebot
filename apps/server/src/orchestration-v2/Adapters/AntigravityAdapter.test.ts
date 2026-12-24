@@ -2513,6 +2513,42 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         }).pipe(Effect.provide(layerIngest)),
     );
 
+    // nuko: agy sends a step's usage before its tool calls.
+    it.effect("leaves a steer unread while the step before it still calls a tool", () =>
+      Effect.gen(function* () {
+        const agy = yield* openSteerHarness();
+        const turn = yield* agy.thread.startTurn("prompt 1");
+        yield* agy.send(u.msg("I'll read the config."));
+        yield* agy.send(AGY_USAGE);
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        const steerId = yield* turn.steer("Read the port too");
+        yield* agy.send(
+          u.tc(
+            "call_config",
+            "cat config.yaml",
+            "execute",
+            "completed",
+            { CommandLine: "cat config.yaml" },
+            { output: "port: 8080", exit_code: 0 },
+          ),
+        );
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.nativeItemRef?.nativeId === "call_config",
+        );
+        assert.deepEqual(steerEvents(agy.harness.events()), []);
+
+        yield* agy.send(u.msg("The port is 8080."));
+        yield* agy.send(AGY_USAGE);
+        yield* agy.releaseSteer;
+        yield* turn.awaitTerminal();
+        assert.deepEqual(steerEvents(agy.harness.events()), [[steerId, "completed", false]]);
+      }).pipe(Effect.provide(layerSession)),
+    );
+
     it.effect("keeps the answer to a steer final when the wakeup runs a tool before replying", () =>
       Effect.gen(function* () {
         const agy = yield* openSteerHarness();
