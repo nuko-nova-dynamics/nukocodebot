@@ -21,7 +21,7 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { makeNukoReadWithTheStart } from "./readWithTheStart.ts";
+import { makeNukoReadWithTheStart, makeNukoStillUnread } from "./readWithTheStart.ts";
 
 const firstWrite = Effect.fnUntraced(function* (threadId: ThreadId) {
   const now = yield* DateTime.now;
@@ -73,5 +73,21 @@ it.effect("passes every event on when its own lookup fails", () =>
       getTurnItem: () => Effect.succeed(null),
     });
     assert.deepEqual(yield* readWithTheStart(events), events);
+  }),
+);
+
+it.effect("sends nothing again while it cannot tell whether the turn read it", () =>
+  Effect.gen(function* () {
+    const broken = () => Effect.fail("the database is broken");
+    const stillUnread = makeNukoStillUnread(broken as never, () => Effect.void);
+    const waited = {
+      type: "user_message",
+      inputIntent: "promoted_queued_to_steer",
+      status: "pending",
+      providerTurnId: null,
+      runId: RunId.make("run:first-write"),
+    };
+    assert.isFalse(yield* stillUnread(waited as never));
+    assert.isTrue(yield* stillUnread({ ...waited, inputIntent: "steer" } as never));
   }),
 );

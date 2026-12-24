@@ -36,7 +36,7 @@ import {
   nukoUsageLimitResetMs,
 } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { nukoEventsAlong, nukoMessagesAlong } from "../nuko/messagesTogether.ts"; // nuko:
-import { nukoCameWithTheStart } from "../nuko/readWithTheStart.ts"; // nuko:
+import { makeNukoStillUnread, nukoCameWithTheStart } from "../nuko/readWithTheStart.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoBackupMayTake, nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
@@ -2809,6 +2809,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const withIds = yield* Effect.forEach(events, (event) => makeSystemEvent(event));
       yield* eventSink.writeWithEffects({ events: withIds, effects, ...options });
     });
+  const nukoStillUnread = makeNukoStillUnread(nukoSql, writeSystemEvents); // nuko:
 
   const completionDeliveryRun = (
     projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs">,
@@ -5017,6 +5018,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         continue;
       }
+      if (!(yield* nukoStillUnread(item))) continue; // nuko: its turn ran without marking it as read
       const firstSteer = firstSteers.get(message.id);
       // Stop drops user steers. An unread launch result joins the held queue instead.
       if (

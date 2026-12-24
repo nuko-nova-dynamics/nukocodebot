@@ -418,45 +418,63 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
     ),
   );
 
+  const unread = `
+    SET status = 'pending', payload_json = json_set(payload_json, '$.status', 'pending')
+    WHERE json_extract(payload_json, '$.inputIntent') = 'promoted_queued_to_steer'
+  `;
+  const missed = `UPDATE orchestration_v2_projection_turn_items ${unread}`;
+  const neverMarked = `
+    CREATE TRIGGER never_marked AFTER UPDATE ON orchestration_v2_projection_turn_items
+    BEGIN ${missed} AND turn_item_id = NEW.turn_item_id; END
+  `;
+  const fails = Story.emit(
+    Provider.turnFailed(bot, { message: "Broken", class: "provider_error" }),
+  );
+  const restarts = [
+    Story.reconcile("startup", { abortInFlightCalls: true }),
+    Story.advance("5 seconds"),
+    starts(without("The change is", "Continue where you left off")),
+    answers(bot, "Good, merge it."),
+  ];
   it.effect.each([
+    { mark: "missed", ends: "the turn fails", changes: [missed], steps: fails },
+    { mark: "missed", ends: "a restart cuts it", changes: [missed], steps: restarts },
     {
+      mark: "could never save",
       ends: "the turn fails",
-      steps: Story.emit(Provider.turnFailed(bot, { message: "Broken", class: "provider_error" })),
+      changes: [neverMarked, missed],
+      steps: fails,
     },
     {
+      mark: "could never save",
       ends: "a restart cuts it",
-      steps: [
-        Story.reconcile("startup", { abortInFlightCalls: true }),
-        Story.advance("5 seconds"),
-        starts(/Continue where you left off/),
-        answers(bot, "Good, merge it."),
-      ],
+      changes: [neverMarked, missed],
+      steps: restarts,
     },
   ])(
-    "1a8901abe is not sent again when the server missed that it was read and $ends",
-    ({ ends, steps }) =>
+    "1a8901abe is not sent again when the server $mark that it was read and $ends",
+    ({ mark, ends, changes, steps }) =>
       busyBot(
-        `missed-${ends}`,
+        `${mark}-${ends}`,
         threeUpdates,
         finishes,
         starts(allThree),
         Story.perform(
-          "the mark that the Bot read them is lost",
-          Effect.flatMap(
-            SqlClient.SqlClient,
-            (sql) => sql`
-              UPDATE orchestration_v2_projection_turn_items
-              SET status = 'pending', payload_json = json_set(payload_json, '$.status', 'pending')
-              WHERE json_extract(payload_json, '$.inputIntent') = 'promoted_queued_to_steer'
-            `,
+          `the server ${mark} that the Bot read them`,
+          Effect.flatMap(SqlClient.SqlClient, (sql) =>
+            Effect.forEach(changes, (change) => sql.unsafe(change), { discard: true }),
           ),
         ),
         steps,
         Story.advance("1 hour"),
         Story.projection(bot, ({ runs, turnItems }) => {
           assert.isFalse(runs.some(({ status }) => status === "queued"));
-          assert.isFalse(turnItems.some(({ status }) => status === "pending"));
+          assert.strictEqual(
+            turnItems.some(({ status }) => status === "pending"),
+            mark === "could never save",
+          );
         }),
+        assertTurnsStarted(2),
       ),
   );
 });
