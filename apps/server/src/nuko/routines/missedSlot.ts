@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { nextScheduledRunAt } from "../../scheduledTasks/Schedule.ts";
+import { isCatchUpPrompt } from "../catchUpRoutinePrompt.ts";
 
 const LATE_AFTER_MS = 10 * 60_000;
 const HOUR_MS = 60 * 60_000;
@@ -63,22 +64,31 @@ export const lateRoutineSlot = Effect.fn("RoutineMissedSlot.late")(function* (
   taskId: ScheduledTaskId,
   at: DateTime.DateTime,
 ) {
-  const [row] = yield* sql<{ schedule_json: string; next_run_at: string | null }>`
-    SELECT schedule_json, next_run_at FROM scheduled_tasks WHERE task_id = ${taskId}
+  const [row] = yield* sql<{
+    schedule_json: string;
+    next_run_at: string | null;
+    prompt: string;
+  }>`
+    SELECT schedule_json, next_run_at, prompt FROM scheduled_tasks WHERE task_id = ${taskId}
   `;
   const stored = row?.next_run_at == null ? Option.none() : DateTime.make(row.next_run_at);
   const schedule = decodeSchedule(row?.schedule_json);
-  if (Option.isNone(stored) || Option.isNone(schedule)) return null;
+  if (row === undefined || Option.isNone(stored) || Option.isNone(schedule)) return null;
   const now = DateTime.setZone(at, DateTime.zoneMakeLocal());
   if (msOf(stored.value) > msOf(now)) return null;
   const slot = newestSlot(schedule.value, stored.value, now);
   const dueAt = DateTime.formatIso(slot);
   if (!isLate(dueAt, now)) return null;
   const next = nextScheduledRunAt(schedule.value, now, stored.value);
+  const nextIsCloser = next !== null && msOf(next) - msOf(now) < msOf(now) - msOf(slot);
   return {
     dueAt,
     nextAt: next === null ? null : DateTime.formatIso(next),
-    nextIsSooner: next !== null && msOf(next) - msOf(now) < msOf(now) - msOf(slot),
+    notMadeUp: isCatchUpPrompt(row.prompt)
+      ? ("night only" as const)
+      : nextIsCloser
+        ? ("next is closer" as const)
+        : null,
     quiet: triesAgainWithinTheHour(schedule.value),
   };
 });

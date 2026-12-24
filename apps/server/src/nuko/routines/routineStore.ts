@@ -741,6 +741,7 @@ export const recordMissedRun = (
     readonly startedAt: string;
     readonly dueAt: string;
     readonly nextAt: string | null;
+    readonly notMadeUp: "night only" | "next is closer";
     readonly quiet: boolean;
   },
 ) => {
@@ -751,7 +752,9 @@ export const recordMissedRun = (
     `- Routine "${run.title}" (scheduledTaskId ${run.taskId}) did not run. ${reason}`,
     "",
     renderOwnerText(
-      "Nuko does not make up this run, because the next one is closer. If the missed one still matters, run it now or tell {{owner}}.",
+      run.notMadeUp === "night only"
+        ? "Nuko does not make up this run, because the catch-up holds main for hours and runs only at night. Leave it for its next run."
+        : "Nuko does not make up this run, because the next one is closer. If the missed one still matters, run it now or tell {{owner}}.",
     ),
   ].join("\n");
   return sql

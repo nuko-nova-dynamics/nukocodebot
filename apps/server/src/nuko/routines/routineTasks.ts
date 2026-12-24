@@ -822,13 +822,14 @@ export const routineLaunches = Layer.effect(
       }
 
       const late = isTimedFire(input.commandId) ? yield* lateRoutineSlot(sql, taskId, now) : null;
-      if (late?.nextIsSooner === true) {
+      if (late !== null && late.notMadeUp !== null) {
         const reason = yield* recordMissedRun(sql, {
           occurrenceId: input.commandId,
           taskId,
           title: input.title,
           startedAt,
           ...late,
+          notMadeUp: late.notMadeUp,
         });
         yield* PubSub.publish(events.launchFailureWakes, input.commandId);
         yield* PubSub.publish(events.changed, undefined);
