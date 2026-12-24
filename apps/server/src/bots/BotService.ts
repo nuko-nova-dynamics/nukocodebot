@@ -925,7 +925,10 @@ const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.as(true),
-        Effect.catchTags({ OrchestratorCommandRejectedError: () => Effect.succeed(false) }),
+        Effect.catchTags({
+          OrchestratorCommandRejectedError: () => Effect.succeed(false),
+          OrchestratorCommandPreviouslyRejectedError: () => Effect.succeed(false),
+        }),
       );
   });
 
@@ -1040,8 +1043,10 @@ const make = Effect.gen(function* () {
             atMs: sentAt,
           });
         }
-      } else if (batch.keys.length > 1) yield* wakeBatch.split(batch.id);
-      else skip.add(batch.keys[0]!);
+      } else if (batch.keys.length > 1) {
+        yield* wakeBatch.settleJoins(botThreadId, yield* Clock.currentTimeMillis);
+        yield* wakeBatch.split(batch.id);
+      } else skip.add(batch.keys[0]!);
     }
   });
 

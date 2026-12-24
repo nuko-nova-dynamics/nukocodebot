@@ -48,6 +48,35 @@ const assertOneWaits = (...order: ReadonlyArray<string>) =>
     );
   });
 
+type Threads = Parameters<
+  NonNullable<NonNullable<Parameters<typeof linkedTurnEnds>[3]>["seen"]>
+>[0];
+const stops = Effect.die("the server stops");
+const stillSeesItWaiting = (threads: Threads): Threads => ({
+  ...threads,
+  getThreadRecords: (threadId, fields, filter) =>
+    threads.getThreadRecords(
+      threadId,
+      fields,
+      filter?.runStatuses?.includes("queued") ? { runStatuses: ["running"] } : filter,
+    ),
+});
+const cannotSend =
+  (name: string) =>
+  (threads: Threads): Threads => ({
+    ...threads,
+    sendToThread: (input) => (input.text.includes(name) ? stops : threads.sendToThread(input)),
+  });
+const cannotJoin = (threads: Threads): Threads => ({
+  ...threads,
+  dispatch: (command) => (command.type === "queued-run.edit" ? stops : threads.dispatch(command)),
+});
+const assertEachWaitsOnce = (...updates: ReadonlyArray<string>) =>
+  Story.projection(bot, (projection) => {
+    const texts = waiting(projection).map(({ text }) => text);
+    for (const update of updates) assert.lengthOf(texts.join().split(update), 2, update);
+  });
+
 // Regression for #300
 describe("watch updates that arrive while a Bot works", () => {
   it.effect("#300 wait as one message, in the place of the first, with failures on top", () =>
@@ -80,15 +109,7 @@ describe("watch updates that arrive while a Bot works", () => {
       answers(bot, "Deployed."),
       Story.turnStarts(bot, /ONE completed/),
       ends("TWO", {
-        seen: (threads) => ({
-          ...threads,
-          getThreadRecords: (threadId, fields, filter) =>
-            threads.getThreadRecords(
-              threadId,
-              fields,
-              filter?.runStatuses?.includes("queued") ? { runStatuses: ["running"] } : filter,
-            ),
-        }),
+        seen: stillSeesItWaiting,
       }),
       assertOneWaits("TWO completed"),
     ),
@@ -123,6 +144,42 @@ describe("watch updates that arrive while a Bot works", () => {
         assert.lengthOf(update!.text.split("TWO completed"), 2);
         assert.deepInclude(update!.notification, { detail: update!.text });
       }),
+    ),
+  );
+
+  it.effect("#300 go out on their own when a refused join was cut off by a stop", () =>
+    story(
+      "refused-then-stopped",
+      ends("ONE"),
+      answers(bot, "Deployed."),
+      Story.turnStarts(bot, /ONE completed/),
+      ends("TWO", {
+        seen: (threads) => ({ ...stillSeesItWaiting(threads), sendToThread: () => stops }),
+      }),
+      ends("THREE", { seen: cannotSend("TWO") }),
+      ends("FOUR"),
+      assertEachWaitsOnce("TWO completed", "THREE completed", "FOUR completed"),
+    ),
+  );
+
+  it.effect("#300 go out one by one when joining keeps failing", () =>
+    story(
+      "join-keeps-failing",
+      ends("ONE"),
+      ends("TWO", { seen: cannotJoin }),
+      ends("THREE", { seen: cannotJoin }),
+      Story.perform(
+        "TWO and THREE were one message",
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            UPDATE nuko_bot_wakes SET batch_id = 'pair'
+            WHERE wake_key LIKE '%run:TWO%' OR wake_key LIKE '%run:THREE%'
+          `,
+        ),
+      ),
+      ends("FOUR", { seen: cannotJoin }),
+      assertEachWaitsOnce("ONE completed", "TWO completed", "THREE completed"),
     ),
   );
 

@@ -528,7 +528,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
   split: (batchId: string) =>
     sql`
       UPDATE nuko_bot_wakes SET batch_id = NULL, solo = 1
-      WHERE batch_id = ${batchId} AND sent_at IS NULL AND join_to IS NULL
+      WHERE batch_id = ${batchId} AND sent_at IS NULL
     `.pipe(Effect.asVoid),
 
   /** Starts a batch watch; its members leave any other open batch of the Bot. */
