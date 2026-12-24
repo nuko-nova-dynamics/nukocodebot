@@ -318,8 +318,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
           detail: text,
         },
         attachments: [],
-        modelSelection: source.modelSelection,
-        dispatchMode: { type: "start_immediately" },
+        dispatchMode: { type: "start_immediately" }, // nuko: names no model, so it runs on the thread's
         createdBy: "agent",
         creationSource: "server",
         restartContinuationOfRunId: input.sourceRunId,
