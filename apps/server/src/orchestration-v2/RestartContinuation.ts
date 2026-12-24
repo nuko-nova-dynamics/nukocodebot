@@ -19,6 +19,7 @@ import type {
 
 import * as ServerSettings from "../serverSettings.ts";
 import { nukoSkipRestartContinuation } from "../nuko/memory/dream.ts"; // nuko:
+import { nukoOpenOwnerMessages, nukoOpenOwnerMessagesNote } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
@@ -293,12 +294,17 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       note.work.length === 0
         ? undefined
         : restartCancelledBackgroundWorkNote(note.work, input.cause);
+    // nuko: the turn still owes the owner these answers.
+    const open = note.settled
+      ? []
+      : yield* nukoOpenOwnerMessages(threads, input.threadId, projection.runs, source);
+    const continuePrompt = `${CONTINUE_PROMPT}${nukoOpenOwnerMessagesNote(open)}`; // nuko:
     const text =
       noteText === undefined
-        ? CONTINUE_PROMPT
+        ? continuePrompt
         : note.settled
           ? noteText
-          : `${noteText}\n\n${CONTINUE_PROMPT}`;
+          : `${noteText}\n\n${continuePrompt}`;
     yield* threads
       .dispatch({
         type: "message.dispatch",

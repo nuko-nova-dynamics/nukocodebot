@@ -59,7 +59,12 @@ export const decorateBots = <E, R>(inner: Layer.Layer<BotService.BotService, E, 
               event.runId,
             );
           }
-          if (handled && event.type === "thread.run_settled" && event.threadId !== null)
+          if (
+            handled &&
+            event.type === "thread.run_settled" &&
+            event.threadId !== null &&
+            !(yield* routines.awaitsResult(event.threadId))
+          )
             yield* bots.forgetWorkerEnd(event.threadId, event.runId);
           if (!handled) yield* bots.handleMilestone(event, recovered);
         }),
