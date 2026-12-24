@@ -6,6 +6,7 @@ import {
   acceptanceRefspec,
   fetchUpstream,
   firstAccepted,
+  newestPassed,
   readAcceptance,
   upstreamUrl,
   verifyUpdate,
@@ -459,7 +460,7 @@ await job(
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
-    const tip = git(repo, "rev-parse", "origin/main");
+    let tip = git(repo, "rev-parse", "origin/main");
     // The checks below also require it to follow the installed build and hold accepted upstream.
     if (
       pinned !== undefined &&
@@ -467,7 +468,7 @@ await job(
     ) {
       throw new Error("--commit must name a commit in Nuko main.");
     }
-    const commit = pinned ?? tip;
+    let commit = pinned ?? tip;
     result.commit = commit;
     if (request && commit !== target) throw new Skip("Nuko main changed. Check for updates again.");
     const active = existingBuild(root, "current");
@@ -521,6 +522,16 @@ await job(
         throw new Skip(message);
       }
       quietRun = gate.release === "quiet time";
+    }
+    if (action === "update" && active && request === undefined && !pinned && !sandbox) {
+      step("Find the newest Nuko main whose checks passed");
+      const passed = newestPassed(repo, git(active, "rev-parse", "HEAD"));
+      if (passed.reason) note(passed.reason);
+      if (passed.commit === undefined) {
+        deferred = true;
+        throw new Skip(passed.reason);
+      }
+      tip = commit = result.commit = passed.commit;
     }
     // A scheduled run gives way to the catch-up agent before it builds; a tap on Update does not.
     const scheduled = action === "update" && !dryRun && request === undefined && !pinned;

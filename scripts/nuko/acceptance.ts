@@ -279,7 +279,104 @@ export function verifyUpdate(
   }
 }
 
-if (import.meta.main) {
+export type CheckState = "passed" | "failed" | "waiting";
+type Contexts = ReadonlyArray<{
+  readonly name?: string;
+  readonly conclusion?: string | null;
+  readonly startedAt?: string | null;
+  readonly context?: string;
+  readonly state?: string;
+  readonly createdAt?: string;
+}>;
+
+export function checkState(contexts: Contexts, required: string): CheckState {
+  const runs = contexts
+    .filter((entry) => (entry.name ?? entry.context) === required)
+    .toSorted((a, b) =>
+      (a.startedAt ?? a.createdAt ?? "").localeCompare(b.startedAt ?? b.createdAt ?? ""),
+    );
+  const outcome = runs.at(-1)?.conclusion ?? runs.at(-1)?.state;
+  if (outcome === "SUCCESS") return "passed";
+  return outcome === undefined || outcome === "PENDING" || outcome === "EXPECTED"
+    ? "waiting"
+    : "failed";
+}
+
+export function readChecks(repo: string, commits: ReadonlyArray<string>) {
+  const origin = git(repo, "remote", "get-url", "origin");
+  const [, owner, name] = /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(origin) ?? [];
+  if (!owner || !name) throw new Error("Nuko's origin is not a GitHub repository.");
+  const fields =
+    "...on Commit{statusCheckRollup{contexts(first:100){nodes{...on CheckRun{name conclusion startedAt} ...on StatusContext{context state createdAt}}}}}";
+  const query = `query{repository(owner:"${owner}",name:"${name}"){${commits
+    .map((sha, index) => `c${index}:object(oid:"${sha}"){${fields}}`)
+    .join(" ")}}}`;
+  const answer = run(repo, "gh", ["api", "graphql", "-f", `query=${query}`]);
+  if (answer.status !== 0) throw commandError(repo, "gh", ["api", "graphql"], answer);
+  const { repository } = (
+    JSON.parse(answer.stdout) as {
+      data: {
+        repository: Record<
+          string,
+          { statusCheckRollup?: { contexts: { nodes: Contexts } } | null } | null
+        >;
+      };
+    }
+  ).data;
+  return commits.map(
+    (_, index) => repository[`c${index}`]?.statusCheckRollup?.contexts.nodes ?? [],
+  );
+}
+
+export function newestPassed(repo: string, installed: string | undefined, read = readChecks) {
+  const commits = git(
+    repo,
+    "rev-list",
+    "--first-parent",
+    "--max-count=30",
+    installed ? `${installed}..origin/main` : "origin/main",
+  )
+    .split("\n")
+    .filter(Boolean);
+  if (commits.length === 0) return { reason: "Nuko main has nothing newer." };
+  let required: unknown;
+  let checks: ReadonlyArray<Contexts>;
+  try {
+    required = (
+      JSON.parse(git(repo, "show", "origin/main:.github/nuko-merge.json")) as {
+        requiredStatuses?: unknown;
+      }
+    ).requiredStatuses;
+    checks = read(repo, commits);
+  } catch {
+    return { reason: "GitHub's check results could not be read, so this waits for the next run." };
+  }
+  if (!Array.isArray(required) || required.length === 0)
+    return { reason: ".github/nuko-merge.json on Nuko main names no required checks." };
+  const names = required.map(String);
+  const reasons: Array<string> = [];
+  for (const [index, commit] of commits.entries()) {
+    const open = names
+      .map((name) => ({ name, state: checkState(checks[index] ?? [], name) }))
+      .filter(({ state }) => state !== "passed");
+    if (open.length === 0) return { commit, reason: reasons.join("; ") };
+    reasons.push(
+      `${commit.slice(0, 10)}: ${open.map(({ name, state }) => `${name} ${state}`).join(", ")}`,
+    );
+  }
+  return {
+    reason: `No newer commit on Nuko main has passed its checks. ${reasons.slice(0, 5).join("; ")}`,
+  };
+}
+
+if (import.meta.main && process.argv[2] === "newest-passed") {
+  const [repo, installed] = process.argv.slice(3);
+  if (!repo) throw new Error("Supply the checkout.");
+  const { commit, reason } = newestPassed(repo, installed || undefined);
+  if (reason) process.stderr.write(`${reason}\n`);
+  if (commit) process.stdout.write(`${commit}\n`);
+  else process.exitCode = 3;
+} else if (import.meta.main) {
   const [repo, commit, root] = process.argv.slice(2);
   if (!repo || !commit || !root) throw new Error("Supply the checkout, commit and Nuko data path.");
 
