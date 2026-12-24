@@ -11,15 +11,14 @@ export interface ReportedCheck {
   };
 }
 
-const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target"]);
 const NOT_A_RESULT = new Set(["skipped", "neutral"]);
 
 const replaces = (newer: ReportedCheck, older: ReportedCheck): boolean =>
   newer.name === older.name &&
   newer.run !== undefined &&
   older.run !== undefined &&
-  PULL_REQUEST_EVENTS.has(newer.run.event) &&
-  newer.run.event === older.run.event &&
+  newer.run.event === "pull_request" &&
+  older.run.event === "pull_request" &&
   newer.run.workflow === older.run.workflow &&
   newer.run.number > older.run.number &&
   !NOT_A_RESULT.has(newer.outcome.toLowerCase()) &&
