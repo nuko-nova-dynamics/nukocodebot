@@ -49,7 +49,7 @@ const ownerAnswersTheSharedCard = Story.perform(
       runId: null,
       subject: pullRequest,
     });
-    yield* chat.subjects.follow(follows, pullRequest, { questionId, owner: "Guide" }, "Merge it?");
+    yield* chat.subjects.follow(follows, pullRequest, { questionId, owner: "Guide" });
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const delivery = yield* makeNukoQuestionDelivery({
       chat,

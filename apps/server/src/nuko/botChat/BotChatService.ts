@@ -424,7 +424,7 @@ export class NukoBotChat extends Context.Service<
         botThreadId: ThreadId,
         subjectKey: string,
         shared: NukoSharedCard,
-        question: string,
+        question?: string,
       ) => Effect.Effect<void, NukoBotChatError>;
       /**
        * Closes this open card in favor of another Bot's card about the same subject, which its Bot
@@ -1454,7 +1454,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     botThreadId: ThreadId,
     subjectKey: string,
     shared: NukoSharedCard,
-    question: string,
+    question = "",
   ) {
     const row = yield* insertSharedRow(sql, {
       question_id: yield* newId,
