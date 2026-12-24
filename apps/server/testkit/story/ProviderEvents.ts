@@ -203,7 +203,11 @@ export const ProviderEvents = {
       }),
     ),
 
-  assistantMessage: (threadId: ThreadId, text: string) =>
+  assistantMessage: (
+    threadId: ThreadId,
+    text: string,
+    options: { readonly phase?: "commentary" | "final_answer" } = {}, // nuko:
+  ) =>
     builder(
       threadId,
       `assistant ${JSON.stringify(clip(text, 28))}`,
@@ -250,6 +254,7 @@ export const ProviderEvents = {
                 title: null,
                 messageId,
                 text,
+                ...options, // nuko:
                 streaming: false,
                 startedAt: now,
                 completedAt: now,
