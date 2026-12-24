@@ -5999,7 +5999,7 @@ function nukoClaudeStartsAnswer(message: SDKMessage): boolean {
   return (
     message.type === "assistant" &&
     message.parent_tool_use_id == null &&
-    message.error === undefined &&
+    message.error == null &&
     message.message.model !== "<synthetic>" &&
     message.message.content.some((block) => answers(block.type))
   );
@@ -12341,7 +12341,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const steer = context.pendingSteers.get(uuid);
             if (steer === undefined) continue;
             context.pendingSteers.delete(uuid);
-            context.nukoUnansweredSteers.set(uuid, steer); // nuko:
+            // nuko: an older CLI names a steer only in the result, after its answer.
+            if (message.type !== "result") context.nukoUnansweredSteers.set(uuid, steer);
             // Claude now answers this steer, and that answer's result ends the turn.
             absorbHeldResult(context);
             // Move the steer right before the reply that echoes it: to the end when the reply has
@@ -16483,6 +16484,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             context.pendingSteers.size > 0 &&
             liveQuery?.query === input.query
           ) {
+            // nuko: a resumed turn sent no prompt, so a steer can be the first one this process names.
+            const named = claudePromptLifecycle(message);
+            if (
+              liveQuery.promptEchoMode === "unknown" &&
+              named !== null &&
+              context.pendingSteers.has(named.uuid)
+            ) {
+              liveQuery.promptEchoMode = "acknowledged";
+            }
             yield* markSteersAccepted(context, message);
           }
           // nuko:

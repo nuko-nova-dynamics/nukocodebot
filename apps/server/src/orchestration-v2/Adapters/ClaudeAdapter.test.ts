@@ -5026,11 +5026,15 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
   // nuko: a finished background command, then Claude's own turn about it, which names no prompt.
   const startClaudesOwnTurn = Effect.fn("ClaudeAdapter.test.startClaudesOwnTurn")(function* (
     h: ClaudeHarness,
+    namesPrompts = true,
   ) {
     yield* h.startTurn("Run the build.");
     yield* h.claude.emitAndWait(wakeTaskStarted);
     yield* h.claude.emitAndWait(
-      F.result({ result: "Building.", userMessageUuid: h.claude.promptUuid(0) }),
+      F.result({
+        result: "Building.",
+        ...(namesPrompts ? { userMessageUuid: h.claude.promptUuid(0) } : {}),
+      }),
     );
     yield* h.awaitTerminal(1);
     yield* h.claude.emitAndWait(wakeNotification);
@@ -5041,34 +5045,38 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
 
   // nuko:
   it.effect.each([
-    { arrives: "in the second the turn ends" },
-    { arrives: "while the closing turn still answers" },
-  ] as const)("answers a message that comes $arrives in that same run", ({ arrives }) =>
-    Effect.gen(function* () {
-      const h = yield* makeClaudeHarness();
-      yield* startClaudesOwnTurn(h);
-      const wake = yield* h.startWakeTurn();
-      const closes = h.claude.emitAndWait(F.assistantText("Waiting for the review."));
-      if (arrives === "in the second the turn ends") yield* closes;
-      yield* h.steerTurn(wake, "The review approved it.", { creationSource: "server" });
-      if (arrives === "while the closing turn still answers") yield* closes;
-      yield* h.claude.emitAndWait(
-        F.result({ result: "Waiting for the review.", origin: { kind: "task-notification" } }),
-      );
-      yield* h.harness.awaitMatchingEvent(() => lastSteerStatus(h) !== undefined);
-      assert.lengthOf(h.harness.terminals(), 1);
-      assert.equal(lastSteerStatus(h), "pending");
+    { arrives: "in the second the turn ends", namesPrompts: true },
+    { arrives: "while the closing turn still answers", namesPrompts: true },
+    { arrives: "in the second a process's first named turn ends", namesPrompts: false },
+  ] as const)(
+    "answers a message that comes $arrives in that same run",
+    ({ arrives, namesPrompts }) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* startClaudesOwnTurn(h, namesPrompts);
+        const wake = yield* h.startWakeTurn();
+        const closes = h.claude.emitAndWait(F.assistantText("Waiting for the review."));
+        if (arrives !== "while the closing turn still answers") yield* closes;
+        yield* h.steerTurn(wake, "The review approved it.", { creationSource: "server" });
+        const uuid = h.claude.promptUuid(1);
+        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "queued"));
+        if (arrives === "while the closing turn still answers") yield* closes;
+        yield* h.claude.emitAndWait(
+          F.result({ result: "Waiting for the review.", origin: { kind: "task-notification" } }),
+        );
+        yield* h.harness.awaitMatchingEvent(() => lastSteerStatus(h) !== undefined);
+        assert.lengthOf(h.harness.terminals(), 1);
+        assert.equal(lastSteerStatus(h), "pending");
 
-      const uuid = h.claude.promptUuid(1);
-      yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
-      yield* h.claude.emitAndWait(F.init());
-      yield* h.claude.emitAndWait(F.assistantText("Pushing it.", { userMessageUuids: [uuid] }));
-      yield* h.claude.emitAndWait(F.result({ result: "Pushing it.", userMessageUuid: uuid }));
-      assert.equal((yield* h.awaitTerminal(2)).status, "completed");
-      assert.include(h.harness.assistantText(), "Pushing it.");
-      assert.equal(lastSteerStatus(h), "completed");
-      assert.lengthOf(h.continuationRequests, 1);
-    }).pipe(Effect.provide(layerAdapterTest)),
+        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
+        yield* h.claude.emitAndWait(F.init());
+        yield* h.claude.emitAndWait(F.assistantText("Pushing it.", { userMessageUuids: [uuid] }));
+        yield* h.claude.emitAndWait(F.result({ result: "Pushing it.", userMessageUuid: uuid }));
+        assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+        assert.include(h.harness.assistantText(), "Pushing it.");
+        assert.equal(lastSteerStatus(h), "completed");
+        assert.lengthOf(h.continuationRequests, 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   // nuko:
