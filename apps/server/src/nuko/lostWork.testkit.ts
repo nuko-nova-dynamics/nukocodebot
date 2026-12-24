@@ -366,11 +366,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
   const commandId = () => CommandId.make(`command:lost-work:${process}:${(commands += 1)}`);
   const after = (
     threadId: ThreadId,
-    event:
-      | "run.updated"
-      | "provider-thread.updated"
-      | "provider-session.updated"
-      | "turn-item.updated",
+    event: "run.updated" | "provider-thread.updated" | "turn-item.updated",
     during: Effect.Effect<void>,
   ) =>
     Effect.gen(function* () {
@@ -382,9 +378,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
             stored.event.type === event &&
             (stored.event.type !== "run.updated" ||
               stored.event.payload.status === "completed" ||
-              stored.event.payload.status === "failed") &&
-            (stored.event.type !== "provider-session.updated" ||
-              stored.event.payload.status === "stopped"),
+              stored.event.payload.status === "failed"),
         ),
         Stream.take(1),
         Stream.runDrain,
@@ -405,6 +399,18 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
       }),
       Effect.tap(() => worker.drain()),
     );
+  const listed = (threadId: ThreadId) =>
+    projections
+      .getThreadShell(threadId)
+      .pipe(
+        Effect.map((shell) =>
+          (shell?.pendingBackgroundTasks ?? []).map(({ description }) => description),
+        ),
+      );
+  const idleUntil = <E>(reached: Effect.Effect<boolean, E>) =>
+    Effect.gen(function* () {
+      while (!(yield* reached)) yield* TestClock.adjust("1 minute");
+    });
   const dispatch = (command: OrchestrationV2Command) => orchestrator.dispatch(command);
   return {
     dispatch,
@@ -419,18 +425,19 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
         yield* Fiber.join(draining);
       }),
     idleUntilListed: (threadId: ThreadId) =>
-      after(threadId, "provider-thread.updated", TestClock.adjust("10 minutes")),
+      idleUntil(Effect.map(listed(threadId), (commands) => commands.length > 0)),
     idleUntilClosed: (threadId: ThreadId) =>
-      after(threadId, "provider-session.updated", TestClock.adjust("10 minutes")),
+      idleUntil(
+        Effect.gen(function* () {
+          const { providerSessions } = yield* projections.getThreadProjection(threadId);
+          return (
+            providerSessions.every(({ status }) => status === "stopped") &&
+            (yield* listed(threadId)).length === 0
+          );
+        }),
+      ),
     stillRuns: (threadId: ThreadId) => Effect.sync(() => running.get(threadId) ?? []),
-    listed: (threadId: ThreadId) =>
-      projections
-        .getThreadShell(threadId)
-        .pipe(
-          Effect.map((shell) =>
-            (shell?.pendingBackgroundTasks ?? []).map(({ description }) => description),
-          ),
-        ),
+    listed,
     runStatuses: (threadId: ThreadId) =>
       projections
         .getThreadProjection(threadId)
