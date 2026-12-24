@@ -1269,13 +1269,19 @@ const make = Effect.gen(function* () {
     const ended = worker.ended;
     if (ended === undefined) return "no" as const;
     const now = yield* Clock.currentTimeMillis;
-    const told = yield* workerRunTold(sql, {
-      botThreadId: input.botThreadId,
-      local: worker.environmentId === (yield* environment.getEnvironmentId),
-      environmentId: worker.environmentId,
-      threadId: worker.threadId,
-      ...ended,
-    }).pipe(Effect.mapError(ioError(input.botThreadId)));
+    const completedAskingNothing =
+      input.notification.outcome === "completed" && input.urgent !== true;
+    const told = yield* workerRunTold(
+      sql,
+      {
+        botThreadId: input.botThreadId,
+        local: worker.environmentId === (yield* environment.getEnvironmentId),
+        environmentId: worker.environmentId,
+        threadId: worker.threadId,
+        ...ended,
+      },
+      completedAskingNothing,
+    ).pipe(Effect.mapError(ioError(input.botThreadId)));
     if (told.state === "waiting") {
       const since = toldWaits.get(input.key) ?? now;
       toldWaits.set(input.key, since);
@@ -1285,8 +1291,7 @@ const make = Effect.gen(function* () {
     toldWaits.delete(input.key);
     const unasked =
       reportsOnlyTheEnd &&
-      input.notification.outcome === "completed" &&
-      input.urgent !== true &&
+      completedAskingNothing &&
       (yield* unwatched
         .ignores(input.botThreadId, worker, ended.runId)
         .pipe(Effect.mapError(ioError(input.botThreadId))));

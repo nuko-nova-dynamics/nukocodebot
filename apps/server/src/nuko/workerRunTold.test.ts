@@ -1,10 +1,12 @@
 import { assert, expect, it } from "@effect/vitest";
 import { RunId, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { BotService, TOLD_QUEUED_WAIT_MS, TOLD_WAIT_MS } from "../bots/BotService.ts";
+import { setupWorker } from "../bots/BotService.testkit.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
 import { ensureBotWakeBatch } from "./botWakeBatch.ts";
 import { followLinkedWorker } from "./linkedWorkerWatches.ts";
@@ -18,7 +20,7 @@ import {
   world,
 } from "./openWork/OpenWorkService.testkit.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
-import { workerEndWakeKey } from "./workerRunTold.ts";
+import { workerEndReachedBot, workerEndWakeKey } from "./workerRunTold.ts";
 
 const watched = { ...target, runId: RunId.make("run-1") };
 const STARTED = "2026-12-17T09:40:00.000Z";
@@ -59,6 +61,10 @@ const saveWorkerMessage = (
     readonly started: boolean;
     readonly item?: "completed" | "pending" | "cancelled";
   } = { status: "running", started: true, item: "completed" },
+  from: { readonly bot: ThreadId; readonly sender: object } = {
+    bot: botThreadId,
+    sender: { linkedSender: { ...target, title: "Audit" } },
+  },
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -66,7 +72,7 @@ const saveWorkerMessage = (
       INSERT INTO orchestration_v2_projection_runs (
         run_id, thread_id, ordinal, provider, status, requested_at, payload_json
       ) VALUES (
-        ${botRunId}, ${botThreadId}, 7, 'claudeAgent', ${botRun.status}, ${createdAt},
+        ${botRunId}, ${from.bot}, 7, 'claudeAgent', ${botRun.status}, ${createdAt},
         ${JSON.stringify({ startedAt: botRun.started ? createdAt : null })}
       )
     `;
@@ -74,8 +80,8 @@ const saveWorkerMessage = (
       INSERT INTO orchestration_v2_projection_messages (
         message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json
       ) VALUES (
-        ${`message:${createdAt}`}, ${botThreadId}, ${botRunId}, 'user', 0, ${createdAt},
-        ${createdAt}, ${JSON.stringify({ linkedSender: { ...target, title: "Audit" } })}
+        ${`message:${createdAt}`}, ${from.bot}, ${botRunId}, 'user', 0, ${createdAt},
+        ${createdAt}, ${JSON.stringify(from.sender)}
       )
     `;
     if (botRun.item !== undefined) yield* saveMessageItem(createdAt, botRunId, botRun.item);
@@ -232,6 +238,72 @@ it.effect(
     );
   },
 );
+
+it.effect.each([
+  { end: "fails", outcome: "failed", answer: "", told: "turn failed" },
+  { end: "is stopped", outcome: "interrupted", answer: "", told: "turn interrupted" },
+  {
+    end: "ends asking",
+    outcome: "completed",
+    answer: "Should I drop the old table?",
+    told: "turn completed",
+  },
+  { end: "completes", outcome: "completed", answer: "The page is live.", told: undefined },
+] as const)(
+  "a worker writes to its Bot and $end 10 seconds later: the Bot is told $told",
+  ({ outcome, answer, told }) => {
+    const { orchestration, worker: local, leader, record } = setupWorker();
+    local.pendingBackgroundTasks = [];
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      yield* TestClock.setTime(Date.parse(ENDED));
+      yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7", undefined, {
+        bot: leader.id,
+        sender: { senderThreadId: local.id },
+      });
+      const event = yield* record(1, leader.id, answer, true, outcome);
+      const entry = orchestration.workerRuns.get(event.runId)!;
+      entry.run = { ...entry.run, startedAt: DateTime.makeUnsafe(STARTED) };
+      yield* bots.handleMilestone(event);
+      yield* TestClock.adjust("1 hour");
+      yield* bots.flushWakeBatches();
+      expect(orchestration.sent.map(({ text }) => text)).toEqual(
+        told === undefined ? [] : [expect.stringContaining(told)],
+      );
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect("a linked worker's failure after its message counts as told only once it is sent", () => {
+  const orchestration = makeOrchestration();
+  orchestration.addThread(botThreadId, { botConfig: { enabled: true, muteChildren: false } });
+  const failed = worker([run("run-1", 1, "failed", ENDED, STARTED)], {
+    latestRunId: "run-1",
+    activeRunId: null,
+    pendingBackgroundTasks: [],
+  });
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    const sql = yield* SqlClient.SqlClient;
+    const reached = workerEndReachedBot(sql, { botThreadId, local: false, ...watched });
+    yield* bots.addWatch(botThreadId, { ...watched, reason: "launched" });
+    yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7");
+    yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(failed) },
+      bots,
+      scope,
+      botThreadId,
+      watched,
+    );
+    expect(yield* reached).toBe(false);
+    yield* TestClock.adjust("1 minute");
+    yield* bots.flushWakeBatches();
+    expect(orchestration.sent.map(({ text }) => text)).toEqual([
+      expect.stringContaining("turn failed"),
+    ]);
+    expect(yield* reached).toBe(true);
+  }).pipe(provideBots(orchestration, 15_000));
+});
 
 it.effect("a worker message from earlier in a long run does not stand for its end", () => {
   const { orchestration, run } = linkedWorld();
