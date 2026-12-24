@@ -20,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -647,7 +648,7 @@ const watchRetryKey = (watch: ThreadWatch, botThreadId: ThreadId) =>
 const unreadableKey = (watch: ThreadWatch & { readonly addedAt: string }, botThreadId: ThreadId) =>
   JSON.stringify([watch.environmentId, watch.threadId, botThreadId, "unreadable", watch.addedAt]);
 
-/** How often owed answers to linked threads are tried again, each on its own backoff. */
+/** How often owed answers to linked threads are tried again. */
 const LINKED_REPLY_RETRY_EVERY = "30 seconds";
 
 const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerForwarding, E, R>) =>
@@ -714,9 +715,10 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               ),
               requestNamespace: `${NUKO_BOT_REPLY_NAMESPACE}${reply.botThreadId}`,
             },
-            OrchestratorToolkit.tools.t3_thread_send,
+            OrchestratorToolkit.tools.t3_thread_send.setSuccess(Schema.Unknown),
             reply.environmentId,
-            // Its fixed request id makes a repeat one message there.
+            // Its fixed request id makes a repeat one message there. The result is not decoded: one
+            // this version does not know would make an answer that arrived hold up the later ones.
             {
               threadId: reply.threadId,
               message: reply.text,
@@ -745,7 +747,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           Effect.andThen(
             nukoTellLostRelays(moveSql, threads).pipe(Effect.ignoreCause({ log: true })),
           ),
-          Effect.andThen(replies.retryDue()),
+          Effect.andThen(replies.retryDue().pipe(Effect.forkIn(replyScope))),
         ),
       ).pipe(Effect.forkScoped);
       linkedReply.ownsLinkedWorker = Effect.fn("ownsLinkedWorker")(
