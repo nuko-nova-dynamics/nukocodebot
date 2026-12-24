@@ -6,8 +6,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
-import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
+import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistryMock from "../../provider/testUtils/providerRegistryMock.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "../routines/RoutineTestkit.ts";
@@ -18,34 +18,43 @@ export const claudeModel: ModelSelection = {
 };
 
 const makeProvidersLayer = () =>
-  Layer.mock(ProviderRegistry)({
-    getProviders: Effect.succeed([
-      {
-        instanceId: ProviderInstanceId.make("codex"),
-        driver: "codex",
-        label: "Codex",
-        provider: "codex",
-        status: "ready",
-        installed: true,
-        enabled: true,
-        auth: { status: "authenticated" },
-        checkedAt: "2026-12-04T00:00:00.000Z",
-        models: [{ slug: "gpt-5", name: "GPT-5", isCustom: false, capabilities: {} }],
-      } as never,
-      {
-        instanceId: ProviderInstanceId.make("claude"),
-        driver: "claudeAgent",
-        label: "Claude",
-        provider: "claudeAgent",
-        status: "ready",
-        installed: true,
-        enabled: true,
-        auth: { status: "authenticated" },
-        checkedAt: "2026-12-04T00:00:00.000Z",
-        models: [{ slug: "claude-sonnet-4-6", name: "Sonnet", isCustom: false, capabilities: {} }],
-      } as never,
-    ]),
-  });
+  ProviderRegistryMock.layer([
+    {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: "codex",
+      label: "Codex",
+      provider: "codex",
+      status: "ready",
+      installed: true,
+      enabled: true,
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-04T00:00:00.000Z",
+      models: [{ slug: "gpt-5", name: "GPT-5", isCustom: false, capabilities: {} }],
+    } as never,
+    {
+      instanceId: ProviderInstanceId.make("claude"),
+      driver: "claudeAgent",
+      label: "Claude",
+      provider: "claudeAgent",
+      status: "ready",
+      installed: true,
+      enabled: true,
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-04T00:00:00.000Z",
+      models: [{ slug: "claude-sonnet-4-6", name: "Sonnet", isCustom: false, capabilities: {} }],
+    } as never,
+  ]);
+
+const makeInstancesLayer = (claudeManaged: boolean) =>
+  Layer.effect(
+    ProviderInstanceRegistry.ProviderInstanceRegistry,
+    Effect.map(ProviderInstanceRegistry.ProviderInstanceRegistry, (empty) =>
+      ProviderInstanceRegistry.ProviderInstanceRegistry.of({
+        ...empty,
+        getInstance: () => Effect.succeed({ nukoManaged: Effect.succeed(claudeManaged) } as never),
+      }),
+    ),
+  ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty));
 
 const noFiles = Layer.merge(
   FileSystem.layerNoop({
@@ -64,10 +73,7 @@ export const dreamTestLayer = (
     Layer.provideMerge(
       Layer.mergeAll(
         makeProvidersLayer(),
-        Layer.mock(ProviderInstanceRegistry)({
-          getInstance: () =>
-            Effect.succeed({ nukoManaged: Effect.succeed(claudeManaged) } as never),
-        }),
+        makeInstancesLayer(claudeManaged),
         noFiles,
         Layer.succeed(ServerActivation, activation),
         SqlitePersistence.layerMemory,
