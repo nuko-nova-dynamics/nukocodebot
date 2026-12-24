@@ -634,6 +634,7 @@ export function nukoExtractPeerChat(
           ownerByRun.set(runId, { kind: "human" });
           lastHumanFinalAnswerByRun.delete(runId);
           gaveFinalAnswerRunIds.delete(runId);
+          sentTextsByRun.delete(runId);
         } else if (peerKey !== undefined) {
           // Another Bot's message never takes a run of the human's chat over: its sender gets an
           // answer only through a tool, and the closing text is the human's.

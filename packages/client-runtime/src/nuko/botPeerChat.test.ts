@@ -792,6 +792,13 @@ describe("nukoExtractPeerChat", () => {
       ]);
     });
 
+    it("does not hold a message sent before the owner's next question against its answer", () => {
+      expect(shown(sent("Yes."), steer, says("answer", "final_answer", "Yes."))).toEqual([
+        "answer",
+      ]);
+      expect(shown(sent("Yes."), steer, says("last"), tool)).toEqual(["last"]);
+    });
+
     it("shows a turn's last text when it gave no final answer and sent nothing", () => {
       expect(shown(says("only", "commentary"), tool)).toEqual(["only"]);
     });
