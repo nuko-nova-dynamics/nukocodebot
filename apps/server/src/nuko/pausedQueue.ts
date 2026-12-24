@@ -6,6 +6,7 @@ import {
   type OrchestrationV2Run,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 
 export const nukoWaitsInPausedQueue = (run: OrchestrationV2Run) =>
   run.status === "queued" &&
@@ -23,6 +24,7 @@ export const nukoPausedQueueNotices = (
   held: ReadonlyArray<OrchestrationV2Run>,
   messages: ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>,
   latest: OrchestrationV2Run | null,
+  since: DateTime.Utc,
 ) => {
   const bySender = new Map<ThreadId, Array<readonly [OrchestrationV2Run, string]>>();
   for (const run of held.filter(nukoWaitsInPausedQueue)) {
@@ -32,7 +34,7 @@ export const nukoPausedQueueNotices = (
     bySender.set(sender, [...(bySender.get(sender) ?? []), [run, message.text.slice(0, 200)]]);
   }
   return [...bySender].map(([threadId, waiting]) => {
-    const id = `nuko-paused-queue:${threadId}:${latest?.id ?? waiting[0]![0].id}`;
+    const id = `nuko-paused-queue:${threadId}:${thread.id}:${DateTime.toEpochMillis(since)}`;
     const summary =
       waiting.length === 1
         ? `Your message to "${thread.title}" is waiting`
@@ -43,7 +45,7 @@ export const nukoPausedQueueNotices = (
       messageId: MessageId.make(id),
       threadId,
       text: [
-        `${summary}. ${whyPaused(latest)} What waits runs once the queue goes on, so do not send it again. To see what happened, read the thread with t3_thread_read (threadId ${thread.id}). To take a message back, use t3_queue (action cancel, threadId ${thread.id}, queuedRunId as below).`,
+        `${summary}. ${whyPaused(latest)} What waits runs once a later turn in that thread completes, or once someone continues the queue, so do not send it again. To see what happened, read the thread with t3_thread_read (threadId ${thread.id}). To take a message back, use t3_queue (action cancel, threadId ${thread.id}, queuedRunId as below).`,
         ...waiting.map(([run, text]) => `- queuedRunId ${run.id}: "${text}"`),
       ].join("\n"),
       attachments: [],

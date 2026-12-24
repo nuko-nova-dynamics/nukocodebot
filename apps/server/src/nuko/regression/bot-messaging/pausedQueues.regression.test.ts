@@ -48,6 +48,47 @@ describe("a Bot whose message waits in a paused queue", () => {
     ),
   );
 
+  it.effect("#313 hears it again when the same queue is paused again", () =>
+    Story.make({ name: "paused-twice", openEnded: true })(
+      ...createsBots(lead).flat(),
+      ...Story.runningTurn(worker, "Build the page"),
+      Story.when(Thread.queue(worker, "And the footer", fromLead)),
+      Story.when(Thread.interrupt(worker, { holdQueue: true })),
+      Story.advance("1 second"),
+      Story.when(Thread.resumeQueue(worker)),
+      Story.advance("1 second"),
+      Story.when(Thread.interrupt(worker, { holdQueue: true })),
+      Story.advance("1 second"),
+      assertTold(/And the footer/u, /And the footer/u),
+    ),
+  );
+
+  it.effect("#313 hears nothing while its own queue is paused, so its Stop stands", () =>
+    Story.make({ name: "stopped-itself", openEnded: true })(
+      ...createsBots(lead).flat(),
+      ...Story.runningTurn(worker, "Build the page"),
+      Story.when(Thread.queue(worker, "And the footer", fromLead)),
+      Story.when(Thread.send(lead, "Check the deploy")),
+      ...Story.turnStarts(lead, /Check the deploy/),
+      Story.when(Thread.queue(lead, "A worker is done", { ...fromLead, senderThreadId: worker })),
+      Story.when(Thread.interrupt(lead, { holdQueue: true })),
+      Story.call(Provider.interruptTurn, { threadId: lead }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnInterrupted(lead)),
+      ...fails,
+      Story.projection(lead, ({ messages, runs }) => {
+        assert.isFalse(messages.some(({ id }) => id.startsWith("nuko-paused-queue:")));
+        assert.deepEqual(
+          runs.map((run) => [run.status, run.queueHeld === true]),
+          [
+            ["interrupted", false],
+            ["queued", true],
+          ],
+        );
+      }),
+    ),
+  );
+
   it.effect("#313 hears nothing when the message runs", () =>
     Story.make({ name: "not-paused", openEnded: true })(
       ...createsBots(lead).flat(),
