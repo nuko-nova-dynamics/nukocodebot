@@ -321,7 +321,9 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
         ...(openWorkLookup?.grant?.kind === "withheld" ? (openWorkLookup.grant.holds ?? []) : []),
         ...bundleHoldsOf([
           ...(openWorkLookup?.localThreadIds ?? []),
-          ...(input.workerThreadId !== undefined && input.environmentId === undefined
+          ...(input.workerThreadId !== undefined &&
+          input.environmentId === undefined &&
+          openWorkLookup?.source !== "mismatch"
             ? [input.workerThreadId]
             : []),
         ]),
