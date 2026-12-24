@@ -167,12 +167,15 @@ const approvedRulesMessage = (
   };
 };
 
-const namedSinceTheLastCard = (sql: SqlClient.SqlClient) =>
-  sql<{ readonly subject: string }>`
-    SELECT subject FROM nuko_rsi_loop_checks
-    WHERE subject LIKE ${`${SUBJECT}:%`} AND told_at / 1000 > (
+const subjectOf = ({ id, approval_revision }: Pick<LinkedIdea, "id" | "approval_revision">) =>
+  `${SUBJECT}:${id}:${approval_revision}`;
+
+const namedInTheLastMessage = (sql: SqlClient.SqlClient) =>
+  sql<{ readonly subject: string; readonly since_the_last_card: number }>`
+    SELECT subject, told_at / 1000 > (
       SELECT COALESCE(MAX(unixepoch(created_at)), 0) FROM nuko_bot_questions
-      WHERE source_key LIKE 'rsi:approval:rules-%')`;
+      WHERE source_key LIKE 'rsi:approval:rules-%') AS since_the_last_card
+    FROM nuko_rsi_loop_checks WHERE subject LIKE ${`${SUBJECT}:%`}`;
 
 export const reportApprovedRules = Effect.fn("RsiLoop.reportApprovedRules")(function* (
   sql: SqlClient.SqlClient,
@@ -181,13 +184,16 @@ export const reportApprovedRules = Effect.fn("RsiLoop.reportApprovedRules")(func
 ) {
   if (rules === null) return false;
   const changes = yield* panelChanges(sql);
-  const waiting = [...rules.flatMap(({ ideas }) => ideas), ...changes].map(
-    ({ id, approval_revision }) => `${SUBJECT}:${id}:${approval_revision}`,
-  );
-  if (waiting.length === 0) return false;
+  const ruleSubjects = rules.flatMap(({ ideas }) => ideas).map(subjectOf);
+  const changeSubjects = changes.map(subjectOf);
   yield* ensureTold(sql);
-  const known = new Set((yield* namedSinceTheLastCard(sql)).map(({ subject }) => subject));
-  if (waiting.every((subject) => known.has(subject))) return false;
+  const named = new Map(
+    (yield* namedInTheLastMessage(sql)).map((row) => [row.subject, row.since_the_last_card === 1]),
+  );
+  const nothingNew =
+    ruleSubjects.every((subject) => named.get(subject) === true) &&
+    changeSubjects.every((subject) => named.has(subject));
+  if (nothingNew) return false;
   const sent = yield* tellChief(sql, {
     ...approvedRulesMessage(rules, changes),
     subject: SUBJECT,
@@ -199,7 +205,7 @@ export const reportApprovedRules = Effect.fn("RsiLoop.reportApprovedRules")(func
   if (!sent) return false;
   yield* sql`DELETE FROM nuko_rsi_loop_checks WHERE subject LIKE ${`${SUBJECT}:%`}`;
   yield* sql`INSERT INTO nuko_rsi_loop_checks (subject, told_at)
-    SELECT value, ${nowMs} FROM json_each(${encodeRsiJson(waiting)})`;
+    SELECT value, ${nowMs} FROM json_each(${encodeRsiJson([...ruleSubjects, ...changeSubjects])})`;
   return true;
 });
 

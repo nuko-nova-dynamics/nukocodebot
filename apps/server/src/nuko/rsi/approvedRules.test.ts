@@ -380,13 +380,12 @@ it.effect("a card is only about learned rules, and other changes are named for t
       const [wake] = yield* sql<{ readonly text: string }>`SELECT text FROM nuko_bot_wakes`;
       assert.include(wake!.text, 'Not for that card: "Raise the daily limit" (Site).');
 
-      yield* rsi.decideImprovement({
-        botThreadId: idOf("shop"),
-        improvementId: "imp-shop-asked_again",
-        decision: "reject",
-      });
+      yield* TestClock.setTime(START + 3_600_000);
+      yield* answer((yield* rsi.askAboutRules(CHIEF, [title])).questionId, 1);
+      assert.isFalse(yield* report(2));
+
       yield* sql`DELETE FROM nuko_rsi_loop_checks`;
-      assert.isTrue(yield* report(1));
+      assert.isTrue(yield* report(2));
       const text = yield* lastWake;
       assert.include(text, 'Waiting in the panel: "Raise the daily limit" (Site).');
       assert.include(text, "do not post a card about them yourself");
