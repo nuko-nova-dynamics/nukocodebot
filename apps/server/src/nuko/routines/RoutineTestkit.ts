@@ -378,6 +378,7 @@ export const makeRoutineWorld = () => {
               .filter((run) => run.startedAt !== null)
               .map((run) => ({ runAttemptId: run.activeAttemptId, status: "completed" })),
             turnItems: turnItems.get(threadId) ?? [],
+            subagents: [],
           }) as never,
       ),
   });
