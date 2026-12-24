@@ -144,10 +144,10 @@ const NoteSearch = Tool.make("t3_bot_note_search", {
 const PreferencesAppend = Tool.make("t3_bot_preferences_append", {
   ...shared,
   description:
-    "Add one lasting user wish to the instructions in your preferences.md, in the user's terms.",
+    "Add one lasting user wish to the instructions in your preferences.md. Quotes and dates go in your note `rule-sources`.",
   parameters: Schema.Struct({
     text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_000)).annotate({
-      description: "One line, in the user's terms.",
+      description: "One line: the rule, short and exact.",
     }),
   }),
   success: Saved,
