@@ -8,7 +8,6 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { maskSecrets } from "./maintenance.ts";
 import {
   validateConfig,
   type CheckStep,
@@ -188,6 +187,7 @@ export function checkSteps(input: {
     input;
   const plain = header(umask);
   const tests = header(0o022);
+  const vitestJson = `--reporter=default --reporter=json "--outputFile.json=$NUKO_VITEST_REPORTS/$$.json"`;
   const allowed = `node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("/tmp/nuko-allowance.json", "utf8")).join("\\n"))'`;
   // As on the host: the files the upstream baseline excused do not run, and no regression test is
   // ever excused. A list that cannot be read fails the step; it never runs zero tests.
@@ -199,7 +199,7 @@ ${JSON.stringify(files)}
 JSON
 node -e 'const fs = require("fs"); const excused = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-allowance.json", "utf8")).filter((file) => !/\\.regression\\.test\\.[cm]?[jt]sx?$/.test(file))); for (const file of JSON.parse(fs.readFileSync("/tmp/${list}.json", "utf8"))) if (!excused.has(file)) console.log(file)' > /tmp/${list}.txt || exit 1
 mapfile -t files < /tmp/${list}.txt
-if [ \${#files[@]} -gt 0 ]; then vp test run "\${files[@]}"; fi
+if [ \${#files[@]} -gt 0 ]; then vp test run "\${files[@]}" ${vitestJson}; fi
 `;
   const steps: CheckStep[] = [
     {
@@ -214,7 +214,7 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     { name: "i18n:check", script: `${plain}vp run i18n:check\n`, timeoutSeconds: 1800 },
     {
       name: "rebrand test",
-      script: `${tests}vp test run scripts/lib/nuko/rebrand.test.ts\n`,
+      script: `${tests}vp test run scripts/lib/nuko/rebrand.test.ts ${vitestJson}\n`,
       timeoutSeconds: 1800,
     },
     {
@@ -230,7 +230,19 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     {
       name: "check:changed",
       script: `${plain}export NUKO_VERIFIED_UPSTREAM_FAILURES="$(${allowed})"
+bin=node_modules/.bin
+mv $bin/vp $bin/vp.nuko-real
+cat > $bin/vp <<'SHIM'
+#!/bin/sh
+real="$(dirname "$0")/vp.nuko-real"
+if [ "$1" = test ] && [ "$2" = run ]; then exec "$real" "$@" ${vitestJson}; fi
+exec "$real" "$@"
+SHIM
+chmod +x $bin/vp
 CHECK_CHANGED_TIMEOUT=${timeoutSeconds} CI=nuko-nightly-${upstreamMain} vp run check:changed ${base}
+status=$?
+mv -f $bin/vp.nuko-real $bin/vp
+exit $status
 `,
       timeoutSeconds: 4 * 3600,
     },
@@ -497,13 +509,7 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
     );
     if (!macPassed(status)) {
       for (const item of status.steps.filter((entry) => entry.status === "failed"))
-        log(
-          `${item.name} failed on the Mac:\n${maskSecrets(item.detail ?? "")
-            .trimEnd()
-            .split("\n")
-            .slice(-30)
-            .join("\n")}`,
-        );
+        log(`${item.name} failed on the Mac:\n${(item.detail ?? "").trimEnd()}`);
       const failed = status.steps.filter((entry) => entry.status === "failed");
       return {
         ...skip("a check failed there; instabox decides on the fleet's platform"),

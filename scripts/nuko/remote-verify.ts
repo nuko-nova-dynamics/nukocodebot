@@ -12,6 +12,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { buildHosts, databasePath, maskSecrets } from "./maintenance.ts";
+import { failedTests } from "./mac-worker.ts";
 import { isRegressionTest } from "./regression-check.ts";
 
 import {
@@ -704,6 +705,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       ).finally(() => {
         checksDone = true;
       });
+      let testStep: string[] | undefined;
       // check:changed asks for its test step; the shards answer it once the baseline is known.
       const request = await awaitBoxFile(box, `${handoff}/request`, scratch, () => checksDone);
       if (request !== undefined) {
@@ -732,8 +734,12 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
           const blocking = [...failed].filter((file) => asked.includes(file) && !excused.has(file));
           lines = [
             `${asked.length} test files ran on ${results.length} instabox boxes.`,
-            ...[...failed].map(
-              (file) => `FAIL ${file}${excused.has(file) ? " (upstream fails the same way)" : ""}`,
+            ...failedTests(
+              results.map((result) => result.report),
+              (name) => repoPath(name, cwd),
+            ).map(
+              ({ file, name }) =>
+                `FAIL ${file} > ${name}${excused.has(file) ? " (upstream fails the same way)" : ""}`,
             ),
             ...(missing.length > 0 ? [`not run on the boxes: ${missing.join(", ")}`] : []),
             ...(unattributed ? ["a shard failed outside any test file"] : []),
@@ -749,12 +755,13 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
           `${lines.join("\n")}\n`,
         );
         await instaboxRetry(["exec", box.id, "--", `echo ${code} > ${handoff}/code`]);
+        if (code !== 0) testStep = lines;
       }
       const done = await job;
       void boxes.remove(box);
       if (done.code !== 0)
         throw new Error(
-          `check:changed, i18n or rebrand failed:\n${done.log.trimEnd().split("\n").slice(-60).join("\n")}`,
+          `check:changed, i18n or rebrand failed:\n${(testStep ?? done.log.trimEnd().split("\n").slice(-60)).join("\n")}`,
         );
       log(`check:changed, i18n:check and the rebrand test passed (${secondsSince(started)})`);
     })();

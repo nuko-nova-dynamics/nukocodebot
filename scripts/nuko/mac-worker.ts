@@ -388,6 +388,65 @@ function maskSecrets(text: string) {
 
 const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-lines).join("\n");
 
+export type VitestReport = {
+  testResults: Array<{
+    name: string;
+    status: string;
+    assertionResults: Array<{ fullName: string; status: string }>;
+  }>;
+};
+
+export function failedTests(
+  reports: readonly (VitestReport | undefined)[],
+  relative: (name: string) => string,
+) {
+  const failed = new Map<string, { file: string; name: string }>();
+  for (const suite of reports.flatMap((report) => report?.testResults ?? [])) {
+    if (suite.status === "passed" || suite.status === "skipped") continue;
+    const file = relative(suite.name);
+    const names = suite.assertionResults
+      .filter((test) => test.status === "failed")
+      .map((test) => test.fullName);
+    for (const name of names.length > 0 ? names : ["(the file failed outside its tests)"])
+      failed.set(JSON.stringify([file, name]), { file, name });
+  }
+  return [...failed.values()];
+}
+
+export function failureDetail(exit: string, reports: readonly VitestReport[], log: string) {
+  const failed = failedTests(reports, (name) => NodePath.posix.relative(boxRepo, name));
+  if (failed.length === 0) return maskSecrets([`exit ${exit}`, tail(log, 60)].join("\n"));
+  return [
+    maskSecrets(`exit ${exit}`),
+    `${failed.length} failed tests:`,
+    ...failed.map(({ file, name }) => `FAIL ${file} > ${name}`),
+  ].join("\n");
+}
+
+function vitestReports(container: string, dir: string, env: NodeJS.ProcessEnv) {
+  const read = sh(
+    "docker",
+    [
+      "exec",
+      container,
+      "sh",
+      "-c",
+      `for file in ${dir}/*.json; do [ -f "$file" ] && cat "$file" && printf '\\0'; done`,
+    ],
+    { env },
+  );
+  return read.stdout
+    .split("\0")
+    .filter((text) => text.trim() !== "")
+    .flatMap((text) => {
+      try {
+        return [JSON.parse(text) as VitestReport];
+      } catch {
+        return [];
+      }
+    });
+}
+
 /**
  * Docker for this run: the CLI alone on PATH, a config with only Docker Desktop's CLI plugins, and
  * its socket. With its keychain helpers on PATH the CLI asks the keychain for registry
@@ -765,7 +824,9 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     }
     writeStatus(dir, state);
     const began = Date.now();
-    const log = NodePath.join(dir, `${check.name.replace(/\W+/g, "-")}.log`);
+    const slug = check.name.replace(/\W+/g, "-");
+    const log = NodePath.join(dir, `${slug}.log`);
+    const reports = `/tmp/nuko-vitest/${slug}`;
     const out = NodeFS.openSync(log, "w");
     const result = NodeChildProcess.spawnSync(
       "docker",
@@ -777,6 +838,8 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
         `TZ=${config.tz ?? "UTC"}`,
         "-e",
         `NODE_VERSION=${config.node}`,
+        "-e",
+        `NUKO_VITEST_REPORTS=${reports}`,
         container,
         "bash",
         "-c",
@@ -790,11 +853,10 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     else {
       record.status = "failed";
       failed = check.name;
-      record.detail = maskSecrets(
-        [
-          `exit ${result.error ? String(result.error) : (result.status ?? result.signal)}`,
-          tail(NodeFS.readFileSync(log, "utf8"), 60),
-        ].join("\n"),
+      record.detail = failureDetail(
+        result.error ? String(result.error) : String(result.status ?? result.signal),
+        vitestReports(container, reports, env),
+        NodeFS.readFileSync(log, "utf8"),
       );
     }
     if (check.name === "upstream baseline" && record.status === "passed") {
