@@ -959,7 +959,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         continue;
       }
       yield* quietly(outcome, question.questionId);
-      if (question.delivery === "pending" && !(yield* isOverdue(question))) break;
+      if (question.delivery !== "pending") continue;
+      if (!(yield* isOverdue(question))) break;
+      yield* chat.delivery.move(question, ["pending"], "failed");
     }
     for (const question of work.unplaced)
       if (question.botThreadId === threadId) yield* quietly(place(question), question.questionId);
