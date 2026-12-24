@@ -2101,6 +2101,13 @@ function isHandoffSourceRun(run: OrchestrationV2Run): boolean {
   );
 }
 
+// nuko: the target's own reports are already in its session.
+const nukoHandsOver = (
+  run: OrchestrationV2Run,
+  target: OrchestrationV2ProviderThread | undefined,
+) =>
+  isHandoffSourceRun(run) && (run.nukoHolder === undefined || run.providerThreadId !== target?.id);
+
 function lastDeliveredRunForProviderThread(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns">,
   providerThreadId: OrchestrationV2ProviderThread["id"],
@@ -2108,6 +2115,7 @@ function lastDeliveredRunForProviderThread(
   return projection.runs.findLast(
     (run) =>
       isHandoffSourceRun(run) &&
+      run.nukoHolder === undefined && // nuko: it read no prompt
       run.providerThreadId === providerThreadId &&
       (run.status === "completed" ||
         projection.providerTurns.some(
@@ -2115,6 +2123,25 @@ function lastDeliveredRunForProviderThread(
         )),
   );
 }
+
+// nuko: what other providers did here since this session last read a prompt. A schedule's side
+// conversation is not part of it.
+const nukoMissedWork = (
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns" | "turnItems">,
+  reader: OrchestrationV2ProviderThread,
+) => {
+  const since = Math.max(
+    contextBoundaryOrdinal(projection) - 1,
+    lastDeliveredRunForProviderThread(projection, reader.id)?.ordinal ?? 0,
+  );
+  return projection.runs.some(
+    (run) =>
+      isHandoffSourceRun(run) &&
+      run.ordinal > since &&
+      run.providerInstanceId !== reader.providerInstanceId &&
+      !isScheduledFreshRun(run, projection.turnItems),
+  );
+};
 
 type DyingNativeSubagent = {
   readonly projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "subagents" | "turnItems">;
@@ -3586,6 +3613,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         freshContext,
       );
       const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
+      // nuko: this session became active again without reading what another provider did.
+      const nukoMayMiss =
+        !nukoReport &&
+        !freshContext &&
+        activeProviderThread?.providerInstanceId === queuedRun.providerInstanceId &&
+        (yield* projectionStore.nukoWorkedElsewhere(activeProviderThread, threadId));
+      if (nukoMayMiss) projection = yield* readCommandProjection(threadId);
+      const nukoMissedTurns = nukoMayMiss && nukoMissedWork(projection, activeProviderThread); // nuko:
       // Read at delivery: another instance may have compacted since this run reserved its session.
       const retiredByCompaction = yield* readProviderThreadsRetiredByCompaction(projection);
       // A run queued before a fresh run started is bound to the conversation that run left behind.
@@ -3604,7 +3639,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !startedByScheduledFreshRun(projection, activeProviderThread)));
       const targetProviderThread = followsLatestContext
         ? activeProviderThread?.providerInstanceId === queuedRun.providerInstanceId &&
-          !providerThreadPredatesBoundary(activeProviderThread, contextBoundary)
+          !providerThreadPredatesBoundary(activeProviderThread, contextBoundary) &&
+          !retiredByCompaction.has(activeProviderThread.id) // nuko:
           ? activeProviderThread
           : rootProviderThreadsForProvider(
               projection,
@@ -3835,7 +3871,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
       const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
-      const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+      const latestHandoffRun = projection.runs.findLast((run) =>
+        nukoHandsOver(run, targetProviderThread),
+      ); // nuko:
       const targetLastCompletedRun = lastDeliveredRunForProviderThread(
         projection,
         queuedProviderThread.id,
@@ -3847,11 +3885,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         latestHandoffRun === undefined ||
         // A schedule's private run can be the latest one here while the conversation is elsewhere.
         (!activeProviderDiffers &&
+          !nukoMissedTurns && // nuko:
           latestHandoffRun.providerInstanceId === queuedRun.providerInstanceId)
           ? []
           : projection.runs.filter(
               (run) =>
-                isHandoffSourceRun(run) &&
+                nukoHandsOver(run, targetProviderThread) && // nuko:
                 run.ordinal >= contextBoundary &&
                 run.ordinal > (targetLastCompletedRun?.ordinal ?? 0) &&
                 run.ordinal <= latestHandoffRun.ordinal,
@@ -9671,6 +9710,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const destination = command.modelSelection ?? projection.thread.modelSelection;
     const queuedDestination =
       command.modelSelection === undefined ? queueTailModelSelection(projection) : destination;
+    // nuko: this session became active again without reading what another provider did.
+    const nukoReader = dispatchProviderThread(projection, command, command.freshContext === true);
+    const nukoMayMiss =
+      askingSession === undefined &&
+      command.nukoHolder === undefined &&
+      command.freshContext !== true &&
+      nukoReader?.providerInstanceId === destination.instanceId &&
+      (yield* projectionStore
+        .nukoWorkedElsewhere(nukoReader, command.threadId)
+        .pipe(mapDispatchError(command)));
     // A provider switch or a steer changing models can create a new native thread.
     // Its handoff reaches back to the last delivery on that thread.
     if (
@@ -9692,6 +9741,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (provider.providerInstanceId !== destination.instanceId ||
               provider.providerInstanceId !== queuedDestination.instanceId),
         ) ||
+        nukoMayMiss || // nuko:
         (command.notification === undefined &&
           command.delegatedCompletion === undefined &&
           projection.runs.some(
@@ -9700,6 +9750,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     }
+    const nukoMissedTurns = nukoMayMiss && nukoMissedWork(projection, nukoReader); // nuko:
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
       const failure = latestRootProviderFailure(source ?? null, projection.turnItems);
@@ -11329,7 +11380,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const rootNodeId = idAllocator.derive.rootNode({ runId });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
     const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
-    const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+    // nuko: latestHandoffRun is read below, because it depends on the target session.
     const legacyImportItems =
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
         ? yield* readHandoffItems(command.threadId, [null])
@@ -11337,6 +11388,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const isProviderSwitch =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
+    const nukoHandover = isProviderSwitch || nukoMissedTurns; // nuko:
     // Account overlays share native history. Selection commands may already
     // have updated the app thread, so classify against the native thread's owner.
     const providerSwitchPlan = isProviderSwitch
@@ -11393,7 +11445,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       pendingForkTransfer === undefined &&
       pendingMergeBackTransfer === undefined &&
-      (!isProviderSwitch || freshContext)
+      (!nukoHandover || freshContext) // nuko:
     ) {
       const reusableProviderThread = freshContext ? undefined : activeProviderThread;
       const adapter = yield* providerAdapters.get(modelSelection.instanceId).pipe(
@@ -11872,7 +11924,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
     const targetProviderThread =
-      isProviderSwitch && !canResumeAcrossInstances
+      nukoHandover && !canResumeAcrossInstances // nuko:
         ? rootProviderThreadsForProvider(
             projection,
             modelSelection.instanceId,
@@ -12154,12 +12206,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread === undefined
         ? undefined
         : lastDeliveredRunForProviderThread(projection, targetProviderThread.id);
+    const latestHandoffRun = projection.runs.findLast((run) =>
+      nukoHandsOver(run, targetProviderThread),
+    ); // nuko:
     const providerSwitchCoveredRuns =
-      !isProviderSwitch || canResumeAcrossInstances || latestHandoffRun === undefined
+      !nukoHandover || // nuko:
+      canResumeAcrossInstances ||
+      latestHandoffRun === undefined
         ? []
         : projection.runs.filter(
             (run) =>
-              isHandoffSourceRun(run) &&
+              nukoHandsOver(run, targetProviderThread) && // nuko:
               run.ordinal >= contextBoundary &&
               run.ordinal >
                 (requiresFullProviderSwitchContext ? 0 : (targetLastCompletedRun?.ordinal ?? 0)) &&
@@ -12170,7 +12227,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread.nativeThreadRef === null ||
       requiresFullProviderSwitchContext;
     const providerSwitchInheritedItems =
-      isProviderSwitch &&
+      nukoHandover && // nuko:
       !canResumeAcrossInstances &&
       providerSwitchNeedsFullContext &&
       contextBoundary === 0 &&
