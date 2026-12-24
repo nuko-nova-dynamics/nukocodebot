@@ -35,6 +35,7 @@ import {
 } from "../../orchestration-v2/EffectOutbox.ts";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoErrorReason } from "../errorReason.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { ownerWords } from "../owner.ts";
 import { nukoClip } from "./clip.ts";
@@ -164,10 +165,10 @@ type Threads = Pick<
 
 export class NukoBotReplyNotDeliveredError extends Schema.TaggedError<NukoBotReplyNotDeliveredError>()(
   "NukoBotReplyNotDeliveredError",
-  { recipients: Schema.Array(Schema.String) },
+  { recipients: Schema.Array(Schema.String), reasons: Schema.Array(Schema.String) },
 ) {
   override get message(): string {
-    return `A Bot's answer did not reach ${this.recipients.join(", ")}.`;
+    return `A Bot's answer did not reach ${this.recipients.join(", ")} (${this.reasons.join("; ")}).`;
   }
 }
 
@@ -685,7 +686,10 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       withheld: boolean,
     ) {
       if (linked.send === undefined)
-        return yield* new NukoBotReplyNotDeliveredError({ recipients: [asker.key] });
+        return yield* new NukoBotReplyNotDeliveredError({
+          recipients: [asker.key],
+          reasons: ["links are not ready"],
+        });
       if (
         linked.ownsLinkedWorker !== undefined &&
         (yield* linked.ownsLinkedWorker(bot.id, asker.environmentId, asker.threadId))
@@ -855,6 +859,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     });
     // Each recipient's send fails on its own; the effect fails afterwards so the outbox retries.
     const failed: Array<string> = [];
+    const reasons: Array<string> = [];
     const sentInRun = sendsIn(ownItems);
     const owedToWaiting = (stillWorking ? sharedTurn : wrote)
       ? [...waiting.values()].filter(({ asker }) => sentInRun(asker).length === 0)
@@ -875,10 +880,18 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           Effect.logWarning("A Bot's answer did not reach a thread that asked.", {
             recipientId: request.asker.key,
             cause,
-          }).pipe(Effect.andThen(Effect.sync(() => failed.push(request.asker.key)))),
+          }).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                failed.push(request.asker.key);
+                reasons.push(nukoErrorReason(Cause.squash(cause)));
+              }),
+            ),
+          ),
         ),
       );
-    if (failed.length > 0) return yield* new NukoBotReplyNotDeliveredError({ recipients: failed });
+    if (failed.length > 0)
+      return yield* new NukoBotReplyNotDeliveredError({ recipients: failed, reasons });
     // A running effect holds back the Bot thread's later effects, so a stuck send gives up and retries.
   },
   (effect) => Effect.timeout(effect, "30 seconds"),

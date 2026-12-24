@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { CommandId, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -10,8 +10,9 @@ import * as TestClock from "effect/testing/TestClock";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import { nukoTellFailedReplies } from "../../undeliveredAnswer.ts";
+import { nukoRetryFailedReplies } from "../../undeliveredAnswer.ts";
 import { LINKED_REPLY_GIVE_UP_MS, makeLinkedReplyOutbox } from "../../botChat/linkedReplyOutbox.ts";
 import { offline, refused, reply } from "../../botChat/linkedReplyOutbox.testkit.ts";
 import { answers, createsBots, messagesBot, QUEUE, routineStarts } from "./ownerChat.testkit.ts";
@@ -56,13 +57,33 @@ const takesNoMessage = (prefix: string) =>
 const looksForLostAnswers = Story.perform(
   "the server looks for lost answers",
   Effect.gen(function* () {
-    yield* nukoTellFailedReplies(
+    yield* nukoRetryFailedReplies(
       yield* SqlClient.SqlClient,
       yield* ThreadManagementService.ThreadManagementService,
     );
   }),
 );
-const lost = /may not have arrived: .*in your run .* failed several times.*t3_thread_read/su;
+const quarterOfAnHour = Story.advance("16 minutes");
+const works = (prefix: string) =>
+  sql(`the database takes ${prefix} again`, (sql) => sql`DROP TRIGGER ${sql(`no ${prefix}`)}`);
+const assertAnswered = (count: number) =>
+  Story.projection(sender, ({ messages }) =>
+    assert.lengthOf(
+      messages.filter(({ id }) => id.startsWith("nuko-bot-reply:")),
+      count,
+    ),
+  );
+const effectState = (check: (state: { status: string; last_error: string | null }) => void) =>
+  sql("the saved send", (sql) =>
+    Effect.map(
+      sql<{ status: string; last_error: string | null }>`
+        SELECT status, last_error FROM orchestration_v2_effect_outbox
+        WHERE effect_type = 'nuko.bot-reply' AND thread_id = ${reader}
+      `,
+      (rows) => check(rows[0]!),
+    ),
+  );
+const lost = /may not have arrived: .*in your run .* failed for 15 minutes.*t3_thread_read/su;
 
 // Regression for #320
 describe("a Bot whose answer cannot be delivered", () => {
@@ -74,6 +95,14 @@ describe("a Bot whose answer cannot be delivered", () => {
       looksForLostAnswers,
       assertHears(),
       triesAll,
+      looksForLostAnswers,
+      assertHears(),
+      effectState(({ status, last_error }) => {
+        assert.equal(status, "failed");
+        assert.match(last_error!, /NukoBotReplyNotDeliveredError.*no room/u);
+        assert.notInclude(last_error!, "Friday works");
+      }),
+      quarterOfAnHour,
       looksForLostAnswers,
       looksForLostAnswers,
       assertHears(lost),
@@ -87,9 +116,10 @@ describe("a Bot whose answer cannot be delivered", () => {
       takesNoMessage("nuko-undelivered:"),
       answers(reader, "Friday works."),
       triesAll,
+      quarterOfAnHour,
       looksForLostAnswers,
       assertHears(),
-      sql("the database works again", (sql) => sql`DROP TRIGGER ${sql("no nuko-undelivered:")}`),
+      works("nuko-undelivered:"),
       looksForLostAnswers,
       assertHears(lost),
     ),
@@ -104,6 +134,7 @@ describe("a Bot whose answer cannot be delivered", () => {
       takesNoMessage("nuko-bot-reply:"),
       answers(reader, "Friday works."),
       triesAll,
+      quarterOfAnHour,
       routineStarts(reader, "Check the invoices"),
       messagesBot(sender, reader, "Another job", QUEUE),
       Story.when(Thread.interrupt(reader, { holdQueue: true })),
@@ -138,6 +169,58 @@ describe("a Bot whose answer cannot be delivered", () => {
       triesAll,
       looksForLostAnswers,
       assertHears(),
+    ),
+  );
+
+  // Regression for #325
+  it.effect("#325 is still delivered, once, when sending works again within 15 minutes", () =>
+    asksAndHears(
+      "sends-later",
+      takesNoMessage("nuko-bot-reply:"),
+      answers(reader, "Friday works."),
+      triesAll,
+      looksForLostAnswers,
+      assertAnswered(0),
+      works("nuko-bot-reply:"),
+      Story.advance("5 minutes"),
+      looksForLostAnswers,
+      assertAnswered(1),
+      effectState(({ status, last_error }) =>
+        assert.deepEqual([status, last_error], ["succeeded", null]),
+      ),
+      quarterOfAnHour,
+      looksForLostAnswers,
+      assertAnswered(1),
+      assertHears(),
+    ),
+  );
+
+  const answerArrives = Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
+    dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("nuko-bot-reply:run:bot-guide"),
+      messageId: MessageId.make("nuko-bot-reply:run:bot-guide"),
+      threadId: sender,
+      text: "Friday works.",
+      attachments: [],
+      nukoAutoBotReply: true,
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    }),
+  );
+  // Regression for #325
+  it.effect("#325 is not refused for good by one refusal", () =>
+    Story.make({ name: "refused-once", openEnded: true })(
+      ...flat([
+        createsBots(sender),
+        Story.when(Thread.settle(sender)),
+        Story.perform("the answer is refused", Effect.flip(answerArrives)),
+        assertAnswered(0),
+        Story.when(Thread.unsettle(sender)),
+        Story.perform("the same answer comes again", answerArrives),
+        assertAnswered(1),
+      ]),
     ),
   );
 
