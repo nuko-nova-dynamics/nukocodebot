@@ -20,6 +20,7 @@ import {
   nukoTurnRunIds,
 } from "./botChat/sharedTurn.ts";
 import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
+import { nukoHoldsCardAnswer } from "./ownerJoins.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 export const NUKO_SEND_CHOICE_DESCRIPTION =
@@ -60,7 +61,11 @@ export const nukoAdvertiseSendChoice = <S>(tool: string, schema: S): S => {
       ...properties,
       mode: { ...mode, enum: mode.enum.filter((value) => value !== "auto") },
     },
-    required: [...(required ?? []).filter((name) => name !== "mode"), "mode"],
+    required: [
+      ...(required ?? []).filter((name) => name !== "mode"),
+      "mode",
+      ...(tool === "t3_bot_message" ? ["needsAnswer"] : []),
+    ],
   };
 };
 
@@ -167,6 +172,7 @@ export const nukoSendNowRefusal = (
     providerTurnCapabilities(projection, target)?.activeSteeringAcceptsAttachments === false
   )
     return "turn";
+  if (nukoHoldsCardAnswer(projection, targetRunId)) return "owner";
   if (command.nukoBotGroup !== undefined) {
     const { groupId, conversationId } = command.nukoBotGroup;
     const opener = projection.messages.find((message) => message.id === target.userMessageId);

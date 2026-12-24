@@ -7,6 +7,7 @@ import {
   NukoBotTurn,
   type NukoBotCandidate,
   type NukoBotGroupMeta,
+  type NukoOwedTo,
   nukoAgentText,
   nukoIsBot,
   NukoLinkedBot,
@@ -78,6 +79,7 @@ export const nukoUnattestedBotTurn = (bot: string): NukoBotTurn => ({
 export interface NukoOwnerQuoteChoice {
   readonly includeOwnerMessage?: boolean | undefined;
   readonly inGroup?: boolean;
+  readonly needsAnswer?: boolean | undefined;
 }
 
 /** How long after the owner's own message a Bot may carry it to a worker from a later turn. */
@@ -259,6 +261,8 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoSenderDevice?: string | undefined;
   readonly nukoAnswerBy?: "reply" | "tool" | undefined;
   readonly nukoOwnWorker?: true | undefined;
+  readonly nukoNeedsAnswer?: boolean | undefined;
+  readonly nukoOwedTo?: NukoOwedTo | undefined;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
@@ -266,6 +270,8 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoSenderDevice?: string;
   readonly nukoAnswerBy?: "reply" | "tool";
   readonly nukoOwnWorker?: true;
+  readonly nukoNeedsAnswer?: boolean;
+  readonly nukoOwedTo?: NukoOwedTo;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
@@ -273,6 +279,8 @@ export const nukoCopyBotTurn = (source: {
   ...(source.nukoSenderDevice === undefined ? {} : { nukoSenderDevice: source.nukoSenderDevice }),
   ...(source.nukoAnswerBy === undefined ? {} : { nukoAnswerBy: source.nukoAnswerBy }),
   ...(source.nukoOwnWorker === undefined ? {} : { nukoOwnWorker: source.nukoOwnWorker }),
+  ...(source.nukoNeedsAnswer === undefined ? {} : { nukoNeedsAnswer: source.nukoNeedsAnswer }),
+  ...(source.nukoOwedTo === undefined ? {} : { nukoOwedTo: source.nukoOwedTo }),
   ...(source.nukoAskingRuns === undefined ? {} : { nukoAskingRuns: source.nukoAskingRuns }),
 });
 
@@ -415,11 +423,18 @@ export const nukoIncomingBotTurn = Effect.fnUntraced(function* (
   ...args: Parameters<typeof incomingBotTurn>
 ) {
   const [threads, caller, linkedSender, target, choice] = args;
-  const askingRuns = choice?.inGroup === true ? [] : yield* askingRunsOf(threads, caller, target);
+  const noAnswer = choice?.needsAnswer === false && nukoIsBot(target);
+  const asking = choice?.inGroup === true ? [] : yield* askingRunsOf(threads, caller, target);
+  const askingRuns = noAnswer
+    ? asking.filter(({ botThreadId }) => botThreadId === target?.id)
+    : asking;
   return {
     ...(yield* incomingBotTurn(...args)),
     ...(askingRuns.length === 0 ? {} : { nukoAskingRuns: askingRuns }),
-    ...(yield* nukoClosingTextFields(caller, linkedSender, target)),
+    ...(choice?.needsAnswer === undefined || !nukoIsBot(target)
+      ? {}
+      : { nukoNeedsAnswer: choice.needsAnswer }),
+    ...(noAnswer ? {} : yield* nukoClosingTextFields(caller, linkedSender, target)),
   };
 });
 
@@ -563,6 +578,8 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     !("nukoBotGroup" in input) &&
     !("nukoAnswerBy" in input) &&
     !("nukoOwnWorker" in input) &&
+    !("nukoNeedsAnswer" in input) &&
+    !("nukoOwedTo" in input) &&
     !("nukoAskingRuns" in input)
   )
     return input;
@@ -571,6 +588,8 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoBotGroup: _group,
     nukoAnswerBy: _answerBy,
     nukoOwnWorker: _ownWorker,
+    nukoNeedsAnswer: _needsAnswer,
+    nukoOwedTo: _owedTo,
     nukoAskingRuns: _askingRuns,
     ...rest
   } = input as T & {
@@ -578,6 +597,8 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoBotGroup?: unknown;
     nukoAnswerBy?: unknown;
     nukoOwnWorker?: unknown;
+    nukoNeedsAnswer?: unknown;
+    nukoOwedTo?: unknown;
     nukoAskingRuns?: unknown;
   };
   return rest as T;
@@ -630,7 +651,7 @@ const nukoIsAttestedOwnerBotMessage = (
  * notice or a system notification without peer-authored reply content). Peer Bot reply bodies
  * (`nuko-bot-reply:...`), MCP messages, guest messages, and group messages never qualify.
  */
-const isServerNoticeMessage = (
+export const isServerNoticeMessage = (
   message: Pick<
     OrchestrationV2ConversationMessage,
     | "id"

@@ -29,6 +29,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -71,7 +72,8 @@ interface FakeRun {
   readonly id: RunId;
   readonly ordinal: number;
   readonly userMessageId: MessageId;
-  readonly startedAt: DateTime.Utc | null;
+  startedAt: DateTime.Utc | null;
+  completedAt?: DateTime.Utc;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
   restartContinuationOfRunId?: RunId;
   restartCancelledBackgroundWork?: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
@@ -342,6 +344,12 @@ export const makeRoutineWorld = () => {
       }).pipe(Effect.tap(() => Queue.offer(sentTexts, input.text))),
   });
 
+  const projectedRuns = (threadId: ThreadId) =>
+    (runs.get(threadId) ?? []).map((run) => ({
+      completedAt: null,
+      ...run,
+      activeAttemptId: `attempt:${run.id}`,
+    }));
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
     findThread: (threadId) =>
       Effect.suspend(() => {
@@ -356,6 +364,21 @@ export const makeRoutineWorld = () => {
         [...threads.values()]
           .filter((thread) => thread.botConfig !== null)
           .map((thread) => ({ threadId: thread.id, title: thread.title })),
+      ),
+    getRun: (threadId, runId) =>
+      Effect.sync(() => projectedRuns(threadId).find((run) => run.id === runId) as never),
+    getMessagesById: () => Effect.succeed(new Map()),
+    hasRunInterruptRequest: () => Effect.succeed(false),
+    getThreadRecords: (threadId) =>
+      Effect.sync(
+        () =>
+          ({
+            runs: projectedRuns(threadId),
+            providerTurns: projectedRuns(threadId)
+              .filter((run) => run.startedAt !== null)
+              .map((run) => ({ runAttemptId: run.activeAttemptId, status: "completed" })),
+            turnItems: turnItems.get(threadId) ?? [],
+          }) as never,
       ),
   });
 
@@ -418,11 +441,20 @@ export const makeRoutineWorld = () => {
           dispatched.push(command as never);
           return { sequence: dispatched.length, storedEvents: [] } as never;
         }),
-      restartContinuationPending: (run) => Effect.succeed(restartHolds.has(run.id)),
       awaitRestartContinuation: (run) => {
         const hold = restartHolds.get(run.id);
         return hold === undefined ? Effect.void : Effect.promise(() => hold.done);
       },
+    }),
+    projections,
+    Layer.mock(EffectOutbox.EffectOutboxV2)({
+      get: (effectId) =>
+        Effect.sync(() =>
+          restartHolds.has(RunId.make(effectId.replace("effect:restart-continuation:", "")))
+            ? Option.some({ status: "pending" } as never)
+            : Option.none(),
+        ),
+      enqueue: () => Effect.void,
     }),
     Layer.mock(SecretRequests.SecretRequests)({}),
   );
@@ -457,6 +489,28 @@ export const makeRoutineWorld = () => {
     addThread,
     finishRun,
     startReportRun,
+    failContinuationStart: (
+      threadId: ThreadId,
+      source: FakeRun,
+      failure: { readonly class: string; readonly message: string },
+    ) => {
+      const failed = startReportRun(threadId, { kind: "system" });
+      failed.restartContinuationOfRunId = source.id;
+      failed.startedAt = null;
+      finishRun(threadId, "failed", null);
+      turnItems.set(threadId, [
+        {
+          type: "error",
+          status: "failed",
+          id: `error:${failed.id}`,
+          runId: failed.id,
+          ordinal: 1,
+          updatedAt: DateTime.makeUnsafe(clock++),
+          failure,
+        } as never,
+      ]);
+      return failed;
+    },
     /** A restart's continuation of this run stays pending until `release` (started or declined). */
     holdRestart: (runId: RunId) => {
       let release = () => {};

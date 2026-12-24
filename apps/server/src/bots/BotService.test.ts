@@ -27,6 +27,7 @@ import {
   ProjectId,
   RunId,
   ThreadId,
+  type WorkflowRun,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -36,6 +37,7 @@ import { restartContinuations } from "../nuko/restartContinuation.testkit.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
+import * as Workflows from "../workflows/Workflows.ts";
 import * as BotService from "./BotService.ts";
 import { botLayer, makeOrchestration, model, provideBots } from "./BotTestkit.ts";
 import { beforeEach } from "vite-plus/test";
@@ -430,10 +432,10 @@ it.effect.each([
     1,
   ],
   [
-    "failed checks while the worker runs",
+    "failed checks with a queued wake while the worker runs",
     "#506: checks failed, new comments",
     "running-with-wake",
-    1,
+    0,
   ],
 ] as const)(
   "pull request news wakes the Bot unless the watched worker has an active or queued wake handling it: %s",
@@ -814,6 +816,62 @@ it.effect("the reactor delivers the end when the delegated task's turn item comp
         assert.include(orchestration.sent[0]!.text, "turn completed.");
       }).pipe(Effect.provide(reactorLayer)),
     );
+  }).pipe(provideBots(orchestration));
+});
+
+it.effect("a workflow that ended while the server was down wakes its Bot once", () => {
+  const orchestration = makeOrchestration();
+  const leader = orchestration.addThread("thread:bot-workflow-restart", { botConfig: bot });
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    const watch = { workflowRunId: "run:release", reason: "launched" } as const;
+    const ended: WorkflowRun = {
+      runId: watch.workflowRunId,
+      workflow: "release",
+      version: 1,
+      title: "Release",
+      status: "completed",
+      detail: null,
+      result: null,
+      pauses: 0,
+      retired: false,
+      resumesAt: null,
+      parentRunId: null,
+      parentStep: null,
+      startedAt: "2026-11-20T00:00:00.000Z",
+      updatedAt: "2026-11-20T00:00:00.000Z",
+      endedAt: "2026-11-20T00:00:00.000Z",
+    };
+    const restart = Effect.gen(function* () {
+      yield* (yield* BotWake.BotWakeReactor).start();
+      yield* TestClock.adjust(0);
+    }).pipe(
+      Effect.provide(
+        BotWake.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              orchestration.layer,
+              MilestoneHub.layer,
+              Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+              Layer.mock(Workflows.Workflows)({
+                get: () => Effect.succeed({ run: ended, steps: [], references: [], questions: [] }),
+              }),
+            ),
+          ),
+        ),
+      ),
+      Effect.scoped,
+    );
+    yield* bots.addWatch(leader.id, watch);
+    yield* restart;
+    assert.deepStrictEqual(
+      orchestration.sent.map(({ commandId }) => commandId),
+      [`bot-wake:workflow.run_ended:run:release:${leader.id}`],
+    );
+    yield* bots.addWatch(leader.id, watch);
+    yield* restart;
+    assert.lengthOf(orchestration.sent, 1);
+    assert.deepStrictEqual(yield* bots.watches(leader.id), []);
   }).pipe(provideBots(orchestration));
 });
 

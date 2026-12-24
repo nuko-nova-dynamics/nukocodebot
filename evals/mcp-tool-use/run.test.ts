@@ -891,6 +891,24 @@ it("leaves errored samples out of pass rates and lists them in the summary", () 
   assert.include(summary, "input 30");
 });
 
+// nuko: Codex agents have a cost, and cache writes their own price.
+it.each([
+  { model: "claude-opus-5-5" as const, cost: "$29.20" },
+  { model: "gpt-6.3-astra" as const, cost: "$58.40" },
+])("prices a million of each kind of $model token at $cost", ({ model, cost }) => {
+  const row = {
+    id: "A",
+    kind: "bad" as const,
+    pattern: "device",
+    role: "top",
+    pass: true,
+    usage: { input: 1e6, output: 1e6, cacheWrite: 1e6, cacheRead: 1e6 },
+    shellUsage: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 },
+  };
+  const summary = summarize([row], { header: "run", shellModel: "claude-haiku-5-5", model });
+  assert.include(summary, `- Estimated cost ${cost}, ${cost}0 per sample.`);
+});
+
 it.effect("fleet case worlds survive decoding and reach the product-backed runner", () =>
   Effect.gen(function* () {
     const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });

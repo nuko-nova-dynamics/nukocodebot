@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as BotService from "../../bots/BotService.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as BotChatCas from "../botChatCas.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
@@ -75,7 +76,7 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
   OpenWork.layer.pipe(
     Layer.provideMerge(
       decorateBots(bots).pipe(
-        Layer.provideMerge(RoutineService.layer),
+        Layer.provideMerge(RoutineService.layer.pipe(Layer.provide(EffectOutbox.layer))),
         Layer.provideMerge(NukoQuestions.layer),
         Layer.provideMerge(
           Layer.mergeAll(Rsi.daemon, loopDaemon, pagingCheckDaemon).pipe(
