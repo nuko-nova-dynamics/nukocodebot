@@ -2916,6 +2916,18 @@ export const layer = Layer.effect(
       (effect) => sql.withTransaction(effect).pipe(Effect.mapError(dedupeError)),
     );
 
+    // nuko: one step, so a stop in between cannot leave a refused event to run later.
+    const refuseDelivery = (deliveryId: string, reason: string) =>
+      sql
+        .withTransaction(
+          markDeliveryFailed(deliveryId, reason).pipe(
+            Effect.andThen(releaseFailedDelivery(deliveryId)),
+          ),
+        )
+        .pipe(
+          Effect.mapError((cause) => (isScheduledTaskError(cause) ? cause : dedupeError(cause))),
+        );
+
     const runWebhookDelivery = Effect.fn("ScheduledTaskService.runWebhookDelivery")(function* (
       task: ScheduledTask,
       deliveryId: string,
@@ -2931,16 +2943,14 @@ export const layer = Layer.effect(
         Effect.flatMap(({ dispatchFailed }) =>
           dispatchFailed
             ? runOutcome("failed").pipe(
-                Effect.andThen(markDeliveryFailed(deliveryId, "The run failed to start.")),
-                Effect.andThen(releaseFailedDelivery(deliveryId)),
+                Effect.andThen(refuseDelivery(deliveryId, "The run failed to start.")),
               )
             : runOutcome("started"),
         ),
         Effect.catchTags({
           WebhookDeliverySkipped: (skipped) =>
             runOutcome("skipped").pipe(
-              Effect.andThen(markDeliveryFailed(deliveryId, skipped.reason)),
-              Effect.andThen(releaseFailedDelivery(deliveryId)),
+              Effect.andThen(refuseDelivery(deliveryId, skipped.reason)),
             ),
         }),
         Effect.as(true),
