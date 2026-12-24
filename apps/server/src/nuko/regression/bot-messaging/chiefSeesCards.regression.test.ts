@@ -43,8 +43,8 @@ const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
       createsBots(asks),
       Story.when({
         ...createsChief,
-        build: (context, threadId) =>
-          createsChief.build(context, threadId).pipe(
+        build: (...input) =>
+          createsChief.build(...input).pipe(
             Effect.map((command) => ({
               ...command,
               botConfig: { enabled: true, chief: true, muteChildren: false },
@@ -117,7 +117,7 @@ const chiefAnswers = (cards: Cards, questionId: string) =>
     answeredBy: { botThreadId: chief, name: "Studio" },
   });
 const ownerAnswers = (cards: Cards, questionId: string) =>
-  cards.answer({ threadId: asks, questionId, answer: { option: 1 } });
+  cards.answer({ threadId: asks, questionId, answer: { option: 1 }, client: "web" });
 
 const noticeJoins = [
   postsCard,
