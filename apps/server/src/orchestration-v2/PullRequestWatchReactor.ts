@@ -907,6 +907,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       status: fingerprint?.status ?? null,
       remarks: fingerprint?.remarks ?? null,
     });
+    // nuko: a function of its own, so the news can be sorted before it is sent.
     const sendReport = (target: WatchTarget, report: PullRequestWatchReport) => {
       if (report.changes.length > 0) {
         const wake = {
