@@ -339,7 +339,11 @@ import {
   nukoLoadsAddedSkillFolders,
 } from "../nuko/botTools/resolve.ts"; // nuko:
 import { nukoBotMarkUnreadAfter } from "../nuko/botMarkUnread.ts"; // nuko:
-import { nukoContinuesOnAnotherModel } from "../nuko/backupContinuation.ts"; // nuko:
+import {
+  nukoContinuesOnAnotherModel,
+  nukoOnModel,
+  nukoStillOnBackup,
+} from "../nuko/backupContinuation.ts"; // nuko:
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -6400,6 +6404,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(mapDispatchError(command))
       : null;
     let providerSwitchPlan = null;
+    // nuko:
+    if (
+      command.type === "thread.model-selection.set" &&
+      command.nukoOnBackupSince !== undefined &&
+      !nukoStillOnBackup(thread, command.nukoOnBackupSince)
+    )
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The Bot's model was picked meanwhile, so it stays.",
+      });
     if (command.type === "thread.model-selection.set" || command.type === "provider.switch") {
       yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
@@ -7317,9 +7332,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.model-selection.set":
         case "provider.switch":
           return {
-            ...thread,
-            providerInstanceId: command.modelSelection.instanceId,
-            modelSelection: command.modelSelection,
+            ...nukoOnModel(thread, command.modelSelection), // nuko:
             updatedAt: now,
           };
       }
@@ -11148,9 +11161,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          ...projection.thread,
-          providerInstanceId: modelSelection.instanceId,
-          modelSelection,
+          ...nukoOnModel(projection.thread, modelSelection, command.nukoOntoBackup), // nuko:
           updatedAt: now,
         },
       });

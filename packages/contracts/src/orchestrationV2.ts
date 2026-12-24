@@ -68,6 +68,7 @@ import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { BotAvatarChoice, NukoLinkedBot, ThreadBotConfig } from "./bots.ts";
 import { NukoApprovalQuestionsUpdate, NukoBotChainUpdate } from "./nuko.ts"; // nuko:
+import { NukoOntoBackup } from "./nuko/backupModel.ts"; // nuko:
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import {
@@ -4025,6 +4026,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     modelSelection: ModelSelection,
+    nukoOnBackupSince: Schema.optional(Schema.String), // nuko: only if still on that backup
   }),
   Schema.Struct({
     type: Schema.Literal("provider-session.detach"),
@@ -4054,6 +4056,8 @@ export const OrchestrationV2Command = Schema.Union([
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString),
     /** nuko: ownership guard checked under the dispatch lock for Bot-owned thread reminders. */
     requireOwnerBotThreadId: Schema.optional(ThreadId),
+    /** nuko: only the server sets it: this moves the Bot onto its backup model. */
+    nukoOntoBackup: Schema.optional(NukoOntoBackup),
     /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
     nukoAutoBotReply: Schema.optional(Schema.Boolean),
     commandId: CommandId,
