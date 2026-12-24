@@ -1261,6 +1261,7 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
   saveDocumentId?: string,
   until?: string,
   occurredAt?: string,
+  timeoutMs = 30_000,
 ) {
   const documentId = saveDocumentId ?? (yield* hindsightDocumentId(bank, content));
   const parsedScope = parseScopedMemory(content);
@@ -1285,7 +1286,7 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
         },
       ],
     },
-    30_000,
+    timeoutMs,
   );
   if (!isRetainResponse(response) || response.bank_id !== bank) {
     return yield* new MemoryUnavailable();

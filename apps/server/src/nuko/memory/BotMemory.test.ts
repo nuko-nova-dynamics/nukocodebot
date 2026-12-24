@@ -1020,6 +1020,35 @@ it.effect("keeps saves while Hindsight is down, across a restart, and sends them
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("a save Hindsight is slow to take gets minutes in the queue, as the same document", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const settings = { hindsight: hindsight.config };
+    BotMemory.memoryEngines(settings);
+    yield* attachOutboxStore(yield* makeOutboxStore());
+    const memory = BotMemory.make(settings, () => Effect.succeed(bot), {
+      background: () => Effect.void,
+    });
+    hindsight.stalled.add("acme");
+    const saving = yield* Effect.forkChild(memory.remember(threadId, "Acme pays on the 5th."));
+    yield* Effect.promise(() => hindsight.stalledRequest);
+    yield* TestClock.adjust("30 seconds");
+    yield* Fiber.join(saving);
+    const requests = (count: number) =>
+      Effect.suspend(() =>
+        sentSaves(hindsight).length >= count ? Effect.void : Effect.fail("not yet"),
+      ).pipe(
+        Effect.retry({ times: 200, schedule: Schedule.spaced("20 millis") }),
+        TestClock.withLive,
+      );
+    yield* requests(2);
+    yield* TestClock.adjust("4 minutes");
+    const [first, queued, ...more] = sentSaves(hindsight);
+    expect(more).toEqual([]);
+    expect(queued!.document_id).toBe(first!.document_id);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a queued save that is undone or forgotten is never sent", () =>
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;

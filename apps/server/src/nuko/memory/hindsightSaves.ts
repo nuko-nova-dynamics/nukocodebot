@@ -19,6 +19,8 @@ const QueuedSave = Schema.Struct({
 });
 type QueuedSave = typeof QueuedSave.Type;
 
+const NO_BOT_WAITS_FOR_IT_MS = 300_000;
+
 const isUnreachable = Schema.is(MemoryServiceUnreachable);
 const cannotEverTakeIt = ({ cause }: MemoryUnavailable) =>
   isUnreachable(cause) && cause.refused === true;
@@ -33,7 +35,15 @@ const makeSaveQueue = (config: MemoryConfig) =>
     send: (bank: string, [save]: ReadonlyArray<QueuedSave>) =>
       save === undefined
         ? Effect.void
-        : retain(config, bank, save.content, save.document, save.until, save.at).pipe(
+        : retain(
+            config,
+            bank,
+            save.content,
+            save.document,
+            save.until,
+            save.at,
+            NO_BOT_WAITS_FOR_IT_MS,
+          ).pipe(
             Effect.andThen(
               Effect.sync(() =>
                 invalidateTurnRecallCache(save.bot, bank === config.shared ? "shared" : "own"),
