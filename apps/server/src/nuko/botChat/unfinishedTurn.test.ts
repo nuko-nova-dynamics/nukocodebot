@@ -315,6 +315,28 @@ describe("a Bot whose question is in a turn that another one continues", () => {
     ),
   );
 
+  it.effect("shows its owner no false notice while a restart resumes that turn", () =>
+    story(
+      "owner-and-question-resumed",
+      { continueThreadsAfterServerUpdate: true },
+      ownerStarts(asker, "Which day works for the opening?"),
+      ownerStarts(writer, "Book the hall"),
+      messagesBot(asker, writer, "Which day works?", SEND_NOW, true),
+      Story.call(Provider.steerTurn, { threadId: writer }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(writer, { status: "completed" })),
+      answers(asker, "I asked the studio."),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.advance("5 seconds"),
+      Story.turnStarts(writer),
+      later,
+      heard(),
+      Story.projection(writer, ({ turnItems }) =>
+        assert.isFalse(turnItems.some(({ title }) => title === "Not answered yet")),
+      ),
+    ),
+  );
+
   it.effect("hears that a restart cut the turn off when nothing resumes it", () =>
     story(
       "restart-resumes-nothing",

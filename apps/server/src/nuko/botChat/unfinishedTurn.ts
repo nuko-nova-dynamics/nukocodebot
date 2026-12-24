@@ -11,6 +11,7 @@ import {
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type { SqlClient } from "effect/sql/SqlClient";
 
 import type {
   OrchestrationEffectV2,
@@ -49,6 +50,12 @@ export const nukoLookAgain = (
       .writeWithEffects({ events: [], effects: [nukoBotReplyEffect(run, when)] })
       .pipe(Effect.asVoid),
 });
+
+export const nukoResumeIsDue = (sql: SqlClient, runId: RunId) =>
+  sql`
+    SELECT 1 FROM orchestration_v2_effect_outbox
+    WHERE effect_id = ${`effect:restart-continuation:${runId}`} AND status IN ('pending', 'running')
+  `.pipe(Effect.map((rows) => rows.length > 0));
 
 export const nukoEndedUnfinished = (run: OrchestrationV2Run) => {
   const takenBackFromTheQueue = run.startedAt === null && nukoContinues(run) === undefined;

@@ -1,5 +1,5 @@
 import { nukoWorkOfTask } from "../nuko/lostWork.ts"; // nuko:
-import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
+import { nukoContinuesRun, nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
@@ -1281,6 +1281,7 @@ function threadRun(
 ): OrchestratorMcpThreadRun {
   const executedModel = runExecutedModel(projection, run);
   return {
+    ...nukoContinuesRun(run), // nuko:
     runId: run.id,
     ordinal: run.ordinal,
     status: run.status,
