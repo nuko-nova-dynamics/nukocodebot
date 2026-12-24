@@ -7,25 +7,37 @@ import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { botKeyOf } from "~/nuko/layout/useNeedsYou";
 
 import { arrangeBotTeams } from "./botTeamRoster";
+import type { BotAsk } from "./NukoSpeakingBot";
 import { nukoSidebarBotTree } from "./sidebarBotTree.logic";
 import { useNukoSidebarLayout } from "./sidebarLayout";
 
-export function useBotList(bots: ReadonlyArray<EnvironmentThreadShell>) {
+const NOBODY_ASKS: ReadonlyMap<string, BotAsk> = new Map();
+
+export function useBotList(
+  bots: ReadonlyArray<EnvironmentThreadShell>,
+  asks: ReadonlyMap<string, BotAsk> = NOBODY_ASKS,
+) {
   const { layout, canEdit } = useNukoSidebarLayout();
-  const { lead, teams } = useNukoConversations()
+  const conversations = useNukoConversations();
+  const { lead, teams } = conversations
     ? arrangeBotTeams(bots, layout)
     : { lead: null, teams: null };
-  const arranged =
-    teams ??
+  const waiting = conversations ? [] : [...asks.values()].map((ask) => ask.first.bot);
+  const waitingKeys = new Set(waiting.map(botKeyOf));
+  const arrange = (listed: ReadonlyArray<EnvironmentThreadShell>) =>
     nukoArrangeRoster({
-      tree: nukoSidebarBotTree(bots),
+      tree: nukoSidebarBotTree(listed),
       layout,
       keyOf: botKeyOf,
       isPinned: isPinnedBot,
       sortPinned: sortPinnedThreadsByOrderKey,
     });
+  const whole = teams ?? arrange(bots);
+  const arranged =
+    waiting.length === 0 ? whole : arrange(bots.filter((bot) => !waitingKeys.has(botKeyOf(bot))));
+  const leading = lead === null ? waiting : [lead];
   const order = [
-    ...(lead === null ? [] : [botKeyOf(lead)]),
+    ...leading.map(botKeyOf),
     ...[
       ...arranged.pinned,
       ...arranged.sections.flatMap((section) => section.entries),
@@ -33,5 +45,5 @@ export function useBotList(bots: ReadonlyArray<EnvironmentThreadShell>) {
       ...arranged.hidden,
     ].map((entry) => entry.key),
   ];
-  return { canEdit, lead, teams, arranged, order };
+  return { canEdit, leading, teams, arranged, whole, order };
 }
