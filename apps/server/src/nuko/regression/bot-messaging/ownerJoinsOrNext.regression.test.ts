@@ -39,6 +39,7 @@ const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
   );
 
 const ownerSends = (text: string) => Story.when(Thread.send(bot, text, { deliveryIntent: "auto" }));
+const codex = (model: string) => ({ instanceId: ProviderInstanceId.make("codex"), model });
 const phoneSends = (text: string) =>
   Story.when(Thread.send(bot, text, { creationSource: "mobile" }));
 const ownerQueues = (text: string) => Story.when(Thread.queue(bot, text));
@@ -136,7 +137,7 @@ describe("what the owner sends to a busy Bot", () => {
       Story.when(
         Thread.send(bot, "And the poster?", {
           ...options,
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "other" },
+          modelSelection: codex("other"),
         }),
       ),
       after,
@@ -144,6 +145,29 @@ describe("what the owner sends to a busy Bot", () => {
       Story.turnStarts(bot, /And the poster/, { model: "other" }),
       assertDone("completed", "completed", "queued", "running"),
     ),
+  );
+
+  it.effect(
+    "#335 a message the phone sent late never undoes a model picked in the running turn",
+    () =>
+      story(
+        "late-after-a-new-pick",
+        ownerWorks,
+        later,
+        Story.when(Thread.steer(bot, "Take the other model", { modelSelection: codex("newest") })),
+        joins(/Take the other model/),
+        later,
+        Story.when(
+          Thread.send(bot, "And the poster?", {
+            creationSource: "mobile",
+            modelSelection: codex("test-model"),
+          }),
+        ),
+        Story.projection(bot, ({ thread, runs }) => {
+          assert.equal(thread.modelSelection.model, "newest");
+          assert.equal(runs.at(-1)?.status, "queued");
+        }),
+      ),
   );
 
   it.effect("#335 a schedule of the owner still waits for a turn that a Bot started", () =>

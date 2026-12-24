@@ -12,6 +12,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 type Dispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
 type Projection = Pick<OrchestrationV2ThreadProjection, "runs" | "messages" | "providerTurns">;
+type Thread = Pick<OrchestrationV2ThreadProjection, "thread">;
 
 export const nukoPhoneSendIsAuto = (command: Dispatch): Dispatch =>
   command.creationSource === "mobile" &&
@@ -67,7 +68,7 @@ export const nukoApprovalCountsIn = ({ runs, messages }: Projection, runId: stri
 };
 
 export const nukoOwnerMode = (
-  projection: Projection,
+  projection: Projection & Thread,
   message: Pick<Dispatch, "deliveryIntent" | "text" | "attachments" | "modelSelection"> &
     Parameters<typeof nukoIsOwnerMessage>[0] & { readonly messageId?: string },
   mode: Dispatch["dispatchMode"],
@@ -81,10 +82,12 @@ export const nukoOwnerMode = (
       ? mode
       : { type: "queue_after_active" };
   const mayBeOlderThanTheTurn = message.creationSource === "mobile";
+  const { modelSelection } = message;
+  const inUse = [projection.thread.modelSelection, active.modelSelection];
   if (
     mayBeOlderThanTheTurn &&
-    message.modelSelection !== undefined &&
-    !modelSelectionsEqual(message.modelSelection, active.modelSelection)
+    modelSelection !== undefined &&
+    !inUse.every((selection) => modelSelectionsEqual(modelSelection, selection))
   )
     return { type: "queue_after_active" };
   const opener = projection.messages.find(({ id }) => id === active.userMessageId);
