@@ -15,6 +15,7 @@ import {
   type NukoBotWorkerRequest,
   nukoBotTreeOf,
   nukoDismissMessageVisit,
+  nukoLinkedWorkerApprovalItems,
   nukoMachineToolsState,
   nukoNeedsYou,
   nukoQuestionsWaitingOn,
@@ -519,5 +520,99 @@ describe("nukoWorkerApprovalItems", () => {
     const person = rows([request("ada", "run-tests", createdAt, { kind: "mcp-elicitation" })]);
     expect(person.items).toHaveLength(1);
     expect(person.items[0]?.surfacedAt).toBe(Date.parse(createdAt));
+  });
+});
+
+describe("nukoLinkedWorkerApprovalItems", () => {
+  const mac = EnvironmentId.make("mac");
+  const release = ThreadId.make("release");
+  const askedAt = "2026-11-28T09:59:00.000Z";
+  const bot = (
+    state: "running" | "needsInput" | "ended" = "needsInput",
+  ): EnvironmentThreadShell => {
+    const ada = shell("ada", { bot: {} });
+    return {
+      ...ada,
+      botConfig: {
+        ...ada.botConfig!,
+        openWork: [
+          {
+            id: "work-1",
+            environmentId: mac,
+            machine: "the Mac",
+            threadId: release,
+            title: "Release",
+            state,
+            startedAt: askedAt,
+            changedAt: askedAt,
+          },
+        ],
+        approvalQuestions: [
+          {
+            environmentId: mac,
+            threadId: release,
+            requestId: RuntimeRequestId.make("asked"),
+            question: "Push to main? Yes / No",
+            askedAt,
+          },
+        ],
+      },
+    };
+  };
+  const worker = (requestId: string, createdAt = askedAt): EnvironmentThreadShell => {
+    const waiting = shell("release", {
+      environment: "mac",
+      approval: true,
+      requestedAt: createdAt,
+    });
+    return {
+      ...waiting,
+      source: {
+        ...waiting.source,
+        pendingRuntimeRequest: {
+          ...waiting.source.pendingRuntimeRequest!,
+          id: RuntimeRequestId.make(requestId),
+        },
+      },
+    };
+  };
+  const rows = (shells: ReadonlyArray<EnvironmentThreadShell>, now = NOW) =>
+    nukoLinkedWorkerApprovalItems(groupBots(shells), shells, now);
+  const asked = {
+    kind: "approval",
+    requestId: "asked",
+    question: "Push to main? Yes / No",
+    since: askedAt,
+    machine: "the Mac",
+  };
+
+  it("lists what the Bot asked about once, with or without a connection to the worker's machine", () => {
+    expect(rows([bot()]).items).toMatchObject([
+      { ...asked, worker: null, work: { thread: { environmentId: mac, threadId: release } } },
+    ]);
+    expect(rows([bot(), worker("asked")]).items).toMatchObject([
+      { ...asked, worker: { id: "release" } },
+    ]);
+    expect(rows([bot("ended")]).items).toEqual([]);
+  });
+
+  it("keeps it listed when the Bot has more open work than its shell carries", () => {
+    const ada = bot();
+    const { openWork: _dropped, ...config } = ada.botConfig!;
+    expect(rows([{ ...ada, botConfig: { ...config, openWorkHidden: 1 } }]).items).toMatchObject([
+      { kind: "approval", requestId: "asked", work: { thread: { threadId: release } } },
+    ]);
+    expect(rows([{ ...ada, botConfig: config }]).items).toEqual([]);
+  });
+
+  it("keeps it listed when the worker raises another approval, which waits for the Bot first", () => {
+    const shells = [bot(), worker("another")];
+    const waiting = rows(shells);
+    expect(waiting.items).toMatchObject([asked]);
+    expect(waiting.nextChangeAt).toBe(Date.parse(askedAt) + NUKO_BOT_APPROVAL_GRACE_MS);
+    expect(rows(shells, waiting.nextChangeAt!).items.map((item) => item.requestId)).toEqual([
+      "asked",
+      "another",
+    ]);
   });
 });

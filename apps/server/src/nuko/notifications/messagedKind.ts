@@ -50,7 +50,9 @@ export const nukoMessagedKind = (
           ? ("failedNight" as const)
           : null,
       messagedListOnly:
-        startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true ? (true as const) : null,
+        !ownerJoined && startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true
+          ? (true as const)
+          : null,
       messagedPriority:
         urgent && !isDreamWake
           ? ("urgent" as const)
@@ -130,13 +132,9 @@ const ownerOfUser = (
 ): NukoRunReplyOwner =>
   isBotChatReplyInput(message) ? "human" : isBotPeerMessage(message) ? "peer" : "other";
 
-const isEligibleAssistantTurnItem = (
+const isFinishedText = (
   item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>,
-): boolean =>
-  item.status === "completed" &&
-  item.streaming !== true &&
-  (item.phase === undefined || item.phase === "final_answer") &&
-  item.delivery !== "async";
+): boolean => item.status === "completed" && item.streaming !== true && item.delivery !== "async";
 
 const NUKO_TOOL_CALL_TYPES = [
   "dynamic_tool",
@@ -183,6 +181,7 @@ const plainText = (text: string) => text.replace(/\s+/gu, " ").trim();
 function nukoRunHumanRepliesFromTurnItems(
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
   options: NukoRunShown & {
+    readonly completed: boolean;
     readonly messageTextById?: ReadonlyMap<string, string> | undefined;
   },
 ): ReadonlyArray<ShownText> {
@@ -200,16 +199,20 @@ function nukoRunHumanRepliesFromTurnItems(
   const sent = new Set<string>();
   const shown: ShownText[] = [];
   let finalAnswer: ShownText | undefined;
+  let lastText: ShownText | undefined;
+  let workFollowsLastText = false;
+  let labelledFinalAnswer = false;
   for (const [index, item] of items.entries()) {
     if (index === joinedAt) finalAnswerOnly = false;
     if (item.type === "dynamic_tool" && item.status === "completed") {
       const text = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
       if (text !== undefined) sent.add(plainText(text));
     }
-    if (finalAnswerOnly && (NUKO_TOOL_CALL_TYPES as ReadonlyArray<string>).includes(item.type)) {
-      if (!labelled) finalAnswer = undefined;
+    if ((NUKO_TOOL_CALL_TYPES as ReadonlyArray<string>).includes(item.type)) {
+      workFollowsLastText = true;
+      if (finalAnswerOnly && !labelled) finalAnswer = undefined;
     }
-    if (item.type !== "assistant_message" || !isEligibleAssistantTurnItem(item)) continue;
+    if (item.type !== "assistant_message" || !isFinishedText(item)) continue;
     // A run he joined keeps its own text from before that to itself.
     if (index < joinedAt && !options.finalAnswerOnly) continue;
     const text =
@@ -222,14 +225,24 @@ function nukoRunHumanRepliesFromTurnItems(
       text,
       at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
     };
+    if (item.phase === "final_answer") labelledFinalAnswer = true;
     if (finalAnswerOnly) {
       if (!labelled || item.phase === "final_answer") finalAnswer = reply;
       continue;
     }
+    lastText = reply;
+    workFollowsLastText = false;
+    const answers =
+      item.phase === "final_answer" || (item.phase === undefined && !labelledFinalAnswer);
+    if (!answers) continue;
     shown.push(reply);
     finalAnswer = undefined;
   }
   if (finalAnswer !== undefined) shown.push(finalAnswer);
+  if (finalAnswerOnly || labelledFinalAnswer || lastText === undefined) return shown;
+  const lastTextIsProgress = sent.size > 0 && workFollowsLastText;
+  if (lastTextIsProgress) return [];
+  if (options.completed && shown.at(-1) !== lastText) shown.push(lastText);
   return shown;
 }
 
@@ -440,6 +453,7 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       ...chat,
       shows,
       joinedItemId,
+      completed: chat.chain[0]?.status === "completed",
       messageTextById,
     });
   }
