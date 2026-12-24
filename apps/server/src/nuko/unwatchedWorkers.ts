@@ -46,9 +46,18 @@ export const makeUnwatchedWorkers = (sql: SqlClient) => {
     ) {
       const [found] = yield* sql<{ readonly owes: number }>`
         SELECT owes_answer = 1 OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_messages
-          WHERE run_id = ${runId} AND role = 'user'
-            AND json_extract(payload_json, '$.senderThreadId') = ${botThreadId}
+          SELECT 1 FROM orchestration_v2_projection_messages AS message
+          JOIN orchestration_v2_projection_runs AS asked ON asked.run_id = message.run_id
+          JOIN orchestration_v2_projection_runs AS ended ON ended.run_id = ${runId}
+          WHERE message.thread_id = ${worker.threadId} AND message.role = 'user'
+            AND json_extract(message.payload_json, '$.senderThreadId') = ${botThreadId}
+            AND asked.ordinal <= ended.ordinal
+            AND asked.ordinal > COALESCE((
+              SELECT max(told.ordinal) FROM orchestration_v2_projection_runs AS told
+              JOIN nuko_bot_wakes AS wake
+                ON wake.wake_key = 'run:' || told.run_id || ':' || ${botThreadId}
+              WHERE told.thread_id = ${worker.threadId}
+            ), 0)
         ) AS owes
         FROM nuko_unwatched_workers WHERE ${row(botThreadId, worker)}
       `;

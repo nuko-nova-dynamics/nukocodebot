@@ -28,10 +28,12 @@ import {
   world,
 } from "../../openWork/OpenWorkService.testkit.ts";
 import { OPEN_WORK_THRESHOLDS } from "../../openWork/thresholds.ts";
+import { ensureBotWakeBatch, makeBotWakeBatch } from "../../botWakeBatch.ts";
 import { swapNukoOwner } from "../../owner.ts";
 import { makePullRequestWatchNews } from "../../pullRequestWatchNews.ts";
 import { holdPassUntilAllFinished } from "../../pullRequestWatchHold.ts";
 import { TEST_OWNER } from "../../testOwner.ts";
+import { makeUnwatchedWorkers } from "../../unwatchedWorkers.ts";
 import { LATER_NOTICE_WAIT_MS, noticeForLater, nukoLaterNotices } from "../../wakeNews.ts";
 import { TS } from "../../workerReplies.testkit.ts";
 
@@ -56,13 +58,13 @@ const addThread = (id: ThreadId, payload: object) =>
       )
     `,
   );
-const addRun = (id: string, threadId: ThreadId, status: string, payload: object = {}) =>
+const addRun = (id: string, threadId: ThreadId, status: string, ordinal = 1) =>
   Effect.flatMap(
     SqlClient.SqlClient,
     (sql) => sql`
       INSERT INTO orchestration_v2_projection_runs (
         run_id, thread_id, ordinal, provider, status, requested_at, payload_json
-      ) VALUES (${id}, ${threadId}, 1, 'claudeAgent', ${status}, ${TS}, ${JSON.stringify(payload)})
+      ) VALUES (${id}, ${threadId}, ${ordinal}, 'claudeAgent', ${status}, ${TS}, '{}')
     `,
   );
 const addMerge = (threadId: ThreadId, id: string, repository: string) =>
@@ -256,6 +258,35 @@ it.effect("#190 a watch the Bot took off comes back for the answer to its messag
     assert.lengthOf(orchestration.sent, 4);
   }).pipe(provideBots(orchestration));
 });
+
+// Regression for #190
+it.effect("#190 an answer the Bot asked for wakes it, also when a follow-up turn gives it", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureBotWakeBatch(sql);
+    const unwatched = makeUnwatchedWorkers(sql);
+    const batches = makeBotWakeBatch(sql);
+    const here = { environmentId: EnvironmentId.make("env:here"), threadId: worker };
+    const asks = (run: string) => sql`
+      INSERT INTO orchestration_v2_projection_messages (
+        message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json
+      ) VALUES (${`ask:${run}`}, ${worker}, ${run}, 'user', 0, ${TS}, ${TS},
+        ${JSON.stringify({ senderThreadId: leader })})
+    `;
+    const isIgnored = (run: string) => unwatched.ignores(leader, here, RunId.make(run));
+    const told = (run: string) => batches.told(leader, `run:${run}:${leader}`, 1, here);
+    yield* unwatched.unwatch(leader, here);
+    for (const ordinal of [1, 2, 3, 4]) yield* addRun(`r${ordinal}`, worker, "completed", ordinal);
+
+    yield* asks("r1");
+    assert.isFalse(yield* isIgnored("r2"));
+    yield* told("r2");
+    yield* asks("r4");
+    assert.isTrue(yield* isIgnored("r3"));
+    yield* told("r3");
+    assert.isFalse(yield* isIgnored("r4"));
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 // Regression for #190
 it.effect.each([
