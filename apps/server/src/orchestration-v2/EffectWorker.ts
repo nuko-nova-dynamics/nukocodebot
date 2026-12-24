@@ -145,6 +145,23 @@ export const layerExecutor: Layer.Layer<
     const settings = yield* ServerSettings.ServerSettingsService;
     const eventSink = yield* EventSink.EventSinkV2; // nuko:
     const idAllocator = yield* IdAllocator.IdAllocatorV2; // nuko:
+    // nuko: until this is recorded, a restart or the end of the turn sends the message again.
+    const confirmTaken = (effect: EffectOutbox.OrchestrationEffectV2, messageId: MessageId) =>
+      threads
+        .dispatch({
+          type: "message.delivery.confirm",
+          commandId: CommandId.make(`command:message-taken:${effect.id}`),
+          threadId: effect.threadId,
+          messageId,
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to record that the agent took a message", {
+              effectId: effect.id,
+              cause,
+            }),
+          ),
+        );
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -198,23 +215,6 @@ export const layerExecutor: Layer.Layer<
       if (endedAt != null && DateTime.toEpochMillis(endedAt) < stopRequestedAt)
         yield* providerSessions.stopDetachedCommands(threadId);
     });
-    // nuko: until this is recorded, a restart or the end of the turn sends the message again.
-    const confirmTaken = (effect: EffectOutbox.OrchestrationEffectV2, messageId: MessageId) =>
-      threads
-        .dispatch({
-          type: "message.delivery.confirm",
-          commandId: CommandId.make(`command:message-taken:${effect.id}`),
-          threadId: effect.threadId,
-          messageId,
-        })
-        .pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to record that the agent took a message", {
-              effectId: effect.id,
-              cause,
-            }),
-          ),
-        );
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
