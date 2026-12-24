@@ -547,6 +547,26 @@ describe("a report of background work", () => {
       ),
   );
 
+  it.effect("#316 the returning agent hears it with the first message after a command", () =>
+    story(
+      "returned-with-a-command",
+      ends,
+      moves,
+      ends,
+      reports,
+      collects,
+      ends,
+      later,
+      Story.when(Thread.send(bot, "/status", model("test-model"))),
+      Story.turnStarts(bot, /^\/status$/),
+      ends,
+      later,
+      Story.when(Thread.send(bot, "Back again")),
+      Story.turnStarts(bot, /another agent worked in this thread.*Back again/su),
+      assertRunsOn("test-model"),
+    ),
+  );
+
   it.effect("#316 goes to the session that did the work, not to a fresh one", () =>
     story(
       "fresh-session",

@@ -2140,7 +2140,9 @@ export const layer: Layer.Layer<
           ({ nukoHolder }) => nukoHolder?.providerThreadId === run.providerThreadId,
         ); // nuko:
       const turnContext = [
-        nukoCollectedReport ? nukoOtherAgentNote((yield* fullTurnRecords).runs, run) : "", // nuko:
+        nukoCollectedReport
+          ? nukoOtherAgentNote((yield* fullTurnRecords).runs, run, compactionMessageIds())
+          : "", // nuko:
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

@@ -50,12 +50,16 @@ export const nukoNextRun = (
 export const nukoOtherAgentNote = (
   runs: ReadonlyArray<OrchestrationV2Run>,
   run: OrchestrationV2Run,
+  commandMessageIds: ReadonlySet<string>,
 ) => {
   if (run.nukoHolder !== undefined) return "";
   const own = runs.filter(({ providerThreadId }) => providerThreadId === run.providerThreadId);
   const reports = own.filter(({ nukoHolder, startedAt }) => nukoHolder && startedAt !== null);
   const lastRead = latestExecutedRun(
-    own.filter(({ status, nukoHolder }) => status === "completed" && nukoHolder === undefined),
+    own.filter(
+      ({ status, nukoHolder, userMessageId }) =>
+        status === "completed" && nukoHolder === undefined && !commandMessageIds.has(userMessageId),
+    ),
   );
   const missed = runs.some(
     (other) =>
