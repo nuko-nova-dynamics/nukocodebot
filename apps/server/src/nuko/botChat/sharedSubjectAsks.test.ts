@@ -371,12 +371,12 @@ it.effect("a second card for a pull request is refused under any name the Bot gi
     const first = cardOf(yield* ask(nukoBotAskAction({ ...asksToMerge, subject: pull })));
     yield* answerOn(chat, acme, first);
 
-    for (const subject of ["pr-12-merge", "pr:12", "#12", "12"]) {
+    for (const subject of ["pr-12-merge", "pr:12", "#12", "#12-merge", "12"]) {
       const byNumber = yield* Effect.flip(ask(nukoBotAskAction({ ...asksToMerge, subject })));
       assert.include(byNumber.message, "pull request 12 without its repository");
     }
     for (const again of [
-      { question: `Confirm the merge of ${pull}?`, options, subject: "booth-page-go" },
+      { question: `Confirm the merge of ${pull}?`, options, subject: "whatsapp-booth-go" },
       { question: "Confirm the merge of acme/site#12?", options },
       { question: "Confirm it?", options, subject: `merge ${pull}` },
     ]) {
@@ -560,13 +560,15 @@ it.effect("Bots on two machines asking at the same moment keep the first card", 
     });
     /** The port as it was when this Bot looked first, before the other machine saved its card. */
     const lookedTooEarly = (port: NukoAskSourcePort): NukoAskSourcePort => {
-      let looks = 0;
+      const looked = new Set<string>();
       return {
         ...port,
         findSubject: (botThreadId, key, only) =>
-          looks++ === 0
-            ? Effect.succeed({ cards: [], reached: [home, laptop] })
-            : port.findSubject!(botThreadId, key, only),
+          looked.has(key)
+            ? port.findSubject!(botThreadId, key, only)
+            : Effect.sync(() => looked.add(key)).pipe(
+                Effect.as({ cards: [], reached: [home, laptop] }),
+              ),
       };
     };
 

@@ -495,13 +495,15 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     about.key === undefined || draft !== undefined
       ? undefined
       : nukoNextQuestionKey(about.key, input.question);
-  const askedAsNextQuestion = Effect.fnUntraced(
-    function* (key: string) {
-      const { card, remote } = chat.value.subjects;
-      return (yield* card(key)) !== null || (yield* remote(key)).length > 0;
-    },
-    Effect.mapError((error) => failure(error.message)),
-  );
+  const askedAsNextQuestion = (key: string) =>
+    chat.value.subjects.card(key).pipe(
+      Effect.mapError((error) => failure(error.message)),
+      Effect.flatMap((here) =>
+        here === null
+          ? Effect.map(cardThere(key), (there) => there !== undefined)
+          : Effect.succeed(true),
+      ),
+    );
   const isNextQuestion =
     about.key !== undefined &&
     nextKey !== undefined &&

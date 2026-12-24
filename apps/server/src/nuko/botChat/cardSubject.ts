@@ -5,8 +5,8 @@ import { nukoClip } from "./clip.ts";
 const PULL_REQUEST =
   /(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9-]+\/[\w.-]+)\/pull\/(\d+)|(?<![\w/.-])([a-z0-9-]+\/[\w.-]+)#(\d+)/giu;
 const NUMBER_WITHOUT_REPOSITORY =
-  /^(?:(?:.*[\s_-])?(?:pr|pull[\s_-]?request)[\s_:#-]*(\d+)(?!\d)|#?(\d{1,6})$)/iu;
-const MESSAGE_ID = /^thr_|whatsapp|@|^[0-9a-f]{16,}$/iu;
+  /^(?:(?:(?:.*[\s_-])?(?:pr|pull[\s_-]?request)[\s_:#-]*|#)(\d+)(?!\d)|(\d{1,6})$)/iu;
+const MESSAGE_ID = /^thr_|^whatsapp:|whatsapp[\s_-]\d{4}-\d\d-\d\d|@|^[0-9a-f]{16,}$/iu;
 const GITHUB_KEY = /^subject:github\.com\/[^#]+#\d+$/u;
 
 const pullRequestsIn = (texts: ReadonlyArray<string>) =>
