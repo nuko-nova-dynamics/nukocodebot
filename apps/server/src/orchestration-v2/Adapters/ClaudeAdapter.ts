@@ -4082,7 +4082,11 @@ function claudeRetainedBudget(entries: ReadonlyArray<object>) {
 const makeClaudeAttachmentBudget = (used?: { pagesUsed: number; bytesUsed: number }) => ({
   committed: { pages: used?.pagesUsed ?? 0, bytes: used?.bytesUsed ?? 0 },
   pending: { pages: 0, bytes: 0 },
-  compacting: null as { pages: number; bytes: number } | null,
+  compacting: null as {
+    pages: number;
+    bytes: number;
+    readonly nukoSent?: ReadonlyArray<string>;
+  } | null,
   get remainingPages() {
     return CLAUDE_ATTACHMENT_MAX_PAGES - this.committed.pages - this.pending.pages;
   },
@@ -14060,17 +14064,24 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   Effect.orElseSucceed(() => undefined),
                 );
             const cut = nukoSafetyCut(transcript?.entries);
-            for (const id of cut === undefined
-              ? safety.sent.keys()
-              : [...unread, ...cut.removedIds])
-              safety.sent.get(id)?.refund();
-            yield* persistAttachmentBudget(live.nativeThreadId);
             // nuko: Claude Code puts a compaction's kept messages back whenever it loads the session.
             const { emptiedCompaction } = cut ?? {};
-            if (emptiedCompaction !== undefined && transcript !== undefined)
-              yield* rewriteTranscript(transcript.path, (line) =>
+            const gone =
+              emptiedCompaction === undefined ||
+              transcript === undefined ||
+              (yield* rewriteTranscript(transcript.path, (line) =>
                 nukoWithoutKeptMessages(line, emptiedCompaction),
-              ).pipe(Effect.ignoreCause({ log: true }));
+              ).pipe(
+                Effect.as(true),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Could not take removed messages out of a compaction.", {
+                    cause,
+                  }).pipe(Effect.as(false)),
+                ),
+              ));
+            const removedIds = gone ? (cut?.removedIds ?? safety.sent.keys()) : [];
+            for (const id of [...unread, ...removedIds]) safety.sent.get(id)?.refund();
+            yield* persistAttachmentBudget(live.nativeThreadId);
             if (cut === undefined) {
               const at = safety.startedAt;
               safety.end = { at, leaves: at === undefined ? "history" : undefined };
@@ -15098,7 +15109,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const budget = pdfBudgets.get(context.nativeThreadId);
               // Offers made while compaction runs are outside the history it
               // removes. Pending reservations must survive its boundary too.
-              if (budget !== undefined) budget.compacting = { ...budget.committed };
+              if (budget !== undefined)
+                budget.compacting = {
+                  ...budget.committed,
+                  nukoSent: [...context.nukoSafety.sent.keys()], // nuko:
+                };
               context.compaction = compaction;
               yield* emitProviderEvent({
                 type: "turn_item.updated",
@@ -15120,7 +15135,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 const compacted = budget.compacting ?? { ...budget.committed };
                 budget.committed.pages -= compacted.pages;
                 budget.committed.bytes -= compacted.bytes;
-                context.nukoSafety.sent.clear(); // nuko: compacted away, so nothing to give back
+                // nuko: compacted away, so a safety stop has nothing to give back for these.
+                for (const id of budget.compacting?.nukoSent ?? [...context.nukoSafety.sent.keys()])
+                  context.nukoSafety.sent.delete(id);
               }
               budget.compacting = null;
               yield* persistAttachmentBudget(context.nativeThreadId);

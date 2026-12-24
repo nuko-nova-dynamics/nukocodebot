@@ -5880,7 +5880,11 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     returned("result", "call"),
   ];
   const messageSent = [said("one"), answered("a", {}), attached("tip"), said("two")];
-  const makeSafetyHarness = (query: FakeClaudeQueryOptions = {}, exited?: Effect.Effect<void>) =>
+  const makeSafetyHarness = (
+    query: FakeClaudeQueryOptions = {},
+    exited?: Effect.Effect<void>,
+    files: Partial<FileSystem.FileSystem> = {},
+  ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const environment = yield* savedClaudeHome();
@@ -5888,6 +5892,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       const sessionIds = [NATIVE_SESSION, "22222222-2222-4222-8222-222222222222"];
       const h = yield* makeClaudeHarness({
         environment,
+        fileSystem: { ...fileSystem, ...files },
         modelSelection: chosen,
         nukoQueryRunner: (runner) => ({
           ...runner,
@@ -6073,40 +6078,53 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("nuko: keeps text removed at a compaction out of the session for good", () =>
-    Effect.gen(function* () {
-      const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness();
-      const fileSystem = yield* FileSystem.FileSystem;
-      yield* send("Send the note.");
-      const compactMetadata = {
+  it.effect.each([
+    { rewrite: "works", metadata: { trigger: "auto" } },
+    {
+      rewrite: "fails",
+      metadata: {
         trigger: "auto",
         preservedMessages: { anchorUuid: "summary", uuids: ["call", "result"] },
-      };
-      yield* stop(
-        [
-          ...stepTaken,
-          { ...boundary, compactMetadata },
-          said("summary", { isCompactSummary: true }),
-        ],
-        step,
-      );
-      yield* nextPrompt;
-      const reopened = h.claude.latestOptions();
-      assert.equal(reopened?.resumeSessionAt, "summary");
-      const home = String(reopened?.env?.CLAUDE_CONFIG_DIR);
-      const saved = yield* fileSystem.readFileString(
-        `${home}/projects/-workspace/${NATIVE_SESSION}.jsonl`,
-      );
-      const rows = saved
-        .trimEnd()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      assert.deepEqual(rows.find(({ uuid }) => uuid === "boundary").compactMetadata, {
-        trigger: "auto",
-      });
-      assert.lengthOf(rows, 6 + refusal().length);
-      assert.equal((yield* reply()).status, "completed");
-    }).pipe(Effect.provide(layerAdapterTest)),
+      },
+    },
+  ])(
+    "nuko: text removed at a compaction stays out of the session when its rewrite $rewrite",
+    ({ rewrite, metadata }) =>
+      Effect.gen(function* () {
+        const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness(
+          {},
+          undefined,
+          rewrite === "works" ? {} : { rename: () => Effect.die(new Error("disk full")) },
+        );
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* send("Send the note.");
+        const compactMetadata = {
+          trigger: "auto",
+          preservedMessages: { anchorUuid: "summary", uuids: ["call", "result"] },
+        };
+        yield* stop(
+          [
+            ...stepTaken,
+            { ...boundary, compactMetadata },
+            said("summary", { isCompactSummary: true }),
+          ],
+          step,
+        );
+        yield* nextPrompt;
+        const reopened = h.claude.latestOptions();
+        assert.equal(reopened?.resumeSessionAt, "summary");
+        const home = String(reopened?.env?.CLAUDE_CONFIG_DIR);
+        const saved = yield* fileSystem.readFileString(
+          `${home}/projects/-workspace/${NATIVE_SESSION}.jsonl`,
+        );
+        const rows = saved
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        assert.deepEqual(rows.find(({ uuid }) => uuid === "boundary").compactMetadata, metadata);
+        assert.lengthOf(rows, 6 + refusal().length);
+        assert.equal((yield* reply()).status, "completed");
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("nuko: a refusal in a cancelled wake does not stop the next one", () =>
