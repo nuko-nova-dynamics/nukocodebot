@@ -322,7 +322,7 @@ export const nukoSafetyLines = {
 };
 
 export function nukoContinueText(
-  cut: NukoSafetyCut,
+  cut: Pick<NukoSafetyCut, "after" | "tools" | "droppedMessage">,
   background: boolean,
   endedBackgroundWork: boolean,
   earlier: RemovedSteps | undefined,

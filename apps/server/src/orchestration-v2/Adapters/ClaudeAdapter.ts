@@ -21,7 +21,7 @@ import {
   nukoIsSafetyStopResult,
   nukoModelSwitch,
   nukoSafetyCut,
-  nukoWithoutKeptMessages,
+  nukoWithoutKeptMessages, // nuko:
   nukoSafetyLines,
   nukoSafetyThreadFields,
   nukoStayOnChosenModel,
@@ -6499,7 +6499,7 @@ interface ActiveClaudeTurnContext {
     leaves?: NukoSafetyEnd["leaves"];
     removed?: Parameters<typeof nukoAddRemoved>[1];
     reopening?: Deferred.Deferred<void>;
-    readonly sent: Map<string, { readonly refund: () => void }>;
+    readonly sent: Map<string, { readonly refund: () => void }>; // nuko:
   };
   promptEcho: "pending" | "confirmed";
   // MCP app notes this turn's prompt carries, recorded as delivered only if the turn completes.
@@ -14034,7 +14034,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const endsWork = yield* liveProcessRunsBackgroundWork(live);
           yield* nukoDetach(live, "active");
           // Left pending, an unread steer runs as the next turn.
-          const unread = [...context.pendingSteers.keys()];
+          const unread = [...context.pendingSteers.keys()]; // nuko:
           for (const [, { messageId }] of context.pendingSteers)
             yield* nukoDropPendingSteerCommit(turn.threadId, messageId);
           context.pendingSteers.clear();
@@ -14065,7 +14065,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : [...unread, ...cut.removedIds])
               safety.sent.get(id)?.refund();
             yield* persistAttachmentBudget(live.nativeThreadId);
-            // Claude Code puts a compaction's kept messages back whenever it loads the session.
+            // nuko: Claude Code puts a compaction's kept messages back whenever it loads the session.
             const { emptiedCompaction } = cut ?? {};
             if (emptiedCompaction !== undefined && transcript !== undefined)
               yield* rewriteTranscript(transcript.path, (line) =>
