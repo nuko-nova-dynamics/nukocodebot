@@ -80,7 +80,7 @@ it.effect(
 );
 
 // Regression for 56cec76402
-it.effect.each(["stops", "settles"] as const)(
+it.effect.each(["stops", "stops and goes on in", "settles"] as const)(
   "56cec76402 a command that outlived a restart ends for good when a person %s its thread",
   (action) =>
     restarts(({ ownScopes, first, again }) =>
@@ -91,13 +91,14 @@ it.effect.each(["stops", "settles"] as const)(
         );
         yield* again((server) =>
           Effect.gen(function* () {
-            yield* action === "stops"
-              ? server.stop(workerId)
-              : server.dispatch({
+            yield* action === "settles"
+              ? server.dispatch({
                   type: "thread.settle",
                   commandId: server.commandId(),
                   threadId: workerId,
-                });
+                })
+              : server.stop(workerId);
+            if (action === "stops and goes on in") yield* server.goOn(workerId);
             const before = yield* server.messagesTo(workerId);
             yield* server.checkKeptCommands;
             yield* server.checkKeptCommands;

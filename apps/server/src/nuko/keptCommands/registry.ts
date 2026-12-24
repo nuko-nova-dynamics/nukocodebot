@@ -36,6 +36,24 @@ export const isKeptCommand = (taskId: string) =>
 export const hasKeptCommand = (threadId: ThreadId) =>
   keptCommands.running().some((kept) => kept.threadId === threadId);
 
+const ENDS_A_THREADS_WORK = new Set([
+  "run.interrupt",
+  "thread.stop",
+  "thread.background-work.settle",
+  "thread.settle",
+  "thread.archive",
+  "thread.delete",
+]);
+
+export const nukoStopKeptCommands = (command: {
+  readonly type: string;
+  readonly threadId?: ThreadId;
+}) => {
+  if (!ENDS_A_THREADS_WORK.has(command.type)) return;
+  for (const kept of keptCommands.running())
+    if (kept.threadId === command.threadId) keptCommands.add({ ...kept, stopping: true });
+};
+
 export const startedKeptCommand = (
   item: Pick<OrchestrationV2TurnItem, "id" | "type" | "nativeItemRef">,
   { task }: Pick<KeptCommand, "task">,

@@ -1,4 +1,4 @@
-import { hasKeptCommand } from "../nuko/keptCommands/registry.ts"; // nuko:
+import { hasKeptCommand, nukoStopKeptCommands } from "../nuko/keptCommands/registry.ts"; // nuko:
 import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot, type NukoBotGroupMeta, type NukoBotTurn } from "@t3tools/contracts"; // nuko:
@@ -21966,7 +21966,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // committed move must drop the launch failure of the workspace it left.
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
     const [command] = args;
-    const dispatch = dispatchCommandWithReceipt(...args);
+    const dispatch = dispatchCommandWithReceipt(...args).pipe(
+      Effect.tap(() => Effect.sync(() => nukoStopKeptCommands(command))), // nuko:
+    );
     if (command.type !== "thread.stop" && command.type !== "thread.workspace.move") return dispatch;
     return dispatch.pipe(
       Effect.tap((result) => {

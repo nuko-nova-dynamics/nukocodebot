@@ -848,8 +848,10 @@ export const make = Effect.gen(function* () {
   const isMovedCommand = (unit: string) => unit.startsWith(`t3code-${MOVED_COMMAND}-`);
 
   const movedCommandRuns = Effect.fn("agentScope.movedCommandRuns")(function* (unit: string) {
+    if (!isMovedCommand(unit)) return false;
     const scope = yield* systemd;
-    if (scope === undefined || !isMovedCommand(unit)) return false;
+    // Without an answer from systemd it counts as running, and the next check asks again.
+    if (scope === undefined) return true;
     const state = yield* readScope(scope.systemctl, unit);
     return (
       state === undefined ||

@@ -287,10 +287,8 @@ const make = Effect.gen(function* () {
   const checkOne = Effect.fnUntraced(
     function* (kept: KeptCommand) {
       if (kept.stopping === true || (yield* wasStopped(kept))) {
-        if (kept.stopping !== true) {
-          yield* setState(kept.unit, "stopping");
-          keptCommands.add({ ...kept, stopping: true });
-        }
+        yield* setState(kept.unit, "stopping");
+        keptCommands.add({ ...kept, stopping: true });
         yield* agentScope.stopMovedCommand?.(kept.unit) ?? Effect.void;
         if (!(yield* stillRuns(kept.unit))) yield* close({ ...kept, stopping: true });
         return;

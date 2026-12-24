@@ -470,6 +470,23 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
     dispatch,
     commandId,
     plannedStop: keptCommands.moveOut,
+    goOn: (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        yield* dispatch({
+          type: "message.dispatch",
+          commandId: commandId(),
+          threadId,
+          messageId: MessageId.make("message:lost-work-go-on"),
+          text: "Do something else",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        yield* after(threadId, "provider-thread.updated", turns.get(threadId)!.runCommands([]));
+        yield* after(threadId, "run.updated", turns.get(threadId)!.finish);
+      }),
     checkKeptCommands: keptCommands.check.pipe(Effect.andThen(drain)),
     messagesTo: (threadId: ThreadId) =>
       projections
