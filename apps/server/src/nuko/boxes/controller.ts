@@ -224,7 +224,8 @@ const failAt = (step: string, detail: string) => Effect.fail(new BoxStepFailed({
 const isStepFailed = Schema.is(BoxStepFailed);
 
 const UNKNOWN_START = "unknown: ";
-const START_STEPS = new Set(["launch", "delegate"]);
+const asksBoxToStart = (row: Pick<BoxRow, "step" | "kind">) =>
+  row.kind !== "nested" && (row.step === "launch" || row.step === "delegate");
 const WORK_STEPS = new Set(["launch", "delegate", "attach", "attached", "running"]);
 
 export const askBoxToStart = <A, R>(ask: Effect.Effect<A, OrchestratorMcpFailure, R>) =>
@@ -449,7 +450,7 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
   });
 
   const unknownStart = (row: BoxRow) =>
-    `Nuko does not know yet whether the thread on box ${row.box_name} started: the box does not answer. The box is kept, Nuko looks again every half hour, and this thread is woken with the thread's link or the failure. Do not start the work again. Request ${row.id}.`;
+    `Nuko does not know yet whether the thread on box ${row.box_name} started: the box has not confirmed it. The box is kept, Nuko looks again every half hour, and this thread is woken with the thread's link or the failure. Do not start the work again. Request ${row.id}.`;
 
   const failureOf = (row: BoxRow) =>
     `Box ${row.kind === "launch" ? "launch" : "task"} failed at step "${row.step}": ${row.last_error ?? "no detail"}`;
@@ -535,7 +536,7 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     const settled =
       boxId === null || !WORK_STEPS.has(row.step) ? null : yield* settle(row.id, boxId, false);
     if (settled?._tag === "later") return;
-    const asked = START_STEPS.has(row.step) && row.kind !== "nested";
+    const asked = asksBoxToStart(row);
     const startedThread = asked ? launchedThread(settled?.threads ?? []) : undefined;
     if (startedThread !== undefined) {
       if (settled?._tag === "remove") yield* settled.reopen;
@@ -556,7 +557,6 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
             outcome: "unknown",
             text: unknownStart(row),
           });
-        yield* updateBox(sql, row.id, { last_error: `${UNKNOWN_START}${row.last_error}` });
         return;
       }
       if (!gone) {
@@ -586,7 +586,12 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     step: string,
     detail: string,
   ) {
-    const failed = { state: "failed", step, last_error: detail } as const;
+    const undecided = asksBoxToStart({ step, kind: row.kind });
+    const failed = {
+      state: "failed",
+      step,
+      last_error: undecided ? `${UNKNOWN_START}${detail}` : detail,
+    } as const;
     yield* updateBox(sql, row.id, failed);
     yield* cleanUpUnlessUnsaved({ ...row, ...failed }, false);
   });
