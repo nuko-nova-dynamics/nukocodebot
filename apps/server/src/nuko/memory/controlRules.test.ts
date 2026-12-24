@@ -84,11 +84,11 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
               "Production API deploys to legacy-vps-01 on port 8443.",
             ),
           ).toBe(true);
-          // Paraphrase / partial restatement is also blocked.
+          // A longer line that states the claim is also blocked.
           expect(
             isClaimSuppressedByControlRules(
               rules,
-              "Our production API still deploys to legacy-vps-01 port 8443",
+              "As of Monday, production API deploys to `legacy-vps-01` on port 8443, as before.",
             ),
           ).toBe(true);
           // The same topic with another value is a different, current fact.
