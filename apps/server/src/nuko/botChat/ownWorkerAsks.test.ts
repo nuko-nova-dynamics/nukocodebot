@@ -170,6 +170,63 @@ describe("a Bot's own worker that asked its Bot", () => {
     ),
   );
 
+  it.effect("hears nothing while the failed turn's background work still runs", () =>
+    Effect.gen(function* () {
+      const { threads, sent } = world({
+        messages: [fromBot(worker, { text: "Which hinge?", nukoOwnWorker: true })],
+        runs: [
+          { id: runId, status: "failed", userMessageId: ask, completedAt: DateTime.makeUnsafe(0) },
+        ],
+        background: [{ taskId: "task-build", kind: "command", awaited: true, runId }],
+      });
+      yield* reply(threads);
+      assert.lengthOf(sent, 0);
+    }),
+  );
+
+  it.effect("hears it although the closing text repeats an earlier send", () =>
+    story(
+      "own-worker-old-send-repeated",
+      {},
+      ownerStarts(bot, "Plan the opening"),
+      botSendsTo(doors, "Use brass."),
+      ownerStarts(doors, "Build the doors"),
+      messagesBot(doors, bot, "Which hinge do I take?", SEND_NOW),
+      Story.call(Provider.steerTurn, { threadId: bot }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
+      answers(doors, "I asked the studio."),
+      answers(bot, "Use brass."),
+      later,
+      heard(doors, none),
+    ),
+  );
+
+  it.effect("hears it once when the stopped turn is resumed and fails", () =>
+    story(
+      "own-worker-resumed-by-hand",
+      {},
+      asks,
+      Story.when(Thread.interrupt(bot, { holdQueue: true })),
+      Story.call(Provider.interruptTurn, { threadId: bot }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnInterrupted(bot)),
+      Story.turnStarts(doors, /its turn was stopped/),
+      answers(doors, "I wait."),
+      ownerStarts(doors, "Paint them too"),
+      answers(doors, "Painted."),
+      Story.when(Thread.continue(bot)),
+      later,
+      Story.projection(bot, ({ runs }) =>
+        assert.deepEqual(
+          runs.map(({ status }) => status),
+          ["interrupted", "failed"],
+        ),
+      ),
+      heard(doors, because("its turn was stopped")),
+    ),
+  );
+
   it.effect("gets no second line for what it writes because of the first", () =>
     story(
       "own-worker-no-loop",
@@ -210,6 +267,8 @@ describe("what counts as a worker's question", () => {
     "The build is green.\nShall I merge it? I wait.",
     "**Do I merge?**",
     "Quelle branche ?",
+    "The form says 'No reply needed'. Do I still send it?",
+    "Don't I deploy the workers' branch?",
     "どの枝ですか？教えてください",
   ])("asks: %s", (text) => Effect.map(told(text), (lines) => assert.strictEqual(lines, 1)));
 
@@ -220,6 +279,7 @@ describe("what counts as a worker's question", () => {
     "Output:\n> Continue?\nAll green.",
     "The page is https://example.com/build?id=3 and it works.",
     "Moved /tmp/out/a?b.txt to the archive.",
+    "The CLI printed 'Continue? [y/N]' and exited.",
     "The query is WHERE id = ? AND day = ? now.",
     "Shall I go on? No answer needed, I do.",
     "The doors are done.",
@@ -303,16 +363,20 @@ describe("a thread on a linked machine that asked a Bot", () => {
           }),
         ),
       );
-      return pushed.map(({ text, needsAnswer }) => [text, needsAnswer]);
+      return pushed.map(({ text, needsAnswer, requestId }) => [
+        text,
+        needsAnswer,
+        requestId.includes(ask),
+      ]);
     });
   const name = "SH Example Health has not answered your message";
   const failed = `${name}: its turn failed. Ask again if you still need the answer.`;
 
-  it.effect("hears that no answer came, marked as needing none when it is the Bot's worker", () =>
+  it.effect("hears that no answer came, as its Bot's worker once per question", () =>
     Effect.gen(function* () {
-      assert.deepEqual(yield* pushedFor({}, "completed", true), [[`${name}.`, false]]);
-      assert.deepEqual(yield* pushedFor({}, "failed", true), [[failed, false]]);
-      assert.deepEqual(yield* pushedFor({}, "failed", false), [[failed, undefined]]);
+      assert.deepEqual(yield* pushedFor({}, "completed", true), [[`${name}.`, false, true]]);
+      assert.deepEqual(yield* pushedFor({}, "failed", true), [[failed, false, true]]);
+      assert.deepEqual(yield* pushedFor({}, "failed", false), [[failed, undefined, false]]);
       assert.deepEqual(yield* pushedFor({ text: "The doors are done." }, "failed", true), []);
     }),
   );

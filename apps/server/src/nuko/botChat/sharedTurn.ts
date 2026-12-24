@@ -104,12 +104,13 @@ export const nukoAsksSomething = (selfId: ThreadId, message: Asking) =>
     message.nukoAskingRuns?.some(({ botThreadId }) => botThreadId === selfId) !== true);
 
 const QUOTED =
-  /(```|~~~)[\s\S]*?(?:\1|(?![\s\S]))|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|^[ \t]*>.*$/gmu;
+  /(```|~~~)[\s\S]*?(?:\1|(?![\s\S]))|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|‘[^’\n]*’|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])|^[ \t]*>.*$/gmu;
 const ENDS_A_QUESTION = /[^\s=,(?]\s?\?+(?=[\s!)\]*_]|$)|？/u;
 
-export const nukoAsksInItsOwnWords = (message: Asking) =>
-  message.nukoNeedsAnswer ??
-  (!NO_ANSWER.test(message.text) && ENDS_A_QUESTION.test(message.text.replace(QUOTED, "quoted")));
+export const nukoAsksInItsOwnWords = (message: Asking) => {
+  const ownWords = message.text.replace(QUOTED, "quoted");
+  return message.nukoNeedsAnswer ?? (!NO_ANSWER.test(ownWords) && ENDS_A_QUESTION.test(ownWords));
+};
 
 const SOMEONE_ELSE = "";
 

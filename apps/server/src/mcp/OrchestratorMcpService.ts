@@ -4541,7 +4541,8 @@ const make = Effect.gen(function* () {
         if (
           result.dispatch.replayed === true &&
           sent?.type === "message.updated" &&
-          sent.payload.text !== nukoAgentText(input.message) // nuko:
+          sent.payload.text !== nukoAgentText(input.message) && // nuko:
+          !(isAutoBotReply && input.needsAnswer === false) // nuko: one line per question, whatever the reason
         ) {
           return yield* failure(
             "invalid_request",
