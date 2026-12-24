@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { ensureUnwatchedWorkers } from "./unwatchedWorkers.ts";
+import { ensureLaterNotices } from "./wakeNews.ts";
 import { MANUAL_CONTINUATION_SOURCE } from "../orchestration-v2/manualContinuationLookup.ts";
 
 type MigrationRow = { readonly id: number; readonly name: string };
@@ -68,6 +70,8 @@ const THREAD_PARENT_INDEX = "nuko_projection_threads_parent_idx";
 const THREAD_GROUP_INDEX = "nuko_projection_threads_group_idx";
 const USER_DELIVERY_OUTBOX_TABLE = "nuko_user_delivery_outbox";
 const USER_DELIVERY_OUTBOX_INDEX = "nuko_user_delivery_outbox_pending_idx";
+const LATER_NOTICES_TABLE = "nuko_later_notices";
+const UNWATCHED_WORKERS_TABLE = "nuko_unwatched_workers";
 // Tables of removed Nuko features: two write-only audit tables, standing intents, proactive
 // proposals, and the condition waits that check-backs with `until` replaced.
 const REMOVED_TABLES = [
@@ -85,7 +89,8 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     SELECT name FROM sqlite_master
     WHERE name IN (
       ${MANUAL_CONTINUATION_INDEX}, ${THREAD_PARENT_INDEX}, ${THREAD_GROUP_INDEX},
-      ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX}
+      ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX},
+      ${LATER_NOTICES_TABLE}, ${UNWATCHED_WORKERS_TABLE}
     ) OR name IN ${sql.in(REMOVED_TABLES)}
   `;
   const names = new Set(present.map((row) => row.name));
@@ -95,6 +100,8 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     names.has(THREAD_GROUP_INDEX) &&
     names.has(USER_DELIVERY_OUTBOX_TABLE) &&
     names.has(USER_DELIVERY_OUTBOX_INDEX) &&
+    names.has(LATER_NOTICES_TABLE) &&
+    names.has(UNWATCHED_WORKERS_TABLE) &&
     REMOVED_TABLES.every((name) => !names.has(name))
   );
 });
@@ -146,6 +153,8 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
     ON nuko_user_delivery_outbox(next_retry_at)
     WHERE thread_delivered_at IS NULL OR push_delivered_at IS NULL
   `;
+  yield* ensureLaterNotices(sql);
+  yield* ensureUnwatchedWorkers(sql);
   // Dropping a table drops its indexes and any rows left in it.
   for (const table of REMOVED_TABLES) yield* sql`DROP TABLE IF EXISTS ${sql(table)}`;
 });

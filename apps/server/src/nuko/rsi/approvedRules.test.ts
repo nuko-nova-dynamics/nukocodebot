@@ -379,6 +379,59 @@ it.effect("a card is only about learned rules, and other changes are named for t
       assert.isTrue(yield* reportApprovedRules(sql, rules, START));
       const [wake] = yield* sql<{ readonly text: string }>`SELECT text FROM nuko_bot_wakes`;
       assert.include(wake!.text, 'Not for that card: "Raise the daily limit" (Site).');
+
+      yield* TestClock.setTime(START + 3_600_000);
+      yield* answer((yield* rsi.askAboutRules(CHIEF, [title])).questionId, 1);
+      assert.isFalse(yield* report(2));
+
+      yield* sql`DELETE FROM nuko_rsi_loop_checks`;
+      assert.isTrue(yield* report(2));
+      const text = yield* lastWake;
+      assert.include(text, 'Waiting in the panel: "Raise the daily limit" (Site).');
+      assert.include(text, "do not post a card about them yourself");
+      assert.notInclude(text, "ask_owner");
+    }),
+  ),
+);
+
+const report = Effect.fn("report")(function* (day: number) {
+  const rsi = yield* RsiService.RsiService;
+  const sql = yield* SqlClient.SqlClient;
+  return yield* reportApprovedRules(sql, yield* rsi.approvedRules(), START + day * 86_400_000);
+});
+const lastWake = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [wake] = yield* sql<{ readonly text: string }>`
+    SELECT text FROM nuko_bot_wakes ORDER BY rowid DESC LIMIT 1`;
+  return wake!.text;
+});
+
+it.effect("the chief hears of every rule that waits, however old it is, and once", () =>
+  run(
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      const sql = yield* SqlClient.SqlClient;
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const held = yield* idea("shop", "asked_again");
+      yield* idea("site", "stale_facts");
+      const approved = (yield* rsi.approvedRules())!;
+      const room = approved.filter(({ ideas }) => ideas[0]!.id !== held);
+      assert.isTrue(yield* reportApprovedRules(sql, room, START));
+      assert.notInclude(yield* lastWake, lessonFor("asked_again").title);
+
+      assert.isTrue(yield* report(1));
+      assert.include(yield* lastWake, lessonFor("asked_again").title);
+      assert.isFalse(yield* report(2));
+
+      yield* TestClock.setTime(START + 2 * 86_400_000);
+      const { questionId } = yield* rsi.askAboutRules(CHIEF, [lessonFor("asked_again").title]);
+      assert.isFalse(yield* report(3));
+      yield* chat.dismissQuestion({ threadId: CHIEF, questionId });
+      yield* rsi.reconcile();
+      assert.isTrue(yield* report(3));
+      assert.include(yield* lastWake, lessonFor("asked_again").title);
+      assert.include(yield* lastWake, lessonFor("stale_facts").title);
+      assert.isFalse(yield* report(4));
     }),
   ),
 );
@@ -401,6 +454,7 @@ it.effect("one card at a time, and none about a rule that just changed or an arc
       assert.isFalse(yield* reportApprovedRules(sql, null, START));
       yield* answer(questionId, 1);
       assert.lengthOf((yield* rsi.approvedRules())!, 1);
+      assert.isTrue(yield* report(1));
       yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}
         WHERE thread_id = ${idOf("site")}`;
       assert.lengthOf((yield* rsi.approvedRules())!, 0);

@@ -292,7 +292,7 @@ const harness = Effect.fn(function* (
       ),
   };
   return {
-    controller: makeBoxController(deps),
+    controller: yield* makeBoxController(deps),
     sql,
     wakes,
     forwarded,
@@ -1436,7 +1436,7 @@ it.effect("link failures are retried, then the box is deleted", () =>
     const instabox = fakeInstabox();
     const sql = yield* boxStore;
     let attempts = 0;
-    const controller = makeBoxController({
+    const controller = yield* makeBoxController({
       sql,
       instabox: instabox.client,
       ownerEnvironmentId: owner,
@@ -1560,8 +1560,8 @@ it.effect("a box deleted by hand stops counting toward the day's spend", () =>
     yield* sql`UPDATE nuko_boxes SET box_id = 'm_gone', state = 'ready' WHERE id = 'gone'`;
     yield* controller.launch(request());
     const row = yield* readBox(sql, "gone");
-    assert.equal(row?.state, "deleted");
     assert.isNotNull(row?.ended_at ?? null);
+    assert.equal(row?.state, "ready", "the lifetime closes its card, then marks it deleted");
     managedBoxes.clear();
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

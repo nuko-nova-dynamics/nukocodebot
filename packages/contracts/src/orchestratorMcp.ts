@@ -706,12 +706,15 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   ),
   ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
     description:
-      "Compare-and-swap precondition: send only if this messageId is still the latest message on the thread. Fails with code `newer_message` if a newer message arrived or no message matches.",
+      "Send only if this messageId is still the thread's latest, else fail with code `newer_message`.",
   }),
   /** nuko: marks automatic Bot reply forwarding so settled or Bot-owned targets refuse it under lock. */
   nukoAutoBotReply: Schema.optional(Schema.Boolean),
   includeOwnerMessage: Schema.optional(
     Schema.Boolean.annotate({ description: NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION }),
+  ), // nuko:
+  needsAnswer: Schema.optional(
+    Schema.Boolean.annotate({ description: "To a Bot: false if you need no answer." }),
   ), // nuko:
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });

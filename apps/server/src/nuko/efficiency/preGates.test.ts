@@ -38,7 +38,7 @@ import {
 } from "../morningBrief.ts";
 import { ensureOpenWorkTable, makeOpenWorkStore } from "../openWork/openWorkStore.ts";
 import { loadBriefMailExtractionCache, type SentMailThread } from "../promises/sentMail.ts";
-import { nukoCommentsForRunningWorker } from "../pullRequestCommentWakes.ts";
+import { nukoWorkerHandlesPullRequestNews } from "../workerPullRequestNews.ts";
 import { NukoGh } from "../pullRequests/github.ts";
 import { attentionSignature } from "../routines/checklist.ts";
 import {
@@ -1178,13 +1178,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
                   }) as never,
             ),
         };
-        assert.isTrue(yield* nukoCommentsForRunningWorker(prEvent, projections));
-        assert.isFalse(
-          yield* nukoCommentsForRunningWorker(
-            { ...prEvent, summary: "#77: checks failed, new comments" },
-            projections,
-          ),
-        );
+        assert.isTrue(yield* nukoWorkerHandlesPullRequestNews(prEvent, projections));
 
         // 3. GitHub watcher semantic digests suppress volatile issue churn and fire on semantic changes.
         const ghStart = {

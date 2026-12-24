@@ -27,10 +27,13 @@ export interface BoxLifetimeRow {
   /** The one card the owner gets for the box; never a second, whatever happens to this one. */
   readonly held_question_id: string | null;
   /**
-   * 1 while a delete its Bot's settle started stopped past its checkpoint with the owner's card
-   * open: each pass finishes it, across restarts, until it goes or the box is held again.
+   * 1 while the look its Bot's settle asked for is owed with the owner's card open: a delete that
+   * stopped halfway goes on, across restarts, until the box goes or is held again.
+   * `reopen` is 1 from before a delete closes the box to clients until its checkpoint takes over,
+   * or the box answered that it is open again: whatever stopped the delete, later passes open it.
    */
   readonly finishing: number;
+  readonly reopen: number;
   /** The owner said keep it: no automatic delete, the sweep included. */
   readonly kept_by_owner: number;
   readonly delete_reason: string | null;
@@ -85,6 +88,10 @@ export const ensureLifetimeTables = Effect.fn("Nuko.boxLifetimeTables")(function
   if (!columns.has("held_at")) yield* sql`ALTER TABLE nuko_box_lifetime ADD COLUMN held_at TEXT`;
   if (!columns.has("finishing"))
     yield* sql`ALTER TABLE nuko_box_lifetime ADD COLUMN finishing INTEGER NOT NULL DEFAULT 0`;
+  if (!columns.has("reopen")) {
+    yield* sql`ALTER TABLE nuko_box_lifetime ADD COLUMN reopen INTEGER NOT NULL DEFAULT 0`;
+    yield* sql`UPDATE nuko_box_lifetime SET reopen = 1 WHERE held_reason IS NOT NULL`;
+  }
   // A box with no ledger row gets one card for its life, across restarts.
   yield* sql`
       CREATE TABLE IF NOT EXISTS nuko_box_orphan_cards (
@@ -123,19 +130,9 @@ export const updateLifetime = (
   fields: LifetimeFields,
 ) =>
   readLifetime(sql, boxRowId).pipe(
-    Effect.flatMap((row) => {
-      const next = { ...row, ...fields };
-      return sql`
-        UPDATE nuko_box_lifetime SET watching = ${next.watching}, tail_read = ${next.tail_read},
-          last_read_at = ${next.last_read_at}, thread_updated_at = ${next.thread_updated_at},
-          turn_ended_at = ${next.turn_ended_at}, settled_at = ${next.settled_at},
-          last_pr_check_at = ${next.last_pr_check_at}, held_reason = ${next.held_reason},
-          held_at = ${next.held_at}, finishing = ${next.finishing}, held_question_id = ${next.held_question_id}, kept_by_owner = ${next.kept_by_owner},
-          delete_reason = ${next.delete_reason}, archive_path = ${next.archive_path},
-          final_cost_usd = ${next.final_cost_usd}, last_error = ${next.last_error}
-        WHERE box_row_id = ${boxRowId}
-      `;
-    }),
+    Effect.andThen(
+      sql`UPDATE nuko_box_lifetime SET ${sql.update(fields)} WHERE box_row_id = ${boxRowId}`,
+    ),
     Effect.asVoid,
   );
 
