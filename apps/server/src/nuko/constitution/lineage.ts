@@ -333,23 +333,18 @@ export const ownerMessageWithholdsMerge = (text: string): boolean =>
 const ASKS_TO_WAIT_RE =
   /\b(?:wait|hold|pause|stop|cancel|not\s+(?:yet|now|ready|until)|don't|do\s+not|never)\b/iu;
 
-const LIFTS_HOLD_RE =
-  /^\s*(?:(?:yes|ok(?:ay)?|please|now|you\s+can|go\s+ahead\s+and)[,\s]+)*(?:lift|drop|remove|release|end)\s+(?:(?:the|that|this|my)\s+)?hold\b/iu;
-const CONDITION_RE =
-  /\b(?:after|until|till|once|when|if|unless|before|only|as\s+soon\s+as|provided|later|not|\w+n't)\b/iu;
-
-const asksToWait = (sentence: string): boolean =>
-  ASKS_TO_WAIT_RE.test(
-    CONDITION_RE.test(sentence) ? sentence : sentence.replace(LIFTS_HOLD_RE, ""),
-  );
+const PLAIN_LIFT_RE =
+  /^(?:(?:yes|ok(?:ay)?|please|now|you\s+can|go\s+ahead\s+and)[,\s]+)*(?:lift|drop|remove|release|end)\s+(?:(?:the|that|this|my)\s+)?hold(?:,?\s+and\s+(?:merge|ship)\s+(?:it|this|them))?(?:\s+now)?[.!]*$/iu;
 
 export const ownerMessageRefuses = (text: string): boolean => {
   const { pickedOptions, replyText } = splitCardAnswer(text.trim());
-  const answer = [...pickedOptions, replyText].join("\n");
+  const answer = [...pickedOptions, replyText].join("\n").trim();
   return (
     ownerMessageWithholdsMerge(text) ||
     NEGATIVE_CHOICE_RE.test(answer) ||
-    answer.split(/(?<=[.!?])\s+|\n+/u).some(asksToWait)
+    answer
+      .split(/(?<=[.!?])\s+/u)
+      .some((sentence) => ASKS_TO_WAIT_RE.test(sentence) && !PLAIN_LIFT_RE.test(sentence))
   );
 };
 
