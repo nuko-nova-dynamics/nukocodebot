@@ -36,6 +36,7 @@ interface TestWindow {
   readonly closed: string[];
   readonly osEvents: Array<{ readonly gone: () => void; readonly failed: () => void }>;
   readonly presenter: NukoAlertPresenter<string>;
+  readonly claimed: Promise<void>;
   /** Presents the question alert for the Bot "bot", or another one. */
   readonly present: (alert?: { readonly tag: string; readonly refs: string[] }) => Promise<void>;
   /** Ends the window's document, its timers and its lock requests, as closing its tab does. */
@@ -92,9 +93,20 @@ function openScene() {
       webLocks: true,
       ...state,
     };
+    const firstClaim = Promise.withResolvers<void>();
+    const locks = {
+      query: () => view.navigator.locks.query(),
+      request: async (...args: Parameters<LockManager["request"]>) => {
+        try {
+          return await view.navigator.locks.request(...args);
+        } finally {
+          if (args[0] === NUKO_ALERT_CLAIMS_KEY) firstClaim.resolve();
+        }
+      },
+    } as LockManager;
     const presenter = createNukoAlertPresenter<string>({
       id: `window-${windows.length}`,
-      locks: windowState.webLocks ? view.navigator.locks : undefined,
+      locks: windowState.webLocks ? locks : undefined,
       claims: { indexedDB: () => view.indexedDB, name: database },
       channel: new view.BroadcastChannel(NUKO_ALERT_CLAIMS_KEY),
       focused: () => windowState.focused,
@@ -122,6 +134,7 @@ function openScene() {
       closed,
       osEvents,
       presenter,
+      claimed: firstClaim.promise,
       present: (alert = { tag: TAG, refs: ["bot"] }) =>
         presenter.present({
           ...alert,
@@ -274,6 +287,7 @@ describe("one alert across windows, with real cross-tab locks", () => {
     const focused = scene.open({ focused: true, inAppToasts: false });
     const background = scene.open();
     const presenting = Promise.all([focused.present(), background.present()]);
+    await focused.claimed;
     scene.passBackgroundDelay();
     await presenting;
     expect(focused.shown).toEqual(["chime"]);
@@ -299,6 +313,7 @@ describe("one alert across windows, with real cross-tab locks", () => {
     const focused = scene.open({ focused: true });
     const background = scene.open({ soundReady: false });
     const presenting = Promise.all([focused.present(), background.present()]);
+    await focused.claimed;
     scene.passBackgroundDelay();
     await presenting;
     expect(focused.shown).toEqual(["toast", "chime"]);
@@ -307,10 +322,9 @@ describe("one alert across windows, with real cross-tab locks", () => {
 
   it("no alert anywhere while a focused window shows the Bot", async () => {
     using scene = openScene();
-    const presenting = Promise.all([
-      scene.open({ focused: true, onScreen: true }).present(),
-      scene.open().present(),
-    ]);
+    const looking = scene.open({ focused: true, onScreen: true });
+    const presenting = Promise.all([looking.present(), scene.open().present()]);
+    await looking.claimed;
     scene.passBackgroundDelay();
     await presenting;
     expect(scene.shown()).toEqual([]);
@@ -386,6 +400,7 @@ describe("one alert across windows, with real cross-tab locks", () => {
     const looking = scene.open({ focused: true, onScreen: true }, () => drawing);
     const background = scene.open();
     const presenting = Promise.all([looking.present(), background.present()]);
+    await looking.claimed;
     scene.passBackgroundDelay();
     await presenting;
     expect(scene.shown()).toEqual([]);

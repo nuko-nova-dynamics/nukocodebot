@@ -1,3 +1,4 @@
+import { nukoWorkOfTask } from "../nuko/lostWork.ts"; // nuko:
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
@@ -19,6 +20,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  ORCHESTRATOR_MCP_BACKGROUND_WORK_NEXT, // nuko:
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
   type OrchestrationV2ForceStopThreadResult,
@@ -89,7 +91,10 @@ import {
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -3656,7 +3661,30 @@ const make = Effect.gen(function* () {
     }),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
-      return yield* readTask(scope, taskId, false, true);
+      const result = yield* readTask(scope, taskId, false, true);
+      if (result.childThreadId === null || result.workState !== "result_available") return result;
+      // nuko: a report can come before the commands it left running end, so the child is not done.
+      const child = yield* threadManagement
+        .getThreadShell(result.childThreadId)
+        .pipe(Effect.mapError(threadManagementFailure));
+      const { pendingBackgroundTasks: running = [] } = threadBackgroundWork({
+        pendingBackgroundTasks: (child?.pendingBackgroundTasks ?? []).filter(
+          (task) => !isPullRequestWatchTask(task),
+        ),
+      });
+      if (running.length === 0) return result;
+      const childRecords = yield* threadManagement
+        .getThreadRecords(result.childThreadId, ["runs", "messages"], { messageRoles: ["user"] })
+        .pipe(Effect.mapError(threadManagementFailure));
+      const ownWork = nukoWorkOfTask(childRecords, taskId, running);
+      if (ownWork.length === 0) return result;
+      return {
+        ...result,
+        status: "running" as const,
+        workState: "waiting_for_children" as const,
+        pendingBackgroundTasks: ownWork,
+        next: ORCHESTRATOR_MCP_BACKGROUND_WORK_NEXT,
+      };
     }),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
@@ -4466,6 +4494,7 @@ const make = Effect.gen(function* () {
               target.thread,
               {
                 includeOwnerMessage: input.includeOwnerMessage,
+                needsAnswer: input.needsAnswer,
                 inGroup: options?.nukoBotGroup !== undefined,
               },
             )), // nuko:

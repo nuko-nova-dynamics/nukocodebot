@@ -17,7 +17,13 @@ import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { nukoAnswersThisTurn, nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
+import {
+  nukoAnswersThisTurn,
+  nukoAsksQuestion,
+  nukoAsksSomething,
+  nukoContinues,
+  nukoTurnRunIds,
+} from "./botChat/sharedTurn.ts";
 import { NUKO_CARD_ANSWERED_PREFIX } from "./notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
 
@@ -155,6 +161,7 @@ export const makeNukoRunVisibility = (
       threadId: ThreadId,
       message: OrchestrationV2ConversationMessage,
       run?: OrchestrationV2Run,
+      alreadyWaiting: ReadonlyArray<NukoAskingRun> = [],
     ) {
       const outcome = message.notification?.outcome;
       const background =
@@ -177,20 +184,26 @@ export const makeNukoRunVisibility = (
         ? ("owner" as const)
         : highest(handedOn.map((source) => source.visibility));
       const closingTextGoesToSender = message.nukoAnswerBy === "reply";
+      const asks = nukoAsksSomething(threadId, message);
+      const told =
+        !asks || message.nukoAnswerBy === "tool"
+          ? { toldToSend: nukoAsksQuestion(message) ? ("question" as const) : ("other" as const) }
+          : {};
+      const someoneElseWaits =
+        alreadyWaiting.length > 0 || handedOn.some((source) => source.askingRuns.length > 0);
+      const senders =
+        asks || !someoneElseWaits
+          ? askingRuns
+              .filter((asking) => asking.botThreadId !== threadId)
+              .map((asking) => ({ ...asking, ...told }))
+          : [];
       return {
         visibility: closingTextGoesToSender ? "private" : visibility,
         ownerWaits: closingTextGoesToSender && visibility !== "private",
-        askingRuns: [
-          ...handedOn.flatMap((source) => source.askingRuns),
-          ...askingRuns.filter((asking) => asking.botThreadId !== threadId),
-        ],
+        askingRuns: [...handedOn.flatMap((source) => source.askingRuns), ...senders],
         mixedWork:
           handedOn.some((source) => source.mixedWork) ||
-          !sameAskers(
-            askingRuns.some((asking) => asking.botThreadId !== threadId)
-              ? [...handedOn, { askingRuns: askingRuns.filter((a) => a.botThreadId !== threadId) }]
-              : handedOn,
-          ),
+          !sameAskers(senders.length > 0 ? [...handedOn, { askingRuns: senders }] : handedOn),
       } satisfies Held;
     });
 
@@ -299,7 +312,7 @@ export const makeNukoRunVisibility = (
         if (message === undefined || message.id === run.userMessageId) return undefined;
         if (message.id.startsWith(NUKO_CARD_ANSWERED_PREFIX)) return undefined;
         if (nukoAnswersThisTurn(threadId, message, yield* turnOf(threadId, run))) return undefined;
-        brought = yield* broughtBy(threadId, message);
+        brought = yield* broughtBy(threadId, message, undefined, run.nukoAskingRuns);
       }
       const askingRuns = nukoUniqueAskingRuns([
         ...(run.nukoAskingRuns ?? []),

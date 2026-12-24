@@ -36,6 +36,7 @@ import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { noticeFate, noticeForLater } from "../wakeNews.ts";
 import { nukoBotTurnOrigin, nukoBotTurnReachesPerson } from "../botTurnNote.ts";
 import {
   holdsOfGrant,
@@ -45,7 +46,7 @@ import {
   mergeTaskGrants,
 } from "../constitution/lineage.ts";
 import { explainHolds as explainHoldsOf, type ShownHold } from "../constitution/mergeHold.ts";
-import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
+import { nukoDeriveBotTurnTaskGrant, nukoLaunchTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoLoadRunHumanReplies, nukoRunChat } from "../notifications/messagedKind.ts";
@@ -301,6 +302,7 @@ export class OpenWork extends Context.Service<
 >()("t3/nuko/openWork/OpenWorkService/OpenWork") {}
 
 const HOME = "";
+const OPEN_WORK_NOTICE = "open-work:";
 const SEEN_LIMIT = 5_000;
 /** nuko: how many of the Bot's newest runs a "has the owner heard since" check reads. */
 const HEARD_RUNS_READ = 100;
@@ -673,6 +675,7 @@ const make = Effect.gen(function* () {
             readonly unattested?: true | undefined;
           }
         | undefined;
+      readonly launched?: boolean;
     },
     kind: "assignment" | "followUp",
   ) {
@@ -719,12 +722,15 @@ const make = Effect.gen(function* () {
             derivedGrant = syncedBundle.payload.taskGrant;
           }
         }
+      } else if (input.launched === true && input.dispatchedBotTurn.unattested !== true) {
+        const issued = activeConstitutionStore().getVerifiedThreadBundle(input.threadId)?.payload;
+        if (issued?.rootBotThreadId === input.botThreadId) derivedGrant = issued.taskGrant;
       }
     } else {
-      derivedGrant = (yield* nukoDeriveBotTurnTaskGrant(input.botThreadId, {
-        callerRun,
-        threads,
-      }))?.grant;
+      derivedGrant =
+        input.launched === true
+          ? yield* nukoLaunchTaskGrant(input.botThreadId, { callerRun, threads })
+          : (yield* nukoDeriveBotTurnTaskGrant(input.botThreadId, { callerRun, threads }))?.grant;
     }
     const byOwner =
       origin === "owner" || derivedGrant !== undefined
@@ -849,6 +855,7 @@ const make = Effect.gen(function* () {
           runId: message.runId,
           title: target?.title ?? message.text.split("\n")[0] ?? "",
           machine: undefined,
+          launched: !nukoIsBot(target) && run?.ordinal === 1,
           ...(message.nukoBotTurn === undefined ? {} : { dispatchedBotTurn: message.nukoBotTurn }),
         },
         kind,
@@ -1122,7 +1129,9 @@ const make = Effect.gen(function* () {
   );
 
   const linkedOpened: OpenWork["Service"]["linkedOpened"] = ({ kind, ...input }) =>
-    openItem(input, kind).pipe(Effect.ignoreCause({ log: true }));
+    openItem({ ...input, launched: kind === "assignment" }, kind).pipe(
+      Effect.ignoreCause({ log: true }),
+    );
 
   const linkedRead: OpenWork["Service"]["linkedRead"] = Effect.fn("OpenWork.linkedRead")(
     function* (input) {
@@ -1356,6 +1365,21 @@ const make = Effect.gen(function* () {
       if (current?.state !== "ended" || current.round !== row.round) return false;
     }
     const title = nukoOpenWorkTitle(row.title) || "Open work";
+    const betweenBots =
+      kind === "unreported" &&
+      row.by_owner !== OPEN_WORK_BY_OWNER &&
+      row.environment_id === HOME &&
+      (yield* bots.isBot(ThreadId.make(row.thread_id)));
+    if (noticeFate({ known: false, canWait: betweenBots }) === "later") {
+      yield* noticeForLater(
+        sql,
+        ThreadId.make(row.bot_thread_id),
+        `${OPEN_WORK_NOTICE}${row.id}`,
+        text,
+      );
+      yield* store.markWoken(row.id, row.round, kind);
+      return true;
+    }
     const delivered = yield* bots.wakeLinkedLaunch({
       botThreadId: ThreadId.make(row.bot_thread_id),
       key: `nuko-open-work:${row.id}:${row.round}:${kind}`,
@@ -1418,6 +1442,13 @@ const make = Effect.gen(function* () {
     pendingActivity.clear();
     yield* reconcile;
     const now = yield* Clock.currentTimeMillis;
+    yield* sql`
+      DELETE FROM nuko_later_notices
+      WHERE told_run_id IS NULL AND subject LIKE ${`${OPEN_WORK_NOTICE}%`}
+        AND substr(subject, ${OPEN_WORK_NOTICE.length + 1}) NOT IN (
+          SELECT id FROM nuko_open_work WHERE state = 'ended'
+        )
+    `.pipe(Effect.ignoreCause({ log: true }));
     yield* store.expireLapsedTaskClaims().pipe(Effect.ignoreCause({ log: true }));
     const touched = new Set<string>();
     const liveness = new Map<string, "live" | "archived" | "gone">();

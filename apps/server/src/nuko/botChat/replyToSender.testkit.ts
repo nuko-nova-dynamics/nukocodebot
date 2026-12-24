@@ -75,6 +75,7 @@ export const world = (input: {
   readonly runs?: ReadonlyArray<Fake>;
   /** A send to this thread fails, as one can after committing. */
   readonly failFor?: ThreadId;
+  readonly failNoteAbout?: ThreadId;
   /** Reading this thread fails, as a busy database can. */
   readonly unreadable?: ThreadId;
   /** Background work the answering Bot's thread still runs. */
@@ -138,11 +139,17 @@ export const world = (input: {
         (threadId !== report
           ? {
               runs: [],
-              messages: sent.filter(
-                (send) =>
-                  send.threadId === threadId &&
-                  (filter.messageIds?.includes(send.messageId) ?? true),
-              ),
+              messages: sent
+                .filter(
+                  (send) =>
+                    send.threadId === threadId &&
+                    (filter.messageIds?.includes(send.messageId) ?? true),
+                )
+                .map((send) => ({
+                  createdAt: DateTime.makeUnsafe("2026-12-11T00:00:00.000Z"),
+                  ...send,
+                  id: send.messageId,
+                })),
             }
           : {
               runs: runs.filter((run) => filter.runIds?.includes(run.id as RunId) ?? true),
@@ -168,7 +175,12 @@ export const world = (input: {
       ),
     sendToThread: (send: Send) =>
       Effect.gen(function* () {
-        if (send.threadId === input.failFor)
+        if (
+          send.threadId === input.failFor ||
+          (send.threadId === report &&
+            input.failNoteAbout !== undefined &&
+            send.messageId.endsWith(`:${input.failNoteAbout}`))
+        )
           return yield* Effect.die("The send committed but its turn item was not found.");
         const limit = yield* DispatchModeLimit;
         // A mode-limited dispatch fails under the lock if the recipient's modes exceed the limit.

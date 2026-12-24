@@ -381,6 +381,11 @@ describe("a Bot's closing text", () => {
         for (const { threadId, text } of outgoing) {
           for (const token of turn.forOwner)
             assert.notInclude(text, token, `${seed}: the owner's part reached ${threadId}`);
+          assert.match(
+            text,
+            /answer to your message|What it wrote so far/u,
+            `${seed}: a bare note`,
+          );
           if (turn.shared)
             for (const token of [...turn.forAsker, wakeText])
               assert.notInclude(text, token, `${seed}: shared text reached ${threadId}`);
@@ -401,7 +406,9 @@ describe("a Bot's closing text", () => {
           assert.sameMembers(
             notes,
             [
-              ...(lone && turn.withheld ? [noteId(only!, working)] : []),
+              ...(lone && (turn.withheld || turn.expected.length === 0)
+                ? [noteId(only!, working)]
+                : []),
               ...owed.map((kind) => noteId(kind, working)),
               ...(turn.wakes
                 ? owed
@@ -443,7 +450,7 @@ describe("a Bot's closing text", () => {
       yield* reply(threads);
       const note = toldBot[0] as Send;
       assert.strictEqual(toldBot.length, 1);
-      assert.include(note.text, `t3_thread_send (threadId ${filmThread})`);
+      assert.include(note.text, `t3_thread_send (threadId ${filmThread},`);
       assert.notInclude(note.text, "Both done.");
       const noteRun = RunId.make("run-note");
       const started = { ...note, id: note.messageId, runId: noteRun, role: "user" };
@@ -591,8 +598,7 @@ describe("a Bot's closing text", () => {
         background: [{ taskId: "task-build", kind: "command", awaited: true }],
       });
       yield* reply(threads);
-      assert.strictEqual(sent.length, 1);
-      assert.notMatch(sent[0]!.text, /Private|rent/u);
+      assert.deepStrictEqual(sent, []);
       assert.strictEqual(toldBot.length, 1);
       assert.include(toldBot[0]!.text, "your text from the label for Alex Kim on did not go to it");
     }),
@@ -728,10 +734,10 @@ describe("a Bot's closing text", () => {
       const film = fromBot(filmThread);
       assert.include(yield* join([fromOwner], film), line);
       assert.include(yield* join([others.heartbeat], film), line);
-      assert.include(yield* join([fromBot(peer)], film), `(threadId "${filmThread}")`);
+      assert.include(yield* join([fromBot(peer)], film), `(threadId "${filmThread}",`);
       assert.include(
         yield* join([fromOwner], fromLinked(macThread, "Mac thread")),
-        `(threadId "${macThread}", environmentId "${mac}")`,
+        `(threadId "${macThread}", environmentId "${mac}",`,
       );
       assert.notInclude(yield* join([film], film), line);
       assert.include(yield* join([film, others.followUpInOlderChild], film), line);

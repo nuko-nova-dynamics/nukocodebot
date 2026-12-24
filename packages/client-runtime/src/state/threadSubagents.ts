@@ -13,6 +13,7 @@ import { copySorted } from "@t3tools/shared/Array";
 
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
+import { runsBackgroundWork } from "./models.ts"; // nuko:
 import {
   deriveWorkflowGroups,
   isActiveSubagentStatus,
@@ -327,6 +328,7 @@ export interface SubagentShellTimingSource {
   readonly latestRunStartedAt?: DateTime.Utc | null | undefined;
   readonly latestRunCompletedAt?: DateTime.Utc | null | undefined;
   readonly updatedAt?: DateTime.Utc | null | undefined;
+  readonly pendingBackgroundTasks?: OrchestrationV2ThreadShell["pendingBackgroundTasks"]; // nuko:
 }
 
 export function resolveShellReconciledSubagentTiming(
@@ -373,7 +375,12 @@ export function reconcileProjectedSubagentWithShell(
     dateTimeMillis(subagent.completedAt ?? subagent.updatedAt ?? subagent.startedAt),
     childShell,
   );
-  if (timing === null) return subagent;
+  if (timing === null || (timing.completedAt !== null && runsBackgroundWork(childShell))) {
+    // nuko: its report stays readable while the commands it left running go on.
+    return runsBackgroundWork(childShell)
+      ? { ...subagent, status: "running", completedAt: null }
+      : subagent;
+  }
   const { progress: _progress, ...rest } = subagent;
   return {
     ...rest,

@@ -24,6 +24,11 @@ export const fifteenMinutes = { type: "interval", everyMs: 15 * 60_000 } as cons
 
 export const fiveMinutes = 5 * 60_000;
 
+export const signInNeeded = {
+  class: "permission_error",
+  message: "Provider session requires sign-in.",
+};
+
 export const cheaper = { ...model, model: "gpt-5-mini" };
 
 export const run = <A, E>(
@@ -33,10 +38,11 @@ export const run = <A, E>(
     E,
     RoutineService.RoutineService | ScheduledTaskService.ScheduledTaskService | SqlClient.SqlClient
   >,
+  activated: Effect.Effect<void> = Effect.never,
 ) =>
   body.pipe(
     Effect.provide(world.layer),
-    Effect.provideService(ServerActivation, Effect.never),
+    Effect.provideService(ServerActivation, activated),
     Effect.provide(SqlitePersistence.layerMemory),
   );
 
@@ -56,7 +62,7 @@ export const routineOf = (id: ScheduledTaskId) =>
  * `how` says, and returns the status the server recorded for the cycle.
  */
 export const catchUpCycleAfterSkip = (
-  how: "continuation" | "cancelled work" | "continuation failed",
+  how: "continuation" | "cancelled work" | "continuation failed" | "continuation never started",
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -115,14 +121,24 @@ export const catchUpCycleAfterSkip = (
             runId: cut.id,
             outcome: "completed",
           });
-          const resumed = world.startReportRun(worker, { kind: "system" });
-          resumed.restartContinuationOfRunId = cut.id;
-          release();
-          yield* routines.reconcile();
-          const outcome = how === "continuation" ? "completed" : "failed";
-          // Its new verify loop is not listed on the thread yet when the continuation ends.
-          world.finishRun(worker, outcome, "The verify retry loop is running again.");
-          yield* routines.handleRunSettled({ threadId: worker, runId: resumed.id, outcome });
+          if (how === "continuation never started") {
+            const failed = world.failContinuationStart(worker, cut, signInNeeded);
+            release();
+            yield* routines.handleRunSettled({
+              threadId: worker,
+              runId: failed.id,
+              outcome: "failed",
+            });
+          } else {
+            const resumed = world.startReportRun(worker, { kind: "system" });
+            resumed.restartContinuationOfRunId = cut.id;
+            release();
+            yield* routines.reconcile();
+            const outcome = how === "continuation" ? "completed" : "failed";
+            // Its new verify loop is not listed on the thread yet when the continuation ends.
+            world.finishRun(worker, outcome, "The verify retry loop is running again.");
+            yield* routines.handleRunSettled({ threadId: worker, runId: resumed.id, outcome });
+          }
         }
         const last = decodeJson(yield* fs.readFileString(path.join(directory, "last.json"))) as {
           readonly cycle: string;
