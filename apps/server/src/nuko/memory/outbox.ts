@@ -576,5 +576,9 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     );
     return [...queued, ...sending];
   };
-  return Object.assign(enqueue, { stage, cancel, pending, attach });
+  const holdsWhatEarlierRunsLeft = Effect.fn("NukoMemory.outboxHoldsEarlier")(function* () {
+    if (store === undefined && shared !== undefined) yield* attach(shared);
+    return store !== undefined;
+  });
+  return Object.assign(enqueue, { stage, cancel, pending, attach, holdsWhatEarlierRunsLeft });
 }

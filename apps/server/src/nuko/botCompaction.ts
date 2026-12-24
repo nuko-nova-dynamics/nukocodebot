@@ -32,6 +32,8 @@ import {
   listActiveControlRules,
   loadActiveControlRulesReadOnly,
 } from "./memory/controlRules.ts";
+import { factWords } from "./memory/hygiene.ts";
+import { stripMemoryEnvelope } from "./memory/scope.ts";
 import { maskSecretsIn } from "./memory/secrets.ts";
 import { renderOwnerText } from "./owner.ts";
 import { ensurePromisesTable } from "./promises/store.ts";
@@ -1143,7 +1145,7 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
   if (forgetRules.length > 0) {
     const forgetCues = forgetRules
       .slice(0, 8)
-      .map((r) => (r.topicTokens.length > 0 ? r.topicTokens.slice(0, 4).join(" ") : r.id))
+      .map((r) => factWords(stripMemoryEnvelope(r.rawClaim)).slice(0, 4).join(" ") || r.id)
       .join("; ");
     sections.push(`Forgotten topics (do not re-surface): ${forgetCues}`);
   }

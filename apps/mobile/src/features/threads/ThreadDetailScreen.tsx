@@ -288,7 +288,6 @@ import {
 import { useNukoComposerQuote } from "../nuko/chat/nukoComposerQuote"; // nuko:
 import { NukoChatAsks } from "../nuko/chat/NukoChatAsks"; // nuko:
 import { useBotDeskShows } from "../nuko/chat/useBotDesk"; // nuko:
-import { useNukoLayout } from "../nuko/layout/nukoLayout"; // nuko:
 import { nukoFeedHoldsSentMessage } from "../nuko/chat/sentMessageId"; // nuko:
 import { threadOpens } from "../../state/threadOpens";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
@@ -1651,9 +1650,8 @@ function ThreadDetailBody(
       : (appAtomRegistry.get(
           environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
         )?.approvals ?? []);
-  // nuko: Bots first shows what a Bot needs inside the conversation.
-  const nukoAsksInChat =
-    useNukoLayout().layout === "conversations" && nukoIsBot(props.selectedThread, true);
+  // nuko: what a Bot needs shows inside the conversation.
+  const nukoAsksInChat = nukoIsBot(props.selectedThread, true);
   // nuko: the old places give way only while that one is on the screen.
   const nukoDeskShows = useBotDeskShows(
     scopeThreadRef(props.environmentId, props.selectedThread.id),
