@@ -104,6 +104,32 @@ describe("Glass accent text", () => {
   });
 });
 
+describe("Glass sidebar rows", () => {
+  const alphaOf = (color: string) => Number(/[/,]\s*([\d.]+)\)$/.exec(color)?.[1] ?? 1);
+
+  it("lets the pane show through the open thread's row", () => {
+    using _glass = useGlassTheme();
+    using host = mount(
+      `<div data-sidebar="sidebar"><div data-sidebar-row="a" class="bg-sidebar-row-active"></div></div>`,
+    );
+    const row = getComputedStyle(host.querySelector("[data-sidebar-row]")!).backgroundColor;
+    expect(alphaOf(row), row).toBeLessThan(0.2);
+  });
+
+  it("keeps a read thread's title stronger than stock, under an unread one", () => {
+    using _glass = useGlassTheme();
+    using host = mount(`
+      <div data-sidebar="sidebar"><div data-sidebar-row="a">
+        <span data-testid="read" class="text-sidebar-foreground/75"></span>
+        <span data-testid="unread" class="text-sidebar-foreground"></span>
+      </div></div>`);
+    const alpha = (id: string) =>
+      alphaOf(getComputedStyle(host.querySelector(`[data-testid="${id}"]`)!).color);
+    expect(alpha("read")).toBeCloseTo(0.9, 2);
+    expect(alpha("unread")).toBe(1);
+  });
+});
+
 describe("Glass under Reduce Transparency", () => {
   it("makes a thread error banner solid", async () => {
     using _glass = useGlassTheme();

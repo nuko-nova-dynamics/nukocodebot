@@ -108,26 +108,27 @@
     from var(--glass-d-sky-deep, #0b0412) l calc(c * var(--glass-frost-saturation)) h
   );
   --glass-sky-glow: oklch(
-    from var(--glass-d-sky-glow, #7e444c) l calc(c * var(--glass-frost-saturation)) h
+    from var(--glass-d-sky-glow, #662e37) l calc(c * var(--glass-frost-saturation)) h
   );
-  --glass-tint: var(--glass-d-tint, 24 18 31);
-  --glass-sidebar-alpha: var(--glass-d-sidebar-alpha, 0.38);
-  --glass-workspace-alpha: var(--glass-d-workspace-alpha, 0.38);
-  --glass-dense-alpha: var(--glass-d-dense-alpha, 0.58);
+  --glass-tint: var(--glass-d-tint, 12 8 16);
+  --glass-sidebar-alpha: var(--glass-d-sidebar-alpha, 0.43);
+  --glass-workspace-alpha: var(--glass-d-workspace-alpha, 0.56);
+  --glass-dense-alpha: var(--glass-d-dense-alpha, 0.7);
   --glass-vib-sky-1: var(--glass-d-vib-sky-1, #1d0331);
   --glass-vib-sky-2: var(--glass-d-vib-sky-2, #430053);
   --glass-vib-sky-3: var(--glass-d-vib-sky-3, #950035);
-  --glass-vib-sky-glow: var(--glass-d-vib-sky-glow, #a5003c);
-  --glass-vib-tint: var(--glass-d-vib-tint, 37 12 26);
-  --glass-vib-sidebar-alpha: var(--glass-d-vib-sidebar-alpha, 0.26);
-  --glass-vib-workspace-alpha: var(--glass-d-vib-workspace-alpha, 0.32);
-  --glass-vib-dense-alpha: var(--glass-d-vib-dense-alpha, 0.5);
+  --glass-vib-sky-glow: var(--glass-d-vib-sky-glow, #7f002d);
+  --glass-vib-tint: var(--glass-d-vib-tint, 14 2 8);
+  --glass-vib-sidebar-alpha: var(--glass-d-vib-sidebar-alpha, 0.4);
+  --glass-vib-workspace-alpha: var(--glass-d-vib-workspace-alpha, 0.5);
+  --glass-vib-dense-alpha: var(--glass-d-vib-dense-alpha, 0.62);
   --glass-wash: 50%;
-  --glass-sheen: rgb(255 255 255 / 7%);
-  --glass-rim-top: rgb(255 255 255 / 16%);
+  /* Matches SHEEN_ALPHA in glassPresets.ts. Edges stay low, so the text is the brightest thing. */
+  --glass-sheen: rgb(255 255 255 / 5%);
+  --glass-rim-top: rgb(255 255 255 / 10%);
   --glass-edge: rgb(255 255 255 / 9%);
-  --glass-edge-light: rgb(255 255 255 / 42%);
-  --glass-corner: rgb(255 255 255 / 8%);
+  --glass-edge-light: rgb(255 255 255 / 24%);
+  --glass-corner: rgb(255 255 255 / 4%);
   --glass-shadow: rgb(0 0 0 / 70%);
   /* At night the light sits low, on the horizon, under one lit cloud bank. */
   --glass-sky:
@@ -227,6 +228,33 @@
   --primary: var(--app-theme-accent);
 }
 
+/*
+ * Running work and other info states take the sage Glass already gives a working Bot
+ * (--nuko-working in conversations.css). Stock's blue is the one blue Glass would show.
+ */
+:root[data-nuko-glass] {
+  --info: #3f7d5c;
+  --info-foreground: #2c5f44;
+}
+
+:root.dark[data-nuko-glass] {
+  --info: #8fcfaa;
+  --info-foreground: #8fcfaa;
+}
+
+/*
+ * Stock dims a read thread's title to 75%. Glass keeps quiet text readable by brightening it, which
+ * left the project and machine labels brighter than the title between them. A read title still
+ * steps back from an unread one (and drops to regular weight), but stays above its labels.
+ */
+@layer utilities {
+  :root[data-nuko-glass]
+    [data-sidebar-row]:not(:hover, :focus-visible)
+    .text-sidebar-foreground\/75 {
+    color: color-mix(in srgb, var(--contrast-sidebar-foreground) 90%, transparent);
+  }
+}
+
 /* Translucency. Only here may a surface let the sky through. */
 @media not (prefers-reduced-transparency: reduce) {
   @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
@@ -260,11 +288,43 @@
     }
 
     :root.dark[data-nuko-glass] [data-sidebar="sidebar"] {
-      --sidebar-row-hover: rgb(255 255 255 / 6%);
+      /* Selected matches the row overlay paneOverlays measures in glassPresets.ts. */
+      --sidebar-row-hover: rgb(255 255 255 / 5%);
       --sidebar-row-active: rgb(255 255 255 / 9%);
-      --sidebar-row-selected: rgb(255 255 255 / 12%);
+      --sidebar-row-selected: rgb(255 255 255 / 9%);
       --sidebar-control-surface: rgb(255 255 255 / 7%);
       --sidebar-border: rgb(255 255 255 / 9%);
+    }
+
+    /*
+     * index.css resolves these from the row colors once, at the root, where the overrides above do
+     * not reach. The same formulas here make the rows glass instead of the solid theme color.
+     */
+    :root[data-nuko-glass] [data-sidebar="sidebar"] {
+      --contrast-sidebar-row-hover: color-mix(
+        in srgb,
+        color-mix(in srgb, var(--sidebar-row-hover) var(--appearance-contrast-base), transparent),
+        var(--sidebar-foreground) var(--appearance-contrast-border-boost)
+      );
+      --contrast-sidebar-row-active: color-mix(
+        in srgb,
+        color-mix(in srgb, var(--sidebar-row-active) var(--appearance-contrast-base), transparent),
+        var(--sidebar-foreground) var(--appearance-contrast-border-boost)
+      );
+      --contrast-sidebar-row-selected: color-mix(
+        in srgb,
+        color-mix(
+          in srgb,
+          var(--sidebar-row-selected) var(--appearance-contrast-base),
+          transparent
+        ),
+        var(--sidebar-foreground) var(--appearance-contrast-border-boost)
+      );
+      --contrast-sidebar-border: color-mix(
+        in srgb,
+        color-mix(in srgb, var(--sidebar-border) var(--appearance-contrast-base), transparent),
+        var(--sidebar-foreground) var(--appearance-contrast-border-boost)
+      );
     }
 
     /* The handles on the seam take the glass edge. */
@@ -413,6 +473,11 @@
       box-shadow: none;
     }
 
+    /* The composer lights its edge while it has the caret. */
+    :root[data-nuko-glass] [data-chat-composer-main-surface]:focus-within {
+      --glass-edge: color-mix(in srgb, var(--app-theme-text, #211a2b) 22%, transparent);
+    }
+
     /* Its panel moves, which would pin the sky to the card; it shows the window's top right. */
     :root[data-nuko-glass] [data-thread-details-card] {
       background-attachment: scroll;
@@ -468,7 +533,7 @@
     }
 
     :root.dark[data-nuko-glass][data-window-material="vibrancy"]:not([data-theme-id=""]) {
-      --glass-sheen: rgb(255 255 255 / 7%);
+      --glass-sheen: rgb(255 255 255 / 5%);
     }
   }
 }
