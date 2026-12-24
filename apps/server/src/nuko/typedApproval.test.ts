@@ -448,17 +448,22 @@ describe("the worker is on a linked machine", () => {
     },
   );
 
-  it.effect.each<{ readonly why: NukoAskSourceFailure }>([
-    { why: "unreachable" },
-    { why: "refused" },
-  ])("the chat says so and the question stays open when it is $why", ({ why }) =>
+  it.effect.each<{
+    readonly why: NukoAskSourceFailure;
+    readonly open: number;
+    readonly line: RegExp;
+  }>([
+    { why: "unreachable", open: 1, line: /may not have reached that worker/ },
+    { why: "refused", open: 1, line: /may not have reached that worker/ },
+    { why: "settled", open: 0, line: /had already ended, so it changed nothing/ },
+  ])("the chat says so when the answer is $why, with $open question open", ({ why, open, line }) =>
     story("typed-linked-lost")(
       ...askedAboutLinked,
       types("Yes", {}, () => Effect.fail(why)),
-      openQuestions(1),
+      openQuestions(open),
       Story.projection(bot, ({ messages }) =>
         assert.lengthOf(
-          messages.filter(({ text }) => /may not have reached that worker/.test(text)),
+          messages.filter(({ text }) => line.test(text)),
           1,
         ),
       ),

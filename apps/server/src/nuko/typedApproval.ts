@@ -74,20 +74,31 @@ const theOneOpenQuestion = Effect.fn("Nuko.theOneOpenQuestion")(function* (
   return somethingElseIsOpen.length > 0 ? undefined : asked;
 });
 
-const tellItDidNotArrive = Effect.fn("Nuko.tellTypedAnswerDidNotArrive")(function* (
+const tellItChangedNothing = Effect.fn("Nuko.tellTypedAnswerChangedNothing")(function* (
   message: Message,
   { threadId, environmentId }: NukoApprovalQuestion,
+  why: "not-taken" | "ended-before",
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const owner = ownerWords();
-  const summary = `Your "${message.text.trim()}" may not have reached the worker`;
+  const typed = `"${message.text.trim()}"`;
+  const [summary, what] =
+    why === "ended-before"
+      ? [
+          `Your ${typed} came after that approval had ended`,
+          `that approval had already ended, so it changed nothing.`,
+        ]
+      : [
+          `Your ${typed} may not have reached the worker`,
+          `it may not have reached that worker. If the approval still waits, ${owner.they} can answer it again.`,
+        ];
   const where = environmentId === undefined ? "" : `, environmentId ${environmentId}`;
   yield* nukoLeaveNotice(
     threads,
     message.threadId,
     `nuko-typed-approval-lost:${message.messageId}`,
     summary,
-    `${owner.name} typed "${message.text.trim()}" to answer the approval of worker ${threadId}${where}, and it may not have reached that worker. If the approval still waits, ${owner.they} can answer it again. Tell ${owner.them}.`,
+    `${owner.name} typed ${typed} to answer the approval of worker ${threadId}${where}, and ${what} Tell ${owner.them}.`,
   );
 });
 
@@ -114,13 +125,15 @@ const answerHere = Effect.fn("Nuko.typedAnswerHere")(function* <A, E, R>(
   );
   if (pressed._tag === "Failure") {
     if ((yield* nukoApprovalButton(threadId, requestId, decision)) !== "ended")
-      yield* tellItDidNotArrive(message, asked);
+      yield* tellItChangedNothing(message, asked, "not-taken");
     return;
   }
   yield* threads.awaitAnswerTaken(commandId).pipe(
     Effect.timeoutOption(DELIVERY_WATCH),
     Effect.flatMap((taken) =>
-      Option.getOrElse(taken, () => true) ? Effect.void : tellItDidNotArrive(message, asked),
+      Option.getOrElse(taken, () => true)
+        ? Effect.void
+        : tellItChangedNothing(message, asked, "not-taken"),
     ),
     Effect.ignoreCause({ log: true }),
     Effect.forkDetach,
@@ -154,7 +167,12 @@ const answerThere = Effect.fn("Nuko.typedAnswerThere")(function* (
       [asked],
       new Set(),
     );
-  else yield* tellItDidNotArrive(message, asked);
+  if (answered !== "answered")
+    yield* tellItChangedNothing(
+      message,
+      asked,
+      answered === "settled" ? "ended-before" : "not-taken",
+    );
 });
 
 export const nukoWithTypedApproval = <A, E, R>(
