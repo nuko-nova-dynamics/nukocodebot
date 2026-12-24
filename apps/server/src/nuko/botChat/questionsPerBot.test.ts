@@ -123,30 +123,27 @@ const slowMail = (sent: Array<string>): NukoDraftMailPort => ({
     ),
 });
 
-const slowPorts = {
-  "a machine that does not respond": { sources: laptop(() => true) },
-  "a slow email": { mail: slowMail([]) },
-};
-for (const [slow, ports] of Object.entries(slowPorts)) {
-  it.effect(`${slow} behind one Bot's card holds nothing of another Bot's`, () =>
-    Effect.gen(function* () {
-      const server = yield* serve(ports);
-      const unsent = yield* server.answered(web, "Move the domain?");
-      const stored = yield* server.chat.delivery.find(unsent);
-      yield* server.chat.delivery.move(stored!, ["delivered"], "failed");
-      const old = yield* server.card(web, "Old card?");
-      if ("sources" in ports) yield* server.answeredForLaptop(shop, "Turn it on?");
-      else yield* server.sentEmail(shop, "Send this to Dana?");
-      assert.deepStrictEqual(server.gotBy(shop), []);
-      yield* server.answered(web, "Deploy the fix?");
-      assert.include(server.gotBy(web), "Deploy the fix?");
-      yield* server.delivery.dismiss({ threadId: web, questionId: old });
-      const again = yield* server.delivery.retry({ threadId: web, questionId: unsent });
-      assert.strictEqual(again.delivery, "delivered");
-      assert.deepStrictEqual(server.gotBy(shop), []);
-    }).pipe(Effect.scoped, Effect.provide(chatLayer())),
-  );
-}
+it.effect.each([
+  { slow: "a machine that does not respond", ports: { sources: laptop(() => true) } },
+  { slow: "a slow email", ports: { mail: slowMail([]) } },
+])("$slow behind one Bot's card holds nothing of another Bot's", ({ ports }) =>
+  Effect.gen(function* () {
+    const server = yield* serve(ports);
+    const unsent = yield* server.answered(web, "Move the domain?");
+    const stored = yield* server.chat.delivery.find(unsent);
+    yield* server.chat.delivery.move(stored!, ["delivered"], "failed");
+    const old = yield* server.card(web, "Old card?");
+    if (ports.mail === undefined) yield* server.answeredForLaptop(shop, "Turn it on?");
+    else yield* server.sentEmail(shop, "Send this to Dana?");
+    assert.deepStrictEqual(server.gotBy(shop), []);
+    yield* server.answered(web, "Deploy the fix?");
+    assert.include(server.gotBy(web), "Deploy the fix?");
+    yield* server.delivery.dismiss({ threadId: web, questionId: old });
+    const again = yield* server.delivery.retry({ threadId: web, questionId: unsent });
+    assert.strictEqual(again.delivery, "delivered");
+    assert.deepStrictEqual(server.gotBy(shop), []);
+  }).pipe(Effect.scoped, Effect.provide(chatLayer())),
+);
 
 it.effect("a Bot gets its answers in the order they were given, also past a sleeping machine", () =>
   Effect.gen(function* () {

@@ -332,12 +332,8 @@ const cannotAnswer = () =>
   new NukoBotChatError({ message: "This Bot can no longer take answers." });
 
 /**
- * Delivers the owner's answers to question cards. Each look reads the card's row and the Bot's thread
- * and acts on what is stored, never on what a send returned, so a look after a restart continues
- * where the last one stopped. Each Bot has its own look, so none waits for another's machine or
- * email. One Bot has one look at a time: a second would take an email still on its way for one a
- * restart cut off. A Bot's answers go in the order given, so one not handed over holds the later
- * ones. See docs/internals/bots.md for when it looks.
+ * Delivers answers from what is stored, never from what a send returned, so a restart continues it.
+ * One look at a time per Bot: a second would take an email still being sent for one a restart cut off.
  */
 export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(function* (deps: Deps) {
   const { chat, projections, dispatch } = deps;
@@ -1294,7 +1290,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
     return yield* Effect.forever(
       lookPerBot.pipe(
-        Effect.flatMap(Effect.forEach((botLook) => Effect.forkScoped(botLook), { discard: true })),
+        Effect.flatMap((botLooks) =>
+          Effect.forEach(botLooks, (botLook) => Effect.forkScoped(botLook), { discard: true }),
+        ),
         Effect.andThen(Effect.sleep(LOOK_SPACING_MS)),
         Effect.andThen(Queue.take(looks).pipe(Effect.timeoutOption(SCAN_EVERY_MS))),
       ),
