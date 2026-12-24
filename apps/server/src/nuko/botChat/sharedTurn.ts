@@ -103,6 +103,14 @@ export const nukoAsksSomething = (selfId: ThreadId, message: Asking) =>
     !NO_ANSWER.test(message.text) &&
     message.nukoAskingRuns?.some(({ botThreadId }) => botThreadId === selfId) !== true);
 
+const QUOTED =
+  /(```|~~~)[\s\S]*?(?:\1|(?![\s\S]))|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|^[ \t]*>.*$/gmu;
+const ENDS_A_QUESTION = /[^\s=,(?]\s?\?+(?=[\s!)\]*_]|$)|？/u;
+
+export const nukoAsksInItsOwnWords = (message: Asking) =>
+  message.nukoNeedsAnswer ??
+  (!NO_ANSWER.test(message.text) && ENDS_A_QUESTION.test(message.text.replace(QUOTED, "quoted")));
+
 const SOMEONE_ELSE = "";
 
 type Written = Parameters<typeof nukoIsHandoff>[1] &
