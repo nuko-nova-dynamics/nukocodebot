@@ -14,16 +14,22 @@ export interface SaidAbout {
 const FULL_REFERENCE =
   /(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)[^\s)]*|(?<![\w./-])([\w.-]+\/[\w.-]+?)(?:#|\s+(?:PR|pull\s+request)\s*#?)(\d+)/giu;
 const NUMBER = /(?:\/pull\/|#|\b(?:PRs?|pull\s+requests?)\s*#?)(\d+)/giu;
-const REFERENCE = String.raw`(?:(?:https?://)?(?:www\.)?github\.com/\S+?/pull/\d+\S*|(?:[\w.-]+/[\w.-]+)?(?:\s*PR\s*)?#?\d+)`;
+const REFERENCE = String.raw`(?:(?:https?://)?(?:www\.)?github\.com/[\w.-]+/[\w.-]+/pull/\d+|(?:[\w.-]+/[\w.-]+(?:\s+PR)?\s*#?|PR\s*#?|#)\d+)`;
+const REFERENCES = String.raw`${REFERENCE}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)${REFERENCE})*`;
 const HOLDS_IT = new RegExp(
-  String.raw`^\s*(?:please\s+)?(?:hold|pause|park|skip|don't\s+merge|do\s+not\s+merge)\s+(?:off\s+on\s+)?(?:PR\s*)?${REFERENCE}(?:\s*(?:,|and)\s*${REFERENCE})*(?:\s+(?:yet|for\s+now|today))?\s*$`,
+  String.raw`^\s*(?:please\s+)?(?:hold|pause|park|skip|don't\s+merge|do\s+not\s+merge)\s+(?:off\s+on\s+)?${REFERENCES}(?:\s+(?:yet|for\s+now|today))?\s*$`,
   "iu",
 );
-const CLAUSES = /[.!?;,\n]+(?=\s|$)|\s(?:and|but|then)\s/iu;
-const LEAVES_OUT =
-  /\b(?:except|excluding|but\s+not|all\s+but|everything\s+but|without|instead\s+of|other\s+than|not|menos|excepto|salvo)\b/iu;
-const SENTENCES = /[.!?\n]+(?=\s|$)/u;
-const MERGES = /\b(?:merge|ship|publish|release|deploy)\b/iu;
+const MERGE_VERB = String.raw`(?:merge|ship|publish|release|deploy)`;
+const MERGES_IT = new RegExp(
+  String.raw`^\s*(?:yes\s+|please\s+)?${MERGE_VERB}\s+${REFERENCES}(?:\s+(?:now|only|today|tonight|too))?\s*$`,
+  "iu",
+);
+const ASKS_TO_MERGE = new RegExp(String.raw`\b${MERGE_VERB}\s+(${REFERENCES})`, "giu");
+const CLAUSES = new RegExp(
+  String.raw`[.!?;,\n]+(?=\s|$)(?!\s*(?:and\s+)?${REFERENCE})|\s(?:and|but|then)\s(?!${REFERENCE})`,
+  "iu",
+);
 
 const subjectOf = (url: string) => {
   const key = nukoSubjectKey(url);
@@ -64,7 +70,8 @@ export const refusalNames = (said: SaidAbout, url: string): boolean => {
   const target = subjectOf(url);
   if (target === undefined) return true;
   const { question, labels, details, typed, inFull } = cardOf(said);
-  const holdsOthers = labels.length > 0 && labels.every((label) => HOLDS_IT.test(label));
+  const holdsOthers =
+    typed === "" && labels.length > 0 && labels.every((label) => HOLDS_IT.test(label));
   return (
     said.subject === target ||
     [typed, ...details, ...labels].some((text) => mentions(text, target)) ||
@@ -82,26 +89,36 @@ export const refusalIsAbout = (said: SaidAbout, url: string): boolean => {
     : !namesAny(typed) && (inFull.includes(target) || mentions(question, target));
 };
 
+const asksToMerge = (question: string, subject: string | undefined, target: string): boolean => {
+  if (subject !== undefined && subject === target) return true;
+  return [...question.matchAll(ASKS_TO_MERGE)].some(([, references]) =>
+    namedInFull(references!).includes(target),
+  );
+};
+
 export const yesNames = (said: SaidAbout, url: string): boolean => {
   const target = subjectOf(url);
   if (target === undefined) return false;
   const { question, labels, typed, inFull } = cardOf(said);
-  const isLeftOut = [...question.split(SENTENCES), ...labels, ...typed.split(SENTENCES)].some(
-    (text) => LEAVES_OUT.test(text) && mentions(text, target),
-  );
-  if (isLeftOut || ![question, ...labels, typed].some(speaksOfMerging)) return false;
   const sameNumber = new Set(inFull.filter((other) => numberOf(other) === numberOf(target)));
   const isClear = sameNumber.size === 1 && sameNumber.has(target);
-  const selects = (text: string) =>
-    namedInFull(text).includes(target) || (isClear && bareNumbers(text).includes(numberOf(target)));
+  const selects = (text: string) => {
+    const clauses = text.split(CLAUSES).filter((clause) => mentions(clause, target));
+    return (
+      clauses.length > 0 &&
+      clauses.every(
+        (clause) =>
+          MERGES_IT.test(clause) &&
+          (namedInFull(clause).includes(target) ||
+            (isClear && bareNumbers(clause).includes(numberOf(target)))),
+      )
+    );
+  };
   const picks = labels.filter(namesAny);
-  const isPicked = picks.length > 0 ? picks.some(selects) : inFull.includes(target);
-  if (!namesAny(typed)) return isPicked;
-  return (
-    (labels.length === 0 || isPicked) &&
-    !ownerMessageWithholdsMerge(typed) &&
-    typed.split(CLAUSES).some((clause) => MERGES.test(clause) && selects(clause))
-  );
+  const isPicked =
+    picks.length > 0 ? picks.some(selects) : asksToMerge(question, said.subject, target);
+  if (!namesAny(typed)) return isPicked && [question, ...labels].some(speaksOfMerging);
+  return (labels.length === 0 || isPicked) && !ownerMessageWithholdsMerge(typed) && selects(typed);
 };
 
 export const isNoToSomethingElse = (said: SaidAbout, urls: ReadonlyArray<string>): boolean => {

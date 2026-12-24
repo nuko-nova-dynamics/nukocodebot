@@ -424,8 +424,8 @@ it.effect("d991b7afd64 an older message still in the queue is not taken for the 
 it.effect("d991b7afd64 a card's yes counts from its tap, and its refusal from its arrival", () =>
   Effect.gen(function* () {
     type Step = readonly [words: string, tappedAtMs?: number | "unknown"];
-    const yes = "> Merge the checkout totals, acme/web#88?\n>\n> A. Yes, merge it\n\nA";
-    const squash = "> Merge the checkout totals, acme/web#88?\n\nMerge it. Use squash merge only.";
+    const yes = "> Merge acme/web#88, the checkout totals?\n>\n> A. Yes, merge it\n\nA";
+    const squash = "> Merge acme/web#88, the checkout totals?\n\nMerge it. Use squash merge only.";
     const no = "> Merge the checkout totals?\n>\n> B. No, not yet\n\nB";
     const cancel = "Actually, cancel that.";
     const typedYes = "Fine now, go.";

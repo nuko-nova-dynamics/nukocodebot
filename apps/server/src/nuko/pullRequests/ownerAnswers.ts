@@ -63,7 +63,7 @@ export interface OwnerDecision {
   readonly yesForOthers: ReadonlyArray<OwnerMessage>;
 }
 
-const endsWaitFor = (urls: ReadonlyArray<string>, message: OwnerMessage) =>
+const reachesOneOf = (urls: ReadonlyArray<string>, message: OwnerMessage) =>
   !message.isCardAnswer || urls.some((url) => yesNames(message, url));
 
 export const decideByOwnerAnswers = (
@@ -123,7 +123,7 @@ export const decideByOwnerAnswers = (
       holds.push(message);
       allows = undefined;
     }
-    if (counts === "allows" && holds.length > 0 && !endsWaitFor(pullRequestUrls, message)) {
+    if (counts === "allows" && !reachesOneOf(pullRequestUrls, message)) {
       yesForOthers.push(message);
       continue;
     }
