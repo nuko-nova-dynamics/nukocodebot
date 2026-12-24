@@ -46,8 +46,8 @@ export function queuedRunsInDeliveryOrder(
   );
   const laneOf = (run: OrchestrationV2Run) => laneByMessageId.get(run.userMessageId) ?? "message";
   if (queued.every((run) => laneOf(run) === "message")) return queued;
-  const nukoAnswerWaits = projection.messages.some(
-    (message) => queuedIds.has(message.id) && nukoIsOwnersCardAnswer(message),
+  const nukoAnswers = new Set(
+    projection.messages.filter(nukoIsOwnersCardAnswer).map((message) => message.id),
   ); // nuko:
   const lanes = LANES.map((lane) => ({
     runs: queued.filter((run) => laneOf(run) === lane),
@@ -57,6 +57,12 @@ export function queuedRunsInDeliveryOrder(
   // hold another back while more of it keeps arriving.
   const ordered: Array<OrchestrationV2Run> = [];
   for (;;) {
+    // nuko: the lane with the owner's card answer goes first until the answer is placed.
+    const nukoFirst = lanes.find((lane) =>
+      lane.runs
+        .slice(lane.index)
+        .some((run) => nukoAnswers.has(run.userMessageId) && run.queueHeld !== true),
+    );
     let next:
       | { readonly lane: (typeof lanes)[number]; readonly run: OrchestrationV2Run }
       | undefined;
@@ -65,7 +71,7 @@ export function queuedRunsInDeliveryOrder(
       if (
         run !== undefined &&
         (next === undefined ||
-          (nukoAnswerWaits && lane === lanes.at(-1)) || // nuko: the owner's card answer goes first
+          lane === nukoFirst || // nuko:
           DateTime.toEpochMillis(run.requestedAt) < DateTime.toEpochMillis(next.run.requestedAt))
       ) {
         next = { lane, run };
