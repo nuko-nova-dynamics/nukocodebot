@@ -675,6 +675,74 @@ export const make = Effect.gen(function* () {
     } satisfies AgentControlGroups;
   });
 
+  // nuko: an exited shell's job is adopted by a process outside the scope, while everything the
+  // agent still runs descends from the agent.
+  const detachedCommands: NonNullable<AgentScopeShape["detachedCommands"]> = Effect.fn(
+    "agentScope.detachedCommands",
+  )(function* (threadId) {
+    const agentPid = scopeByThread.get(threadId)?.pid;
+    if (agentPid === undefined) return undefined;
+    const own = (yield* controlGroups)?.scopes.find((scope) => scope.threadId === threadId);
+    if (own === undefined) return undefined;
+    const read = (file: string) =>
+      fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+    const pids = new Set(
+      (yield* read(path.join("/sys/fs/cgroup", own.path, "cgroup.procs")))
+        .split("\n")
+        .flatMap((line) => (line === "" ? [] : [Number(line)])),
+    );
+    // Whatever is left is about to be stopped with the scope.
+    if (!pids.has(agentPid)) return undefined;
+    const children = new Map<number, Array<number>>();
+    const roots: Array<number> = [];
+    for (const pid of pids) {
+      const stat = yield* read(`/proc/${pid}/stat`);
+      const [state, parentText] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (parentText === undefined || state === "Z") continue;
+      const parent = Number(parentText);
+      if (pids.has(parent)) children.set(parent, [...(children.get(parent) ?? []), pid]);
+      else if (pid !== agentPid) roots.push(pid);
+    }
+    if (roots.length === 0) return { scope: own.path, commands: [] };
+    // The fourth column is the state, 0A for listening, and the tenth the socket's inode.
+    const listeners = new Set(
+      [
+        ...(yield* read(`/proc/${agentPid}/net/tcp`)).split("\n"),
+        ...(yield* read(`/proc/${agentPid}/net/tcp6`)).split("\n"),
+      ].flatMap((line) => {
+        const columns = line.trim().split(/\s+/);
+        return columns[3] === "0A" && columns[9] !== undefined ? [`socket:[${columns[9]}]`] : [];
+      }),
+    );
+    const listeningOf = Effect.fnUntraced(function* (root: number) {
+      const found = new Set<string>();
+      const tree = [root];
+      for (const pid of tree) {
+        tree.push(...(children.get(pid) ?? []));
+        if (listeners.size === 0) continue;
+        const directory = `/proc/${pid}/fd`;
+        const files = yield* fileSystem
+          .readDirectory(directory)
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+        for (const file of files) {
+          const target = yield* fileSystem
+            .readLink(path.join(directory, file))
+            .pipe(Effect.orElseSucceed(() => ""));
+          if (listeners.has(target)) found.add(target);
+        }
+      }
+      return [...found];
+    });
+    const found = yield* Effect.forEach(
+      roots,
+      Effect.fnUntraced(function* (pid) {
+        const command = (yield* read(`/proc/${pid}/cmdline`)).replaceAll("\0", " ").trim();
+        return command === "" ? [] : [{ pid, command, listening: yield* listeningOf(pid) }];
+      }),
+    );
+    return { scope: own.path, commands: found.flat() };
+  });
+
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
     (yield* stallWatch).cleared(threadId); // nuko: a new session answers only for its own scope
     if (!scopeByThread.has(threadId)) return;
@@ -744,6 +812,7 @@ export const make = Effect.gen(function* () {
       }),
     kill,
     controlGroups,
+    detachedCommands, // nuko:
     clear,
   } satisfies AgentScopeShape & Required<Pick<AgentScopeShape, "memoryKillReason">>; // nuko:
 });

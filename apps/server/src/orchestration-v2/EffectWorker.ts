@@ -1,6 +1,6 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
-import { CommandId, type RunId } from "@t3tools/contracts";
+import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
 import * as Cause from "effect/Cause";
@@ -28,6 +28,13 @@ import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import { DelegateLaunches, type LaunchSlot } from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EventSink from "./EventSink.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import {
+  NUKO_LOST_WORK_REASONS,
+  nukoNoticeForSkippedContinuation,
+  nukoTellParentOfLostWork,
+} from "../nuko/lostWork.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
@@ -113,6 +120,8 @@ export const layerExecutor: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | ServerSettings.ServerSettingsService
+  | EventSink.EventSinkV2 // nuko:
+  | IdAllocator.IdAllocatorV2 // nuko:
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
@@ -129,6 +138,8 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const eventSink = yield* EventSink.EventSinkV2; // nuko:
+    const idAllocator = yield* IdAllocator.IdAllocatorV2; // nuko:
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -167,6 +178,21 @@ export const layerExecutor: Layer.Layer<
             ),
         ),
       );
+    // nuko: Stop on a turn that is still going keeps what it left running, as with a dev server.
+    const stopLeftoverCommands = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      providerTurnId: ProviderTurnId,
+      stopRequestedAt: number,
+    ) {
+      const { providerTurns } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["providerTurns"],
+        { providerTurnIds: [providerTurnId] },
+      );
+      const endedAt = providerTurns.find((turn) => turn.id === providerTurnId)?.completedAt;
+      if (endedAt != null && DateTime.toEpochMillis(endedAt) < stopRequestedAt)
+        yield* providerSessions.stopDetachedCommands(threadId);
+    });
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -183,6 +209,19 @@ export const layerExecutor: Layer.Layer<
             }).pipe(
               Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
               Effect.provideService(ServerSettings.ServerSettingsService, settings),
+              // nuko:
+              Effect.andThen(
+                nukoNoticeForSkippedContinuation(
+                  threads,
+                  eventSink,
+                  idAllocator,
+                  effect.threadId,
+                  sourceRunId,
+                  effect.request.cause === "provider_exit"
+                    ? NUKO_LOST_WORK_REASONS.providerExit
+                    : NUKO_LOST_WORK_REASONS.restart,
+                ),
+              ),
               Effect.tapError(() =>
                 willRetry
                   ? Effect.void
@@ -362,6 +401,15 @@ export const layerExecutor: Layer.Layer<
                           providerTurnId: request.providerTurnId,
                         }),
                 ),
+                Effect.andThen(
+                  request.subagent === undefined
+                    ? stopLeftoverCommands(
+                        effect.threadId,
+                        request.providerTurnId,
+                        DateTime.toEpochMillis(DateTime.makeUnsafe(effect.createdAt)),
+                      )
+                    : Effect.void,
+                ), // nuko:
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({
@@ -790,6 +838,23 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "nuko.lost-work": // nuko:
+            return nukoTellParentOfLostWork(
+              threads,
+              eventSink,
+              idAllocator,
+              effect.threadId,
+              effect.request,
+            ).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
           case "nuko.bot-reply": // nuko:
             return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId).pipe(
               Effect.mapError(

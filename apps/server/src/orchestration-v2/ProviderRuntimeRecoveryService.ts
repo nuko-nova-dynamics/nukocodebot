@@ -50,6 +50,7 @@ import {
   latestStartedRun,
   neverStarted,
 } from "./RestartBackgroundNote.ts";
+import { NUKO_LOST_WORK_REASONS, nukoLostWorkNotice } from "../nuko/lostWork.ts"; // nuko:
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
   "ProviderRuntimeRecoveryError",
@@ -1108,12 +1109,17 @@ export const make = Effect.gen(function* () {
           },
         });
       }
+      const recordedLosses: Array<
+        Pick<Parameters<typeof nukoLostWorkNotice>[0], "recordedBy" | "run" | "work">
+      > = []; // nuko:
       for (const [providerThreadId, work] of cancelledBackgroundWork) {
         const noteRun = latestStartedRun(projection.runs, providerThreadId);
         if (noteRun === undefined) continue;
+        const recordedBy = yield* allocateEventId();
+        recordedLosses.push({ recordedBy, run: noteRun, work }); // nuko:
         // Use a separate event; stale run snapshots can overwrite intervening lifecycle changes.
         events.push({
-          id: yield* allocateEventId(),
+          id: recordedBy,
           type: "run.background-work-cancelled",
           threadId: projection.thread.id,
           runId: noteRun.id,
@@ -1171,6 +1177,31 @@ export const make = Effect.gen(function* () {
             },
           ]
         : [];
+      for (const loss of recordedLosses) {
+        // A planned stop queues the continuation before it reconciles.
+        const queued = yield* outbox.get(`effect:restart-continuation:${loss.run.id}`).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({
+                operation: "reconcile",
+                threadId: projection.thread.id,
+                cause,
+              }),
+          ),
+        );
+        const notice = nukoLostWorkNotice({
+          ...loss,
+          noticeEventId: yield* allocateEventId(),
+          thread: projection.thread,
+          reason: NUKO_LOST_WORK_REASONS.restart,
+          continues:
+            loss.run.id === continuationRun?.id ||
+            (Option.isSome(queued) && queued.value.status === "pending"),
+          now,
+        });
+        events.push(...notice.events);
+        effects.push(...notice.effects);
+      } // nuko:
       const stoppedSessions = projection.providerSessions.filter(
         (candidate) => candidate.status !== "stopped" && candidate.status !== "error",
       ).length;
