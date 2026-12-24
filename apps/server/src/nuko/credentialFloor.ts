@@ -19,7 +19,7 @@ const NETWORK_TOOL = String.raw`\b(?:curl|wget|nc|ncat|netcat|socat|scp|sftp|rsy
 const OP_COMMAND = String.raw`(?:^[^\S\n]*|[;&|(]\s*|\bsudo\s+|/)op\s+`;
 const OP_FIELD = String.raw`(?:concealed|password|passwd|passphrase|(?:api|access|private)[ _-]?key|(?:access[ _-]?)?token|secret|pin|otp)`;
 const OP_SECRET_READS = [
-  new RegExp(String.raw`${OP_COMMAND}read\b(?![^|;&)\n]*\|\s*[^|;&)\s])`, "im"),
+  new RegExp(String.raw`${OP_COMMAND}read\b(?![^|;&)\n#]*\|\s*[^|;&)\s])`, "im"),
   new RegExp(String.raw`${OP_COMMAND}item\s+get\b[^;&|]*\s--(?:reveal|otp)\b`, "im"),
   new RegExp(
     String.raw`${OP_COMMAND}item\s+get\b[^;&|]*\s--fields(?:=|\s+)(?:"[^"\n]*\b${OP_FIELD}\b[^"\n]*"|'[^'\n]*\b${OP_FIELD}\b[^'\n]*'|[^\s"';&|]*\b${OP_FIELD}\b)`,
@@ -216,7 +216,7 @@ export function credentialFloorMatch(
 const unquoteCommand = (text: string) => text.replace(/\\(.)/gu, "$1").replace(/["'`]/gu, "");
 
 export const printsOnePasswordSecret = (command: string) =>
-  command.split(/\\\r?\n/u).some((_, index, parts) => {
+  command.split(/(?<=(?<!\\)(?:\\\\)*)\\\r?\n/u).some((_, index, parts) => {
     const text = unquoteCommand(parts.slice(index).join(""));
     return OP_SECRET_READS.some((pattern) => pattern.test(text));
   });

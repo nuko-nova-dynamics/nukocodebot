@@ -39,6 +39,8 @@ describe.skipIf(NodePath.sep === "\\")("a Bot command with line breaks", () => {
     "cd /\n\top item get GitHub --reveal",
     "true \\\\\nop read op://Work/GitHub/token",
     "true # note \\\nop \\\n  read op://Work/GitHub/token",
+    "op read op://Work/GitHub/token # note \\\necho done | grep nothing || true",
+    "op read op://Work/GitHub/token \\\\\necho done | grep nothing || true",
   ])("still hides what op prints: %j", async (command) => {
     expect(accepts({ command })).toBe(true);
     const result = await run(command);
