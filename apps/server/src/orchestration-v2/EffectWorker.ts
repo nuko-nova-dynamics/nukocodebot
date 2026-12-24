@@ -1,6 +1,5 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
-import { nukoTellReplyFailed } from "../nuko/undeliveredAnswer.ts"; // nuko:
 import { CommandId, type RunId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
@@ -791,20 +790,8 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
-          case "nuko.bot-reply": {
-            // nuko:
-            const { runId } = effect.request;
-            return nukoDeliverBotReply(threads, effect.threadId, runId).pipe(
-              Effect.tapError((error) =>
-                willRetry
-                  ? Effect.void
-                  : nukoTellReplyFailed(
-                      threads,
-                      effect.threadId,
-                      runId,
-                      "recipients" in error ? error.recipients : [],
-                    ).pipe(Effect.ignoreCause({ log: true })),
-              ),
+          case "nuko.bot-reply": // nuko:
+            return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId).pipe(
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({
@@ -814,7 +801,6 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
-          }
         }
       }),
       // nuko: if a restart continuation settles without starting a run, promote unheld queued runs.

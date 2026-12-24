@@ -1,13 +1,18 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { nukoTellFailedReplies } from "../../undeliveredAnswer.ts";
 import { LINKED_REPLY_GIVE_UP_MS, makeLinkedReplyOutbox } from "../../botChat/linkedReplyOutbox.ts";
-import { offline, refused, reply } from "../../botChat/linkedReplyOutbox.testkit.ts";
+import { notTold, offline, refused, reply } from "../../botChat/linkedReplyOutbox.testkit.ts";
 import { answers, createsBots, messagesBot, QUEUE, routineStarts } from "./ownerChat.testkit.ts";
 
 const sender = Thread.ref("bot-guide");
@@ -35,63 +40,123 @@ const assertHears = (...expected: ReadonlyArray<RegExp>) =>
     expected.forEach((text, at) => assert.match(told[at]!.text, text));
   });
 
+const sql = (what: string, run: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, SqlError>) =>
+  Story.perform(what, Effect.flatMap(SqlClient.SqlClient, run));
+const takesNoMessage = (prefix: string) =>
+  sql(
+    `the database takes no ${prefix} message`,
+    (sql) => sql`
+      CREATE TRIGGER ${sql(`no ${prefix}`)}
+      BEFORE INSERT ON orchestration_v2_projection_messages
+      WHEN NEW.message_id LIKE ${sql.literal(`'${prefix}%'`)}
+      BEGIN SELECT RAISE(ABORT, 'no room'); END
+    `,
+  );
+const looksForLostAnswers = Story.perform(
+  "the server looks for lost answers",
+  Effect.gen(function* () {
+    yield* nukoTellFailedReplies(
+      yield* SqlClient.SqlClient,
+      yield* ThreadManagementService.ThreadManagementService,
+    );
+  }),
+);
+const lost = /may not have arrived: .*in your run .* failed several times.*t3_thread_read/su;
+
 // Regression for #320
 describe("a Bot whose answer cannot be delivered", () => {
   it.effect("#320 hears it once when every try to send it failed", () =>
     asksAndHears(
       "send-fails",
-      Story.perform(
-        "the database takes no answer for the Bot that asked",
-        Effect.flatMap(
-          SqlClient.SqlClient,
-          (sql) => sql`
-            CREATE TRIGGER no_answer_gets_in
-            BEFORE INSERT ON orchestration_v2_projection_messages
-            WHEN NEW.message_id LIKE 'nuko-bot-reply:%'
-            BEGIN SELECT RAISE(ABORT, 'no room'); END
-          `,
-        ),
-      ),
+      takesNoMessage("nuko-bot-reply:"),
+      answers(reader, "Friday works."),
+      looksForLostAnswers,
+      assertHears(),
+      triesAll,
+      looksForLostAnswers,
+      looksForLostAnswers,
+      assertHears(lost),
+    ),
+  );
+
+  it.effect("#320 hears it later when the notice could not be saved either", () =>
+    asksAndHears(
+      "outage",
+      takesNoMessage("nuko-bot-reply:"),
+      takesNoMessage("nuko-undelivered:"),
       answers(reader, "Friday works."),
       triesAll,
-      assertHears(/not delivered: sending it failed several times.*bot-guide.*t3_thread_send/su),
+      looksForLostAnswers,
+      assertHears(),
+      sql("the database works again", (sql) => sql`DROP TRIGGER ${sql("no nuko-undelivered:")}`),
+      looksForLostAnswers,
+      assertHears(lost),
     ),
   );
 
   it.effect("#320 hears nothing when the answer arrives", () =>
-    asksAndHears("send-works", answers(reader, "Friday works."), triesAll, assertHears()),
+    asksAndHears(
+      "send-works",
+      answers(reader, "Friday works."),
+      triesAll,
+      looksForLostAnswers,
+      assertHears(),
+    ),
   );
 
   it.effect.each([
-    { why: "is refused", failure: refused, wait: 0, refusal: refused.message },
+    { why: "refuses it", failure: refused, wait: 0, gaveUp: "refused" },
     {
-      why: "gets no answer for a day",
+      why: "is away for a day",
       failure: offline,
       wait: LINKED_REPLY_GIVE_UP_MS,
-      refusal: undefined,
+      gaveUp: "unreachable",
     },
-  ])("#320 hears it once when a linked machine $why", ({ failure, wait, refusal }) =>
+  ])(
+    "#320 hears it once when a linked machine $why, and it is not sent after that",
+    ({ failure, wait, gaveUp }) =>
+      Effect.gen(function* () {
+        const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+        const told: Array<unknown> = [];
+        const before = yield* makeLinkedReplyOutbox(
+          dir,
+          () => Effect.fail(failure),
+          () => Effect.succeed(false),
+        );
+        const key = yield* before.send(reply);
+        yield* TestClock.adjust(wait);
+        yield* before.attempt(key);
+        assert.lengthOf(before.pending(), 1);
+        const restarted = yield* makeLinkedReplyOutbox(
+          dir,
+          () => Effect.sync(() => told.push("sent")),
+          (answer, why) =>
+            Effect.sync(() => {
+              told.push([answer.requestId, why]);
+              return true;
+            }),
+        );
+        yield* TestClock.adjust("15 minutes");
+        yield* restarted.retryDue();
+        yield* restarted.retryDue();
+        assert.deepEqual(told, [[reply.requestId, gaveUp]]);
+        assert.deepEqual(restarted.pending(), []);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    "thread_not_found",
+    "thread_not_sendable",
+    "runtime_mode_escalation_denied",
+    "interaction_mode_escalation_denied",
+  ] as const)("#320 hears nothing when the linked thread needs no answer (%s)", (code) =>
     Effect.gen(function* () {
-      const told: Array<unknown> = [];
-      let canTell = false;
       const outbox = yield* makeLinkedReplyOutbox(
         undefined,
-        () => Effect.fail(failure),
-        (answer, why) =>
-          Effect.sync(() => {
-            if (canTell) told.push([answer.requestId, why]);
-            return canTell;
-          }),
+        () => Effect.fail(new OrchestratorMcpFailure({ code, message: "No." })),
+        notTold,
       );
-      const key = yield* outbox.send(reply);
-      yield* TestClock.adjust(wait);
-      yield* outbox.attempt(key);
-      assert.lengthOf(outbox.pending(), 1);
-      canTell = true;
-      yield* TestClock.adjust("15 minutes");
-      yield* outbox.retryDue();
-      yield* outbox.retryDue();
-      assert.deepEqual(told, [[reply.requestId, refusal]]);
+      yield* outbox.attempt(yield* outbox.send(reply));
       assert.deepEqual(outbox.pending(), []);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
