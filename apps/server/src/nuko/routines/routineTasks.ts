@@ -132,6 +132,7 @@ import {
   keepEvent,
   stillRunning,
   takenEventsText,
+  recordRunEvents,
   takeWaitingEvents,
 } from "./keptEvents.ts";
 
@@ -1127,12 +1128,17 @@ export const routineLaunches = Layer.effect(
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
         memoryTools: owner.memoryTools && !brief && !voice && owner.kind !== "dream",
       });
+      const launching = kept
+        ? claimed.pipe(Effect.andThen(takeWaitingEvents(sql, taskId, input.commandId)))
+        : claimed;
       yield* decideOccurrence(
         sql,
         input.commandId,
-        kept
-          ? claimed.pipe(Effect.andThen(takeWaitingEvents(sql, taskId, input.commandId)))
-          : claimed,
+        isWebhookFire(input.commandId)
+          ? launching.pipe(
+              Effect.andThen(recordRunEvents(sql, { id: input.commandId, taskId, startedAt })),
+            )
+          : launching,
       );
       yield* PubSub.publish(events.changed, undefined);
       return yield* routine(
