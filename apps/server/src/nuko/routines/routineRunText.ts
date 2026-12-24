@@ -139,6 +139,9 @@ export const stripModelFallback = (text: string, runText: string): string => {
   return text.slice(line.length).trim();
 };
 
+const QUOTING_OPENER =
+  /^\uFEFF?[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*(?:<(?=[A-Za-z/!?])|\[\^|>|`{3,}|~{3,})/mu;
+
 /**
  * Whether the reply's last line is the marker, exactly and on its own. A marker inside a code
  * block, quoted, decorated or followed by anything else does not count, so a run cannot be
@@ -149,15 +152,13 @@ const endsWithMarker = (reply: string): boolean => {
   if (!reply.endsWith(`\n${ROUTINE_NOTHING_TO_REPORT}`)) return false;
   // Without any HTML, footnote, fence or quote opener, in a list or not, this column-zero line
   // cannot be quoted/indented code. Ordinary summaries never pay for Markdown parsing.
-  if (
-    !/^\uFEFF?[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*(?:<(?=[A-Za-z/!?])|\[\^|>|`{3,}|~{3,})/mu.test(
-      reply,
-    )
-  )
-    return true;
+  if (!QUOTING_OPENER.test(reply)) return true;
+  const above = reply.slice(0, -ROUTINE_NOTHING_TO_REPORT.length);
+  const blockAbove = above.trimEnd().split(/\n[ \t\r]*\n/u).at(-1)!;
+  const text = QUOTING_OPENER.test(blockAbove) ? reply : `${above}\n${ROUTINE_NOTHING_TO_REPORT}`;
   // Relative list indentation and lazy quoted continuations belong to the block
   // parser. Retain the prior fence policy only when its bounded parse is inconclusive.
-  const flow = markdownFlowLineLookup(reply, "top-level")(reply.split(/\r\n|[\r\n]/u).length);
+  const flow = markdownFlowLineLookup(text, "top-level")(text.split(/\r\n|[\r\n]/u).length);
   if (flow === "unknown") {
     return reply.split("\n").filter((line) => /^\s*(?:```|~~~)/u.test(line)).length % 2 === 0;
   }

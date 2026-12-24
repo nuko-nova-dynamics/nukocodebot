@@ -24,7 +24,7 @@ const NON_TERMINAL_PREFIX =
   /^(?:\[|\()?(?:pending|todo|to\s+do|open|in\s+progress|waiting|not\s+done|not\s+checked|haven'?t\s+checked|didn'?t\s+check|still\s+need|will\s+check|incomplete|remaining|tbd)(?:\]|\))?(?=$|[\s:.,;—–(-])/iu;
 const BLOCKED_ANSWER =
   /^(?:[[(]\s*blocked\s*[\])]|blocked\b[\]) \t]*(?:\n|$|[:.,;—–(-]|(?:by|because|on|until|waiting)\b))(?![\s:—–-]*(?:none|nothing|0|n\/a)\b)/iu;
-const LABEL_END = /[:|—–[(]|\s-\s/u;
+const STATUS_START = /^|[:|—–]\s*|\s-\s+|(?=[[(])/gu;
 const FIRST_SENTENCE_BREAK = /[.!?](?:\s+|$)/u;
 const NOTHING_TO_REPORT_LINE = /^NOTHING TO REPORT$/u;
 const WEBHOOK_TRAILER =
@@ -355,10 +355,10 @@ export function reportsBlockedPart(reply: string): boolean {
     .filter((line) => line !== "");
   return lines.some((line, index) => {
     const answer = NUMBERED_PREFIX.exec(line)?.[2] ?? line;
-    const labelEnd = STATUS_AT_START.test(answer) ? null : LABEL_END.exec(answer);
-    const status =
-      labelEnd === null ? answer : answer.slice(labelEnd.index + labelEnd[0].length).trim();
-    return BLOCKED_ANSWER.test(`${status}\n${lines[index + 1] ?? ""}`);
+    const status = [...answer.matchAll(STATUS_START)]
+      .map((start) => answer.slice(start.index + start[0].length))
+      .find((text) => STATUS_AT_START.test(text));
+    return status !== undefined && BLOCKED_ANSWER.test(`${status}\n${lines[index + 1] ?? ""}`);
   });
 }
 
