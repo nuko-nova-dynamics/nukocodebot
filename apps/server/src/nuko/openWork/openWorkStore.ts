@@ -590,9 +590,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         return false;
       }
       const startsNextJob = kind === "followUp" && !OPEN.includes(existing.state);
-      // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
-      const byOwner =
-        kind === "assignment" || input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
+      const isLaterJob = kind === "followUp" && (startsNextJob || existing.job_by_owner !== null);
       const mergeGrantJson =
         kind === "assignment"
           ? (input.mergeGrantJson ?? null)
@@ -601,30 +599,35 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
             : input.mergeGrantJson !== undefined && input.mergeGrantJson !== null
               ? input.mergeGrantJson
               : undefined;
+      const changesGrant =
+        mergeGrantJson !== undefined && mergeGrantJson !== existing.merge_grant_json;
+      // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
+      const byOwner =
+        kind === "assignment" ||
+        (input.byOwner === OPEN_WORK_BY_OWNER && (changesGrant || !isLaterJob))
+          ? input.byOwner
+          : null;
+      // The Bot still hears when a pull request of a reported job is merged or closed.
+      if (startsNextJob && existing.state === "reported")
+        yield* sql`
+          UPDATE nuko_open_work_pull_requests SET reported_at = ${existing.changed_at}
+          WHERE item_id = ${existing.id} AND round = ${existing.round}
+            AND run_id = ${existing.run_id}
+        `;
       if (
         yield* reopen(existing, {
           ...input,
           byOwner,
-          jobByOwner:
-            kind === "assignment"
-              ? null
-              : startsNextJob
-                ? input.byOwner
-                : (byOwner ?? existing.job_by_owner),
+          jobByOwner: !isLaterJob
+            ? null
+            : startsNextJob || input.byOwner === OPEN_WORK_BY_OWNER
+              ? input.byOwner
+              : existing.job_by_owner,
           mergeGrantJson,
           nextGeneration: kind === "assignment",
         })
-      ) {
-        // The Bot still hears when a pull request of the settled job is merged or closed.
-        if (startsNextJob)
-          yield* sql`
-            UPDATE nuko_open_work_pull_requests
-            SET round = ${existing.round + 1}, run_id = ${input.runId}
-            WHERE item_id = ${existing.id} AND round = ${existing.round}
-              AND run_id = ${existing.run_id}
-          `;
+      )
         return true;
-      }
     }
     return false;
   });

@@ -23,7 +23,12 @@ import { restartContinuations } from "../restartContinuation.testkit.ts";
 import { ensureRoutineTables } from "../routines/routineStore.ts";
 import { workerEndWakeKey } from "../workerRunTold.ts";
 import { type OpenWork } from "./OpenWorkService.ts";
-import { ensureOpenWorkTable, makeOpenWorkStore, workerLaunchClaims } from "./openWorkStore.ts";
+import {
+  ensureOpenWorkTable,
+  expectRead,
+  makeOpenWorkStore,
+  workerLaunchClaims,
+} from "./openWorkStore.ts";
 import { bindingKey, claimReportedPullRequests } from "./reportedPullRequests.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 import { swapNukoOwner } from "../owner.ts";
@@ -392,8 +397,18 @@ it.effect(
       yield* add("aaa-expired", {
         updated: iso(START - OPEN_WORK_THRESHOLDS.keepSettledMs - 1),
       });
+      const store = makeOpenWorkStore(sql);
+      const nextJob = Effect.fnUntraced(function* (id: string, settledAs: "reported" | "closed") {
+        const next = { id, botThreadId: "owner", environmentId: "", threadId: id, runId: "run-2" };
+        yield* store.open({ ...next, title: id, machine: null, byOwner: 0, at }, "followUp");
+        const row = (yield* store.byId(id))!;
+        yield* store.transition(row.id, expectRead(row), settledAs, at);
+      });
+      yield* add("aaa-closed-then-reported", { state: "closed" });
+      yield* nextJob("aaa-closed-then-reported", "reported");
       const eligible = Array.from({ length: 19 }, (_, i) => `eligible-${i}`);
       for (const id of eligible) yield* add(id);
+      yield* nextJob("eligible-0", "closed");
       const batches = [];
       for (let minute = 0; minute < 4; minute++)
         batches.push(yield* claimReportedPullRequests(sql, START + minute * MINUTE));

@@ -214,9 +214,9 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect(
-  "lends the owner's merge approval to no pull request of a later job nobody asked for",
-  () =>
+it.effect.each(["the owner", "nobody"] as const)(
+  "gives no pull request a new merge approval when a later job starts, after a job %s asked for",
+  (askedBy) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* ensureOpenWorkTable(sql);
@@ -274,7 +274,9 @@ it.effect(
         }),
       );
       yield* store.open(
-        { ...launch("run-1", 0), byOwner: OPEN_WORK_BY_OWNER, mergeGrantJson: approval },
+        askedBy === "the owner"
+          ? { ...launch("run-1", 0), byOwner: OPEN_WORK_BY_OWNER, mergeGrantJson: approval }
+          : launch("run-1", 0),
         "assignment",
       );
       yield* creates("run-1", 1);
@@ -282,23 +284,16 @@ it.effect(
       assert.isTrue(yield* store.open(launch("run-2", 3), "followUp"));
       yield* creates("run-2", 1, 2);
       yield* settle(4);
-      assert.deepStrictEqual(yield* boundTo(1), [[OPEN_WORK_BY_OWNER, approval, 1]]);
+      const first =
+        askedBy === "the owner"
+          ? [OPEN_WORK_BY_OWNER, approval, 1]
+          : [OPEN_WORK_NOT_OWNER, null, 1];
+      assert.deepStrictEqual(yield* boundTo(1), [first]);
       assert.deepStrictEqual(yield* boundTo(2), []);
 
       yield* store.open({ ...launch("run-3", 5), byOwner: OPEN_WORK_BY_OWNER }, "followUp");
-      yield* creates("run-3", 1, 2, 3);
-      assert.deepStrictEqual(yield* boundTo(3), [[OPEN_WORK_BY_OWNER, approval, 1]]);
-
-      yield* settle(6);
-      const followed = yield* sql<{ pr_key: string }>`
-      SELECT pr.pr_key FROM nuko_open_work_pull_requests pr
-      JOIN nuko_open_work w ON w.id = pr.item_id AND w.round = pr.round AND w.run_id = pr.run_id
-      ORDER BY pr.pr_key
-    `;
-      assert.deepStrictEqual(
-        followed.map((row) => row.pr_key),
-        [1, 3].map((number) => threadPullRequestKeyOf(pullRequest(number))),
-      );
+      assert.deepStrictEqual(yield* boundTo(1), [first]);
+      assert.deepStrictEqual(yield* boundTo(2), []);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

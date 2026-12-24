@@ -58,11 +58,17 @@ export const ensureReportedPullRequests = (sql: SqlClient.SqlClient) =>
     pending_terminal TEXT,
     next_check_at INTEGER NOT NULL DEFAULT 0,
     assignment_generation INTEGER,
+    reported_at TEXT,
     PRIMARY KEY (thread_id, pr_key, linked_at)
   )
 `.pipe(
     Effect.andThen(
       sql<{ name: string }>`PRAGMA table_info(nuko_open_work_pull_requests)`.pipe(
+        Effect.tap((columns) =>
+          columns.some((col) => col.name === "reported_at")
+            ? Effect.void
+            : sql`ALTER TABLE nuko_open_work_pull_requests ADD COLUMN reported_at TEXT`,
+        ),
         Effect.flatMap((columns) =>
           columns.some((col) => col.name === "assignment_generation")
             ? Effect.void
@@ -173,12 +179,13 @@ export const claimReportedPullRequests = Effect.fnUntraced(function* (
     UPDATE nuko_open_work_pull_requests SET next_check_at = ${nowMs + CHECK_INTERVAL_MS}
     WHERE rowid IN (
       SELECT pr.rowid FROM nuko_open_work_pull_requests pr
-      JOIN nuko_open_work w ON w.id = pr.item_id AND w.round = pr.round AND w.run_id = pr.run_id
+      JOIN nuko_open_work w ON w.id = pr.item_id AND (pr.reported_at IS NOT NULL
+        OR (w.round = pr.round AND w.run_id = pr.run_id AND w.state = 'reported'))
       JOIN orchestration_v2_projection_threads owner ON owner.thread_id = w.bot_thread_id
       JOIN orchestration_v2_projection_threads worker ON worker.thread_id = pr.thread_id
       WHERE pr.host_open = 1 AND pr.next_check_at <= ${nowMs}
-        AND w.environment_id = '' AND w.state = 'reported' AND w.thread_id = pr.thread_id
-        AND w.changed_at >= ${settledCutoff(nowMs)}
+        AND w.environment_id = '' AND w.thread_id = pr.thread_id
+        AND COALESCE(pr.reported_at, w.changed_at) >= ${settledCutoff(nowMs)}
         AND owner.archived_at IS NULL AND owner.deleted_at IS NULL
         AND json_extract(owner.payload_json, '$.botConfig.enabled') = 1
         AND json_extract(owner.payload_json, '$.botConfig.standbyOf') IS NULL
@@ -267,10 +274,9 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
       readonly id: string;
       readonly round: number;
       readonly assignment_generation: number;
-      readonly by_owner: number;
       readonly job_by_owner: number | null;
     }>`
-      SELECT id, round, assignment_generation, by_owner, job_by_owner FROM nuko_open_work WHERE environment_id = ''
+      SELECT id, round, assignment_generation, job_by_owner FROM nuko_open_work WHERE environment_id = ''
         AND thread_id = ${event.threadId} AND run_id = ${origin.runId}
         AND state IN ('running', 'needsInput', 'ended', 'reported')
       LIMIT 2
@@ -278,8 +284,8 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
     // Multiple legitimate delegators must not be guessed from the current grouping.
     if (items.length !== 1) return;
     const item = items[0]!;
-    const approvalIsForAnEarlierJob = item.by_owner === 1 && (item.job_by_owner ?? 1) !== 1;
-    if (approvalIsForAnEarlierJob) return;
+    const isLaterJobNobodyAskedFor = (item.job_by_owner ?? 1) !== 1;
+    if (isLaterJobNobodyAskedFor) return;
     yield* sql`
       INSERT OR IGNORE INTO nuko_open_work_pull_requests
         (thread_id, pr_key, linked_at, item_id, round, run_id, project_id, link_identity, origin_event_id, assignment_generation)
@@ -359,11 +365,12 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
     readonly started_at: string;
     readonly changed_at: string;
   }>`
-    SELECT work.id, work.round, work.bot_thread_id, work.started_at, work.changed_at,
-      pr.pending_terminal
+    SELECT work.id, pr.round, work.bot_thread_id, work.started_at,
+      COALESCE(pr.reported_at, work.changed_at) AS changed_at, pr.pending_terminal
     FROM nuko_open_work_pull_requests pr
-    JOIN nuko_open_work work ON work.id = pr.item_id AND work.round = pr.round AND work.run_id = pr.run_id
-    WHERE ${binding} AND pr.host_open = 1 AND work.environment_id = '' AND work.state = 'reported'
+    JOIN nuko_open_work work ON work.id = pr.item_id AND (pr.reported_at IS NOT NULL
+      OR (work.round = pr.round AND work.run_id = pr.run_id AND work.state = 'reported'))
+    WHERE ${binding} AND pr.host_open = 1 AND work.environment_id = ''
   `;
   if (
     item === undefined ||
