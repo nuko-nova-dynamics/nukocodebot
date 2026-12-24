@@ -179,9 +179,9 @@ describe("a worker's news in a Bot turn that did not complete", () => {
     ),
   );
 
-  it.effect("1f2d2e4ec1 a worker's end survives a restart before the agent took it", () =>
+  it.effect("1f2d2e4ec1 a worker's end survives a restart that cut its start and resumes nothing", () =>
     newsWaitsBehindATurn(
-      { name: "restart-before-start", continueThreadsAfterServerUpdate: true },
+      { name: "restart-before-start", continueThreadsAfterServerUpdate: false },
       failure,
       Story.call(Provider.startTurn, { threadId: bot, text: /ONE failed/ }),
       Story.reconcile("startup", { abortInFlightCalls: true }),
