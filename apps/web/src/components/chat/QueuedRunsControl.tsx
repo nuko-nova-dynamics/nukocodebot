@@ -270,7 +270,7 @@ export function QueuedRunsControl({
   useImperativeHandle(ref, () => ({
     steerNext(repeat) {
       const next = queued[0];
-      if (!next) return optimisticQueued.length > 0;
+      if (!next) return fromBots.length + optimisticQueued.length > 0; // nuko:
       // Keep the chord whenever a queued head exists, even if blocked or being edited,
       // so it cannot fall through to submit the composer draft or insert a line break.
       if (

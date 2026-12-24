@@ -383,3 +383,36 @@ it("shows the owner's messages first and folds what Bots sent into one line", as
   expect(document.querySelectorAll('[data-slot="kbd-group"]')).toHaveLength(1);
   await expect.element(page.getByRole("region", { name: "3 queued messages" })).toBeVisible();
 });
+
+// nuko:
+it("keeps the send shortcut without sending when only a Bot's message waits", async () => {
+  setup();
+  state.workflow = {
+    activeRun: null,
+    canPromoteToSteer: false,
+    canSendNow: true,
+    queuedRuns: [
+      {
+        run: { id: RunId.make("run:bot"), userMessageId: "message:bot" },
+        text: "The checks are green.",
+        attachments: [],
+        stopBlocksPromotion: false,
+        message: {
+          id: "message:bot",
+          role: "user",
+          text: "The checks are green.",
+          createdAt: DateTime.makeUnsafe(0),
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: "thread:lead",
+        },
+      },
+    ],
+  };
+  const ref = createRef<QueuedRunsControlHandle>();
+  await using _screen = await renderQueue({ ref });
+
+  await expect.element(page.getByRole("button", { name: "1 update from Bots" })).toBeVisible();
+  expect(ref.current?.steerNext(false)).toBe(true);
+  expect(state.commandCalls).toBe(0);
+});
