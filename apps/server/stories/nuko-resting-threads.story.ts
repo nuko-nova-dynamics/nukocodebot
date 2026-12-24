@@ -399,9 +399,32 @@ describe("Regressions: automatic turns on finished threads", () => {
         ...turnStarts(worker),
         Story.emit(Provider.userInputRequest(worker, { id: "which-one" })),
         ...listed(worker, { ...BACK_ON_TOP, status: "input", announced: "waiting_for_input" }),
+        Story.when(Thread.respond(worker, "which-one", { answers: { choice: "first" } })),
+        Story.call(Provider.respondToRuntimeRequest, { threadId: worker }),
+        Story.succeed(Provider.respondToRuntimeRequest),
+        ...listed(worker, { section: "working" }),
       );
     },
   );
+
+  it.effect("a settled thread comes back when its automatic turn starts work it waits for", () => {
+    const story = Story.make({ name: "resting-awaited-work" });
+    const worker = Thread.ref("resting-awaited-work");
+    const { rememberNow, listed } = storyClock();
+    return story(
+      ...finishedWorker(worker),
+      ...settled(worker),
+      rememberNow,
+      Story.advance("1 minute"),
+      Story.when(Thread.queue(worker, "Command finished", commandEnded())),
+      ...turnStarts(worker),
+      Story.emit(
+        Provider.backgroundTasks(worker, [{ taskId: "tests", kind: "command", awaited: true }]),
+      ),
+      Story.emit(Provider.turnCompleted(worker)),
+      ...listed(worker, { section: "working" }),
+    );
+  });
 
   it.effect("a settled thread comes back when its automatic turn watches a pull request", () => {
     const story = Story.make({ name: "resting-watch" });
