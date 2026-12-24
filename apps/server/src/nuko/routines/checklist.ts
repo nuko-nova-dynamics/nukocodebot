@@ -387,6 +387,9 @@ export function failureSignature(text: string): string {
   return NodeCrypto.createHash("sha256").update(normalized).digest("hex");
 }
 
+export const contentHash = (text: string) =>
+  NodeCrypto.createHash("sha256").update(text).digest("hex");
+
 /**
  * Hashes a routine attention message while preserving case, worker/thread IDs, UUIDs, PR numbers,
  * measured numeric values, and unlabeled timestamps/deadlines. Only strips explicitly labeled

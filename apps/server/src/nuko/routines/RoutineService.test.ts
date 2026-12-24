@@ -436,7 +436,7 @@ const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) 
   );
   return {
     task,
-    receive: (text: string) => {
+    receive: (text: string, query = "") => {
       const bodyText = JSON.stringify({ text });
       return scheduled
         .triggerWebhook({
@@ -444,7 +444,7 @@ const inbox = Effect.fn(function* (webhookEveryMs?: number, replayKey?: string) 
           token: task.webhook?.path.split("/").at(-1) ?? "",
           method: "POST",
           path: `/api/hooks/${task.id}`,
-          query: "",
+          query,
           headers: { "content-type": "application/json" },
           body: new TextEncoder().encode(bodyText),
           bodyText,
@@ -556,9 +556,9 @@ it.effect.each(["completed", "failed"] as const)(
       Effect.gen(function* () {
         const { routines } = yield* services;
         const { receive } = yield* inbox();
-        const told = Effect.fnUntraced(function* (event: string) {
+        const told = Effect.fnUntraced(function* (event: string, query?: string) {
           const before = world.sent.length;
-          yield* receive(event);
+          yield* receive(event, query);
           const threadId = world.launched.at(-1)!.threadId!;
           const ended = world.finishRun(threadId, outcome, "A deploy failed.");
           yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome });
@@ -573,7 +573,12 @@ it.effect.each(["completed", "failed"] as const)(
         assert.include(second[0], "blog build 7");
         assert.notInclude(second[0]!, "shop build 41");
         assert.lengthOf(yield* told("blog build 7"), 0);
-        assert.lengthOf(world.launched, 3);
+        assert.include((yield* told("blog build 7", "project=docs"))[0], "?project=docs");
+        if (outcome === "failed") return;
+        const log = "x".repeat(70_000);
+        assert.lengthOf(yield* told(`${log}1`), 1);
+        assert.lengthOf(yield* told(`${log}2`), 1);
+        assert.lengthOf(world.launched, 6);
       }),
     ).pipe(Effect.provide(SqlitePersistence.layerMemory));
   },

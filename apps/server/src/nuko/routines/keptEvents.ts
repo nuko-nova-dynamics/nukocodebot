@@ -6,7 +6,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
-import { attentionSignature } from "./checklist.ts";
+import { contentHash } from "./checklist.ts";
 import { ACCEPTED } from "./acceptedEvents.ts";
 import type { RoutineOwnerRow } from "./routineStore.ts";
 import {
@@ -128,6 +128,7 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
     readonly query: string | null;
     readonly body: string | null;
     readonly body_bytes: number | null;
+    readonly body_truncated: number | null;
   }>`
     WITH kept AS (
       SELECT occurrence_id, received_at FROM nuko_routine_kept_events WHERE run_id = ${run.id}
@@ -135,19 +136,22 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
       SELECT * FROM kept
       UNION ALL SELECT ${run.id}, ${run.startedAt} WHERE NOT EXISTS (SELECT 1 FROM kept)
     )
-    SELECT event.occurrence_id, event.received_at, log.query, log.body, log.body_bytes
+    SELECT event.occurrence_id, event.received_at, log.query, log.body, log.body_bytes,
+      log.body_truncated
     FROM event LEFT JOIN scheduled_task_webhook_deliveries log
       ON log.task_id = ${run.taskId}
         AND event.occurrence_id = 'scheduled-task:' || log.task_id || ':webhook:' || log.delivery_id
     ORDER BY event.received_at, event.occurrence_id
   `;
   const content = events.map((event) =>
-    event.body === null
+    event.body === null || event.body_truncated === 1
       ? event.occurrence_id
       : `${event.query}\n${event.body_bytes}\n${event.body}`,
   );
   const named = events.slice(0, EVENTS_NAMED_IN_A_WAKE).map((event) => {
-    const data = maskSecretsIn((event.body || event.query) ?? "")
+    const data = maskSecretsIn(
+      [event.query && `?${event.query}`, event.body].filter(Boolean).join(" "),
+    )
       .text.replace(/\s+/gu, " ")
       .replace(/[\p{Sc}@]|(?<=^|\s)\/(?=\S)|t3-context(?=:)/giu, "$&\u2060");
     return `> Received ${event.received_at}: ${nukoClip(data, EVENT_NAME_MAX_CHARS)}`;
@@ -155,7 +159,7 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
   const more = events.length - named.length;
   yield* sql`
     UPDATE nuko_routine_runs
-    SET event_sig = ${attentionSignature(content.join("\n"))},
+    SET event_sig = ${contentHash(content.join("\n"))},
         event_text = ${[...named, ...(more > 0 ? [`> And ${more} more.`] : [])].join("\n")}
     WHERE occurrence_id = ${run.id}
   `;
