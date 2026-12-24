@@ -41,7 +41,7 @@ import {
 import { recordMemoryExpiry, resetMemoryExpiriesForTest } from "./expiries.ts";
 import { isoDayEndMs } from "./hygiene.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
-import { retireInBank } from "./hindsight.ts";
+import { hindsightDocumentId, retireInBank } from "./hindsight.ts";
 import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
 import {
   persistRecallPromotionStats,
@@ -1092,6 +1092,36 @@ it.live("neither fifty chat lines nor fifty later saves push a queued save out",
   }),
 );
 
+it.effect("an earlier rule copy is removed only once the waiting saves are read back", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const store = yield* makeOutboxStore();
+    const rule = "Never deploy on Fridays.";
+    const earlier = { hindsight: hindsight.configure() };
+    BotMemory.memoryEngines(earlier);
+    yield* attachOutboxStore(store);
+    hindsight.setAvailable(false);
+    yield* BotMemory.make(earlier, () => Effect.succeed(bot)).share(threadId, rule);
+    hindsight.setAvailable(true);
+
+    const [engine] = BotMemory.memoryEngines({ hindsight: hindsight.configure() });
+    const forget = engine!.forget!({
+      saveId: "earlier-card",
+      bot: threadId,
+      memory: "shared",
+      text: rule,
+      hindsightBank: "team",
+      hindsightDocument: yield* hindsightDocumentId("team", rule),
+    });
+    yield* attachOutboxStore({ ...store, load: () => Effect.undefined });
+    expect((yield* forget).removed).toBe(false);
+    yield* attachOutboxStore(store);
+    expect((yield* forget).removed).toBe(true);
+    const left = yield* store.load("Hindsight", hindsight.config.url.href);
+    expect(left).toEqual([]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a queued save that is undone or forgotten is never sent", () =>
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;
@@ -1105,6 +1135,9 @@ it.effect("a queued save that is undone or forgotten is never sent", () =>
     yield* memory.remember(threadId, "The spare key is with Marta.", "save-1");
     yield* memory.remember(threadId, "The alarm code changed in May.");
     yield* memory.remember(threadId, "Marta works on Fridays.");
+    const rule = "Never deploy on Fridays.";
+    yield* memory.share(threadId, rule);
+    yield* memory.share(threadId, "Invoices go out on Mondays.");
 
     const untilNotBeingSent = <A>(attempt: Effect.Effect<A>, beingSent: (result: A) => boolean) =>
       attempt.pipe(
@@ -1125,6 +1158,18 @@ it.effect("a queued save that is undone or forgotten is never sent", () =>
       }),
       (result) => !result.removed && result.reason.includes("on its way"),
     );
+    const ruleDocument = yield* hindsightDocumentId("team", rule);
+    yield* untilNotBeingSent(
+      engine!.forget!({
+        saveId: "earlier-card",
+        bot: threadId,
+        memory: "shared",
+        text: rule,
+        hindsightBank: "team",
+        hindsightDocument: ruleDocument,
+      }),
+      (result) => !result.removed && result.reason.includes("on its way"),
+    );
     yield* untilNotBeingSent(
       memory
         .forget(threadId, "The alarm code changed in May.", "wrong", { quoteMayOmitScope: true })
@@ -1134,7 +1179,12 @@ it.effect("a queued save that is undone or forgotten is never sent", () =>
     hindsight.setAvailable(true);
     yield* TestClock.adjust("30 seconds");
     yield* untilSent(hindsight, "Marta works on Fridays.");
-    expect(sentSaves(hindsight).map(({ content }) => content)).toEqual(["Marta works on Fridays."]);
+    yield* untilSent(hindsight, "Invoices go out on Mondays.");
+    expect(
+      sentSaves(hindsight)
+        .map(({ content }) => content)
+        .toSorted(),
+    ).toEqual(["Invoices go out on Mondays.", "Marta works on Fridays."]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

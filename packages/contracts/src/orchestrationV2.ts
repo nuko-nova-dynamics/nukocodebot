@@ -4550,6 +4550,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     requestId: RuntimeRequestId,
   }),
+  /** The agent took the message or answer, so a restart or failed turn no longer sends it again. */
+  Schema.Struct({
+    // nuko: hand-over confirmation command
+    type: Schema.Literal("message.delivery.confirm"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+  }),
   /**
    * A Bot never blocks on the user: its provider's blocking question becomes a message
    * question answered by the user's next message, and the provider is told to end its turn.

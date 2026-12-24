@@ -230,9 +230,15 @@ export function deskDecisionKey<T extends EnvironmentThreadShell>(item: DeskItem
   if (item.questionId !== undefined) return `question:${keyOf(item.bot)}:${item.questionId}`;
   if (item.questionRequest !== undefined)
     return `request:${scopedThreadKey(item.questionRequest.thread)}:${item.questionRequest.requestId}`;
-  if (item.approval !== undefined)
-    return `approval:${scopedThreadKey(item.approval.thread)}:${item.approval.requestId}`;
-  if (item.proposal !== undefined) return `proposal:${keyOf(item.bot)}:${item.proposal.proposalId}`;
+  const requestId = item.approval?.requestId ?? item.requestId;
+  const asks =
+    item.approval?.thread ??
+    item.work?.thread ??
+    (item.worker === null ? undefined : scopeThreadRef(item.worker.environmentId, item.worker.id));
+  if (item.kind === "approval" && requestId !== undefined && asks !== undefined)
+    return `approval:${scopedThreadKey(asks)}:${requestId}`;
+  const proposalId = item.proposal?.proposalId ?? item.proposalId;
+  if (proposalId !== undefined) return `proposal:${keyOf(item.bot)}:${proposalId}`;
   return `item:${item.key}`;
 }
 
@@ -345,8 +351,9 @@ export function deskChatShowsItem<T extends EnvironmentThreadShell>(item: DeskIt
   const { bot, kind, worker } = item;
   if (kind === "approval")
     return (
+      (worker === null || item.requestId !== undefined || item.approval !== undefined) &&
       (worker?.environmentId ?? item.work?.thread.environmentId ?? bot.environmentId) ===
-      bot.environmentId
+        bot.environmentId
     );
   return (
     kind === "message" ||
