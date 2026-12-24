@@ -151,6 +151,8 @@ export interface SaveRow {
   readonly removed_json: string | null;
   readonly kept_json: string | null;
   readonly knowledge_id?: string | null | undefined;
+  readonly rule_proposal_id?: string | null | undefined;
+  readonly hindsight_document?: string | null | undefined;
 }
 
 /** The diff is worked out once here; every card update reads it back. */
@@ -247,15 +249,23 @@ export const insertSave = (
   sql: SqlClient.SqlClient,
   row: Pick<
     SaveRow,
-    "save_id" | "bot_thread_id" | "created_at" | "memory" | "text" | "hindsight_bank"
+    | "save_id"
+    | "bot_thread_id"
+    | "created_at"
+    | "memory"
+    | "text"
+    | "hindsight_bank"
+    | "rule_proposal_id"
+    | "hindsight_document"
   > & { readonly destinations: ReadonlyArray<string>; readonly knowledge_id: string | null },
 ) =>
   sql`
     INSERT INTO nuko_memory_saves
       (save_id, bot_thread_id, created_at, memory, text, hindsight_bank, destinations_json,
-       knowledge_id)
+       knowledge_id, rule_proposal_id, hindsight_document)
     VALUES (${row.save_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.memory}, ${row.text},
-      ${row.hindsight_bank}, ${JSON.stringify(row.destinations)}, ${row.knowledge_id})
+      ${row.hindsight_bank}, ${JSON.stringify(row.destinations)}, ${row.knowledge_id},
+      ${row.rule_proposal_id ?? null}, ${row.hindsight_document ?? null})
   `.pipe(Effect.asVoid);
 
 export const findSave = (sql: SqlClient.SqlClient, saveId: string) =>
@@ -277,7 +287,7 @@ export const updateSave = (
 
 export const listSaves = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<SaveRow>`
-    SELECT * FROM nuko_memory_saves WHERE bot_thread_id = ${bot}
+    SELECT * FROM nuko_memory_saves WHERE bot_thread_id = ${bot} AND rule_proposal_id IS NULL
     ORDER BY created_at DESC LIMIT ${CARD_LIMIT}
   `;
 
@@ -308,6 +318,8 @@ const QUESTION_COLUMNS = [
   ["chief_review_until", "TEXT"],
   ["escalated_at", "TEXT"],
   ["delivered_at", "TEXT"],
+  ["chief_received_by", "TEXT"],
+  ["escalated_by", "TEXT"],
   ["own_turn", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
@@ -415,8 +427,16 @@ export interface QuestionRow {
   readonly chief_review_bot_id: string | null;
   readonly chief_review_until: string | null;
   readonly escalated_at: string | null;
+  readonly chief_received_by: string | null;
+  readonly escalated_by: QuestionEscalatedBy | null;
   readonly own_turn: number;
 }
+
+export type QuestionEscalatedBy = "time";
+
+export const isOwnersToDecideRow = (
+  row: Pick<QuestionRow, "draft_json" | "source_key" | "escalated_at" | "escalated_by">,
+): boolean => isOwnerOnlyCardRow(row) || (row.escalated_at !== null && row.escalated_by !== "time");
 
 /** True for cards marked owner-only (draft sends, RSI safety cards, and held box cards). */
 export const isOwnerOnlyCardRow = (row: Pick<QuestionRow, "draft_json" | "source_key">): boolean =>
@@ -597,10 +617,40 @@ export const clearAnnounceRow = (
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
-export const escalateQuestionRow = (sql: SqlClient.SqlClient, questionId: string, at: string) =>
+export const markChiefReceivedRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  by: string,
+  until: string,
+) =>
+  sql`
+    UPDATE nuko_bot_questions SET chief_received_by = ${by}, chief_review_until = ${until}
+    WHERE question_id = ${questionId} AND status = 'open'
+      AND chief_review_bot_id IS NOT NULL
+  `.pipe(Effect.asVoid);
+
+export const clearChiefReceivedRow = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql`
+    UPDATE nuko_bot_questions SET chief_received_by = NULL
+    WHERE question_id = ${questionId} AND status = 'open'
+  `.pipe(Effect.asVoid);
+
+export const keepWithOwnerRow = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql`
+    UPDATE nuko_bot_questions SET escalated_by = NULL
+    WHERE question_id = ${questionId} AND status = 'open' AND escalated_by = 'time'
+  `.pipe(Effect.asVoid);
+
+export const escalateQuestionRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  at: string,
+  by: QuestionEscalatedBy | null,
+) =>
   sql<QuestionRow>`
     UPDATE nuko_bot_questions
-    SET chief_review_bot_id = NULL, chief_review_until = NULL, escalated_at = ${at}
+    SET chief_review_bot_id = NULL, chief_review_until = NULL, escalated_at = ${at},
+      escalated_by = ${by}
     WHERE question_id = ${questionId}
       AND status = 'open'
       AND announce_pending = 0
@@ -814,7 +864,7 @@ export const recordAnswerRow = (
           chief_review_until = NULL
         WHERE question_id = ${questionId} AND status = 'open'
           AND announce_pending = 0
-          AND escalated_at IS NULL
+          AND (escalated_at IS NULL OR escalated_by = 'time')
           AND draft_json IS NULL
           AND (source_key IS NULL OR (
             source_key NOT LIKE 'rsi:%'
@@ -1049,10 +1099,11 @@ export const listOpenQuestionsForBots = (sql: SqlClient.SqlClient, bots: Readonl
       | "draft_json"
       | "source_key"
       | "escalated_at"
+      | "escalated_by"
       | "created_at"
     >
   >`
-    SELECT question_id, bot_thread_id, question, options_json, multi_select, draft_json, source_key, escalated_at, created_at
+    SELECT question_id, bot_thread_id, question, options_json, multi_select, draft_json, source_key, escalated_at, escalated_by, created_at
     FROM nuko_bot_questions
     WHERE ${sql.in("bot_thread_id", bots)} AND status = 'open' AND announce_pending = 0
     ORDER BY created_at ASC

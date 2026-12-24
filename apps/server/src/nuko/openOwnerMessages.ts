@@ -24,6 +24,7 @@ import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "./botChat/replyToSen
 import { nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
 import { ownerWords } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { nukoIsOwnersNextMessage, nukoIsOwnersOwnStop } from "./ownerRunsNext.ts";
 
 type Threads = Pick<ThreadManagementServiceShape, "getThreadShell" | "getThreadRecords">;
 type Message = OrchestrationV2ConversationMessage;
@@ -142,6 +143,28 @@ export const nukoOpenOwnerMessagesNote = (messages: ReadonlyArray<Message>) =>
 
 const SIGNAL = "nuko-owner-unanswered";
 
+const anotherAgentStopped = (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  runId: RunId,
+) =>
+  threads
+    .getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunIds: [runId],
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemStatuses: ["completed"],
+    })
+    .pipe(
+      Effect.map(({ turnItems }) =>
+        turnItems.some(
+          (item) =>
+            item.type === "run_interrupt_request" &&
+            !nukoIsOwnersOwnStop(item) &&
+            !nukoIsOwnersNextMessage(item),
+        ),
+      ),
+    );
+
 export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")(function* (
   threads: Threads,
   eventSink: Pick<EventSinkV2Shape, "write">,
@@ -163,8 +186,10 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
     ({ id, restartContinuationOfRunId }) =>
       turnIds.has(id) && restartContinuationOfRunId !== undefined,
   );
+  const stoppedByAnother = yield* anotherAgentStopped(threads, threadId, runId);
   const endedForGood =
     run.status === "cancelled" ||
+    (run.status === "interrupted" && stoppedByAnother) ||
     (resumed &&
       runOutcome(run) === "completed" &&
       !backgroundWorkHoldsCompletion(
@@ -174,7 +199,8 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
       ));
   if (!endedForGood) return;
   const open = yield* nukoOpenOwnerMessages(threads, threadId, runs, run);
-  if (open.length === 0 || (yield* restartStopRequested(threads.getThreadRecords, thread, run)))
+  if (open.length === 0) return;
+  if (!stoppedByAnother && (yield* restartStopRequested(threads.getThreadRecords, thread, run)))
     return;
   const now = yield* DateTime.now;
   yield* eventSink.write({
@@ -203,7 +229,7 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
           updatedAt: now,
           type: "system_notice",
           level: "warning",
-          message: `Not answered yet, because this turn was cut short:\n${listed(open, 300)}\nWrite to ${bot.title} again to get an answer.`,
+          message: `Not answered yet, because ${stoppedByAnother ? "another Bot or worker stopped this turn" : "this turn was cut short"}:\n${listed(open, 300)}\nWrite to ${bot.title} again to get an answer.`,
           nukoBotTool: true,
         },
       },

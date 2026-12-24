@@ -69,6 +69,8 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_epoch", "INTEGER"],
   ["heartbeat_hash", "TEXT"],
   ["needs_owner_now", "INTEGER"],
+  ["event_sig", "TEXT"],
+  ["event_text", "TEXT"],
   ["due_at", "TEXT"],
 ];
 
@@ -506,6 +508,8 @@ interface OccurrenceRow {
   readonly wake_id: string | null;
   readonly checklist_parts_json: string | null;
   readonly heartbeat_hash?: string | null;
+  readonly event_sig?: string | null;
+  readonly event_text?: string | null;
   readonly due_at: string | null;
 }
 
@@ -528,6 +532,8 @@ export interface Occurrence {
   readonly checklistParts: ReadonlyArray<string> | null;
   /** Snapshot fingerprint captured at launch for heartbeat runs; committed on clean settlement. */
   readonly heartbeatHash: string | null;
+  readonly eventSig: string | null;
+  readonly eventText: string | null;
   readonly dueAt: string | null;
 }
 
@@ -550,6 +556,8 @@ const occurrenceFromRow = (row: OccurrenceRow): Occurrence => ({
       ? null
       : Option.getOrNull(decodeChecklistParts(row.checklist_parts_json)),
   heartbeatHash: row.heartbeat_hash ?? null,
+  eventSig: row.event_sig ?? null,
+  eventText: row.event_text ?? null,
   dueAt: row.due_at ?? null,
 });
 
@@ -1066,8 +1074,9 @@ export const settleOccurrence = (
         state: OccurrenceState;
         result_kind: RoutineResultKind | null;
         failure_sig: string | null;
+        event_sig: string | null;
       }>`
-        SELECT occurrence_id, state, result_kind, failure_sig FROM nuko_routine_runs
+        SELECT occurrence_id, state, result_kind, failure_sig, event_sig FROM nuko_routine_runs
         WHERE task_id = ${occurrence.taskId}
           AND state IN ('launching', 'running', 'settled')
           AND COALESCE(failure_epoch, 0) = ${epoch}
@@ -1127,7 +1136,8 @@ export const settleOccurrence = (
           failureSig !== null &&
           latestSig === failureSig &&
           streak >= 2 &&
-          newest?.occurrence_id === occurrence.occurrenceId
+          newest?.occurrence_id === occurrence.occurrenceId &&
+          recent[1]?.event_sig === newest.event_sig
         ) {
           yield* sql`
             UPDATE nuko_routine_runs
