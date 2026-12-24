@@ -439,6 +439,28 @@ describe("a report of background work", () => {
     );
   });
 
+  it.effect("#309 is let go as well when a failed turn paused it before the return", () => {
+    const { wakes, assertReleased } = held();
+    return story(
+      "paused-then-returns",
+      Story.when(Thread.queue(bot, "And the footer", model("newest", "claudeAgent"))),
+      later,
+      wakes,
+      ends,
+      switchesProvider,
+      Story.turnStarts(bot, /And the footer/, { model: "newest" }),
+      Story.emit(Provider.turnFailed(bot, { message: "Broken", class: "provider_error" })),
+      later,
+      Story.when(Thread.send(bot, "And the menu", model("test-model"))),
+      switchesProvider,
+      Story.turnStarts(bot, /And the menu/, { model: "test-model" }),
+      ends,
+      Story.turnStarts(bot, /BUILD_DONE.*moved to another model/su, { model: "test-model" }),
+      assertRunsOn("test-model"),
+      assertReleased,
+    );
+  });
+
   it.effect("#309 leaves a Bot on its backup", () =>
     story(
       "backup-with-a-wake",

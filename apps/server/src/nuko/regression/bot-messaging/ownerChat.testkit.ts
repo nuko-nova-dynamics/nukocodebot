@@ -351,6 +351,7 @@ export const backgroundWorkReports = (
             ProviderThreadId.make("unknown"),
           ...(options.delivery === undefined ? {} : { delivery: options.delivery }),
           nukoLetGo: () => Effect.sync(() => options.letsGo?.()),
+          onRunEndedWithoutStarting: () => Effect.void,
           driver: ProviderDriverKind.make("codex"),
           detail: summary,
           notification: { source: { kind: "command" }, outcome, summary },

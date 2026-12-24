@@ -2,7 +2,6 @@ import type {
   MessageId,
   OrchestrationV2Command,
   OrchestrationV2ConversationMessage,
-  OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
@@ -41,16 +40,24 @@ export const nukoWakeFor = (
     ? command
     : { ...command, creationSource: "server", text: nukoWakeAsText(command.text) };
 
-export const nukoSentAsText = (
-  stored: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>,
+export const nukoFreesHolder = (
+  threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
+  request: Pick<ProviderContinuationRequest, "threadId" | "nukoLetGo">,
   messageId: MessageId,
-) =>
-  stored.some(
-    ({ event }) =>
-      event.type === "message.updated" &&
-      event.payload.id === messageId &&
-      event.payload.creationSource === "server",
+) => {
+  let known = false;
+  return Effect.fnUntraced(
+    function* (run: Pick<OrchestrationV2Run, "status">) {
+      if (known || request.nukoLetGo === undefined || run.status === "queued") return;
+      const { messages } = yield* threads.getThreadRecords(request.threadId, ["messages"], {
+        messageIds: [messageId],
+      });
+      known = true;
+      if (messages[0]?.creationSource === "server") yield* request.nukoLetGo();
+    },
+    Effect.ignore({ log: true }),
   );
+};
 
 export const nukoWakeHolder = Effect.fn("Nuko.wakeHolder")(function* (
   threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
