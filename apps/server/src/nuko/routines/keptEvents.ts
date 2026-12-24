@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { neverStarted } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { CREDENTIAL_NAME } from "../../scheduledTasks/webhookTemplate.ts";
 import { nukoClip } from "../botChat/clip.ts";
@@ -223,25 +224,28 @@ export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function
   nowMs: number,
 ) {
   const { threadId } = occurrence;
-  if (threadId === null || occurrence.state === "launching") {
-    return nowMs - Date.parse(occurrence.startedAt) < LAUNCH_DIED_WITH_ITS_SERVER_MS;
-  }
+  const launching = occurrence.state === "launching";
+  const justStarted = nowMs - Date.parse(occurrence.startedAt) < LAUNCH_DIED_WITH_ITS_SERVER_MS;
+  if (threadId === null || (launching && justStarted)) return justStarted;
   const worker = yield* ReadOutcome.fromNullable(threads.getThreadShell(threadId));
   if (worker._tag === "unreadable") return true;
   if (worker._tag === "absent" || worker.value.deletedAt !== null) return false;
-  const { runs } = yield* threads
+  const records = yield* threads
     .getThreadRecords(threadId, ["runs"])
-    .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+    .pipe(Effect.orElseSucceed(() => null));
+  if (records === null) return true;
+  const { runs } = records;
   const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
-  if (run === undefined || !ThreadManagementService.isTerminalRunStatus(run.status)) return true;
+  if (run === undefined) return !launching;
+  if (!ThreadManagementService.isTerminalRunStatus(run.status)) return true;
   if (worker.value.archivedAt !== null) return false;
   if ((worker.value.pendingBackgroundTasks ?? []).some(({ awaited }) => awaited === true))
     return true;
+  if (runs.some(({ status }) => !ThreadManagementService.isTerminalRunStatus(status))) return true;
   const { id, status } = runs.reduce(
-    (latest, next) => (next.ordinal > latest.ordinal ? next : latest),
+    (latest, next) => (next.ordinal > latest.ordinal && !neverStarted(next) ? next : latest),
     run,
   );
-  if (!ThreadManagementService.isTerminalRunStatus(status)) return true;
   const outcome =
     status === "completed" || status === "interrupted" || status === "cancelled"
       ? status

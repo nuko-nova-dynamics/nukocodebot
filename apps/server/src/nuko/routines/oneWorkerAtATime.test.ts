@@ -1,9 +1,10 @@
 import { assert, it } from "@effect/vitest";
-import type { ThreadId } from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { stillRunning } from "./keptEvents.ts";
 import { run, services } from "./RoutineService.testkit.ts";
 import { botId, makeRoutineWorld } from "./RoutineTestkit.ts";
 
@@ -44,6 +45,7 @@ const leaveCommand = (world: World, worker: ThreadId, awaited: boolean) => {
 
 it.effect.each([
   ["goes on after a restart", 1],
+  ["goes on after a restart while a queued message was taken back", 1],
   ["is about to go on after a restart", 1],
   ["failed to go on after a restart and is about to try again", 1],
   ["waits for its background command", 1],
@@ -56,10 +58,16 @@ it.effect.each([
     world,
     Effect.gen(function* () {
       const worker = yield* startWorker(world);
-      if (how === "goes on after a restart") {
-        const cut = world.runs.get(worker)!.at(-1)!;
-        world.finishRun(worker, "cancelled", null);
+      if (
+        how === "goes on after a restart" ||
+        how === "goes on after a restart while a queued message was taken back"
+      ) {
+        const cut = world.finishRun(worker, "cancelled", null);
         world.startReportRun(worker, { kind: "system" }).restartContinuationOfRunId = cut.id;
+        if (how !== "goes on after a restart") {
+          world.startReportRun(worker, { kind: "system" }).startedAt = null;
+          world.finishRun(worker, "cancelled", null);
+        }
       } else if (how === "failed to go on after a restart and is about to try again") {
         const cut = world.finishRun(worker, "cancelled", null);
         world.failContinuationStart(worker, cut, {
@@ -94,3 +102,32 @@ it.effect.each([
     Effect.void,
   );
 });
+
+it.effect.each([
+  ["running", true],
+  ["completed", false],
+] as const)(
+  "a worker whose start was never recorded still counts while its turn is %s",
+  ([status, works]) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("worker");
+      const answer = yield* stillRunning(
+        {
+          getThreadShell: () => Effect.succeed({ deletedAt: null, archivedAt: null } as never),
+          getThreadRecords: () =>
+            Effect.succeed({
+              runs: [{ id: "run", ordinal: 1, userMessageId: "start", startedAt: 1, status }],
+            } as never),
+        },
+        () => Effect.succeed({ state: "ended", runId: RunId.make("run"), outcome: "completed" }),
+        {
+          threadId,
+          messageId: "start",
+          state: "launching",
+          startedAt: "2026-01-01T00:00:00.000Z",
+        } as never,
+        Date.parse("2026-01-01T00:11:00.000Z"),
+      );
+      assert.strictEqual(answer, works);
+    }),
+);
