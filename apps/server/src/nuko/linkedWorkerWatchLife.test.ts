@@ -9,6 +9,7 @@ import {
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -37,6 +38,24 @@ const START = Date.parse("2026-12-24T09:00:00.000Z");
 const AT = "2026-12-24T09:00:00.000Z";
 const DAY = 86_400_000;
 const watched = { ...target, runId: RunId.make("run-1") };
+
+const diskTheTestClockWaitsFor = () => {
+  const files = new Map<string, string>();
+  const empty = FileSystem.makeNoop({});
+  return FileSystem.makeNoop({
+    makeDirectory: () => Effect.void,
+    writeFileString: (path, text) => Effect.sync(() => void files.set(path, text)),
+    rename: (from, to) =>
+      Effect.sync(() => {
+        files.set(to, files.get(from) ?? "");
+        files.delete(from);
+      }),
+    readFileString: (path, encoding) => {
+      const text = files.get(path);
+      return text === undefined ? empty.readFileString(path, encoding) : Effect.succeed(text);
+    },
+  });
+};
 
 const world = () => {
   const peer = {
@@ -109,9 +128,14 @@ const world = () => {
   const orchestration = makeOrchestration();
   orchestration.addThread(botThreadId, { botConfig: { enabled: true, muteChildren: false } });
   const machine = botLayer(orchestration).pipe(
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-watch-life-" })),
+    Layer.provideMerge(ServerConfig.layerTest("/home", "/home/base")),
     Layer.provideMerge(
-      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, SqlitePersistence.layerMemory),
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        SqlitePersistence.layerMemory,
+        Layer.succeed(FileSystem.FileSystem, diskTheTestClockWaitsFor()),
+      ),
     ),
     Layer.provideMerge(
       Layer.mergeAll(
