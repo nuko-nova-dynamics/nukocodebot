@@ -20,7 +20,7 @@ const second = Thread.ref("worker-two");
 type Nested = Steps | ReadonlyArray<Nested>;
 const flat = (steps: Nested): ReadonlyArray<Step> =>
   Array.isArray(steps) ? steps.flatMap(flat) : [steps as Step];
-const busyBot = (name: string, ...steps: ReadonlyArray<Nested>) =>
+const busy = (restartsInTheTurn: boolean, name: string, ...steps: ReadonlyArray<Nested>) =>
   Story.make({
     name,
     openEnded: true,
@@ -28,7 +28,7 @@ const busyBot = (name: string, ...steps: ReadonlyArray<Nested>) =>
     providers: {
       codex: {
         reportsSteerAcceptance: true,
-        capabilities: { turns: { supportsSteeringByInterruptRestart: false } },
+        capabilities: { turns: { supportsSteeringByInterruptRestart: restartsInTheTurn } },
       },
     },
   })(
@@ -47,6 +47,8 @@ const busyBot = (name: string, ...steps: ReadonlyArray<Nested>) =>
     ]),
   );
 
+const busyBot = (name: string, ...steps: ReadonlyArray<Nested>) => busy(false, name, ...steps);
+
 const later = Story.advance("1 minute");
 const starts = (text: RegExp) => Story.turnStarts(bot, text);
 const finishes = answers(bot, "Checked.");
@@ -61,7 +63,7 @@ const from = (sender: ThreadId, text: string, nukoBotTurn?: NukoBotTurn) => [
   ),
   later,
 ];
-const without = (text: string, wanted: string) => new RegExp(`^(?!.*${text}).*${wanted}`, "su");
+const without = (text: string, wanted: string) => new RegExp(`^(?!.*(?:${text})).*${wanted}`, "su");
 const turnOf = ({ messages, runs }: OrchestrationV2ThreadProjection, text: string) => {
   const message = messages.find((candidate) => candidate.text === text);
   const run = runs.find(({ id }) => id === message?.runId);
@@ -411,7 +413,7 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       Story.call(Provider.startTurn, { threadId: bot, text: allThree }),
       Story.when(Thread.restart(bot, "Do the header first")),
       later,
-      starts(without("messages from one thread", "Do the header first")),
+      starts(without("check failed|is green", "Do the header first")),
       answers(bot, "Header done."),
       starts(/check failed.*is green/su),
       assertTurns({ "Do the header first": "completed", "The change is green": "running" }),
@@ -476,5 +478,31 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
         }),
         assertTurnsStarted(2),
       ),
+  );
+
+  it.effect("1a8901abe is not sent again when the owner restarts a turn that was never marked", () =>
+    busy(
+      true,
+      "restarted-after",
+      threeUpdates,
+      finishes,
+      starts(allThree),
+      Story.perform(
+        "the server could never save that the Bot read them",
+        Effect.flatMap(SqlClient.SqlClient, (sql) =>
+          Effect.forEach([neverMarked, missed], (change) => sql.unsafe(change), { discard: true }),
+        ),
+      ),
+      Story.when(Thread.restart(bot, "Do the header first")),
+      Story.turnInterrupts(bot),
+      starts(without("check failed|is green", "Do the header first")),
+      answers(bot, "Header done."),
+      Story.advance("1 hour"),
+      assertTurns({
+        "The change is open": "completed",
+        "Its browser check failed, I run it again": "completed",
+        "The change is green": "completed",
+      }),
+    ),
   );
 });

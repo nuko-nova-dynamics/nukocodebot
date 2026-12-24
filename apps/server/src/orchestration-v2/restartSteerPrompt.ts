@@ -8,6 +8,7 @@ import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nu
 import * as Effect from "effect/Effect";
 
 import { nukoPartsAlong, nukoTogetherPrompt } from "../nuko/messagesTogether.ts"; // nuko:
+import { nukoCameWithTheStart } from "../nuko/readWithTheStart.ts"; // nuko:
 import { nukoMessagePrompt, nukoMessageSkills } from "../nuko/messageSkills.ts"; // nuko:
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
@@ -70,6 +71,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
               item.type === "user_message" &&
               item.providerThreadId === attempt.providerThreadId &&
               item.messageId !== providerMessage.id &&
+              !nukoCameWithTheStart(item) && // nuko: never part of what replaces its turn
               !item.textOmitted &&
               !isSlashCommandMessage({ role: "user", text: item.text }) &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
