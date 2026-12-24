@@ -221,7 +221,7 @@ describe("nukoDeliverBotReply", () => {
           runtimeRequests: [],
           messages,
         } as never,
-        { nukoAutoBotReply: true },
+        { nukoAutoBotReply: true, attachments: [] },
         runId,
       );
     return Effect.gen(function* () {

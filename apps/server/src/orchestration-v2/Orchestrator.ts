@@ -10116,7 +10116,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           !(
             command.createdBy === "agent" &&
             command.creationSource === "mcp" &&
-            command.deliveryIntent === undefined
+            (command.deliveryIntent === undefined || nukoSendNow) // nuko:
           ) &&
           goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
           (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
@@ -10415,22 +10415,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             command.deliveryIntent === undefined) ||
           (yield* limitForbidsParkedSteer)
         ) {
+          if (nukoSendNow) nukoWaitsFor = "starting"; // nuko:
           dispatchMode = { type: "queue_after_active" };
         } else {
           const adapter = yield* providerAdapters
             .get(target.providerInstanceId)
             .pipe(mapDispatchError(command));
           const capabilities = yield* adapter.getCapabilities().pipe(mapDispatchError(command));
-          yield* commandPolicy
-            .decideSteeringExecution({
-              commandId: command.commandId,
-              threadId: command.threadId,
-              providerInstanceId: target.providerInstanceId,
-              capabilities,
-            })
-            .pipe(mapDispatchError(command));
-          yield* ensureSteeringMessage(command, command);
-          steerWhenReadyRunId = target.id;
+          // nuko: an agent's message never joins by a restart, so this one waits.
+          if (nukoSendNow && !capabilities.turns.supportsActiveSteering) nukoWaitsFor = "turn";
+          else {
+            yield* commandPolicy
+              .decideSteeringExecution({
+                commandId: command.commandId,
+                threadId: command.threadId,
+                providerInstanceId: target.providerInstanceId,
+                capabilities,
+              })
+              .pipe(mapDispatchError(command));
+            yield* ensureSteeringMessage(command, command);
+            steerWhenReadyRunId = target.id;
+          }
           dispatchMode = { type: "queue_after_active" };
         }
       }
@@ -10443,7 +10448,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         effects,
         projection,
         modelSelection:
-          delegatedCompletion === undefined && notification === undefined
+          delegatedCompletion === undefined && notification === undefined && !nukoSendNow // nuko:
             ? modelSelection
             : (projection.runs.find((run) => run.id === dispatchMode.targetRunId)?.modelSelection ??
               modelSelection),
@@ -10793,6 +10798,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         ...(nukoWaitsFor === undefined ? {} : { nukoWaitsFor }), // nuko:
+        ...(command.nukoAutoBotReply === true ? { nukoAutoBotReply: true as const } : {}), // nuko:
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides (Bots follow continueAfterRestart).
         ...(nukoHoldOnRestart || // nuko:
         stoppedFollowUp ||
@@ -15617,7 +15623,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.unattended === true &&
       (parsedGoalCommand !== null ||
-        nukoRunsAsCommand(projection.thread, queuedMessage) || // nuko:
+        nukoRunsAsCommand(projection.thread, queuedMessage) ||
+        nukoSendNowRefusal(
+          projection,
+          { ...queuedMessage, nukoAutoBotReply: queuedRun.nukoAutoBotReply },
+          command.targetRunId,
+        ) !== undefined || // nuko: the owner may have joined since it was queued
         !unattendedSteerAllowed(
           projection,
           command.targetRunId,

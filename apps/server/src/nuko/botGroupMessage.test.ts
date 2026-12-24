@@ -211,6 +211,7 @@ describe("nukoSendGroupMessage", () => {
             ["Acme Web", "woken"],
           ],
         );
+        assert.isTrue(result.delivered.every(({ happened }) => happened));
         assert.strictEqual(localSends.length, 1);
         assert.strictEqual(localSends[0]?.threadId, churchId);
         assert.strictEqual(localSends[0]?.message, "Sunday lunch at 1pm?");

@@ -8,12 +8,14 @@ import type {
 } from "@t3tools/contracts";
 import { nukoIsBot, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import { providerTurnCapabilities } from "../orchestration-v2/CommandPolicy.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 export const NUKO_SEND_CHOICE_DESCRIPTION =
-  "Required. `steer` sends it now: an idle thread starts a turn with it, a running turn reads it at its next tool call. Use it for an answer, a correction, a stop, or anything the other side needs for what it is doing. `queue` gives it a turn of its own after the current one: use it for new, separate work. While the thread waits on the user's answer or approval, `steer` sends nothing and says so. The result says what happened.";
+  "`steer` sends it now: an idle Bot starts, a running turn reads it at its next tool call. Use it for an answer, a correction, a stop, or anything the Bot needs for what it is doing. `queue` gives it a turn of its own after the current one, for new, separate work. While the Bot waits on the user's answer or approval, `steer` sends nothing and says so.";
 
 const NO_CHOICE =
   'Nothing was sent: choose `mode`. "steer" sends it now, into the running turn if there is one. "queue" gives it a turn of its own after the current one.';
@@ -85,39 +87,78 @@ const waitsOnUser = (
 };
 
 export const nukoSendNowRefusal = (
-  projection: OrchestrationV2ThreadProjection,
-  command: Pick<Dispatch, "nukoAutoBotReply" | "nukoBotGroup">,
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    | "thread"
+    | "runs"
+    | "messages"
+    | "providerTurns"
+    | "providerThreads"
+    | "providerSessions"
+    | "runtimeRequests"
+  >,
+  command: Pick<Dispatch, "nukoAutoBotReply" | "nukoBotGroup" | "attachments">,
   targetRunId: RunId,
-): "owner" | "group" | ReadonlyArray<RuntimeRequestId> | undefined => {
+): "owner" | "group" | "turn" | ReadonlyArray<RuntimeRequestId> | undefined => {
   const target = projection.runs.find((run) => run.id === targetRunId);
   if (target === undefined) return undefined;
   const requestIds = waitsOnUser(projection, target);
-  const byItself = command.nukoAutoBotReply === true || command.nukoBotGroup !== undefined;
-  if (requestIds.length > 0) return byItself ? "owner" : requestIds;
+  if (requestIds.length > 0) return command.nukoAutoBotReply === true ? "owner" : requestIds;
+  if (
+    command.attachments.length > 0 &&
+    providerTurnCapabilities(projection, target)?.activeSteeringAcceptsAttachments === false
+  )
+    return "turn";
   if (command.nukoBotGroup !== undefined) {
+    const { groupId, conversationId } = command.nukoBotGroup;
     const opener = projection.messages.find((message) => message.id === target.userMessageId);
-    return opener?.nukoBotGroup?.groupId === command.nukoBotGroup.groupId ? undefined : "group";
+    return opener?.nukoBotGroup?.groupId === groupId &&
+      opener.nukoBotGroup.conversationId === conversationId
+      ? undefined
+      : "group";
   }
-  return command.nukoAutoBotReply === true &&
-    nukoIsBot(projection.thread) &&
-    projection.messages.some(
-      (message) => message.runId === targetRunId && nukoIsOwnerMessage(message),
-    )
-    ? "owner"
-    : undefined;
+  if (command.nukoAutoBotReply !== true || !nukoIsBot(projection.thread)) return undefined;
+  const joining = projection.runs.filter(
+    (run) => run.status === "queued" && run.steerWhenReadyRunId === targetRunId,
+  );
+  const inTurn = new Set<RunId | null>([targetRunId, ...joining.map((run) => run.id)]);
+  const isPrivate = (target.nukoVisibility ?? "private") === "private";
+  return isPrivate &&
+    !projection.messages.some((message) => inTurn.has(message.runId) && nukoIsOwnerMessage(message))
+    ? undefined
+    : "owner";
 };
+
+const NO_RUNNING_TURN = /has no running turn that can be steered/u;
+const isMcpFailure = Schema.is(OrchestratorMcpFailure);
+const foundNoRunningTurn = (error: unknown) =>
+  isMcpFailure(error) &&
+  error.code === "thread_not_sendable" &&
+  NO_RUNNING_TURN.test(error.message);
+
+export const nukoSteerOrStart = <M, A, E, R>(
+  mode: M,
+  send: (mode: M | "queue") => Effect.Effect<A, E, R>,
+) =>
+  mode === "steer"
+    ? send(mode).pipe(Effect.catchIf(foundNoRunningTurn, () => send("queue")))
+    : send(mode);
 
 const WAITS = {
   starting: "The turn is only starting. This joins it once it runs, or comes right after it.",
   stopping: "The turn is being stopped. This runs after it.",
   resuming: "A restart cut the current turn. That turn goes on first, then this runs.",
-  owner: "The user is in the running turn, or it waits on their answer. This runs right after it.",
+  owner:
+    "The running turn is the user's or waits on their answer. This runs after it, in the order of the queue.",
   group: "The running turn is about something else, so this gets a turn of its own after it.",
   turn: "The agent takes no messages in this turn. This runs after it.",
 } as const satisfies Record<NonNullable<OrchestrationV2Run["nukoWaitsFor"]>, string>;
 
 export const NUKO_ALREADY_SENT =
   "It was already sent with this `clientRequestId`, so nothing was sent again.";
+export const NUKO_ONLY_RECORDED = "It is in the member's transcript and started no turn.";
+export const NUKO_OLDER_MACHINE =
+  "It reached the other machine, whose older version does not say what became of it.";
 
 export const nukoDeliveryNote = (
   delivery: OrchestratorMcpThreadSendResult["delivery"],

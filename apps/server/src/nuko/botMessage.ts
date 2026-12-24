@@ -48,7 +48,7 @@ import {
 import { nukoLinkedBot } from "./botTurnNote.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { RsiService } from "./rsi/RsiService.ts";
-import { NUKO_SEND_CHOICE_DESCRIPTION, nukoSendChoice } from "./sendChoice.ts";
+import { NUKO_SEND_CHOICE_DESCRIPTION, nukoSendChoice, nukoSteerOrStart } from "./sendChoice.ts";
 import { ownerWords } from "./owner.ts";
 
 export const BotEntry = Schema.Struct({
@@ -364,25 +364,6 @@ export const findBot = Effect.fn("Nuko.findBot")(function* (
 
 type SendInput = typeof NukoBotMessage.parametersSchema.Type;
 
-/** t3_thread_send's refusal of a steer to a thread with no running turn, on any machine's version. */
-const NO_RUNNING_TURN = /has no running turn that can be steered/u;
-
-const isMcpFailure = Schema.is(OrchestratorMcpFailure);
-
-const foundNoRunningTurn = (error: unknown) =>
-  isMcpFailure(error) &&
-  error.code === "thread_not_sendable" &&
-  NO_RUNNING_TURN.test(error.message);
-
-/** An older machine refuses a steer to an idle Bot, and nothing was sent then: `queue` starts it. */
-const steerOrStart = <A, E, R>(
-  mode: "steer" | "queue",
-  send: (mode: "steer" | "queue") => Effect.Effect<A, E, R>,
-) =>
-  mode === "steer"
-    ? send("steer").pipe(Effect.catchIf(foundNoRunningTurn, () => send("queue")))
-    : send(mode);
-
 /** As t3_thread_send checks a send here: modes, the link fence, and modes again under the lock. */
 export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
   scope: McpInvocationContext.McpInvocationScope,
@@ -534,6 +515,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
     );
     return {
       ...marked,
+      happened: `It waits for ${bot.machine} to pick it up. What became of it there does not come back here.`,
       bot: bot.name,
       environmentId: bot.environmentId,
       note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link. ${choice === "steer" ? "Then it joins a running turn or starts one." : "Then it gets a turn of its own."}`,
@@ -544,7 +526,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
     return yield* failure("orchestration_error", "This machine cannot reach linked machines.");
   // The other machine checks the send (including any ifLatestMessageId CAS precondition) as any
   // t3_thread_send from here: under the target thread's own dispatch lock.
-  const sent = yield* steerOrStart(choice, (mode) =>
+  const sent = yield* nukoSteerOrStart(choice, (mode) =>
     forwarding.value.call(scope, ForwardedThreadSend, target, {
       threadId: bot.threadId,
       message,

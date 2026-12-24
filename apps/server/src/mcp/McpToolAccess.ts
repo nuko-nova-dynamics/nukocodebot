@@ -27,7 +27,7 @@ import {
 import { nukoBotThreadReadParams } from "../nuko/botThreadRead.ts"; // nuko:
 import { nukoGuardAlreadyHandledLaunch } from "../nuko/alreadyHandled/hooks.ts"; // nuko:
 import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
-import { nukoSendChoice } from "../nuko/sendChoice.ts"; // nuko:
+import { nukoSendChoice, nukoSteerOrStart } from "../nuko/sendChoice.ts"; // nuko:
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -613,18 +613,23 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
                 ),
               )
             : params;
-        const result = yield* forwarding.value
-          .call(scope, tool, target, {
-            ...forwardedParams,
-            environmentId,
-          })
-          .pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                if (launchReplayKey !== undefined) rememberForwardedLaunch(launchReplayKey);
-              }),
-            ),
-          );
+        const { mode } = params as { readonly mode?: string };
+        // nuko: an older machine refuses a steer to an idle thread, so that one is queued.
+        const result = yield* nukoSteerOrStart(
+          name === "t3_thread_send" ? mode : undefined,
+          (sendMode) =>
+            forwarding.value.call(scope, tool, target, {
+              ...forwardedParams,
+              ...(sendMode === undefined ? {} : { mode: sendMode }),
+              environmentId,
+            }),
+        ).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (launchReplayKey !== undefined) rememberForwardedLaunch(launchReplayKey);
+            }),
+          ),
+        );
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
   }

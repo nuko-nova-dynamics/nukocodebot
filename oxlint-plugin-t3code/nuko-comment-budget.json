@@ -244,7 +244,7 @@
   "apps/server/src/nuko/botMemoryDiff.test.ts": 2,
   "apps/server/src/nuko/botMemoryDiff.ts": 5,
   "apps/server/src/nuko/botMessage.test.ts": 2,
-  "apps/server/src/nuko/botMessage.ts": 16,
+  "apps/server/src/nuko/botMessage.ts": 14,
   "apps/server/src/nuko/botProgress.test.ts": 1,
   "apps/server/src/nuko/botProgress.ts": 6,
   "apps/server/src/nuko/botProjects.test.ts": 2,

@@ -6342,7 +6342,7 @@ Check the login screen.
           "queue",
           "steer"
         ],
-        "description": "Required. `steer` sends it now: an idle thread starts a turn with it, a running turn reads it at its next tool call. Use it for an answer, a correction, a stop, or anything the other side needs for what it is doing. `queue` gives it a turn of its own after the current one: use it for new, separate work. While the thread waits on the user's answer or approval, `steer` sends nothing and says so. The result says what happened."
+        "description": "`steer` sends it now: an idle Bot starts, a running turn reads it at its next tool call. Use it for an answer, a correction, a stop, or anything the Bot needs for what it is doing. `queue` gives it a turn of its own after the current one, for new, separate work. While the Bot waits on the user's answer or approval, `steer` sends nothing and says so."
       },
       "ifLatestMessageId": {
         "type": "string",
@@ -6627,7 +6627,7 @@ Check the login screen.
           "queue",
           "steer"
         ],
-        "description": "Required. `steer` sends it now: idle members start a turn with it, and a turn this group opened reads it at its next tool call. `queue` gives it a turn of its own after a member's current one."
+        "description": "`steer` sends it now: idle members start a turn with it, and a turn this group opened reads it at its next tool call. `queue` gives it a turn of its own after a member's current one."
       },
       "ifLatestMessageId": {
         "type": "string",

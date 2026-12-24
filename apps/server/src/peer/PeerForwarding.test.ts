@@ -198,6 +198,15 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
           ),
         sendToThread: (input) =>
           Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
+            // nuko: as a machine from before "send now" answers a steer to an idle thread
+            Effect.andThen(
+              input.text === "To an idle thread there." && input.mode === "steer"
+                ? new ThreadManagement.ThreadManagementNoSteerableRunError({
+                    threadId: input.threadId,
+                    mode: "steer",
+                  })
+                : Effect.void,
+            ),
             Effect.as({
               dispatch: { sequence: 1, storedEvents: [] },
               message: {
@@ -662,6 +671,19 @@ it.effect("an agent here works on a linked environment's threads within its own 
         title: "thread:laptop-full",
       });
 
+      // nuko: an older box refuses a steer to an idle thread, so the send is queued there.
+      const idle = yield* a.call("thread:laptop-full", "t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        message: "To an idle thread there.",
+        mode: "steer",
+      });
+      expect(idle.isError).toBe(false);
+      expect((yield* Ref.get(seen)).sends.slice(1).map(({ mode }) => mode)).toEqual([
+        "steer",
+        "queue",
+      ]);
+
       // A plan-mode agent here may not steer that thread there: the box
       // refuses it, because the call carries the agent's own modes.
       const planned = yield* a.call("thread:laptop-plan", "t3_thread_send", {
@@ -671,7 +693,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
         mode: "steer",
       });
       expect(failureOf(planned)).toMatchObject({ code: "interaction_mode_escalation_denied" });
-      expect((yield* Ref.get(seen)).sends).toHaveLength(1);
+      expect((yield* Ref.get(seen)).sends).toHaveLength(3); // nuko:
 
       // stop=true stops the thread there as its Stop button does: the whole
       // thread and the tasks it delegated, not just the running turn.

@@ -1089,6 +1089,7 @@ const make = Effect.gen(function* () {
     // A live steer, a receipt replay without a target turn and a compaction need no workspace.
     if (
       !missingSteeringTarget &&
+      !(sendNow && steerableRun !== undefined) && // nuko:
       dispatchMode.type !== "steer_active" &&
       !isCompactionCommandMessage({
         role: "user",

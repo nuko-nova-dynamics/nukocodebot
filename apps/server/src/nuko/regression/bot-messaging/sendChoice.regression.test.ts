@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { ChatImageAttachment, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
@@ -11,8 +12,10 @@ import { NukoBotMessage } from "../../botMessage.ts";
 import { nukoSendChoice } from "../../sendChoice.ts";
 import {
   answers,
+  assertGroupPostRefused,
   assertNotSent,
   assertSent,
+  backgroundWorkReports,
   createsBots,
   linkedTurnEnds,
   messagesBot,
@@ -142,6 +145,38 @@ describe("a message sent now", () => {
     ),
   );
 
+  it.effect("#276 waits while an agent that takes no messages in a turn is still opening", () =>
+    Story.make({
+      name: "takes-none-opening",
+      openEnded: true,
+      providers: {
+        codex: {},
+        slow: {
+          driver: "codex",
+          scriptOpenSession: true,
+          capabilities: {
+            turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: false },
+          },
+        },
+      },
+    })(
+      ...all(
+        Story.when(
+          Thread.send(reader, "Look at the menu", {
+            modelSelection: { instanceId: ProviderInstanceId.make("slow"), model: "gpt-5" },
+          }),
+        ),
+        sendsNow("queued", /takes no messages in this turn/u),
+        Story.call(Provider.openSession, { threadId: reader }),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(reader, /Look at the menu/),
+        answers(reader, "Looked."),
+        Story.turnStarts(reader, /changed to Friday/),
+        Story.projection(reader, ({ runs }) => assert.lengthOf(runs, 2)),
+      ),
+    ),
+  );
+
   it.effect("#276 comes after the turn that a restart cut, and says so", () =>
     Story.make({
       name: "resuming",
@@ -184,7 +219,68 @@ describe("a message sent now", () => {
       Story.turnStarts(reader, /Who brings the cake/),
       postsToGroup(sender, reader, "And the plates?", SEND_NOW),
       isRead,
-      Story.projection(reader, ({ runs }) => assert.lengthOf(runs, 2)),
+      postsToGroup(sender, reader, "Another group's plates", SEND_NOW, "conversation:other"),
+      Story.projection(reader, ({ runs }) =>
+        assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "group" }),
+      ),
+    ),
+  );
+
+  it.effect("#276 from a group is refused while the Bot waits for the owner's approval", () =>
+    story(
+      "group-approval",
+      works,
+      Story.emit(Provider.approvalRequest(reader, { id: "request:may-i" })),
+      assertGroupPostRefused(sender, reader, /Nothing was sent/u),
+      Story.projection(reader, ({ runs }) => assert.lengthOf(runs, 1)),
+    ),
+  );
+
+  const image = ChatImageAttachment.make({
+    type: "image",
+    id: "plan",
+    name: "plan.png",
+    mimeType: "image/png",
+    sizeBytes: 4,
+  });
+  const byAgent = {
+    createdBy: "agent",
+    creationSource: "mcp",
+    senderThreadId: sender,
+    deliveryIntent: "steer",
+  } as const;
+  const worker = Thread.ref("worker");
+  const assertTurnGoesOn = (...waiting: ReadonlyArray<string>) =>
+    Story.projection(worker, ({ runs, turnItems }) => {
+      assert.deepEqual(
+        runs.map((run) => run.status),
+        ["running", ...waiting] as never,
+      );
+      assert.isFalse(turnItems.some((item) => item.type === "run_interrupt_request"));
+    });
+
+  it.effect("#276 never stops the turn, not even with a new goal", () =>
+    story(
+      "goal",
+      Story.runningTurn(worker, "Build the menu"),
+      Story.when(Thread.send(worker, "/goal Build the page", byAgent)),
+      assertTurnGoesOn("queued"),
+    ),
+  );
+
+  it.effect("#276 never restarts the turn for an attachment the agent cannot take in it", () =>
+    Story.make({
+      name: "attachment",
+      openEnded: true,
+      providers: {
+        codex: { capabilities: { turns: { activeSteeringAcceptsAttachments: false } } },
+      },
+    })(
+      ...all(
+        Story.runningTurn(worker, "Build the menu"),
+        Story.when(Thread.send(worker, "The plan", { ...byAgent, attachments: [image] })),
+        assertTurnGoesOn("queued"),
+      ),
     ),
   );
 
@@ -271,6 +367,51 @@ describe("an answer that a Bot's turn sends by itself", () => {
       }),
       answers(sender, "Almost done."),
       Story.turnStarts(sender, /Friday works/),
+    ),
+  );
+
+  const waitsForTheOwner = [
+    Story.advance("1 second"),
+    Story.projection(sender, ({ runs }) =>
+      assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "owner" }),
+    ),
+  ];
+
+  it.effect("#276 waits for a turn that goes on with the owner's work, without a message", () =>
+    story(
+      "owners-work-goes-on",
+      asksTheReader,
+      ownerJoins(sender, "And what does it cost?"),
+      answers(sender, "I am checking the price."),
+      Story.advance("1 second"),
+      backgroundWorkReports(sender, "I am checking the price.", "PRICE_READ"),
+      Story.turnStarts(sender, /PRICE_READ/),
+      answers(reader, "Friday works."),
+      waitsForTheOwner,
+      Story.projection(sender, ({ messages }) =>
+        assert.isTrue(messages.some((message) => message.text.includes("Friday works."))),
+      ),
+    ),
+  );
+
+  it.effect("#276 stays out of a starting turn that the owner joins first", () =>
+    story(
+      "owner-joins-first",
+      asksTheReader,
+      answers(sender, "I asked."),
+      linkedTurnEnds(sender, "The deploy is done"),
+      answers(reader, "Friday works."),
+      Story.advance("1 second"),
+      Story.when(Thread.steer(sender, "How far are you?")),
+      Story.turnStarts(sender, /The deploy is done/),
+      Story.call(Provider.steerTurn, { threadId: sender, text: /How far are you/ }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(sender, { status: "completed" })),
+      answers(sender, "Almost done."),
+      Story.turnStarts(sender, /Friday works/),
+      Story.projection(sender, ({ runs }) =>
+        assert.isFalse(runs.some((run) => run.status === "queued")),
+      ),
     ),
   );
 });

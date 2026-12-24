@@ -45,7 +45,12 @@ import {
 import { findBot, sendHere } from "./botMessage.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
-import { nukoSendChoice } from "./sendChoice.ts";
+import {
+  NUKO_ALREADY_SENT,
+  NUKO_OLDER_MACHINE,
+  NUKO_ONLY_RECORDED,
+  nukoSendChoice,
+} from "./sendChoice.ts";
 
 const GroupMemberTarget = Schema.Struct({
   bot: TrimmedNonEmptyString.annotate({
@@ -98,7 +103,7 @@ export const NukoBotGroupMessage = Tool.make("t3_bot_group_message", {
     message: SendFields.message,
     mode: Schema.optional(Schema.Literals(["auto", "queue", "steer"])).annotate({
       description:
-        "Required. `steer` sends it now: idle members start a turn with it, and a turn this group opened reads it at its next tool call. `queue` gives it a turn of its own after a member's current one.",
+        "`steer` sends it now: idle members start a turn with it, and a turn this group opened reads it at its next tool call. `queue` gives it a turn of its own after a member's current one.",
     }),
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
       description:
@@ -1030,7 +1035,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         ? hasGroupDeliveryHere(member.threadId, deliveryId).pipe(
             Effect.flatMap((alreadyStored) =>
               alreadyStored
-                ? Effect.undefined
+                ? Effect.succeed(NUKO_ALREADY_SENT)
                 : sendHere(
                     scope,
                     member.threadId,
@@ -1066,7 +1071,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         threadId: member.threadId,
         environmentId: memberEnv,
         delivery: "woken",
-        ...(outcome.success === undefined ? {} : { happened: outcome.success }),
+        happened: outcome.success ?? NUKO_OLDER_MACHINE,
       });
     } else {
       if (!isDefinitiveDeliveryFailure(outcome.failure)) {
@@ -1122,6 +1127,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         threadId: member.threadId,
         environmentId: memberEnv,
         delivery: "recorded",
+        happened: NUKO_ONLY_RECORDED,
       });
     } else {
       if (!isDefinitiveDeliveryFailure(outcome.failure)) {
