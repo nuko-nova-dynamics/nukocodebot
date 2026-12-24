@@ -60,12 +60,12 @@ export const shouldRetireHarmfulStrategy = (strategy: RsiBehaviorStrategy): bool
   return harmful >= HARMFUL_RETIRE_MIN_COUNT && harmful > helpful;
 };
 
-const formatBehaviorStrategyLine = (strategy: RsiBehaviorStrategy): string =>
+type RuleLine = Pick<RsiBehaviorStrategy, "area" | "rule">;
+
+const formatBehaviorStrategyLine = (strategy: RuleLine): string =>
   `- [${strategy.area}] ${strategy.rule}`;
 
-export const computeRenderedStrategyChars = (
-  strategies: ReadonlyArray<RsiBehaviorStrategy>,
-): number => {
+export const computeRenderedStrategyChars = (strategies: ReadonlyArray<RuleLine>): number => {
   if (strategies.length === 0) return 0;
   return strategies.map(formatBehaviorStrategyLine).join("\n").length;
 };
@@ -152,6 +152,26 @@ export const renderActiveBehaviorRulesText = (policy: RsiBehaviorPolicy): string
   selected.sort(compareStrategyId);
   const lines = selected.map(formatBehaviorStrategyLine);
   return `${renderOwnerText(ACTIVE_STRATEGIES_HEADER)}\n${lines.join("\n")}`;
+};
+
+export const weakestRulesToDrop = (
+  policy: RsiBehaviorPolicy,
+  incoming: RuleLine,
+  keep: ReadonlySet<string>,
+): ReadonlyArray<string> => {
+  const staying = rankActiveStrategies(policy.strategies).filter(
+    (strategy) => !shouldRetireHarmfulStrategy(strategy),
+  );
+  const dropped: Array<string> = [];
+  while (
+    staying.length >= policy.maxActiveStrategies ||
+    computeRenderedStrategyChars([...staying, incoming]) > policy.maxTotalStrategyChars
+  ) {
+    const weakest = staying.findLastIndex(({ id }) => !keep.has(id));
+    if (weakest < 0) return [];
+    dropped.push(...staying.splice(weakest, 1).map(({ id }) => id));
+  }
+  return dropped;
 };
 
 const trimRetiredHistory = (
