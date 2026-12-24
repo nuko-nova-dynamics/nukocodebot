@@ -1621,13 +1621,13 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
       replyOpen = true;
       answeredSteer = false;
       awaitingOwnToolCall = false;
-      return "none";
+      return "none"; // nuko: as above
     },
     onUserInputRequest: () => {
       replyOpen = true;
       answeredSteer = false;
       awaitingOwnToolCall = false;
-      return "none";
+      return "none"; // nuko: as above
     },
     onReplyResumed: (answeredRequest) => {
       // Answering a background subagent's request resumes that subagent, not this reply.
