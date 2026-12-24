@@ -1,4 +1,5 @@
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS, type ScheduledTaskId } from "@t3tools/contracts";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -243,7 +244,7 @@ export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function
     return true;
   if (runs.some(({ status }) => !ThreadManagementService.isTerminalRunStatus(status))) return true;
   const { id, status } = runs.reduce(
-    (latest, next) => (next.ordinal > latest.ordinal && !neverStarted(next) ? next : latest),
+    (latest, next) => (!neverStarted(next) && runRanAfter(next, latest) ? next : latest),
     run,
   );
   const outcome =

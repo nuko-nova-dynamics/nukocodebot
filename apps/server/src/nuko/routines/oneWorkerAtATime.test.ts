@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { RunId, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -103,6 +104,34 @@ it.effect.each([
   );
 });
 
+const answerFor = (state: "launching" | "running", runs: ReadonlyArray<object>, goesOn?: string) =>
+  stillRunning(
+    {
+      getThreadShell: () => Effect.succeed({ deletedAt: null, archivedAt: null } as never),
+      getThreadRecords: () => Effect.succeed({ runs } as never),
+    },
+    (_, runId) =>
+      Effect.succeed(
+        runId === goesOn ? { state: "waiting" } : { state: "ended", runId, outcome: "completed" },
+      ),
+    {
+      threadId: ThreadId.make("worker"),
+      messageId: "start",
+      state,
+      startedAt: "2026-01-01T00:00:00.000Z",
+    } as never,
+    Date.parse("2026-01-01T00:11:00.000Z"),
+  );
+
+const turn = (ordinal: number, status: string, endedAt: number) => ({
+  id: `run:${ordinal}`,
+  ordinal,
+  userMessageId: ordinal === 1 ? "start" : `message:${ordinal}`,
+  startedAt: DateTime.makeUnsafe(1),
+  completedAt: DateTime.makeUnsafe(endedAt),
+  status,
+});
+
 it.effect.each([
   ["running", true],
   ["completed", false],
@@ -110,24 +139,14 @@ it.effect.each([
   "a worker whose start was never recorded still counts while its turn is %s",
   ([status, works]) =>
     Effect.gen(function* () {
-      const threadId = ThreadId.make("worker");
-      const answer = yield* stillRunning(
-        {
-          getThreadShell: () => Effect.succeed({ deletedAt: null, archivedAt: null } as never),
-          getThreadRecords: () =>
-            Effect.succeed({
-              runs: [{ id: "run", ordinal: 1, userMessageId: "start", startedAt: 1, status }],
-            } as never),
-        },
-        () => Effect.succeed({ state: "ended", runId: RunId.make("run"), outcome: "completed" }),
-        {
-          threadId,
-          messageId: "start",
-          state: "launching",
-          startedAt: "2026-01-01T00:00:00.000Z",
-        } as never,
-        Date.parse("2026-01-01T00:11:00.000Z"),
-      );
-      assert.strictEqual(answer, works);
+      assert.strictEqual(yield* answerFor("launching", [turn(1, status, 2)]), works);
     }),
+);
+
+it.effect("a worker goes on although a newer message ran before the turn a restart cut", () =>
+  Effect.gen(function* () {
+    const runs = [turn(1, "completed", 2), turn(2, "cancelled", 4), turn(3, "completed", 3)];
+    assert.isTrue(yield* answerFor("running", runs, "run:2"));
+    assert.isFalse(yield* answerFor("running", runs));
+  }),
 );
