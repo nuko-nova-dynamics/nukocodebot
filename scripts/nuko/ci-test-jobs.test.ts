@@ -1,11 +1,18 @@
+// oxlint-disable effecttsgo/node-builtin-import -- finds the repository root for the real test commands
+import * as NodeURL from "node:url";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import { decide, readWorkspace } from "../../.github/scripts/ci-changes.cjs";
-import { runsInCiTestJobs } from "./ci-test-jobs.ts";
+import { runsEveryTest, runsInCiTestJobs, testCommand } from "./ci-test-jobs.ts";
 
+const root = NodeURL.fileURLToPath(new URL("../..", import.meta.url));
+const commandOf = (dir: string) => testCommand(root, dir);
 const packages = readWorkspace();
 const leftToCi = (changed: ReadonlyArray<string>, tests: ReadonlyArray<string>) =>
-  tests.filter(runsInCiTestJobs(packages, decide([...changed], packages, false).outputs));
+  tests.filter(
+    runsInCiTestJobs(packages, decide([...changed], packages, false).outputs, commandOf),
+  );
 
 const SERVER = "apps/server/src/server.test.ts";
 const WEB = "apps/web/src/router.test.ts";
@@ -30,10 +37,12 @@ describe("tests left to ci.yml", () => {
       test_web: false,
       test_server: false,
     };
-    expect([SERVER, WEB, CONTRACTS, RELAY].filter(runsInCiTestJobs(packages, outputs))).toEqual([
-      CONTRACTS,
-    ]);
-    expect(runsInCiTestJobs(packages, { ...outputs, test: false })(CONTRACTS)).toBe(false);
+    expect(
+      [SERVER, WEB, CONTRACTS, RELAY].filter(runsInCiTestJobs(packages, outputs, commandOf)),
+    ).toEqual([CONTRACTS]);
+    expect(runsInCiTestJobs(packages, { ...outputs, test: false }, commandOf)(CONTRACTS)).toBe(
+      false,
+    );
   });
 
   it("keeps tests that no package owns", () => {
@@ -44,20 +53,30 @@ describe("tests left to ci.yml", () => {
     expect(leftToCi(["package.json"], unowned)).toEqual([]);
   });
 
-  it("keeps marketing's tests, whose own config runs fewer files", () => {
-    const tests = ["apps/marketing/src/lib/platform.test.ts", "apps/marketing/src/a.story.ts"];
-    expect(leftToCi(["package.json"], tests)).toEqual([]);
+  it("knows the test command of every package but marketing, whose config runs fewer files", () => {
+    const unknown = packages.filter(
+      ({ name, dir, hasTest }) =>
+        (hasTest || name === "@t3tools/web") && !runsEveryTest(dir, commandOf(dir)),
+    );
+    expect(unknown.map(({ dir }) => dir)).toEqual(["apps/marketing"]);
+    expect(leftToCi(["package.json"], ["apps/marketing/src/a.story.ts"])).toEqual([]);
+  });
+
+  it("keeps the tests of a package whose test command runs only some files", () => {
+    const { outputs } = decide(null, packages, true);
+    for (const narrowed of ["vp test run src/one.test.ts", undefined]) {
+      expect(runsInCiTestJobs(packages, outputs, () => narrowed)(CONTRACTS)).toBe(false);
+    }
   });
 
   it("keeps the tests of a package without a test script", () => {
     const untested = { name: "@t3tools/new", dir: "packages/new", hasTest: false, deps: [] };
-    const workspace = [...packages, untested];
-    const { outputs } = decide(null, workspace, true);
-    const file = "packages/new/src/a.test.ts";
-    expect(runsInCiTestJobs(workspace, outputs)(file)).toBe(false);
+    const command = () => "vp test run --config ../../vite.config.ts --dir .";
+    const { outputs } = decide(null, [...packages, untested], true);
     const listed = { ...outputs, test_packages: untested.name };
-    expect(runsInCiTestJobs(workspace, listed)(file)).toBe(false);
-    const tested = [...packages, { ...untested, hasTest: true }];
-    expect(runsInCiTestJobs(tested, listed)(file)).toBe(true);
+    const file = "packages/new/src/a.test.ts";
+    expect(runsInCiTestJobs([untested], outputs, command)(file)).toBe(false);
+    expect(runsInCiTestJobs([untested], listed, command)(file)).toBe(false);
+    expect(runsInCiTestJobs([{ ...untested, hasTest: true }], listed, command)(file)).toBe(true);
   });
 });

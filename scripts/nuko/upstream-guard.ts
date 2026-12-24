@@ -195,6 +195,15 @@ const git = (args: ReadonlyArray<string>) => {
   return result.stdout;
 };
 
+const allPatches = (mergeBase: string) => {
+  try {
+    return patchesByHeader(git(["diff", "-U3", "--no-renames", mergeBase, "HEAD"]));
+  } catch (error) {
+    console.log(`upstream-guard: reading each file on its own, because ${String(error)}`);
+    return new Map<string, string>();
+  }
+};
+
 function main(argv: ReadonlyArray<string>) {
   const option = (name: string) => {
     const index = argv.indexOf(name);
@@ -211,7 +220,7 @@ function main(argv: ReadonlyArray<string>) {
   const upstreamPaths = new Set(
     git(["ls-tree", "-r", "-z", "--name-only", upstream]).split("\0").filter(Boolean),
   );
-  const patches = patchesByHeader(git(["diff", "-U3", "--no-renames", mergeBase, "HEAD"]));
+  const patches = allPatches(mergeBase);
   const changed = git(["diff", "--name-status", "--no-renames", "-z", mergeBase, "HEAD"])
     .split("\0")
     .filter(Boolean)

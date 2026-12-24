@@ -95,15 +95,18 @@ jobs:
           node scripts/nuko/upstream-guard.ts --base "$BASE_REF" --upstream refs/upstream/main
 
       # ci.yml names the merge commit it tests. A body edit or a move to another base starts only
-      # this workflow, so when no ci.yml run has this exact commit, lint runs every test itself.
+      # this workflow, so when no ci.yml run has this exact commit, lint runs every test itself. It
+      # does so too when its own base is not the commit's first parent, which ci.yml compares with.
       - name: Find out whether ci.yml tests this commit
         id: ci-tests
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: origin/${{ github.base_ref }}
         run: |
           flag=
-          if titles="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" \
+          if [[ "$(git merge-base HEAD "$BASE_REF")" == "$(git rev-parse HEAD^1)" ]] &&
+            titles="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" \
               --jq '.workflow_runs[].display_title')" && grep -q "^$GITHUB_SHA " <<< "$titles"
           then flag=--skip-ci-tests; fi
           echo "commit $GITHUB_SHA, flag: ${flag:-none}"
