@@ -2211,6 +2211,8 @@ const make = Effect.gen(function* () {
       function* () {
         const now = yield* Clock.currentTimeMillis;
         yield* wakeBatch.overdue(now - BATCH_WATCH_HOLD_MS);
+        for (const botThreadId of yield* wakeBatch.toTellAgain(now))
+          if (yield* wakeable(botThreadId)) yield* wakeBatch.tellAgain(botThreadId);
         for (const botThreadId of yield* wakeBatch.due(now - wakeWindowMs)) {
           yield* flushWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
         }

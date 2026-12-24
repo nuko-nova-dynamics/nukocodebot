@@ -9,6 +9,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
 
+import { NUKO_UPDATE_PREFIX } from "./waitingUpdate.ts";
+import { LATER_NOTICE_WAIT_MS, toldNothing } from "./wakeNews.ts";
 import { FOLDED_WORKER_REPLY_LINE } from "./workerReplies.ts";
 
 /**
@@ -27,6 +29,10 @@ export const BATCH_WATCH_HOLD_MS = 9 * 60_000;
 
 // Well under the 120,000 characters a dispatched message may carry.
 const BATCH_MAX_CHARS = 100_000;
+
+const TELL_AGAIN_FIRST_MS = 2 * 60_000;
+const TELL_AGAIN_MAX_MS = 4 * 60 * 60_000;
+
 export const JOIN_COMMAND_PREFIX = "bot-wake-join:";
 
 export const ensureBotWakeBatch = (sql: SqlClient) =>
@@ -47,7 +53,8 @@ export const ensureBotWakeBatch = (sql: SqlClient) =>
       supersedable INTEGER NOT NULL DEFAULT 0,
       origin_run_id TEXT,
       needs_you INTEGER NOT NULL DEFAULT 0,
-      join_to TEXT
+      join_to TEXT,
+      failed_tries INTEGER NOT NULL DEFAULT 0
     )
   `.pipe(
     // A table from an earlier build of this change lacks the later columns.
@@ -65,6 +72,7 @@ export const ensureBotWakeBatch = (sql: SqlClient) =>
           ["origin_run_id", "TEXT"],
           ["needs_you", "INTEGER NOT NULL DEFAULT 0"],
           ["join_to", "TEXT"],
+          ["failed_tries", "INTEGER NOT NULL DEFAULT 0"],
         ] as const,
         ([name, type]) =>
           present.has(name)
@@ -176,6 +184,7 @@ interface Row {
   readonly supersedable?: number | null;
   readonly origin_run_id?: RunId | null;
   readonly needs_you?: number | null;
+  readonly failed_tries?: number;
 }
 
 const notificationOutcomeOf = (row: Row): string | undefined => {
@@ -357,13 +366,57 @@ const workerKey = (member: BatchMember) => JSON.stringify([member.environmentId,
 const ENDED_BEFORE_WATCH_MS = 10 * 60_000;
 
 /**
+ * Sent batches no completed turn has carried. A turn is the run the batch's message started and
+ * every run that continues it: after a restart, a usage limit, or on the backup model. `over` is 1
+ * once all of them ended and none is still to come. An update taken out of the queue before it ran
+ * is not listed: whoever took it out knew it.
+ */
+const untoldBatches = (sql: SqlClient) => sql`
+  WITH RECURSIVE carrying(batch_id, run_id) AS (
+    SELECT wake.batch_id, message.run_id
+    FROM nuko_bot_wakes AS wake
+    JOIN orchestration_v2_projection_messages AS message
+      ON message.message_id = ${NUKO_UPDATE_PREFIX} || wake.batch_id
+    WHERE wake.sent_at IS NOT NULL AND wake.text <> ''
+    UNION
+    SELECT carrying.batch_id, later.run_id
+    FROM carrying
+    JOIN orchestration_v2_projection_runs AS earlier
+      ON earlier.run_id = carrying.run_id AND earlier.status IN ${toldNothing(sql)}
+    JOIN orchestration_v2_projection_runs AS later
+      ON later.thread_id = earlier.thread_id AND later.ordinal > earlier.ordinal
+      AND earlier.run_id = COALESCE(
+        json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+        json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+        json_extract(later.payload_json, '$.manualContinuationOfRunId')
+      )
+  )
+  SELECT carrying.batch_id,
+    min(run.status IN ${toldNothing(sql)} AND NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_effect_outbox AS resume
+      WHERE resume.effect_id = 'effect:restart-continuation:' || run.run_id
+        AND resume.status IN ('pending', 'running')
+    )) AS over,
+    max(COALESCE(run.completed_at, run.requested_at)) AS ended_at,
+    max(EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS stop
+      WHERE stop.thread_id = run.thread_id AND stop.run_id = run.run_id
+        AND stop.type = 'run_interrupt_request' AND stop.status <> 'cancelled'
+    )) AS stopped
+  FROM carrying
+  JOIN orchestration_v2_projection_runs AS run ON run.run_id = carrying.run_id
+  GROUP BY carrying.batch_id
+  HAVING max(run.status IN ('completed', 'rolled_back')) = 0
+    AND max(run.status <> 'cancelled' OR json_extract(run.payload_json, '$.startedAt') IS NOT NULL)
+`;
+
+/**
  * Wakes are written before they are sent, so a restart sends what a window still held. A batch is
  * named on its rows before it is sent: a send that a crash cut short is sent again under that id.
- * Sent rows keep their key, without their text, so a source that repeats a wake never sends it
- * twice.
+ * Sent rows keep their key, so a source that repeats a wake never sends it twice, and their text
+ * until a turn that carried it completed: when that turn failed, the wake goes out again.
  */
 export const makeBotWakeBatch = (sql: SqlClient) => ({
-  /** Whether a wake with one of these keys was already queued or sent. */
   hasAny: (keys: ReadonlyArray<string>) =>
     sql<{ n: number }>`
       SELECT 1 AS n FROM nuko_bot_wakes WHERE ${sql.in("wake_key", keys)} LIMIT 1
@@ -415,7 +468,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
   ) {
     const rows = (yield* sql<Row>`
       SELECT rowid AS row_id, wake_key, text, notification_json, batch_id, solo, worker_key,
-             subject_key, is_terminal, supersedable, origin_run_id, needs_you
+             subject_key, is_terminal, supersedable, origin_run_id, needs_you, failed_tries
       FROM nuko_bot_wakes
       WHERE bot_thread_id = ${botThreadId} AND sent_at IS NULL AND hold_group IS NULL
       ORDER BY queued_at ASC, rowid ASC
@@ -458,6 +511,7 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     const batch: WakeBatch = {
       ...combined,
       ...origin,
+      ...(taken.some((row) => (row.failed_tries ?? 0) > 0) ? { id: `batch:${newId}` } : {}),
       keys: allKeys,
       ...(supersededCount > 0 ? { supersededCount } : {}),
       ...(coalescedCount > 0 ? { coalescedCount } : {}),
@@ -491,6 +545,62 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
       UPDATE nuko_bot_wakes SET text = '', notification_json = '{}'
       WHERE bot_thread_id = ${botThreadId} AND sent_at IS NOT NULL AND text <> ''
         AND batch_id IS NOT ${waitingId ?? null}
+        AND COALESCE(batch_id, '') NOT IN (SELECT batch_id FROM (${untoldBatches(sql)}))
+    `.pipe(Effect.asVoid),
+  toTellAgain: Effect.fn("Nuko.botsToTellAgain")(function* (now: number) {
+    const bots = yield* sql<{
+      readonly botThreadId: ThreadId;
+      readonly tries: number;
+      readonly endedAt: string;
+      readonly stopped: number;
+      readonly resumesAt: string | null;
+    }>`
+      SELECT wake.bot_thread_id AS botThreadId, min(wake.failed_tries) AS tries,
+        max(untold.ended_at) AS endedAt, max(untold.stopped) AS stopped,
+        (
+          SELECT json_extract(thread.payload_json, '$.limitRecovery.resetAt')
+          FROM orchestration_v2_projection_threads AS thread
+          JOIN orchestration_v2_projection_runs AS limited
+            ON limited.run_id = json_extract(thread.payload_json, '$.limitRecovery.runId')
+          WHERE thread.thread_id = wake.bot_thread_id
+            AND json_extract(thread.payload_json, '$.limitRecovery.autoResume') IS 1
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs AS newer
+              WHERE newer.thread_id = limited.thread_id AND newer.ordinal > limited.ordinal
+                AND newer.status NOT IN ('queued', 'cancelled')
+            )
+        ) AS resumesAt
+      FROM (${untoldBatches(sql)}) AS untold
+      JOIN nuko_bot_wakes AS wake ON wake.batch_id = untold.batch_id
+      WHERE untold.over = 1 AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs AS busy
+        WHERE busy.thread_id = wake.bot_thread_id AND (
+          busy.status IN ('preparing', 'starting', 'running', 'waiting')
+          OR (busy.status = 'queued' AND json_extract(busy.payload_json, '$.queueHeld') IS NOT 1)
+        )
+      )
+      GROUP BY wake.bot_thread_id
+    `;
+    return bots
+      .filter(({ tries, endedAt, stopped, resumesAt }) => {
+        const pause = Math.min(TELL_AGAIN_FIRST_MS * 2 ** tries, TELL_AGAIN_MAX_MS);
+        const pauseAfterStop = Math.max(pause, LATER_NOTICE_WAIT_MS);
+        const since = Math.max(Date.parse(endedAt), resumesAt === null ? 0 : Date.parse(resumesAt));
+        return now >= since + (stopped === 1 ? pauseAfterStop : pause);
+      })
+      .map(({ botThreadId }) => botThreadId);
+  }),
+  tellAgain: (botThreadId: ThreadId) =>
+    sql`
+      UPDATE nuko_bot_wakes AS wake SET
+        failed_tries = failed_tries + 1, batch_id = NULL,
+        sent_at = CASE WHEN supersedable = 1 AND EXISTS (
+          SELECT 1 FROM nuko_bot_wakes AS ended
+          WHERE ended.bot_thread_id = wake.bot_thread_id AND ended.is_terminal = 1
+            AND ended.subject_key = wake.subject_key AND ended.rowid > wake.rowid
+        ) THEN sent_at END
+      WHERE bot_thread_id = ${botThreadId}
+        AND batch_id IN (SELECT batch_id FROM (${untoldBatches(sql)}) WHERE over = 1)
     `.pipe(Effect.asVoid),
   extended: Effect.fn("Nuko.extendedBotWakeBatch")(function* (waitingId: string, batchId: string) {
     const rows = yield* sql<Row>`
