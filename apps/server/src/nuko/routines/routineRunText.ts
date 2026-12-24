@@ -154,7 +154,10 @@ const endsWithMarker = (reply: string): boolean => {
   // cannot be quoted/indented code. Ordinary summaries never pay for Markdown parsing.
   if (!QUOTING_OPENER.test(reply)) return true;
   const above = reply.slice(0, -ROUTINE_NOTHING_TO_REPORT.length);
-  const blockAbove = above.trimEnd().split(/\n[ \t\r]*\n/u).at(-1)!;
+  const blockAbove = above
+    .trimEnd()
+    .split(/\n[ \t\r]*\n/u)
+    .at(-1)!;
   const text = QUOTING_OPENER.test(blockAbove) ? reply : `${above}\n${ROUTINE_NOTHING_TO_REPORT}`;
   // Relative list indentation and lazy quoted continuations belong to the block
   // parser. Retain the prior fence policy only when its bounded parse is inconclusive.
