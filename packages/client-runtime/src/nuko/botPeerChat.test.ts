@@ -808,7 +808,9 @@ describe("nukoExtractPeerChat", () => {
         creationSource: "server",
         senderThreadId: nicoId,
       };
-      expect(shown(sent("Yes."), relay, says("closing", "final_answer", "Yes."))).toEqual([]);
+      const closing = says("closing", "final_answer", "Yes.");
+      expect(shown(sent("Yes."), relay, closing)).toEqual([]);
+      expect(shown(sent("Yes."), relay, says("note", "commentary"), tool, closing)).toEqual([]);
       expect(shown(sent("I asked Studio."), relay, says("answer"), tool)).toEqual(["answer"]);
     });
 
