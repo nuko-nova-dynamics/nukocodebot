@@ -9,7 +9,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
-import { Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { nukoTellFailedReplies } from "../../undeliveredAnswer.ts";
 import { LINKED_REPLY_GIVE_UP_MS, makeLinkedReplyOutbox } from "../../botChat/linkedReplyOutbox.ts";
@@ -90,6 +90,32 @@ describe("a Bot whose answer cannot be delivered", () => {
       looksForLostAnswers,
       assertHears(),
       sql("the database works again", (sql) => sql`DROP TRIGGER ${sql("no nuko-undelivered:")}`),
+      looksForLostAnswers,
+      assertHears(lost),
+    ),
+  );
+
+  it.effect("#320 hears it only after its own stopped queue goes on", () =>
+    asksAndHears(
+      "stopped",
+      takesNoMessage("nuko-bot-reply:"),
+      answers(reader, "Friday works."),
+      triesAll,
+      routineStarts(reader, "Check the invoices"),
+      messagesBot(sender, reader, "Another job", QUEUE),
+      Story.when(Thread.interrupt(reader, { holdQueue: true })),
+      Story.call(Provider.interruptTurn, { threadId: reader }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnInterrupted(reader)),
+      Story.advance("1 second"),
+      looksForLostAnswers,
+      Story.advance("1 second"),
+      assertHears(),
+      Story.projection(reader, ({ runs }) =>
+        assert.deepInclude(runs.at(-1), { status: "queued", queueHeld: true }),
+      ),
+      Story.when(Thread.resumeQueue(reader)),
+      Story.turnStarts(reader, /Another job/),
       looksForLostAnswers,
       assertHears(lost),
     ),

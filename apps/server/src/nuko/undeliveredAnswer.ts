@@ -6,8 +6,12 @@ import type { SqlClient } from "effect/sql/SqlClient";
 
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 import type { NukoLinkedBotReply } from "./botChat/linkedReply.ts";
+import { nukoWaitsInPausedQueue } from "./pausedQueue.ts";
 
-type Threads = Pick<ThreadManagementServiceShape, "getThreadShell" | "sendToThread">;
+type Threads = Pick<
+  ThreadManagementServiceShape,
+  "getThreadShell" | "getThreadRecords" | "sendToThread"
+>;
 
 const SUMMARY = "Your answer may not have arrived";
 const NOTICE = "nuko-undelivered:";
@@ -17,6 +21,11 @@ const tellBot = Effect.fn("Nuko.tellBotOfLostAnswer")(
   function* (threads: Threads, botThreadId: ThreadId, key: string, what: string) {
     const bot = yield* threads.getThreadShell(botThreadId);
     if (bot === null || bot.deletedAt !== null || bot.archivedAt !== null) return true;
+    const { runs } = yield* threads.getThreadRecords(botThreadId, ["runs"], {
+      runStatuses: ["queued"],
+    });
+    const noticeWouldUndoAStop = runs.some(nukoWaitsInPausedQueue);
+    if (noticeWouldUndoAStop) return false;
     const id = `${NOTICE}${key}`;
     yield* threads.sendToThread({
       projectId: bot.projectId,
