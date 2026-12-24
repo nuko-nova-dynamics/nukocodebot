@@ -78,9 +78,9 @@ const readsTheNote = [
 
 // Regression for #270
 describe("a Bot that waits for another Bot's answer", () => {
-  it.effect("#270 is told once that a turn ended, however long the work goes on after it", () =>
+  it.effect("#270 is not told a turn ended when it was answered in it, however long it lasts", () =>
     story(
-      "told-once",
+      "answered-in-the-turn",
       routineStarts(asker, "Plan the opening week"),
       ownerStarts(writer, "Book the hall"),
       writesInto("Which day works?"),
@@ -100,7 +100,7 @@ describe("a Bot that waits for another Bot's answer", () => {
       thirdAnswers("What does it cost", "It costs 40"),
       answers(writer, "It costs 40 euros."),
       later,
-      assertGot(asker, notices, 1),
+      assertGot(asker, notices, 0),
       assertGot(writer, notes, 1),
     ),
   );
@@ -186,9 +186,9 @@ describe("a Bot that waits for another Bot's answer", () => {
       answers(writer, "The office pays invoice 7."),
       later,
       Story.projection(asker, (projection) =>
-        assert.isFalse(got(projection, notices).some((text) => /invoice/iu.test(text))),
+        assert.isFalse(projection.messages.some(({ text }) => /invoice/iu.test(text))),
       ),
-      assertGot(asker, notices, 1),
+      assertGot(asker, notices, 0),
       assertGot(writer, notes, 1),
     ),
   );
