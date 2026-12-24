@@ -608,6 +608,12 @@ export const markChiefReceivedRow = (
       AND chief_review_bot_id IS NOT NULL AND chief_received_at IS NULL
   `.pipe(Effect.asVoid);
 
+export const keepWithOwnerRow = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql`
+    UPDATE nuko_bot_questions SET escalated_by = NULL
+    WHERE question_id = ${questionId} AND status = 'open' AND escalated_by = 'time'
+  `.pipe(Effect.asVoid);
+
 export const escalateQuestionRow = (
   sql: SqlClient.SqlClient,
   questionId: string,

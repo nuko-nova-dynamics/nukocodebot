@@ -219,6 +219,42 @@ describe("a card for a chief whose turn runs long", () => {
     ),
   );
 
+  it.effect("#410 stays the owner's when the chief passes it on after the time ran out", () =>
+    story(
+      "passed-on-late",
+      noticeJoins,
+      Story.advance("61 minutes"),
+      cardIsWith("owner"),
+      withCards(
+        "the chief passes it on, then answers",
+        Effect.fnUntraced(function* (cards, chat, questionId) {
+          assert.isFalse(yield* chat.escalateToOwner(questionId));
+          const refused = yield* Effect.flip(chiefAnswers(cards, questionId));
+          assert.match(refused.message, /^Only .* can answer this card\.$/u);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("#410 keeps 60 minutes for a card posted before the longer limit", () =>
+    story(
+      "older-card",
+      noticeJoins,
+      Story.perform(
+        "the card has the old limit",
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE nuko_bot_questions SET chief_review_until = created_at`;
+          assert.lengthOf(yield* sql`SELECT 1 FROM nuko_bot_questions`, 1);
+        }),
+      ),
+      Story.advance("59 minutes"),
+      cardIsWith("chief"),
+      Story.advance("2 minutes"),
+      cardIsWith("owner"),
+    ),
+  );
+
   it.effect("#410 waits right behind the owner's message when the turn takes no messages", () =>
     story(
       "waits",
@@ -229,12 +265,9 @@ describe("a card for a chief whose turn runs long", () => {
       messagesBot(asks, chief, "FOUR", QUEUE),
       postsCard,
       chiefQueue((texts) => {
-        const at = texts.findIndex((text) => notice.test(text));
-        assert.equal(texts[at - 1], "THREE");
-        assert.isAbove(
-          texts.findIndex((text) => text.includes("FOUR")),
-          at,
-        );
+        assert.lengthOf(texts, 5);
+        assert.equal(texts[0], "THREE");
+        assert.match(texts[1]!, notice);
       }),
     ),
   );

@@ -7,14 +7,15 @@ export const nukoChiefNoticesNext = (
   queued: ReadonlyArray<OrchestrationV2Run>,
   ownerMessageIds: ReadonlySet<string>,
 ): ReadonlyArray<OrchestrationV2Run> => {
-  const notices = queued.filter((run) => nukoIsChiefQuestionWake(run.userMessageId));
-  if (notices.length === 0) return queued;
-  const others = queued.filter((run) => !nukoIsChiefQuestionWake(run.userMessageId));
-  const behindOwner =
-    others.findLastIndex(
-      (run) => ownerMessageIds.has(run.userMessageId) && run.queueHeld !== true,
-    ) + 1;
-  return [...others.slice(0, behindOwner), ...notices, ...others.slice(behindOwner)];
+  const placeOf = (run: OrchestrationV2Run) =>
+    nukoIsChiefQuestionWake(run.userMessageId)
+      ? 1
+      : ownerMessageIds.has(run.userMessageId) && run.queueHeld !== true
+        ? 0
+        : 2;
+  return queued.some((run) => placeOf(run) === 1)
+    ? queued.toSorted((left, right) => placeOf(left) - placeOf(right))
+    : queued;
 };
 
 export interface NukoQueuedChiefNotice {

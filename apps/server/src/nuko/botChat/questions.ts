@@ -3,7 +3,6 @@ import {
   nukoIsBot,
   NukoBotChatError,
   type NukoBotDraft,
-  type MessageId,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type NukoQuestionAnswerInput,
@@ -67,6 +66,7 @@ import {
 } from "./answerTaken.ts";
 import { nukoStopRequestedSince } from "./stopHeld.ts";
 import {
+  NUKO_CHIEF_REVIEW_UNREAD_MS,
   NukoBotChat,
   type NukoStoredQuestion,
   nukoQuestionHoldsSecret,
@@ -286,7 +286,6 @@ function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
 
 type Projections = Pick<
   ProjectionStore.ProjectionStoreV2["Service"],
-  | "getTurnItem"
   | "findThread"
   | "getMessagesById"
   | "getRun"
@@ -826,22 +825,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
   });
 
-  const noticeSeen = Effect.fnUntraced(function* (
-    chiefId: ThreadId,
-    wakeId: MessageId,
-    run: OrchestrationV2Run,
-  ) {
-    if (run.status === "queued") return "waiting" as const;
-    if (run.userMessageId === wakeId)
-      return (yield* nukoAnswerTaken(projections, chiefId, undefined, run)) ? "read" : "starting";
-    const joined = yield* projections.getTurnItem({
-      threadId: chiefId,
-      itemId: derive.userTurnItem({ messageId: wakeId }),
-    });
-    if (joined?.status === "completed") return "read" as const;
-    return joined?.status === "pending" ? "waiting" : "starting";
-  });
-
   const withdrawNotice = ({ chiefId, runId }: NukoQueuedChiefNotice) =>
     dispatch({
       type: "queued-run.cancel",
@@ -869,8 +852,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       yield* chat.escalateToOwner(question.questionId);
       return;
     }
+    const untilMs = question.chiefReviewUntil === null ? 0 : Date.parse(question.chiefReviewUntil);
     const deadlineMs =
-      question.chiefReviewUntil === null ? 0 : Date.parse(question.chiefReviewUntil);
+      question.chiefReceivedAt === null
+        ? Math.max(untilMs, Date.parse(question.createdAt) + NUKO_CHIEF_REVIEW_UNREAD_MS)
+        : untilMs;
     const now = yield* Clock.currentTimeMillis;
     if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
       yield* chat.escalateToOwner(question.questionId, "time");
@@ -908,10 +894,17 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const initialRun =
       existing.runId === null ? undefined : yield* projections.getRun(chiefId, existing.runId);
     if (initialRun === undefined) return;
-    const notice = yield* noticeSeen(chiefId, wakeId, initialRun);
-    if (notice === "read" && question.chiefReceivedAt === null)
-      yield* chat.chiefReceived(question.questionId);
-    if (notice === "waiting" && initialRun.status !== "queued") return;
+    const joinedATurn = initialRun.status !== "queued" && initialRun.userMessageId !== wakeId;
+    const { turnItems } = joinedATurn
+      ? yield* projections.getThreadRecords(chiefId, ["turnItems"], {
+          turnItemTypes: ["notification"],
+          turnItemRunIds: [initialRun.id],
+        })
+      : { turnItems: [] };
+    const joined = turnItems.find(
+      (item) => item.id === derive.userTurnItem({ messageId: wakeId }),
+    )?.status;
+    if (joined === "pending") return;
     let run: OrchestrationV2Run = initialRun;
     const seen = new Set<RunId>([run.id]);
     while (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
@@ -932,6 +925,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       seen.add(next.id);
       run = next;
     }
+    const wasRead = joinedATurn
+      ? joined === "completed"
+      : (yield* nukoAnswerTaken(projections, chiefId, undefined, initialRun)) ||
+        (yield* nukoAnswerTaken(projections, chiefId, undefined, run));
+    if (wasRead && question.chiefReceivedAt === null)
+      yield* chat.chiefReceived(question.questionId);
     if (run.status === "queued") {
       const bot = yield* turns(chiefId);
       if (bot.busy || bot.continuing) return;

@@ -103,6 +103,7 @@ import {
   clearAnnounceRow,
   escalateQuestionRow,
   isOwnersToDecideRow,
+  keepWithOwnerRow,
   markChiefReceivedRow,
   type QuestionEscalatedBy,
   listChiefReviewQuestions,
@@ -207,7 +208,7 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly escalatedBy: QuestionEscalatedBy | null;
 }
 
-export const NUKO_CHIEF_REVIEW_STALL_MS = 15 * 60_000;
+const NUKO_CHIEF_REVIEW_STALL_MS = 15 * 60_000;
 export const NUKO_CHIEF_REVIEW_UNREAD_MS = 60 * 60_000;
 
 export const nukoQuestionHoldsSecret = (
@@ -1435,6 +1436,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const escalated = yield* sql
       .withTransaction(
         Effect.gen(function* () {
+          if (by === undefined) yield* keepWithOwnerRow(sql, questionId);
           const row = yield* escalateQuestionRow(sql, questionId, at, by ?? null);
           if (row === null) return null;
           yield* stageQuestionUserDelivery(sql, {
