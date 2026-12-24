@@ -640,7 +640,7 @@ const deliverFromLinkedPeer = Effect.fn("Nuko.deliverGroupFromLinkedPeer")(funct
   };
   // Deduplicate retries that flipped from passive record to wake under the same deliveryId.
   if (yield* hasGroupDeliveryHere(input.threadId, input.deliveryId)) {
-    return { delivered: true as const };
+    return { delivered: true as const, happened: NUKO_ALREADY_SENT };
   }
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   const { happened } = yield* service.sendToThread(

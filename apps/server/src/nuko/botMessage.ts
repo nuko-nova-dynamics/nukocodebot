@@ -48,7 +48,12 @@ import {
 import { nukoLinkedBot } from "./botTurnNote.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { RsiService } from "./rsi/RsiService.ts";
-import { NUKO_SEND_CHOICE_DESCRIPTION, nukoSendChoice, nukoSteerOrStart } from "./sendChoice.ts";
+import {
+  NUKO_SEND_CHOICE_DESCRIPTION,
+  nukoDeliveryNote,
+  nukoSendChoice,
+  nukoSteerOrStart,
+} from "./sendChoice.ts";
 import { ownerWords } from "./owner.ts";
 
 export const BotEntry = Schema.Struct({
@@ -515,10 +520,10 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
     );
     return {
       ...marked,
-      happened: `It waits for ${bot.machine} to pick it up. What became of it there does not come back here.`,
+      happened: `It waits for ${bot.machine} to pick it up. What becomes of it there does not come back here.`,
       bot: bot.name,
       environmentId: bot.environmentId,
-      note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link. ${choice === "steer" ? "Then it joins a running turn or starts one." : "Then it gets a turn of its own."}`,
+      note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link. ${choice === "steer" ? "Then it joins a running turn or starts one, or comes after a turn that waits on the user." : "Then it gets a turn of its own."}`,
     };
   }
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
@@ -543,6 +548,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
   );
   return {
     ...marked,
+    happened: sent.happened ?? nukoDeliveryNote(sent.delivery, {}),
     bot: bot.name,
     environmentId: bot.environmentId,
     note: `${bot.name} is on ${bot.machine}. Its answer comes back here when that machine links back to this one; otherwise ${read}, environmentId ${bot.environmentId}.`,

@@ -52,6 +52,27 @@ const isRead = [
 const JOINED = /joined the running turn/u;
 const works = routineStarts(reader, "Plan the week");
 
+const ownersModel = "gpt-5-owner";
+const ownerPicksAModel = (thread: typeof reader) => [
+  Story.when(
+    Thread.setModel(thread, {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: ownersModel,
+    }),
+  ),
+  Story.call(Provider.applyModelSelection, { threadId: thread }),
+  Story.succeed(Provider.applyModelSelection),
+];
+const assertOnlyTheNextTurnChangesModel = (thread: typeof reader) =>
+  Story.projection(thread, ({ thread: { modelSelection }, runs, turnItems }) => {
+    assert.strictEqual(modelSelection.model, ownersModel);
+    assert.deepEqual(
+      runs.map((run) => [run.status, run.modelSelection.model === ownersModel]),
+      [["running", false]],
+    );
+    assert.isFalse(turnItems.some((item) => "modelSwitch" in item && item.modelSwitch != null));
+  });
+
 // Regression for #276
 describe("a message sent now", () => {
   it.effect("#276 starts an idle Bot", () =>
@@ -213,7 +234,7 @@ describe("a message sent now", () => {
       works,
       postsToGroup(sender, reader, "Who brings the cake?", SEND_NOW),
       Story.projection(reader, ({ runs }) =>
-        assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "group" }),
+        assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "other" }),
       ),
       answers(reader, "Planned."),
       Story.turnStarts(reader, /Who brings the cake/),
@@ -221,7 +242,7 @@ describe("a message sent now", () => {
       isRead,
       postsToGroup(sender, reader, "Another group's plates", SEND_NOW, "conversation:other"),
       Story.projection(reader, ({ runs }) =>
-        assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "group" }),
+        assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "other" }),
       ),
     ),
   );
@@ -249,6 +270,28 @@ describe("a message sent now", () => {
     senderThreadId: sender,
     deliveryIntent: "steer",
   } as const;
+  it.effect("#276 sends no command either while the agent waits for the owner's approval", () => {
+    const busy = Thread.ref("busy-worker");
+    return story(
+      "command-approval",
+      Story.runningTurn(busy, "Build the menu"),
+      Story.emit(Provider.approvalRequest(busy, { id: "request:may-i" })),
+      assertNotSent(sender, busy, "/compact", SEND_NOW, /Nothing was sent/u),
+      Story.projection(busy, ({ runs }) => assert.lengthOf(runs, 1)),
+    );
+  });
+
+  it.effect("#276 leaves the model the owner picked during the turn", () =>
+    story(
+      "owners-model",
+      works,
+      ownerPicksAModel(reader),
+      sendsNow("steered", JOINED),
+      isRead,
+      assertOnlyTheNextTurnChangesModel(reader),
+    ),
+  );
+
   const worker = Thread.ref("worker");
   const assertTurnGoesOn = (...waiting: ReadonlyArray<string>) =>
     Story.projection(worker, ({ runs, turnItems }) => {
@@ -370,7 +413,97 @@ describe("an answer that a Bot's turn sends by itself", () => {
     ),
   );
 
-  const waitsForTheOwner = [
+  const third = Thread.ref("bot-hall");
+  const takes = (thread: typeof sender, message: RegExp) => [
+    Story.call(Provider.steerTurn, { threadId: thread, text: message }),
+    Story.succeed(Provider.steerTurn),
+    Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+  ];
+  const assertGot = (thread: typeof sender, prefix: string, ...expected: ReadonlyArray<string>) =>
+    Story.projection(thread, ({ messages }) => {
+      const texts = messages.filter(({ id }) => id.startsWith(prefix)).map(({ text }) => text);
+      assert.lengthOf(texts, expected.length);
+      for (const [index, text] of expected.entries()) assert.include(texts[index], text);
+    });
+  const asksTheThird = [
+    messagesBot(reader, third, "Is Friday free?", QUEUE),
+    Story.turnStarts(third, /Is Friday free/),
+  ];
+
+  it.effect.each([
+    ["a private turn", []],
+    ["the owner's turn", ownerJoins(sender, "Which day will it be?")],
+  ] as const)("#276 joins the turn that asked, and the Bot behind %s hears once", ([what, joins]) =>
+    story(
+      `chain-${what.length}`,
+      createsBots(third),
+      joins,
+      asksTheReader,
+      asksTheThird,
+      answers(sender, "I asked."),
+      answers(third, "Friday is free."),
+      takes(reader, /Friday is free/),
+      answers(reader, "Take Friday."),
+      Story.turnStarts(sender, /Take Friday/),
+      Story.advance("1 second"),
+      assertGot(sender, "nuko-bot-reply:", "Take Friday."),
+      assertGot(reader, "nuko-list-only:"),
+      Story.projection(reader, ({ runs }) => assert.lengthOf(runs, 1)),
+    ),
+  );
+
+  const assertWaitsForTheOther = () =>
+    Story.projection(reader, ({ runs }) =>
+      assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "other" }),
+    );
+
+  it.effect("#276 stays out of a turn another Bot waits on when it is about other work", () =>
+    story(
+      "other-work",
+      createsBots(third),
+      routineStarts(reader, "Check the invoices"),
+      asksTheThird,
+      answers(reader, "I asked about Friday."),
+      asksTheReader,
+      answers(third, "Friday is free."),
+      Story.advance("1 second"),
+      assertWaitsForTheOther(),
+      answers(reader, "Take Saturday."),
+      Story.turnStarts(reader, /Friday is free/),
+      Story.advance("1 second"),
+      assertGot(sender, "nuko-bot-reply:", "Take Saturday."),
+    ),
+  );
+
+  it.effect("#276 stays out of a wake when another Bot waits for what comes of it", () =>
+    story(
+      "answer-for-another",
+      createsBots(third),
+      answers(sender, "I asked."),
+      ownerStarts(sender, "Which day will it be?"),
+      asksTheReader,
+      asksTheThird,
+      answers(reader, "I asked the hall."),
+      linkedTurnEnds(reader, "The deploy is done"),
+      Story.turnReached(reader, /The deploy is done/),
+      answers(third, "Friday is free."),
+      Story.advance("1 second"),
+      assertWaitsForTheOther(),
+    ),
+  );
+
+  it.effect("#276 leaves the model the owner picked for the Bot that asked", () =>
+    story(
+      "answer-model",
+      asksTheReader,
+      ownerPicksAModel(sender),
+      answers(reader, "Friday works."),
+      takes(sender, /Friday works/),
+      assertOnlyTheNextTurnChangesModel(sender),
+    ),
+  );
+
+  const assertWaitsForTheOwner = [
     Story.advance("1 second"),
     Story.projection(sender, ({ runs }) =>
       assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "owner" }),
@@ -387,7 +520,7 @@ describe("an answer that a Bot's turn sends by itself", () => {
       backgroundWorkReports(sender, "I am checking the price.", "PRICE_READ"),
       Story.turnStarts(sender, /PRICE_READ/),
       answers(reader, "Friday works."),
-      waitsForTheOwner,
+      assertWaitsForTheOwner,
       Story.projection(sender, ({ messages }) =>
         assert.isTrue(messages.some((message) => message.text.includes("Friday works."))),
       ),

@@ -8799,8 +8799,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const instanceChanged =
         input.projection.thread.providerInstanceId !== input.modelSelection.instanceId;
       // Only a user's steer carries the picker's selection; the adapter applies it to the live turn.
+      // nuko: so an agent's message never changes the model the owner picked.
       const steerCarriesSelection =
-        input.delegatedCompletion === undefined && input.notification === undefined;
+        input.delegatedCompletion === undefined &&
+        input.notification === undefined &&
+        input.createdBy !== "agent";
       if (
         steerCarriesSelection &&
         (instanceChanged ||
@@ -9966,6 +9969,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     // nuko: an agent's "send now" decides under the lock: idle starts, working joins, else it waits.
     const nukoSendNow = nukoIsSendNow(command);
+    const nukoRunning =
+      nukoSendNow && dispatchMode.type !== "start_immediately"
+        ? projection.runs.findLast(isActiveRun)
+        : undefined;
     if (
       (command.deliveryIntent === "auto" || nukoSendNow) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
@@ -9975,16 +9982,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // nuko: some running turns must not take it: then it waits, or its sender is told.
     let nukoWaitsFor: OrchestrationV2Run["nukoWaitsFor"];
-    if (nukoSendNow && dispatchMode.type === "steer_active") {
-      const refusal = nukoSendNowRefusal(projection, command, dispatchMode.targetRunId);
+    if (
+      nukoRunning !== undefined &&
+      !(yield* stopReachedRun(command, command.threadId, nukoRunning.id))
+    ) {
+      const refusal = nukoSendNowRefusal(projection, command, nukoRunning.id);
       if (typeof refusal === "object")
         return yield* new OrchestratorSteerBlockedByQuestionError({
           commandId: command.commandId,
           threadId: command.threadId,
           requestIds: refusal,
         });
-      nukoWaitsFor = refusal;
-      if (refusal !== undefined) dispatchMode = { type: "queue_after_active" };
+      if (dispatchMode.type === "steer_active" && refusal !== undefined) {
+        nukoWaitsFor = refusal;
+        dispatchMode = { type: "queue_after_active" };
+      }
     }
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
@@ -10448,7 +10460,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         effects,
         projection,
         modelSelection:
-          delegatedCompletion === undefined && notification === undefined && !nukoSendNow // nuko:
+          delegatedCompletion === undefined && notification === undefined
             ? modelSelection
             : (projection.runs.find((run) => run.id === dispatchMode.targetRunId)?.modelSelection ??
               modelSelection),

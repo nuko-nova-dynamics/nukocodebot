@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { providerTurnCapabilities } from "../orchestration-v2/CommandPolicy.ts";
+import { nukoAnswersThisTurn, nukoIsHandoff, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 export const NUKO_SEND_CHOICE_DESCRIPTION =
@@ -97,9 +98,17 @@ export const nukoSendNowRefusal = (
     | "providerSessions"
     | "runtimeRequests"
   >,
-  command: Pick<Dispatch, "nukoAutoBotReply" | "nukoBotGroup" | "attachments">,
+  command: Pick<
+    Dispatch,
+    | "nukoAutoBotReply"
+    | "nukoBotGroup"
+    | "attachments"
+    | "createdBy"
+    | "creationSource"
+    | "nukoAskingRuns"
+  >,
   targetRunId: RunId,
-): "owner" | "group" | "turn" | ReadonlyArray<RuntimeRequestId> | undefined => {
+): "owner" | "other" | "turn" | ReadonlyArray<RuntimeRequestId> | undefined => {
   const target = projection.runs.find((run) => run.id === targetRunId);
   if (target === undefined) return undefined;
   const requestIds = waitsOnUser(projection, target);
@@ -115,7 +124,7 @@ export const nukoSendNowRefusal = (
     return opener?.nukoBotGroup?.groupId === groupId &&
       opener.nukoBotGroup.conversationId === conversationId
       ? undefined
-      : "group";
+      : "other";
   }
   if (command.nukoAutoBotReply !== true || !nukoIsBot(projection.thread)) return undefined;
   const joining = projection.runs.filter(
@@ -123,10 +132,27 @@ export const nukoSendNowRefusal = (
   );
   const inTurn = new Set<RunId | null>([targetRunId, ...joining.map((run) => run.id)]);
   const isPrivate = (target.nukoVisibility ?? "private") === "private";
-  return isPrivate &&
-    !projection.messages.some((message) => inTurn.has(message.runId) && nukoIsOwnerMessage(message))
-    ? undefined
-    : "owner";
+  if (
+    !isPrivate ||
+    projection.messages.some((message) => inTurn.has(message.runId) && nukoIsOwnerMessage(message))
+  )
+    return "owner";
+  const self = projection.thread.id;
+  const turn = new Set(nukoTurnRunIds(projection.runs, target));
+  if (nukoAnswersThisTurn(self, command, turn)) return undefined;
+  const origins = new Set((command.nukoAskingRuns ?? []).map((asking) => asking.originRunId));
+  const botWaits = projection.runs.some(
+    (run) =>
+      (turn.has(run.id) || origins.has(run.id)) &&
+      (run.nukoAskingRuns ?? []).some((asking) => asking.botThreadId !== self),
+  );
+  const askerWrote = projection.messages.some(
+    (message) =>
+      message.runId !== null &&
+      (turn.has(message.runId) || origins.has(message.runId)) &&
+      nukoIsHandoff(self, message),
+  );
+  return botWaits || askerWrote ? "other" : undefined;
 };
 
 const NO_RUNNING_TURN = /has no running turn that can be steered/u;
@@ -150,7 +176,7 @@ const WAITS = {
   resuming: "A restart cut the current turn. That turn goes on first, then this runs.",
   owner:
     "The running turn is the user's or waits on their answer. This runs after it, in the order of the queue.",
-  group: "The running turn is about something else, so this gets a turn of its own after it.",
+  other: "The running turn is about something else, so this gets a turn of its own after it.",
   turn: "The agent takes no messages in this turn. This runs after it.",
 } as const satisfies Record<NonNullable<OrchestrationV2Run["nukoWaitsFor"]>, string>;
 

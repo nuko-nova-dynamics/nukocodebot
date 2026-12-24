@@ -221,7 +221,12 @@ describe("nukoDeliverBotReply", () => {
           runtimeRequests: [],
           messages,
         } as never,
-        { nukoAutoBotReply: true, attachments: [] },
+        {
+          nukoAutoBotReply: true,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+        },
         runId,
       );
     return Effect.gen(function* () {
@@ -230,7 +235,8 @@ describe("nukoDeliverBotReply", () => {
       for (const { sent } of [toBot, toWorkerThread])
         assert.deepInclude(sent[0], { mode: "steer", nukoAutoBotReply: true });
       assert.strictEqual(refusal(true, fromBot(peer), fromOwner), "owner");
-      assert.isUndefined(refusal(true, fromBot(peer)));
+      assert.strictEqual(refusal(true, fromBot(peer)), "other");
+      assert.isUndefined(refusal(true, continuePrompt));
       assert.isUndefined(refusal(false, fromOwner));
     });
   });

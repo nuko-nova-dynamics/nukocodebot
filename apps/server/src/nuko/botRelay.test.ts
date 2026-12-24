@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { OrchestratorSteerBlockedByQuestionError } from "../orchestration-v2/Orchestrator.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoListBots, nukoSendToBot } from "./botMessage.ts";
 import {
@@ -116,6 +117,44 @@ describe("one-way peer Bot relay", () => {
         );
         assert.strictEqual(nonBot.status, "rejected");
         assert.strictEqual(sends, 0);
+
+        const modes: Array<string> = [];
+        const relayed = yield* deliverRelayedBotMessage(
+          {
+            ...deps,
+            threads: {
+              ...deps.threads,
+              sendToThread: ({ mode, commandId, threadId }) => {
+                modes.push(mode);
+                return mode === "steer"
+                  ? Effect.fail(
+                      new OrchestratorSteerBlockedByQuestionError({
+                        commandId,
+                        threadId,
+                        requestIds: [],
+                      }),
+                    )
+                  : deps.threads.sendToThread();
+              },
+            },
+          },
+          { environmentId: buildBox, label: "build-box", access: "full-access" },
+          watched,
+          {
+            id: "msg-while-asking",
+            botThreadId: nicoId,
+            botName: "Nico",
+            senderThreadId: workerId,
+            senderTitle: "Worker",
+            senderRuntimeMode: "full-access",
+            senderInteractionMode: "default",
+            message: "The build is done",
+            mode: "auto",
+            createdAt: 1_700_000_000_000,
+          },
+        );
+        assert.strictEqual(relayed.status, "delivered");
+        assert.deepStrictEqual(modes, ["steer", "queue"]);
 
         // 3. On the peer, local threads without linkOrigin and threads from another peer session
         // cannot see home-server's relayed Bots.

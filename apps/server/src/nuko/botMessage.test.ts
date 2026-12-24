@@ -257,6 +257,7 @@ describe("t3_bot_message", () => {
         ],
       );
       assert.strictEqual(sent.delivery, "started");
+      assert.match(sent.happened ?? "", /started a turn/u);
     });
   });
 
