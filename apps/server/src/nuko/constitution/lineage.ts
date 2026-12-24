@@ -333,10 +333,18 @@ export const ownerMessageWithholdsMerge = (text: string): boolean =>
 const ASKS_TO_WAIT_RE =
   /\b(?:wait|hold|pause|stop|cancel|not\s+(?:yet|now|ready|until)|don't|do\s+not|never)\b/iu;
 
-export const ownerMessageRefuses = (text: string): boolean =>
-  ownerMessageWithholdsMerge(text) ||
-  NEGATIVE_CHOICE_RE.test(normalizeQuotes(text)) ||
-  ASKS_TO_WAIT_RE.test(splitCardAnswer(text).replyText);
+const LIFTS_HOLD_RE =
+  /\b(?:lift|drop|remove|release|end)\s+(?:the\s+|that\s+|this\s+|my\s+)?hold\b/giu;
+
+export const ownerMessageRefuses = (text: string): boolean => {
+  const { pickedOptions, replyText } = splitCardAnswer(text.trim());
+  const answer = [...pickedOptions, replyText].join("\n");
+  return (
+    ownerMessageWithholdsMerge(text) ||
+    NEGATIVE_CHOICE_RE.test(answer) ||
+    ASKS_TO_WAIT_RE.test(answer.replace(LIFTS_HOLD_RE, ""))
+  );
+};
 
 /**
  * Derives a server-attested task merge grant from a Bot turn that the owner started (typed messages

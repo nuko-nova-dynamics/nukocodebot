@@ -153,6 +153,7 @@ it.effect("#281 a real don't merge still holds the work it means", () =>
       "Don't merge until the menu design is in.",
       "Menu design next. Don't merge yet.",
       "New menu design. Show me first. Don't merge anything yet.",
+      "Don't merge the menu design. Wait for me on the other one.",
     ],
     (words) =>
       story((world) =>
@@ -201,7 +202,10 @@ it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () 
         "Looks good, but hold off for now.",
         pm(6, 1),
       );
-      const approved = yield* world.says("owner", studio, "studio-5", yes, pm(6, 30));
+      const card = "> Merge the menu design?\n>\n> B. Please wait\n\nB";
+      const waitCard = yield* world.says("owner", studio, "studio-5", card, pm(6, 2));
+      const lifts = "The menu design looks great. Lift the hold and merge it.";
+      const approved = yield* world.says("owner", studio, "studio-6", lifts, pm(6, 30));
       yield* world.endTurn;
       const lift = (messageId: typeof approved, by = chief, path?: string) =>
         world.check(menu, {
@@ -214,6 +218,7 @@ it.effect("#281 the chief lifts a hold only with the owner's own newer yes", () 
         [tied, "does not lift it"],
         [fromBot, "Alex did not write the message"],
         [wait, "asks to wait"],
+        [waitCard, "asks to wait"],
       ] as const) {
         const refused = yield* lift(messageId);
         assert.strictEqual(refused.grantStatus, "withheld", why);

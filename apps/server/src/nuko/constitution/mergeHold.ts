@@ -48,8 +48,8 @@ interface HoldMessage extends OwnerHoldWords {
 const MAX_SENTENCE_CHARS = 300;
 const RECENT_OWNER_MESSAGES = 64;
 const COVERS_ALL_WORK_RE =
-  /\b(?:any\w*|all|both|every\w*|each|nothing|none|neither|them|these|those|else)\b/iu;
-const HELPER_TITLE_RE = /\b(?:review|test|check|audit|verif|research)/iu;
+  /\b(?:any\w*|all|both|every\w*|each|nothing|none|neither|them|these|those|else|others?|another|rest)\b/iu;
+const HELPER_TITLE_RE = /\b(?:reviews?|tests?|checks?|audits?|verif\w*|research)\b/iu;
 const GENERIC_WORDS = new Set(
   "the and for with from into that this your you our its new add fix fixe make build update change version work worker task job review test code page screen app site bug issue pull request merge show first wait before until ready not don can will please want need see let have has are was".split(
     " ",
