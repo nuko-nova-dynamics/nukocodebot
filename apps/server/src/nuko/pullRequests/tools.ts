@@ -46,7 +46,7 @@ const MergeCheckParameters = Schema.Struct({
   pullRequestUrl: Text,
   codexApproved: Schema.Boolean.annotate({
     description:
-      "The worker's last Codex review round approved the current code. Round 2 approves unless a blocker is unresolved or new.",
+      "The worker's last Codex review round approved the current code. A later round approves unless a blocker is unresolved or new.",
   }),
   reviewedSha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i)).annotate({
     description: "The full 40-character commit that approving review round looked at.",
@@ -56,13 +56,14 @@ const MergeCheckParameters = Schema.Struct({
   }),
   reviewRound: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
     description:
-      "That round's number: 1 reviews the change, 2 only verifies that round 1's findings were fixed.",
+      "That round's number: 1 reviews the change, later ones the fixes. At most 3, or 5 for risky work.",
   }),
   openBlockers: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
     description: "Blocker findings still open after that round, unresolved or new.",
   }),
   openShould: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-    description: "Should findings still open after that round.",
+    description:
+      "Should findings still open after that round, without those declined as outside the job.",
   }),
   proof: Proof,
   verifiedFlake: Schema.optional(
@@ -102,7 +103,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, giving, refund or donor code, DNS, database schema or production config. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No.`,
+  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings from round 1 are fixed, or declined when they are outside the job; what a later round leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, giving, refund or donor code, DNS, database schema or production config. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({

@@ -83,6 +83,7 @@ import { standbyReplyPrompt } from "../../apps/server/src/nuko/standby/replyProm
 import { standbySummaryPrompt } from "../../apps/server/src/nuko/standby/summaryPrompt.ts"; // nuko:
 import { RoutineToolkit } from "../../apps/server/src/nuko/routines/tools.ts"; // nuko: routines
 import { ThreadMoveToolkit } from "../../apps/server/src/nuko/threadProjectMove/tools.ts"; // nuko:
+import { renderBotAuthorityBlock } from "../../apps/server/src/nuko/constitution/lineage.ts"; // nuko:
 import { heartbeatRunText } from "../../apps/server/src/nuko/routines/heartbeat.ts"; // nuko:
 import { routineRunText } from "../../apps/server/src/nuko/routines/routineRunText.ts"; // nuko:
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
@@ -497,6 +498,8 @@ export const McpToolUseCase = Schema.Struct({
     ),
     /** The thread is a Bot: T3 lists Bot tools and adds Bot instructions to each turn. */
     bot: Schema.optional(Schema.Literal(true)),
+    /** nuko: the Bot's own instructions with each line's tag, as its session shows them. */
+    nukoInstructions: Schema.optional(Schema.String),
     /** nuko: no shared memory engine is set up, so T3 lists no memory tools. */
     nukoMemoryOff: Schema.optional(Schema.Literal(true)),
     /** nuko: with `nukoMemoryOff`, the server found the memory setup nudge due on this read. */
@@ -799,6 +802,19 @@ const forgeToolNames = new Set(
 /** T3's text for an arm: `raw` drops the PR linking block that names T3's PR tools. */
 const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
+// nuko: a Bot's tagged instructions stand above its rules, as nukoWithSessionRules puts them.
+const nukoWithInstructions = (base: Base, instructions: string | undefined): Base => {
+  if (instructions === undefined) return base;
+  const rules = botSessionInstructions();
+  const block = renderBotAuthorityBlock({ preferences: instructions, sharedRules: [] });
+  const placed = (value: string) => value.replace(rules, () => `${block}\n\n${rules}`);
+  const system = base.system.map((item) =>
+    typeof item.text === "string" ? { ...item, text: placed(item.text) } : item,
+  );
+  if (!JSON.stringify(system).includes("[End of "))
+    throw new Error("nukoInstructions needs a Bot case on a Claude model.");
+  return { ...base, system };
+};
 const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly bot?: boolean;
@@ -4013,7 +4029,10 @@ const main = Effect.gen(function* () {
     );
   }
   const baseFor = (testCase: McpToolUseCase) =>
-    inWorldCwd(bases.get(baseKey(testCase)) ?? base, testCase.setup.world?.cwd);
+    nukoWithInstructions(
+      inWorldCwd(bases.get(baseKey(testCase)) ?? base, testCase.setup.world?.cwd),
+      testCase.setup.nukoInstructions,
+    ); // nuko:
   const effort = flags.effort ?? base.codex?.reasoning.effort ?? "high";
   if (flags["dry-run"]) {
     // One JSON line per case. Without --case this also checks that every case builds.

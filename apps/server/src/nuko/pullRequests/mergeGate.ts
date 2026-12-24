@@ -100,7 +100,7 @@ export interface MergeGateInput {
   readonly openBlockers: number;
   /** Should findings still open after the last review round. */
   readonly openShould: number;
-  /** The last review round: 1 reviews the change, 2 only verifies round 1's fixes. */
+  /** The last review round: 1 reviews the change, later ones its fixes. */
   readonly reviewRound: number;
   readonly proof: MergeProof;
   /** Fail-closed clearance for a single verified CI flake in a >=500-file suite (>=3/3 reruns). */
@@ -526,7 +526,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // merge.
   if (input.openShould > 0 && input.reviewRound < 2) {
     fix(
-      `${input.openShould} should finding(s) from round ${input.reviewRound} are still open: fix them once, then have round 2 verify the fixes.`,
+      `${input.openShould} should finding(s) from round ${input.reviewRound} are still open: fix them, or decline those outside the job, then have the next round check.`,
     );
   }
   // A policy's local checks are always required: a passing status can come from a review bot or

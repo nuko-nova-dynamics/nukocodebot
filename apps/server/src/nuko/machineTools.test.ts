@@ -125,6 +125,7 @@ it.effect("lists the tools on the login PATH with their instructions, and no des
     expect(yield* probe(threadScope(true))).toEqual({
       botTools: {
         os: "linux",
+        use: expect.stringContaining("read that file"),
         desktopSession: false,
         tools: [
           { name: "agent-browser", path: agentBrowser, instructions: skill },

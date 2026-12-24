@@ -125,7 +125,7 @@ export const NukoBotRsi = Tool.make("t3_bot_rsi", {
     BotService.BotService,
   ],
   description:
-    "Run your persistent recursive self-improvement (RSI) lifecycle: status (inspect backlog, telemetry, budgets, experiments), observe (record weakness/failure), reflect (synthesize weaknesses & bounded policy improvements), propose (create hypothesis), experiment (lock target & check budgets), evaluate (before/after train + holdout eval), verify (record independent cross-agent review; self-verification is refused), adopt (auto-apply safe memory/dream improvements; protected controls wait for {{owner}}), ask_owner (chief-of-staff Bot only: one card for the approved `rules` you name by title), or rollback.",
+    "Run your persistent recursive self-improvement (RSI) lifecycle: status (inspect backlog, telemetry, budgets, experiments), observe (record weakness/failure), reflect (synthesize weaknesses & bounded policy improvements), propose (create hypothesis), experiment (lock target & check budgets), evaluate (before/after train + holdout eval), verify (record independent cross-agent review; self-verification is refused), adopt (auto-apply safe memory/dream improvements; protected controls wait for {{owner}}), ask_owner (chief-of-staff Bot only: one card for the approved `rules` you name by title), or rollback. Use it when {{owner}} asks about your RSI status or recurring weaknesses.",
   parameters: RsiParameters,
   success: Schema.Struct({
     ok: Schema.Boolean,

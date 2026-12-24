@@ -61,6 +61,7 @@ it.effect("names the home project apart from the projects it looks after", () =>
     };
     assert.deepEqual(yield* nukoMemoryReadProjects(ada, [ada], here), {
       homeProject: { projectId: ProjectId.make("app"), title: "acme/app" },
+      homeProjectNote: "Check that you can read this project's files before you rely on them.",
     });
   }).pipe(Effect.provide(projects)),
 );
@@ -102,6 +103,8 @@ it.effect("marks a missing local home folder unavailable without changing ordina
     assert.deepEqual<unknown>(fields, {
       projects: [description],
       homeProject: { ...description, unavailable: true },
+      homeProjectNote:
+        "You cannot use this home project's files here, so this session runs in a scratch folder.",
     });
   }),
 );

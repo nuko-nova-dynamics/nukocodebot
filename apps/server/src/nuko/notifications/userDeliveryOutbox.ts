@@ -8,6 +8,7 @@ import {
   nukoBotMessageListOnly,
   nukoBotMessageUrgent,
   nukoIsBot,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
@@ -42,6 +43,7 @@ import {
   nukoLoadRunHumanReplies,
   nukoMessaged,
   nukoMessagedKind,
+  nukoOpeningSend,
   nukoRunChat,
   nukoStoredPreview,
 } from "./messagedKind.ts";
@@ -589,7 +591,10 @@ export const makeNukoUserDeliveryProcessor = (deps: {
           FROM nuko_user_delivery_outbox
           WHERE delivery_id IN ${sql.in(sendIds)}
         `;
-        if (stagedSends.length >= sendItems.length) {
+        if (
+          stagedSends.length >= sendItems.length &&
+          nukoOpeningSend(startedBy, turnItems)?.only !== true
+        ) {
           // Every send_to_user in this private run has its own outbox entry; avoid duplicate push.
           yield* markThreadDelivered(sql, row.deliveryId, nowIso, true);
           return;
@@ -665,6 +670,7 @@ export const makeNukoUserDeliveryProcessor = (deps: {
         nukoStoredPreview(text),
         urgent,
         ownerJoined,
+        nukoOpeningSend(rawStartedBy, turnItems)?.id === item.id,
       );
       yield* dispatchMessagedIfNotOlder(thread, row.deliveryId, row.occurredAt, messaged);
       yield* dispatchChatLineIfNewer(thread, row.deliveryId, row.occurredAt, text);
@@ -760,6 +766,21 @@ export const makeNukoPushOutboxDeliverer = (deps: {
   } = deps;
   const lock = Semaphore.makeUnsafe(1);
 
+  const openingAsAnswer = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    startedBy: OrchestrationV2ConversationMessage | undefined,
+  ) {
+    if (startedBy === undefined || !nukoIsOwnerMessage(startedBy)) return undefined;
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunId: runId,
+      turnItemTypes: ["dynamic_tool"],
+      turnItemStatuses: ["completed"],
+    });
+    const opening = nukoOpeningSend(startedBy, turnItems);
+    return opening?.only === true ? opening : undefined;
+  });
+
   const buildItemForRow = Effect.fnUntraced(function* (row: NukoUserDeliveryRow) {
     const thread = yield* projections.getThreadShell(row.threadId);
     if (!isActiveLiveBot(thread)) return null;
@@ -815,7 +836,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
         runId,
         startedBy,
       );
-      const lastReply = replies.at(-1);
+      const lastReply = replies.at(-1) ?? (yield* openingAsAnswer(row.threadId, runId, startedBy));
       if (lastReply === undefined) return null;
       const chainRunIds = chain.length > 0 ? chain.map((r) => r.id) : [runId];
       const ownerJoined =
@@ -895,6 +916,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
         nukoStoredPreview(text),
         urgent,
         ownerJoined,
+        nukoOpeningSend(rawStartedBy, turnItems)?.id === item.id,
       );
       const effectiveConfig = {
         ...thread.botConfig,

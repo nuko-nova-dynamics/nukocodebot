@@ -874,6 +874,7 @@ export const NukoMemoryReadFields = {
   reportsToYou: Schema.optional(Schema.Array(ChainBot)),
   /** Present only when this machine has no shared memory engine. */
   sharedMemory: Schema.optional(Schema.String),
+  newBot: Schema.optional(Schema.String),
   ...NukoMemoryReadProjectFields,
   ...NukoMemoryReadGoalFields,
   /** Threads you started or handed work to that you still owe the owner a result for. */
@@ -963,6 +964,7 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   bots: BotService.BotService["Service"],
   threads: ThreadManagementService.ThreadManagementService["Service"],
   sections?: ReadonlySet<NukoMemoryReadSection>,
+  preferences?: string,
 ) {
   const want = (section: NukoMemoryReadSection) => sections === undefined || sections.has(section);
   const needsRoster = want("chain") || want("projects") || want("goals");
@@ -996,6 +998,7 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   return {
     // Whatever sections were asked for, so a notes-only read still learns memory is off.
     ...(yield* nukoMemoryOffNotice(threadId, threads)),
+    ...(yield* nukoNewBotNote(threadId, preferences, threads)),
     ...(voice === undefined ? {} : { voice }),
     ...(serviceAccountsNote === undefined ? {} : { serviceAccounts: serviceAccountsNote.body }),
     ...(autoRetirements.length === 0 ? {} : { recentAutoRetirements: autoRetirements }),
@@ -1015,6 +1018,30 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
     ...(want("goals") ? nukoMemoryReadGoals(me, roster) : {}),
     ...(want("openWork") ? nukoMemoryReadOpenWork(me.botConfig?.openWork) : {}),
     ...(want("tools") ? nukoMemoryReadTools(self.botConfig.tools) : {}),
+  };
+});
+
+export const nukoNewBotNote = Effect.fn("Nuko.newBotNote")(function* (
+  threadId: ThreadId,
+  preferences: string | undefined,
+  threads: Pick<ThreadManagementService.ThreadManagementService["Service"], "getThreadShell">,
+) {
+  const { thread } = yield* McpInvocationContext.McpInvocationContext;
+  if (preferences?.trim() !== "" || thread?.threadId !== threadId) return {};
+  const self = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+  if (!nukoIsBot(self)) return {};
+  return {
+    newBot: renderOwnerText(
+      [
+        "You are new here, and your chat opened by asking {{owner}} what to look after. Save the job {{they}} {{verb:gives|give}} you with t3_bot_preferences_append.",
+        ...(self.botConfig.avatarPicked === true
+          ? ["{{Owner}} picked your avatar, so keep it."]
+          : ["Pick an avatar that fits it with t3_bot_avatar_set."]),
+        ...(self.botConfig.named === true
+          ? ["{{Owner}} gave you your name, so keep it."]
+          : ["In the same reply, ask {{them}} what to call you."]),
+      ].join(" "),
+    ),
   };
 });
 

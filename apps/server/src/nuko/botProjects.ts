@@ -40,6 +40,7 @@ export const NukoMemoryReadProjectFields = {
   projects: Schema.optional(Schema.Array(NukoListedProject)),
   /** Your configured home project. Changes to its files go to workers. */
   homeProject: Schema.optional(NukoListedHomeProject),
+  homeProjectNote: Schema.optional(Schema.String),
   otherBotsProjects: Schema.optional(
     Schema.Array(
       Schema.Struct({
@@ -137,7 +138,15 @@ export const nukoMemoryReadProjects = Effect.fn("Nuko.memoryReadProjects")(funct
   });
   return {
     ...(projects.length === 0 ? {} : { projects }),
-    ...(homeProject === undefined ? {} : { homeProject }),
+    ...(homeProject === undefined
+      ? {}
+      : {
+          homeProject,
+          homeProjectNote:
+            "unavailable" in homeProject || "gone" in homeProject || home?.environmentId !== here
+              ? "You cannot use this home project's files here, so this session runs in a scratch folder."
+              : "Check that you can read this project's files before you rely on them.",
+        }),
     ...(previews.length === 0 ? {} : { otherBotsProjects: previews }),
   };
 });

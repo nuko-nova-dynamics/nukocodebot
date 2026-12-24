@@ -423,7 +423,7 @@ describe("nukoMergeGate", () => {
 
   it("gives should findings one fix round, and lets round 2 hold a merge only on a blocker", () => {
     expect(nukoMergeGate({ ...lowRisk, openShould: 2 }).reasons).toEqual([
-      "2 should finding(s) from round 1 are still open: fix them once, then have round 2 verify the fixes.",
+      "2 should finding(s) from round 1 are still open: fix them, or decline those outside the job, then have the next round check.",
     ]);
     expect(nukoMergeGate({ ...lowRisk, reviewRound: 2, openShould: 2 }).autoMerge).toBe(true);
     expect(nukoMergeGate({ ...lowRisk, reviewRound: 2, openBlockers: 1 }).reasons).toEqual([

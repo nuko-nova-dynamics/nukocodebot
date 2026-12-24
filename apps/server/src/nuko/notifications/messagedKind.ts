@@ -41,6 +41,7 @@ export const nukoMessagedKind = (
   urgent = false,
   /** the owner's own message joined the run after something else started it. */
   ownerJoined = false,
+  quiet = false,
 ) => {
   const isDreamWake = startedBy?.id.startsWith(DREAM_WAKE_PREFIX) === true;
   return {
@@ -50,7 +51,9 @@ export const nukoMessagedKind = (
           ? ("failedNight" as const)
           : null,
       messagedListOnly:
-        startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true ? (true as const) : null,
+        quiet || startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true
+          ? (true as const)
+          : null,
       messagedPriority:
         urgent && !isDreamWake
           ? ("urgent" as const)
@@ -63,6 +66,34 @@ export const nukoMessagedKind = (
       messagePreview,
     },
   };
+};
+
+export const nukoOpeningSend = (
+  startedBy: OrchestrationV2ConversationMessage | undefined,
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) => {
+  if (startedBy === undefined || !nukoIsOwnerMessage(startedBy)) return undefined;
+  const sends = turnItems
+    .flatMap((item) => {
+      if (item.type !== "dynamic_tool") return [];
+      const sent = { toolName: item.toolName, output: item.output };
+      const text = sentMessageFromToolItem(sent);
+      return text === undefined
+        ? []
+        : [
+            {
+              id: item.id,
+              text,
+              at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
+              urgent: sentUrgentFromToolItem(sent),
+            },
+          ];
+    })
+    .toSorted((left, right) => left.at - right.at);
+  const first = sends[0];
+  return first === undefined || first.urgent
+    ? undefined
+    : { id: first.id, text: first.text, at: first.at, only: sends.length === 1 };
 };
 
 interface ShownText {

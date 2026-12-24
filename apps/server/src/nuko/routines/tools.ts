@@ -144,7 +144,7 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
   description:
     "Create one of your routines, or change one by routineId (omitted fields stay as they are; paused=true pauses it). Use this, not schedule_task, for a standing job of yours. Each run is a fresh worker thread: write the prompt as a complete task. A run that finds nothing ends silently; one that finds something wakes you with its result. You may set modelSelection or fallbackModelSelection in any turn (pass botThreadId for a Bot that reports to you). Runs at most hourly unless the user allows more: a faster clock (schedule.everyMs) or webhook rate (minIntervalMinutes). " +
     RATE_RULE +
-    " Tell the user when something waits for them.",
+    " Tell the user when something waits for them. For events on GitHub, in mail, on a web page or in files, save a webhook routine and attach its source with t3_bot_routine_watch.",
   parameters: Schema.Struct({
     botThreadId: Schema.optional(
       ThreadId.annotate({
@@ -179,7 +179,7 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
     heartbeat: Schema.optional(
       Schema.Literal(true).annotate({
         description:
-          "Create your heartbeat: an hourly look around your area that reports only what needs doing or telling. Title, checklist prompt and model have defaults; you have at most one.",
+          "Create your heartbeat: an hourly look around your area that reports only what needs doing or telling. Title, checklist prompt and model have defaults; you have at most one. Its prompt is your checklist: keep it short, and ask the user before you add a source to it.",
       }),
     ),
     dream: Schema.optional(

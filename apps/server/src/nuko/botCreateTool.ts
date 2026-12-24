@@ -58,7 +58,7 @@ export const NukoBotCreate = Tool.make("t3_bot_create", {
     BotService.BotService,
   ],
   description:
-    "Create a new Bot that reports to you, in a turn {{owner's}} own message started, after {{they}} said yes to its job. It starts with your model and these instructions, and with its home project's skills. A name not under the from you gave is saved from the one other place that has it. The result lists its skills and tools with the status its page shows; fix what you can with t3_bot_tools_update and its botThreadId, and tell {{owner}} which ones need {{them}}. Checks marked homeProject follow the project and need nothing from {{them}}, so leave them out of your reply.",
+    "Create a new Bot that reports to you, in a turn {{owner's}} own message started, after {{they}} said yes to its job. First ask {{them}} a few questions and what to call it, and restate its job. Pass the name {{they}} gave, the job, what it must not do and the tools it needs. It starts with your model and these instructions, and with its home project's skills. A name not under the from you gave is saved from the one other place that has it. The result lists its skills and tools with the status its page shows; fix what you can with t3_bot_tools_update and its botThreadId, and tell {{owner}} which ones need {{them}}. Checks marked homeProject follow the project and need nothing from {{them}}, so leave them out of your reply.",
   parameters: BotCreateParameters,
   success: Schema.Struct({
     threadId: ThreadId,

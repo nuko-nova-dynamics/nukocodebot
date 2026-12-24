@@ -71,7 +71,7 @@ export const NukoPeerWorkerMove = Tool.make("t3_peer_worker_move", {
 
 export const NukoBotWorkerMove = Tool.make("t3_bot_worker_move", {
   description:
-    "Move your worker to another linked machine with its conversation and unfinished files. Waits for a stable turn. Use action release to cancel a hold before cutover.",
+    "Move your worker to another linked machine with its conversation and unfinished files. Use it when the worker's machine is going away or {{owner}} asks. Waits for a stable turn. Use action release to cancel a hold before cutover.",
   parameters: WorkerMoveRequest,
   success: WorkerMoveResult,
   failure: OrchestratorMcpFailure,

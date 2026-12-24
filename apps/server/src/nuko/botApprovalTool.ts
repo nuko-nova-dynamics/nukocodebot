@@ -179,7 +179,7 @@ export const NukoBotApproval = Tool.make("t3_bot_approval", {
     FileSystem.FileSystem,
   ],
   description:
-    "Permission approvals your workers wait on. list: each with its worker, task, action, folder, reason and the decisions you may give. respond: accept or decline one; feedback only with decline where offered. ask: hand one to {{owner}} with your Yes / No question; {{their}} list shows it with Yes and No, and you can no longer accept it.",
+    "Permission approvals your workers wait on. list: each with its worker, task, action, folder, reason and the decisions you may give. respond: accept or decline one; feedback only with decline where offered. ask: hand one to {{owner}} with your Yes / No question; {{their}} list shows it with Yes and No, and you can no longer accept it. Accept one command or file change at a time. With actsForMe on, eligible actions may also use the projects on your list and the worker's own scratch and temporary folders. Only {{owner}} can answer one marked onlyOwner or forOwner.",
   parameters: Parameters,
   success: Schema.Union([
     Schema.Struct({

@@ -176,7 +176,7 @@ export const NukoBotAsk = Tool.make("t3_bot_ask", {
     BotService.BotService,
   ],
   description:
-    "Ask {{owner}} a decision that is {{theirs}} as a question card in your chat, from any turn, including one a watch update or routine started. {{They}} {{verb:taps|tap}} one of your 2 to 6 options, or {{verb:ticks|tick}} several when you set multiSelect, or {{verb:types|type}} {{their}} own answer, now or later; several cards can be open at once, and each stays open until {{they}} {{verb:answers|answer}}. {{Their}} answer reaches you as {{their}} own message quoting the question. The card is the question: do not repeat it in your reply or with send_to_user, and do not wait for the answer.",
+    "Ask {{owner}} a decision that is {{theirs}} as a question card in your chat, from any turn, including one a watch update or routine started. {{They}} {{verb:taps|tap}} one of your 2 to 6 options, or {{verb:ticks|tick}} several when you set multiSelect, or {{verb:types|type}} {{their}} own answer, now or later; several cards can be open at once, and each stays open until {{they}} {{verb:answers|answer}}. {{Their}} answer reaches you as {{their}} own message quoting the question. The card is the question: do not repeat it in your reply or with send_to_user, and do not wait for the answer. Say what it is about: source for a worker's question, subject for an email, message, issue or pull request, draft for something you wrote that goes out on Send.",
   parameters: Parameters,
   success: Schema.Struct({
     next: Schema.String,

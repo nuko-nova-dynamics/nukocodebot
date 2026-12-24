@@ -167,7 +167,7 @@ const wakeInstructionPattern = (): RegExp => {
   const theyAre = escapeRegExp(`${words.they} ${words.verb("is", "are")}`);
   const pattern = new RegExp(
     [
-      String.raw`^(?:Check it with t3_thread_read\.|Tell ${them} the outcome with send_to_user,|If ${they} asked for it or it needs ${them}, tell ${them} with send_to_user|If what you sent ${them} already gave ${them} its outcome,|A routine result nobody asked for that needs no action:|Your morning brief routine wrote this brief in|This is your heartbeat[.,]|If this answers something ${name} is waiting for,|Use t3_(?:pending_request|bot_approval) with the same threadId)[^\n]*$`,
+      String.raw`^(?:Check it with t3_thread_read\.|Tell ${them} the outcome with send_to_user,|If ${they} asked for it or it needs ${them}, tell ${them} with send_to_user|If what you sent ${them} already gave ${them} its outcome,|A routine result nobody asked for that needs no action:|Your morning brief routine wrote this brief in|This is your heartbeat[.,]|Settle this run's thread in this turn|Put the change it proposes on a card|If this answers something ${name} is waiting for,|Use t3_(?:pending_request|bot_approval) with the same threadId)[^\n]*$`,
       String.raw`\bRead (?:it|run \d+) with t3_thread_read using threadId[^\n]*`,
       String.raw`\bRead it with t3_(?:bot_approval \(action list\)|pending_request \(action read)[^\n]*`,
       String.raw`\bCheck its thread list with environmentId[^\n]*`,

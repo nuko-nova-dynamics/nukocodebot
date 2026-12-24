@@ -167,7 +167,7 @@ export const NukoBotMcpCall = Tool.make("t3_bot_mcp_call", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `For any thread at full access, Bot or worker: call one tool of an MCP server on this machine or a linked one, as t3_bot_mcp_list names them. A server keeps running between calls, so what it holds (a browser, Computer Use bindings) is there on the next call; it stops after 15 idle minutes. Returns its text and images. timeoutSeconds defaults to ${MACHINE_MCP_DEFAULT_TIMEOUT_SECONDS}, at most ${MACHINE_MCP_MAX_TIMEOUT_SECONDS}.`,
+  description: `For any thread at full access, Bot or worker: call one tool of an MCP server on this machine or a linked one, as t3_bot_mcp_list names them. A server keeps running between calls, so what it holds (a browser, Computer Use bindings) is there on the next call; it stops after 15 idle minutes. Server nuko-<machine> also runs t3_environment_urgent_page_update there. Returns its text and images. timeoutSeconds defaults to ${MACHINE_MCP_DEFAULT_TIMEOUT_SECONDS}, at most ${MACHINE_MCP_MAX_TIMEOUT_SECONDS}.`,
   parameters: CallParameters,
   success: CallResult,
 })

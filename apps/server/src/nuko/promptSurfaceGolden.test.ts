@@ -302,9 +302,9 @@ describe("Nuko prompt surface golden", () => {
 
   it("agrees each verb whose subject is they", async () => {
     const rendered = await renderSurface({ name: "Sam", pronouns: "they" });
-    expect(rendered).toContain("when they state or change one");
+    expect(rendered).toContain("When they answer in chat");
     expect(rendered).not.toMatch(
-      /\bthey (?:needs|writes|says|gets|confirms|asks|sends|hears|corrects|states|changes|works|edits)\b/u,
+      /\bthey (?:needs|writes|says|gets|confirms|asks|sends|hears|corrects|states|changes|works|edits|answers|reads|has|does|wants|brings)\b/u,
     );
   });
 });

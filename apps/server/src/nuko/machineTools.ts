@@ -35,6 +35,7 @@ type MacOSPermissions = {
 
 export const NukoBotTools = Schema.Struct({
   os: Schema.String,
+  use: Schema.optionalKey(Schema.String),
   desktopSession: Schema.Boolean,
   unseenDisplays: Schema.optionalKey(Schema.Array(Schema.String)),
   tools: Schema.Array(
@@ -290,6 +291,9 @@ const probeHere = Effect.fn("Nuko.probeMachineTools")(function* () {
   return tools;
 });
 
+const BOT_TOOLS_USE =
+  "Before you first use a tool that lists an instructions path, read that file. Prefer a macOS helper whose macOSPermissions are granted. Look at the result (a snapshot, or a screenshot with t3_bot_file_read) before you report it.";
+
 /**
  * `botTools` for t3_environment_read: given to a Bot here, and to a Bot's call forwarded over a
  * link that may run its commands, so what it lists is what t3_bot_run can start.
@@ -301,5 +305,5 @@ export const nukoEnvironmentBotTools = Effect.gen(function* () {
       ? linkedBotCallRefusal(scope, LINKED_COMMAND) === undefined
       : scope.thread.bot === true && scope.thread.subagent !== true;
   if (!forBot || (yield* HostProcess.Platform) === "win32") return {};
-  return { botTools: yield* probeHere() };
+  return { botTools: { ...(yield* probeHere()), use: BOT_TOOLS_USE } };
 });
