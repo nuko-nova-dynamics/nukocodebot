@@ -1,4 +1,5 @@
 import { RunId, type ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -57,7 +58,7 @@ export const nukoBotReadTheEnd = Effect.fn("Nuko.botReadTheEnd")(function* (
     JOIN orchestration_v2_projection_runs AS reader ON reader.run_id = item.run_id
     WHERE item.thread_id = ${botThreadId} AND item.type = 'dynamic_tool'
       AND item.status = 'completed'
-      AND item.updated_at >= ${new Date(nowMs - LOOK_BACK_MS).toISOString()}
+      AND item.updated_at >= ${DateTime.formatIso(DateTime.makeUnsafe(nowMs - LOOK_BACK_MS))}
       AND reader.status IN ('running', 'waiting', 'completed')
       AND json_extract(item.payload_json, '$.toolName') LIKE '%t3_thread_read'
       AND instr(item.payload_json, ${runId}) > 0

@@ -12,6 +12,7 @@ import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { NukoRestartPause } from "../restartPause.ts";
+import { nukoLaterNotices } from "../wakeNews.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
 import { decorateBots } from "../routines/routineWakes.ts";
 import * as CheckBackService from "./CheckBackService.ts";
@@ -46,6 +47,8 @@ const makeWorld = () => {
     ownedThreadGroupedUnder: botId as ThreadId | null,
     prState: "OPEN",
     prChecks: "PENDING" as string | null,
+    prCancelledAt: null as string | null,
+    prEndedAt: null as string | null,
     httpStatus: 503,
     threadBusy: true,
     threadLastEnded: null as { readonly at: string; readonly status: string } | null,
@@ -183,7 +186,9 @@ const makeWorld = () => {
         Effect.sync(() => ({
           state: state.prState,
           checks: state.prChecks,
-          checksDone: state.prChecks === "SUCCESS",
+          checksDone: state.prChecks === "SUCCESS" || state.prCancelledAt !== null,
+          cancelledAt: state.prCancelledAt,
+          endedAt: state.prEndedAt,
         })),
       httpGet: () =>
         Effect.sync(() => ({
@@ -336,6 +341,64 @@ it.effect.each([
     );
   },
 );
+
+it.effect.each([
+  ["Once checks pass, merge #12.", 0, ""],
+  ["Tell the worker the result.", 0, "Tell the worker the result."],
+  ["Once #12 is merged, tell the worker.", 1, ""],
+] as const)(
+  "until: a pull request someone ended first, for the note %s",
+  ([note, wakes, waits]) => {
+    const world = makeWorld();
+    return world.run(
+      Effect.gen(function* () {
+        const service = yield* CheckBackService.CheckBackService;
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          delayMinutes: 60,
+          note,
+          until: { type: "pr_checks_done", pr: "https://github.com/acme/app/pull/12" },
+        });
+        yield* TestClock.adjust("1 minute");
+        world.state.prState = "MERGED";
+        world.state.prEndedAt = DateTime.formatIso(yield* DateTime.now);
+        world.state.prChecks = "SUCCESS";
+        yield* service.pollDue();
+        assert.lengthOf(world.sent, wakes);
+        const later = yield* nukoLaterNotices(
+          yield* SqlClient.SqlClient,
+          { id: RunId.make("run-2"), threadId: botId, userMessageId: MessageId.make("next") },
+          new Set(),
+        );
+        assert.include(later, waits);
+        assert.strictEqual(later === "", waits === "");
+      }),
+    );
+  },
+);
+
+it.effect("until: a cancelled run is no result until 30 minutes pass without a new one", () => {
+  const world = makeWorld();
+  return world.run(
+    Effect.gen(function* () {
+      const service = yield* CheckBackService.CheckBackService;
+      yield* nukoBotCheckBackAction({
+        action: "schedule",
+        delayMinutes: 120,
+        note: "If checks pass, merge #12.",
+        until: { type: "pr_checks_done", pr: "https://github.com/acme/app/pull/12" },
+      });
+      world.state.prCancelledAt = DateTime.formatIso(yield* DateTime.now);
+      yield* TestClock.adjust("29 minutes");
+      yield* service.pollDue();
+      assert.lengthOf(world.sent, 0);
+      yield* TestClock.adjust("1 minute");
+      yield* service.pollDue();
+      assert.lengthOf(world.sent, 1);
+      assert.include(world.sent[0]!.text, "were cancelled");
+    }),
+  );
+});
 
 it.effect("until: wakes at the deadline and says the condition was not met", () => {
   const world = makeWorld();

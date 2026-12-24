@@ -304,9 +304,10 @@ const make = Effect.gen(function* () {
 
   const endedMeanwhile = Effect.fn("CheckBackService.endedMeanwhile")(function* (
     row: CheckBackRecord,
+    pullRequest: CheckBackProbes["Service"]["pullRequest"],
   ) {
     if (row.until?.type !== "pr_checks_done" || nukoWantsMoreAfterMerge(row.note)) return false;
-    const { endedAt } = yield* probes.pullRequest(row.until.pr);
+    const { endedAt } = yield* pullRequest(row.until.pr);
     if (endedAt === null || Date.parse(endedAt) <= Date.parse(row.createdAt)) return false;
     yield* recordUntilEnded(sql, row, endedAt);
     return true;
@@ -314,55 +315,54 @@ const make = Effect.gen(function* () {
 
   const checkCondition = Effect.fn("CheckBackService.checkCondition")(function* (
     row: CheckBackRecord,
-    until: CheckBackUntil,
   ) {
-    const observed = (yield* endedMeanwhile(row))
+    if (row.until === null) return;
+    const read = yield* Effect.cached(
+      "pr" in row.until ? probes.pullRequest(row.until.pr) : Effect.never,
+    );
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const observed = (yield* endedMeanwhile(row, () => read))
       ? "The pull request was merged or closed first."
       : yield* evaluateUntil(
-          until,
+          row.until,
           row.createdAt,
-          probes,
-          DateTime.toEpochMillis(yield* DateTime.now),
+          { ...probes, pullRequest: () => read },
+          nowMs,
         );
-    if (observed === null) {
-      if (row.untilError !== null) yield* recordUntilCheck(sql, row, null);
-      return;
-    }
-    // Claim with the clock read now, so a result seen before the deadline counts and one first seen
-    // after it never does.
-    yield* claimMetCheckBack(sql, row, DateTime.formatIso(yield* DateTime.now), observed);
+    if (observed !== null)
+      // Claim with the clock read now, so a result seen before the deadline counts
+      // and one first seen after it never does.
+      return yield* claimMetCheckBack(sql, row, DateTime.formatIso(yield* DateTime.now), observed);
+    if (row.untilError !== null) yield* recordUntilCheck(sql, row, null);
   });
 
-  const eachBounded = <E>(
-    rows: ReadonlyArray<CheckBackRecord>,
-    check: (row: CheckBackRecord) => Effect.Effect<unknown, E>,
-    failed: (row: CheckBackRecord, message: string) => Effect.Effect<unknown, unknown>,
-  ) =>
+  /** Checks each waiting condition and claims a met one at once; delivery happens with due wakes. */
+  const checkConditions = Effect.fn("CheckBackService.checkConditions")(function* () {
+    const waiting = yield* listWaitingCheckBacks(sql, DateTime.formatIso(yield* DateTime.now));
+    const queued = yield* listCheckBacksWaitingInQueue(sql);
     // Checks run side by side and each is bounded, so one slow host cannot hold up the others.
-    Effect.forEach(
-      rows,
+    yield* Effect.forEach(
+      waiting,
       (row) =>
-        check(row).pipe(
+        checkCondition(row).pipe(
           Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
           Effect.catchCause((cause) => {
             const error = Cause.squash(cause);
-            return failed(
-              row,
-              nukoClip(error instanceof Error ? error.message : String(error), 300),
-            );
+            const message = nukoClip(error instanceof Error ? error.message : String(error), 300);
+            return recordUntilCheck(sql, row, message);
           }),
         ),
       { concurrency: CHECK_BACK_CONDITION_CONCURRENCY, discard: true },
     );
-
-  /** Checks each waiting condition and claims a met one at once; delivery happens with due wakes. */
-  const checkConditions = Effect.fn("CheckBackService.checkConditions")(function* () {
-    yield* eachBounded(
-      yield* listWaitingCheckBacks(sql, DateTime.formatIso(yield* DateTime.now)),
-      (row) => (row.until === null ? Effect.void : checkCondition(row, row.until)),
-      (row, message) => recordUntilCheck(sql, row, message),
+    yield* Effect.forEach(
+      queued,
+      (row) =>
+        endedMeanwhile(row, probes.pullRequest).pipe(
+          Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
+          Effect.ignoreCause({ log: true }),
+        ),
+      { concurrency: CHECK_BACK_CONDITION_CONCURRENCY, discard: true },
     );
-    yield* eachBounded(yield* listCheckBacksWaitingInQueue(sql), endedMeanwhile, () => Effect.void);
   });
 
   /** Sends due wakes, and recovers claimed ones (`starting`), including conditions just met. */

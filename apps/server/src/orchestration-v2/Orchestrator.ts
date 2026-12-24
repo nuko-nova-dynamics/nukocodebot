@@ -2174,7 +2174,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const path = yield* Path.Path;
   // nuko: a Bot's page save refuses a skill its home project already has.
   const nukoScanContext = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
-  const nukoSql = yield* SqlClient; // nuko:
+  const nukoSql = yield* SqlClient; // nuko: finds queued news the thread learned meanwhile
   const nukoEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const nukoLocalEnvironmentId = Option.isNone(nukoEnvironment)
     ? Effect.succeed<string | undefined>(undefined)

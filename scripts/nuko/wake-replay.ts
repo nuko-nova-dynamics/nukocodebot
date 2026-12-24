@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- Standalone tooling that runs with Node built-ins only, on a machine without a checkout.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -7,8 +8,9 @@ import * as NodeUtil from "node:util";
 const USAGE = `Replays the notices that woke threads and says which ones the wake rule keeps, and what each turn did.
 Prints counts, kinds and tool names, never message text or thread names.
 
-node scripts/nuko/wake-replay.ts [--db <statev2.sqlite>] [--hours 24] [--before 2026-12-24T15:00Z]
+node scripts/nuko/wake-replay.ts [--db <statev2.sqlite>] [--hours 24] [--before 2026-12-24T15:00Z] [--github]
 
+--github asks gh what each check-back's pull request and its checks looked like then.
 The database is opened read-only.`;
 
 const THREADS = "orchestration_v2_projection_threads";
@@ -77,7 +79,105 @@ const didOf = (
 const LATER_WAIT_MINUTES = 30;
 const BASE_MOVED = new Set(["merge conflict", "rebase required"]);
 
-function replayWakes(file: string, from: string, to: string): ReadonlyArray<ReplayedWake> {
+interface CheckThen {
+  readonly name: string;
+  readonly at: string;
+  readonly conclusion: string;
+}
+interface PullRequestThen {
+  readonly endedAt: string | null;
+  readonly checksAt: (at: string) => ReadonlyArray<CheckThen>;
+}
+type AskGitHub = (url: string) => PullRequestThen | undefined;
+
+const gh = (...args: ReadonlyArray<string>): unknown =>
+  JSON.parse(
+    NodeChildProcess.execFileSync("gh", args, {
+      encoding: "utf8",
+      timeout: 20_000,
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    }),
+  );
+
+const askGitHub = (): AskGitHub => {
+  const pulls = new Map<string, PullRequestThen | undefined>();
+  const heads = new Map<string, ReadonlyArray<CheckThen>>();
+  const checksOf = (repository: string, head: string) => {
+    const known = heads.get(head);
+    if (known !== undefined) return known;
+    const pages = gh(
+      "api",
+      "--paginate",
+      "--slurp",
+      `repos/${repository}/commits/${head}/check-runs?filter=all&per_page=100`,
+    ) as ReadonlyArray<{
+      check_runs: ReadonlyArray<{ name: string; completed_at: string | null; conclusion: string }>;
+    }>;
+    const checks = pages.flatMap(({ check_runs: runs }) =>
+      runs.flatMap(({ name, completed_at: at, conclusion }) =>
+        at === null ? [] : [{ name, at, conclusion }],
+      ),
+    );
+    heads.set(head, checks);
+    return checks;
+  };
+  return (url) => {
+    if (pulls.has(url)) return pulls.get(url);
+    let answer: PullRequestThen | undefined;
+    try {
+      const repository = /github\.com\/([^/]+\/[^/]+)\/pull/u.exec(url)![1]!;
+      const { closedAt, headRefName } = gh("pr", "view", url, "--json", "closedAt,headRefName") as {
+        closedAt: string | null;
+        headRefName: string;
+      };
+      const { workflow_runs: runs } = gh(
+        "api",
+        `repos/${repository}/actions/runs?per_page=100&branch=${encodeURIComponent(headRefName)}`,
+      ) as { workflow_runs: ReadonlyArray<{ head_sha: string; created_at: string }> };
+      answer = {
+        endedAt: closedAt,
+        checksAt: (at) => {
+          const head = runs
+            .filter((run) => run.created_at <= at)
+            .toSorted((left, right) => right.created_at.localeCompare(left.created_at))[0];
+          return head === undefined
+            ? []
+            : checksOf(repository, head.head_sha).filter((check) => check.at <= at);
+        },
+      };
+    } catch {
+      answer = undefined;
+    }
+    pulls.set(url, answer);
+    return answer;
+  };
+};
+
+const PASSED = new Set(["success", "neutral", "skipped"]);
+const onlyCancelled = (checks: ReadonlyArray<CheckThen>) => {
+  const results = Map.groupBy(checks, ({ name }) => name);
+  let cancelled = false;
+  for (const all of results.values()) {
+    const [newest] = all
+      .filter(({ conclusion }) => conclusion !== "cancelled")
+      .toSorted((left, right) => right.at.localeCompare(left.at));
+    if (newest === undefined) cancelled = true;
+    else if (!PASSED.has(newest.conclusion)) return false;
+  }
+  return cancelled;
+};
+
+const WANTS_MORE_AFTER_IT =
+  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b|\b(?:deploy|release|publish|roll ?out|production)/iu;
+const WANTS_THE_MERGE = /\bmerge\b/iu;
+
+function replayWakes(
+  file: string,
+  from: string,
+  to: string,
+  ask: AskGitHub = () => undefined,
+): ReadonlyArray<ReplayedWake> {
   const db = new NodeSqlite.DatabaseSync(file, { readOnly: true });
   try {
     const query = <Row>(sql: string) => {
@@ -194,10 +294,43 @@ function replayWakes(file: string, from: string, to: string): ReadonlyArray<Repl
     const tookWatchOff = (bot: string, worker: string, at: string) =>
       watchChanges(bot, at, worker)[0]?.tool.endsWith("t3_bot_watch_remove") === true;
 
+    const readsOf = query<{ at: string; input: string; output: string }>(`
+      SELECT updated_at AS at, json_extract(payload_json, '$.input') AS input,
+        json_extract(payload_json, '$.output') AS output FROM ${ITEMS}
+      WHERE thread_id = ? AND type = 'dynamic_tool' AND status = 'completed'
+        AND updated_at >= ? AND updated_at <= ?
+        AND json_extract(payload_json, '$.toolName') LIKE '%t3_thread_read'
+      ORDER BY updated_at DESC
+    `);
+    const turnStart = query<{ at: string }>(
+      `SELECT json_extract(payload_json, '$.startedAt') AS at FROM ${RUNS} WHERE run_id = ?`,
+    );
+    const wakeRuns = wakesTable
+      ? query<{ key: string }>("SELECT wake_key AS key FROM nuko_bot_wakes WHERE batch_id = ?")
+      : undefined;
+    const readTheEnd = (wake: Message, worker: string): string | undefined => {
+      const batch = wake.id.slice("bot-wake:".length);
+      const run = (wakeRuns?.(batch) ?? [])
+        .map(({ key }) => endedRunOf(key, wake.thread, worker))
+        .find((id) => id !== undefined);
+      if (run === undefined) return undefined;
+      const started = turnStart(wake.run)[0]?.at ?? wake.at;
+      const since = new Date(Date.parse(wake.at) - 6 * 3_600_000).toISOString();
+      const read = readsOf(wake.thread, since, started).find(({ input, output }) => {
+        if (!String(input).includes(worker)) return false;
+        const result = (JSON.parse(output) as { structuredContent?: ThreadRead }).structuredContent;
+        return result !== undefined && holdsTheEnd(result, run);
+      });
+      if (read === undefined) return undefined;
+      return read.at <= wake.at
+        ? "it had read that turn's last message before the notice came"
+        : "it read that turn's last message while the notice waited";
+    };
+
     const checkBacks = new Map(
       has("nuko_check_backs")
-        ? query<{ wake: string; until: string | null; created: string }>(
-            "SELECT wake_id AS wake, until_json AS until, created_at AS created FROM nuko_check_backs",
+        ? query<{ wake: string; until: string | null; created: string; note: string }>(
+            "SELECT wake_id AS wake, until_json AS until, created_at AS created, note FROM nuko_check_backs",
           )().map((row) => [row.wake, row] as const)
         : [],
     );
@@ -285,6 +418,13 @@ function replayWakes(file: string, from: string, to: string): ReadonlyArray<Repl
         };
       }
       if (end !== "completed") return { kind: `${place}'s turn ${end}`, fate: "wake" };
+      const read = readTheEnd(wake, about);
+      if (read !== undefined)
+        return {
+          kind: `${place}'s turn completed, the Bot had read it`,
+          fate: "never",
+          because: read,
+        };
       const heard = heardSinceAsked(wake.thread, about, wake.at);
       if (heard === "an earlier end" && tookWatchOff(wake.thread, about, wake.at))
         return {
@@ -314,23 +454,43 @@ function replayWakes(file: string, from: string, to: string): ReadonlyArray<Repl
             ? undefined
             : (JSON.parse(checkBack.until) as { type: string; pr?: string });
         const number = Number(/\/pull\/(\d+)/u.exec(until?.pr ?? "")?.[1] ?? 0);
-        const merged = (since: string, before: string) =>
-          number > 0 && mergedIt(wake.thread, number, since, before);
         const kind = `check-back${until === undefined ? "" : `: ${until.type}`}`;
-        return until?.type === "pr_checks_done" && merged(checkBack.created, wake.at)
-          ? [
-              {
-                kind: `${kind}, after its own merge`,
+        if (until?.type !== "pr_checks_done" || until.pr === undefined)
+          return [{ kind, fate: "wake" }];
+        const started = turnStart(wake.run)[0]?.at ?? wake.at;
+        const then = ask(until.pr);
+        const endedAt = then?.endedAt ?? null;
+        const over =
+          mergedIt(wake.thread, number, checkBack.created, started) ||
+          (endedAt !== null &&
+            Date.parse(endedAt) > Date.parse(checkBack.created) &&
+            Date.parse(endedAt) <= Date.parse(started));
+        if (over && WANTS_MORE_AFTER_IT.test(checkBack.note))
+          return [{ kind: `${kind}, merged, wants more after it`, fate: "wake" }];
+        if (over)
+          return [
+            WANTS_THE_MERGE.test(checkBack.note)
+              ? {
+                  kind: `${kind}, already merged or closed`,
+                  fate: "never",
+                  because: "it waited to merge a pull request that was merged or closed by then",
+                }
+              : { kind: `${kind}, already merged or closed, unclear note`, fate: "later" },
+          ];
+        const checks = then?.checksAt(wake.at) ?? [];
+        if (!onlyCancelled(checks)) return [{ kind, fate: "wake" }];
+        const halfAnHourOn = new Date(
+          Date.parse(wake.at) + LATER_WAIT_MINUTES * 60_000,
+        ).toISOString();
+        return [
+          onlyCancelled(then!.checksAt(halfAnHourOn))
+            ? { kind: `${kind}, cancelled for 30 min`, fate: "wake" }
+            : {
+                kind: `${kind}, a check was only cancelled`,
                 fate: "never",
-                because: "the Bot merged that pull request while it waited",
+                because: "a new run or commit came within 30 min, and its result wakes the Bot",
               },
-            ]
-          : [
-              {
-                kind: `${kind}${merged("", checkBack.created) ? ", set after its own merge" : ""}`,
-                fate: "wake",
-              },
-            ];
+        ];
       }
       const prefix = /^[a-z-]+(?::[a-z][a-z_-]*)?/u.exec(wake.id)?.[0] ?? "other";
       return [{ kind: `not changed here: ${prefix}`, fate: "wake" }];
@@ -382,6 +542,43 @@ function replayWakes(file: string, from: string, to: string): ReadonlyArray<Repl
     db.close();
   }
 }
+
+const endedRunOf = (key: string, bot: string, worker: string): string | undefined => {
+  if (!key.startsWith("["))
+    return key.startsWith("run:") &&
+      key.endsWith(`:${bot}`) &&
+      key.includes(encodeURIComponent(worker))
+      ? key.slice("run:".length, -`:${bot}`.length)
+      : undefined;
+  const [, thread, , what] = JSON.parse(key) as ReadonlyArray<string>;
+  return thread === worker && what?.startsWith("run:") ? what.slice("run:".length) : undefined;
+};
+
+interface ThreadRead {
+  readonly recentRuns?: ReadonlyArray<{
+    readonly runId: string;
+    readonly ordinal: number;
+    readonly status: string;
+  }>;
+  readonly items?: ReadonlyArray<{
+    readonly position: number;
+    readonly runId: string | null;
+    readonly type: string;
+    readonly textTruncated: boolean;
+  }>;
+}
+
+const holdsTheEnd = ({ recentRuns, items }: ThreadRead, run: string) => {
+  const last = items?.toSorted((left, right) => right.position - left.position)[0];
+  const newest = recentRuns?.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+  return (
+    newest?.runId === run &&
+    newest.status === "completed" &&
+    last?.runId === run &&
+    last.type === "assistant_message" &&
+    !last.textTruncated
+  );
+};
 
 const count = (values: ReadonlyArray<string>) => {
   const counts = new Map<string, number>();
@@ -442,6 +639,7 @@ if (import.meta.main) {
         db: { type: "string" },
         hours: { type: "string", default: "24" },
         before: { type: "string" },
+        github: { type: "boolean", default: false },
         help: { type: "boolean", default: false },
       },
     });
@@ -456,6 +654,7 @@ if (import.meta.main) {
             file,
             new Date(to - Number(values.hours) * 3_600_000).toISOString(),
             new Date(to).toISOString(),
+            values.github ? askGitHub() : undefined,
           ),
         ),
       );

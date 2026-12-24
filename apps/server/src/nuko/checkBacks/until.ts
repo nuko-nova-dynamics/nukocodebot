@@ -165,8 +165,7 @@ export const validateUntil = Effect.fn("CheckBackUntil.validate")(function* (
   }
 });
 
-/** How long a check that only has a cancelled result may still get a new run. */
-const CANCELLED_WAIT_MS = 30 * 60_000;
+const WAIT_FOR_A_RUN_AFTER_A_CANCELLED_ONE_MS = 30 * 60_000;
 
 /** What was observed when the condition is true, or null while it is not. */
 export const evaluateUntil = Effect.fn("CheckBackUntil.evaluate")(function* (
@@ -183,7 +182,8 @@ export const evaluateUntil = Effect.fn("CheckBackUntil.evaluate")(function* (
       const pr = yield* probes.pullRequest(until.pr);
       if (!pr.checksDone) return null;
       if (pr.cancelledAt !== null) {
-        if (nowMs - Date.parse(pr.cancelledAt) < CANCELLED_WAIT_MS) return null;
+        if (nowMs - Date.parse(pr.cancelledAt) < WAIT_FOR_A_RUN_AFTER_A_CANCELLED_ONE_MS)
+          return null;
         return `The checks on ${until.pr} were cancelled, and no new run or commit came within 30 minutes.`;
       }
       return pr.checks === "SUCCESS"

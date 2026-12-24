@@ -626,6 +626,27 @@ it.effect("reads whether every check on a pull request's head commit has finishe
     assert.strictEqual((yield* read(twice(false))).checks, "SUCCESS");
     assert.strictEqual((yield* read(twice(true))).checks, "FAILURE");
     const noChecks = yield* read(null);
-    assert.deepStrictEqual(noChecks, { state: "OPEN", checks: null, checksDone: false });
+    assert.deepStrictEqual(noChecks, {
+      state: "OPEN",
+      checks: null,
+      checksDone: false,
+      cancelledAt: null,
+      endedAt: null,
+    });
+    const at = "2026-12-24T07:00:00Z";
+    const results = (...conclusions: ReadonlyArray<string>) =>
+      read({
+        state: "FAILURE",
+        contexts: {
+          pageInfo: { hasNextPage: false },
+          nodes: conclusions.map((conclusion, index) => ({
+            ...run(index + 1, conclusion),
+            completedAt: at,
+          })),
+        },
+      }).pipe(Effect.map(({ checks, cancelledAt }) => [checks, cancelledAt]));
+    assert.deepStrictEqual(yield* results("SUCCESS", "CANCELLED"), ["SUCCESS", null]);
+    assert.deepStrictEqual(yield* results("FAILURE", "CANCELLED"), ["FAILURE", null]);
+    assert.deepStrictEqual(yield* results("CANCELLED"), ["SUCCESS", at]);
   }),
 );

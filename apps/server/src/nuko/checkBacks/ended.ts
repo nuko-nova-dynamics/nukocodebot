@@ -6,7 +6,7 @@ import { noticeFate, type NoticeFate, nukoMergedPullRequestItself } from "../wak
 import type { CheckBackRecord } from "./store.ts";
 
 const WANTS_MORE_AFTER_IT =
-  /\b(?:after|once|when)\b[^.;\n]{0,40}\bmerge[ds]?\b|\bpost-merge\b|\b(?:deploy|release|publish|roll ?out|production)/iu;
+  /\b(?:after|once|when)\b[^.;,\n]{0,30}\b(?:merged|merges|merging|the merge)\b|\b(?:after|post)[- ]merge\b|\b(?:deploy|release|publish|roll ?out|production)/iu;
 const WANTS_THE_MERGE = /\bmerge\b/iu;
 
 export const nukoWantsMoreAfterMerge = (note: string) => WANTS_MORE_AFTER_IT.test(note);
