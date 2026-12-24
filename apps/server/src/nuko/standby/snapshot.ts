@@ -20,6 +20,8 @@ import { banksForBot } from "../memory/banks.ts";
 import { configuredMemory } from "../memory/config.ts";
 import { RoutineService } from "../routines/RoutineService.ts";
 import { activeOccurrences } from "../routines/routineStore.ts";
+import { tagPreferenceLines } from "../constitution/lineage.ts";
+import { activeConstitutionStore } from "../constitution/store.ts";
 import { readBotCopyFiles } from "./botFiles.ts";
 import { RoutineCopy, Selection, copyRoutine } from "./copyRoutine.ts";
 import { StandbySummary, updateStandbySummary } from "./summary.ts";
@@ -131,7 +133,12 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
       chiefOwnBanks.push({ botThreadId: ThreadId.make(id), own });
     }
   }
-  const files = yield* readBotCopyFiles((yield* ServerConfig).baseDir, botThreadId);
+  const { hasPreferences, ...files } = yield* readBotCopyFiles(
+    (yield* ServerConfig).baseDir,
+    botThreadId,
+  );
+  const store = activeConstitutionStore();
+  yield* store.pinUnrecordedPreferences(botThreadId);
   const watches = yield* (yield* BotService).watches(botThreadId);
   const grouped = yield* projection.listGroupedWorkerIds(botThreadId);
   const shells = yield* Effect.forEach([...grouped].sort(), (id) => projection.getThreadShell(id), {
@@ -166,6 +173,9 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
       reports: nukoDirectReports(thread, bots).map(identity),
     },
     ...files,
+    preferences: tagPreferenceLines(
+      store.readPreferenceLines(botThreadId, hasPreferences ? files.preferences : null),
+    ),
     watches: watches.map((watch) => ({
       ...watch,
       environmentId: watch.environmentId ?? homeEnvironmentId,

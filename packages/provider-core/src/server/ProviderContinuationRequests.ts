@@ -32,6 +32,8 @@ export interface ProviderContinuationRequest {
   readonly backgroundContinuationOfRunId?: RunId;
   /** Every launch source represented by this wake (batched completions or active monitors). */
   readonly backgroundContinuationSources?: ReadonlyArray<ProviderBackgroundContinuationSource>;
+  /** nuko: the agent never marked any of the finished work as awaited. Left out when unknown. */
+  readonly nukoUnawaitedWork?: true;
   readonly delegatedCompletion?: {
     readonly parentRunId: RunId;
     readonly generation: number;

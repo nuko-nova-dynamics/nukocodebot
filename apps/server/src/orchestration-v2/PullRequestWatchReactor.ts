@@ -46,6 +46,10 @@ import {
   type ProviderRemarkCursor,
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import {
+  holdPassUntilAllFinished,
+  isPullRequestPassHoldDue,
+} from "../nuko/pullRequestWatchHold.ts";
 import { withoutOutdatedBotFindings } from "../nuko/pullRequestWatchRemarks.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -234,6 +238,7 @@ function planRead(
   const checksDue = group.targets.some(
     ({ watch }) =>
       watch.checksPending === undefined ||
+      isPullRequestPassHoldDue(watch, now) || // nuko:
       (watch.checksAwaitedSince != null &&
         now - Date.parse(watch.checksAwaitedSince) >= PULL_REQUEST_WATCH_NO_CHECKS_MS),
   );
@@ -285,6 +290,8 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.awaitingBaseline === right.awaitingBaseline &&
     left.checksAwaitedSince === right.checksAwaitedSince &&
     left.checksPending === right.checksPending &&
+    (left.nukoReviewRunningOn ?? null) === (right.nukoReviewRunningOn ?? null) && // nuko:
+    (left.nukoHeldPass?.since ?? null) === (right.nukoHeldPass?.since ?? null) &&
     left.until === right.until
   );
 }
@@ -901,7 +908,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       remarks: fingerprint?.remarks ?? null,
     });
     yield* eachTarget({ ...group, targets }, (target) => {
-      const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
+      const report = holdPassUntilAllFinished(
+        target.watch,
+        evaluatePullRequestWatch(target.watch, detail, remarks, now),
+        detail.checks,
+        remarks,
+        now,
+      ); // nuko:
       if (report.changes.length > 0) {
         const wake = {
           ...pullRequestWatchMessage({

@@ -7,9 +7,11 @@ import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import { describe } from "vite-plus/test";
 
 import * as BotService from "../bots/BotService.ts";
+import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as NukoBotChat from "./botChat/BotChatService.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
@@ -18,10 +20,14 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { nukoBotInstructionsAction, nukoInstructionsChangeNotice } from "./botInstructionsTool.ts";
 import {
   createConstitutionStore,
+  createHydratedConstitutionStore,
   resetConstitutionStoreForTest,
   setConstitutionStoreForTest,
 } from "./constitution/store.ts";
+import { swapNukoOwner } from "./owner.ts";
+import { nukoSessionRulesFor } from "./sessionRules.ts";
 import { nukoTestBotRun } from "./testing/botRun.ts";
+import { TEST_OWNER } from "./testOwner.ts";
 
 const botId = ThreadId.make("bot-ada");
 const runId = RunId.make("run-1");
@@ -298,6 +304,88 @@ describe("t3_bot_instructions", () => {
         "I changed my instructions",
       );
     }).pipe(withChat, provide);
+  });
+
+  it.effect("a prompt shows the current file, each line marked as Alex's or the Bot's", () => {
+    const { asBot, provide } = world(owner);
+    const threadLineage = {
+      rootThreadId: botId,
+      parentThreadId: null,
+      relationshipToParent: null,
+    } as const;
+    return Effect.gen(function* () {
+      swapNukoOwner(TEST_OWNER);
+      const { baseDir } = yield* ServerConfig.ServerConfig;
+      const sql = yield* SqlClient.SqlClient;
+      const start = Effect.gen(function* () {
+        const store = yield* createHydratedConstitutionStore({ sql, baseDir });
+        setConstitutionStoreForTest(store);
+        return store;
+      });
+      const shown = nukoSessionRulesFor(botId, () =>
+        Effect.succeed({
+          id: botId,
+          botConfig: { enabled: true, muteChildren: false } as ThreadBotConfig,
+          lineage: threadLineage,
+          forkedFrom: null,
+        }),
+      ).pipe(
+        Effect.map(
+          (rules) =>
+            rules?.split("## Bot Instructions (preferences.md)\n")[1]?.split("\n\n[End of")[0],
+        ),
+      );
+      const store = yield* start;
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({
+        threadId: botId,
+        contents: "- Water the plants on Mondays.\n- Send the menu at noon.\n- Reply in French.\n",
+      });
+
+      yield* asBot(
+        nukoBotInstructionsAction({
+          action: "rewrite",
+          edits: [{ oldText: "on Mondays", newText: "on Thursdays" }],
+        }),
+      );
+      yield* bots.appendPreference({ threadId: botId, text: "- Sort receipts by date." });
+      const afterBotEdits = [
+        "- [Bot-saved] Water the plants on Thursdays.",
+        "- [Alex] Send the menu at noon.",
+        "- [Alex] Reply in French.",
+        "- [Bot-saved] Sort receipts by date.",
+      ].join("\n");
+      assert.strictEqual(yield* shown, afterBotEdits);
+      assert.isFalse(store.hasOwnerAttestedRule("Water the plants on Mondays.", botId));
+      assert.isFalse(store.hasOwnerAttestedRule("Sort receipts by date.", botId));
+
+      yield* start;
+      assert.strictEqual(yield* shown, afterBotEdits);
+
+      const { nukoChat } = yield* asBot(
+        nukoBotInstructionsAction({
+          action: "propose",
+          edits: [
+            { oldText: "Send the menu at noon.", newText: "Send the menu at eleven." },
+            { oldText: "- Reply in French.\n", newText: "" },
+          ],
+        }),
+      );
+      assert(nukoChat?.kind === "instructions");
+      yield* (yield* NukoBotChat.NukoBotChat).decide({
+        threadId: botId,
+        proposalId: nukoChat.proposalId,
+        decision: "update",
+      });
+      assert.strictEqual(
+        yield* shown,
+        [
+          "- [Bot-saved] Water the plants on Thursdays.",
+          "- [Alex] Send the menu at eleven.",
+          "- [Bot-saved] Sort receipts by date.",
+        ].join("\n"),
+      );
+    }).pipe(Effect.ensuring(Effect.sync(() => resetConstitutionStoreForTest())), withChat, provide);
   });
 
   it.effect(

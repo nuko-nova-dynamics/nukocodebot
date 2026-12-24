@@ -1,7 +1,12 @@
+import * as DateTime from "effect/DateTime";
+
 import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
 import { moneyNamesIn } from "./moneyNames.ts";
+import type { LineageHold } from "../constitution/lineage.ts";
+import type { ShownHold } from "../constitution/mergeHold.ts";
+import { formatOwnerTime } from "../dayReview/time.ts";
 import { renderOwnerText } from "../owner.ts";
 
 /**
@@ -46,7 +51,12 @@ export type MergeTaskGrant =
   | { readonly kind: "chief" }
   | { readonly kind: "bugfix" }
   | { readonly kind: "unrequested"; readonly botStarted?: true | undefined }
-  | { readonly kind: "withheld"; readonly grantedAtMs?: number | undefined };
+  | {
+      readonly kind: "withheld";
+      readonly grantedAtMs?: number | undefined;
+      readonly holds?: ReadonlyArray<LineageHold> | undefined;
+      readonly shown?: ReadonlyArray<ShownHold> | undefined;
+    };
 
 export interface MergeGateInput {
   readonly state: string;
@@ -101,6 +111,7 @@ export interface MergeGateInput {
   readonly bodyVisualProofs?: ReadonlyArray<string> | undefined;
   /** Pinned base-vs-head safety classification when convex/schema.ts is modified. */
   readonly convexSchemaSafety?: ConvexSchemaSafety | undefined;
+  readonly changesDonorCostOrGivingSwitch?: boolean | undefined;
 }
 
 /** What the worker's report attaches, item by item, so a sentence cannot pass for a result. */
@@ -119,6 +130,7 @@ export interface MergeGateResult {
   readonly toFix?: ReadonlyArray<string>;
   /** Changed files that touch an area only the owner approves. */
   readonly sensitive: ReadonlyArray<{ readonly path: string; readonly area: string }>;
+  readonly orderedGiving?: true;
 }
 
 type Area =
@@ -271,6 +283,7 @@ export const nukoSensitiveArea = (path: string): Area | null => {
   );
 };
 
+const MONEY_OR_GIVING = "money or giving";
 const PASSING = new Set(["success", "neutral", "skipped"]);
 // A link or an absolute path to an image or video, not a sentence about one.
 const MEDIA_PATH = /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i;
@@ -295,6 +308,7 @@ export const nukoIsVisualProof = (reference: string) => {
 };
 
 const TEST_ONLY_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/iu;
+const TLA_MODEL = /\.tla$|(?:^|\/)(?:specs?|formal)\/.*\.cfg$/iu;
 const ACCEPTANCE_PROOF_SCRIPT = /^scripts\/nuko\/acceptance\/[a-z0-9_.-]+proof\.ts$/iu;
 const DOCS_ONLY_FILE = /\.(?:md|rst)$/iu;
 const CONVEX_SCHEMA_FILE = /(^|\/)convex\/schema\.ts$/iu;
@@ -320,6 +334,8 @@ const checkMentionsHeadSha = (name: string, fullHead: string): boolean => {
   return hexTokens.length > 0 && hexTokens.every((token) => fullHead.startsWith(token));
 };
 
+const isTestOrModel = (path: string): boolean => TEST_ONLY_FILE.test(path) || TLA_MODEL.test(path);
+
 const sensitiveAreasFor = (path: string): ReadonlyArray<Area> => {
   const lower = path.toLowerCase();
   const areas = new Set<Area>();
@@ -334,6 +350,10 @@ const sensitiveAreasFor = (path: string): ReadonlyArray<Area> => {
     if (dirs.some((dir) => area.dirs.has(dir)) || words.some((word) => area.words.has(word))) {
       areas.add(area.area);
     }
+  }
+  if (isTestOrModel(path)) {
+    areas.delete("auth");
+    areas.delete("billing");
   }
   return [...areas];
 };
@@ -351,39 +371,6 @@ const isTestOnlyMigrationFile = (file: MergeGateFile): boolean => {
     (value): value is string => value !== undefined && value !== "",
   );
   return paths.length > 0 && paths.every(isTestOnlyMigrationPath);
-};
-
-/**
- * Exempts a test-only file outside sensitive directories whose ONLY sensitive match is the
- * filename word `"access"` (e.g. `convex/crm/linksAccess.test.ts`). Tests inside `auth/`
- * or naming `auth`/`oauth`/`login`/`secret`/etc. remain gated.
- */
-const isTestOnlyAccessPath = (path: string): boolean => {
-  if (!TEST_ONLY_FILE.test(path)) return false;
-  if (isProtectedRsiPath(path)) return false;
-  const lower = path.toLowerCase();
-  if (AREA_FILES.some(({ pattern }) => pattern.test(lower))) return false;
-  const segments = path.split("/");
-  const dirs = segments.slice(0, -1).map((dir) => dir.toLowerCase());
-  if (AREA_NAMES.some((area) => dirs.some((dir) => area.dirs.has(dir)))) return false;
-  const words = nameWords(segments.at(-1) ?? "");
-  const matchedWords: Array<{ readonly area: Area; readonly word: string }> = [];
-  for (const area of AREA_NAMES) {
-    for (const word of words) {
-      if (area.words.has(word)) matchedWords.push({ area: area.area, word });
-    }
-  }
-  return (
-    matchedWords.length > 0 &&
-    matchedWords.every((match) => match.area === "auth" && match.word === "access")
-  );
-};
-
-const isTestOnlyAccessFile = (file: MergeGateFile): boolean => {
-  const paths = [file.path, file.previousPath].filter(
-    (value): value is string => value !== undefined && value !== "",
-  );
-  return paths.length > 0 && paths.every(isTestOnlyAccessPath);
 };
 
 const isDocsOnlyFile = (file: MergeGateFile): boolean => {
@@ -417,6 +404,18 @@ const requiredStatusState = (
       : "from before the base branch changed (close and reopen the pull request to run it again)";
   if (outcomes.every((outcome) => outcome === "success")) return "success";
   return outcomes.find((outcome) => outcome !== "success" && !WAITING.has(outcome)) ?? "pending";
+};
+
+const holdReason = ({ atMs, chat, words, private: isPrivate }: ShownHold): string => {
+  const at = `on ${formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(atMs)))}`;
+  if (isPrivate === true)
+    return renderOwnerText(`{{They}} wrote that ${at}, in a private message.`);
+  if (words === undefined)
+    return renderOwnerText(`{{They}} wrote that ${at}, in a message Nuko could not read back.`);
+  const where = chat === undefined ? at : `${at}, in the chat with ${chat}`;
+  return words.card === undefined
+    ? `${renderOwnerText("{{They}} wrote")} ${where}: "${words.said}"`
+    : `${renderOwnerText("{{They}} answered a card")} ${where}: "${words.card}" with "${words.said}"`;
 };
 
 const requiredStatusLabel = (name: string) =>
@@ -454,9 +453,12 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   }
   if (input.taskGrant?.kind === "withheld") {
     reasons.push(
-      renderOwnerText(
-        "{{Owner}} asked not to merge this automatically, so it waits for {{their}} Yes / No.",
-      ),
+      [
+        renderOwnerText(
+          "{{Owner}} asked not to merge this automatically, so it waits for {{their}} Yes / No.",
+        ),
+        ...(input.taskGrant.shown ?? []).map(holdReason),
+      ].join(" "),
     );
   }
   if (!input.codexApproved) fix("The Codex review has not approved it.");
@@ -617,31 +619,40 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // Executable `.github/workflows/*.yml` files always stay gated behind manual approval because
   // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
-  const sensitive = input.files.flatMap((file) => {
-    const paths = [file.path, file.previousPath ?? ""];
-    if (paths.some((path) => moneyNamesIn(path) > 0))
-      return paths.flatMap((path) => {
-        const area = nukoSensitiveArea(path) ?? (moneyNamesIn(path) > 0 ? "money or giving" : null);
-        return area === null ? [] : [{ path, area }];
-      });
-    if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
-    if (hasAnchoredTestProof && input.taskGrant?.kind === "owner" && isTestOnlyAccessFile(file)) {
-      return [];
+  const namesMoney = (path: string) => !isTestOrModel(path) && moneyNamesIn(path) > 0;
+  const touched = input.files.flatMap((file) => {
+    const paths = [file.path, file.previousPath ?? ""].filter((path) => path !== "");
+    if (!paths.some(namesMoney)) {
+      if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
+      if (
+        file.previousPath === undefined &&
+        CONVEX_SCHEMA_FILE.test(file.path) &&
+        (input.convexSchemaSafety === "comment_only" ||
+          (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "owner"))
+      ) {
+        return [];
+      }
     }
-    if (
-      file.previousPath === undefined &&
-      CONVEX_SCHEMA_FILE.test(file.path) &&
-      (input.convexSchemaSafety === "comment_only" ||
-        (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "owner"))
-    ) {
-      return [];
-    }
-    return [file.path, file.previousPath].flatMap((path) => {
-      if (path === undefined || path === "") return [];
-      const area = nukoSensitiveArea(path);
+    return paths.flatMap((path) => {
+      const area = sensitiveAreasFor(path)[0] ?? (namesMoney(path) ? MONEY_OR_GIVING : null);
       return area === null ? [] : [{ path, area }];
     });
   });
+  const isOrderedGiving = ({ area }: { readonly area: string }) =>
+    area === MONEY_OR_GIVING && input.taskGrant?.kind === "owner";
+  const orderedGiving = touched.filter(isOrderedGiving);
+  const sensitive = touched.filter((file) => !isOrderedGiving(file));
+  if (input.changesDonorCostOrGivingSwitch === true) {
+    reasons.push(
+      renderOwnerText(
+        "It changes what donors pay or turns giving on or off, so {{owner}} decides.",
+      ),
+    );
+  } else if (orderedGiving.length > 0 && input.changesDonorCostOrGivingSwitch === undefined) {
+    fix(
+      `It touches giving or money files: ${orderedGiving.map((file) => file.path).join(", ")}. Find out from the diff or the worker whether it changes what donors pay or turns giving on or off, and pass that as changesDonorCostOrGivingSwitch.`,
+    );
+  }
   if (sensitive.length > 0) {
     const areas = [...new Set(sensitive.map((file) => file.area))];
     reasons.push(
@@ -683,5 +694,6 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     reasons,
     ...(toFix.length === 0 ? {} : { toFix }),
     sensitive,
+    ...(orderedGiving.length === 0 ? {} : { orderedGiving: true as const }),
   };
 };

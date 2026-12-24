@@ -37,10 +37,13 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOrigin, nukoBotTurnReachesPerson } from "../botTurnNote.ts";
 import {
+  holdsOfGrant,
   isValidTaskGrant,
+  type LineageHold,
   type LineageTaskGrant,
   mergeTaskGrants,
 } from "../constitution/lineage.ts";
+import { explainHolds as explainHoldsOf, type ShownHold } from "../constitution/mergeHold.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
@@ -196,6 +199,9 @@ export class OpenWork extends Context.Service<
       readonly grant: MergeTaskGrant | null;
       readonly localThreadIds?: ReadonlyArray<ThreadId> | undefined;
     }>;
+    readonly explainHolds?: (
+      holds: ReadonlyArray<LineageHold>,
+    ) => Effect.Effect<ReadonlyArray<ShownHold>>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
     /** Fires due wakes, marks long-unreported items overdue and prunes. */
@@ -635,7 +641,7 @@ const make = Effect.gen(function* () {
     const stored = parseStoredGrant(row.merge_grant_json);
     if (stored !== undefined) {
       return stored.mergeWithheld
-        ? { kind: "withheld", grantedAtMs: stored.grantedAtMs }
+        ? { kind: "withheld", grantedAtMs: stored.grantedAtMs, holds: holdsOfGrant(stored) }
         : {
             kind: "owner",
             allowedBaseBranches: stored.allowedBaseBranches,
@@ -1591,7 +1597,11 @@ const make = Effect.gen(function* () {
             const latestHoldMs = Math.max(...withheldGrants.map((grant) => grant.grantedAtMs ?? 0));
             const withheld: MergeTaskGrant =
               latestHoldMs > 0
-                ? { kind: "withheld", grantedAtMs: latestHoldMs }
+                ? {
+                    kind: "withheld",
+                    grantedAtMs: latestHoldMs,
+                    holds: withheldGrants.flatMap((grant) => grant.holds ?? []),
+                  }
                 : { kind: "withheld" };
             return { source: "pr_binding" as const, grant: withheld, localThreadIds };
           }
@@ -1647,7 +1657,11 @@ const make = Effect.gen(function* () {
               source: "worker" as const,
               grant:
                 latestHoldMs > 0
-                  ? { kind: "withheld" as const, grantedAtMs: latestHoldMs }
+                  ? {
+                      kind: "withheld" as const,
+                      grantedAtMs: latestHoldMs,
+                      holds: withheld.flatMap((grant) => grant.holds ?? []),
+                    }
                   : { kind: "withheld" as const },
             };
           }
@@ -1692,6 +1706,12 @@ const make = Effect.gen(function* () {
     },
     Effect.orElseSucceed(() => ({ source: "not_found" as const, grant: null })),
   );
+
+  const explainHolds: NonNullable<OpenWork["Service"]["explainHolds"]> = Effect.fn(
+    "OpenWork.explainHolds",
+  )(function* (holds) {
+    return yield* explainHoldsOf(threads, sql, holds);
+  });
 
   const createTasks: OpenWork["Service"]["createTasks"] = Effect.fn("OpenWork.createTasks")(
     function* (input) {
@@ -1823,6 +1843,7 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     ),
     resolveMergeGrant,
+    explainHolds,
     reconcile,
     sweep,
     createTasks,

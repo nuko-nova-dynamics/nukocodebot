@@ -230,6 +230,7 @@ const WAITS = {
   starting: "The turn is only starting. This joins it once it runs, or comes right after it.",
   stopping: "The turn is being stopped. This runs after it.",
   resuming: "A restart cut the current turn. That turn goes on first, then this runs.",
+  limit: "The agent is at its usage limit. This runs once the limit resets.",
   owner:
     "The running turn is the user's or waits on their answer. This runs after it, in the order of the queue.",
   other: "The running turn is about something else, so this gets a turn of its own after it.",

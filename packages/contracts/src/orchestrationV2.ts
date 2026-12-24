@@ -68,6 +68,7 @@ import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { BotAvatarChoice, NukoLinkedBot, ThreadBotConfig } from "./bots.ts";
 import { NukoApprovalQuestionsUpdate, NukoBotChainUpdate } from "./nuko.ts"; // nuko:
+import { NukoOntoBackup } from "./nuko/backupModel.ts"; // nuko:
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import {
@@ -634,6 +635,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   title: TrimmedNonEmptyString,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
+  nukoModelPickedAt: Schema.optional(Schema.DateTimeUtc), // nuko: an older waiting message follows it
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(GitRefName),
@@ -1009,7 +1011,7 @@ export const OrchestrationV2Run = Schema.Struct({
   queueHeld: Schema.optional(Schema.Boolean),
   nukoWorkspaceHeld: Schema.optional(Schema.Literal(true)), // nuko: hold released when moved-workspace work drains
   nukoWaitsFor: Schema.optional(
-    Schema.Literals(["starting", "stopping", "resuming", "owner", "other", "turn"]),
+    Schema.Literals(["starting", "stopping", "resuming", "limit", "owner", "other", "turn"]),
   ), // nuko: why an agent's message had to queue, told to its sender
   nukoAutoBotReply: Schema.optional(Schema.Literal(true)), // nuko: a Bot's turn sent it by itself
   nukoHeldByRestart: Schema.optional(Schema.Literal(true)), // nuko: held by a restart, not by a person
@@ -1031,6 +1033,8 @@ export const OrchestrationV2Run = Schema.Struct({
   delegatedTaskId: Schema.optional(NodeId),
   nukoMixedOriginWake: Schema.optional(Schema.Literal(true)), // nuko:
   ...nukoRunVisibilityFields, // nuko:
+  /** nuko: an automatic run on a thread at rest: when that rest began. Lists keep the thread there. */
+  nukoRestingSince: Schema.optional(Schema.DateTimeUtc),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
     Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
@@ -1818,6 +1822,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   /** A message that named no model; it runs on the thread's selection at start. */
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
+  nukoPickedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)), // nuko: when it picked its model, null for no pick
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   ...nukoBotTurnFields, // nuko:
@@ -2882,6 +2887,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunBackgroundWake: Schema.optional(Schema.Boolean),
   /** The latest run is a completed scheduled task run with no reply. Absent from older servers. */
   latestRunQuiet: Schema.optional(Schema.Boolean),
+  /** nuko: the latest run is automatic and found the thread at rest since then. Absent otherwise. */
+  latestRunRestingSince: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   activeRunId: Schema.NullOr(RunId),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   activityRunStatus: Schema.optional(
@@ -2982,6 +2989,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   latestRunStopRequested: OrchestrationV2ThreadShell.fields.latestRunStopRequested,
   latestRunBackgroundWake: OrchestrationV2ThreadShell.fields.latestRunBackgroundWake,
   latestRunQuiet: OrchestrationV2ThreadShell.fields.latestRunQuiet,
+  latestRunRestingSince: OrchestrationV2ThreadShell.fields.latestRunRestingSince, // nuko:
   activeRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.activeRunId),
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
@@ -3246,6 +3254,7 @@ export type OrchestrationV2StoredEvent = typeof OrchestrationV2StoredEvent.Type;
 
 export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((fields) => ({
   ...fields,
+  nukoModelPickedAt: Schema.optional(Schema.DateTimeUtcFromString), // nuko:
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -3292,6 +3301,7 @@ export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => (
   requestedAt: Schema.DateTimeUtcFromString,
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  nukoRestingSince: Schema.optional(Schema.DateTimeUtcFromString), // nuko:
   workStartedAt: Schema.optional(Schema.DateTimeUtcFromString),
 }));
 export type OrchestrationV2RunJson = typeof OrchestrationV2RunJson.Type;
@@ -3392,6 +3402,7 @@ export type OrchestrationV2RuntimeRequestJson = typeof OrchestrationV2RuntimeReq
 export const OrchestrationV2ConversationMessageJson = OrchestrationV2ConversationMessage.mapFields(
   (fields) => ({
     ...fields,
+    nukoPickedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)), // nuko:
     createdAt: Schema.DateTimeUtcFromString,
     updatedAt: Schema.DateTimeUtcFromString,
   }),
@@ -3474,6 +3485,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  latestRunRestingSince: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)), // nuko:
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummaryJson),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
@@ -3919,6 +3931,7 @@ export const OrchestrationV2Command = Schema.Union([
     /** Records that a Bot told the user something; refused for a thread that is not a Bot. */
     botMessagedAt: Schema.optional(IsoDateTime),
     nukoBotChain: Schema.optional(NukoBotChainUpdate), // nuko: reporting chain
+    nukoOnBackupSince: Schema.optional(Schema.String), // nuko: only if still on that backup
     nukoApprovalQuestions: Schema.optional(NukoApprovalQuestionsUpdate), // nuko:
   }),
   Schema.Struct({
@@ -4027,6 +4040,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     modelSelection: ModelSelection,
+    nukoOnBackupSince: Schema.optional(Schema.String), // nuko: only if still on that backup
   }),
   Schema.Struct({
     type: Schema.Literal("provider-session.detach"),
@@ -4056,6 +4070,8 @@ export const OrchestrationV2Command = Schema.Union([
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString),
     /** nuko: ownership guard checked under the dispatch lock for Bot-owned thread reminders. */
     requireOwnerBotThreadId: Schema.optional(ThreadId),
+    /** nuko: only the server sets it: this moves the Bot onto its backup model. */
+    nukoOntoBackup: Schema.optional(NukoOntoBackup),
     /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
     nukoAutoBotReply: Schema.optional(Schema.Boolean),
     commandId: CommandId,
@@ -4075,6 +4091,8 @@ export const OrchestrationV2Command = Schema.Union([
     backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
     steerFollowUpOfRunId: Schema.optional(RunId),
     nukoMixedOriginWake: Schema.optional(Schema.Literal(true)), // nuko:
+    /** nuko: the agent never marked the background work this wake reports as awaited. */
+    nukoUnawaitedWork: Schema.optional(Schema.Literal(true)),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),

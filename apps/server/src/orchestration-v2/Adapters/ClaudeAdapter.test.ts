@@ -12034,6 +12034,32 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each([
+    { marked: "never marked", unawaited: true },
+    { marked: "marked as awaited", unawaited: undefined },
+    { marked: "marked and then unmarked", unawaited: true },
+  ])("tells a wake whether the agent waited for its command: $marked", ({ marked, unawaited }) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Run the build in the background.");
+      yield* h.claude.emitAndWait(wakeTaskStarted);
+      const marks = { "never marked": [], "marked as awaited": [true] }[marked] ?? [true, false];
+      for (const awaited of marks) {
+        yield* h.runtime.awaitBackgroundTasks!({
+          providerThread: h.providerThread,
+          taskIds: [WAKE_TASK_ID],
+          awaited,
+        });
+      }
+      yield* h.finishTurn();
+      yield* h.claude.emitAndWait(F.bgTasksChanged([]));
+      yield* h.claude.emitAndWait(wakeNotification);
+      yield* h.claude.emitAndWait(wakeTurnInit);
+      const wake = yield* h.awaitContinuation(1);
+      assert.equal(wake.nukoUnawaitedWork, unawaited);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each(["none", "before", "after", "sibling"] as const)(
     "keeps an exited background command on the roster until its wake run starts (empty level %s)",
     (emptyLevel) =>
@@ -12447,11 +12473,16 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         yield* Deferred.await(exitAsked);
 
         yield* nukoTurnHanded(session, h.threadId, h.providerThread.id, 2);
-        const owner = yield* h.startTurn("yes", {
-          attemptId: RunAttemptId.make("attempt-claude-replaced-wake-b"),
-          providerTurnOrdinal: 2,
-          providerThread: { ...h.providerThread, status: "active" },
-        });
+        const starting = yield* h
+          .startTurn("yes", {
+            attemptId: RunAttemptId.make("attempt-claude-replaced-wake-b"),
+            providerTurnOrdinal: 2,
+            providerThread: { ...h.providerThread, status: "active" },
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        assert.equal(h.claude.processCount(), 1, "the ended process is still closing");
+        yield* TestClock.adjust("2 seconds");
+        const owner = yield* Fiber.join(starting);
         yield* nukoTurnTaken(h.threadId, owner.runId, 2);
         assert.equal(h.claude.processCount(), 2);
         const prompt = h.claude.offers().at(-1)!.uuid!;

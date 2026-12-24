@@ -576,7 +576,7 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
 }
 
 type StatusThread = Parameters<typeof resolveThreadListRowStatus>[0] &
-  Pick<EnvironmentThreadShell, "goal" | "runtime" | "titleRegeneration">;
+  Pick<EnvironmentThreadShell, "goal" | "runtime" | "titleRegeneration" | "waitingForBot">; // nuko:
 
 /** What a card shows of its thread's state; the list row and the Thread rows preview share it. */
 function threadCardStatus(
@@ -601,8 +601,15 @@ function threadCardStatus(
     entry:
       status === "working" && thread.goal?.status === "active"
         ? GOAL_STATUS
-        : // A completion read from rows that are still checking in can be old news.
-          (STATUS_BY_STATUS[status] ?? (isUnread && !syncing ? DONE_STATUS : undefined)),
+        : status === "waiting" && thread.waitingForBot !== undefined // nuko:
+          ? {
+              ...STATUS_BY_STATUS.waiting!,
+              label: msg({
+                context: "thread status",
+              })`Waiting for ${{ bot: thread.waitingForBot }}`,
+            }
+          : // A completion read from rows that are still checking in can be old news.
+            (STATUS_BY_STATUS[status] ?? (isUnread && !syncing ? DONE_STATUS : undefined)),
     /** When the timer after the label started, or null for no timer. */
     timerStartedAt: !busy
       ? null

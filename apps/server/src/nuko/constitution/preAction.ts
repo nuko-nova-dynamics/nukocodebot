@@ -1033,7 +1033,7 @@ const checkRuleAttribution = (
         ok: false,
         code: "false_owner_rule_attribution",
         message: renderOwnerText(
-          "Do not attribute an unattested restriction to {{owner}} ('your standing rule'). Only rules in [{{Owner's}} Attested Rules] are {{owner-modifier}}-set; state Bot-chosen precautions as your own recommendation.",
+          "Do not attribute an unattested restriction to {{owner}} ('your standing rule'). Only shared rules and lines tagged [{{owner}}] in [{{Owner's}} Attested Rules] are {{owner-modifier}}-set; state Bot-chosen precautions as your own recommendation.",
         ),
       };
     }

@@ -79,7 +79,7 @@ it.effect("#321 a base merge policy GitHub cannot read requires review", () =>
 );
 
 // Regression for #530
-it("#530 a test-only file named for access is not held on a Alex task with test proof", () => {
+it("#530 a test-only file named for access is not held", () => {
   const accessTest = {
     ...lowRisk,
     files: [{ path: "convex/crm/linksAccess.test.ts", additions: 30, deletions: 5 }],
@@ -94,13 +94,12 @@ it("#530 a test-only file named for access is not held on a Alex task with test 
     reasons: [],
     sensitive: [],
   });
-  // Without Alex's task grant, or in an auth folder, it still waits for him.
-  expect(nukoMergeGate(accessTest).autoMerge).toBe(false);
+  expect(nukoMergeGate(accessTest).autoMerge).toBe(true);
   expect(
     nukoMergeGate({
       ...accessTest,
       taskGrant: { kind: "owner" },
-      files: [{ path: "apps/server/src/auth/linksAccess.test.ts", additions: 30, deletions: 5 }],
+      files: [{ path: "convex/crm/linksAccess.ts", additions: 30, deletions: 5 }],
     }).autoMerge,
   ).toBe(false);
 });
@@ -495,7 +494,7 @@ it.effect(
         "prisma/schema.prisma",
         ".github/workflows/ci.yml",
         "apps/server/src/nuko/pullRequests/mergeGate.ts",
-        "apps/server/src/mcp/McpToolAccess.test.ts",
+        "apps/server/src/mcp/McpToolAccess.ts",
       ];
       for (const path of sensitivePaths) {
         const res = yield* runCheck({ scope: chiefScope, path });

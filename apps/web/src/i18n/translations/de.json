@@ -11802,6 +11802,7 @@
   "9d97a7f9e1151ede": "Ziel",
   "a64bf8a49e0b84ca": "Arbeitet",
   "9842880493c5d4b3": "Wartet",
+  "9cd2759527cc3823": ["Wartet auf ", ["bot"]],
   "4e36ecfa529e06a6": "Genehmigung",
   "853f8ef3cf7eddc8": "Eingabe",
   "6a2627f2d443b9d1": "Anfrage",

@@ -37,6 +37,7 @@ import {
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
+import { NUKO_RELAYED } from "./usageLimitSend.ts";
 
 /** Stale roster entries and undelivered queued sends expire after 24 hours. */
 const BOT_RELAY_TTL_MS = 24 * 60 * 60_000;
@@ -833,7 +834,7 @@ export const deliverRelayedBotMessage = Effect.fn("Nuko.deliverRelayedBotMessage
 
   const key = yield* hashHex(`${peer.environmentId}\n${item.id}`);
   const commandId = CommandId.make(`nuko-bot-relay:${key}`);
-  const messageId = MessageId.make(`nuko-bot-relay:${key}`);
+  const messageId = MessageId.make(`${NUKO_RELAYED}${key}`);
   const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
 
   const send = (mode: "steer" | "queue") =>

@@ -61,6 +61,7 @@ import {
   type NukoCommitGuard,
 } from "../nuko/botChain.ts"; // nuko:
 import { nukoBotRoster } from "../nuko/botRoster.ts"; // nuko:
+import { makeNukoReturnSettled } from "../nuko/restingRun.ts"; // nuko:
 import { makeNukoRunVisibility } from "../nuko/runVisibility.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
@@ -618,6 +619,7 @@ const layerBase: Layer.Layer<
       };
     });
 
+    const nukoReturnSettled = makeNukoReturnSettled(projectionStore);
     const nukoStampRunVisibility = makeNukoRunVisibility(sql, projectionStore); // nuko:
     const decodeStoredGoal = Schema.decodeUnknownEffect(
       Schema.fromJsonString(OrchestrationV2ProviderGoal),
@@ -725,7 +727,10 @@ const layerBase: Layer.Layer<
             ),
           ),
         { concurrency: 1 },
-      ).pipe(Effect.flatMap((groups) => nukoStampRunVisibility(groups.flat()))); // nuko:
+      ).pipe(
+        Effect.flatMap((groups) => nukoStampRunVisibility(groups.flat())), // nuko:
+        Effect.flatMap(nukoReturnSettled), // nuko:
+      );
     };
 
     const applyStoredEvents =

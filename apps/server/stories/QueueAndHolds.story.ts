@@ -85,7 +85,7 @@ describe("Spec: Queue and Holds", () => {
         Story.when(Thread.create(t1, { modelSelection: codexModel })),
         Story.when(Thread.send(t1, "limited")),
         Story.turnStarts(t1, "limited"),
-        Story.when(Thread.queue(t1, "queued-codex", { modelSelection: codexModel })),
+        // nuko: queued-codex now waits from the other provider's turn on; an older one follows it
         Story.emit(
           Provider.turnFailed(t1, {
             message: "Usage limit reached",
@@ -102,9 +102,10 @@ describe("Spec: Queue and Holds", () => {
         Story.call(story.providers.codex_alt.startTurn, { threadId: t1, text: /alt-turn/ }),
         Story.succeed(story.providers.codex_alt.startTurn),
         Story.emit(Provider.turnRunning(t1)),
+        Story.when(Thread.queue(t1, "queued-codex", { modelSelection: codexModel })), // nuko:
         Story.emit(Provider.turnCompleted(t1)),
         Story.resumeQueuedRuns(),
-        Story.runs(t1, ["failed", "queued", "completed"]),
+        Story.runs(t1, ["failed", "completed", "queued"]), // nuko:
 
         ...(release === "the reset passes"
           ? [Story.advance("61 minutes"), Story.resumeQueuedRuns()]

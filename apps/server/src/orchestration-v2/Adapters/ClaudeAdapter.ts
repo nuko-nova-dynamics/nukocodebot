@@ -8074,6 +8074,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         );
         // Outlives the roster entry, so an unmatched wait can tell a late call from a made-up id.
         const listedBackgroundTaskIds = yield* Ref.make(new Set<string>());
+        // nuko: outlives the roster entry too, so a wake can tell whether the agent waited for its work.
+        const nukoAwaitedTaskIds = new Set<string>();
         // Roster entries carry only Claude's task id; the timeline item is keyed by the tool call.
         const toolUseIdsByTaskId = yield* Ref.make(new Map<string, string>());
         const backgroundTaskLaunchByTaskId = yield* Ref.make(
@@ -9277,6 +9279,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               },
             );
             if (startedWait) {
+              nukoAwaitedTaskIds.add(task.taskId); // nuko:
               yield* addTaskIdsToNativeThreadSet(
                 awaitedBackgroundTasksByNativeThread,
                 nativeThreadId,
@@ -13568,6 +13571,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             detail: buffered?.detail ?? null,
             ...(notification === null ? {} : { notification }),
             ...continuationAttribution,
+            // nuko: a subagent always holds the thread, so only commands can end unawaited.
+            ...(!monitorEvent &&
+            reports.size > 0 &&
+            [...reports].every(
+              ([taskId, { report }]) =>
+                report.kind === "command" && !nukoAwaitedTaskIds.has(taskId),
+            )
+              ? { nukoUnawaitedWork: true as const }
+              : {}),
             clearIfCurrent: retire,
             onRunEndedWithoutStarting: retire,
           });
@@ -18288,7 +18300,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Effect.flatMap(
               Effect.fnUntraced(function* (exit: ClaudeQueryStreamExit) {
                 // A continuation can still be replaying buffered frames, which may include its result.
-                const ownsLiveQuery = yield* sdkMessageLock.withPermits(1)(
+                const isRegistered = yield* sdkMessageLock.withPermits(1)(
                   Effect.gen(function* () {
                     if (exit._tag === "Failure") {
                       context.exitCause = exit.cause;
@@ -18296,23 +18308,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                         missingNativeThreads.add(context.nativeThreadId);
                       }
                     }
+                    const registered = (yield* Ref.get(queryContext))?.query === querySession;
                     const heldContext = yield* Ref.get(activeTurn);
                     if (
-                      (yield* Ref.get(queryContext))?.query === querySession &&
+                      registered &&
                       heldContext !== null &&
                       heldContext.heldRootFrames.length > 0
                     ) {
                       yield* releaseHeldRootFrames(heldContext);
                     }
-                    return yield* Ref.modify(queryContext, (current) =>
-                      current?.query === querySession ? [true, null] : [false, current],
-                    );
+                    return registered;
                   }),
                 );
                 // nuko: the process exits right after its stream ends; a wait past that is not proof
-                // the CLI stopped. Wait without the lock, which a replacement's messages need.
+                // the CLI stopped. Wait without the lock, which a replacement's messages need, and
+                // leave the ended query registered, so the next turn waits until it is closed.
                 const provenExit =
-                  ownsLiveQuery &&
+                  isRegistered &&
                   (querySession.nukoProcessExited === undefined
                     ? exit._tag === "Success" || claudeProcessExitFailure(exit.cause) !== undefined
                     : Option.isSome(
@@ -18322,6 +18334,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       ));
                 yield* sdkMessageLock.withPermits(1)(
                   Effect.gen(function* () {
+                    const ownsLiveQuery = yield* Ref.modify(queryContext, (current) =>
+                      current?.query === querySession ? [true, null] : [false, current],
+                    );
                     if (ownsLiveQuery) {
                       yield* finalizeActiveTurnAfterQueryExit(
                         context,
@@ -20524,6 +20539,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ? { matched, unmatchedKind: "never_listed" as const }
                   : { matched };
               }
+              for (const taskId of matched) {
+                if (awaited) nukoAwaitedTaskIds.add(taskId);
+                else nukoAwaitedTaskIds.delete(taskId);
+              } // nuko:
               if (awaited) {
                 yield* addTaskIdsToNativeThreadSet(
                   awaitedBackgroundTasksByNativeThread,

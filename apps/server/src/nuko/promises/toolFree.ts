@@ -72,6 +72,7 @@ export const nukoWithoutServerOnlyFields = (
     backgroundContinuationLaunchItemId: _backgroundContinuationLaunchItemId,
     nukoMixedOriginWake: _nukoMixedOriginWake,
     nukoSenderDevice: _nukoSenderDevice,
+    nukoOntoBackup: _nukoOntoBackup,
     ...rest
   } = command;
   return rest;

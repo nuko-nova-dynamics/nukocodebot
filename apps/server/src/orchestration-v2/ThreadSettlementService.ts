@@ -272,12 +272,13 @@ export const isSnoozed = ProjectionStore.isSnoozed;
  * Another open thread in the worktree may still need what a settle script tears down, so only the
  * last one to leave runs it. Children that leave cleanup to a parent there, archived or not, don't
  * hold it back.
+ * nuko: a turn at work there holds it too, also the settled thread's own automatic one.
  */
 export function worktreeUsedByOtherThread(
   threadId: ThreadId,
   worktree: {
     readonly threads: ReadonlyArray<
-      Pick<OrchestrationV2ThreadShell, "id" | "settledOverride" | "lineage">
+      Pick<OrchestrationV2ThreadShell, "id" | "settledOverride" | "lineage" | "activeRunId">
     >;
     readonly archivedThreads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>;
   },
@@ -285,9 +286,10 @@ export function worktreeUsedByOtherThread(
   const ids = new Set([...worktree.threads, ...worktree.archivedThreads].map(({ id }) => id));
   return worktree.threads.some(
     (other) =>
-      other.id !== threadId &&
-      other.settledOverride !== "settled" &&
-      (other.lineage.parentThreadId === null || !ids.has(other.lineage.parentThreadId)),
+      other.activeRunId !== null || // nuko:
+      (other.id !== threadId &&
+        other.settledOverride !== "settled" &&
+        (other.lineage.parentThreadId === null || !ids.has(other.lineage.parentThreadId))),
   );
 }
 
@@ -1184,7 +1186,7 @@ export const make = Effect.gen(function* () {
         return ["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
           event.payload.status,
         )
-          ? enqueueThread(event.threadId)
+          ? retryHeldSettleScripts.pipe(Effect.andThen(enqueueThread(event.threadId))) // nuko:
           : Effect.void;
       default:
         return Effect.void;

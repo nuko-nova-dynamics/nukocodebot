@@ -13,6 +13,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { NukoBotTurn } from "@t3tools/contracts/nuko/botTurnNote";
 import type {
   OrchestrationV2Command,
+  OrchestrationV2ServerCommand, // nuko:
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
   OrchestrationV2StoredEvent,
@@ -39,7 +40,7 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2Command, StepFailed>;
+type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>; // nuko:
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";
@@ -117,6 +118,7 @@ interface SendOptions {
   readonly freshContext?: boolean;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
+  readonly nukoUnawaitedWork?: true;
   readonly nukoBotTurn?: NukoBotTurn; // nuko:
   readonly explicitQueue?: true;
 }
@@ -146,6 +148,7 @@ const dispatchMessage = (
   ...(options.scheduledTaskId === undefined ? {} : { scheduledTaskId: options.scheduledTaskId }),
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   ...(options.nukoBotTurn === undefined ? {} : { nukoBotTurn: options.nukoBotTurn }), // nuko:
+  ...(options.nukoUnawaitedWork === undefined ? {} : { nukoUnawaitedWork: true as const }), // nuko:
   ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",

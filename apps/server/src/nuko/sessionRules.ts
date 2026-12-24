@@ -9,7 +9,11 @@ import * as Option from "effect/Option";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../provider/CodexDeveloperInstructions.ts";
-import { renderBotAuthorityBlock, renderWorkerLineageBlock } from "./constitution/lineage.ts";
+import {
+  renderBotAuthorityBlock,
+  renderWorkerLineageBlock,
+  tagPreferenceLines,
+} from "./constitution/lineage.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./constitution/store.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 
@@ -44,7 +48,8 @@ const composeBotSessionRules = (
   store: ConstitutionStore,
 ): string => {
   const base = botSessionInstructions();
-  const preferences = appThread.id === undefined ? "" : store.readAttestedPreferences(appThread.id);
+  const preferences =
+    appThread.id === undefined ? "" : tagPreferenceLines(store.readPreferenceLines(appThread.id));
   const sharedRules = store.listActiveSharedRules();
   const authorityBlock = renderBotAuthorityBlock({ preferences, sharedRules });
   return authorityBlock === undefined ? base : `${authorityBlock}\n\n${base}`;
@@ -72,19 +77,26 @@ export const nukoWithSessionRules = <I extends { readonly appThread: SessionRule
 ): Effect.Effect<I & { readonly nukoSessionInstructions?: string }> => {
   const store = options?.constitution ?? activeConstitutionStore();
   if (nukoIsBot(input.appThread, true)) {
-    const baseRules = composeBotSessionRules(input.appThread, store);
     const botId = input.appThread.id;
-    return Effect.serviceOption(RsiService).pipe(
+    const pinned =
+      botId === undefined
+        ? Effect.void
+        : store.pinUnrecordedPreferences(botId).pipe(Effect.ignoreCause({ log: true }));
+    return pinned.pipe(
+      Effect.andThen(Effect.serviceOption(RsiService)),
       Effect.flatMap((rsiOpt) =>
         Option.isSome(rsiOpt) && botId !== undefined
           ? rsiOpt.value.getActiveBehaviorRulesText(botId).pipe(Effect.orElseSucceed(() => null))
           : Effect.succeed(null),
       ),
-      Effect.map((behaviorBlock) => ({
-        ...input,
-        nukoSessionInstructions:
-          behaviorBlock === null ? baseRules : `${baseRules}\n\n${behaviorBlock}`,
-      })),
+      Effect.map((behaviorBlock) => {
+        const baseRules = composeBotSessionRules(input.appThread, store);
+        return {
+          ...input,
+          nukoSessionInstructions:
+            behaviorBlock === null ? baseRules : `${baseRules}\n\n${behaviorBlock}`,
+        };
+      }),
     );
   }
   return forkOfBot(input.appThread, findThread).pipe(

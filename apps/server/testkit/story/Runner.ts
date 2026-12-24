@@ -57,7 +57,10 @@ export interface StoryOptions extends Pick<
   /** The story may end with unanswered provider calls and failed outbox effects. */
   readonly openEnded?: boolean; // nuko:
   readonly defaultModel?: ModelSelection;
-  readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
+  readonly settings?: {
+    readonly backgroundCompactionEnabled?: boolean;
+    readonly autoResumeLimitedThreads?: boolean; // nuko:
+  };
 }
 
 export interface StoryRunner<Key extends string> {

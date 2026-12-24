@@ -212,6 +212,8 @@ export interface EnvironmentThreadShell {
   readonly connectionPhase?: EnvironmentConnectionPhase | undefined;
   /** A task it delegated to a linked environment is at work while it has no state of its own. */
   readonly remoteWorking?: boolean | undefined;
+  /** nuko: the Bot that has this finished step and still owes its owner the job's result. */
+  readonly waitingForBot?: string | undefined;
   readonly id: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;
@@ -234,6 +236,8 @@ export interface EnvironmentThreadShell {
   readonly latestRun: ThreadRunSummary | null;
   readonly runtime: ThreadRuntimeSummary | null;
   readonly blockedOnThreadWait?: boolean;
+  /** nuko: the thread was at rest when its latest, automatic run began, so lists keep it there. */
+  readonly restingSince?: string | null;
   readonly latestUserMessageAt: string | null;
   readonly latestUserAuthoredMessageAt?: string | null;
   readonly hasPendingApprovals: boolean;
@@ -390,6 +394,17 @@ export function presentThreadShell(
       ? iso(thread.pendingRuntimeRequest.createdAt)
       : null,
   );
+  // nuko: an automatic turn on a thread at rest shows only once it needs someone or starts work it waits on.
+  const restingSince =
+    thread.latestRunRestingSince != null &&
+    (thread.pendingRuntimeRequest === null ||
+      thread.pendingRuntimeRequest.kind === "auth_refresh") &&
+    pendingSubagentRequest === null &&
+    (thread.pendingGuestMessageCount ?? 0) === 0 &&
+    !waitsOnUserAction &&
+    !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
+      ? iso(thread.latestRunRestingSince)
+      : null;
   const pullRequests = threadPullRequestsOf(thread);
   const branchPullRequest = thread.branchPullRequest ?? null;
   return {
@@ -421,6 +436,7 @@ export function presentThreadShell(
     workflowRun: thread.workflowRun ?? null,
     activeProviderThreadId: thread.activeProviderThreadId,
     latestRun,
+    ...(restingSince === null ? {} : { restingSince }), // nuko:
     runtime,
     blockedOnThreadWait: thread.blockedOnThreadWait ?? false,
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),

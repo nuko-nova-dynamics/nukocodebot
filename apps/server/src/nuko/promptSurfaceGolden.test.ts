@@ -97,8 +97,14 @@ const bundle: LineageBundlePayload = {
 };
 // Only what session assembly reads; nothing else is called.
 const constitution = {
-  readAttestedPreferences: (id: ThreadId) =>
-    id === BOT_ID ? "- Keep replies short.\n- Heavy compute goes to instabox.\n" : "",
+  pinUnrecordedPreferences: () => Effect.void,
+  readPreferenceLines: (id: ThreadId) =>
+    id === BOT_ID
+      ? [
+          { text: "- Keep replies short.", byOwner: true },
+          { text: "- Heavy compute goes to instabox.", byOwner: false },
+        ]
+      : [],
   listActiveSharedRules: () => sharedRules,
   listTombstones: () => tombstones,
   getVerifiedThreadBundle: (id: ThreadId) =>

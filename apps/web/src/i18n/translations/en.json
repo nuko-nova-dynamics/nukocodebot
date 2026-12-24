@@ -11037,6 +11037,7 @@
   "9d97a7f9e1151ede": "Goal",
   "a64bf8a49e0b84ca": "Working",
   "9842880493c5d4b3": "Waiting",
+  "9cd2759527cc3823": ["Waiting for ", ["bot"]],
   "4e36ecfa529e06a6": "Approval",
   "853f8ef3cf7eddc8": "Input",
   "6a2627f2d443b9d1": "Request",

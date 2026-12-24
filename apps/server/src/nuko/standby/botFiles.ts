@@ -146,7 +146,7 @@ export const readBotCopyFiles = Effect.fn("Standby.readBotFiles")(function* (
       const base = await NodeFSP.realpath(baseDir);
       const directory = path.join(base, "bots", memoryFolderName(threadId));
       const notesDirectory = path.join(directory, "notes");
-      const preferences = (await readBotFile(path.join(directory, "preferences.md")))?.text ?? "";
+      const instructions = await readBotFile(path.join(directory, "preferences.md"));
       let names: string[] = [];
       try {
         if ((await NodeFSP.realpath(notesDirectory)) !== notesDirectory)
@@ -179,7 +179,11 @@ export const readBotCopyFiles = Effect.fn("Standby.readBotFiles")(function* (
           updatedAt: legacy.updatedAt,
         });
       }
-      return { preferences, notes };
+      return {
+        preferences: instructions?.text ?? "",
+        hasPreferences: Boolean(instructions),
+        notes,
+      };
     },
     catch: (cause) => new BotError({ threadId, reason: "io", cause }),
   });

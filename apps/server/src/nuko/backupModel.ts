@@ -186,12 +186,18 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
         refresh === undefined ? providers.getProviders : providers.refreshInstance(refresh),
     });
 
-  const setOnBackup = (threadId: ThreadId, key: string, onBackup: NukoChainConfig["onBackup"]) =>
+  const setOnBackup = (
+    threadId: ThreadId,
+    key: string,
+    since: string,
+    onBackup?: NukoChainConfig["onBackup"],
+  ) =>
     dispatch({
       type: "thread.metadata.update",
       commandId: CommandId.make(`nuko-on-backup:${threadId}:${key}`),
       threadId,
       nukoBotChain: { onBackup: onBackup ?? null },
+      nukoOnBackupSince: since,
     });
 
   const retryOnBackup = Effect.fn("Nuko.retryOnBackup")(function* (
@@ -247,8 +253,6 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageIds: [run.userMessageId],
     });
-    // The continuation moves the thread to the backup first, so a provider change seen in
-    // between finds no Bot on its backup yet.
     yield* dispatch({
       type: "message.dispatch",
       commandId: nukoBackupRetryCommandId(runId),
@@ -260,17 +264,15 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       text: "",
       attachments: [],
       modelSelection: backup,
+      nukoOntoBackup: {
+        reason: trouble,
+        since: DateTime.formatIso(yield* DateTime.now),
+        ...(nukoProviderTrouble(main, run.modelSelection.model) === null
+          ? { unconfirmed: true as const }
+          : {}),
+      },
       manualContinuationOfRunId: runId,
       dispatchMode: { type: "start_immediately" },
-    });
-    yield* setOnBackup(threadId, runId, {
-      main: thread.botConfig.onBackup?.main ?? run.modelSelection,
-      backup,
-      reason: trouble,
-      since: DateTime.formatIso(yield* DateTime.now),
-      ...(nukoProviderTrouble(main, run.modelSelection.model) === null
-        ? { unconfirmed: true as const }
-        : {}),
     });
     yield* Effect.logInfo("A Bot's turn continues on its backup model.", {
       threadId,
@@ -292,7 +294,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     const onMain = modelSelectionsEqual(thread.modelSelection, onBackup.main);
     // The owner picked another model since: his choice stands.
     if (!onMain && !modelSelectionsEqual(thread.modelSelection, onBackup.backup)) {
-      yield* setOnBackup(threadId, `${key}:moved`, undefined);
+      yield* setOnBackup(threadId, `${key}:moved`, onBackup.since);
       return;
     }
     // Only a failure said the provider was down, so only time can tell it is back; waiting keeps
@@ -305,7 +307,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       const seen = known ?? (yield* providersNow());
       if (nukoProviderTrouble(find(seen, onBackup.main), onBackup.main.model) !== null) {
         const { unconfirmed: _unconfirmed, ...confirmed } = onBackup;
-        yield* setOnBackup(threadId, `${key}:confirmed`, confirmed);
+        yield* setOnBackup(threadId, `${key}:confirmed`, onBackup.since, confirmed);
       }
       return;
     }
@@ -329,7 +331,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       return;
     // Already back on its main model, as the owner's own switch leaves it.
     if (onMain) {
-      yield* setOnBackup(threadId, `${key}:main`, undefined);
+      yield* setOnBackup(threadId, `${key}:main`, onBackup.since);
       return;
     }
     yield* dispatch({
@@ -337,8 +339,8 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       commandId: CommandId.make(`nuko-main-model:${threadId}:${key}`),
       threadId,
       modelSelection: onBackup.main,
+      nukoOnBackupSince: onBackup.since,
     });
-    yield* setOnBackup(threadId, `${key}:main`, undefined);
     yield* Effect.logInfo("A Bot went back to its main model.", { threadId });
   });
 
