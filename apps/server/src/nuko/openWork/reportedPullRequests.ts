@@ -284,8 +284,8 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
     // Multiple legitimate delegators must not be guessed from the current grouping.
     if (items.length !== 1) return;
     const item = items[0]!;
-    const isLaterJobNobodyAskedFor = (item.job_by_owner ?? 1) !== 1;
-    if (isLaterJobNobodyAskedFor) return;
+    const approvalCoversEarlierJobs = item.job_by_owner !== null;
+    if (approvalCoversEarlierJobs) return;
     yield* sql`
       INSERT OR IGNORE INTO nuko_open_work_pull_requests
         (thread_id, pr_key, linked_at, item_id, round, run_id, project_id, link_identity, origin_event_id, assignment_generation)

@@ -293,7 +293,8 @@ it.effect.each(["the owner", "nobody"] as const)(
 
       yield* store.open({ ...launch("run-3", 5), byOwner: OPEN_WORK_BY_OWNER }, "followUp");
       assert.deepStrictEqual(yield* boundTo(1), [first]);
-      assert.deepStrictEqual(yield* boundTo(2), []);
+      yield* creates("run-3", 1, 2, 3);
+      assert.deepStrictEqual([yield* boundTo(2), yield* boundTo(3)], [[], []]);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
