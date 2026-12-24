@@ -31,6 +31,7 @@ import {
 import {
   clearForgetTombstonesForClaim,
   getAttachedMemoryControlSql,
+  isClaimHiddenFromRecall,
   isClaimSuppressedByControlRules,
   isGeneralText,
   listActiveControlRules,
@@ -60,7 +61,6 @@ import {
   type MemoryScope,
   parseScopedMemory,
   resolveForgetQuote,
-  sourceScopeCoveredByTarget,
 } from "./scope.ts";
 import { rankByQuestion } from "./recallRanking.ts";
 import { restoreRetiredObservations } from "./retiredObservations.ts";
@@ -467,14 +467,7 @@ export function make(
           : everyRule;
       const inferred = evaluateMemoryScope(match.text, query);
       const scope = inferred.status === "unscoped" ? match.scope : inferred.scope;
-      return !rules.some((rule) =>
-        isClaimSuppressedByControlRules(
-          [rule],
-          match.text,
-          scope !== undefined && sourceScopeCoveredByTarget(scope, rule.scope) ? rule.scope : scope,
-          settledAt,
-        ),
-      );
+      return !isClaimHiddenFromRecall(rules, match.text, scope, settledAt);
     };
     const lines = recalls.flatMap((recall) =>
       recall.groups.flatMap((group) =>

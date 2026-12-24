@@ -42,6 +42,7 @@ import {
   isMorningBrief,
   lastBriefAt,
   MORNING_BRIEF_PROMPT,
+  BRIEF_FACTS_UNREAD,
   morningBriefRunText,
   nukoBriefReadsMail,
   BRIEF_MAIL_MANAGED_HOOKS,
@@ -100,7 +101,6 @@ import {
   lastStartedAt,
   markOccurrence,
   launchFailureReason,
-  type Occurrence,
   recordLaunchFailure,
   resetRoutineFailures,
   type RoutineOwnerRow,
@@ -121,9 +121,15 @@ import {
 } from "../voice/check.ts";
 import { nukoReadVoice } from "../voice/store.ts";
 import { isRenderedForKnownOwner, renderOwnerText } from "../owner.ts";
-
-// A launch claimed this long ago that never reached a worker died with its server.
-const STALE_LAUNCH_MS = 10 * 60_000;
+import {
+  decideOccurrence,
+  isRunForWaitingEvents,
+  keepEvent,
+  stillRunning,
+  takenEventsText,
+  takeWaitingEvents,
+  watcherReadsEventsAgain,
+} from "./keptEvents.ts";
 
 /** Upstream fires a webhook run with command `scheduled-task:<task>:webhook:<delivery>`. */
 const isWebhookFire = (commandId: string) => commandId.includes(":webhook:");
@@ -418,36 +424,25 @@ export const routineLaunches = Layer.effect(
       return null;
     });
 
-    /** A run still in progress, judged by its worker's turn, not only by the row. */
-    const stillRunning = Effect.fn("RoutineLaunch.stillRunning")(function* (
-      occurrence: Occurrence,
-      nowMs: number,
-    ) {
-      if (occurrence.threadId === null || occurrence.state === "launching") {
-        return nowMs - Date.parse(occurrence.startedAt) < STALE_LAUNCH_MS;
-      }
-      const { runs } = yield* threads
-        .getThreadRecords(occurrence.threadId, ["runs"])
-        .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-      const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
-      return run === undefined || !ThreadManagementService.isTerminalRunStatus(run.status);
-    });
-
     const skip = Effect.fn("RoutineLaunch.skip")(function* (
       input: ThreadLaunchService.ThreadLaunchInput,
       owner: RoutineOwnerRow,
       startedAt: string,
       reason: string,
     ) {
-      yield* insertOccurrence(sql, {
-        occurrenceId: input.commandId,
-        taskId: owner.taskId,
-        threadId: null,
-        messageId: null,
-        state: "skipped",
-        startedAt,
-        skipReason: reason,
-      });
+      yield* decideOccurrence(
+        sql,
+        input.commandId,
+        insertOccurrence(sql, {
+          occurrenceId: input.commandId,
+          taskId: owner.taskId,
+          threadId: null,
+          messageId: null,
+          state: "skipped",
+          startedAt,
+          skipReason: reason,
+        }),
+      );
       yield* PubSub.publish(events.changed, undefined);
       return yield* refused(input, reason);
     });
@@ -506,7 +501,7 @@ export const routineLaunches = Layer.effect(
         },
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not read the morning brief's facts.", { cause }).pipe(
-            Effect.as(prompt),
+            Effect.as(`${prompt}\n\n${BRIEF_FACTS_UNREAD}`),
           ),
         ),
       );
@@ -637,7 +632,7 @@ export const routineLaunches = Layer.effect(
           ? yield* briefText(modelSelection)
           : voice
             ? yield* voiceText(modelSelection, preloadedVoice?.replies)
-            : catchUpRunText(prompt);
+            : catchUpRunText((yield* takenEventsText(sql, input.commandId)) ?? prompt);
         const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },
           {
@@ -704,6 +699,11 @@ export const routineLaunches = Layer.effect(
       if (recorded?.state === "skipped") {
         return yield* refused(input, recorded.skipReason ?? "This run was skipped.");
       }
+      const kept = isWebhookFire(input.commandId) && !(yield* watcherReadsEventsAgain(sql, taskId));
+      const eventsWaitForAnotherRun = kept && recorded?.state === "abandoned";
+      if (eventsWaitForAnotherRun) {
+        return yield* refused(input, recorded.skipReason ?? "This run never started.");
+      }
       if (recorded?.threadId != null) {
         if (owner.kind === "dream") {
           const persisted = yield* findDreamRun(sql, input.commandId);
@@ -767,10 +767,19 @@ export const routineLaunches = Layer.effect(
         yield* PubSub.publish(events.ownersChanged, undefined);
         return yield* skip(input, owner, startedAt, problem);
       }
+      if (kept && !isRunForWaitingEvents(input.commandId)) {
+        yield* keepEvent(sql, {
+          occurrenceId: input.commandId,
+          taskId,
+          text: message.text,
+          receivedAt: startedAt,
+        });
+      }
+      const waits = kept ? " Its event waits for the next run." : "";
       const active = yield* activeOccurrences(sql, taskId);
       for (const occurrence of active) {
-        if (yield* stillRunning(occurrence, nowMs)) {
-          const reason = "The last run was still working.";
+        if (yield* stillRunning(threads, occurrence, nowMs)) {
+          const reason = `The last run was still working.${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
         }
@@ -779,10 +788,11 @@ export const routineLaunches = Layer.effect(
       if (isWebhookFire(input.commandId) && everyMs > 0) {
         const last = yield* lastStartedAt(sql, taskId);
         if (last !== null && nowMs - Date.parse(last) < everyMs) {
-          const reason =
+          const limit =
             everyMs >= ROUTINE_UNAPPROVED_MIN_INTERVAL_MS
               ? "It ran less than an hour ago. A webhook routine runs at most hourly unless the user allows more."
               : `It ran less than ${Math.round(everyMs / 60_000)} minutes ago, the fastest rate the user allowed.`;
+          const reason = `${limit}${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
         }
@@ -1047,7 +1057,7 @@ export const routineLaunches = Layer.effect(
           ),
         );
       }
-      yield* insertOccurrence(sql, {
+      const claimed = insertOccurrence(sql, {
         occurrenceId: input.commandId,
         taskId,
         threadId,
@@ -1058,6 +1068,13 @@ export const routineLaunches = Layer.effect(
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
         memoryTools: owner.memoryTools && !brief && !voice && owner.kind !== "dream",
       });
+      yield* decideOccurrence(
+        sql,
+        input.commandId,
+        kept
+          ? claimed.pipe(Effect.andThen(takeWaitingEvents(sql, taskId, input.commandId)))
+          : claimed,
+      );
       yield* PubSub.publish(events.changed, undefined);
       return yield* routine(
         threadId,

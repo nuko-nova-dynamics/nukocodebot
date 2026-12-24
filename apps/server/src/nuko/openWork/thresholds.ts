@@ -21,6 +21,7 @@ export const OPEN_WORK_THRESHOLDS = {
   unreportedEscalateMs: scaled(60 * MINUTE),
   /** Running with no activity on its thread this long: it wakes its Bot once as stalled. */
   stalledMs: scaled(45 * MINUTE),
+  awaitedWorkStalledMs: scaled(3 * HOUR),
   /** Active run with no new items, streaming output, or awaited background work this long: wakes its watching Bot once. */
   activeRunStalledMs: scaled(15 * MINUTE),
   /** Reported and closed items are kept this long, then pruned. */
@@ -42,3 +43,9 @@ export const OPEN_WORK_THRESHOLDS = {
   /** How often linked machines are probed for the chief. */
   linkProbeEveryMs: scaled(10 * MINUTE),
 } as const;
+
+export const awaitedWorkActivityAt = (lastStepAtMs: number, nowMs: number) =>
+  Math.min(
+    nowMs,
+    lastStepAtMs + OPEN_WORK_THRESHOLDS.awaitedWorkStalledMs - OPEN_WORK_THRESHOLDS.stalledMs,
+  );
