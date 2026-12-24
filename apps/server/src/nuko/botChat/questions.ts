@@ -346,7 +346,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   const see = Effect.fn("Nuko.questionDelivery.see")(function* (question: NukoStoredQuestion) {
     const threadId = question.botThreadId;
     const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
-    const message = (yield* projections.getMessagesById(threadId, [messageId])).get(messageId);
+    const read = projections
+      .getMessagesById(threadId, [messageId])
+      .pipe(Effect.map((messages) => messages.get(messageId)));
+    const message = yield* read;
     if (message === undefined) return { kind: "missing" } satisfies Seen;
     const run =
       message.runId === null ? undefined : yield* projections.getRun(threadId, message.runId);
@@ -365,7 +368,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
     }
     if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
-    return yield* seeRun(threadId, run);
+    const seen = yield* seeRun(threadId, run);
+    const movedOn = (yield* read)?.runId !== run.id;
+    return movedOn ? ({ kind: "starting" } satisfies Seen) : seen;
   });
 
   const seeRun = Effect.fnUntraced(function* (threadId: ThreadId, run: OrchestrationV2Run) {
@@ -375,11 +380,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return { kind: "dead", run } satisfies Seen;
   });
 
-  const send = (
+  const send = Effect.fn("Nuko.questionDelivery.send")(function* (
     question: NukoStoredQuestion,
     answer: NukoBotQuestionAnswer,
-    extraNote?: string,
-  ) => {
+    extraNote: string | undefined,
+    busy: boolean,
+  ) {
     const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
     const baseNote = extraNote ?? nukoSourceNote(question);
     const note =
@@ -390,8 +396,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           : question.shared !== null
             ? baseNote
             : `${question.answeredBy.name} (chief of staff) answered this decision card for ${ownerWords().name}. ${baseNote}`;
-    return dispatch({
-      type: "message.dispatch",
+    const message = {
+      type: "message.dispatch" as const,
       commandId: CommandId.make(messageId),
       threadId: question.botThreadId,
       messageId,
@@ -404,8 +410,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         nukoMailOutcome(question),
       ),
       attachments: [],
-      dispatchMode: { type: "queue_after_active" },
-      explicitQueue: true,
+      dispatchMode: { type: "queue_after_active" as const },
       ...(question.answeredBy === null
         ? {
             createdBy: "user" as const,
@@ -417,8 +422,13 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             senderThreadId: question.answeredBy.botThreadId,
             nukoBotTurn: { bot: question.answeredBy.name, actsForMe: true as const },
           }),
-    });
-  };
+    };
+    const queue = dispatch({ ...message, explicitQueue: true });
+    if (!busy || question.answeredBy === null) return yield* queue;
+    return yield* dispatch({ ...message, deliveryIntent: "steer" }).pipe(
+      Effect.catchTags({ OrchestratorSteerBlockedByQuestionError: () => queue }),
+    );
+  });
 
   const turns = Effect.fn("Nuko.questionDelivery.turns")(function* (threadId: ThreadId) {
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
@@ -641,7 +651,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       const bot = yield* turns(question.botThreadId);
       if (bot.continuing) return overdue ? yield* fail : undefined;
       if (yield* stoppedSince(question)) return yield* fail;
-      const sent = yield* Effect.exit(send(question, question.answer, rsiNote));
+      const sent = yield* Effect.exit(send(question, question.answer, rsiNote, bot.busy));
       seen = yield* see(question);
       if (seen.kind === "missing") {
         if (overdue || (Exit.isFailure(sent) && Cause.hasFails(sent.cause))) yield* fail;

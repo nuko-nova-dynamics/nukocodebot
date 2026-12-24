@@ -19,6 +19,7 @@ import {
   nukoIsSameTurn,
   nukoTurnRunIds,
 } from "./botChat/sharedTurn.ts";
+import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 export const NUKO_SEND_CHOICE_DESCRIPTION =
@@ -66,11 +67,16 @@ export const nukoAdvertiseSendChoice = <S>(tool: string, schema: S): S => {
 type Dispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
 
 export const nukoIsSendNow = (
-  command: Pick<Dispatch, "deliveryIntent" | "createdBy" | "creationSource" | "nukoAutoBotReply">,
+  command: Pick<
+    Dispatch,
+    "deliveryIntent" | "createdBy" | "creationSource" | "nukoAutoBotReply" | "messageId"
+  >,
 ) =>
   command.deliveryIntent === "steer" &&
   command.createdBy === "agent" &&
-  (command.creationSource === "mcp" || command.nukoAutoBotReply === true);
+  (command.creationSource === "mcp" ||
+    command.nukoAutoBotReply === true ||
+    nukoIsQuestionAnswerMessage(command.messageId));
 
 const waitsOnUser = (
   projection: Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "providerTurns">,
