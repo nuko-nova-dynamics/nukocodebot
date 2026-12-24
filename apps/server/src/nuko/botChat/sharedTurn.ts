@@ -86,6 +86,29 @@ export const nukoAnswersThisTurn = (
     (asking) => asking.botThreadId === selfId && runIds.has(asking.originRunId),
   );
 
+const QUESTION_MARK = /[?？]/u;
+const NO_ANSWER = /\bno (?:answer|reply|response)(?: is| was)? (?:needed|necessary|required)\b/iu;
+
+export const nukoNeedsAnswer = (sent: {
+  readonly message: string;
+  readonly needsAnswer?: boolean | undefined;
+}) =>
+  sent.needsAnswer ??
+  (NO_ANSWER.test(sent.message) && !QUESTION_MARK.test(sent.message) ? false : undefined);
+
+type Asking = Pick<
+  OrchestrationV2ConversationMessage,
+  "nukoNeedsAnswer" | "nukoAskingRuns" | "text"
+>;
+
+export const nukoAsksQuestion = (message: Asking) =>
+  message.nukoNeedsAnswer ?? QUESTION_MARK.test(message.text);
+
+export const nukoAsksSomething = (selfId: ThreadId, message: Asking) =>
+  nukoAsksQuestion(message) ||
+  (message.nukoNeedsAnswer === undefined &&
+    message.nukoAskingRuns?.some(({ botThreadId }) => botThreadId === selfId) !== true);
+
 const SOMEONE_ELSE = "";
 
 type Written = Parameters<typeof nukoIsHandoff>[1] &

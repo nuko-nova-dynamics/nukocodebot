@@ -91,7 +91,6 @@ describe("a Bot that waits for another Bot's answer", () => {
       asksTheThird("Is it heated?"),
       answers(writer, "Friday is booked."),
       later,
-      readsTheNote,
       thirdAnswers("Is it heated", "It is heated"),
       asksTheThird("What does it cost?"),
       answers(writer, "The hall is heated."),
@@ -100,32 +99,33 @@ describe("a Bot that waits for another Bot's answer", () => {
       answers(writer, "It costs 40 euros."),
       later,
       assertGot(asker, notices, 0),
-      assertGot(writer, notes, 1),
+      assertGot(writer, notes, 0),
     ),
   );
 
-  it.effect("#270 and its Bot gets one note to send the answer, not one after every turn", () =>
-    story(
-      "noted-once",
-      routineStarts(asker, "Plan the opening week"),
-      ownerStarts(writer, "Book the hall"),
-      writesInto("Which day works?"),
-      asksTheThird("Is Friday free?"),
-      answers(writer, "I asked the hall."),
-      readsTheNote,
-      thirdAnswers("Is Friday free", "Friday is free"),
-      asksTheThird("Is it heated?"),
-      answers(writer, "Friday is booked."),
-      later,
-      thirdAnswers("Is it heated", "It is heated"),
-      answers(writer, "The hall is heated."),
-      later,
-      assertGot(asker, notices, 1),
-      Story.projection(asker, (projection) =>
-        assert.deepEqual(got(projection, notices), [`${writer} has not answered your message.`]),
+  it.effect(
+    "#270 and its Bot, told how to answer when it joined, gets no note, and it one line at the end",
+    () =>
+      story(
+        "noted-once",
+        routineStarts(asker, "Plan the opening week"),
+        ownerStarts(writer, "Book the hall"),
+        writesInto("Which day works?"),
+        asksTheThird("Is Friday free?"),
+        answers(writer, "I asked the hall."),
+        thirdAnswers("Is Friday free", "Friday is free"),
+        asksTheThird("Is it heated?"),
+        answers(writer, "Friday is booked."),
+        later,
+        thirdAnswers("Is it heated", "It is heated"),
+        answers(writer, "The hall is heated."),
+        later,
+        assertGot(asker, notices, 1),
+        Story.projection(asker, (projection) =>
+          assert.deepEqual(got(projection, notices), [`${writer} has not answered your message.`]),
+        ),
+        assertGot(writer, notes, 0),
       ),
-      assertGot(writer, notes, 1),
-    ),
   );
 
   it.effect("#270 still gets an answer meant for it alone after a first message", () =>
@@ -183,7 +183,6 @@ describe("a Bot that waits for another Bot's answer", () => {
       asksTheThird("Who should pay it?"),
       answers(writer, "Invoice 7 is open."),
       later,
-      readsTheNote,
       thirdAnswers("Who should pay it", "The office pays"),
       answers(writer, "The office pays invoice 7."),
       later,
@@ -191,7 +190,7 @@ describe("a Bot that waits for another Bot's answer", () => {
         assert.isFalse(projection.messages.some(({ text }) => /invoice/iu.test(text))),
       ),
       assertGot(asker, notices, 0),
-      assertGot(writer, notes, 1),
+      assertGot(writer, notes, 0),
     ),
   );
 

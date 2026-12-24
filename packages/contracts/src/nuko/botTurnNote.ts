@@ -58,7 +58,11 @@ export const nukoPlainBotTurn = (turn: NukoBotTurn): NukoBotTurn => {
   return plain;
 };
 
-export const NukoAskingRun = Schema.Struct({ botThreadId: ThreadId, originRunId: RunId });
+export const NukoAskingRun = Schema.Struct({
+  botThreadId: ThreadId,
+  originRunId: RunId,
+  toldToSend: Schema.optional(Schema.Literals(["question", "other"])),
+});
 export type NukoAskingRun = typeof NukoAskingRun.Type;
 
 export const NukoOwedTo = Schema.Struct({

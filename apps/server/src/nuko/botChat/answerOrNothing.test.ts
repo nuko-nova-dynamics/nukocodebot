@@ -19,6 +19,7 @@ import {
   ownerStarts,
   QUEUE,
   routineStarts,
+  SEND_NOW,
 } from "../regression/bot-messaging/ownerChat.testkit.ts";
 import { type NukoLinkedBotReply, NukoLinkedBotReplyHolder } from "./linkedReply.ts";
 import {
@@ -37,16 +38,17 @@ import {
   type Send,
   world,
 } from "./replyToSender.testkit.ts";
-import { nukoUnsentAnswerNotice } from "./sharedTurn.ts";
+import { nukoNeedsAnswer, nukoUnsentAnswerNotice } from "./sharedTurn.ts";
 
 const asker = Thread.ref("bot-guide");
 const writer = Thread.ref("bot-studio");
+const third = Thread.ref("bot-hall");
 
 type Nested = Steps | ReadonlyArray<Nested>;
 const flat = (steps: Nested): ReadonlyArray<Step> =>
   Array.isArray(steps) ? steps.flatMap(flat) : [steps as Step];
 const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
-  Story.make({ name, openEnded: true })(...flat(createsBots(asker, writer)), ...flat(steps));
+  Story.make({ name, openEnded: true })(...flat(createsBots(asker, writer, third)), ...flat(steps));
 
 const later = Story.advance("1 minute");
 const asks = [
@@ -293,6 +295,53 @@ describe("a Bot whose question got no answer", () => {
   );
 });
 
+describe("a Bot that asked another one for the answer", () => {
+  it.effect("passes the result on by itself when that one answers with its own message", () =>
+    story(
+      "result-through-a-third-bot",
+      routineStarts(asker, "Plan the opening week"),
+      asks,
+      messagesBot(writer, third, "Is Friday free?", QUEUE),
+      Story.turnStarts(third, /Is Friday free/),
+      answers(writer, "I will ask the hall."),
+      Story.turnStarts(asker, /I will ask the hall/),
+      answers(asker, "Waiting for the hall."),
+      messagesBot(third, writer, "Friday is free.", QUEUE),
+      answers(third, "Told the studio."),
+      Story.turnStarts(writer, /Friday is free/),
+      answers(writer, "Take Friday, the hall is free."),
+      Story.turnStarts(asker, /Take Friday/),
+      later,
+      heard(
+        asker,
+        `${writer}'s answer to your message:\n\nI will ask the hall.`,
+        `${writer}'s answer to your message:\n\nTake Friday, the hall is free.`,
+      ),
+    ),
+  );
+
+  it.effect("is reminded when another Bot's report joined the turn that owed an answer", () =>
+    story(
+      "report-joins",
+      routineStarts(asker, "Plan the opening week"),
+      asks,
+      routineStarts(third, "Report the prices"),
+      messagesBot(third, writer, "The price list is posted.", SEND_NOW),
+      Story.call(Provider.steerTurn, { threadId: writer }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(writer, { status: "completed" })),
+      answers(writer, "Friday works, and I saw the prices."),
+      Story.turnStarts(writer, /was not sent to a thread that asked you/),
+      sends("Friday works.", false),
+      answers(writer, "Sent it."),
+      Story.turnStarts(asker, /Friday works/),
+      later,
+      turns(writer, 2),
+      heard(third),
+    ),
+  );
+});
+
 describe("a message that needs no answer", () => {
   it.effect("brings back no answer, no note and no line, also from a shared turn", () =>
     Effect.gen(function* () {
@@ -335,6 +384,7 @@ describe("a message that needs no answer", () => {
     Effect.gen(function* () {
       const answersMine = { nukoAskingRuns: [theirs, mine] };
       assert.strictEqual(yield* notes({ text: "Merge it." }), 1);
+      assert.strictEqual(yield* notes({ text: "Merge it.", nukoAnswerBy: "tool" }), 0);
       assert.strictEqual(yield* notes({ ...answersMine, text: "The hall is free." }), 0);
       assert.strictEqual(yield* notes({ ...answersMine, text: "For how many?" }), 1);
       const said = { ...answersMine, text: "I need the number of guests.", nukoNeedsAnswer: true };
@@ -361,6 +411,16 @@ describe("a message that needs no answer", () => {
       assert.deepEqual([...turn.sent, ...turn.toldBot], []);
     }),
   );
+
+  it("is one that says so in its text and asks nothing", () => {
+    const says = (message: string, needsAnswer?: boolean) =>
+      nukoNeedsAnswer({ message, needsAnswer });
+    assert.isFalse(says("Merged. No answer needed."));
+    assert.isFalse(says("FYI, no reply is necessary: it is live."));
+    assert.isUndefined(says("No answer needed on the first. Which day works?"));
+    assert.isUndefined(says("Merge it."));
+    assert.isTrue(says("No answer needed.", true));
+  });
 
   it("gives two Bots that owe the same question reminders of their own", () => {
     const about = {

@@ -17,7 +17,13 @@ import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { nukoAnswersThisTurn, nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
+import {
+  nukoAnswersThisTurn,
+  nukoAsksQuestion,
+  nukoAsksSomething,
+  nukoContinues,
+  nukoTurnRunIds,
+} from "./botChat/sharedTurn.ts";
 import { NUKO_CARD_ANSWERED_PREFIX } from "./notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
 
@@ -177,20 +183,22 @@ export const makeNukoRunVisibility = (
         ? ("owner" as const)
         : highest(handedOn.map((source) => source.visibility));
       const closingTextGoesToSender = message.nukoAnswerBy === "reply";
+      const told =
+        message.nukoAnswerBy === "tool"
+          ? { toldToSend: nukoAsksQuestion(message) ? ("question" as const) : ("other" as const) }
+          : {};
+      const senders = nukoAsksSomething(threadId, message)
+        ? askingRuns
+            .filter((asking) => asking.botThreadId !== threadId)
+            .map((asking) => ({ ...asking, ...told }))
+        : [];
       return {
         visibility: closingTextGoesToSender ? "private" : visibility,
         ownerWaits: closingTextGoesToSender && visibility !== "private",
-        askingRuns: [
-          ...handedOn.flatMap((source) => source.askingRuns),
-          ...askingRuns.filter((asking) => asking.botThreadId !== threadId),
-        ],
+        askingRuns: [...handedOn.flatMap((source) => source.askingRuns), ...senders],
         mixedWork:
           handedOn.some((source) => source.mixedWork) ||
-          !sameAskers(
-            askingRuns.some((asking) => asking.botThreadId !== threadId)
-              ? [...handedOn, { askingRuns: askingRuns.filter((a) => a.botThreadId !== threadId) }]
-              : handedOn,
-          ),
+          !sameAskers(senders.length > 0 ? [...handedOn, { askingRuns: senders }] : handedOn),
       } satisfies Held;
     });
 
