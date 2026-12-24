@@ -36,6 +36,7 @@ import {
   nukoOwnsLinkedWorker,
 } from "./botChat/linkedReply.ts";
 import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
+import { nukoTellLinkedUndelivered } from "./undeliveredAnswer.ts";
 import { NukoAskSourceHolder } from "./botChat/askSource.ts";
 import { makeNukoAskSourcePort } from "./askSourcePort.ts";
 import * as ServerConfig from "../config.ts";
@@ -763,6 +764,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               clientRequestId: reply.requestId,
             },
           ),
+        (reply, refusal) => nukoTellLinkedUndelivered(threads, reply, refusal),
       );
       linkedReply.send = (reply) =>
         replies.send(reply).pipe(

@@ -267,7 +267,8 @@ export type ProjectionRecoveryKind =
   | "subagent-results"
   | "delegated-completions"
   | "unread-steers"
-  | "nuko-restart-holds"; // nuko:
+  | "nuko-restart-holds" // nuko:
+  | "nuko-paused-queues"; // nuko:
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -7749,6 +7750,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )
               `;
             // nuko: a thread whose own prompt is sent again also has messages on hold.
+            case "nuko-paused-queues": // nuko:
+              return sql`
+                SELECT thread_id FROM (${recoveryRuns}) AS held
+                WHERE status = 'queued'
+                  AND json_extract(payload_json, '$.nukoHeldSince') IS NOT NULL
+              `;
             case "nuko-restart-holds":
               return sql`
                 SELECT thread_id FROM (${recoveryRuns}) AS held

@@ -1,5 +1,6 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
+import { nukoTellReplyFailed } from "../nuko/undeliveredAnswer.ts"; // nuko:
 import { CommandId, type RunId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
@@ -805,6 +806,10 @@ export const layerExecutor: Layer.Layer<
       }),
       // nuko: if a restart continuation settles without starting a run, promote unheld queued runs.
       onSettled: Effect.fnUntraced(function* (effect: EffectOutbox.OrchestrationEffectV2) {
+        if (effect.request.type === "nuko.bot-reply")
+          yield* nukoTellReplyFailed(threads, effect.threadId, effect.request.runId).pipe(
+            Effect.ignoreCause({ log: true }),
+          );
         if (
           effect.request.type === "provider-runtime.continue" &&
           threads.resumeQueuedRuns !== undefined

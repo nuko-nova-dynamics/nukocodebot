@@ -43,6 +43,7 @@ const MAX_RETRY_MS = 15 * 60_000;
 export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(function* (
   dir: string | undefined,
   deliver: (reply: NukoLinkedBotReply) => Effect.Effect<unknown, OrchestratorMcpFailure>,
+  gaveUp: (reply: NukoLinkedBotReply, refusal: string | undefined) => Effect.Effect<unknown, unknown>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -115,6 +116,8 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
           threadId: entry.threadId,
           error: failure?.message,
         });
+        const told = yield* Effect.exit(gaveUp(entry, transient ? undefined : failure.message));
+        if (told._tag === "Failure") return yield* put(key, { ...entry, nextAt: now + MAX_RETRY_MS });
       }
       return yield* put(key, undefined);
     }
