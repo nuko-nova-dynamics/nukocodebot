@@ -1,9 +1,10 @@
-import type { OrchestrationV2Run, ThreadId } from "@t3tools/contracts";
+import type { OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 
 export type NoticeFate = "wake" | "later" | "never";
 
@@ -39,6 +40,44 @@ export const noticeForLater = Effect.fn("Nuko.noticeForLater")(function* (
     ON CONFLICT (thread_id, subject) DO UPDATE SET
       text = excluded.text, noted_at = excluded.noted_at, told_run_id = NULL
   `;
+});
+
+export interface NukoQuietNotices {
+  readonly add: (
+    threadId: ThreadId,
+    subject: string,
+    text: string,
+  ) => Effect.Effect<void, SqlError>;
+  readonly find: (
+    threadId: ThreadId,
+    subjects: ReadonlyArray<string>,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly subject: string; readonly toldRunId: RunId | null }>,
+    SqlError
+  >;
+  readonly forgetUnread: (
+    threadId: ThreadId,
+    subjects: ReadonlyArray<string>,
+  ) => Effect.Effect<void, SqlError>;
+}
+
+export const makeNukoQuietNotices = (sql: SqlClient): NukoQuietNotices => ({
+  add: Effect.fn("Nuko.addQuietNotice")(function* (threadId, subject, text) {
+    yield* sql`
+      INSERT INTO nuko_later_notices (thread_id, subject, text, noted_at)
+      VALUES (${threadId}, ${subject}, ${text}, ${yield* Clock.currentTimeMillis})
+      ON CONFLICT (thread_id, subject) DO NOTHING
+    `;
+  }),
+  find: (threadId, subjects) => sql`
+    SELECT subject, told_run_id AS toldRunId FROM nuko_later_notices
+    WHERE thread_id = ${threadId} AND ${sql.in("subject", subjects)}
+  `,
+  forgetUnread: (threadId, subjects) =>
+    sql`
+      DELETE FROM nuko_later_notices
+      WHERE thread_id = ${threadId} AND ${sql.in("subject", subjects)} AND ${untold(sql)}
+    `.pipe(Effect.asVoid),
 });
 
 export const forgetLaterNotice = (sql: SqlClient, threadId: ThreadId, subject: string) =>

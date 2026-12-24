@@ -230,7 +230,7 @@ export const nukoUnsentAnswerNotice = (input: {
     threadId: input.botThreadId,
     commandId: CommandId.make(id),
     messageId: MessageId.make(id),
-    text: `${summary}: ${why}. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}, needsAnswer false unless you ask something), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still runs, so wait for it if the answer depends on it." : ""} Otherwise do nothing.`,
+    text: `${summary}: ${why}. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}, needsAnswer false unless you ask something), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still ran when it ended. If it still runs and the answer depends on it, wait for it." : ""} Otherwise do nothing.`,
     attachments: [],
     createdBy: "agent" as const,
     creationSource: "server" as const,

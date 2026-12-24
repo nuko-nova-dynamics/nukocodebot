@@ -41,6 +41,7 @@ import type * as ThreadManagementService from "../../orchestration-v2/ThreadMana
 import { nukoErrorReason } from "../errorReason.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { ownerWords } from "../owner.ts";
+import type { NukoQuietNotices } from "../wakeNews.ts";
 import { nukoClip } from "./clip.ts";
 import { NukoLinkedBotReplyHolder } from "./linkedReply.ts";
 import {
@@ -334,6 +335,12 @@ const HANDS_WORK_ON = new Set([
   "t3_workflow",
 ]);
 
+const WORKFLOW_ACTIONS_THAT_GO_ON = new Set<unknown>(["start", "signal", "resume", "withdraw"]);
+
+const leavesNoWork = (item: { readonly toolName: string | null; readonly input: unknown }) =>
+  resolveT3McpToolId(item.toolName) === "t3_workflow" &&
+  !WORKFLOW_ACTIONS_THAT_GO_ON.has((item.input as { readonly action?: unknown } | null)?.action);
+
 const needsAnswerIn = (input: unknown) =>
   typeof input === "object" && input !== null
     ? (input as { readonly needsAnswer?: unknown }).needsAnswer
@@ -425,13 +432,23 @@ export const nukoWakeBotReplies = (
     ? Effect.void
     : outbox.notifyAvailable(lanesForEffects([{ request: { type: "nuko.bot-reply" } }]), 1);
 
+interface DeliverOptions {
+  readonly late?: boolean;
+  readonly quiet?: NukoQuietNotices | undefined;
+}
+
 /**
  * The outbox effect: sends each thread that asked what the Bot answered. Without an answer the Bot
  * gets one note, and the thread one line only if that brings nothing. A failed send fails it, so the
  * outbox retries; sends that went through replay under their ids.
  */
 export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
-  function* (threads: Threads, botThreadId: ThreadId, runId: RunId, late = false) {
+  function* (
+    threads: Threads,
+    botThreadId: ThreadId,
+    runId: RunId,
+    { late = false, quiet }: DeliverOptions = {},
+  ) {
     // A failed read fails the effect, so the outbox retries; only a missing or deleted Bot ends it.
     const bot = yield* threads.getThreadShell(botThreadId);
     if (!nukoIsBot(bot) || bot.deletedAt !== null) return;
@@ -607,6 +624,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           item.status === "completed" &&
           HANDS_WORK_ON.has(resolveT3McpToolId(item.toolName) ?? "") &&
           compactDynamicToolOutput(item.output)?.isError !== true &&
+          !leavesNoWork(item) &&
           needsAnswerIn(item.input) !== false,
       );
     const endedWithMessageTo = (asker: NukoAsker) => {
@@ -631,26 +649,44 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         : reply.length <= REPLY_TEXT_MAX
           ? `${bot.title}'s answer to your message:\n\n${reply}`
           : `${bot.title}'s answer to your message, cut at ${REPLY_TEXT_MAX} characters (${readFor(asker)} for the rest):\n\n${nukoClip(reply, REPLY_TEXT_MAX)}`;
+    const findNotes = Effect.fn("Nuko.findNotes")(function* (ids: ReadonlyArray<MessageId>) {
+      const { messages: notes } = yield* threads.getThreadRecords(bot.id, ["messages"], {
+        messageIds: ids,
+      });
+      const later = quiet === undefined ? [] : yield* quiet.find(bot.id, ids);
+      return [
+        ...notes.map(({ id, runId: readIn, nukoAskingRuns }) => ({ id, readIn, nukoAskingRuns })),
+        ...later.map(({ subject, toldRunId }) => ({
+          id: MessageId.make(subject),
+          readIn: toldRunId,
+          nukoAskingRuns: undefined,
+        })),
+      ];
+    });
     const notNoted = Effect.fn("Nuko.questionsNotNoted")(function* (
       asker: NukoAsker,
       askingRuns: ReadonlyArray<NukoAskingRun>,
       early = stillWorking,
     ) {
-      const { messages: notes } = yield* threads.getThreadRecords(bot.id, ["messages"], {
-        messageIds: askingRuns.map(
-          ({ originRunId: question }) =>
-            nukoUnsentAnswerNotice({
-              botThreadId: bot.id,
-              turnId: run.id,
-              asker,
-              stillWorking: early,
-              shared,
-              question,
-            }).messageId,
-        ),
-      });
+      const questions = new Map(
+        askingRuns.map(({ originRunId: question }) => [
+          nukoUnsentAnswerNotice({
+            botThreadId: bot.id,
+            turnId: run.id,
+            asker,
+            stillWorking: early,
+            shared,
+            question,
+          }).messageId,
+          question,
+        ]),
+      );
+      const notes = yield* findNotes([...questions.keys()]);
       const noted = new Set(
-        notes.flatMap((note) => (note.nukoAskingRuns ?? []).map(({ originRunId }) => originRunId)),
+        notes.flatMap(({ id, nukoAskingRuns }) => [
+          questions.get(id),
+          ...(nukoAskingRuns ?? []).map(({ originRunId }) => originRunId),
+        ]),
       );
       return askingRuns.filter(({ originRunId }) => !noted.has(originRunId));
     });
@@ -696,15 +732,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
             question,
           }).messageId,
       );
-      const { messages: noted } = yield* threads.getThreadRecords(bot.id, ["messages"], {
-        messageIds: [notice.messageId, ...early, ...silent],
-      });
+      const noted = yield* findNotes([notice.messageId, ...early, ...silent]);
       if (noted.some(({ id }) => id === notice.messageId)) return;
       if ((stillWorking || silentlyWaiting) && noted.length > 0) return;
       const told = noted.filter(({ id }) => !silent.includes(id));
-      const runsOf = (notes: ReadonlyArray<Pick<OrchestrationV2ConversationMessage, "runId">>) =>
-        notes.flatMap(({ runId: noteRun }) => (noteRun === null ? [] : [noteRun]));
-      const noteRunIds = runsOf(told);
+      const noteRunIds = told.flatMap(({ readIn }) => (readIn === null ? [] : [readIn]));
       for (let latest = noteRunIds; latest.length > 0;) {
         const { messages: resumed } = yield* threads.getThreadRecords(bot.id, ["messages"], {
           messageIds: latest.flatMap((id) => [
@@ -712,7 +744,9 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
             MessageId.make(`nuko-backup:${id}`),
           ]),
         });
-        latest = runsOf(resumed).filter((id) => !noteRunIds.includes(id));
+        latest = resumed.flatMap(({ runId: readIn }) =>
+          readIn === null || noteRunIds.includes(readIn) ? [] : [readIn],
+        );
         noteRunIds.push(...latest);
       }
       if (noteRunIds.length > 0) {
@@ -722,6 +756,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         });
         if (sendsIn(since.turnItems)(asker).length > 0) return;
       }
+      if (stillWorking && quiet !== undefined)
+        return yield* quiet.add(bot.id, notice.messageId, notice.text);
       yield* threads.sendToThread({ projectId: bot.projectId, ...notice, ...carried });
     });
     const sendLinked = Effect.fn("Nuko.replyToLinkedSender")(function* (
@@ -809,6 +845,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       askingRuns: ReadonlyArray<NukoAskingRun>,
       ownerAsked: boolean,
       written: string,
+      canWait = false,
     ) {
       const recipientId = recipient.id;
       // Installed iPhone apps show the answer live by this prefix. The owner can join the turn that
@@ -830,6 +867,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         (yield* wroteSince(recipientId, run.completedAt, false))
       )
         return yield* new NukoWroteSinceError({});
+      if (canWait && !relayed && nukoIsBot(recipient) && quiet !== undefined)
+        return yield* quiet.add(recipientId, plainId, text);
       // As t3_thread_send would: a message from a thread with narrower modes cannot drive a broader
       // one. A Bot gets the answer as data, like a worker's reply in a watch update; any other
       // thread would start a turn from it, so it gets nothing and reads the Bot's thread instead.
@@ -949,6 +988,21 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           ? !nukoIsBot(recipient) && recipient?.groupedUnderThreadId === bot.id
           : linked.ownsLinkedWorker !== undefined &&
             (yield* linked.ownsLinkedWorker(bot.id, asker.environmentId, asker.threadId));
+      if (!stillWorking && quiet !== undefined)
+        yield* quiet.forgetUnread(
+          bot.id,
+          [undefined, ...askingRuns.map(({ originRunId }) => originRunId)].map(
+            (question) =>
+              nukoUnsentAnswerNotice({
+                botThreadId: bot.id,
+                turnId: chain.at(-1)!.id,
+                asker,
+                stillWorking: true,
+                shared,
+                question,
+              }).messageId,
+          ),
+        );
       const sendsItself =
         inherited && (yield* notNoted(asker, askingRuns, true)).length < askingRuns.length;
       if (sharedTurn || sendsItself) {
@@ -975,7 +1029,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const text = answerText(asker, reply);
       if (asker.environmentId !== undefined) return yield* sendLinked(asker, text);
       if (recipient !== undefined)
-        yield* sendHere(recipient, askingRuns, ownerAsked === true, text);
+        yield* sendHere(recipient, askingRuns, ownerAsked === true, text, !inherited && !asks);
     });
     // Each recipient's send fails on its own; the effect fails afterwards so the outbox retries.
     const failed: Array<string> = [];
