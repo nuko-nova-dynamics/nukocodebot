@@ -8197,7 +8197,6 @@
   "275f3c8992a5e4af": "Add a skill, MCP server or secret",
   "dd4bce40a79633c0": "Ja",
   "b92e627de0701ea2": "Nein",
-  "59dce404b5b4ac88": "Verwerfen",
   "23ad65e11896afa1": "Deine Antwort hat ihn nicht erreicht",
   "c007307739d2a086": ["Antwort nicht angekommen: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],

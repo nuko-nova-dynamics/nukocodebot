@@ -1,20 +1,19 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { View } from "react-native";
 
 import { ThreadListSectionDivider } from "../threads/thread-list-items";
 import type { HomeBotRow } from "./homeBots";
 import { useBotMachines } from "./new-bot";
-import { NukoNeedsYou } from "../nuko/NukoHomeBots"; // nuko:
 import { NukoStandbyOnlyRows } from "../nuko/standby/NukoStandbyChat"; // nuko:
 import {
   NukoBotMessageRow,
   NukoPinnedBots,
   NukoRosterSectionHeader,
 } from "../nuko/home/NukoBotHome";
-import { NukoBotList } from "../nuko/home/NukoBotList";
+import { AskingBotRow, NukoBotList, useAskOf } from "../nuko/home/NukoBotList";
 import { useNukoBotRoster } from "../nuko/home/useNukoBotRoster";
 import { useNukoLayout } from "../nuko/layout/nukoLayout";
 
@@ -22,8 +21,8 @@ type Pane = "screen" | "sidebar";
 
 /**
  * Every Bot, as the user arranged them on any of their machines: pinned Bots as a centered row of
- * tiles ending in New Bot, then `belowPinned`, then each of their sections, then the rest in
- * reporting order, and the hidden ones folded at the end.
+ * tiles ending in New Bot, then the Bots that wait on the user, newest first, then each of their
+ * sections, then the rest in reporting order, and the hidden ones folded at the end.
  */
 function NukoBotRoster(props: {
   readonly rows: ReadonlyArray<HomeBotRow>;
@@ -31,10 +30,19 @@ function NukoBotRoster(props: {
   readonly selectedThreadKey: string | null;
   readonly onSelect: (bot: EnvironmentThreadShell) => void;
   readonly onNewBot: (() => void) | null;
-  readonly belowPinned: ReactNode;
 }) {
   const gt = useGT();
-  const { roster, menu, setCollapsed, sectionMenu } = useNukoBotRoster(props.rows);
+  const askOf = useAskOf();
+  const waiting = props.rows
+    .flatMap((row) => {
+      const ask = askOf(row);
+      return ask === null ? [] : [{ row, ask }];
+    })
+    .sort((left, right) => right.ask.first.since.localeCompare(left.ask.first.since));
+  const { roster, menu, setCollapsed, sectionMenu } = useNukoBotRoster(
+    props.rows,
+    new Set(waiting.map(({ row }) => row.key)),
+  );
   const sections = roster.sections.filter((section) => section.entries.length > 0);
   const rest = roster.unassigned;
   // Hidden Bots stay reachable on the phone, folded away as on desktop.
@@ -42,19 +50,15 @@ function NukoBotRoster(props: {
   // A phone that cannot save the layout cannot fold a section, so it shows every one open.
   const folded = (section: { readonly collapsed: boolean }) =>
     setCollapsed !== null && section.collapsed;
+  const rowProps = (row: HomeBotRow) => ({
+    row,
+    pane: props.pane,
+    selected: props.selectedThreadKey !== null && row.memberKeys.includes(props.selectedThreadKey),
+    onSelect: props.onSelect,
+    menu,
+  });
   const rowsOf = (entries: ReadonlyArray<{ readonly bot: HomeBotRow }>) =>
-    entries.map(({ bot: row }) => (
-      <NukoBotMessageRow
-        key={row.key}
-        row={row}
-        pane={props.pane}
-        selected={
-          props.selectedThreadKey !== null && row.memberKeys.includes(props.selectedThreadKey)
-        }
-        onSelect={props.onSelect}
-        menu={menu}
-      />
-    ));
+    entries.map(({ bot: row }) => <NukoBotMessageRow key={row.key} {...rowProps(row)} />);
   return (
     <>
       <NukoPinnedBots
@@ -65,7 +69,9 @@ function NukoBotRoster(props: {
         menu={menu}
         onNewBot={props.onNewBot}
       />
-      {props.belowPinned}
+      {waiting.map(({ row, ask }) => (
+        <AskingBotRow key={row.key} {...rowProps(row)} ask={ask} />
+      ))}
       {sections.length === 0 && rest.length > 0 ? (
         <ThreadListSectionDivider label={gt`Bots`} pane={props.pane} />
       ) : null}
@@ -118,7 +124,7 @@ function NukoBotRoster(props: {
 
 /**
  * Bots above the thread list: the pinned Bots with a tile to start one where a machine can host
- * it, what waits on the user, then the rest of the roster as the user arranged it.
+ * it, the Bots that wait on the user, then the rest of the roster as the user arranged it.
  */
 export function HomeBotSection(props: {
   readonly rows: ReadonlyArray<HomeBotRow>;
@@ -160,10 +166,6 @@ export function HomeBotSection(props: {
             selectedThreadKey={props.selectedThreadKey}
             onSelect={props.onSelectBot}
             onNewBot={onNewBot}
-            belowPinned={
-              // nuko:
-              <NukoNeedsYou pane={props.pane} onSelect={props.onSelectBot} omitMessages />
-            }
           />
         )
       }

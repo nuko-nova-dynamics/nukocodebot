@@ -217,8 +217,9 @@ export interface NukoNeedsYouItem<T> {
   readonly question?: string;
   /** For a Bot's question card: the owner's answer to it did not reach the Bot. */
   readonly answerFailed?: true;
-  /** The question card id shown on this Needs you row, so the user can dismiss it directly. */
+  /** The question card the item stands for, the Bot's newest open one. */
   readonly questionId?: string;
+  readonly moreQuestions?: number;
   readonly machine?: string;
   /** For a worker's approval: when it became the user's (epoch ms), for notifying once. */
   readonly surfacedAt?: number;
@@ -388,6 +389,7 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
         since: cards.since,
         question: cards.newest.question,
         questionId: cards.newest.questionId,
+        moreQuestions: cards.count - cards.failed - 1,
       });
     if (cards !== undefined && cards.failed > 0)
       for (const { answeredAt, ...card } of failedCardsOf(cards))
