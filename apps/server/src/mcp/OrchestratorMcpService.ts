@@ -19,6 +19,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  ORCHESTRATOR_MCP_BACKGROUND_WORK_NEXT,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
   type OrchestrationV2ForceStopThreadResult,
@@ -89,7 +90,10 @@ import {
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -3656,7 +3660,25 @@ const make = Effect.gen(function* () {
     }),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
-      return yield* readTask(scope, taskId, false, true);
+      const result = yield* readTask(scope, taskId, false, true);
+      if (result.childThreadId === null || result.workState !== "result_available") return result;
+      // nuko: a report can come before the commands it left running end, so the child is not done.
+      const child = yield* threadManagement
+        .getThreadShell(result.childThreadId)
+        .pipe(Effect.mapError(threadManagementFailure));
+      const { pendingBackgroundTasks: running = [] } = threadBackgroundWork({
+        pendingBackgroundTasks: (child?.pendingBackgroundTasks ?? []).filter(
+          (task) => !isPullRequestWatchTask(task),
+        ),
+      });
+      if (running.length === 0) return result;
+      return {
+        ...result,
+        status: "running" as const,
+        workState: "waiting_for_children" as const,
+        pendingBackgroundTasks: running,
+        next: ORCHESTRATOR_MCP_BACKGROUND_WORK_NEXT,
+      };
     }),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");

@@ -1,8 +1,4 @@
-import {
-  backgroundWorkHoldsCompletion,
-  isPullRequestWatchTask,
-  turnItemUpdateCanEndBackgroundWork,
-} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectScripts, settleProjectScript } from "@t3tools/shared/projectScripts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -54,6 +50,7 @@ import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts"; // nuko:
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 
 type SettlementPullRequest = Pick<ThreadPullRequestSnapshot, "state" | "closedAt" | "mergedAt">;
@@ -241,10 +238,9 @@ export function isAutoSettlementCandidate(
   // A guest is waiting on the owner; settling would hide the Request.
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
   if (thread.activityRunStatus != null) return false;
-  const pendingTasks = thread.pendingBackgroundTasks ?? [];
-  if (backgroundWorkHoldsCompletion(pendingTasks)) return false;
-  // Settling ends a watch, which would silently drop a reviewer's later comments.
-  if (pendingTasks.some(isPullRequestWatchTask)) return false;
+  // nuko: settling closes the session, which ends any command, and ends a watch, which would
+  // silently drop a reviewer's later comments. Only a person or the owner may do that.
+  if ((thread.pendingBackgroundTasks ?? []).length > 0) return false;
   return !threadHasQueuedTurnStart(thread, nowMs);
 }
 
@@ -394,6 +390,7 @@ export const make = Effect.gen(function* () {
     quietOpenReadAt.clear();
   });
   const terminals = yield* TerminalManager.TerminalManager;
+  const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2; // nuko:
   const projectScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
   // After a slot timeout several shells can cover the same settlement. Zero means completed.
@@ -440,6 +437,7 @@ export const make = Effect.gen(function* () {
         if (settlesWithoutTimer(thread)) {
           if (isSnoozed(thread, nowMs)) return null;
           if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+          if (yield* providerSessions.hasUnreportedWork(thread.id)) return null; // nuko:
           // The store returns a subagent once its parent is done, or once its own run ended and
           // the parent holds its result. A task delegated from a linked environment has no parent
           // here, so it settles once its own work is done. Neither runs its own lookup.
@@ -469,6 +467,7 @@ export const make = Effect.gen(function* () {
         if (settledAt === null) return thread;
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        if (yield* providerSessions.hasUnreportedWork(thread.id)) return null; // nuko:
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
@@ -1118,7 +1117,7 @@ export const make = Effect.gen(function* () {
           ? Effect.void
           : enqueueThread(event.threadId);
       case "provider-thread.updated":
-        return backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? [])
+        return (event.payload.pendingBackgroundTasks ?? []).length > 0 // nuko:
           ? Effect.void
           : enqueueThread(event.threadId);
       case "turn-item.updated": {

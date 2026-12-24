@@ -2142,7 +2142,7 @@ export const layer: Layer.Layer<
           : "",
         restartCancelledWork.length === 0
           ? ""
-          : restartCancelledBackgroundWorkNote(restartCancelledWork),
+          : restartCancelledBackgroundWorkNote(restartCancelledWork, "unknown"),
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
         stoppedPullRequestWatches.length === 0
           ? ""

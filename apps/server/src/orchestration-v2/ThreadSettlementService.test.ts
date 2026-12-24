@@ -37,6 +37,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -128,7 +129,7 @@ function persistedLink(
 }
 
 describe("isAutoSettlementCandidate", () => {
-  it("settles a thread whose only background work is a command left running", () => {
+  it("keeps a thread open while a command it left running goes on", () => {
     expect(
       ThreadSettlementService.isAutoSettlementCandidate(
         shell({
@@ -138,7 +139,9 @@ describe("isAutoSettlementCandidate", () => {
         }),
         NOW_MS,
       ),
-    ).toBe(true);
+    ).toBe(false);
+    // Once the command ends, nothing keeps it.
+    expect(ThreadSettlementService.isAutoSettlementCandidate(shell(), NOW_MS)).toBe(true);
     // A pull request watch whose checks finished holds nothing, yet still keeps the thread.
     expect(
       ThreadSettlementService.isAutoSettlementCandidate(
@@ -498,6 +501,9 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
               Effect.as({ sequence: 1, storedEvents: [] }),
             )
           : Effect.die(new Error(`Unexpected command: ${command.type}`)),
+    }),
+    Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+      hasUnreportedWork: () => Effect.succeed(false),
     }),
     Layer.mock(TerminalManager.TerminalManager)({
       closeOnSettle: () => Effect.void,

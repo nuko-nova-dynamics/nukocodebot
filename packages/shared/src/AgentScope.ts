@@ -10,6 +10,12 @@ export interface AgentProcess {
   readonly registeredAt: number;
 }
 
+/** nuko: */
+export interface DetachedCommand {
+  readonly pid: number;
+  readonly command: string;
+}
+
 export interface AgentScopeShape {
   /** On macOS the native monitor can only identify an agent tree by its live root PID. */
   readonly processes?: {
@@ -62,6 +68,11 @@ export interface AgentScopeShape {
    * live agent scope, with the thread that owns it. Undefined without scopes.
    */
   readonly controlGroups: Effect.Effect<AgentControlGroups | undefined>;
+  /**
+   * nuko: commands an exited shell left running in the thread's own scope, such as one started
+   * with `&`. No provider reports them, and stopping the scope ends them. Linux scopes only.
+   */
+  readonly detachedCommands?: (threadId: string) => Effect.Effect<ReadonlyArray<DetachedCommand>>;
   /**
    * Forgets the thread's scope. The session manager calls it before it opens
    * a provider session, so a scope only answers for the session that launched

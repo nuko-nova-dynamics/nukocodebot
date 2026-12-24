@@ -453,6 +453,32 @@ describe("deriveThreadSubagentsOverview", () => {
     expect(paged.totalCount).toBe(42);
   });
 
+  it("shows a child that reported as running while a command it left goes on", () => {
+    const childThreadId = ThreadId.make("child-evals");
+    const status = (pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"]) =>
+      deriveThreadSubagentsOverview({
+        currentThreadId: parentId,
+        projection: {
+          runs: [run("run-1", "completed")],
+          subagents: [subagent({ id: "evals", childThreadId, status: "completed" })],
+        },
+        shells: [
+          {
+            id: childThreadId,
+            status: "completed",
+            lineage: {
+              rootThreadId: parentId,
+              parentThreadId: parentId,
+              relationshipToParent: "subagent",
+            },
+            pendingBackgroundTasks,
+          } as OrchestrationV2ThreadShell,
+        ],
+      }).rows.map((row) => row.status);
+    expect(status([{ taskId: "evals", kind: "command" }])).toEqual(["running"]);
+    expect(status([])).toEqual(["completed"]);
+  });
+
   it("leaves out a settled delegated child that a settled family read no longer has", () => {
     const archivedId = ThreadId.make("child-archived");
     const keptId = ThreadId.make("child-kept");

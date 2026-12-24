@@ -1,4 +1,4 @@
-import { AgentScope } from "@t3tools/shared/AgentScope";
+import { AgentScope, type DetachedCommand } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -8,6 +8,7 @@ import {
   type OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2PromptSuggestion,
   type OrchestrationV2RestartCancelledBackgroundWork as Work,
   type OrchestrationV2ProviderThread,
@@ -102,9 +103,11 @@ import {
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
+  isAwaitedWork,
   latestStartedRun,
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
+import { NUKO_LOST_WORK_REASONS, nukoLostWorkNotice } from "../nuko/lostWork.ts"; // nuko:
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -194,6 +197,24 @@ export const ProviderSessionReleaseReason = Schema.Literals([
   "server_shutdown",
 ]);
 export type ProviderSessionReleaseReason = typeof ProviderSessionReleaseReason.Type;
+
+/** nuko: a command its shell left running, as an entry of the list a provider reports. */
+const detachedCommandTask = ({
+  pid,
+  command,
+}: DetachedCommand): OrchestrationV2PendingBackgroundTask => ({
+  taskId: `detached:${pid}`,
+  kind: "command",
+  description: command,
+});
+/** nuko: a call still open in a turn that was cut is that turn's loss, not background work. */
+const outlivedItsRun = (
+  item: OrchestrationV2TurnItem,
+  runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "status">>,
+) => {
+  const status = runs.find(({ id }) => id === item.runId)?.status;
+  return status === "completed" || status === "waiting";
+};
 
 // Tool calls that only a live provider process can end.
 const releasedToolCallTypes: ReadonlyArray<OrchestrationV2TurnItem["type"]> = [
@@ -314,6 +335,11 @@ export interface ProviderSessionManagerV2Shape {
     ProviderSessionManagerV2Error
   >;
   readonly isLive: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
+  /**
+   * nuko: whether a live session of this thread runs something its provider does not report: a dev
+   * server, or a command a shell left behind. Closing the session ends either.
+   */
+  readonly hasUnreportedWork: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly close: (
     providerSessionId: ProviderSessionId,
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
@@ -623,6 +649,16 @@ export const layerWithOptions = (
           : portDiscovery.value
               .hasAgentServerForThreads(threadIds)
               .pipe(Effect.catchCause(() => Effect.succeed(false)));
+      const detachedCommandsOf = (threadId: ThreadId) =>
+        agentScope.detachedCommands?.(threadId) ?? Effect.succeed([]); // nuko:
+      const hasUnreportedWorkFor = Effect.fn("ProviderSessionManager.hasUnreportedWorkFor")(
+        function* (threadIds: ReadonlySet<ThreadId>) {
+          for (const threadId of threadIds) {
+            if ((yield* detachedCommandsOf(threadId)).length > 0) return true;
+          }
+          return yield* hasListeningAgentServerFor(threadIds);
+        },
+      ); // nuko:
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
       // Read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
@@ -1461,6 +1497,7 @@ export const layerWithOptions = (
         function* (input: {
           readonly entry: LiveSessionEntry;
           readonly reason: ProviderSessionReleaseReason;
+          readonly detail?: string | undefined;
           readonly detachedThreadId?: ThreadId;
         }) {
           if (
@@ -1478,17 +1515,22 @@ export const layerWithOptions = (
             const sessionThreads = projection.providerThreads.filter(
               (providerThread) => providerThread.providerSessionId === providerSessionId,
             );
+            // nuko: no provider reports these, so they join its list to be named with the rest.
+            const detached = (yield* detachedCommandsOf(threadId)).map(detachedCommandTask);
+            const detachedOwner =
+              sessionThreads.findLast(
+                ({ appThreadId, ownerNodeId }) => appThreadId === threadId && ownerNodeId === null,
+              )?.id ?? null;
             // Read before subscribers fail: a run's consumer may end this work first.
             const openItems =
-              input.reason === "runtime_error" && sessionThreads.length > 0
+              sessionThreads.length > 0
                 ? (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
                     turnItemTypes: lostWorkItemTypes,
                     turnItemStatuses: activeTurnItemStatuses,
                   })).turnItems
                 : [];
             for (const providerThread of sessionThreads) {
-              const noteLostWork =
-                input.reason === "runtime_error" && providerThread.ownerNodeId === null;
+              const noteLostWork = providerThread.ownerNodeId === null; // nuko: however it closed
               released.push({
                 threadId,
                 providerSessionId,
@@ -1498,7 +1540,14 @@ export const layerWithOptions = (
                 taskIds: new Set(
                   (providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
                 ),
-                lostTasks: noteLostWork ? (providerThread.pendingBackgroundTasks ?? []) : [],
+                reason: input.reason,
+                detail: input.detail,
+                lostTasks: noteLostWork
+                  ? [
+                      ...(providerThread.pendingBackgroundTasks ?? []),
+                      ...(providerThread.id === detachedOwner ? detached : []),
+                    ]
+                  : [],
                 lostItems: noteLostWork
                   ? openItems.filter(
                       (item) =>
@@ -1520,6 +1569,48 @@ export const layerWithOptions = (
               }).pipe(Effect.as([])),
             ),
           ),
+      );
+      // nuko: a server stop leaves the list for the next start to read, and no provider lists these.
+      const listDetachedCommands = Effect.fn("ProviderSessionManager.listDetachedCommands")(
+        function* (entry: LiveSessionEntry) {
+          const { providerSessionId } = entry.runtime;
+          for (const threadId of entry.attachedThreadIds) {
+            const commands = yield* detachedCommandsOf(threadId);
+            if (commands.length === 0) continue;
+            const { providerThreads } = yield* projectionStore.getThreadRecords(threadId, [
+              "providerThreads",
+            ]);
+            const providerThread = providerThreads.findLast(
+              (row) =>
+                row.providerSessionId === providerSessionId &&
+                row.appThreadId === threadId &&
+                row.ownerNodeId === null,
+            );
+            if (providerThread === undefined) continue;
+            const now = yield* DateTime.now;
+            yield* eventSink.write({
+              events: [
+                {
+                  id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
+                  type: "provider-thread.updated",
+                  threadId,
+                  driver: providerThread.driver,
+                  providerInstanceId: providerThread.providerInstanceId,
+                  occurredAt: now,
+                  payload: {
+                    ...providerThread,
+                    pendingBackgroundTasks: [
+                      ...(providerThread.pendingBackgroundTasks ?? []),
+                      ...commands.map(detachedCommandTask),
+                    ],
+                    updatedAt: now,
+                  },
+                },
+              ],
+            });
+          }
+        },
+        (effect, entry) => effect.pipe(logReleaseFailure(entry.runtime.providerSessionId)),
       );
       type ReleasedProviderThread = Effect.Success<
         ReturnType<typeof readReleasedProviderThreads>
@@ -1758,25 +1849,38 @@ export const layerWithOptions = (
         function* (
           released: Pick<
             ReleasedProviderThread,
-            "threadId" | "providerSessionId" | "providerThreadId" | "lostTasks" | "lostItems"
+            | "threadId"
+            | "providerSessionId"
+            | "providerThreadId"
+            | "lostTasks"
+            | "lostItems"
+            | "reason"
+            | "detail"
           >,
         ) {
           const { threadId, providerSessionId, lostTasks, lostItems } = released;
           if (lostTasks.length === 0 && lostItems.length === 0) return;
-          const { runs, turnItems } = yield* projectionStore.getThreadRecords(
+          const { thread, runs, turnItems } = yield* projectionStore.getThreadRecords(
             threadId,
             ["runs", "turnItems"],
             { turnItemTypes: lostWorkItemTypes, turnItemStatuses: lostTurnItemStatuses },
           );
           // Either this release or the run's consumer ended it; a late completion means it finished.
           const lostItemIds = new Set(lostItems.map((item) => item.id));
+          // nuko: a command can be in the list and an open item too; the list says if it was awaited.
+          const listed = new Set(lostTasks.flatMap((task) => [task.taskId, task.nativeItemId]));
           const lost = [
             ...lostTasks.map((task) => ({
               providerThreadId: released.providerThreadId,
               work: cancelledRosterTaskWork(task),
             })),
             ...turnItems.flatMap((item) => {
-              const work = lostItemIds.has(item.id) ? cancelledTurnItemWork(item) : undefined;
+              const work =
+                lostItemIds.has(item.id) &&
+                !listed.has(item.nativeItemRef?.nativeId ?? undefined) &&
+                (released.reason === "runtime_error" || outlivedItsRun(item, runs))
+                  ? cancelledTurnItemWork(item)
+                  : undefined;
               const providerThreadId = awaitingProviderThreadId(item, runs);
               return work === undefined || providerThreadId == null
                 ? []
@@ -1795,9 +1899,28 @@ export const layerWithOptions = (
           const now = yield* DateTime.now;
           const events: Array<OrchestrationV2DomainEvent> = [];
           const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
+          const crashed = released.reason === "runtime_error";
           for (const { run, work } of workByRun.values()) {
+            const known = run.restartCancelledBackgroundWork ?? [];
+            const recorded = mergeRestartCancelledBackgroundWork(known, work);
+            // nuko: a retry finds its record already committed, and says nothing twice.
+            if (recorded.length === known.length) continue;
+            const recordedBy = yield* idAllocator.allocate.event({ threadId, providerSessionId });
+            const continues = crashed && work.some(isAwaitedWork);
+            const notice = nukoLostWorkNotice({
+              recordedBy,
+              noticeEventId: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
+              thread,
+              run,
+              work: recorded.slice(known.length),
+              reason: crashed
+                ? NUKO_LOST_WORK_REASONS.providerExit
+                : NUKO_LOST_WORK_REASONS.sessionClosed(released.detail),
+              continues,
+              now,
+            }); // nuko:
             events.push({
-              id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
+              id: recordedBy,
               type: "run.background-work-cancelled",
               threadId,
               runId: run.id,
@@ -1805,12 +1928,12 @@ export const layerWithOptions = (
               occurredAt: now,
               payload: {
                 runId: run.id,
-                restartCancelledBackgroundWork: mergeRestartCancelledBackgroundWork(
-                  run.restartCancelledBackgroundWork ?? [],
-                  work,
-                ),
+                restartCancelledBackgroundWork: recorded,
               },
             });
+            events.push(...notice.events); // nuko:
+            effects.push(...notice.effects); // nuko:
+            if (!continues) continue; // nuko: whoever closed the session did not ask for more work
             effects.push({
               id: `effect:restart-continuation:${run.id}`,
               commandId: CommandId.make(`command:provider-exit-continuation:${run.id}`),
@@ -1822,6 +1945,7 @@ export const layerWithOptions = (
               },
             });
           }
+          if (events.length === 0) return;
           yield* eventSink.writeWithEffects({ events, effects });
         },
       );
@@ -2149,8 +2273,11 @@ export const layerWithOptions = (
                   const releasedProviderThreads = yield* readReleasedProviderThreads({
                     entry,
                     reason: input.reason,
+                    detail: input.detail,
                     ...detachedThread,
                   });
+                  // nuko: the restart that follows reads the thread's list and names everything once.
+                  if (input.reason === "server_shutdown") yield* listDetachedCommands(entry);
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
@@ -2289,14 +2416,14 @@ export const layerWithOptions = (
                 );
           const runtimeProcessBound =
             hasPendingRuntimeWork && probedRuntime.backgroundTasksEndWithProcess === true;
-          // Closing a session stops its agent scope and descendant tracker, which would kill a
-          // dev server the agent started while its thread is still active.
-          const hasListeningAgentServer = runtimeProcessBound
+          // Closing a session stops its agent scope and descendant tracker, which would kill a dev
+          // server or detached command the agent started while its thread is still active.
+          const hasUnreportedWork = runtimeProcessBound
             ? false
-            : yield* hasListeningAgentServerFor(entry.attachedThreadIds);
+            : yield* hasUnreportedWorkFor(entry.attachedThreadIds); // nuko: and detached commands
           const hasPendingWork =
             hasPendingRuntimeWork ||
-            hasListeningAgentServer ||
+            hasUnreportedWork ||
             // Releasing the session drops its background copies, while preparing and once ready.
             (yield* Ref.get(entry.preparingCompactions)) > 0 ||
             (yield* Ref.get(entry.readyCompactions)).size > 0 ||
@@ -2312,7 +2439,7 @@ export const layerWithOptions = (
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
             // Closing the process would kill work that ends with it, so only cap pins it would survive.
-            const processBound = runtimeProcessBound || hasListeningAgentServer;
+            const processBound = runtimeProcessBound || hasUnreportedWork;
             if (processBound || now - pinnedSinceMs < maxIdlePinMs) {
               const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
                 const latestEntry = latest.get(key);
@@ -2334,7 +2461,7 @@ export const layerWithOptions = (
               yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,
-                ...(hasListeningAgentServer ? { listeningAgentServer: true } : {}),
+                ...(hasUnreportedWork ? { unreportedWork: true } : {}),
               });
               return "retry";
             }
@@ -2988,7 +3115,7 @@ export const layerWithOptions = (
               if (
                 hasPendingWork ||
                 (input.archiveOnly !== true &&
-                  (yield* hasListeningAgentServerFor(new Set([input.threadId]))))
+                  (yield* hasUnreportedWorkFor(new Set([input.threadId])))) // nuko:
               ) {
                 return "retry" as const;
               }
@@ -3787,8 +3914,10 @@ export const layerWithOptions = (
                 threadId: nativeEvent.threadId,
                 providerSessionId: entry.runtime.providerSessionId,
                 providerThreadId: nativeEvent.providerThreadId,
-                lostTasks: nativeEvent.tasks,
+                lostTasks: [...nativeEvent.tasks],
                 lostItems: [],
+                reason: "runtime_error",
+                detail: undefined,
               }).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -4155,7 +4284,16 @@ export const layerWithOptions = (
                   (existing.superseded && (yield* Deferred.isDone(existing.superseded))))
               ) {
                 // Pins such as a listening dev server must not keep a new turn on a stale catalog or directory.
+                // nuko: work the agent reports as running does keep the catalog it started on.
+                const { hasPendingBackgroundWork } = existing.runtime;
                 yield* releaseEntry({
+                  ...(workspaceChanged || hasPendingBackgroundWork === undefined
+                    ? {}
+                    : {
+                        keepIf: hasPendingBackgroundWork.pipe(
+                          Effect.catchCause(() => Effect.succeed(false)),
+                        ),
+                      }),
                   providerSessionId: input.providerSessionId,
                   reason: "manual_shutdown",
                   detail: workspaceChanged
@@ -4404,6 +4542,14 @@ export const layerWithOptions = (
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
+        hasUnreportedWork: (threadId) =>
+          Ref.get(sessions).pipe(
+            Effect.flatMap((current) =>
+              [...current.values()].some((entry) => entry.attachedThreadIds.has(threadId))
+                ? hasUnreportedWorkFor(new Set([threadId]))
+                : Effect.succeed(false),
+            ),
+          ), // nuko:
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId, options) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
@@ -4709,6 +4855,20 @@ export const layerWithOptions = (
               return;
             }
             if (detached.supportsMultipleProviderThreads) {
+              // nuko: unloading ends a thread's commands as closing its own process would.
+              const unloaded =
+                handoff !== undefined || detached.exposedRuntime.unloadThread === undefined
+                  ? []
+                  : (yield* readReleasedProviderThreads({
+                      entry: { ...detached, attachedThreadIds: new Set() },
+                      reason: "manual_shutdown",
+                      detail: input.detail,
+                      detachedThreadId: input.threadId,
+                    })).filter(
+                      ({ appThreadId }) =>
+                        appThreadId === null || !detached.attachedThreadIds.has(appThreadId),
+                    );
+              const unloadedAt = yield* DateTime.now;
               yield* unloadUnattachedProviderThreads({
                 providerSessionId: input.providerSessionId,
                 threadId: input.threadId,
@@ -4719,6 +4879,9 @@ export const layerWithOptions = (
                 ),
                 keepWithPendingWork: handoff !== undefined,
               });
+              yield* writeReleasedBackgroundWorkEvents(unloaded, unloadedAt).pipe(
+                logReleaseFailure(input.providerSessionId),
+              ); // nuko:
             }
             yield* scheduleIdleRelease(input.providerSessionId);
           },

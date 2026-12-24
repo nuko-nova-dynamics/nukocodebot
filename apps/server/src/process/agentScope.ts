@@ -675,6 +675,35 @@ export const make = Effect.gen(function* () {
     } satisfies AgentControlGroups;
   });
 
+  // nuko: an exited shell's job is adopted by a process outside the scope, while everything the
+  // agent still runs descends from the agent.
+  const detachedCommands: NonNullable<AgentScopeShape["detachedCommands"]> = Effect.fn(
+    "agentScope.detachedCommands",
+  )(function* (threadId) {
+    const agentPid = scopeByThread.get(threadId)?.pid;
+    if (agentPid === undefined) return [];
+    const own = (yield* controlGroups)?.scopes.find((scope) => scope.threadId === threadId);
+    if (own === undefined) return [];
+    const read = (file: string) =>
+      fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+    const pids = new Set(
+      (yield* read(path.join("/sys/fs/cgroup", own.path, "cgroup.procs")))
+        .split("\n")
+        .flatMap((line) => (line === "" ? [] : [Number(line)])),
+    );
+    const found = yield* Effect.forEach(
+      [...pids].filter((pid) => pid !== agentPid),
+      Effect.fnUntraced(function* (pid) {
+        const stat = yield* read(`/proc/${pid}/stat`);
+        const [state, parent] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        if (parent === undefined || state === "Z" || pids.has(Number(parent))) return [];
+        const command = (yield* read(`/proc/${pid}/cmdline`)).replaceAll("\0", " ").trim();
+        return command === "" ? [] : [{ pid, command }];
+      }),
+    );
+    return found.flat();
+  });
+
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
     (yield* stallWatch).cleared(threadId); // nuko: a new session answers only for its own scope
     if (!scopeByThread.has(threadId)) return;
@@ -744,6 +773,7 @@ export const make = Effect.gen(function* () {
       }),
     kill,
     controlGroups,
+    detachedCommands, // nuko:
     clear,
   } satisfies AgentScopeShape & Required<Pick<AgentScopeShape, "memoryKillReason">>; // nuko:
 });

@@ -1013,6 +1013,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       let finished = false;
       let firstRun = false;
       let pendingRequest: "live" | "message" | null = null;
+      let leftRunning: OrchestrationV2ThreadShell["pendingBackgroundTasks"] = [];
       const parentProjection = () =>
         makeThreadProjection(parentThreadId, {
           subagents: [
@@ -1110,6 +1111,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const completed = yield* service.taskStatus(scope, taskId);
         assert.equal(completed.status, "completed");
         assert.notProperty(completed, "next");
+        leftRunning = [{ taskId: "evals", kind: "command", description: "run evals" }];
+        const reported = yield* service.taskStatus(scope, taskId);
+        assert.equal(reported.status, "running");
+        assert.equal(reported.summary, "done");
+        assert.deepEqual(reported.pendingBackgroundTasks, leftRunning);
+        leftRunning = [];
         const waited = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(waited.status, "completed");
         assert.notProperty(waited, "next");
@@ -1123,7 +1130,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                   Effect.succeed(
                     threadId === parentThreadId ? parentProjection() : childProjection(),
                   ),
-                getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+                getThreadShell: (threadId) =>
+                  Effect.succeed({
+                    ...liveThreadShell(threadId),
+                    pendingBackgroundTasks: leftRunning,
+                  }),
                 getProjectThreadRecords: () => Effect.succeed(childProjection()),
                 waitForThread: () =>
                   Effect.succeed({

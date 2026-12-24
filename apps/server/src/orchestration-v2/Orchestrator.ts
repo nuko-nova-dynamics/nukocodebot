@@ -2412,8 +2412,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     providerThreads: OrchestrationV2ThreadProjection["providerThreads"],
     options?: { readonly includeDetachedCommands?: boolean },
   ) {
+    // nuko: settlement sweeps probe every minute, which must not keep an idle session open.
     const session = yield* providerSessions
-      .get(detaching.id)
+      .get(detaching.id, { touchActivity: false })
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isNone(session)) return false;
     const runtime = session.value;
@@ -2435,6 +2436,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
     }
     return false;
+  });
+
+  const hasUnreportedWork = (threadId: ThreadId) => providerSessions.hasUnreportedWork(threadId); // nuko:
+  /** nuko: the rule idle release follows, for every other close no person asked for. */
+  const threadRunsWork = Effect.fn("Orchestrator.threadRunsWork")(function* (threadId: ThreadId) {
+    const records = yield* projectionStore
+      .getThreadRecords(threadId, ["providerSessions", "providerThreads"])
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    for (const session of records.providerSessions) {
+      if (yield* sessionHasBackgroundWork(session, records.providerThreads)) return true;
+    }
+    return yield* hasUnreportedWork(threadId);
   });
 
   // A delegate can deliver its result while a silent command still runs in the provider.
@@ -6350,12 +6363,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       if (
         origin === "auto-settle" &&
-        (yield* delegateCommandHoldsSettlement(thread, projection).pipe(mapDispatchError(command)))
+        ((yield* delegateCommandHoldsSettlement(thread, projection).pipe(
+          mapDispatchError(command),
+        )) ||
+          (yield* threadRunsWork(command.threadId))) // nuko:
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "The delegate still has a running background command.",
+          cause: "The thread still has running background work.",
         });
       }
 
@@ -19391,7 +19407,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // timer keeps their process pinned.
           if (
             progress.state !== "result_available" ||
-            child.providerThreads.some((thread) => (thread.pendingBackgroundTasks ?? []).length > 0)
+            child.providerThreads.some(
+              (thread) => (thread.pendingBackgroundTasks ?? []).length > 0,
+            ) ||
+            (yield* hasUnreportedWork(childThreadId)) // nuko:
           )
             return;
           const { providerSessions } = yield* projectionStore.getThreadRecords(childThreadId, [

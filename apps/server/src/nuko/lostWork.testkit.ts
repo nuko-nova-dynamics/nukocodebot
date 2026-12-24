@@ -1,0 +1,376 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Command,
+  type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2ProviderSession,
+  type OrchestrationV2ProviderThread,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  ThreadId,
+} from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+
+const driver = ProviderDriverKind.make("claudeAgent");
+const providerInstanceId = ProviderInstanceId.make("claude-lost-work");
+const modelSelection = { instanceId: providerInstanceId, model: "work-model" };
+
+export const leadId = ThreadId.make("thread:lost-work-lead");
+export const NOTICE = "Background work stopped before it finished";
+
+interface LiveTurn {
+  readonly finish: Effect.Effect<void>;
+  readonly runCommands: (commands: ReadonlyArray<string>) => Effect.Effect<void>;
+}
+
+function makeAdapter(capabilities: OrchestrationV2ProviderCapabilities) {
+  const turns = new Map<ThreadId, LiveTurn>();
+  const running = new Map<ThreadId, ReadonlyArray<string>>();
+  const active = new Set<ThreadId>();
+  const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
+    instanceId: providerInstanceId,
+    driver,
+    getCapabilities: () => Effect.succeed(capabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" } as const),
+    openSession: ({ providerSessionId, runtimePolicy, modelSelection: model, threadId }) =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+        const now = yield* DateTime.now;
+        const isRunning = (id: ThreadId) => (running.get(id)?.length ?? 0) > 0;
+        yield* Effect.addFinalizer(() => Effect.sync(() => running.delete(threadId)));
+        const providerSession: OrchestrationV2ProviderSession = {
+          id: providerSessionId,
+          driver,
+          providerInstanceId,
+          status: "ready",
+          cwd: runtimePolicy.cwd ?? "/fallback",
+          model: model.model,
+          capabilities,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        };
+        const turnEvents = (
+          input: ProviderAdapter.ProviderAdapterTurnInput,
+          status: "running" | "completed",
+        ) =>
+          Effect.gen(function* () {
+            const at = yield* DateTime.now;
+            const providerTurnId = ProviderTurnId.make(`provider-turn:${input.attemptId}`);
+            yield* Queue.offer(events, {
+              type: "provider_turn.updated",
+              driver,
+              providerTurn: {
+                id: providerTurnId,
+                providerThreadId: input.providerThread.id,
+                nodeId: input.rootNodeId,
+                runAttemptId: input.attemptId,
+                nativeTurnRef: { driver, nativeId: `native:${providerTurnId}`, strength: "strong" },
+                ordinal: input.providerTurnOrdinal,
+                status,
+                startedAt: at,
+                completedAt: status === "completed" ? at : null,
+              },
+            });
+            if (status === "running") return;
+            yield* Queue.offer(events, {
+              type: "turn.terminal",
+              driver,
+              providerThreadId: input.providerThread.id,
+              providerTurnId,
+              runOrdinal: input.runOrdinal,
+              status,
+              failure: null,
+              threadDisposition: "reusable",
+            });
+          });
+        return {
+          instanceId: providerInstanceId,
+          driver,
+          providerSessionId,
+          providerSession,
+          events: Stream.fromQueue(events),
+          backgroundTasksEndWithProcess: true,
+          hasPendingBackgroundWork: Effect.sync(() => [...running.keys()].some(isRunning)),
+          hasPendingBackgroundWorkForThread: ({ appThreadId }) =>
+            Effect.sync(() => appThreadId !== null && isRunning(appThreadId)),
+          unloadThread: ({ providerThread }) =>
+            Effect.sync(() => {
+              if (providerThread.appThreadId !== null) running.delete(providerThread.appThreadId);
+            }),
+          ensureThread: (threadInput) =>
+            Effect.gen(function* () {
+              const createdAt = yield* DateTime.now;
+              return {
+                id: ProviderThreadId.make(`provider-thread:${threadInput.threadId}`),
+                driver,
+                providerInstanceId,
+                providerSessionId,
+                appThreadId: threadInput.threadId,
+                ownerNodeId: null,
+                nativeThreadRef: {
+                  driver,
+                  nativeId: `native-thread:${threadInput.threadId}`,
+                  strength: "strong",
+                },
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: null,
+                lastRunOrdinal: null,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt,
+                updatedAt: createdAt,
+              } satisfies OrchestrationV2ProviderThread;
+            }),
+          resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+          startTurn: (input) =>
+            Effect.gen(function* () {
+              active.add(input.threadId);
+              turns.set(input.threadId, {
+                finish: Effect.suspend(() => {
+                  active.delete(input.threadId);
+                  return turnEvents(input, "completed");
+                }),
+                runCommands: (commands) =>
+                  Effect.gen(function* () {
+                    running.set(input.threadId, commands);
+                    yield* Queue.offer(events, {
+                      type: "provider_thread.updated",
+                      driver,
+                      ...(active.has(input.threadId) ? {} : { sessionScoped: true as const }),
+                      providerThread: {
+                        ...input.providerThread,
+                        providerSessionId,
+                        firstRunOrdinal: 1,
+                        lastRunOrdinal: input.runOrdinal,
+                        pendingBackgroundTasks: commands.map((description) => ({
+                          taskId: `task:${description}`,
+                          kind: "command" as const,
+                          description,
+                        })),
+                        updatedAt: yield* DateTime.now,
+                      },
+                    });
+                  }),
+              });
+              yield* turnEvents(input, "running");
+            }),
+          steerTurn: () => Effect.void,
+          interruptTurn: () => Effect.void,
+          respondToRuntimeRequest: () => Effect.void,
+          readThreadSnapshot: () => Effect.die("unused readThreadSnapshot"),
+          rollbackThread: () => Effect.die("unused rollbackThread"),
+          forkThread: () => Effect.die("unused forkThread"),
+        };
+      }),
+  };
+  return { adapter, turns };
+}
+
+export const withWorkServer = <A, E>(
+  input: {
+    readonly dbPath: string;
+    readonly restarted: boolean;
+    readonly sharesProcess?: boolean;
+    readonly detached?: ReadonlyMap<ThreadId, string>;
+  },
+  body: (server: Effect.Success<ReturnType<typeof makeServer>>) => Effect.Effect<A, E>,
+) => {
+  const database = SqlitePersistence.layerFromPath(input.dbPath).pipe(
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  const { adapter, turns } = makeAdapter(
+    input.sharesProcess === true ? CodexProviderCapabilities : ClaudeProviderCapabilities,
+  );
+  const layer = Layer.mergeAll(
+    database,
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(database)),
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "nuko-lost-work" },
+      ProviderAdapterRegistry.layerSingle(adapter),
+      {
+        databaseLayer: database,
+        recoverOnStartup: input.restarted,
+        settings: ProviderReplayHarness.enabledInstanceSettings({ driver, modelSelection }),
+      },
+    ),
+  ).pipe(
+    Layer.provide(
+      Layer.effect(
+        AgentScope,
+        Effect.map(AgentScope, (scope) => ({
+          ...scope,
+          detachedCommands: (threadId: string) => {
+            const command = input.detached?.get(ThreadId.make(threadId));
+            return Effect.succeed(command === undefined ? [] : [{ pid: 4242, command }]);
+          },
+        })),
+      ),
+    ),
+  );
+  return makeServer(input.restarted ? "restarted" : "first", turns).pipe(
+    Effect.flatMap(body),
+    Effect.provide(layer),
+    Effect.scoped,
+    Effect.orDie,
+  );
+};
+
+const makeServer = Effect.fn("test.makeWorkServer")(function* (
+  process: string,
+  turns: ReadonlyMap<ThreadId, LiveTurn>,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+  const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const sql = yield* SqlClient.SqlClient;
+  const drain = Effect.gen(function* () {
+    yield* worker.drain();
+    const notices = yield* sql<{ readonly effect_id: string }>`
+      SELECT effect_id FROM orchestration_v2_effect_outbox WHERE effect_type = 'nuko.lost-work'
+    `;
+    yield* Effect.forEach(notices, ({ effect_id }) => outbox.awaitSettled(effect_id));
+  });
+  let commands = 0;
+  const commandId = () => CommandId.make(`command:lost-work:${process}:${(commands += 1)}`);
+  const after = (
+    threadId: ThreadId,
+    event: "run.updated" | "provider-thread.updated",
+    during: Effect.Effect<void>,
+  ) =>
+    Effect.gen(function* () {
+      const afterSequence = yield* eventSink.latestSequence({ threadId });
+      yield* during;
+      yield* eventSink.stream({ threadId, afterSequence }).pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === event &&
+            (stored.event.type !== "run.updated" || stored.event.payload.status === "completed"),
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+    });
+  const dispatch = (command: OrchestrationV2Command) => orchestrator.dispatch(command);
+  return {
+    dispatch,
+    commandId,
+    drain,
+    leaveRunning: (threadId: ThreadId, running: ReadonlyArray<string>) =>
+      after(threadId, "provider-thread.updated", turns.get(threadId)!.runCommands(running)),
+    finishTurn: (threadId: ThreadId) =>
+      after(threadId, "run.updated", turns.get(threadId)!.finish).pipe(
+        Effect.andThen(worker.drain()),
+      ),
+    startLead: Effect.gen(function* () {
+      yield* dispatch({
+        type: "thread.create",
+        commandId: commandId(),
+        threadId: leadId,
+        projectId: ProjectId.make("project:lost-work"),
+        title: "Lead",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* dispatch({
+        type: "message.dispatch",
+        commandId: commandId(),
+        threadId: leadId,
+        messageId: MessageId.make("message:lost-work-lead"),
+        text: "Have a worker run the evals",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+    }),
+    delegate: Effect.gen(function* () {
+      const run = (yield* projections.getThreadProjection(leadId)).runs[0]!;
+      yield* dispatch({
+        type: "delegated_task.request",
+        commandId: commandId(),
+        parentThreadId: leadId,
+        parentRunId: run.id,
+        parentNodeId: run.rootNodeId!,
+        task: "Run the evals",
+        completionWake: "always",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* worker.drain();
+      const [task] = (yield* projections.getThreadProjection(leadId)).subagents;
+      const workerId = task!.childThreadId!;
+      const { providerSessions } = yield* projections.getThreadProjection(workerId);
+      return {
+        taskId: task!.id,
+        workerId,
+        isOpen: sessions.isLive(providerSessions.at(-1)!.id),
+      };
+    }),
+    autoSettle: (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        yield* dispatch({
+          type: "thread.auto-settle",
+          commandId: commandId(),
+          threadId,
+          snapshotAt: (yield* projections.getThread(threadId)).updatedAt,
+        });
+      }).pipe(
+        Effect.as("settled" as const),
+        Effect.catchTags({
+          OrchestratorDispatchError: () => Effect.succeed("kept open" as const),
+        }),
+        Effect.tap(() => worker.drain()),
+      ),
+    told: (threadId: ThreadId) =>
+      projections
+        .getThreadProjection(threadId)
+        .pipe(
+          Effect.map(({ turnItems, messages }) => [
+            ...turnItems.flatMap((item) =>
+              item.type === "system_notice" && item.title === NOTICE ? [item.message] : [],
+            ),
+            ...messages.flatMap((message) =>
+              message.notification?.summary === NOTICE ? [message.text] : [],
+            ),
+          ]),
+        ),
+  };
+});

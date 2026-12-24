@@ -133,7 +133,9 @@ const withFakeSystemd = <A, E>(
             if (path === "/proc/meminfo") {
               return `MemTotal:       16384 kB\nSwapTotal:      ${memory.swapKb} kB\n`;
             }
-            const target = path.replace("/sys/fs/cgroup", cgroupRoot);
+            const target = path
+              .replace("/sys/fs/cgroup", cgroupRoot)
+              .replace(/^\/proc\/(?=\d)/, `${cgroupRoot}/proc/`);
             return NodeFS.existsSync(target) ? NodeFS.readFileSync(target, "utf8") : "";
           }),
         readDirectory: (path, options) =>
@@ -296,6 +298,59 @@ describe("AgentScope service", () => {
           ).toEqual([]);
         }),
       ),
+  );
+
+  it.effect("lists the commands exited shells left running, not what the agent still runs", () =>
+    withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>
+      Effect.gen(function* () {
+        const [agent, child, detached, childOfDetached, outside] = [100, 101, 102, 103, 1];
+        const unit = unitOf(
+          yield* scope.wrap({ command: "agent", args: [], name: "claude", threadId: "worker" }),
+        );
+        yield* scope.hold(unit, agent);
+        units.set("app-t3code-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/agents",
+        });
+        const controlGroup = NodePath.join(cgroupRoot, "agents", ownedAgentSlice(stateDir), unit);
+        NodeFS.mkdirSync(controlGroup, { recursive: true });
+        const runs = (processes: ReadonlyArray<readonly [number, number, string]>) => {
+          NodeFS.writeFileSync(
+            NodePath.join(controlGroup, "cgroup.procs"),
+            processes.map(([pid]) => `${pid}\n`).join(""),
+          );
+          for (const [pid, parent, command] of processes) {
+            const directory = NodePath.join(cgroupRoot, "proc", String(pid));
+            NodeFS.mkdirSync(directory, { recursive: true });
+            NodeFS.writeFileSync(
+              NodePath.join(directory, "stat"),
+              `${pid} (a (odd) name) S ${parent} ${pid} ${pid} 0`,
+            );
+            NodeFS.writeFileSync(
+              NodePath.join(directory, "cmdline"),
+              `${command.split(" ").join("\0")}\0`,
+            );
+          }
+        };
+        const own = [
+          [agent, outside, "claude"],
+          [child, agent, "node mcp-server.js"],
+        ] as const;
+        runs([
+          ...own,
+          [detached, outside, "bash eval-run.sh"],
+          [childOfDetached, detached, "python3 eval.py"],
+        ]);
+        expect(yield* scope.detachedCommands!("worker")).toEqual([
+          { pid: detached, command: "bash eval-run.sh" },
+        ]);
+        expect(yield* scope.detachedCommands!("another thread")).toEqual([]);
+
+        runs(own);
+        expect(yield* scope.detachedCommands!("worker")).toEqual([]);
+      }),
+    ),
   );
 
   it.effect("labels a continuing scope only for the agent's own OOM kill", () =>
