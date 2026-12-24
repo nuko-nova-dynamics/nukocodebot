@@ -686,7 +686,9 @@ function ThreadDetailBody(
   const openAtLastUserMessage = AsyncResult.isSuccess(preferences)
     ? preferences.value.openThreadsAtLastUserMessage === true
     : false;
-  const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
+  const { count: queuedCount, fromBots: queuedFromBots } = useThreadQueuedCount(
+    props.selectedThreadDetailRef,
+  ); // nuko:
   const hasSubagents = useThreadHasSubagents(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
   const agentsSegment = hasSubagents ? resolveSubagentPillSegment(turnSubagents, messages) : null;
@@ -2197,6 +2199,7 @@ function ThreadDetailBody(
                       });
                     }}
                     queuedCount={queuedCount}
+                    queuedFromBots={queuedFromBots} // nuko:
                     onOpenQueue={() => {
                       Keyboard.dismiss();
                       navigation.navigate("ThreadQueue", {
