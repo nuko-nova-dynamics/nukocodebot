@@ -158,27 +158,54 @@ export const linkedTurnEnds = (bot: ThreadId, there: string, thread = linkedBot(
     ),
   );
 
-export const postsToGroup = (bot: ThreadId, to: ThreadId, message: string): Steps =>
+const postToGroup = Effect.fn("OwnerChat.postToGroup")(
+  function* (
+    bot: ThreadId,
+    to: ThreadId,
+    message: string,
+    mode: SendMode,
+    conversationId: string | undefined,
+  ) {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    return yield* service.sendToThread(
+      scope,
+      { threadId: to, message, mode },
+      {
+        nukoBotGroup: {
+          ...(conversationId === undefined ? {} : { conversationId }),
+          groupId: "group:opening",
+          groupName: "Opening",
+          hop: 0,
+          recentSpeakers: [],
+          sender: { threadId: bot, name: bot },
+          members: [bot, to].map((threadId) => ({ threadId, name: threadId })),
+        },
+      },
+    );
+  },
+  (effect, bot) => effect.pipe(asBot(bot), Effect.provide(layerMcpService)),
+);
+
+export const postsToGroup = (
+  bot: ThreadId,
+  to: ThreadId,
+  message: string,
+  mode: SendMode = QUEUE,
+  conversationId?: string,
+): Steps =>
   Story.perform(
     `${bot} posts to a group with ${to}: ${message}`,
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      yield* service.sendToThread(
-        scope,
-        { threadId: to, message, mode: QUEUE },
-        {
-          nukoBotGroup: {
-            groupId: "group:opening",
-            groupName: "Opening",
-            hop: 0,
-            recentSpeakers: [],
-            sender: { threadId: bot, name: bot },
-            members: [bot, to].map((threadId) => ({ threadId, name: threadId })),
-          },
-        },
-      );
-    }).pipe(asBot(bot), Effect.provide(layerMcpService)),
+    postToGroup(bot, to, message, mode, conversationId),
+  );
+
+export const assertGroupPostRefused = (bot: ThreadId, to: ThreadId, why: RegExp): Steps =>
+  Story.perform(
+    `${bot} cannot post to a group with ${to}`,
+    postToGroup(bot, to, "Who is in?", SEND_NOW, undefined).pipe(
+      Effect.flip,
+      Effect.map((error) => assert.match(error.message, why)),
+    ),
   );
 
 export const messagesBot = (
@@ -190,6 +217,38 @@ export const messagesBot = (
   Story.advance("1 second"),
   Story.perform(`${bot} messages ${to}: ${message}`, sendToBot(bot, to, message, mode)),
 ];
+
+export const assertSent = (
+  bot: ThreadId,
+  to: ThreadId,
+  message: string,
+  mode: SendMode,
+  expected: { readonly delivery: string; readonly happened: RegExp },
+): Steps =>
+  Story.perform(
+    `${bot} sends ${to}: ${message}`,
+    sendToBot(bot, to, message, mode).pipe(
+      Effect.map((sent) => {
+        assert.strictEqual(sent.delivery, expected.delivery);
+        assert.match(sent.happened ?? "", expected.happened);
+      }),
+    ),
+  );
+
+export const assertNotSent = (
+  bot: ThreadId,
+  to: ThreadId,
+  message: string,
+  mode: SendMode,
+  why: RegExp,
+): Steps =>
+  Story.perform(
+    `${bot} cannot send ${to}: ${message}`,
+    sendToBot(bot, to, message, mode).pipe(
+      Effect.flip,
+      Effect.map((error) => assert.match((error as { readonly message: string }).message, why)),
+    ),
+  );
 
 export const createsBots = (...bots: ReadonlyArray<ThreadId>): ReadonlyArray<Steps> =>
   bots.map((bot) => Story.when(Thread.create(bot, { title: bot, bot: true })));

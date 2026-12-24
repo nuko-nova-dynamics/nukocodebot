@@ -224,6 +224,13 @@ export const turnStarts = (
   ];
 };
 
+/** The running turn takes the message sent into it. nuko: */
+export const steerTaken = (threadId: ThreadId): ReadonlyArray<Step> => [
+  call(anyProvider.steerTurn, { threadId }),
+  succeed(anyProvider.steerTurn),
+  emit(ProviderEvents.steerUpdated(threadId, { status: "completed" })),
+];
+
 /** `turnStarts` for the turn that matches `text`; turns queued before it end without a word. */
 export const turnReached = (threadId: ThreadId, text: RegExp): Step => ({
   // nuko:

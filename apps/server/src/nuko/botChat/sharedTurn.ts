@@ -57,18 +57,49 @@ export const nukoContinues = (run: OrchestrationV2Run) =>
 export const nukoIsSameTurn = (earlier: OrchestrationV2Run, later: OrchestrationV2Run) =>
   runOutcome(earlier) !== "completed" || later.backgroundContinuationOfRunId === earlier.id;
 
+export const nukoTurnRunIds = (
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  last: OrchestrationV2Run,
+): ReadonlyArray<RunId> => {
+  const runIds = [last.id];
+  for (let run = last; ;) {
+    const earlier = runs.find(({ id }) => id === nukoContinues(run));
+    if (earlier === undefined || runIds.includes(earlier.id) || !nukoIsSameTurn(earlier, run))
+      return runIds;
+    runIds.push(earlier.id);
+    run = earlier;
+  }
+};
+
+export const nukoAnswersThisTurn = (
+  selfId: ThreadId,
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "createdBy" | "creationSource" | "nukoAskingRuns"
+  >,
+  runIds: { readonly has: (runId: RunId) => boolean },
+) =>
+  message.createdBy === "agent" &&
+  message.creationSource === "server" &&
+  (message.nukoAskingRuns ?? []).length > 0 &&
+  message.nukoAskingRuns!.every(
+    (asking) => asking.botThreadId === selfId && runIds.has(asking.originRunId),
+  );
+
 const SOMEONE_ELSE = "";
 
-type Written = Parameters<typeof nukoIsHandoff>[1];
+type Written = Parameters<typeof nukoIsHandoff>[1] &
+  Pick<OrchestrationV2ConversationMessage, "nukoAskingRuns"> & { readonly runId?: RunId | null };
 
 export const nukoIsSharedTurn = (
   selfId: ThreadId,
   messages: ReadonlyArray<Written>,
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
 ) => {
+  const runIds = new Set(messages.flatMap(({ runId }) => (runId == null ? [] : [runId])));
   const writers = new Set(
     messages.flatMap((message) =>
-      message.role !== "user"
+      message.role !== "user" || nukoAnswersThisTurn(selfId, message, runIds)
         ? []
         : [nukoIsHandoff(selfId, message) ? nukoAskerOf(message).key : SOMEONE_ELSE],
     ),
@@ -94,14 +125,7 @@ export const nukoAnswerByField = Effect.fnUntraced(function* <E>(input: {
   const { self, runs, target } = input;
   const joining = { ...input.joining, role: "user" as const };
   if (!nukoIsBot(self) || !nukoIsHandoff(self.id, joining)) return {};
-  const runIds = [target.id];
-  for (let run = target; ;) {
-    const earlier = runs.find(({ id }) => id === nukoContinues(run));
-    if (earlier === undefined || runIds.includes(earlier.id) || !nukoIsSameTurn(earlier, run))
-      break;
-    runIds.push(earlier.id);
-    run = earlier;
-  }
+  const runIds = nukoTurnRunIds(runs, target);
   const { messages, turnItems } = yield* input.readTurn(runIds);
   const prompts = new Set(
     runs.flatMap((run) =>

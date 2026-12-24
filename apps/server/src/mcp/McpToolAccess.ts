@@ -27,6 +27,7 @@ import {
 import { nukoBotThreadReadParams } from "../nuko/botThreadRead.ts"; // nuko:
 import { nukoGuardAlreadyHandledLaunch } from "../nuko/alreadyHandled/hooks.ts"; // nuko:
 import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
+import { nukoSendChoice, nukoSteerOrStart } from "../nuko/sendChoice.ts"; // nuko:
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -552,6 +553,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
+        if (name === "t3_thread_send")
+          yield* nukoSendChoice(scope, (params as { readonly mode?: "auto" }).mode); // nuko:
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         const launchReplayKey =
           name === "t3_thread_launch" &&
@@ -610,18 +613,23 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
                 ),
               )
             : params;
-        const result = yield* forwarding.value
-          .call(scope, tool, target, {
-            ...forwardedParams,
-            environmentId,
-          })
-          .pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                if (launchReplayKey !== undefined) rememberForwardedLaunch(launchReplayKey);
-              }),
-            ),
-          );
+        const { mode } = params as { readonly mode?: string };
+        // nuko: an older machine refuses a steer to an idle thread, so that one is queued.
+        const result = yield* nukoSteerOrStart(
+          name === "t3_thread_send" ? mode : undefined,
+          (sendMode) =>
+            forwarding.value.call(scope, tool, target, {
+              ...forwardedParams,
+              ...(sendMode === undefined ? {} : { mode: sendMode }),
+              environmentId,
+            }),
+        ).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (launchReplayKey !== undefined) rememberForwardedLaunch(launchReplayKey);
+            }),
+          ),
+        );
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
   }

@@ -369,6 +369,7 @@ describe("orchestrator MCP toolkit", () => {
         const runningFollowupCall = yield* invoke("t3_thread_send", {
           threadId: localChild(delegated.childThreadId),
           message: cancellationPrompt,
+          mode: "steer",
           clientRequestId: "delegated-child-replay-running-1",
         });
         const runningFollowup = yield* decodeThreadSendResult(

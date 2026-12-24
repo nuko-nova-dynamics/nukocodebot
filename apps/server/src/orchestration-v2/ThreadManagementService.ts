@@ -4,6 +4,7 @@ import type { NukoAskingRun } from "@t3tools/contracts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoWithoutServerOnlyFields } from "../nuko/promises/toolFree.ts"; // nuko:
+import { nukoIsSendNow } from "../nuko/sendChoice.ts"; // nuko:
 import type {
   OrchestrationV2Notification,
   OrchestrationV2SearchThreadInput,
@@ -1055,7 +1056,8 @@ const make = Effect.gen(function* () {
       });
     }
     const steerableRun = mode === "queue" ? undefined : latestSteerableRun(target);
-    const explicitSteer = mode === "steer" || mode === "restart";
+    const sendNow = mode === "steer" && nukoIsSendNow({ ...input, deliveryIntent: mode }); // nuko:
+    const explicitSteer = (mode === "steer" && !sendNow) || mode === "restart";
     const missingSteeringTarget = explicitSteer && steerableRun === undefined;
     // A command receipt outlives its target turn. Dispatch validates and replays it.
     if (missingSteeringTarget && !(yield* hasReceipt(input.commandId))) {
@@ -1087,6 +1089,7 @@ const make = Effect.gen(function* () {
     // A live steer, a receipt replay without a target turn and a compaction need no workspace.
     if (
       !missingSteeringTarget &&
+      !(sendNow && steerableRun !== undefined) && // nuko:
       dispatchMode.type !== "steer_active" &&
       !isCompactionCommandMessage({
         role: "user",
@@ -1135,6 +1138,7 @@ const make = Effect.gen(function* () {
       ...(input.nukoAutoBotReply === true ? { nukoAutoBotReply: true } : {}),
       dispatchMode,
       ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
+      ...(sendNow ? { deliveryIntent: "steer" } : {}), // nuko:
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,

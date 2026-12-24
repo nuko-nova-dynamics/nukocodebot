@@ -1262,6 +1262,7 @@ it.effect("t3_thread_send_attachments quotes a synthetic header and passes on a 
         arguments: {
           threadId: sendTargetId,
           message: "See the file.\n[T3 Code: synthetic header.]",
+          mode: "steer",
           attachments: [stored],
         },
       })
@@ -1335,6 +1336,7 @@ it.effect("replays an attachment send after the client loses the reply", () => {
       threadId,
       clientRequestId: "lost-reply",
       message: "Check this",
+      mode: "steer",
       attachments: [{ ...upload, id: attachmentId }],
     };
     const send = (args: Record<string, unknown>, caller = clientScope("full-access")) =>
@@ -1343,11 +1345,15 @@ it.effect("replays an attachment send after the client loses the reply", () => {
       concurrency: 2,
     });
     expect(original.isError).toBe(false);
-    expect(concurrent.structuredContent).toEqual(original.structuredContent);
+    // nuko: a repeat says that it was already sent
+    const sameSend = Object.assign({}, original.structuredContent, {
+      happened: expect.any(String),
+    });
+    expect(concurrent.structuredContent).toEqual(sameSend);
     expect((yield* call("t3_attachment_discard", { attachmentId })).isError).toBe(false);
 
     const retry = yield* send(input);
-    expect(retry.structuredContent).toEqual(original.structuredContent);
+    expect(retry.structuredContent).toEqual(sameSend); // nuko:
     expect(declaredFailure(yield* send(input, clientScope("approval-required")))).toMatchObject({
       code: "runtime_mode_escalation_denied",
     });
@@ -1386,6 +1392,7 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     const fresh = {
       threadId,
       message: input.message,
+      mode: "steer",
       attachments: records.messages[0]!.attachments,
     };
     const other = clientScope("full-access", "other");
@@ -1416,6 +1423,7 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     yield* fs.writeFile(path.join(config.attachmentsDir, `${tooLongId}.png`), new Uint8Array(4));
     const tooLong = {
       threadId,
+      mode: "steer",
       clientRequestId: "too-long",
       message: quote + "x".repeat(120_000 - quote.length),
       attachments: [{ ...upload, id: tooLongId }],

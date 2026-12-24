@@ -45,6 +45,12 @@ import {
 import { findBot, sendHere } from "./botMessage.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
+import {
+  NUKO_ALREADY_SENT,
+  NUKO_OLDER_MACHINE,
+  NUKO_ONLY_RECORDED,
+  nukoSendChoice,
+} from "./sendChoice.ts";
 
 const GroupMemberTarget = Schema.Struct({
   bot: TrimmedNonEmptyString.annotate({
@@ -58,6 +64,7 @@ const DeliveredMember = Schema.Struct({
   threadId: ThreadId,
   environmentId: EnvironmentId,
   delivery: Schema.Literals(["woken", "recorded"]),
+  happened: Schema.optional(Schema.String),
 });
 
 const FailedMember = Schema.Struct({
@@ -94,7 +101,10 @@ export const NukoBotGroupMessage = Tool.make("t3_bot_group_message", {
         "Other member Bots (required when starting a new group; optional when replying into a group that woke this turn).",
     }),
     message: SendFields.message,
-    mode: Schema.optional(Schema.Literals(["auto", "queue"])),
+    mode: Schema.optional(Schema.Literals(["auto", "queue", "steer"])).annotate({
+      description:
+        "`steer` sends it now: idle members start a turn with it, and a turn this group opened reads it at its next tool call. `queue` gives it a turn of its own after a member's current one.",
+    }),
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
       description:
         "Post only if this messageId is still the latest message in the group chat; otherwise nothing is posted and the call fails with code 'newer_message' showing the newer message(s). Leave it out of ordinary replies.",
@@ -157,6 +167,7 @@ export const NukoPeerGroupDeliver = Tool.make("t3_peer_group_deliver", {
   }),
   success: Schema.Struct({
     delivered: Schema.Literal(true),
+    happened: Schema.optional(Schema.String),
   }),
 })
   .annotate(Tool.Title, "Deliver Bot group message")
@@ -629,20 +640,20 @@ const deliverFromLinkedPeer = Effect.fn("Nuko.deliverGroupFromLinkedPeer")(funct
   };
   // Deduplicate retries that flipped from passive record to wake under the same deliveryId.
   if (yield* hasGroupDeliveryHere(input.threadId, input.deliveryId)) {
-    return { delivered: true as const };
+    return { delivered: true as const, happened: NUKO_ALREADY_SENT };
   }
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-  yield* service.sendToThread(
+  const { happened } = yield* service.sendToThread(
     scope,
     {
       threadId: input.threadId,
       message: input.text,
-      mode: input.mode ?? "auto",
+      mode: input.mode === "queue" ? "queue" : "steer",
       clientRequestId: `grp:${input.deliveryId}`,
     },
     { nukoBotGroup: meta },
   );
-  return { delivered: true as const };
+  return { delivered: true as const, ...(happened === undefined ? {} : { happened }) };
 });
 
 export const commitGroupCasFromLinkedPeer = Effect.fn("Nuko.commitGroupCasFromLinkedPeer")(
@@ -707,6 +718,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
   if (callerThread === undefined || callerThread.bot !== true || callerThread.subagent === true) {
     return yield* failure("capability_denied", "Only a Bot can post to a Bot group chat.");
   }
+  const choice = yield* nukoSendChoice(scope, input.mode);
   const threads = yield* Threads.ThreadManagementService;
   const callerShell = yield* threads
     .getThreadShell(callerThread.threadId)
@@ -1006,7 +1018,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
             } = payload;
             return forwarding.value.call(scope, NukoPeerGroupDeliver, remoteEnv, legacyPayload);
           }),
-          Effect.asVoid,
+          Effect.map(({ happened }) => happened),
         );
 
   const delivered: Array<typeof DeliveredMember.Type> = [];
@@ -1023,17 +1035,17 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         ? hasGroupDeliveryHere(member.threadId, deliveryId).pipe(
             Effect.flatMap((alreadyStored) =>
               alreadyStored
-                ? Effect.void
+                ? Effect.succeed(NUKO_ALREADY_SENT)
                 : sendHere(
                     scope,
                     member.threadId,
                     {
                       message: preparedMessage,
-                      mode: input.mode,
+                      mode: choice,
                       clientRequestId: `grp:${deliveryId}`,
                     },
                     { markHandoff: false, nukoBotGroup: { ...groupMeta, deliveryId } },
-                  ).pipe(Effect.asVoid),
+                  ).pipe(Effect.map(({ sent }) => sent.happened)),
             ),
           )
         : deliverToLinkedPeer(remoteEnv, {
@@ -1049,7 +1061,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
             recentSpeakers: [...decision.recentSpeakers],
             members: allMembers,
             text: preparedMessage,
-            mode: input.mode ?? "auto",
+            mode: choice === "steer" ? "auto" : "queue",
           });
 
     const outcome = yield* sendEffect.pipe(Effect.result);
@@ -1059,6 +1071,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         threadId: member.threadId,
         environmentId: memberEnv,
         delivery: "woken",
+        happened: outcome.success ?? NUKO_OLDER_MACHINE,
       });
     } else {
       if (!isDefinitiveDeliveryFailure(outcome.failure)) {
@@ -1114,6 +1127,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         threadId: member.threadId,
         environmentId: memberEnv,
         delivery: "recorded",
+        happened: NUKO_ONLY_RECORDED,
       });
     } else {
       if (!isDefinitiveDeliveryFailure(outcome.failure)) {
