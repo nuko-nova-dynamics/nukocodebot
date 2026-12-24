@@ -526,14 +526,10 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
       );
       yield* joins(bot, wake, "owner", 10);
       const retry = yield* usageLimitRetryOf(bot, wake, [
-        { reply: "Comparing the fees now." },
-        { command: "fees" },
         { reply: "The fees match." },
+        { command: "save the fees" },
       ]);
-      assert.deepEqual((yield* shownFor(bot, retry)).notified, [
-        "Comparing the fees now.",
-        "The fees match.",
-      ]);
+      assert.deepEqual((yield* shownFor(bot, retry)).notified, ["The fees match."]);
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const window = (yield* store.getThreadSnapshotWindow(bot, { rowLimit: 200 })).projection;
       assert.notInclude(window.nukoFinalAnswerOnlyRunIds ?? [], retry);

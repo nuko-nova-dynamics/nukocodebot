@@ -1,5 +1,6 @@
 import {
   botReplyNotificationOwner,
+  isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
@@ -143,7 +144,6 @@ const NUKO_TOOL_CALL_TYPES = [
   "file_search",
   "web_search",
   "subagent",
-  "todo_list",
 ] as const;
 
 const isSyncQuestionAnswerItem = (
@@ -153,15 +153,17 @@ const isSyncQuestionAnswerItem = (
   item.questionAnswer !== undefined &&
   item.responseMode !== "message";
 
-const isOwnerInputItem = (item: OrchestrationV2TurnItem): boolean =>
+const isWrittenByOwner = (
+  item: OrchestrationV2TurnItem,
+  counts: typeof isBotChatMessage = isBotChatMessage,
+): boolean =>
   (item.type === "user_message" &&
     item.status === "completed" &&
-    isBotChatReplyInput({
-      ...item,
-      id: item.messageId,
-      createdBy: item.createdBy ?? "user",
-    })) ||
-  isSyncQuestionAnswerItem(item) ||
+    counts({ ...item, id: item.messageId, createdBy: item.createdBy ?? "user" })) ||
+  isSyncQuestionAnswerItem(item);
+
+const isOwnerInputItem = (item: OrchestrationV2TurnItem): boolean =>
+  isWrittenByOwner(item, isBotChatReplyInput) ||
   (item.type === "notification" && botReplyNotificationOwner(item.id) === "human");
 
 export interface NukoRunShown {
@@ -173,10 +175,9 @@ export interface NukoRunShown {
 const plainText = (text: string) => text.replace(/\s+/gu, " ").trim();
 
 /**
- * The run's replies its chat with the owner shows, in the turn's own order: finished, not commentary,
- * and not a repeat of what it already sent him with `send_to_user`. Text from before he came in stays
- * private. When only the answer shows, or his joining input is not among these items, that is the
- * last settled answer.
+ * The run's replies its chat with the owner shows, by the same rule as `nukoExtractPeerChat`. Text
+ * from before he came in stays private. When only the answer shows, or his joining input is not
+ * among these items, that is the last settled answer.
  */
 function nukoRunHumanRepliesFromTurnItems(
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
@@ -196,21 +197,40 @@ function nukoRunHumanRepliesFromTurnItems(
   const labelled = items.some(
     (item) => item.type === "assistant_message" && item.phase !== undefined,
   );
-  const sent = new Set<string>();
-  const shown: ShownText[] = [];
+  const sentSinceHeWrote = new Set<string>();
+  const texts: ShownText[] = [];
+  const answered = new Set<ShownText | undefined>();
   let finalAnswer: ShownText | undefined;
-  let lastText: ShownText | undefined;
-  let workFollowsLastText = false;
-  let labelledFinalAnswer = false;
+  let answer: ShownText | undefined;
+  let answerIsCommentary = false;
+  let answerBeforeJoin: ShownText | undefined;
+  let labelledAnswer: ShownText | undefined;
+  let textWithoutWorkAfter: ShownText | undefined;
   for (const [index, item] of items.entries()) {
-    if (index === joinedAt) finalAnswerOnly = false;
-    if (item.type === "dynamic_tool" && item.status === "completed") {
-      const text = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
-      if (text !== undefined) sent.add(plainText(text));
+    const inputForOwner = index === joinedAt || isOwnerInputItem(item);
+    if (inputForOwner || item.type === "user_message") {
+      answered.add(textWithoutWorkAfter).add(labelledAnswer);
+      textWithoutWorkAfter = undefined;
     }
+    if (index === joinedAt) {
+      finalAnswerOnly = false;
+      answer = answerBeforeJoin = finalAnswer;
+      answerIsCommentary = false;
+    }
+    if (inputForOwner) labelledAnswer = undefined;
+    if (isWrittenByOwner(item)) sentSinceHeWrote.clear();
     if ((NUKO_TOOL_CALL_TYPES as ReadonlyArray<string>).includes(item.type)) {
-      workFollowsLastText = true;
+      const text =
+        item.type === "dynamic_tool" && item.status === "completed"
+          ? sentMessageFromToolItem({ toolName: item.toolName, output: item.output })
+          : undefined;
+      if (text !== undefined) sentSinceHeWrote.add(plainText(text));
+      textWithoutWorkAfter = undefined;
       if (finalAnswerOnly && !labelled) finalAnswer = undefined;
+      if (sentSinceHeWrote.size > 0 && answerIsCommentary) {
+        answer = answerBeforeJoin;
+        answerIsCommentary = false;
+      }
     }
     if (item.type !== "assistant_message" || !isFinishedText(item)) continue;
     // A run he joined keeps its own text from before that to itself.
@@ -219,31 +239,27 @@ function nukoRunHumanRepliesFromTurnItems(
       item.textOmitted === true
         ? (options.messageTextById?.get(item.messageId) ?? item.text)
         : item.text;
-    if (text.trim() === "" || sent.has(plainText(text))) continue;
+    if (text.trim() === "" || sentSinceHeWrote.has(plainText(text))) continue;
     const reply = {
       id: item.messageId,
       text,
       at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
     };
-    if (item.phase === "final_answer") labelledFinalAnswer = true;
+    texts.push(reply);
     if (finalAnswerOnly) {
       if (!labelled || item.phase === "final_answer") finalAnswer = reply;
       continue;
     }
-    lastText = reply;
-    workFollowsLastText = false;
-    const answers =
-      item.phase === "final_answer" || (item.phase === undefined && !labelledFinalAnswer);
-    if (!answers) continue;
-    shown.push(reply);
-    finalAnswer = undefined;
+    if (item.phase === "final_answer") labelledAnswer = reply;
+    textWithoutWorkAfter =
+      item.phase === undefined || item.phase === "final_answer" ? reply : undefined;
+    if (labelledAnswer !== undefined && labelledAnswer !== reply) continue;
+    answer = reply;
+    answerIsCommentary = item.phase === "commentary";
   }
-  if (finalAnswer !== undefined) shown.push(finalAnswer);
-  if (finalAnswerOnly || labelledFinalAnswer || lastText === undefined) return shown;
-  const lastTextIsProgress = sent.size > 0 && workFollowsLastText;
-  if (lastTextIsProgress) return [];
-  if (options.completed && shown.at(-1) !== lastText) shown.push(lastText);
-  return shown;
+  if (finalAnswerOnly) answer = finalAnswer;
+  else if (answerIsCommentary && !options.completed) answer = undefined;
+  return texts.filter((text) => text === answer || answered.has(text));
 }
 
 /**
