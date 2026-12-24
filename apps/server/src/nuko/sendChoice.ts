@@ -115,15 +115,18 @@ export const nukoWithEarlierTurns = Effect.fnUntraced(function* <
     for (const message of turn.messages) messages.set(message.id, message);
     return runs.get(runId);
   });
-  for (let run: OrchestrationV2Run | undefined = running; run !== undefined;) {
-    const earlierId = nukoContinues(run);
-    if (earlierId === undefined || wasRead.has(earlierId)) break;
-    const earlier: OrchestrationV2Run | undefined = yield* readTurn(earlierId);
-    run = earlier !== undefined && nukoIsSameTurn(earlier, run) ? earlier : undefined;
-  }
+  const readBack = Effect.fnUntraced(function* (from: OrchestrationV2Run | undefined) {
+    for (let run = from; run !== undefined;) {
+      const earlierId = nukoContinues(run);
+      if (earlierId === undefined || wasRead.has(earlierId)) return;
+      const earlier: OrchestrationV2Run | undefined = yield* readTurn(earlierId);
+      run = earlier !== undefined && nukoIsSameTurn(earlier, run) ? earlier : undefined;
+    }
+  });
+  yield* readBack(running);
   for (const { botThreadId, originRunId } of command.nukoAskingRuns ?? [])
     if (botThreadId === projection.thread.id && !wasRead.has(originRunId))
-      yield* readTurn(originRunId);
+      yield* readBack(yield* readTurn(originRunId));
   return { ...projection, runs: [...runs.values()], messages: [...messages.values()] };
 });
 
@@ -180,7 +183,12 @@ export const nukoSendNowRefusal = (
   const self = projection.thread.id;
   const turn = new Set(nukoTurnRunIds(projection.runs, target));
   if (nukoAnswersThisTurn(self, command, turn)) return undefined;
-  const origins = new Set((command.nukoAskingRuns ?? []).map((asking) => asking.originRunId));
+  const origins = new Set(
+    (command.nukoAskingRuns ?? []).flatMap(({ originRunId }) => {
+      const asked = projection.runs.find((run) => run.id === originRunId);
+      return asked === undefined ? [originRunId] : nukoTurnRunIds(projection.runs, asked);
+    }),
+  );
   const botWaits = projection.runs.some(
     (run) =>
       (turn.has(run.id) || origins.has(run.id)) &&

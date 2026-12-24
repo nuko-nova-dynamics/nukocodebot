@@ -326,6 +326,50 @@ describe("a message sent now", () => {
       assert.isFalse(turnItems.some((item) => item.type === "run_interrupt_request"));
     });
 
+  const assertOwnersModelStays = () =>
+    Story.projection(worker, ({ thread, runs }) => {
+      assert.strictEqual(thread.modelSelection.model, ownersModel);
+      assert.notStrictEqual(runs[0]?.modelSelection.model, ownersModel);
+    });
+
+  it.effect("#276 runs next on the model the owner picked when the agent declines it", () =>
+    story(
+      "declined",
+      Story.runningTurn(worker, "Build the menu"),
+      ownerPicksAModel(worker),
+      Story.when(Thread.send(worker, "And the footer", byAgent)),
+      Story.call(Provider.steerTurn, { threadId: worker, model: null }),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+      Story.emit(Provider.turnCompleted(worker)),
+      Story.call(Provider.startTurn, {
+        threadId: worker,
+        text: /And the footer/,
+        model: ownersModel,
+      }),
+      assertOwnersModelStays(),
+    ),
+  );
+
+  it.effect("#276 joins without a model when the owner sends a waiting one now", () =>
+    story(
+      "owner-sends-it-now",
+      Story.runningTurn(worker, "Build the menu"),
+      Story.when(
+        Thread.queue(worker, "And the footer", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: sender,
+        }),
+      ),
+      ownerPicksAModel(worker),
+      Story.when(Thread.promoteQueued(worker)),
+      Story.call(Provider.steerTurn, { threadId: worker, model: null }),
+      Story.succeed(Provider.steerTurn),
+      assertTurnGoesOn("cancelled"),
+      assertOwnersModelStays(),
+    ),
+  );
+
   it.effect("#276 never stops the turn, not even with a new goal", () =>
     story(
       "goal",
@@ -579,6 +623,29 @@ describe("an answer that a Bot's turn sends by itself", () => {
       Story.turnStarts(reader, /What does the soup cost/),
       answers(reader, "I am checking the price."),
       readerGoesOn("I am checking the price.", "PRICE_READ"),
+      answers(third, "Friday is free."),
+      Story.advance("1 second"),
+      assertWaitsForTheOther(),
+      Story.projection(reader, ({ runs }) => assert.strictEqual(runs.at(-1)?.status, "queued")),
+    ),
+  );
+
+  it.effect("#276 sees a worker that asked before the turn went on and asked", () =>
+    story(
+      "worker-asked-before-the-question",
+      createsBots(third),
+      Story.runningTurn(worker, "Write the menu"),
+      routineStarts(reader, "Check the invoices"),
+      answers(reader, "Checked."),
+      messagesBot(worker, reader, "Is the hall free on Friday?", QUEUE),
+      Story.turnStarts(reader, /Is the hall free on Friday/),
+      answers(reader, "I am looking it up."),
+      readerGoesOn("I am looking it up.", "CALENDAR_READ"),
+      asksTheThird,
+      answers(reader, "I asked the hall."),
+      Story.advance("1 second"),
+      linkedTurnEnds(reader, "The deploy is done"),
+      Story.turnReached(reader, /The deploy is done/),
       answers(third, "Friday is free."),
       Story.advance("1 second"),
       assertWaitsForTheOther(),
