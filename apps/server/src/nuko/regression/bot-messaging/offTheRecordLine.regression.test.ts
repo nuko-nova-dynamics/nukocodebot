@@ -35,8 +35,7 @@ const answers = [
   Story.emit(Provider.assistantMessage(bot, "The blue one.", { phase: "final_answer" })),
   Story.emit(Provider.turnCompleted(bot)),
 ];
-/** What the chat shows, top to bottom: the owner's messages and the server's lines. */
-const chat = ({ turnItems }: OrchestrationV2ThreadProjection) =>
+const chatFromTopToBottom = ({ turnItems }: OrchestrationV2ThreadProjection) =>
   turnItems
     .toSorted((left, right) => left.ordinal - right.ordinal)
     .flatMap((item) =>
@@ -49,9 +48,11 @@ const chat = ({ turnItems }: OrchestrationV2ThreadProjection) =>
             : [],
     );
 const shows = (expected: ReadonlyArray<string>) =>
-  Story.projection(bot, (projection) => assert.deepEqual(chat(projection), expected));
+  Story.projection(bot, (projection) =>
+    assert.deepEqual(chatFromTopToBottom(projection), expected),
+  );
 const line = (until: string, words: string) =>
-  `Off the record until ${until}, because you wrote "${words}". No new memories are saved from here. The chat itself stays.`;
+  `Off the record until ${until}. No new memories from here. You wrote "${words}".`;
 
 beforeEach(() => swapNukoOwner({ name: "Sam", pronouns: "they", timeZone: "America/New_York" }));
 afterEach(resetMemoryControlStoreForTest);
@@ -71,7 +72,7 @@ describe("the chat says when a message turns saving off", () => {
         ORDINARY,
         "The blue one.",
         ASKS,
-        line("Jul 1, 6:00 PM ET", "Off the record"),
+        line("6:00 PM", "Off the record"),
         "The blue one.",
         ORDINARY,
         "The blue one.",
@@ -84,7 +85,7 @@ describe("the chat says when a message turns saving off", () => {
       ...createsBot,
       starts(ORDINARY),
       joins(JOINS),
-      shows([ORDINARY, JOINS, line("Jul 1, 6:00 PM ET", "do not log this")]),
+      shows([ORDINARY, JOINS, line("6:00 PM", "do not log this")]),
     ),
   );
 
@@ -100,7 +101,7 @@ describe("the chat says when a message turns saving off", () => {
       Story.succeed(Provider.steerTurn),
       Story.emit(Provider.assistantMessage(bot, "Still looking.")),
       Story.emit(Provider.steerUpdated(bot, { status: "completed", atPromptStart: true })),
-      shows([ORDINARY, "Still looking.", JOINS, line("Jul 1, 6:00 PM ET", "do not log this")]),
+      shows([ORDINARY, "Still looking.", JOINS, line("6:00 PM", "do not log this")]),
     ),
   );
 
@@ -113,10 +114,10 @@ describe("the chat says when a message turns saving off", () => {
       starts(JOINS),
       shows([
         ASKS,
-        line("Jul 1, 6:00 PM ET", "Off the record"),
+        line("6:00 PM", "Off the record"),
         "The blue one.",
         JOINS,
-        line("Jul 1, 6:20 PM ET", "do not log this"),
+        line("6:20 PM", "do not log this"),
       ]),
     ),
   );
@@ -130,8 +131,10 @@ describe("the chat says when a message turns saving off", () => {
       ...crashes,
       ...Story.turnStarts(bot, /which gift/),
       Story.projection(bot, (projection) => {
-        const lines = chat(projection).filter((text) => text.startsWith("Off the record until"));
-        assert.deepEqual(lines, [line("Jul 1, 6:10 PM ET", "Off the record")]);
+        const lines = chatFromTopToBottom(projection).filter((text) =>
+          text.startsWith("Off the record until"),
+        );
+        assert.deepEqual(lines, [line("6:10 PM", "Off the record")]);
       }),
     ),
   );

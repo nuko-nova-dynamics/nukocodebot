@@ -14,7 +14,7 @@ import * as Effect from "effect/Effect";
 
 import type { EventSinkV2Shape } from "../../orchestration-v2/EventSink.ts";
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
-import { formatOwnerTime } from "../dayReview/time.ts";
+import { formatOwnerClock } from "../dayReview/time.ts";
 
 export type NukoTellOffTheRecord = (off: {
   readonly message: { readonly id: MessageId; readonly runId: RunId | null };
@@ -22,8 +22,7 @@ export type NukoTellOffTheRecord = (off: {
   readonly untilMs: number;
 }) => Effect.Effect<void>;
 
-// One per message, so sending the same message again after a failure or a restart updates its line.
-const lineId = (messageId: MessageId) =>
+const lineOfMessage = (messageId: MessageId) =>
   TurnItemId.make(`turn-item:nuko-off-the-record:${messageId}`);
 
 export const nukoOffTheRecordLine =
@@ -36,20 +35,19 @@ export const nukoOffTheRecordLine =
     Effect.gen(function* () {
       if (thread === null || !nukoIsBot(thread, true)) return;
       const now = yield* DateTime.now;
-      const until = formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(untilMs)));
       const threadId = thread.id;
       const runId = message.runId ?? run.id;
       yield* eventSink.write({
         events: [
           {
-            id: EventId.make(`event:${lineId(message.id)}:${DateTime.toEpochMillis(now)}`),
+            id: EventId.make(`event:${lineOfMessage(message.id)}:${DateTime.toEpochMillis(now)}`),
             type: "turn-item.updated",
             threadId,
             runId,
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
             payload: {
-              id: lineId(message.id),
+              id: lineOfMessage(message.id),
               threadId,
               runId,
               nodeId: null,
@@ -65,7 +63,7 @@ export const nukoOffTheRecordLine =
               updatedAt: now,
               type: "system_notice",
               level: "warning",
-              message: `Off the record until ${until}, because you wrote "${words}". No new memories are saved from here. The chat itself stays.`,
+              message: `Off the record until ${formatOwnerClock(untilMs)}. No new memories from here. You wrote "${words}".`,
               nukoBotTool: true,
             },
           },
@@ -78,7 +76,6 @@ type Move = Pick<
   "moveTurnItemToEnd" | "moveTurnItemBefore"
 >;
 
-/** A message that joined a turn moves to where the Bot read it; its line follows. */
 export const nukoMoveOffTheRecordLine = Effect.fn("Nuko.moveOffTheRecordLine")(
   function* (
     eventSink: Pick<EventSinkV2Shape, "write">,
@@ -88,7 +85,10 @@ export const nukoMoveOffTheRecordLine = Effect.fn("Nuko.moveOffTheRecordLine")(
   ) {
     if (moveTurnItemToEnd === undefined && moveTurnItemBefore === undefined) return;
     const { threadId } = item;
-    const line = yield* projections.getTurnItem({ threadId, itemId: lineId(item.messageId) });
+    const line = yield* projections.getTurnItem({
+      threadId,
+      itemId: lineOfMessage(item.messageId),
+    });
     if (line === null) return;
     const now = yield* DateTime.now;
     yield* eventSink.write({

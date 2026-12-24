@@ -76,6 +76,7 @@ import {
   loadActiveControlRulesReadOnly,
   readActiveControlRules,
 } from "./controlRules.ts";
+import type { NukoTellOffTheRecord } from "./offTheRecordLine.ts";
 import {
   detectExternalUntrustedSources,
   markTurnTaintedByExternal,
