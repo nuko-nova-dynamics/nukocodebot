@@ -598,6 +598,8 @@ export const Thread = {
       readonly decision?: ProviderApprovalDecision;
       readonly answers?: ProviderUserInputAnswers;
       readonly feedback?: string;
+      /** nuko: the server stamps this on what a person sends from an app. */
+      readonly createdBy?: "user";
     },
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
