@@ -77,7 +77,7 @@ export interface Start {
   senderThreadId?: ThreadId;
 }
 
-export const world = () => {
+export const world = (chats?: Layer.Layer<ThreadManagementService.ThreadManagementService>) => {
   const shells = new Map<ThreadId, Shell>([
     [
       bot,
@@ -396,7 +396,7 @@ export const world = () => {
       }),
   });
   const dependencies = Layer.mergeAll(
-    threads,
+    chats ?? threads,
     projections,
     bots,
     NodeCrypto.layer,

@@ -728,6 +728,16 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         ORDER BY pr.linked_at DESC
         LIMIT 20
       `,
+    ofBotWithPullRequests: (botThreadId: string) =>
+      sql<OpenWorkRow & { readonly pull_request_urls: string | null }>`
+        SELECT w.*,
+          (SELECT group_concat(json_extract(pr.link_identity, '$[3]'), ' ')
+            FROM nuko_open_work_pull_requests pr
+            WHERE pr.item_id = w.id
+              AND pr.assignment_generation = w.assignment_generation) AS pull_request_urls
+        FROM nuko_open_work w
+        WHERE w.bot_thread_id = ${botThreadId}
+      `,
     transition,
     forThread: (environmentId: string, threadId: string) =>
       sql<OpenWorkRow>`

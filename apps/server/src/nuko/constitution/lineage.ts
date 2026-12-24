@@ -43,6 +43,12 @@ export interface LineageTombstoneEntry {
   readonly reason: string;
 }
 
+export interface LineageHold {
+  readonly originBotThreadId: ThreadId;
+  readonly originRunId: string;
+  readonly grantedAtMs: number;
+}
+
 export interface LineageTaskGrant {
   readonly grantedBy: "owner";
   readonly originBotThreadId: ThreadId;
@@ -54,6 +60,7 @@ export interface LineageTaskGrant {
   readonly explicitMergeLift?: boolean | undefined;
   /** Non-default release/hotfix base branches explicitly targeted by the owner's task. */
   readonly allowedBaseBranches: ReadonlyArray<string>;
+  readonly earlierHolds?: ReadonlyArray<LineageHold> | undefined;
 }
 
 export interface LineageBundlePayload {
@@ -222,12 +229,25 @@ const splitCardAnswer = (
   return { isCardAnswer: true, quotedQuestion, pickedOptions, replyText };
 };
 
-const evaluateSingleOwnerMessage = (
+export interface OwnerHoldWords {
+  readonly sentence: string;
+  readonly names: string;
+  readonly asksToSeeFirst: boolean;
+}
+
+const MERGE_OBJECT_RE =
+  /\bmerg(?:e|es|ed|ing)\b(.*?)(?=\b(?:until|till|before|unless|while|because|since|if|when|once|after|as|so|and|but|yet|for)\b|[,;:.!?](?:\s|$)|$)/iu;
+
+const sentenceWhere = (text: string, matches: (sentence: string) => boolean): string =>
+  (text.split(/(?<=[.!?])\s+|\n+/u).find(matches) ?? text).trim();
+
+export const evaluateSingleOwnerMessage = (
   rawOwner: string,
 ): {
   readonly mergeWithheld: boolean;
   readonly explicitLift: boolean;
   readonly allowedBaseBranches: ReadonlyArray<string>;
+  readonly hold?: OwnerHoldWords;
 } => {
   const { isCardAnswer, quotedQuestion, pickedOptions, replyText } = splitCardAnswer(rawOwner);
   // Strip only the standalone option-letter line ("A" or "B, C") emitted when options were picked;
@@ -252,7 +272,28 @@ const evaluateSingleOwnerMessage = (
     declinedPicked || declinedTyped || cardWithheld || optionWithheld || replyWithheld;
 
   if (mergeWithheld) {
-    return { mergeWithheld: true, explicitLift: false, allowedBaseBranches: [] };
+    const sentence = replyWithheld
+      ? sentenceWhere(typedReply, holdsMerge)
+      : declinedTyped
+        ? sentenceWhere(typedReply, (part) => NEGATIVE_CHOICE_RE.test(part))
+        : optionWithheld || declinedPicked
+          ? pickedJoined
+          : sentenceWhere(quotedQuestion, (part) => CARD_PROMISED_MANUAL_MERGE_RE.test(part));
+    const asksToSeeFirst = !isCardAnswer && !/\bmerg|\bpr\b|\bstaging\b/iu.test(sentence);
+    return {
+      mergeWithheld: true,
+      explicitLift: false,
+      allowedBaseBranches: [],
+      hold: {
+        sentence,
+        names: isCardAnswer
+          ? quotedQuestion
+          : asksToSeeFirst
+            ? typedReply
+            : (MERGE_OBJECT_RE.exec(sentence)?.[1] ?? ""),
+        asksToSeeFirst,
+      },
+    };
   }
 
   // Only accept exact release/hotfix target directives from the owner's own typed text, or from a
@@ -280,6 +321,9 @@ const evaluateSingleOwnerMessage = (
 /** Returns true when an owner message or card reply withholds automatic merging. */
 export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
+
+export const ownerMessageRefuses = (text: string): boolean =>
+  ownerMessageWithholdsMerge(text) || NEGATIVE_CHOICE_RE.test(normalizeQuotes(text));
 
 /**
  * Derives a server-attested task merge grant from a Bot turn that the owner started (typed messages
@@ -395,6 +439,28 @@ export const extractPreferenceRules = (
 const byId = <T extends { readonly id: string }>(entries: ReadonlyArray<T>): ReadonlyArray<T> =>
   entries.toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 
+const normalizeHold = (hold: LineageHold): LineageHold => ({
+  originBotThreadId: hold.originBotThreadId,
+  originRunId: hold.originRunId.trim().slice(0, 200),
+  grantedAtMs: Math.trunc(hold.grantedAtMs),
+});
+
+export const holdsOfGrant = (grant: LineageTaskGrant | undefined): ReadonlyArray<LineageHold> =>
+  grant?.mergeWithheld === true
+    ? [normalizeHold(grant), ...(grant.earlierHolds ?? []).map(normalizeHold)]
+    : [];
+
+const withHoldsOf = (grant: LineageTaskGrant, other: LineageTaskGrant): LineageTaskGrant => {
+  const turnOf = (hold: LineageHold) => `${hold.originBotThreadId}\0${hold.originRunId}`;
+  const latest = new Map<string, LineageHold>();
+  for (const hold of [...holdsOfGrant(grant), ...holdsOfGrant(other)]) {
+    const known = latest.get(turnOf(hold));
+    if (known === undefined || known.grantedAtMs < hold.grantedAtMs) latest.set(turnOf(hold), hold);
+  }
+  latest.delete(turnOf(normalizeHold(grant)));
+  return normalizeTaskGrant({ ...grant, earlierHolds: [...latest.values()] });
+};
+
 const normalizeTaskGrant = (
   grant: LineageTaskGrant,
   by: OwnerLabel = "owner",
@@ -416,7 +482,17 @@ const normalizeTaskGrant = (
   ]
     .toSorted()
     .slice(0, MAX_GRANT_BASE_BRANCHES),
+  ...(grant.mergeWithheld === true && (grant.earlierHolds ?? []).length > 0
+    ? { earlierHolds: grant.earlierHolds!.map(normalizeHold) }
+    : {}),
 });
+
+const isValidHold = (value: unknown): value is LineageHold =>
+  isObject(value) &&
+  isNonEmpty(value.originBotThreadId) &&
+  isNonEmpty(value.originRunId) &&
+  typeof value.grantedAtMs === "number" &&
+  Number.isFinite(value.grantedAtMs);
 
 export const isValidTaskGrant = (value: unknown): value is LineageTaskGrant =>
   isObject(value) &&
@@ -431,12 +507,14 @@ export const isValidTaskGrant = (value: unknown): value is LineageTaskGrant =>
   value.allowedBaseBranches.length <= MAX_GRANT_BASE_BRANCHES &&
   value.allowedBaseBranches.every(
     (branch) => typeof branch === "string" && normalizeGrantBranch(branch) !== null,
-  );
+  ) &&
+  (value.earlierHolds === undefined ||
+    (Array.isArray(value.earlierHolds) && value.earlierHolds.every(isValidHold)));
 
 /**
  * Combines an existing task grant with a follow-up grant using recorded owner timestamps:
  * - Older/stale incoming grants are ignored (cannot overwrite newer decisions).
- * - A newer hold always applies.
+ * - A newer hold always applies, and keeps the older holds from other turns beside it.
  * - An existing hold is ONLY lifted by a strictly newer grant with `explicitMergeLift === true`.
  */
 export const mergeTaskGrants = (
@@ -445,8 +523,9 @@ export const mergeTaskGrants = (
 ): LineageTaskGrant | undefined => {
   if (incoming === undefined) return current;
   if (current === undefined) return normalizeTaskGrant(incoming);
-  if (incoming.grantedAtMs < current.grantedAtMs) return normalizeTaskGrant(current);
-  if (incoming.mergeWithheld) return normalizeTaskGrant(incoming);
+  if (incoming.grantedAtMs < current.grantedAtMs)
+    return current.mergeWithheld ? withHoldsOf(current, incoming) : normalizeTaskGrant(current);
+  if (incoming.mergeWithheld) return withHoldsOf(incoming, current);
   if (current.mergeWithheld) {
     return incoming.grantedAtMs > current.grantedAtMs && incoming.explicitMergeLift === true
       ? normalizeTaskGrant(incoming)
@@ -749,7 +828,8 @@ export const signPeerTaskGrantHeader = (
   bearerToken: string,
 ): string | undefined => {
   if (bearerToken.trim() === "" || !isValidTaskGrant(taskGrant)) return undefined;
-  const normalized = normalizeTaskGrant(taskGrant, NUKO_LEGACY_OWNER_VALUE);
+  const { earlierHolds: _unknownToOlderPeers, ...sent } = taskGrant;
+  const normalized = normalizeTaskGrant(sent, NUKO_LEGACY_OWNER_VALUE);
   const signature = hmacHex(peerKey(bearerToken), peerGrantBody(normalized, binding));
   const encoded = Buffer.from(
     JSON.stringify({ taskGrant: normalized, binding, signature }),

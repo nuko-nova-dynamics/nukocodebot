@@ -1,7 +1,11 @@
+import * as DateTime from "effect/DateTime";
+
 import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
 import { moneyNamesIn } from "./moneyNames.ts";
+import type { ShownHold } from "../constitution/mergeHold.ts";
+import { formatOwnerTime } from "../dayReview/time.ts";
 import { renderOwnerText } from "../owner.ts";
 
 /**
@@ -46,7 +50,11 @@ export type MergeTaskGrant =
   | { readonly kind: "chief" }
   | { readonly kind: "bugfix" }
   | { readonly kind: "unrequested"; readonly botStarted?: true | undefined }
-  | { readonly kind: "withheld"; readonly grantedAtMs?: number | undefined };
+  | {
+      readonly kind: "withheld";
+      readonly grantedAtMs?: number | undefined;
+      readonly hold?: ShownHold | undefined;
+    };
 
 export interface MergeGateInput {
   readonly state: string;
@@ -419,6 +427,31 @@ const requiredStatusState = (
   return outcomes.find((outcome) => outcome !== "success" && !WAITING.has(outcome)) ?? "pending";
 };
 
+const withheldReason = (grant: Extract<MergeTaskGrant, { readonly kind: "withheld" }>): string => {
+  const waits = renderOwnerText(
+    "{{Owner}} asked not to merge this automatically, so it waits for {{their}} Yes / No.",
+  );
+  const { hold } = grant;
+  const atMs = hold?.atMs ?? grant.grantedAtMs;
+  if (atMs === undefined) return waits;
+  const at = formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(atMs)));
+  if (hold === undefined)
+    return `${waits} ${renderOwnerText("{{They}} wrote that")} on ${at}, in a message Nuko could not read back.`;
+  if (hold.private === true)
+    return `${waits} ${renderOwnerText("{{They}} wrote that")} on ${at}, in a private message.`;
+  const where = hold.chat === undefined ? "" : `, in the chat with ${hold.chat}`;
+  return [
+    `${waits} ${renderOwnerText("{{They}} wrote")} on ${at}${where}: "${hold.sentence ?? ""}"`,
+    ...(hold.unclear === true
+      ? [
+          renderOwnerText(
+            "It is unclear which work {{they}} meant, so what that turn launched, messaged or checked after that sentence is held.",
+          ),
+        ]
+      : []),
+  ].join(" ");
+};
+
 const requiredStatusLabel = (name: string) =>
   name === "nuko/regression-suite" ? "The regression suite" : "A required status";
 
@@ -453,11 +486,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     );
   }
   if (input.taskGrant?.kind === "withheld") {
-    reasons.push(
-      renderOwnerText(
-        "{{Owner}} asked not to merge this automatically, so it waits for {{their}} Yes / No.",
-      ),
-    );
+    reasons.push(withheldReason(input.taskGrant));
   }
   if (!input.codexApproved) fix("The Codex review has not approved it.");
   // A base moved since the review (a stacked pull request retargeted) brings changes nobody reviewed.

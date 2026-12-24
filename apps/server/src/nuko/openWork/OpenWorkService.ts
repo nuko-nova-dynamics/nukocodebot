@@ -38,10 +38,13 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOrigin, nukoBotTurnReachesPerson } from "../botTurnNote.ts";
 import {
+  holdsOfGrant,
   isValidTaskGrant,
+  type LineageHold,
   type LineageTaskGrant,
   mergeTaskGrants,
 } from "../constitution/lineage.ts";
+import { findStandingHold, type HeldWork, type StandingHold } from "../constitution/mergeHold.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
@@ -191,12 +194,21 @@ export class OpenWork extends Context.Service<
       readonly workerThreadId?: ThreadId | undefined;
       readonly environmentId?: EnvironmentId | undefined;
       readonly pullRequestUrl?: string | undefined;
+      readonly pullRequestTitle?: string | undefined;
+      readonly approvedAtMs?: number | undefined;
       readonly includeAllBots?: boolean | undefined;
     }) => Effect.Effect<{
       readonly source: "pr_binding" | "stale_binding" | "worker" | "mismatch" | "not_found";
       readonly grant: MergeTaskGrant | null;
       readonly localThreadIds?: ReadonlyArray<ThreadId> | undefined;
     }>;
+    readonly standingHold?: (input: {
+      readonly holds: ReadonlyArray<LineageHold>;
+      readonly threadId?: ThreadId | undefined;
+      readonly pullRequestUrl?: string | undefined;
+      readonly pullRequestTitle?: string | undefined;
+      readonly approvedAtMs?: number | undefined;
+    }) => Effect.Effect<StandingHold | null>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
     /** Fires due wakes, marks long-unreported items overdue and prunes. */
@@ -632,16 +644,15 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const grantFromRow = (row: OpenWorkRow): MergeTaskGrant | null => {
+  const grantFromRow = (row: OpenWorkRow, standing: StandingHold | null): MergeTaskGrant | null => {
     const stored = parseStoredGrant(row.merge_grant_json);
-    if (stored !== undefined) {
-      return stored.mergeWithheld
-        ? { kind: "withheld", grantedAtMs: stored.grantedAtMs }
-        : {
-            kind: "owner",
-            allowedBaseBranches: stored.allowedBaseBranches,
-            grantedAtMs: stored.grantedAtMs,
-          };
+    if (standing !== null) return { kind: "withheld", ...standing };
+    if (stored?.mergeWithheld === false) {
+      return {
+        kind: "owner",
+        allowedBaseBranches: stored.allowedBaseBranches,
+        grantedAtMs: stored.grantedAtMs,
+      };
     }
     if (row.by_owner === OPEN_WORK_BY_OWNER) return { kind: "owner", allowedBaseBranches: [] };
     if (row.by_owner === OPEN_WORK_NOT_OWNER) {
@@ -721,7 +732,7 @@ const make = Effect.gen(function* () {
       }))?.grant;
     }
     const byOwner =
-      origin === "owner" || derivedGrant !== undefined
+      origin === "owner" || derivedGrant?.mergeWithheld === false
         ? OPEN_WORK_BY_OWNER
         : origin === "other"
           ? OPEN_WORK_NOT_OWNER
@@ -1513,10 +1524,91 @@ const make = Effect.gen(function* () {
     Effect.andThen(Effect.sleep(OPEN_WORK_THRESHOLDS.sweepEveryMs), sweep),
   ).pipe(Effect.forkScoped);
 
+  const heldWorksOf = Effect.fn("OpenWork.heldWorksOf")(function* (botThreadId: ThreadId) {
+    const rows = yield* store.ofBotWithPullRequests(botThreadId);
+    return rows.map((row) => ({
+      id: row.id,
+      threadId: row.thread_id,
+      title: row.title,
+      pullRequestUrls: row.pull_request_urls?.split(" ") ?? [],
+      startedAtMs: Date.parse(row.started_at),
+      holds: () => [
+        ...holdsOfGrant(parseStoredGrant(row.merge_grant_json)),
+        ...(row.environment_id === HOME
+          ? holdsOfGrant(
+              activeConstitutionStore().getVerifiedThreadBundle(ThreadId.make(row.thread_id))
+                ?.payload.taskGrant,
+            )
+          : []),
+      ],
+    }));
+  });
+
+  const standingHoldOf = Effect.fn("OpenWork.standingHoldOf")(function* (
+    holds: ReadonlyArray<LineageHold>,
+    find: (works: Effect.Success<ReturnType<typeof heldWorksOf>>) => HeldWork | undefined,
+    about: {
+      readonly pullRequestUrl?: string | undefined;
+      readonly pullRequestTitle?: string | undefined;
+      readonly approvedAtMs?: number | undefined;
+    },
+  ) {
+    const newest = holds.toSorted((left, right) => right.grantedAtMs - left.grantedAtMs)[0];
+    if (newest === undefined) return null;
+    const unread: StandingHold = { grantedAtMs: newest.grantedAtMs };
+    return yield* Effect.gen(function* () {
+      const works = yield* heldWorksOf(newest.originBotThreadId);
+      const work = find(works);
+      return yield* findStandingHold({
+        threads,
+        sql,
+        holds,
+        works,
+        work:
+          work === undefined
+            ? undefined
+            : {
+                ...work,
+                pullRequestTitle: about.pullRequestTitle,
+                pullRequestUrls:
+                  about.pullRequestUrl === undefined
+                    ? work.pullRequestUrls
+                    : [...work.pullRequestUrls, about.pullRequestUrl],
+              },
+        approvedAtMs: about.approvedAtMs,
+      });
+    }).pipe(Effect.catchCause(() => Effect.succeed(unread)));
+  });
+
+  const standingHold: NonNullable<OpenWork["Service"]["standingHold"]> = (input) =>
+    standingHoldOf(
+      input.holds,
+      (works) =>
+        works.find((work) => work.threadId === input.threadId) ??
+        works.find(
+          (work) =>
+            input.pullRequestUrl !== undefined &&
+            work.pullRequestUrls.some(
+              (url) => url.toLowerCase() === input.pullRequestUrl?.toLowerCase(),
+            ),
+        ),
+      input,
+    );
+
   const resolveMergeGrant: NonNullable<OpenWork["Service"]["resolveMergeGrant"]> = Effect.fn(
     "OpenWork.resolveMergeGrant",
   )(
     function* (input) {
+      const grantOf = (row: OpenWorkRow) =>
+        standingHoldOf(
+          holdsOfGrant(parseStoredGrant(row.merge_grant_json)),
+          (works) => works.find((work) => work.id === row.id),
+          input,
+        ).pipe(Effect.map((standing) => ({ row, grant: grantFromRow(row, standing) })));
+      const latestHold = (grants: ReadonlyArray<MergeTaskGrant>) =>
+        grants
+          .filter((grant) => grant.kind === "withheld")
+          .toSorted((left, right) => (right.grantedAtMs ?? 0) - (left.grantedAtMs ?? 0))[0];
       const normalizedEnv =
         input.environmentId === undefined
           ? undefined
@@ -1581,24 +1673,17 @@ const make = Effect.gen(function* () {
                 .map((row) => ThreadId.make(row.thread_id)),
             ),
           ];
-          const grants = currentRows
-            .map(grantFromRow)
+          const granted = yield* Effect.forEach(currentRows, grantOf);
+          const grants = granted
+            .map(({ grant }) => grant)
             .filter((grant): grant is MergeTaskGrant => grant !== null);
-          const withheldGrants = grants.filter(
-            (grant): grant is Extract<MergeTaskGrant, { readonly kind: "withheld" }> =>
-              grant.kind === "withheld",
-          );
-          if (withheldGrants.length > 0) {
-            const latestHoldMs = Math.max(...withheldGrants.map((grant) => grant.grantedAtMs ?? 0));
-            const withheld: MergeTaskGrant =
-              latestHoldMs > 0
-                ? { kind: "withheld", grantedAtMs: latestHoldMs }
-                : { kind: "withheld" };
+          const withheld = latestHold(grants);
+          if (withheld !== undefined) {
             return { source: "pr_binding" as const, grant: withheld, localThreadIds };
           }
-          const ownOwner = currentRows
-            .filter((row) => row.bot_thread_id === input.botThreadId)
-            .map(grantFromRow)
+          const ownOwner = granted
+            .filter(({ row }) => row.bot_thread_id === input.botThreadId)
+            .map(({ grant }) => grant)
             .filter(
               (grant): grant is Extract<MergeTaskGrant, { readonly kind: "owner" }> =>
                 grant !== null && grant.kind === "owner",
@@ -1635,23 +1720,13 @@ const make = Effect.gen(function* () {
               ? yield* store.byEnvAndThread(normalizedEnv, input.workerThreadId)
               : yield* store.byThread(input.workerThreadId);
           if (rows.length === 0) return { source: "not_found" as const, grant: null };
-          const grants = rows
-            .map(grantFromRow)
-            .filter((grant): grant is MergeTaskGrant => grant !== null);
-          const withheld = grants.filter(
-            (grant): grant is Extract<MergeTaskGrant, { readonly kind: "withheld" }> =>
-              grant.kind === "withheld",
+          const granted = yield* Effect.forEach(rows, grantOf);
+          const withheld = latestHold(
+            granted
+              .map(({ grant }) => grant)
+              .filter((grant): grant is MergeTaskGrant => grant !== null),
           );
-          if (withheld.length > 0) {
-            const latestHoldMs = Math.max(...withheld.map((grant) => grant.grantedAtMs ?? 0));
-            return {
-              source: "worker" as const,
-              grant:
-                latestHoldMs > 0
-                  ? { kind: "withheld" as const, grantedAtMs: latestHoldMs }
-                  : { kind: "withheld" as const },
-            };
-          }
+          if (withheld !== undefined) return { source: "worker" as const, grant: withheld };
           const ownRows = rows.filter((row) => row.bot_thread_id === input.botThreadId);
           const localRows = rows.filter((row) => row.environment_id === HOME);
           const matching =
@@ -1662,7 +1737,7 @@ const make = Effect.gen(function* () {
                 : (ownRows.find((row) => row.environment_id === HOME) ??
                   (localRows.length === 1 ? localRows[0] : undefined));
           if (matching === undefined) return { source: "not_found" as const, grant: null };
-          const grant = grantFromRow(matching);
+          const { grant } = yield* grantOf(matching);
           if (matching.bot_thread_id !== input.botThreadId) {
             if (grant === null) return { source: "not_found" as const, grant: null };
             if (grant.kind === "owner" || grant.kind === "unrequested") {
@@ -1676,15 +1751,15 @@ const make = Effect.gen(function* () {
           const row = yield* store.byKey(input.botThreadId, normalizedEnv, input.workerThreadId);
           return row === undefined
             ? { source: "not_found" as const, grant: null }
-            : { source: "worker" as const, grant: grantFromRow(row) };
+            : { source: "worker" as const, grant: (yield* grantOf(row)).grant };
         }
         const rows = yield* store.byBotAndThread(input.botThreadId, input.workerThreadId);
         if (rows.length === 1) {
-          return { source: "worker" as const, grant: grantFromRow(rows[0]!) };
+          return { source: "worker" as const, grant: (yield* grantOf(rows[0]!)).grant };
         }
         const local = rows.find((row) => row.environment_id === HOME);
         if (local !== undefined) {
-          return { source: "worker" as const, grant: grantFromRow(local) };
+          return { source: "worker" as const, grant: (yield* grantOf(local)).grant };
         }
         return { source: "not_found" as const, grant: null };
       }
@@ -1824,6 +1899,7 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     ),
     resolveMergeGrant,
+    standingHold,
     reconcile,
     sweep,
     createTasks,

@@ -1,10 +1,12 @@
 import {
   EnvironmentId,
+  MessageId,
   nukoIsBot,
   OrchestratorMcpFailure,
   PullRequestMergeMethod,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -15,13 +17,20 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import {
+  holdsOfGrant,
+  type LineageTaskGrant,
+  ownerMessageRefuses,
+} from "../constitution/lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
+import type { StandingHold } from "../constitution/mergeHold.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
 import { type MergeTaskGrant, nukoMergeGate } from "./mergeGate.ts";
 import { mergeRecheck } from "./recheck.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 
 const dependencies = [McpInvocationContext.McpInvocationContext, BotService.BotService];
 
@@ -82,6 +91,15 @@ const MergeCheckParameters = Schema.Struct({
   }),
   environmentId: Schema.optional(EnvironmentId).annotate({
     description: "That worker's linked machine environmentId, when it ran on another machine.",
+  }),
+  ownerApproval: Schema.optional(
+    Schema.Struct({
+      botThreadId: ThreadId.annotate({ description: "The Bot chat {{owner}} wrote it in." }),
+      messageId: MessageId,
+    }),
+  ).annotate({
+    description:
+      "Chief of staff only, to lift a hold: {{owner's}} own message that approves this same work, written after the hold in any Bot's chat (messageId from t3_thread_read). Never a Bot's message.",
   }),
   bugFix: Schema.optional(
     Schema.Struct({
@@ -231,6 +249,11 @@ const unreadable = () =>
     "Nothing was checked, so do not merge it and do not ask {{owner}} to approve the merge yet. Check the link and the GitHub sign-in, then run this check again. If GitHub still cannot be read, tell {{owner}} that with the proof.",
   );
 
+const approvedElsewhere = () =>
+  renderOwnerText(
+    " If {{owner}} already approved this same work after the hold, in any Bot's chat, the chief of staff can lift it: run this check with ownerApproval pointing to that message.",
+  );
+
 const fixFirst = () =>
   renderOwnerText(
     "Do not ask {{owner}} yet. Fix everything in toFix, or have the worker fix it, then run this check again: only what is left after that can need {{their}} Yes / No. If something in toFix cannot be fixed, tell {{owner}} what blocks it.",
@@ -271,8 +294,38 @@ const isCallerChief = Effect.fn("Nuko.isMergeCheckCallerChief")(function* (
   );
 });
 
+const readOwnerApproval = Effect.fn("Nuko.readOwnerApproval")(function* (
+  pointer: NonNullable<(typeof MergeCheckParameters.Type)["ownerApproval"]>,
+  callerIsChief: boolean,
+): Effect.fn.Return<{ readonly atMs: number } | { readonly refused: string }> {
+  if (!callerIsChief) return { refused: "Only the chief of staff can lift a hold." };
+  const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+  const unread = { refused: "The approval message could not be read, so the hold stays." };
+  if (Option.isNone(threads)) return unread;
+  const { botThreadId, messageId } = pointer;
+  return yield* Effect.gen(function* () {
+    const shell = yield* threads.value.getThreadShell(botThreadId);
+    const message = (yield* threads.value.getMessagesById(botThreadId, [messageId])).get(messageId);
+    if (!nukoIsBot(shell) || message === undefined || message.threadId !== botThreadId)
+      return unread;
+    if (message.role !== "user" || !nukoIsOwnerMessage(message))
+      return {
+        refused: renderOwnerText(
+          "{{Owner}} did not write the message ownerApproval points to, so the hold stays.",
+        ),
+      };
+    if (ownerMessageRefuses(message.text))
+      return {
+        refused: "The message ownerApproval points to asks to wait or says no, so the hold stays.",
+      };
+    return { atMs: DateTime.toEpochMillis(message.createdAt) };
+  }).pipe(Effect.catchCause(() => Effect.succeed(unread)));
+});
+
 const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (input: {
   readonly pullRequestUrl: string;
+  readonly pullRequestTitle?: string | undefined;
+  readonly approvedAtMs?: number | undefined;
   readonly workerThreadId?: ThreadId | undefined;
   readonly environmentId?: EnvironmentId | undefined;
   readonly callerIsChief: boolean;
@@ -284,24 +337,39 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       : undefined;
   if (callerId === undefined) return undefined;
 
-  // 1. Active Bot turn started by the owner: an explicit hold always wins immediately.
+  const openWorkOpt = yield* Effect.serviceOption(OpenWork);
+  const openWork = Option.getOrUndefined(openWorkOpt);
+  const standingHold = (grant: LineageTaskGrant | undefined, threadId?: ThreadId) =>
+    grant?.mergeWithheld !== true
+      ? Effect.succeed(null)
+      : (openWork?.standingHold?.({
+          holds: holdsOfGrant(grant),
+          threadId,
+          pullRequestUrl: input.pullRequestUrl,
+          pullRequestTitle: input.pullRequestTitle,
+          approvedAtMs: input.approvedAtMs,
+        }) ?? Effect.succeed({ grantedAtMs: grant.grantedAtMs }));
+
+  // 1. Active Bot turn started by the owner: a hold wins unless it clearly means other held work.
   const activeDerived = yield* nukoDeriveBotTurnTaskGrant(callerId);
-  const activeTurnGrant = activeDerived?.grant;
-  if (activeTurnGrant?.mergeWithheld === true) {
-    return { kind: "withheld", grantedAtMs: activeTurnGrant.grantedAtMs };
-  }
+  const activeHold = yield* standingHold(
+    activeDerived?.grant,
+    input.environmentId === undefined ? input.workerThreadId : undefined,
+  );
+  if (activeHold !== null) return { kind: "withheld", ...activeHold };
 
   // 2. Canonical PR binding (and OpenWork lookup) checked FIRST so an unrelated workerThreadId
   //    cannot lend its grant to a PR bound to another task, and stale rows cannot lend approval.
   //    Chief checks inspect bindings and holds across all Bots so another Bot's hold is never missed.
-  const openWorkOpt = yield* Effect.serviceOption(OpenWork);
   const openWorkLookup =
-    Option.isSome(openWorkOpt) && openWorkOpt.value.resolveMergeGrant !== undefined
-      ? yield* openWorkOpt.value.resolveMergeGrant({
+    openWork?.resolveMergeGrant !== undefined
+      ? yield* openWork.resolveMergeGrant({
           botThreadId: callerId,
           workerThreadId: input.workerThreadId,
           environmentId: input.environmentId,
           pullRequestUrl: input.pullRequestUrl,
+          pullRequestTitle: input.pullRequestTitle,
+          approvedAtMs: input.approvedAtMs,
           ...(input.callerIsChief ? { includeAllBots: true } : {}),
         })
       : null;
@@ -322,7 +390,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
           : []),
       ]),
     ];
-    let liveHoldMs: number | undefined;
+    let liveHold: StandingHold | null = null;
     const store = activeConstitutionStore();
     for (const threadId of localIds) {
       const bundle = store.getVerifiedThreadBundle(threadId);
@@ -332,16 +400,17 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
         tg?.mergeWithheld === true &&
         (bundle.payload.rootBotThreadId === callerId || input.callerIsChief)
       ) {
-        liveHoldMs =
-          liveHoldMs === undefined ? tg.grantedAtMs : Math.max(liveHoldMs, tg.grantedAtMs);
+        const hold = yield* standingHold(tg, threadId);
+        if (hold !== null && hold.grantedAtMs > (liveHold?.grantedAtMs ?? -Infinity))
+          liveHold = hold;
       }
     }
     if (
-      liveHoldMs !== undefined &&
+      liveHold !== null &&
       (openWorkLookup.grant.kind !== "owner" ||
-        liveHoldMs >= (openWorkLookup.grant.grantedAtMs ?? 0))
+        liveHold.grantedAtMs >= (openWorkLookup.grant.grantedAtMs ?? 0))
     ) {
-      return { kind: "withheld", grantedAtMs: liveHoldMs };
+      return { kind: "withheld", ...liveHold };
     }
     if (openWorkLookup.grant.kind === "owner" && activeDerived !== undefined) {
       const turnMatchesPr = ownerTurnMatchesPullRequest(
@@ -373,17 +442,22 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
     const bundle = activeConstitutionStore().getVerifiedThreadBundle(input.workerThreadId);
     if (bundle !== null) {
       const tg = bundle.payload.taskGrant;
-      if (tg !== undefined) {
-        if (bundle.payload.rootBotThreadId === callerId) {
-          bundleGrant = tg.mergeWithheld
-            ? { kind: "withheld", grantedAtMs: tg.grantedAtMs }
-            : {
-                kind: "owner",
-                allowedBaseBranches: tg.allowedBaseBranches,
-                grantedAtMs: tg.grantedAtMs,
-              };
-        } else if (input.callerIsChief && tg.mergeWithheld) {
-          bundleGrant = { kind: "withheld", grantedAtMs: tg.grantedAtMs };
+      if (
+        tg !== undefined &&
+        (bundle.payload.rootBotThreadId === callerId || input.callerIsChief)
+      ) {
+        const hold = yield* standingHold(tg, input.workerThreadId);
+        if (hold !== null) {
+          bundleGrant = { kind: "withheld", ...hold };
+        } else if (
+          bundle.payload.rootBotThreadId === callerId &&
+          (!tg.mergeWithheld || input.approvedAtMs !== undefined)
+        ) {
+          bundleGrant = {
+            kind: "owner",
+            allowedBaseBranches: tg.allowedBaseBranches,
+            ...(tg.mergeWithheld ? {} : { grantedAtMs: tg.grantedAtMs }),
+          };
         }
       }
     }
@@ -406,18 +480,17 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   const grantTs = (grant: MergeTaskGrant | null | undefined): number =>
     grant !== undefined && grant !== null && "grantedAtMs" in grant ? (grant.grantedAtMs ?? 0) : 0;
   if (bundleGrant?.kind === "withheld" || openWorkGrant?.kind === "withheld") {
-    const withheldTs = Math.max(
-      bundleGrant?.kind === "withheld" ? grantTs(bundleGrant) : -1,
-      openWorkGrant?.kind === "withheld" ? grantTs(openWorkGrant) : -1,
-    );
+    const withheld = [bundleGrant, openWorkGrant]
+      .filter((grant) => grant?.kind === "withheld")
+      .toSorted((left, right) => grantTs(right) - grantTs(left))[0]!;
     const newerOwner = [bundleGrant, openWorkGrant].find(
       (grant): grant is Extract<MergeTaskGrant, { readonly kind: "owner" }> =>
         grant !== undefined &&
         grant !== null &&
         grant.kind === "owner" &&
-        grantTs(grant) > withheldTs,
+        grantTs(grant) > grantTs(withheld),
     );
-    return newerOwner ?? { kind: "withheld", grantedAtMs: withheldTs };
+    return newerOwner ?? withheld;
   }
   if (bundleGrant?.kind === "owner" || openWorkGrant?.kind === "owner") {
     const turnMatchesPr =
@@ -437,6 +510,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   }
   if (
     activeDerived !== undefined &&
+    !activeDerived.grant.mergeWithheld &&
     ownerTurnMatchesPullRequest(activeDerived.ownerText, input.pullRequestUrl)
   ) {
     return {
@@ -518,7 +592,16 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   // Resolve chief status and task grants AFTER reading GitHub so any hold signed while reading
   // PR facts is visible when evaluating the merge gate.
   const callerIsChief = yield* isCallerChief(callerId);
+  const approval =
+    input.ownerApproval === undefined
+      ? undefined
+      : yield* readOwnerApproval(input.ownerApproval, callerIsChief);
+  const about = {
+    pullRequestTitle: read._tag === "Success" ? read.success.title : undefined,
+    approvedAtMs: approval !== undefined && "atMs" in approval ? approval.atMs : undefined,
+  };
   let taskGrant = yield* resolveTaskGrant({
+    ...about,
     pullRequestUrl: input.pullRequestUrl,
     workerThreadId: input.workerThreadId,
     environmentId: input.environmentId,
@@ -541,6 +624,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     normalizePrUrlKey(facts.url) !== normalizePrUrlKey(input.pullRequestUrl)
   ) {
     const canonical = yield* resolveTaskGrant({
+      ...about,
       pullRequestUrl: facts.url,
       workerThreadId: input.workerThreadId,
       environmentId: input.environmentId,
@@ -570,6 +654,14 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     ...(input.verifiedFlake === undefined ? {} : { verifiedFlake: input.verifiedFlake }),
     ...(taskGrant === undefined ? {} : { taskGrant }),
   });
+  const stillHeld =
+    taskGrant?.kind !== "withheld" || approval === undefined
+      ? undefined
+      : "refused" in approval
+        ? approval.refused
+        : renderOwnerText(
+            "{{Owner}} wrote the message ownerApproval points to before this hold, or at the same moment, so it does not lift it.",
+          );
   return {
     pullRequest: {
       url: facts.url || input.pullRequestUrl,
@@ -580,8 +672,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     },
     autoMerge: gate.autoMerge,
     grantStatus,
-    reasons:
-      bugFixGrant.reason === undefined ? gate.reasons : [...gate.reasons, bugFixGrant.reason],
+    reasons: [...gate.reasons, bugFixGrant.reason, stillHeld].filter(
+      (reason) => reason !== undefined,
+    ),
     ...(gate.toFix === undefined ? {} : { toFix: gate.toFix }),
     proof: input.proof,
     next: gate.autoMerge
@@ -600,7 +693,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
         )
       : gate.toFix !== undefined
         ? fixFirst()
-        : waitsForOwner(),
+        : `${waitsForOwner()}${taskGrant?.kind === "withheld" ? approvedElsewhere() : ""}`,
   };
 });
 
