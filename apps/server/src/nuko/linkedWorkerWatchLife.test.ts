@@ -178,7 +178,6 @@ const world = () => {
 
 const ENDED = "Linked worker's turn completed.";
 const ASKED = "Linked worker requested an answer.";
-/** Open work's reminder, once per end the owner has not heard of. */
 const REMINDED = "reminded";
 
 it.effect(

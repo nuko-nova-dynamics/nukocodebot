@@ -980,16 +980,18 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         yield* quietly(reviewForChief(question), question.questionId);
   });
 
-  /** An answer that has to wait for an earlier one, or for a look, goes with the next look. */
-  const deliverIfFirst = (question: NukoStoredQuestion) =>
-    Effect.gen(function* () {
+  const deliverIfFirst = Effect.fn("Nuko.questionDelivery.deliverIfFirst")(
+    function* (question: NukoStoredQuestion) {
       const { answers } = yield* chat.delivery.work;
       const first = answers.find(
         ({ botThreadId, delivery }) =>
           botThreadId === question.botThreadId && delivery !== "failed",
       );
       if (first?.questionId === question.questionId) yield* deliver(question);
-    }).pipe(botOf(question.botThreadId).lock.withPermitsIfAvailable(1));
+    },
+    (delivered, { botThreadId }) =>
+      delivered.pipe(botOf(botThreadId).lock.withPermitsIfAvailable(1)),
+  );
 
   const lookUnlessOneWaits = (threadId: ThreadId) =>
     Effect.suspend(() => {
