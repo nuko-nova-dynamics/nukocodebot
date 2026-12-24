@@ -1,0 +1,184 @@
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS, type ScheduledTaskId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import type { RoutineOwnerRow } from "./routineStore.ts";
+import {
+  activeOccurrences,
+  insertOccurrence,
+  lastStartedAt,
+  type Occurrence,
+} from "./routineStore.ts";
+import { webhookEveryMs } from "./routineTriggers.ts";
+
+interface KeptEvent {
+  readonly occurrence_id: string;
+  readonly text: string;
+  readonly received_at: string;
+}
+
+export const isRunForWaitingEvents = (commandId: string) =>
+  commandId.includes(":webhook:delivery:nuko-kept:");
+
+const LAUNCH_DIED_WITH_ITS_SERVER_MS = 10 * 60_000;
+const FAILED_LAUNCH_RETRY_MS = 15 * 60_000;
+const EVENTS_KEPT_PER_ROUTINE = 200;
+const EVENTS_TEXT_MAX_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2;
+
+const neverReachedAWorker = (sql: SqlClient.SqlClient) => sql`(
+  run_id IS NULL OR run_id IN (
+    SELECT occurrence_id FROM nuko_routine_runs WHERE state = 'abandoned'
+      AND thread_id NOT IN (SELECT thread_id FROM orchestration_v2_projection_threads)
+  )
+)`;
+
+const waitingEvents = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) => sql<KeptEvent>`
+  SELECT * FROM nuko_routine_kept_events WHERE task_id = ${taskId} AND ${neverReachedAWorker(sql)}
+  ORDER BY received_at, rowid
+`;
+
+export const watcherReadsEventsAgain = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
+  sql`SELECT 1 FROM nuko_watchers WHERE task_id = ${taskId}`.pipe(
+    Effect.map((rows) => rows.length > 0),
+    Effect.orElseSucceed(() => false),
+  );
+
+export const keepEvent = Effect.fn("RoutineKeptEvents.keep")(function* (
+  sql: SqlClient.SqlClient,
+  event: {
+    readonly occurrenceId: string;
+    readonly taskId: ScheduledTaskId;
+    readonly text: string;
+    readonly receivedAt: string;
+  },
+) {
+  yield* sql.withTransaction(
+    sql`
+      INSERT INTO nuko_routine_kept_events (occurrence_id, task_id, text, received_at)
+      VALUES (${event.occurrenceId}, ${event.taskId}, ${event.text}, ${event.receivedAt})
+      ON CONFLICT (occurrence_id) DO NOTHING
+    `.pipe(
+      Effect.andThen(
+        insertOccurrence(sql, {
+          occurrenceId: event.occurrenceId,
+          taskId: event.taskId,
+          threadId: null,
+          messageId: null,
+          state: "skipped",
+          startedAt: event.receivedAt,
+          skipReason: "Its event waits for the next run.",
+        }),
+      ),
+    ),
+  );
+  const dropped = yield* sql`
+    DELETE FROM nuko_routine_kept_events WHERE occurrence_id IN (
+      SELECT occurrence_id FROM nuko_routine_kept_events
+      WHERE task_id = ${event.taskId} AND ${neverReachedAWorker(sql)}
+      ORDER BY received_at DESC, rowid DESC LIMIT -1 OFFSET ${EVENTS_KEPT_PER_ROUTINE}
+    ) RETURNING occurrence_id
+  `;
+  if (dropped.length > 0)
+    yield* Effect.logWarning("A routine's oldest waiting events were dropped.", {
+      taskId: event.taskId,
+      dropped: dropped.length,
+    });
+});
+
+export const decideOccurrence = <A, E>(
+  sql: SqlClient.SqlClient,
+  occurrenceId: string,
+  decided: Effect.Effect<A, E>,
+) =>
+  sql.withTransaction(
+    sql`DELETE FROM nuko_routine_runs WHERE occurrence_id = ${occurrenceId} AND state = 'skipped'`.pipe(
+      Effect.andThen(decided),
+    ),
+  );
+
+export const takeWaitingEvents = Effect.fn("RoutineKeptEvents.take")(function* (
+  sql: SqlClient.SqlClient,
+  taskId: ScheduledTaskId,
+  runId: string,
+) {
+  let chars = 0;
+  const taken = (yield* waitingEvents(sql, taskId)).filter((event, index) => {
+    chars += event.text.length;
+    return index === 0 || chars <= EVENTS_TEXT_MAX_CHARS;
+  });
+  if (taken.length === 0) return;
+  yield* sql`
+    UPDATE nuko_routine_kept_events SET run_id = ${runId}
+    WHERE ${sql.in(
+      "occurrence_id",
+      taken.map((event) => event.occurrence_id),
+    )}
+  `;
+});
+
+export const takenEventsText = Effect.fn("RoutineKeptEvents.text")(function* (
+  sql: SqlClient.SqlClient,
+  runId: string,
+) {
+  const events = yield* sql<KeptEvent>`
+    SELECT * FROM nuko_routine_kept_events WHERE run_id = ${runId} ORDER BY received_at, rowid
+  `;
+  if (events.length <= 1) return events[0]?.text ?? null;
+  return [
+    `[${events.length} events, from Nuko]`,
+    "These events arrived while this routine could not run, so this one run handles all of them, oldest first. Each one below is the routine's prompt, filled in with that event.",
+    ...events.map(
+      (event, index) =>
+        `Event ${index + 1} of ${events.length}, received ${event.received_at}:\n${event.text}`,
+    ),
+  ].join("\n\n");
+});
+
+export const forgetHandledEvents = (sql: SqlClient.SqlClient) => sql`
+  DELETE FROM nuko_routine_kept_events
+  WHERE task_id NOT IN (SELECT task_id FROM scheduled_tasks WHERE json_extract(schedule_json, '$.type') = 'webhook')
+    OR (NOT ${neverReachedAWorker(sql)}
+      AND run_id NOT IN (SELECT occurrence_id FROM nuko_routine_runs WHERE state = 'launching'))
+`;
+
+export const routinesWithWaitingEvents = (sql: SqlClient.SqlClient) =>
+  sql<{ task_id: ScheduledTaskId }>`
+    SELECT DISTINCT task_id FROM nuko_routine_kept_events WHERE ${neverReachedAWorker(sql)}
+  `.pipe(Effect.map((rows) => rows.map((row) => row.task_id)));
+
+export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function* (
+  threads: Pick<ThreadManagementService.ThreadManagementService["Service"], "getThreadRecords">,
+  occurrence: Occurrence,
+  nowMs: number,
+) {
+  if (occurrence.threadId === null || occurrence.state === "launching") {
+    return nowMs - Date.parse(occurrence.startedAt) < LAUNCH_DIED_WITH_ITS_SERVER_MS;
+  }
+  const { runs } = yield* threads
+    .getThreadRecords(occurrence.threadId, ["runs"])
+    .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+  const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
+  return run === undefined || !ThreadManagementService.isTerminalRunStatus(run.status);
+});
+
+export const waitingEventsMayRun = Effect.fn("RoutineKeptEvents.mayRun")(function* (
+  sql: SqlClient.SqlClient,
+  threads: Parameters<typeof stillRunning>[0],
+  owner: RoutineOwnerRow,
+) {
+  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  if ((yield* waitingEvents(sql, owner.taskId)).length === 0) return false;
+  for (const occurrence of yield* activeOccurrences(sql, owner.taskId))
+    if (yield* stillRunning(threads, occurrence, nowMs)) return false;
+  const last = yield* lastStartedAt(sql, owner.taskId);
+  if (last !== null && nowMs - Date.parse(last) < webhookEveryMs(owner.approvedTrigger))
+    return false;
+  const since = DateTime.formatIso(DateTime.makeUnsafe(nowMs - FAILED_LAUNCH_RETRY_MS));
+  const failed = yield* sql`
+    SELECT 1 FROM nuko_routine_runs WHERE task_id = ${owner.taskId} AND state = 'abandoned'
+      AND failure_sig IS NOT NULL AND started_at > ${since}
+  `;
+  return failed.length === 0;
+});
