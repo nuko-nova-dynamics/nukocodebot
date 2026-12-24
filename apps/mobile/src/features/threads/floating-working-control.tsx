@@ -71,6 +71,7 @@ export function FloatingWorkingControl(props: {
   readonly agents: SubagentPillSegment | null;
   readonly onOpenAgents: () => void;
   readonly queuedCount: number;
+  readonly queuedFromBots?: boolean; // nuko: only Bots' messages wait
   readonly onOpenQueue: () => void;
   readonly lift?: SharedValue<number>;
 }) {
@@ -299,12 +300,20 @@ export function FloatingWorkingControl(props: {
           ) : null}
           <SymbolView name="list.number" size={13} tintColorClassName="accent-foreground" />
           <Text className="shrink font-t3-medium text-xs tabular-nums" numberOfLines={1}>
-            {gt`${plural(
-              { count: props.queuedCount },
-              {
-                other: part`${{ count: props.queuedCount }} queued`,
-              },
-            )}`}
+            {props.queuedFromBots === true
+              ? gt`${plural(
+                  { count: props.queuedCount },
+                  {
+                    one: part`${{ count: props.queuedCount }} update`,
+                    other: part`${{ count: props.queuedCount }} updates`,
+                  },
+                )}`
+              : gt`${plural(
+                  { count: props.queuedCount },
+                  {
+                    other: part`${{ count: props.queuedCount }} queued`,
+                  },
+                )}`}
           </Text>
         </Pressable>
       ) : null}

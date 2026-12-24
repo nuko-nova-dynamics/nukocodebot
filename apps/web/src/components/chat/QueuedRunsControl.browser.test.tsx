@@ -1,6 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
 import { RunId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 import { createRef, Profiler, type ComponentProps } from "react";
@@ -331,4 +332,44 @@ it("shows model mentions in a queued message as chips", async () => {
   await expect
     .element(page.getByText("model:codex/gpt-6.1", { exact: false }))
     .not.toBeInTheDocument();
+});
+
+// nuko:
+it("shows the owner's messages first and folds what Bots sent into one line", async () => {
+  setup();
+  const queuedRun = (id: string, text: string, sent: object) => ({
+    run: { id: RunId.make(`run:${id}`), userMessageId: `message:${id}` },
+    text,
+    attachments: [],
+    stopBlocksPromotion: false,
+    message: {
+      id: `message:${id}`,
+      role: "user",
+      text,
+      createdAt: DateTime.makeUnsafe(0),
+      ...sent,
+    },
+  });
+  const fromBot = { createdBy: "agent", creationSource: "mcp", senderThreadId: "thread:lead" };
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      queuedRun("one", "The checks are green.", fromBot),
+      queuedRun("own", "And the poster?", { createdBy: "user", creationSource: "mobile" }),
+      queuedRun("two", "The build is ready.", fromBot),
+    ],
+  };
+  await using _screen = await renderQueue();
+
+  await expect.element(page.getByText("And the poster?")).toBeVisible();
+  await expect.element(page.getByText("The checks are green.")).not.toBeInTheDocument();
+  expect(page.getByRole("button", { name: "Send now" }).elements()).toHaveLength(1);
+
+  await page.getByRole("button", { name: "2 updates from Bots" }).click();
+  await expect.element(page.getByText("The checks are green.")).toBeVisible();
+  expect(page.getByRole("button", { name: "Send now" }).elements()).toHaveLength(1);
+
+  await page.getByRole("button", { name: "The checks are green." }).click();
+  expect(page.getByRole("button", { name: "Send now" }).elements()).toHaveLength(2);
 });
