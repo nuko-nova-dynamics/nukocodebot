@@ -1091,6 +1091,7 @@ const wasAllTheOwners = Effect.fn("Nuko.wasAllTheOwners")(function* (
   threads: BotTurnThreads,
   threadId: ThreadId,
   endedRunId: RunId,
+  enteredAt: number,
 ) {
   let next: RunId | undefined = endedRunId;
   for (let hops = 0; next !== undefined && hops <= MAX_ATTESTED_CONTINUATION_HOPS; hops += 1) {
@@ -1112,7 +1113,11 @@ const wasAllTheOwners = Effect.fn("Nuko.wasAllTheOwners")(function* (
         !(next !== undefined && message.id === opener?.id),
     );
     if (byOthers) return false;
-    if (next === undefined) return opener !== undefined && nukoIsOwnerMessage(opener);
+    if (next !== undefined) continue;
+    if (opener === undefined || !nukoIsOwnerMessage(opener)) return false;
+    if (!nukoIsQuestionAnswerMessage(opener.id)) return true;
+    const since = yield* wordsSinceAnswer(threads, threadId, opener, enteredAt, "in its own turn");
+    return since?.takenBack === false;
   }
   return false;
 });
@@ -1156,7 +1161,7 @@ const latestJoinedAnswer = Effect.fn("Nuko.latestJoinedAnswer")(function* (
       (item) =>
         item.type === "user_message" && item.messageId === latest.id && item.status === "completed",
     ) &&
-    !(yield* wasAllTheOwners(threads, threadId, latest.runId));
+    !(yield* wasAllTheOwners(threads, threadId, latest.runId, call.enteredAt));
   return joined ? [latest] : [];
 });
 

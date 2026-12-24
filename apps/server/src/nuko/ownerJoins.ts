@@ -65,13 +65,29 @@ export const nukoApprovalCountsIn = (
 export const nukoHoldsCardAnswer = (
   projection: Pick<Projection, "runs" | "messages">,
   runId: string,
-) =>
-  projection.messages.some(
-    (message) =>
-      message.runId === runId &&
-      nukoIsQuestionAnswerMessage(message.id) &&
-      nukoIsOwnerMessage(message),
-  ) && nukoApprovalCountsIn(projection, runId);
+) => {
+  const run = projection.runs.find(({ id }) => id === runId);
+  const isContinuation =
+    (run?.restartContinuationOfRunId ??
+      run?.usageLimitContinuationOfRunId ??
+      run?.manualContinuationOfRunId) !== undefined;
+  const written = projection.messages.filter(
+    (message) => message.runId === runId && message.role === "user",
+  );
+  return (
+    written.some(
+      (message) => nukoIsQuestionAnswerMessage(message.id) && nukoIsOwnerMessage(message),
+    ) &&
+    (nukoApprovalCountsIn(projection, runId) ||
+      (isContinuation &&
+        written.every(
+          (message) =>
+            message.id === run?.userMessageId ||
+            nukoIsOwnerMessage(message) ||
+            isServerNoticeMessage(message),
+        )))
+  );
+};
 
 export const nukoOwnersWaiting = <
   Run extends Pick<
