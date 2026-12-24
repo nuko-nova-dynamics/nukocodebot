@@ -215,6 +215,16 @@ it.effect.each([
     false,
   ],
   [
+    "an old run rerun after the newer one and then cancelled",
+    [ci(1, "CANCELLED", { ...rust, attempt: 2, done: "2026-12-24T05:00:00Z" }), ci(2, "SUCCESS")],
+    false,
+  ],
+  [
+    "a replaced run with two jobs of one name, of which the newer run has only one",
+    [ci(1, "SUCCESS"), ci(1, "CANCELLED"), ci(2, "SUCCESS")],
+    false,
+  ],
+  [
     "a cancelled run of another event",
     [ci(1, "CANCELLED", { ...rust, event: "push" }), ci(2, "SUCCESS")],
     false,

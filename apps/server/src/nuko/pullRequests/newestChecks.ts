@@ -23,6 +23,12 @@ const resultsInRun = (check: ReportedCheck, checks: ReadonlyArray<ReportedCheck>
       !NOT_A_RESULT.has(outcome.toLowerCase()),
   ).length;
 
+const startedAfter = (newer: ReportedCheck, older: ReportedCheck): boolean =>
+  older.run?.attempt === 1 ||
+  (older.completedAt !== undefined &&
+    newer.createdAt !== undefined &&
+    older.completedAt <= newer.createdAt);
+
 const replaces = (newer: ReportedCheck, older: ReportedCheck): boolean =>
   newer.name === older.name &&
   newer.run !== undefined &&
@@ -32,10 +38,7 @@ const replaces = (newer: ReportedCheck, older: ReportedCheck): boolean =>
   newer.run.workflow === older.run.workflow &&
   newer.run.number > older.run.number &&
   !NOT_A_RESULT.has(newer.outcome.toLowerCase()) &&
-  (older.run.attempt === 1 ||
-    (older.completedAt !== undefined &&
-      newer.createdAt !== undefined &&
-      older.completedAt <= newer.createdAt));
+  startedAfter(newer, older);
 
 const isCancelled = ({ outcome }: ReportedCheck) => outcome.toLowerCase() === "cancelled";
 const isResult = ({ outcome }: ReportedCheck) => !NOT_A_RESULT.has(outcome.toLowerCase());
@@ -54,11 +57,18 @@ const isOfReplacedRun = (older: ReportedCheck, checks: ReadonlyArray<ReportedChe
       run !== undefined && run.number > olderRun.number ? [run.number] : [],
     ),
   );
+  const resultsNamed = (jobs: ReadonlyArray<ReportedCheck>, name: string) =>
+    jobs.filter((job) => job.name === name && isResult(job)).length;
   return [...newerRuns].some((number) => {
     const jobs = jobsOf(number);
-    const names = new Set(jobs.filter(isResult).map(({ name }) => name));
+    const results = jobs.filter(isResult);
     return (
-      names.size > 0 && !jobs.some(isCancelled) && finished.every(({ name }) => names.has(name))
+      results.length > 0 &&
+      !jobs.some(isCancelled) &&
+      results.every((newer) => startedAfter(newer, older)) &&
+      finished.every(
+        ({ name }) => resultsNamed(jobs, name) >= resultsNamed(jobsOf(olderRun.number), name),
+      )
     );
   });
 };
