@@ -25,7 +25,12 @@ const busyBot = (name: string, ...steps: ReadonlyArray<Nested>) =>
     name,
     openEnded: true,
     continueThreadsAfterServerUpdate: true,
-    providers: { codex: { reportsSteerAcceptance: true } },
+    providers: {
+      codex: {
+        reportsSteerAcceptance: true,
+        capabilities: { turns: { supportsSteeringByInterruptRestart: false } },
+      },
+    },
   })(
     ...flat([
       Story.perform(
@@ -291,6 +296,15 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
         "Its browser check failed, I run it again": "queued:held",
         "The change is green": "queued:held",
       }),
+      Story.projection(bot, ({ messages }) => {
+        const [first, , third] = messages.filter(({ text }) =>
+          /The change|Its browser/u.test(text),
+        );
+        assert.strictEqual(
+          third!.createdAt.epochMilliseconds - first!.createdAt.epochMilliseconds,
+          120_000,
+        );
+      }),
       Story.when(Thread.resumeQueue(bot)),
       starts(
         /^(?!.*(?:is open.*is open|check failed.*check failed|is green.*is green)).*is open.*2 messages from one thread.*check failed.*is green/su,
@@ -386,6 +400,21 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       Story.projection(bot, ({ runs }) =>
         assert.isFalse(runs.some(({ status }) => status === "queued")),
       ),
+    ),
+  );
+
+  it.effect("1a8901abe follows the message with which the owner replaced its unread turn", () =>
+    busyBot(
+      "replaced-before",
+      threeUpdates,
+      finishes,
+      Story.call(Provider.startTurn, { threadId: bot, text: allThree }),
+      Story.when(Thread.restart(bot, "Do the header first")),
+      later,
+      starts(without("messages from one thread", "Do the header first")),
+      answers(bot, "Header done."),
+      starts(/check failed.*is green/su),
+      assertTurns({ "Do the header first": "completed", "The change is green": "running" }),
     ),
   );
 });

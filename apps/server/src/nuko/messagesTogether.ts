@@ -313,6 +313,10 @@ export const nukoTogetherPrompt = (
 ) => {
   const several = cameFromSeveral(parts);
   const bySender = Map.groupBy(parts, senderOf);
+  for (const sent of bySender.values())
+    sent.sort(
+      (left, right) => DateTime.toEpochMillis(left.sentAt) - DateTime.toEpochMillis(right.sentAt),
+    );
   const arrived = `[T3 Code: ${parts.length} messages from ${bySender.size === 1 ? "one thread" : `${bySender.size} threads`} waited for this turn and arrive together. ${several ? "Each thread's messages stand together, oldest first." : "They are in the order they were sent."} Read all of them before you act: a later message replaces what an earlier one of the same thread says about the same thing.]`;
   return nukoWithQuotedMentions((quote) =>
     [
@@ -334,51 +338,41 @@ export const nukoTogetherPrompt = (
 };
 
 export const makeNukoReadWithTheStart = (store: Store) =>
-  Effect.fnUntraced(
-    function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
-      const out: Array<OrchestrationV2DomainEvent> = [];
-      for (const event of events) {
-        out.push(event);
-        if (
-          event.type !== "provider-turn.updated" ||
-          event.runId === undefined ||
-          event.payload.promptDropped === true
-        )
-          continue;
-        const unread = yield* nukoUnreadAlong(store, event.threadId, event.runId);
-        if (unread.length === 0) continue;
-        const { attempts } = yield* store.getThreadRecords(event.threadId, ["attempts"], {
-          runIds: [event.runId],
-        });
-        const attempt = attempts.find(({ id }) => id === event.payload.runAttemptId);
-        if (attempt === undefined || attempt.reason === "steering_restart") continue;
-        out.push(
-          ...unread.map((item) => ({
-            id: EventId.make(`${event.id}:nuko-read:${item.messageId}`),
-            type: "turn-item.updated" as const,
-            threadId: event.threadId,
-            runId: event.runId!,
-            ...(event.providerInstanceId === undefined
-              ? {}
-              : { providerInstanceId: event.providerInstanceId }),
-            occurredAt: event.occurredAt,
-            payload: {
-              ...item,
-              status: "completed" as const,
-              completedAt: event.occurredAt,
-              updatedAt: event.occurredAt,
-            },
-          })),
-        );
-      }
-      return out;
-    },
-    (effect, events) =>
-      effect.pipe(
-        Effect.catchCause((cause) =>
-          Effect.logError("Could not mark the messages a turn began with as read.", {
-            cause,
-          }).pipe(Effect.as(events)),
-        ),
-      ),
-  );
+  Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
+    const out: Array<OrchestrationV2DomainEvent> = [];
+    for (const event of events) {
+      out.push(event);
+      if (
+        event.type !== "provider-turn.updated" ||
+        event.runId === undefined ||
+        event.payload.promptDropped === true
+      )
+        continue;
+      const unread = yield* nukoUnreadAlong(store, event.threadId, event.runId);
+      if (unread.length === 0) continue;
+      const { attempts } = yield* store.getThreadRecords(event.threadId, ["attempts"], {
+        runIds: [event.runId],
+      });
+      const attempt = attempts.find(({ id }) => id === event.payload.runAttemptId);
+      if (attempt === undefined || attempt.reason === "steering_restart") continue;
+      out.push(
+        ...unread.map((item) => ({
+          id: EventId.make(`${event.id}:nuko-read:${item.messageId}`),
+          type: "turn-item.updated" as const,
+          threadId: event.threadId,
+          runId: event.runId!,
+          ...(event.providerInstanceId === undefined
+            ? {}
+            : { providerInstanceId: event.providerInstanceId }),
+          occurredAt: event.occurredAt,
+          payload: {
+            ...item,
+            status: "completed" as const,
+            completedAt: event.occurredAt,
+            updatedAt: event.occurredAt,
+          },
+        })),
+      );
+    }
+    return out;
+  });

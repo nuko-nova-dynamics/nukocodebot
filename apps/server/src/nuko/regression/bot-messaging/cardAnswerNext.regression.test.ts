@@ -185,7 +185,7 @@ describe("the owner's answer to a card", () => {
         ],
       },
       answered,
-      /TWO.*THREE.*ONE/su,
+      /ONE.*TWO.*THREE/su,
     ),
   );
 
