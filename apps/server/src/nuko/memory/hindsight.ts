@@ -29,6 +29,7 @@ import {
   type RetireResult,
   withinDeadline,
 } from "./engines.ts";
+import { hindsightSaveQueue } from "./hindsightSaves.ts";
 import { MEMORY_HTTP_503, sendJson } from "./http.ts";
 import { expiryForDocument, expiryForRecalledMemory, expiryStoreAttached } from "./expiries.ts";
 import {
@@ -737,6 +738,7 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
 });
 
 export function hindsightEngine(config: MemoryConfig): MemoryEngine {
+  const queue = hindsightSaveQueue(config);
   const recall = Effect.fn("Hindsight.recall")(function* (
     scope: RecallScope,
     query: string,
@@ -834,6 +836,13 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     const bank = save.hindsightBank;
     if (bank === undefined) return { removed: true } as ForgetResult;
     const documentId = hindsightSaveDocumentId(save.saveId);
+    const queued = yield* queue.cancel(bank, documentId);
+    if (queued === "kept" || queued === "sending") {
+      return {
+        removed: false,
+        reason: "This save is still on its way to Hindsight. Try Undo again in a minute.",
+      } as ForgetResult;
+    }
     return yield* sendJson({
       url: new URL(
         `v1/default/banks/${encodeURIComponent(bank)}/documents/${encodeURIComponent(documentId)}`,
@@ -870,18 +879,59 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
       if (options?.resolveQuote !== undefined) yield* options.resolveQuote([]);
       return { retired: [] } satisfies RetireResult;
     }
-    return yield* retireInBank(config, bank, text, reason, undefined, {
-      ...options,
+    const waiting = queue.pending(bank);
+    const says = (content: string, quote: string) =>
+      nearDuplicate(content, quote) ||
+      nearDuplicate(stripMemoryEnvelope(content), stripMemoryEnvelope(quote));
+    let quotedLine: string | undefined = stripQuoteContext(text);
+    const resolveQuote = options?.resolveQuote;
+    const result = yield* retireInBank(config, bank, text, reason, undefined, {
+      ...(resolveQuote === undefined
+        ? {}
+        : {
+            resolveQuote: (found) =>
+              resolveQuote(
+                found === "unavailable"
+                  ? found
+                  : [
+                      ...waiting.map(({ content }) => ({
+                        scope: parseScopedMemory(content).scope,
+                        sameWords: says(content, stripQuoteContext(text)),
+                      })),
+                      ...found,
+                    ],
+              ).pipe(
+                Effect.tap((resolved) =>
+                  Effect.sync(() => {
+                    quotedLine =
+                      resolved.kind === "quote" ? stripQuoteContext(resolved.text) : undefined;
+                  }),
+                ),
+              ),
+          }),
       owner: { memory, bot },
-    }).pipe(
-      Effect.map(({ retired, failures }): RetireResult =>
-        failures.length === 0 ? { retired } : { retired, failure: failures.join(" ") },
-      ),
-      Effect.orElseSucceed((): RetireResult => ({
-        retired: [],
-        failure: "Hindsight did not answer.",
-      })),
-    );
+    }).pipe(Effect.orElseSucceed(() => ({ retired: [], failures: ["Hindsight did not answer."] })));
+    const retired: string[] = [...result.retired];
+    const failures: string[] = [...result.failures];
+    for (const { id, content } of waiting) {
+      if (
+        quotedLine === undefined ||
+        !says(content, quotedLine) ||
+        !scopesEqualForRetire(parseScopedMemory(quotedLine).scope, parseScopedMemory(content).scope)
+      ) {
+        continue;
+      }
+      if ((yield* queue.cancel(bank, id)) === "queued") retired.push(content);
+      else {
+        failures.push(
+          "Hindsight may still be reading a save that repeats it. Forget it again in a minute.",
+        );
+      }
+    }
+    return {
+      retired,
+      ...(failures.length === 0 ? {} : { failure: [...new Set(failures)].join(" ") }),
+    } satisfies RetireResult;
   });
 
   /**
@@ -1211,6 +1261,7 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
   saveDocumentId?: string,
   until?: string,
   occurredAt?: string,
+  timeoutMs = 30_000,
 ) {
   const documentId = saveDocumentId ?? (yield* hindsightDocumentId(bank, content));
   const parsedScope = parseScopedMemory(content);
@@ -1235,7 +1286,7 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
         },
       ],
     },
-    30_000,
+    timeoutMs,
   );
   if (!isRetainResponse(response) || response.bank_id !== bank) {
     return yield* new MemoryUnavailable();
