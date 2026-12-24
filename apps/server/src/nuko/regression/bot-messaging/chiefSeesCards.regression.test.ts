@@ -36,7 +36,7 @@ const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
   Story.make({
     name,
     openEnded: true,
-    providers: { codex: { reportsSteerAcceptance: true } },
+    providers: { codex: { reportsSteerAcceptance: true, supportsResumeTurn: true } },
   })(
     ...flat([
       createsBots(asks),
@@ -171,6 +171,7 @@ describe("a card for a chief whose turn runs long", () => {
       answers(chief, "Done."),
       postsCard,
       Story.turnStarts(chief, notice),
+      cardIsWith("chief"),
       Story.emit(Provider.turnInterrupted(chief, { promptDropped: true })),
       Story.when(Thread.continue(chief)),
       Story.advance("55 minutes"),
@@ -187,6 +188,25 @@ describe("a card for a chief whose turn runs long", () => {
           ["completed", "interrupted", "running"],
         ),
       ),
+    ),
+  );
+
+  it.effect("#410 counts a resumed turn that read it and was cut off in its turn", () =>
+    story(
+      "resumed-twice",
+      answers(chief, "Done."),
+      postsCard,
+      Story.turnStarts(chief, notice),
+      Story.emit(Provider.turnInterrupted(chief, { promptDropped: true })),
+      Story.when(Thread.continue(chief)),
+      Story.advance("59 minutes"),
+      Story.turnStarts(chief, notice),
+      Story.emit(Provider.turnInterrupted(chief)),
+      Story.when(Thread.continue(chief)),
+      Story.call(Provider.resumeTurn, { threadId: chief }),
+      Story.advance("2 minutes"),
+      cardIsWith("chief"),
+      Story.projection(chief, ({ runs }) => assert.lengthOf(runs, 4)),
     ),
   );
 

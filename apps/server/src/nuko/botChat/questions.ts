@@ -856,10 +856,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         ? Effect.succeed(joined === "completed")
         : nukoAnswerTaken(projections, chiefId, undefined, carrier);
     let run: OrchestrationV2Run = initialRun;
+    let read = yield* tookIt(initialRun);
     const seen = new Set<RunId>([run.id]);
     while (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
-      if (yield* deps.continuationPending(run.id))
-        return { read: yield* tookIt(initialRun), run: undefined };
+      if (yield* deps.continuationPending(run.id)) return { read, run: undefined };
       const currentId = run.id;
       const { runs: threadRuns } = yield* projections.getThreadRecords(chiefId, ["runs"]);
       const direct = threadRuns
@@ -875,8 +875,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (next === undefined || seen.has(next.id)) break;
       seen.add(next.id);
       run = next;
+      read = read || (yield* tookIt(run));
     }
-    return { read: (yield* tookIt(initialRun)) || (yield* tookIt(run)), run };
+    return { read, run };
   });
 
   const reviewForChief = Effect.fn("Nuko.questionDelivery.reviewForChief")(function* (
@@ -898,20 +899,21 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       yield* chat.escalateToOwner(question.questionId);
       return;
     }
-    const untilMs = question.chiefReviewUntil === null ? 0 : Date.parse(question.chiefReviewUntil);
-    const deadlineMs =
-      question.chiefReceivedAt === null
-        ? Math.max(untilMs, Date.parse(question.createdAt) + NUKO_CHIEF_REVIEW_UNREAD_MS)
-        : untilMs;
-    const now = yield* Clock.currentTimeMillis;
     const wakeId = nukoChiefQuestionWakeMessageId(question.questionId);
     const notice = yield* followNotice(chiefId, wakeId);
-    if (notice?.read === true && question.chiefReceivedAt === null)
-      yield* chat.chiefReceived(question.questionId);
+    const read = notice?.read === true;
+    const untilMs = question.chiefReviewUntil === null ? 0 : Date.parse(question.chiefReviewUntil);
+    const deadlineMs = read
+      ? untilMs
+      : Math.max(untilMs, Date.parse(question.createdAt) + NUKO_CHIEF_REVIEW_UNREAD_MS);
+    const now = yield* Clock.currentTimeMillis;
+    const firstRead = read && question.chiefReceivedAt === null;
+    if (firstRead) yield* chat.chiefReceived(question.questionId);
     else if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
       yield* chat.escalateToOwner(question.questionId, "time");
       return;
-    }
+    } else if (!read && question.chiefReceivedAt !== null)
+      yield* chat.chiefLostNotice(question.questionId);
     if (notice === undefined) {
       const botName = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");
       const earlier = yield* deps.earlierAnswers?.(question) ?? Effect.succeed("");

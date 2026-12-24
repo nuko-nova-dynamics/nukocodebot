@@ -101,6 +101,7 @@ import {
   listRemoteRows,
   repointSharedRows,
   clearAnnounceRow,
+  clearChiefReceivedRow,
   escalateQuestionRow,
   isOwnersToDecideRow,
   keepWithOwnerRow,
@@ -301,6 +302,7 @@ export class NukoBotChat extends Context.Service<
       by?: QuestionEscalatedBy,
     ) => Effect.Effect<boolean, NukoBotChatError>;
     readonly chiefReceived: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
+    readonly chiefLostNotice: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
     readonly findQuestion: (
       questionId: string,
     ) => Effect.Effect<NukoAskedQuestion | null, NukoBotChatError>;
@@ -1465,6 +1467,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     ).pipe(Effect.mapError(unreadable));
   });
 
+  const chiefLostNotice = (questionId: string) =>
+    clearChiefReceivedRow(sql, questionId).pipe(Effect.mapError(unreadable));
+
   const subjectHeldSince = DateTime.now.pipe(
     Effect.map((at) =>
       DateTime.formatIso(DateTime.subtract(at, { milliseconds: NUKO_SUBJECT_ANSWER_HOLD_MS })),
@@ -2022,6 +2027,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }),
     escalateToOwner,
     chiefReceived,
+    chiefLostNotice,
     findQuestion: Effect.fn("NukoBotChat.findQuestion")(function* (questionId: string) {
       const row = yield* readQuestion(questionId);
       return row === null ? null : askedOf(row);
