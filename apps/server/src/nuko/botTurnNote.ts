@@ -258,18 +258,21 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
   readonly nukoSenderDevice?: string | undefined;
   readonly nukoAnswerBy?: "reply" | "tool" | undefined;
+  readonly nukoOwnWorker?: true | undefined;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly nukoSenderDevice?: string;
   readonly nukoAnswerBy?: "reply" | "tool";
+  readonly nukoOwnWorker?: true;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
   ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
   ...(source.nukoSenderDevice === undefined ? {} : { nukoSenderDevice: source.nukoSenderDevice }),
   ...(source.nukoAnswerBy === undefined ? {} : { nukoAnswerBy: source.nukoAnswerBy }),
+  ...(source.nukoOwnWorker === undefined ? {} : { nukoOwnWorker: source.nukoOwnWorker }),
   ...(source.nukoAskingRuns === undefined ? {} : { nukoAskingRuns: source.nukoAskingRuns }),
 });
 
@@ -388,22 +391,24 @@ const incomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
   return { nukoBotTurn: request, linkedSender: { ...linkedSender, nukoBotTurn: request } };
 });
 
-const answersByReply = Effect.fn("Nuko.answersByReply")(function* (
+export const nukoClosingTextFields = Effect.fn("Nuko.closingTextFields")(function* (
   caller: BotCaller,
   linkedSender: OrchestrationV2LinkedSender | undefined,
   target: WorkerTarget | undefined,
-) {
-  if (!nukoIsBot(target)) return false;
-  if (linkedSender === undefined)
-    return (
-      caller !== undefined && caller.id !== target.id && caller.groupedUnderThreadId !== target.id
-    );
-  if (linkedSender.nukoBot !== undefined) return false;
+): Effect.fn.Return<{ readonly nukoAnswerBy?: "reply"; readonly nukoOwnWorker?: true }> {
+  if (!nukoIsBot(target)) return {};
+  if (linkedSender === undefined) {
+    if (caller === undefined || caller.id === target.id) return {};
+    if (caller.groupedUnderThreadId !== target.id) return { nukoAnswerBy: "reply" };
+    return nukoIsBot(caller) ? {} : { nukoOwnWorker: true };
+  }
+  if (linkedSender.nukoBot !== undefined) return {};
   const { ownsLinkedWorker } = yield* NukoLinkedBotReplyHolder;
-  return !(yield* (
+  const own = yield* (
     ownsLinkedWorker?.(target.id, linkedSender.environmentId, linkedSender.threadId) ??
     Effect.succeed(false)
-  ));
+  );
+  return own ? { nukoOwnWorker: true } : { nukoAnswerBy: "reply" };
 });
 
 export const nukoIncomingBotTurn = Effect.fnUntraced(function* (
@@ -411,13 +416,11 @@ export const nukoIncomingBotTurn = Effect.fnUntraced(function* (
 ) {
   const [threads, caller, linkedSender, target, choice] = args;
   const askingRuns = choice?.inGroup === true ? [] : yield* askingRunsOf(threads, caller, target);
-  const turn = {
+  return {
     ...(yield* incomingBotTurn(...args)),
     ...(askingRuns.length === 0 ? {} : { nukoAskingRuns: askingRuns }),
+    ...(yield* nukoClosingTextFields(caller, linkedSender, target)),
   };
-  return (yield* answersByReply(caller, linkedSender, target))
-    ? { ...turn, nukoAnswerBy: "reply" as const }
-    : turn;
 });
 
 export const nukoAgentPrompt = (
@@ -559,6 +562,7 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     !("nukoBotTurn" in input) &&
     !("nukoBotGroup" in input) &&
     !("nukoAnswerBy" in input) &&
+    !("nukoOwnWorker" in input) &&
     !("nukoAskingRuns" in input)
   )
     return input;
@@ -566,12 +570,14 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoBotTurn: _turn,
     nukoBotGroup: _group,
     nukoAnswerBy: _answerBy,
+    nukoOwnWorker: _ownWorker,
     nukoAskingRuns: _askingRuns,
     ...rest
   } = input as T & {
     nukoBotTurn?: unknown;
     nukoBotGroup?: unknown;
     nukoAnswerBy?: unknown;
+    nukoOwnWorker?: unknown;
     nukoAskingRuns?: unknown;
   };
   return rest as T;

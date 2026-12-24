@@ -177,6 +177,7 @@ type Request = {
   readonly asker: NukoAsker;
   readonly askingRuns: NukoAskingRun[];
   ownerAsked?: true;
+  toldHowToAnswer?: true;
   readonly sharedTurn?: boolean;
   readonly inherited?: boolean;
   readonly parts: string[];
@@ -210,6 +211,7 @@ function repliesByRequest(
       turn.unattested !== true
     )
       request.ownerAsked = true;
+    if (message.nukoOwnWorker === true) request.toldHowToAnswer = true;
     requests.set(asker.key, request);
     pending.set(asker.key, request);
   };
@@ -731,12 +733,14 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       asker,
       askingRuns,
       ownerAsked,
+      toldHowToAnswer,
       sharedTurn = shared,
       inherited = false,
       parts,
       progress,
       withheld: cut,
     }: Request) {
+      if (toldHowToAnswer) return;
       const reply = parts.length === 0 ? undefined : parts.join("\n\n");
       const withheld = cut === true;
       if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))

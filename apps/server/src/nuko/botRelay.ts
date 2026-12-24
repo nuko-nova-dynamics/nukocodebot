@@ -36,6 +36,7 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import { nukoClosingTextFields } from "./botTurnNote.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
 import { NUKO_RELAYED } from "./usageLimitSend.ts";
 
@@ -837,12 +838,14 @@ export const deliverRelayedBotMessage = Effect.fn("Nuko.deliverRelayedBotMessage
   const messageId = MessageId.make(`${NUKO_RELAYED}${key}`);
   const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
 
+  const { nukoOwnWorker } = yield* nukoClosingTextFields(undefined, linkedSender, target);
   const send = (mode: "steer" | "queue") =>
     deps.threads.sendToThread({
       projectId: target.projectId,
       commandId,
       threadId: item.botThreadId,
       linkedSender,
+      ...(nukoOwnWorker === undefined ? {} : { nukoOwnWorker }),
       messageId,
       text: nukoAgentText(item.message),
       attachments: [],

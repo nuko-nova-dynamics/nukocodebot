@@ -601,6 +601,30 @@ it.effect("reads whether every check on a pull request's head commit has finishe
       contexts: contexts({ FAILURE: 1, SUCCESS: 140 }),
     });
     assert.isTrue(finished.checksDone);
+    const run = (number: number, conclusion: string) => ({
+      __typename: "CheckRun",
+      name: "lint",
+      status: "COMPLETED",
+      conclusion,
+      checkSuite: {
+        workflowRun: {
+          runNumber: number,
+          runAttempt: 1,
+          event: "pull_request",
+          workflow: { databaseId: 7 },
+        },
+      },
+    });
+    const twice = (hasNextPage: boolean) => ({
+      state: "FAILURE",
+      contexts: {
+        ...contexts({ CANCELLED: 1, SUCCESS: 1 }),
+        pageInfo: { hasNextPage },
+        nodes: [run(1, "CANCELLED"), run(2, "SUCCESS")],
+      },
+    });
+    assert.strictEqual((yield* read(twice(false))).checks, "SUCCESS");
+    assert.strictEqual((yield* read(twice(true))).checks, "FAILURE");
     const noChecks = yield* read(null);
     assert.deepStrictEqual(noChecks, { state: "OPEN", checks: null, checksDone: false });
   }),

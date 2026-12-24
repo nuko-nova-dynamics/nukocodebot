@@ -58,6 +58,16 @@ export type MergeTaskGrant =
       readonly shown?: ReadonlyArray<ShownHold> | undefined;
     };
 
+export const OWNER_ONLY_EFFECTS = [
+  "charges_or_refunds_real_money",
+  "changes_what_people_pay",
+  "turns_payments_or_giving_on_or_off",
+  "deletes_data",
+  "spends_new_money",
+  "changes_accounts_or_who_has_access",
+] as const;
+export type OwnerOnlyEffect = (typeof OWNER_ONLY_EFFECTS)[number];
+
 export interface MergeGateInput {
   readonly state: string;
   readonly isDraft: boolean;
@@ -111,7 +121,7 @@ export interface MergeGateInput {
   readonly bodyVisualProofs?: ReadonlyArray<string> | undefined;
   /** Pinned base-vs-head safety classification when convex/schema.ts is modified. */
   readonly convexSchemaSafety?: ConvexSchemaSafety | undefined;
-  readonly changesDonorCostOrGivingSwitch?: boolean | undefined;
+  readonly ownerOnlyEffects?: ReadonlyArray<OwnerOnlyEffect | "none"> | undefined;
 }
 
 /** What the worker's report attaches, item by item, so a sentence cannot pass for a result. */
@@ -130,7 +140,7 @@ export interface MergeGateResult {
   readonly toFix?: ReadonlyArray<string>;
   /** Changed files that touch an area only the owner approves. */
   readonly sensitive: ReadonlyArray<{ readonly path: string; readonly area: string }>;
-  readonly orderedGiving?: true;
+  readonly released?: ReadonlyArray<string>;
 }
 
 type Area =
@@ -144,6 +154,7 @@ type Area =
 
 // Explicit files first: CI, env files, unit files, deploy and app build settings, schema files.
 const AREA_FILES: ReadonlyArray<{ readonly area: Area; readonly pattern: RegExp }> = [
+  { area: "safety controls", pattern: /(^|\/)\.github\/nuko-merge\.json$/ },
   // CI and build automation run with the repository's secrets and publish its releases.
   { area: "production config", pattern: /(^|\/)\.(github|circleci|buildkite|gitlab-ci)(\/|\.|$)/ },
   { area: "production config", pattern: /(^|\/)\.env(\.|$)/ },
@@ -284,7 +295,7 @@ export const nukoSensitiveArea = (path: string): Area | null => {
 };
 
 const MONEY_OR_GIVING = "money or giving";
-const PASSING = new Set(["success", "neutral", "skipped"]);
+export const PASSING = new Set(["success", "neutral", "skipped"]);
 // A link or an absolute path to an image or video, not a sentence about one.
 const MEDIA_PATH = /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i;
 const ATTACHMENT_PATH =
@@ -308,6 +319,7 @@ export const nukoIsVisualProof = (reference: string) => {
 };
 
 const TEST_ONLY_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/iu;
+const CI_FILE = /(^|\/)\.github\/(?:workflows|actions)\//iu;
 const TLA_MODEL = /\.tla$|(?:^|\/)(?:specs?|formal)\/.*\.cfg$/iu;
 const ACCEPTANCE_PROOF_SCRIPT = /^scripts\/nuko\/acceptance\/[a-z0-9_.-]+proof\.ts$/iu;
 const DOCS_ONLY_FILE = /\.(?:md|rst)$/iu;
@@ -387,7 +399,14 @@ const UI_FILE = /\.(tsx|jsx|mdx|css|scss|sass|less|html|vue|svelte|swift|kt|stor
 const TEST_UI_FILE = /(?:\.(?:test|spec)|(?:Test|Tests))\.(?:[cm]?[jt]sx?|swift|kt)$/u;
 const isUiFile = (path: string): boolean => UI_FILE.test(path) && !TEST_UI_FILE.test(path);
 
-const WAITING = new Set(["pending", "expected", "queued", "in_progress", "waiting", "requested"]);
+export const WAITING = new Set([
+  "pending",
+  "expected",
+  "queued",
+  "in_progress",
+  "waiting",
+  "requested",
+]);
 
 /** A required status on the head: success only when every check or status by that name succeeded. */
 const requiredStatusState = (
@@ -499,7 +518,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (input.openBlockers > 0) {
     fix(`${input.openBlockers} blocker finding(s) are still open.`);
   }
-  // Should findings get one fix round; round 2 only verifies, so what it leaves open never holds a
+  // Should findings from round 1 are fixed or declined; what a later round leaves open never holds a
   // merge.
   if (input.openShould > 0 && input.reviewRound < 2) {
     fix(
@@ -616,8 +635,6 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (input.changedFiles > input.files.length) {
     reasons.push(`GitHub listed ${input.files.length} of its ${input.changedFiles} files.`);
   }
-  // Executable `.github/workflows/*.yml` files always stay gated behind manual approval because
-  // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
   const namesMoney = (path: string) => !isTestOrModel(path) && moneyNamesIn(path) > 0;
   const touched = input.files.flatMap((file) => {
@@ -627,8 +644,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       if (
         file.previousPath === undefined &&
         CONVEX_SCHEMA_FILE.test(file.path) &&
-        (input.convexSchemaSafety === "comment_only" ||
-          (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "owner"))
+        input.convexSchemaSafety === "comment_only"
       ) {
         return [];
       }
@@ -638,19 +654,29 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       return area === null ? [] : [{ path, area }];
     });
   });
-  const isOrderedGiving = ({ area }: { readonly area: string }) =>
-    area === MONEY_OR_GIVING && input.taskGrant?.kind === "owner";
-  const orderedGiving = touched.filter(isOrderedGiving);
-  const sensitive = touched.filter((file) => !isOrderedGiving(file));
-  if (input.changesDonorCostOrGivingSwitch === true) {
+  const approvedJob = input.taskGrant?.kind === "owner";
+  const schemaOnlyAdds = !["unsafe", undefined].includes(input.convexSchemaSafety);
+  const staysWithOwner = ({ path }: { readonly path: string }) =>
+    sensitiveAreasFor(path).some((area) => area === "keys" || area === "safety controls") ||
+    CI_FILE.test(path) ||
+    (CONVEX_SCHEMA_FILE.test(path) && !schemaOnlyAdds);
+  const sensitive = approvedJob ? touched.filter(staysWithOwner) : touched;
+  const released = [
+    ...new Set(touched.filter((file) => !sensitive.includes(file)).map((file) => file.area)),
+  ];
+  const stated = input.ownerOnlyEffects ?? [];
+  const effects = OWNER_ONLY_EFFECTS.filter((effect) => stated.includes(effect));
+  if (effects.length > 0) {
     reasons.push(
       renderOwnerText(
-        "It changes what donors pay or turns giving on or off, so {{owner}} decides.",
+        `The Bot says it ${effects.map((effect) => effect.replaceAll("_", " ")).join(", ")}, so {{owner}} decides.`,
       ),
     );
-  } else if (orderedGiving.length > 0 && input.changesDonorCostOrGivingSwitch === undefined) {
+  } else if (approvedJob && stated.length === 0) {
     fix(
-      `It touches giving or money files: ${orderedGiving.map((file) => file.path).join(", ")}. Find out from the diff or the worker whether it changes what donors pay or turns giving on or off, and pass that as changesDonorCostOrGivingSwitch.`,
+      renderOwnerText(
+        `Pass ownerOnlyEffects: what it does that only {{owner}} decides, or ["none"]. Go by the worker's report, and read the diff only when the report leaves it open.`,
+      ),
     );
   }
   if (sensitive.length > 0) {
@@ -694,6 +720,6 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     reasons,
     ...(toFix.length === 0 ? {} : { toFix }),
     sensitive,
-    ...(orderedGiving.length === 0 ? {} : { orderedGiving: true as const }),
+    ...(released.length === 0 ? {} : { released }),
   };
 };

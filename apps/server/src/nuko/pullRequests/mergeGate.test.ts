@@ -14,7 +14,7 @@ import {
   parsePullRequestFiles,
   parsePullRequestQuery,
 } from "./github.ts";
-import { nukoMergeGate, nukoSensitiveArea } from "./mergeGate.ts";
+import { nukoMergeGate, nukoSensitiveArea, OWNER_ONLY_EFFECTS } from "./mergeGate.ts";
 import { large, lowRisk } from "./mergeGate.testkit.ts";
 import { setNukoOwner } from "../owner.ts";
 
@@ -42,7 +42,7 @@ describe("nukoMergeGate", () => {
     ["database schema", "apps/server/src/persistence/Migrations/042_add_column.ts"],
     ["database schema", "prisma/schema.prisma"],
     ["production config", ".github/workflows/deploy.yml"],
-    ["production config", ".github/nuko-merge.json"],
+    ["safety controls", ".github/nuko-merge.json"],
     ["production config", ".env.production"],
     ["production config", "apps/mobile/app.config.ts"],
   ])("sends a change to %s to Alex (%s)", (area, path) => {
@@ -74,13 +74,12 @@ describe("nukoMergeGate", () => {
     "ssh/id_ed25519 (1)",
     "ssh/id_dsa~",
     "docs/example.key",
-    "src/giving/authTokens.ts",
-    "src/giving/stripeWebhook.ts",
-    "zones/giving.zone",
-    "src/latestLogin.ts",
-    "src/test/login.ts",
-    "infra/AuthGateway.cfg",
     "evals/nuko/science/refunds.test.ts",
+    "apps/server/src/nuko/botRules.ts",
+    ".github/nuko-merge.json",
+    ".github/workflows/deploy.yml",
+    ".github/actions/ci-changes/action.yml",
+    ".github/release.key",
   ])("keeps %s with the owner on every job, also when it is moved", (path) => {
     for (const taskGrant of [{ kind: "owner" }, { kind: "bugfix" }] as const)
       for (const file of [{ path }, { path: "src/plain.ts", previousPath: path }])
@@ -90,46 +89,98 @@ describe("nukoMergeGate", () => {
             files: [{ ...file, additions: 1, deletions: 1 }],
             changedFiles: 1,
             taskGrant,
-            changesDonorCostOrGivingSwitch: false,
           }).sensitive.map((held) => held.path),
         ).toEqual([path]);
   });
 
-  const giving = {
+  const job = {
     ...lowRisk,
     files: [
       "src/refunds.ts",
-      "src/paypal.ts",
-      "site/giving/list.ts",
-      "src/Donors/export.ts",
-      "docs/refunds.md",
+      "src/billing/stripeWebhook.ts",
+      "src/auth/login.ts",
+      "zones/acme.zone",
+      "vercel.json",
+      "infra/AuthGateway.cfg",
+      "db/migrations/0042_notes.sql",
     ].map((path) => ({ path, additions: 1, deletions: 1 })),
-    changedFiles: 5,
+    changedFiles: 7,
     taskGrant: { kind: "owner" } as const,
-    changesDonorCostOrGivingSwitch: false,
   };
 
-  it("lets giving work the owner asked for merge once the Bot says donors pay the same", () => {
-    expect(nukoMergeGate(giving)).toEqual({
+  it("lets sign-in, billing, giving, DNS, settings, deploys and databases merge in an approved job", () => {
+    expect(nukoMergeGate(job)).toEqual({
       autoMerge: true,
       reasons: [],
       sensitive: [],
-      orderedGiving: true,
+      released: [
+        "money or giving",
+        "billing",
+        "auth",
+        "DNS",
+        "production config",
+        "database schema",
+      ],
     });
-    const unsaid = nukoMergeGate({ ...giving, changesDonorCostOrGivingSwitch: undefined });
-    expect(unsaid.autoMerge).toBe(false);
-    expect(unsaid.toFix).toEqual(unsaid.reasons);
-    expect(unsaid.reasons.join(" ")).toContain("changesDonorCostOrGivingSwitch");
   });
 
-  it("sends a change to what donors pay, or to giving being on, to the owner", () => {
-    for (const change of [giving, lowRisk]) {
-      const held = nukoMergeGate({ ...change, changesDonorCostOrGivingSwitch: true });
-      expect(held.reasons).toEqual([
-        "It changes what donors pay or turns giving on or off, so Alex decides.",
-      ]);
-      expect(held.toFix).toBeUndefined();
-    }
+  it.each(job.files.map(({ path }) => path))("holds %s outside an approved job", (path) => {
+    const files = [{ path, additions: 1, deletions: 1 }];
+    for (const kind of ["chief", "bugfix", "unrequested", undefined] as const)
+      expect(
+        nukoMergeGate({
+          ...lowRisk,
+          files,
+          changedFiles: 1,
+          taskGrant: kind === undefined ? undefined : { kind },
+        }).sensitive.map((held) => held.path),
+      ).toEqual([path]);
+  });
+
+  it.each(OWNER_ONLY_EFFECTS)(
+    "sends a change that %s to the owner, also in an approved job",
+    (effect) => {
+      for (const change of [job, lowRisk])
+        for (const ownerOnlyEffects of [[effect], ["none", effect]] as const) {
+          const held = nukoMergeGate({ ...change, ownerOnlyEffects });
+          expect(held.reasons).toEqual([
+            `The Bot says it ${effect.replaceAll("_", " ")}, so Alex decides.`,
+          ]);
+          expect(held.toFix).toBeUndefined();
+        }
+    },
+  );
+
+  it("asks for the statement in every approved job, and never reads silence as none", () => {
+    for (const ownerOnlyEffects of [undefined, []])
+      for (const files of [job.files, lowRisk.files]) {
+        const unsaid = nukoMergeGate({
+          ...job,
+          files,
+          changedFiles: files.length,
+          ownerOnlyEffects,
+        });
+        expect(unsaid.autoMerge).toBe(false);
+        expect(unsaid.toFix).toEqual(unsaid.reasons);
+      }
+    expect(nukoMergeGate({ ...lowRisk, ownerOnlyEffects: undefined }).autoMerge).toBe(true);
+  });
+
+  it.each([
+    ["comment_only", true, true],
+    ["additive", true, false],
+    ["additive_money", true, false],
+    ["unsafe", false, false],
+    [undefined, false, false],
+  ] as const)("reads a convex schema change that is %s", (convexSchemaSafety, inJob, outside) => {
+    const schema = {
+      ...lowRisk,
+      files: [{ path: "convex/schema.ts", additions: 3, deletions: 0 }],
+      changedFiles: 1,
+      convexSchemaSafety,
+    };
+    expect(nukoMergeGate({ ...schema, taskGrant: { kind: "owner" } }).autoMerge).toBe(inJob);
+    expect(nukoMergeGate({ ...schema, taskGrant: { kind: "bugfix" } }).autoMerge).toBe(outside);
   });
 
   it.each([
@@ -142,9 +193,9 @@ describe("nukoMergeGate", () => {
     ["another commit reviewed", { reviewedSha: "e".repeat(40) }],
     ["a red check", { checks: [{ name: "Test", outcome: "FAILURE" }] }],
     ["no proof", { proof: { checks: [], screenshots: [] } }],
-    ["files GitHub did not list", { changedFiles: 6 }],
-  ] as const)("still holds giving work with %s", (_, change) => {
-    expect(nukoMergeGate({ ...giving, ...change }).autoMerge).toBe(false);
+    ["files GitHub did not list", { changedFiles: 8 }],
+  ] as const)("still holds sensitive work with %s", (_, change) => {
+    expect(nukoMergeGate({ ...job, ...change }).autoMerge).toBe(false);
   });
 
   it("does not count a test or a TLA+ model as money or auth, only what it was renamed from", () => {
@@ -191,12 +242,12 @@ describe("nukoMergeGate", () => {
   it("says that a hold inside an approved job is the owner's decision, not an error", () => {
     const held = nukoMergeGate({
       ...lowRisk,
-      files: [{ path: "vercel.json", additions: 1, deletions: 0 }],
+      files: [{ path: "certs/site.pem", additions: 1, deletions: 0 }],
       changedFiles: 1,
       taskGrant: { kind: "owner" },
     });
     expect(held.reasons).toEqual([
-      "It touches production config: vercel.json. Alex's yes to the job does not cover these files, so he decides. This is not an error: do not look for a way around it.",
+      "It touches keys: certs/site.pem. Alex's yes to the job does not cover these files, so he decides. This is not an error: do not look for a way around it.",
     ]);
     expect(held.toFix).toBeUndefined();
   });
@@ -494,7 +545,7 @@ describe("nukoMergeGate", () => {
     ).toBe(true);
   });
 
-  it("gives should findings one fix round, and lets round 2 hold a merge only on a blocker", () => {
+  it("wants round 1's should findings settled, and lets a later round hold a merge only on a blocker", () => {
     expect(nukoMergeGate({ ...lowRisk, openShould: 2 }).reasons).toEqual([
       "2 should finding(s) from round 1 are still open: fix them, or decline those outside the job, then have the next round check.",
     ]);

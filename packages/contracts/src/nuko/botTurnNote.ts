@@ -76,6 +76,7 @@ export const nukoBotTurnFields = {
   /** Server-authored group chat provenance on a woken Bot-to-Bot group message. */
   nukoBotGroup: Schema.optional(NukoBotGroupMeta),
   nukoAnswerBy: Schema.optional(Schema.Literals(["reply", "tool"])),
+  nukoOwnWorker: Schema.optional(Schema.Literal(true)),
   nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
@@ -187,6 +188,7 @@ export function nukoRenderBotTurnNote(
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
     readonly nukoAnswerBy?: "reply" | "tool" | undefined;
+    readonly nukoOwnWorker?: true | undefined;
     readonly senderThreadId?: string | undefined;
     readonly linkedSender?:
       | { readonly environmentId: string; readonly threadId: string }
@@ -220,12 +222,18 @@ export function nukoRenderBotTurnNote(
   const turn = message.nukoBotTurn;
   const thread = message.linkedSender?.threadId ?? message.senderThreadId;
   const environmentId = message.linkedSender?.environmentId;
+  const { name } = nukoBotTurnMarkers();
+  const send = `t3_thread_send (threadId ${JSON.stringify(thread)}${environmentId === undefined ? "" : `, environmentId ${JSON.stringify(environmentId)}`})`;
   const answer =
-    message.nukoAnswerBy === undefined || thread === undefined
+    thread === undefined
       ? ""
-      : message.nukoAnswerBy === "reply"
-        ? `\n[T3 Code: your closing text goes back to this thread as its answer. Send anything for ${nukoBotTurnMarkers().name} with send_to_user instead.]`
-        : `\n[T3 Code: someone else also wrote in this turn, so your closing text will not go to this thread. Answer it with t3_thread_send (threadId ${JSON.stringify(thread)}${environmentId === undefined ? "" : `, environmentId ${JSON.stringify(environmentId)}`}), with only what is meant for it.]`;
+      : message.nukoOwnWorker === true
+        ? `\n[T3 Code: your closing text does not reach this worker. Only ${name} can read it, and only if this turn also answers ${name}. If the worker needs an answer, send it with ${send}.]`
+        : message.nukoAnswerBy === undefined
+          ? ""
+          : message.nukoAnswerBy === "reply"
+            ? `\n[T3 Code: your closing text goes back to this thread as its answer. Send anything for ${name} with send_to_user instead.]`
+            : `\n[T3 Code: someone else also wrote in this turn, so your closing text will not go to this thread. Answer it with ${send}, with only what is meant for it.]`;
   if (turn === undefined || thread === undefined)
     return body === text && answer === "" ? undefined : `${senderNote}${answer}\n\n${body}`;
   return `${nukoBotTurnLine(turn, thread, environmentId)}${answer}\n\n${body}`;
