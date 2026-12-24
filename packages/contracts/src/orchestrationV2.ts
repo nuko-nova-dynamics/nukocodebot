@@ -4025,6 +4025,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     modelSelection: ModelSelection,
+    nukoOnBackupSince: Schema.optional(Schema.String), // nuko: only if still on that backup
   }),
   Schema.Struct({
     type: Schema.Literal("provider-session.detach"),
