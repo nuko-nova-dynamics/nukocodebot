@@ -126,12 +126,13 @@ const peerLinkedReader = (input: {
   );
   return {
     links: input.links.disabled === undefined ? input.links.list : Effect.succeed([]),
-    listThreads: (environmentId, cursor) =>
+    listThreads: (environmentId, cursor, archived = false) =>
       input.forwarding
         .call(scope, OrchestratorToolkit.tools.t3_thread_list, EnvironmentId.make(environmentId), {
           allProjects: true,
           cursor,
           limit: 100,
+          ...(archived ? { archived } : {}),
         })
         .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
     readThread: (environmentId, threadId, from) =>
@@ -144,6 +145,17 @@ const peerLinkedReader = (input: {
           runLimit: 5,
           maxCharsPerItem: 4_000,
           ...(from === "start" ? { afterPosition: -1 } : {}),
+        })
+        .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
+    readChat: (environmentId, threadId, beforePosition) =>
+      input.forwarding
+        .call(scope, OrchestratorToolkit.tools.t3_thread_read, EnvironmentId.make(environmentId), {
+          threadId: ThreadId.make(threadId),
+          view: "messages",
+          limit: 100,
+          runLimit: 1,
+          maxCharsPerItem: 20_000,
+          ...(beforePosition === undefined ? {} : { beforePosition }),
         })
         .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
   };
