@@ -45,7 +45,9 @@ jobs:
     # A draft cannot merge; ready_for_review starts its run.
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A normal PR takes a few minutes. A catch-up changes thousands of files: #312 measured 65
+    # minutes for 5,885, of which the tests took 59.
+    timeout-minutes: 100
     steps:
       - name: Install system packages
         run: |
@@ -95,6 +97,7 @@ jobs:
         env:
           NUKO_PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: origin/${{ github.base_ref }}
+          CHECK_CHANGED_TIMEOUT: "5400" # seconds for one step, in place of 900
         run: vp run check:changed "$BASE_REF" --compact
 
   regression-suite:
