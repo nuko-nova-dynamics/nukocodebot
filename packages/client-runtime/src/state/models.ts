@@ -378,7 +378,6 @@ export function presentThreadShell(
   // nuko: an automatic turn on a thread at rest shows only once it needs someone or starts work it waits on.
   const restingSince =
     thread.latestRunRestingSince != null &&
-    thread.status !== "failed" &&
     (thread.pendingRuntimeRequest === null ||
       thread.pendingRuntimeRequest.kind === "auth_refresh") &&
     pendingSubagentRequest === null &&

@@ -29,10 +29,12 @@ const fromBot = {
   senderThreadId: Thread.ref("bot"),
 } as const;
 
-const commandEnded = (options: { readonly awaited?: true } = {}) =>
+const commandEnded = (
+  options: { readonly awaited?: true; readonly creationSource?: "provider" | "server" } = {},
+) =>
   ({
     createdBy: "agent",
-    creationSource: "provider",
+    creationSource: options.creationSource ?? "provider",
     ...(options.awaited === true ? {} : { nukoUnawaitedWork: true as const }),
     notification: {
       source: { kind: "command", commandCount: 1 },
@@ -256,12 +258,12 @@ describe("Regressions: automatic turns on finished threads", () => {
     const story = Story.make({ name: "resting-settled" });
     const worker = Thread.ref("resting-settled");
     const { rememberNow, listed } = storyClock();
-    const stays = { section: "settled", status: "ready", announced: null } as const;
+    const stays = { section: "settled", unread: false, status: "ready", announced: null } as const;
     return story(
       ...finishedWorker(worker),
-      ...settled(worker),
       rememberNow,
-      Story.advance("1 minute"),
+      Story.advance("5 seconds"),
+      ...settled(worker),
       Story.when(Thread.queue(worker, "Command finished", commandEnded())),
       ...turnStarts(worker),
       ...listed(worker, stays),
@@ -270,30 +272,63 @@ describe("Regressions: automatic turns on finished threads", () => {
     );
   });
 
-  it.effect("a worker that waits for its own tests continues when they finish", () => {
-    const story = Story.make({ name: "resting-awaited" });
-    const worker = Thread.ref("resting-awaited");
-    const { rememberNow, listed } = storyClock();
-    return story(
-      Story.when(Thread.create(worker)),
-      Story.when(Thread.send(worker, "run the tests", fromBot)),
-      ...turnStarts(worker),
-      Story.emit(
-        Provider.backgroundTasks(worker, [{ taskId: "tests", kind: "command", awaited: true }]),
-      ),
-      Story.emit(Provider.turnCompleted(worker)),
-      rememberNow,
-      Story.advance("1 minute"),
-      ...listed(worker, { section: "working" }),
-      Story.emit(Provider.backgroundTasks(worker, [])),
-      Story.when(Thread.queue(worker, "Tests finished", commandEnded({ awaited: true }))),
-      ...turnStarts(worker),
-      ...listed(worker, { section: "working", announced: "running" }),
-      Story.emit(Provider.assistantMessage(worker, "All tests pass.")),
-      Story.emit(Provider.turnCompleted(worker)),
-      ...listed(worker, { ...BACK_ON_TOP, unread: true, announced: "completed" }),
-    );
-  });
+  it.effect.each([{ from: "finished" as const }, { from: "settled" as const }])(
+    "a $from thread stays in place when a second command ends during its automatic turn",
+    ({ from }) => {
+      const story = Story.make({ name: `resting-overlap-${from}` });
+      const worker = Thread.ref(`resting-overlap-${from}`);
+      const { rememberNow, listed } = storyClock();
+      const stays = {
+        ...AT_REST,
+        section: from === "settled" ? ("settled" as const) : ("active" as const),
+      };
+      return story(
+        ...finishedWorker(worker),
+        rememberNow,
+        Story.advance("5 seconds"),
+        ...(from === "settled" ? settled(worker) : []),
+        Story.when(Thread.queue(worker, "First command finished", commandEnded())),
+        ...turnStarts(worker),
+        Story.when(Thread.queue(worker, "Second command finished", commandEnded())),
+        ...listed(worker, stays),
+        Story.emit(Provider.turnCompleted(worker)),
+        ...turnStarts(worker),
+        ...listed(worker, stays),
+        Story.emit(Provider.turnCompleted(worker)),
+        ...listed(worker, stays),
+      );
+    },
+  );
+
+  it.effect.each([{ creationSource: "provider" as const }, { creationSource: "server" as const }])(
+    "a worker that waits for its own tests continues when they finish ($creationSource wake)",
+    ({ creationSource }) => {
+      const story = Story.make({ name: `resting-awaited-${creationSource}` });
+      const worker = Thread.ref(`resting-awaited-${creationSource}`);
+      const { rememberNow, listed } = storyClock();
+      return story(
+        Story.when(Thread.create(worker)),
+        Story.when(Thread.send(worker, "run the tests", fromBot)),
+        ...turnStarts(worker),
+        Story.emit(
+          Provider.backgroundTasks(worker, [{ taskId: "tests", kind: "command", awaited: true }]),
+        ),
+        Story.emit(Provider.turnCompleted(worker)),
+        rememberNow,
+        Story.advance("1 minute"),
+        ...listed(worker, { section: "working" }),
+        Story.emit(Provider.backgroundTasks(worker, [])),
+        Story.when(
+          Thread.queue(worker, "Tests finished", commandEnded({ awaited: true, creationSource })),
+        ),
+        ...turnStarts(worker),
+        ...listed(worker, { section: "working", announced: "running" }),
+        Story.emit(Provider.assistantMessage(worker, "All tests pass.")),
+        Story.emit(Provider.turnCompleted(worker)),
+        ...listed(worker, { ...BACK_ON_TOP, unread: true, announced: "completed" }),
+      );
+    },
+  );
 
   it.effect("a person who asked for the work sees its result arrive", () => {
     const story = Story.make({ name: "resting-person" });

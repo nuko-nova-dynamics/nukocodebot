@@ -10858,6 +10858,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         ...(nukoWaitsFor === undefined ? {} : { nukoWaitsFor }), // nuko:
         ...(command.nukoAutoBotReply === true ? { nukoAutoBotReply: true as const } : {}), // nuko:
+        ...(nukoResting === undefined ? {} : { nukoRestingSince: nukoResting }), // nuko:
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides (Bots follow continueAfterRestart).
         ...(nukoHoldOnRestart || // nuko:
         stoppedFollowUp ||

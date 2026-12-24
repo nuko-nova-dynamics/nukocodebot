@@ -10,7 +10,10 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  derivePendingBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
@@ -30,25 +33,36 @@ export const nukoRestingSince = Effect.fn("Nuko.restingSince")(
     thread: OrchestrationV2AppThread,
     command: Dispatch,
   ) {
-    const kind = command.notification?.source.kind;
+    const source = command.notification?.source;
     if (
-      (kind !== "command" && kind !== "background_task" && kind !== "monitor") ||
+      (source?.kind !== "command" &&
+        source?.kind !== "background_task" &&
+        source?.kind !== "monitor") ||
       command.delegatedCompletion !== undefined ||
       command.createdBy !== "agent" ||
       nukoIsBot(thread, true)
     )
       return undefined;
     const shell = yield* projections.getThreadShell(thread.id);
-    if (shell === null || shell.activeRunId !== null) return undefined;
+    if (shell === null) return undefined;
     const since = shell.latestRunRestingSince ?? shell.latestRunCompletedAt ?? undefined;
-    if (thread.settledOverride === "settled") return thread.settledAt ?? since;
-    const mayEndAwaitedWork =
-      command.creationSource === "provider" && command.nukoUnawaitedWork !== true;
+    if (thread.settledOverride === "settled") return since ?? thread.settledAt ?? undefined;
+    const isPullRequestNews = source.kind === "monitor" && source.pullRequest !== undefined;
+    const atRest =
+      shell.activeRunId === null
+        ? shell.status === "completed"
+        : shell.latestRunRestingSince != null;
+    const watches = derivePendingBackgroundWork({
+      latestRun: null,
+      providerThreads: [],
+      turnItems: [],
+      pullRequests: shell.pullRequests,
+    });
     if (
-      mayEndAwaitedWork ||
-      shell.status !== "completed" ||
+      !atRest ||
+      (!isPullRequestNews && command.nukoUnawaitedWork !== true) ||
       shell.pendingRuntimeRequest !== null ||
-      backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
+      backgroundWorkHoldsCompletion([...(shell.pendingBackgroundTasks ?? []), ...watches])
     )
       return undefined;
     const { messages } = yield* projections.getThreadRecords(thread.id, ["messages"], {
@@ -74,29 +88,32 @@ export const nukoRestingSince = Effect.fn("Nuko.restingSince")(
 );
 
 export const nukoShellRestingSince = (
-  run: Pick<OrchestrationV2Run, "id" | "userMessageId" | "nukoRestingSince">,
+  { status, nukoRestingSince: since }: Pick<OrchestrationV2Run, "status" | "nukoRestingSince">,
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
 ) =>
-  run.nukoRestingSince === undefined ||
+  since === undefined ||
+  status === "failed" ||
   messages.some(
     (message) =>
-      message.runId === run.id &&
       message.role === "user" &&
-      message.id !== run.userMessageId &&
-      message.notification === undefined,
+      message.notification === undefined &&
+      message.idleCompaction === undefined &&
+      DateTime.isGreaterThan(message.createdAt, since),
   )
     ? null
-    : run.nukoRestingSince;
+    : since;
 
 export const nukoRestingSinceColumn = (sql: SqlClient, alias: string) => {
   const run = sql.literal(alias);
-  return sql`CASE WHEN json_extract(${run}.payload_json, '$.nukoRestingSince') IS NOT NULL
+  const since = sql`json_extract(${run}.payload_json, '$.nukoRestingSince')`;
+  return sql`CASE WHEN ${since} IS NOT NULL AND ${run}.status <> 'failed'
     AND NOT EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_messages joined
-      WHERE joined.run_id = ${run}.run_id AND joined.role = 'user'
-        AND joined.message_id <> json_extract(${run}.payload_json, '$.userMessageId')
-        AND json_extract(joined.payload_json, '$.notification') IS NULL
-    ) THEN json_extract(${run}.payload_json, '$.nukoRestingSince') END`;
+      SELECT 1 FROM orchestration_v2_projection_messages asked
+      WHERE asked.thread_id = ${run}.thread_id AND asked.role = 'user'
+        AND asked.created_at > ${since}
+        AND json_extract(asked.payload_json, '$.notification') IS NULL
+        AND json_extract(asked.payload_json, '$.idleCompaction') IS NULL
+    ) THEN ${since} END`;
 };
 
 export const nukoUnsettled = (
