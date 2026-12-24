@@ -171,13 +171,12 @@ const keptQuestion = (
     .filter((part) => part !== "")
     .join(" ");
 
-type Outcome = "deleted" | "held" | "changed" | "retry" | "gone" | "skipped";
+type Outcome = "deleted" | "held" | "changed" | "retry" | "gone" | "skipped" | "undone";
 
 export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const { sql, instabox } = deps;
   const lock = Semaphore.makeUnsafe(1);
   const heldCheckedAt = new Map<string, number>();
-  const lookNow = new Set<string>();
 
   const now = Clock.currentTimeMillis;
   const env = (row: BoxRow) => row.environment_id as EnvironmentId;
@@ -219,8 +218,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       managedBoxes.delete(row.environment_id);
       yield* deps.unlink(env(row)).pipe(Effect.ignore);
     }
-    yield* updateBox(sql, row.id, { state: "deleted", step: "deleted", ended_at: iso(nowMs) });
     yield* closeCard(row, "The box is gone.");
+    yield* updateBox(sql, row.id, { state: "deleted", step: "deleted", ended_at: iso(nowMs) });
     yield* updateLifetime(sql, row.id, {
       watching: 0,
       tail_read: 0,
@@ -397,13 +396,10 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     reason: DeleteReason,
     archivePath: string,
   ) {
-    const before = yield* readLifetime(sql, row.id);
-    const finishing =
-      reason !== "owner" && before.held_reason !== null && before.held_question_id !== null ? 1 : 0;
     yield* updateLifetime(sql, row.id, {
       delete_reason: reason,
       archive_path: archivePath,
-      finishing,
+      reopen: 0,
     });
     if (row.environment_id !== null) {
       managedBoxes.delete(row.environment_id);
@@ -420,7 +416,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
           yield* updateLifetime(sql, row.id, {
             delete_reason: null,
             archive_path: null,
-            finishing: 0,
+            reopen: 1,
             last_error: error,
           });
           return "retry" as const;
@@ -438,10 +434,10 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       }
     }
     const nowMs = yield* now;
+    yield* closeCard(row, "Nuko deleted the box: nothing in it would be lost.");
     yield* updateBox(sql, row.id, { state: "deleted", step: "deleted", ended_at: iso(nowMs) });
     if (row.box_id !== null) yield* recordGone(sql, row.box_id, nowMs, nowMs).pipe(Effect.ignore);
     const cost = yield* finalCostUsd(row, nowMs);
-    yield* closeCard(row, "Nuko deleted the box: nothing in it would be lost.");
     yield* updateLifetime(sql, row.id, {
       watching: 0,
       tail_read: 0,
@@ -492,6 +488,17 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       Effect.orElseSucceed(() => false),
     );
 
+  const openAgain = Effect.fn("Nuko.boxOpenAgain")(function* (row: BoxRow) {
+    if (row.box_id !== null && !(yield* onBox(row.box_id, openBoxCommand, "@@OPENED"))) {
+      yield* Effect.logWarning("Could not open a Nuko box again after its delete stopped.", {
+        box: row.box_name,
+      });
+      return false;
+    }
+    yield* updateLifetime(sql, row.id, { reopen: 0 });
+    return true;
+  });
+
   const settle = makeBoxSettle(instabox);
 
   const boxThreads = Effect.fn("Nuko.boxThreads")(function* (boxId: string) {
@@ -513,15 +520,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     gitAgain: Effect.Effect<Outcome | null>,
   ) => {
     const boxEnv = row.environment_id;
-    const reopen = onBox(row.box_id, openBoxCommand, "@@OPENED").pipe(
-      Effect.flatMap((opened) =>
-        opened
-          ? Effect.void
-          : Effect.logWarning("Could not open a Nuko box again after its delete stopped.", {
-              box: row.box_name,
-            }),
-      ),
-    );
+    const reopen = openAgain(row);
     boxClosing.start(boxEnv);
     return Effect.gen(function* () {
       const drainStarted = yield* now;
@@ -531,6 +530,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       const stop = yield* check;
       if (stop !== null) return stop;
       if (boxClosing.inFlight(boxEnv) > 0) return "retry" as Outcome;
+      yield* updateLifetime(sql, row.id, { reopen: 1 });
       if (!(yield* onBox(row.box_id, closeBoxCommand, "@@CLOSED"))) {
         yield* reopen;
         yield* updateLifetime(sql, row.id, { last_error: "could not close the box to clients" });
@@ -578,7 +578,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
                 yield* updateLifetime(sql, row.id, { last_error: settled.reason });
                 return "retry" as Outcome;
               }
-              yield* onBox(row.box_id, openBoxCommand, "@@OPENED");
+              yield* updateLifetime(sql, row.id, { reopen: 1 });
+              yield* openAgain(row);
               yield* hold(
                 row,
                 lostWork(settled.git) ?? settled.reason,
@@ -590,10 +591,9 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
           }
           return yield* finish(row, resumed, life.archive_path);
         }
-        if (row.box_id !== null && !(yield* onBox(row.box_id, openBoxCommand, "@@OPENED")))
-          return "retry" as Outcome;
-        yield* updateLifetime(sql, row.id, { delete_reason: null, archive_path: null });
-        return "changed" as Outcome;
+        yield* updateLifetime(sql, row.id, { delete_reason: null, archive_path: null, reopen: 1 });
+        yield* openAgain(row);
+        return "undone" as Outcome;
       }
       if (row.thread_id === null || row.environment_id === null || row.box_id === null)
         return "skipped" as Outcome;
@@ -752,6 +752,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     const row = yield* stillReady(stale);
     if (row === null) return "skipped" as const;
     const life = yield* readLifetime(sql, row.id);
+    if (life.reopen === 1) {
+      if (yield* openAgain(row)) return "changed" as const;
+      const pastUnlink = life.archive_path !== null;
+      if (!pastUnlink) return "retry" as const;
+    }
     if (life.kept_by_owner === 1) return "skipped" as const;
     if (life.held_reason !== null) {
       if (life.held_question_id === null) {
@@ -759,7 +764,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         const checked = heldCheckedAt.get(row.id);
         if (checked !== undefined && nowMs - checked < HELD_CHECK_EVERY_MS)
           return "skipped" as const;
-        lookNow.delete(row.id);
         heldCheckedAt.set(row.id, nowMs);
         const reason = yield* heldReason(row, life, nowMs);
         if (reason === null) {
@@ -775,7 +779,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         yield* updateLifetime(sql, row.id, { kept_by_owner: 1 });
         return "skipped" as const;
       }
-      if (life.finishing === 1 || lookNow.delete(row.id)) {
+      if (life.finishing === 1) {
         const reason = yield* heldReason(row, life, yield* now);
         if (reason === null) {
           yield* updateLifetime(sql, row.id, { finishing: 0 });
@@ -784,7 +788,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         const outcome = yield* deleteNestedAware(row, reason);
         const after = yield* readLifetime(sql, row.id);
         const finishing =
-          outcome === "retry" && after.delete_reason !== null && after.archive_path !== null
+          outcome === "undone" ||
+          (outcome === "retry" && after.delete_reason !== null && after.archive_path !== null)
             ? 1
             : 0;
         if (after.finishing !== finishing) yield* updateLifetime(sql, row.id, { finishing });
@@ -1024,8 +1029,10 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     }
     yield* applyRead(row, life, read.success);
     heldCheckedAt.delete(row.id);
-    lookNow.add(row.id);
-    yield* updateLifetime(sql, row.id, { tail_read: 0 });
+    yield* updateLifetime(sql, row.id, {
+      tail_read: 0,
+      finishing: life.held_question_id === null ? 0 : 1,
+    });
     yield* recordPullRequests(row);
     yield* evaluate((yield* readBox(sql, row.id)) ?? row);
   }, lock.withPermits(1));
