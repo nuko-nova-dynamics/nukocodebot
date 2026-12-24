@@ -63,6 +63,7 @@ import {
   type NukoSubjectCard,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
+import { tellBotsOfDismissal } from "./dismissedCards.ts";
 import { withholdIncognitoAnswer } from "./heldCards.ts";
 import { ensureRuleCopies, makeRuleCopies } from "./ruleCopies.ts";
 import { nukoStartingVoice, nukoVoicePath } from "../voice/store.ts";
@@ -1639,14 +1640,18 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     yield* withholdIncognitoAnswer(sql, input.threadId, row.question_id, "").pipe(
       Effect.mapError(() => failure("The question could not be dismissed. Try again.")),
     );
+    const at = yield* now;
     const closed = yield* closeQuestionRow(sql, {
       questionId: row.question_id,
       by: "owner",
       reason: null,
-      at: yield* now,
+      at,
     }).pipe(Effect.mapError(() => failure("The question could not be dismissed. Try again.")));
     const after = (yield* readQuestion(input.questionId)) ?? row;
-    if (closed) yield* notify(input.threadId);
+    if (closed) {
+      yield* tellBotsOfDismissal(sql, row, at).pipe(Effect.ignoreCause({ log: true }));
+      yield* notify(input.threadId);
+    }
     return questionOf(after);
   });
 

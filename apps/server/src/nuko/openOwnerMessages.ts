@@ -8,13 +8,13 @@ import {
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { compactDynamicToolOutput, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import type { EventSinkV2Shape } from "../orchestration-v2/EventSink.ts";
+import { nukoDrawnQuestionIdOfTurnItem } from "../orchestration-v2/nukoQuestionCards.ts";
 import type { ProjectionRecords } from "../orchestration-v2/ProjectionStore.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import { restartStopRequested } from "../orchestration-v2/RestartContinuation.ts";
@@ -36,9 +36,7 @@ const isAnswer = (text: string | undefined) =>
 const reachedOwner = (item: OrchestrationV2TurnItem) =>
   item.type === "dynamic_tool" &&
   item.status === "completed" &&
-  (sentMessageFromToolItem(item) !== undefined ||
-    (resolveT3McpToolId(item.toolName) === "t3_bot_ask" &&
-      compactDynamicToolOutput(item.output)?.isError !== true));
+  (sentMessageFromToolItem(item) !== undefined || nukoDrawnQuestionIdOfTurnItem(item) !== null);
 
 const answersAfter = (
   run: OrchestrationV2Run,
@@ -61,6 +59,7 @@ const answersAfter = (
         item.type === "assistant_message" &&
         item.status === "completed" &&
         item.phase === "final_answer" &&
+        item.delivery !== "async" &&
         isAnswer(item.text),
     );
   const written = new Set(

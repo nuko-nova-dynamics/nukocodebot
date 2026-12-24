@@ -29,14 +29,7 @@ import { nukoFormatSenderDeviceContext } from "../clientDevice.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
-import {
-  memoryContradictsCorrection,
-  type MemoryCorrectionTarget,
-  type ParsedMemoryCorrection,
-  parseMemoryCorrection,
-  reconcileOwnerMemoryCorrection,
-  recordRecentRecall,
-} from "./corrections.ts";
+import { parseMemoryCorrection, saveOwnerCorrection } from "./corrections.ts";
 import {
   buildEndedSuppressor,
   buildSupersededResolver,
@@ -465,7 +458,6 @@ function recallSections(
     readonly constitution?: ConstitutionStore | undefined;
     readonly botThreadId?: ThreadId | undefined;
     readonly query?: string | undefined;
-    readonly correction?: ParsedMemoryCorrection | null | undefined;
     readonly promptBudgetChars?: number | undefined;
     readonly aboutOwnerBudgetChars?: number | undefined;
     readonly alreadyInjected?: ReadonlySet<string> | undefined;
@@ -474,7 +466,6 @@ function recallSections(
   const store = options?.constitution ?? activeConstitutionStore();
   const botThreadId = options?.botThreadId;
   const query = options?.query;
-  const correction = options?.correction ?? null;
   const alreadyInjected = options?.alreadyInjected;
   const missed = missedLine(unavailable);
   const promptBudget = options?.promptBudgetChars ?? PROMPT_BUDGET;
@@ -495,8 +486,7 @@ function recallSections(
 
   const excluded = ({ memory: scope, text }: TurnRecallMatch) =>
     isOwnersRule(store, scope, text, botThreadId) ||
-    (query !== undefined && evaluateMemoryScope(text, query).status === "out_of_scope") ||
-    (correction !== null && memoryContradictsCorrection(text, correction));
+    (query !== undefined && evaluateMemoryScope(text, query).status === "out_of_scope");
   const held = (text: string, encoded: string) =>
     alreadyInjected?.has(encoded) === true || isSemanticallyAlreadyInjected(text, alreadyInjected);
   const dayOf = (at: number) => DateTime.formatIsoDateUtc(DateTime.makeUnsafe(at));
@@ -629,7 +619,6 @@ export function appendRecall(
     readonly policy?: RsiMemoryPolicy | undefined;
     readonly nowMs?: number | undefined;
     readonly query?: string | undefined;
-    readonly correction?: ParsedMemoryCorrection | null | undefined;
     readonly alreadyInjected?: ReadonlySet<string> | undefined;
     readonly onAccepted?: ((accepted: ReadonlyArray<TurnRecallMatch>) => void) | undefined;
     readonly onRecallStats?: ((stats: TurnRecallStats) => void) | undefined;
@@ -662,7 +651,6 @@ export function appendRecall(
         constitution: options.constitution,
         botThreadId: options.botThreadId,
         query: options.query,
-        correction: options.correction,
       });
       for (const match of matches) fullSections.accept(match);
       fullSections.keepAgedStatuses(matches);
@@ -689,7 +677,6 @@ export function appendRecall(
   const store = options?.constitution ?? activeConstitutionStore();
   const botThreadId = options?.botThreadId;
   const filterQuery = options?.query;
-  const filterCorrection = options?.correction ?? null;
   const alreadyInjected = options?.alreadyInjected;
   const referenceNowMs = options?.nowMs;
   const candidateToMatch = new Map<MemoryCandidate, TurnRecallMatch>();
@@ -703,9 +690,6 @@ export function appendRecall(
       filterQuery !== undefined &&
       evaluateMemoryScope(match.text, filterQuery).status === "out_of_scope"
     ) {
-      continue;
-    }
-    if (filterCorrection !== null && memoryContradictsCorrection(match.text, filterCorrection)) {
       continue;
     }
     const timestampMs = match.reportedAt ?? match.validFrom;
@@ -757,7 +741,6 @@ export function appendRecall(
       constitution: options?.constitution,
       botThreadId,
       query: options?.query,
-      correction: options?.correction,
       alreadyInjected: sessionDedupSet,
       promptBudgetChars: policy.promptBudgetChars,
       aboutOwnerBudgetChars: policy.aboutOwnerBudgetChars,
@@ -1549,10 +1532,7 @@ export function makeTurnMemory(
     const scope = { caller: threadId, own: [threadId], shared: true, archives: false };
     const nowMs = yield* Clock.currentTimeMillis;
     const isInteractiveCacheable =
-      !isWake &&
-      session?.key !== undefined &&
-      !isExplicitRecallRequest(query) &&
-      parseMemoryCorrection(message.text) === null;
+      !isWake && session?.key !== undefined && !isExplicitRecallRequest(query);
     const normalizedCacheQuery = searched.toLowerCase().replace(/\s+/gu, " ").trim();
     const cacheKey = isWake
       ? `wake\0${threadId}\0${searched}`
@@ -1699,12 +1679,10 @@ export function makeTurnMemory(
     if (answered.length > 0 && !answered.every(({ down }) => down)) {
       notified.delete(threadId);
     }
-    const currentCorrection = ownerAsked ? parseMemoryCorrection(message.text) : null;
     const unavailable = freshRecalls.flatMap(({ unavailable }) => unavailable);
     const callerStatsCallback = options.onRecallStats ?? options.onRecallMetrics;
     const forkWithServices = Effect.runForkWith(yield* Effect.context<never>());
     const recordAccepted = (accepted: ReadonlyArray<TurnRecallMatch>) => {
-      recordRecentRecall(threadId, accepted);
       const updatedStats = recordRecallPromotionHitsSync({
         botThreadId: threadId,
         query: searched,
@@ -1769,9 +1747,6 @@ export function makeTurnMemory(
     };
     const groups = freshRecalls.flatMap(({ groups }) => groups);
     const suppressedByEnded = buildEndedSuppressor(groups);
-    const suppressedByEndedOrCorrection = (match: EngineMemoryMatch): boolean =>
-      suppressedByEnded(match) ||
-      (currentCorrection !== null && memoryContradictsCorrection(match.text, currentCorrection));
     const adaptTier0ToEngine = (match: TurnRecallMatch, withBot: boolean): EngineMemoryMatch => {
       const obs = match.observedAt ?? match.reportedAt;
       return {
@@ -1781,13 +1756,7 @@ export function makeTurnMemory(
         ...(obs === undefined ? {} : { observedAt: obs }),
       };
     };
-    const uncorrectedTier0 =
-      currentCorrection === null
-        ? tier0Matches
-        : tier0Matches.filter(
-            (match) => !memoryContradictsCorrection(match.text, currentCorrection),
-          );
-    const tier0AfterEnded = uncorrectedTier0.map((match): TurnRecallMatch => {
+    const tier0AfterEnded = tier0Matches.map((match): TurnRecallMatch => {
       const asWithBot = adaptTier0ToEngine(match, true);
       const asWithoutBot = adaptTier0ToEngine(match, false);
       if (suppressedByEnded(asWithBot) || suppressedByEnded(asWithoutBot)) {
@@ -1805,7 +1774,7 @@ export function makeTurnMemory(
     }
     const resolveSuperseded = buildSupersededResolver(
       tier0SupersededGroup.length === 0 ? groups : [...groups, tier0SupersededGroup],
-      suppressedByEndedOrCorrection,
+      suppressedByEnded,
       settledNowMs,
     );
     const resolveForTurn = (match: EngineMemoryMatch): EngineMemoryMatch => {
@@ -1853,7 +1822,6 @@ export function makeTurnMemory(
         policy: activePolicy,
         nowMs: settledNowMs,
         query: searched,
-        correction: currentCorrection,
         alreadyInjected,
         onAccepted: (accepted) => {
           policyAcceptedMatches = accepted;
@@ -1960,12 +1928,6 @@ export function makeTurnMemory(
           if (match.stale !== undefined || suppressedByEnded(match)) continue;
           if (match.validFrom !== undefined && match.validFrom > settledNowMs) continue;
           if (evaluateMemoryScope(match.text, searched).status === "out_of_scope") continue;
-          if (
-            currentCorrection !== null &&
-            memoryContradictsCorrection(match.text, currentCorrection)
-          ) {
-            continue;
-          }
           const resolution = resolveSuperseded(match);
           if (resolution.kind === "superseded") continue;
           activeEngineMatches.push(
@@ -1987,11 +1949,7 @@ export function makeTurnMemory(
       });
       return defeatedByNewerEngine ? { ...tier0, stale: "ended" as const } : tier0;
     });
-    const nonStaleTier0Matches = finalReconciledTier0.filter((match) => match.stale === undefined);
-    const activeTier0Matches = nonStaleTier0Matches.filter(
-      (match) =>
-        !(currentCorrection !== null && memoryContradictsCorrection(match.text, currentCorrection)),
-    );
+    const activeTier0Matches = finalReconciledTier0.filter((match) => match.stale === undefined);
     const tier0Lines = new Set(activeTier0Matches.map((m) => canonicalRecallLine(m.text)));
     const reconciledRecalls = freshRecalls.map((recall) => ({
       ...recall,
@@ -2016,7 +1974,6 @@ export function makeTurnMemory(
       constitution: options.constitution,
       botThreadId: threadId,
       query: searched,
-      correction: currentCorrection,
       alreadyInjected,
     });
     for (const match of activeTier0Matches) sections.accept(match);
@@ -2045,7 +2002,6 @@ export function makeTurnMemory(
         constitution: options.constitution,
         botThreadId: threadId,
         query: searched,
-        correction: currentCorrection,
       });
       for (const match of activeTier0Matches) fullSections.accept(match);
       mergeRecalls(
@@ -2060,7 +2016,7 @@ export function makeTurnMemory(
       return { prompt: fullSections.append(base), accepted: fullSections.accepted };
     });
     if (callerStatsCallback !== undefined || Option.isSome(rsiOpt)) {
-      let staleFiltered = finalReconciledTier0.length - nonStaleTier0Matches.length;
+      let staleFiltered = finalReconciledTier0.length - activeTier0Matches.length;
       for (const recall of reconciledRecalls) {
         for (const group of recall.groups) {
           for (const match of group) {
@@ -2256,7 +2212,7 @@ export const nukoSettleSteerCommit = Effect.fn("Nuko.settleSteerCommit")(functio
 
 const resolveCorrectionMemory = Effect.fn("NukoMemory.resolveCorrectionMemory")(function* (
   botConfig?: OrchestrationV2AppThread["botConfig"],
-): Effect.fn.Return<MemoryCorrectionTarget | null> {
+): Effect.fn.Return<Pick<BotMemory.BotMemory["Service"], "remember"> | null> {
   const memoryOpt = yield* Effect.serviceOption(BotMemory.BotMemory);
   if (Option.isSome(memoryOpt)) return memoryOpt.value;
   if (botConfig == null) return null;
@@ -2312,13 +2268,13 @@ const runOwnerMemoryCorrection = Effect.fn("NukoMemory.runOwnerMemoryCorrection"
       const lastBot = before.findLast((entry) => entry.role === "assistant" && !entry.streaming);
       if (lastBot !== undefined && !holdsSecret(lastBot.text)) priorBotReply = lastBot.text;
     }
-    yield* reconcileOwnerMemoryCorrection({
+    yield* saveOwnerCorrection({
       botThreadId: input.botThreadId,
       messageText: input.message.text,
       messageId: input.message.id,
       priorBotReply,
       memory,
-    }).pipe(Effect.asVoid, Effect.ignore);
+    }).pipe(Effect.ignore);
   },
 );
 

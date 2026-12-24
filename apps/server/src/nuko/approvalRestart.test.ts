@@ -75,8 +75,8 @@ const starts = [
   ),
 ];
 
-const ownerSees = (lapsed: ReadonlyArray<NukoApprovalLapse["requestId"]>) =>
-  Story.projection(bot, ({ thread }) => {
+const ownerSees = (lapsed: ReadonlyArray<NukoApprovalLapse["requestId"]>, on = bot) =>
+  Story.projection(on, ({ thread }) => {
     assert.deepEqual(
       (thread.botConfig?.approvalLapses ?? []).map((lapse) => lapse.requestId),
       lapsed,
@@ -141,3 +141,29 @@ it.effect("tells nothing of an approval someone cancelled before the server stop
     ownerSees([]),
   ),
 );
+
+it.effect("closes the question of a Bot the worker has left, and tells of the lapse once", () => {
+  const nextBot = Thread.ref("bot-next");
+  return Story.make({ name: "approval-moved-then-cut-by-a-stop", openEnded: true })(
+    ...askedTheOwner,
+    ...createsBots(nextBot),
+    Story.perform(
+      "the worker moves to another Bot",
+      Effect.flatMap(Orchestrator.OrchestratorV2, ({ dispatch }) =>
+        dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("move"),
+          threadId: worker,
+          groupedUnderThreadId: nextBot,
+        }),
+      ),
+    ),
+    ...stops,
+    Story.advance("3 days"),
+    ...starts,
+    ...starts,
+    requestIs("expired"),
+    ownerSees([], bot),
+    ownerSees([requestId], nextBot),
+  );
+});

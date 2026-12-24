@@ -3,8 +3,18 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 // Every change to a Bot's approval questions reads the list and writes it back whole. One lock in
-// this server keeps two changes at once (two asks, an ask and a clean-up) from losing either.
+// this server keeps two changes at once (two asks, an ask and a clean-up) from losing either, and
+// lets an approval that ends read the questions only after an ask being saved.
 const lock = Semaphore.makeUnsafe(1);
+
+type AskedRequest = Pick<NukoApprovalQuestion, "environmentId" | "threadId" | "requestId">;
+
+export const nukoAsksAbout = (request: AskedRequest) => (question: AskedRequest) =>
+  question.environmentId === request.environmentId &&
+  question.threadId === request.threadId &&
+  question.requestId === request.requestId;
+
+export const nukoReadApprovalQuestions = lock.withPermits(1);
 
 /**
  * Reads a Bot's open questions, applies `change`, and writes the result when it differs, all under
