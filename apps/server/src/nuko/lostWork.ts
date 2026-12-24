@@ -3,6 +3,7 @@ import {
   type EventId,
   isProviderNativeSubagentThread,
   MessageId,
+  type NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RestartCancelledBackgroundWork,
@@ -11,12 +12,13 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type { PendingOrchestrationEffectV2 } from "../orchestration-v2/EffectOutbox.ts";
 import type { EventSinkV2Shape } from "../orchestration-v2/EventSink.ts";
-import { lostWorkList } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { delegatedTaskRuns, lostWorkList } from "../orchestration-v2/RestartBackgroundNote.ts";
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 import { ownerGone } from "./autoSettle/launchClaims.ts";
 
@@ -222,3 +224,22 @@ export const nukoNoticeForSkippedContinuation = Effect.fn("Nuko.noticeForSkipped
     });
   },
 );
+
+export function nukoWorkOfTask<T extends { readonly runId?: RunId | undefined }>(
+  child: Parameters<typeof delegatedTaskRuns>[0],
+  taskId: NodeId,
+  work: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  const ids = (id: NodeId) => delegatedTaskRuns(child, id).map((run) => run.id);
+  const own = new Set(ids(taskId));
+  const others = new Set(
+    child.runs.flatMap(({ delegatedTaskId }) =>
+      delegatedTaskId === undefined || delegatedTaskId === taskId ? [] : ids(delegatedTaskId),
+    ),
+  );
+  return work.filter((task) => {
+    const runId = task.runId ?? latestExecutedRun(child.runs)?.id;
+    if (runId === undefined) return true;
+    return own.size > 0 ? own.has(runId) : !others.has(runId);
+  });
+}

@@ -1013,6 +1013,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       let finished = false;
       let firstRun = false;
       let pendingRequest: "live" | "message" | null = null;
+      let laterTask = false;
       let leftRunning: OrchestrationV2ThreadShell["pendingBackgroundTasks"] = [];
       const parentProjection = () =>
         makeThreadProjection(parentThreadId, {
@@ -1043,7 +1044,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
             title: "Child task",
             forkedFrom: { type: "node", nodeId: taskId },
           },
-          runs: [childRun()],
+          runs: laterTask
+            ? [
+                childRun(),
+                makeRun({
+                  id: RunId.make("run:mcp-next-later"),
+                  threadId: childThreadId,
+                  ordinal: 2,
+                  status: "completed",
+                  delegatedTaskId: NodeId.make("node:mcp-next-later-task"),
+                }),
+              ]
+            : [childRun()],
           runtimeRequests:
             pendingRequest === null
               ? []
@@ -1116,6 +1128,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         assert.equal(reported.status, "running");
         assert.equal(reported.summary, "done");
         assert.deepEqual(reported.pendingBackgroundTasks, leftRunning);
+
+        // Commands of a later task in the same thread do not reopen this one.
+        laterTask = true;
+        assert.equal((yield* service.taskStatus(scope, taskId)).status, "completed");
+        const own = { taskId: "own", kind: "command" as const, runId: childRun().id };
+        leftRunning = [...leftRunning, own];
+        const mixed = yield* service.taskStatus(scope, taskId);
+        assert.deepEqual(mixed.pendingBackgroundTasks, [own]);
+        laterTask = false;
         leftRunning = [];
         const waited = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(waited.status, "completed");

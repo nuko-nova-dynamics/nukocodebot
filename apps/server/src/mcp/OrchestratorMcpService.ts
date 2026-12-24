@@ -1,3 +1,4 @@
+import { nukoWorkOfTask } from "../nuko/lostWork.ts"; // nuko:
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
@@ -3672,11 +3673,16 @@ const make = Effect.gen(function* () {
         ),
       });
       if (running.length === 0) return result;
+      const childRecords = yield* threadManagement
+        .getThreadRecords(result.childThreadId, ["runs", "messages"], { messageRoles: ["user"] })
+        .pipe(Effect.mapError(threadManagementFailure));
+      const ownWork = nukoWorkOfTask(childRecords, taskId, running);
+      if (ownWork.length === 0) return result;
       return {
         ...result,
         status: "running" as const,
         workState: "waiting_for_children" as const,
-        pendingBackgroundTasks: running,
+        pendingBackgroundTasks: ownWork,
         next: ORCHESTRATOR_MCP_BACKGROUND_WORK_NEXT,
       };
     }),
