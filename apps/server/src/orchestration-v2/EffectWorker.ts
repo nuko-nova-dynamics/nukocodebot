@@ -1,6 +1,7 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
+import { nukoLookAgain } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
 import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
@@ -862,6 +863,10 @@ export const layerExecutor: Layer.Layer<
           case "nuko.bot-reply": // nuko:
             return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId, {
               quiet: nukoQuiet,
+              look: nukoLookAgain(eventSink, effect.id, {
+                runId: effect.request.runId,
+                threadId: effect.threadId,
+              }),
             }).pipe(
               Effect.mapError(
                 (cause) =>

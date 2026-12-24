@@ -1,0 +1,101 @@
+import {
+  CommandId,
+  type NukoChainConfig,
+  nukoIsBot,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+
+import type { PendingOrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
+import type { EventSinkV2Shape } from "../../orchestration-v2/EventSink.ts";
+import type { ThreadManagementServiceShape } from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoContinues } from "./sharedTurn.ts";
+
+const LATER_RUNS = 100;
+const BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE = { minutes: 2 };
+
+export const nukoBotReplyEffect = (
+  run: { readonly runId: RunId; readonly threadId: ThreadId },
+  lookAgainAt?: DateTime.Utc,
+) => {
+  const id = `effect:nuko.bot-reply:${run.runId}${lookAgainAt === undefined ? "" : `:${DateTime.formatIso(lookAgainAt)}`}`;
+  return {
+    id,
+    commandId: CommandId.make(`command:${id}`),
+    threadId: run.threadId,
+    request: { type: "nuko.bot-reply", runId: run.runId },
+    ...(lookAgainAt === undefined ? {} : { availableAt: lookAgainAt }),
+  } satisfies PendingOrchestrationEffectV2;
+};
+
+export const nukoLookAgain = (
+  eventSink: Pick<EventSinkV2Shape, "writeWithEffects">,
+  effectId: string,
+  run: { readonly runId: RunId; readonly threadId: ThreadId },
+) => ({
+  isFirst: effectId === nukoBotReplyEffect(run).id,
+  at: (when: DateTime.Utc) =>
+    eventSink
+      .writeWithEffects({ events: [], effects: [nukoBotReplyEffect(run, when)] })
+      .pipe(Effect.asVoid),
+});
+
+export const nukoEndedUnfinished = (run: OrchestrationV2Run) => {
+  const takenBackFromTheQueue = run.startedAt === null && nukoContinues(run) === undefined;
+  return (
+    run.completedAt !== null &&
+    (run.status === "failed" ||
+      run.status === "interrupted" ||
+      (run.status === "cancelled" && !takenBackFromTheQueue))
+  );
+};
+
+export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
+  threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
+  bot: OrchestrationV2ThreadShell,
+  run: OrchestrationV2Run,
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  look: ReturnType<typeof nukoLookAgain> | undefined,
+) {
+  const { runs } = yield* threads.getThreadRecords(bot.id, ["runs"], {
+    latestRunLimit: LATER_RUNS,
+  });
+  if (runs.some((later) => nukoContinues(later) === run.id)) return undefined;
+  const hitItsLimit = latestRootProviderFailure(run, turnItems)?.class === "usage_limit";
+  if (look !== undefined) {
+    const now = yield* DateTime.now;
+    const steerMayMoveOn = turnItems.some(
+      (item) => item.type === "user_message" && item.runId === run.id && item.status === "pending",
+    );
+    const cutByARestart = run.status === "cancelled";
+    const mayContinue =
+      cutByARestart ||
+      steerMayMoveOn ||
+      (run.status === "failed" &&
+        (hitItsLimit ||
+          run.restartContinuationOfRunId !== undefined ||
+          (nukoIsBot<NukoChainConfig>(bot) && bot.botConfig.backupModel !== undefined)));
+    if (look.isFirst && mayContinue)
+      return yield* look.at(DateTime.addDuration(now, BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE));
+    const resume = bot.limitRecovery;
+    if (resume?.autoResume === true && resume.runId === run.id) {
+      const due = DateTime.addDuration(
+        DateTime.makeUnsafe(resume.resetAt),
+        BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE,
+      );
+      if (DateTime.isGreaterThan(due, now))
+        return yield* look.at(DateTime.min(due, DateTime.addDuration(now, { hours: 1 })));
+    }
+  }
+  if (hitItsLimit) return "it reached its usage limit";
+  if (run.status === "failed") return "its turn failed";
+  return run.status === "cancelled" && run.startedAt !== null
+    ? "its turn was cut off"
+    : "its turn was stopped";
+});
