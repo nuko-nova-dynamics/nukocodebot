@@ -105,6 +105,7 @@ vi.mock("../../state/assets", () => ({
 }));
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { parse, type JsxAST, type XmlAST } from "react-native-svg";
+import "react-native-svg/css"; // nuko: the app loads it on demand, which can outlast waitFor
 
 import { FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { filePreviewSourceIdentifier } from "../../lib/filePreviewGallery";
