@@ -26,6 +26,7 @@ export const tellAgainPauseMs = (tries: number, stopped: boolean) => {
 const KEEP_TOLD_MS = 24 * 60 * 60_000;
 
 export const DISMISSED_CARD_NOTICE = "nuko-card-dismissed:";
+export const NEWS_BEFORE_STOP = "nuko-before-stop:";
 
 export const ensureLaterNotices = (sql: SqlClient.SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_later_notices (
@@ -156,6 +157,7 @@ export const threadsWithOverdueNotices = Effect.fn("Nuko.threadsWithOverdueNotic
     SELECT thread_id AS threadId, min(noted_at) AS oldest FROM nuko_later_notices AS notice
     WHERE ${untold(sql)} AND noted_at <= ${now - LATER_NOTICE_WAIT_MS}
       AND subject NOT LIKE ${`${DISMISSED_CARD_NOTICE}%`}
+      AND subject NOT LIKE ${`${NEWS_BEFORE_STOP}%`}
       AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs AS run
         WHERE run.thread_id = notice.thread_id

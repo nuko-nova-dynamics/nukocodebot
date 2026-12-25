@@ -17,11 +17,13 @@ import {
   answers,
   createsBots,
   linkedTurnEnds,
+  stopsBot,
   usageLimitSweep,
   wakesFlush,
 } from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
+const other = Thread.ref("bot-other");
 const worker = Thread.ref("worker-one");
 
 type Nested = Steps | ReadonlyArray<Nested>;
@@ -35,7 +37,7 @@ const newsWaitsBehindATurn = (
 ) =>
   Story.make({ ...options, openEnded: true })(
     ...flat([
-      createsBots(bot),
+      createsBots(bot, other),
       Story.when(Thread.send(bot, "Check the deploy")),
       Story.turnStarts(bot, /Check the deploy/),
       news,
@@ -305,17 +307,59 @@ describe("a worker's news in a Bot turn that did not complete", () => {
     ),
   );
 
-  it.effect("1f2d2e4ec1 a turn someone stopped does not start again at once", () =>
+  it.effect("1f2d2e4ec1 a turn an agent stopped does not start again at once", () =>
     newsWaitsBehindATurn(
       { name: "stopped" },
       failure,
       Story.turnStarts(bot, /ONE failed/),
-      Story.when(Thread.stop(bot)),
+      stopsBot(other, bot),
       Story.turnInterrupts(bot),
       after(29),
       assertTurns(2),
       after(2),
       Story.turnStarts(bot, /ONE failed/),
+    ),
+  );
+
+  const BEFORE_THE_STOP = /From before the owner's Stop: .*ONE failed/su;
+  const ownerStops = [Story.when(Thread.stop(bot)), Story.turnInterrupts(bot)];
+
+  it.effect("1f2d2e4ec1 news in a turn the owner stopped waits for the Bot's next turn", () =>
+    newsWaitsBehindATurn(
+      { name: "owner-stopped" },
+      failure,
+      Story.turnStarts(bot, /ONE failed/),
+      ownerStops,
+      after(600),
+      assertTurns(2),
+      Story.when(Thread.send(bot, "Plan the party")),
+      Story.turnStarts(bot, BEFORE_THE_STOP),
+      answers(bot, "Planned."),
+      Story.when(Thread.send(bot, "Book the hall")),
+      Story.turnStarts(bot, /^(?!.*ONE failed).*Book the hall/su),
+      answers(bot, "Booked."),
+      after(600),
+      assertTurns(4),
+    ),
+  );
+
+  it.effect("1f2d2e4ec1 news after the owner's Stop that needs the Bot still starts a turn", () =>
+    newsWaitsBehindATurn(
+      { name: "news-after-the-stop" },
+      failure,
+      Story.turnStarts(bot, /ONE failed/),
+      ownerStops,
+      after(5),
+      assertTurns(2),
+      linkedTurnEnds(bot, "TWO", Thread.ref("worker-two"), {
+        text: "TWO asks: which branch?",
+        asks: true,
+      }),
+      after(1),
+      Story.turnStarts(bot, /^(?=.*From before the owner's Stop: .*ONE failed).*which branch/su),
+      answers(bot, "The main branch."),
+      after(600),
+      assertTurns(3),
     ),
   );
 

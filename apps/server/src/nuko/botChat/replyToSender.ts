@@ -58,6 +58,7 @@ import {
   nukoWithoutOwnerPart,
 } from "./sharedTurn.ts";
 import { nukoTellResultsAgain } from "./resultAgain.ts";
+import { nukoKeepNewsBeforeStop } from "../newsBeforeStop.ts";
 import {
   BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE,
   nukoBotReplyEffect,
@@ -447,18 +448,28 @@ export const nukoStageBotReplies = Effect.fnUntraced(function* (
 ) {
   const runs = endedRuns(events);
   if (runs.length === 0) return;
-  const staged = yield* Effect.exit(
-    sql.withTransaction(
-      Effect.flatMap(owedReplies(sql, runs), (owed) =>
-        outbox.enqueue(owed.map((run) => nukoBotReplyEffect(run))),
-      ),
+  const inTheEndingWrite = Effect.fnUntraced(function* <E>(
+    work: Effect.Effect<unknown, E>,
+    failed: string,
+  ) {
+    const staged = yield* Effect.exit(sql.withTransaction(work));
+    if (Exit.isSuccess(staged)) return;
+    // A failed savepoint rollback dies: SQLite ended the whole event transaction, so the core write
+    // must fail rather than continue in autocommit.
+    if (Cause.hasDies(staged.cause)) return yield* Effect.failCause(staged.cause);
+    yield* Effect.logWarning(failed, { cause: staged.cause });
+  });
+  yield* inTheEndingWrite(
+    Effect.flatMap(owedReplies(sql, runs), (owed) =>
+      outbox.enqueue(owed.map((run) => nukoBotReplyEffect(run))),
     ),
+    "Could not record a Bot's owed answer.",
   );
-  if (Exit.isSuccess(staged)) return;
-  // A failed savepoint rollback dies: SQLite ended the whole event transaction, so the core write
-  // must fail rather than continue in autocommit.
-  if (Cause.hasDies(staged.cause)) return yield* Effect.failCause(staged.cause);
-  yield* Effect.logWarning("Could not record a Bot's owed answer.", { cause: staged.cause });
+  for (const run of runs.filter(({ status }) => status === "interrupted"))
+    yield* inTheEndingWrite(
+      nukoKeepNewsBeforeStop(sql, run, events),
+      "Could not keep the news of a turn the owner stopped.",
+    );
 });
 
 /** After the commit: the effect worker would otherwise find the owed answer only on its next poll. */
