@@ -358,22 +358,30 @@ export function reportRedCatchUp(
   { at, logPath }: { at: string; logPath: string },
   read = readChecks,
 ) {
+  type Published = { commit: string; night: string; upstream: { main: string } };
   const folder = NodePath.join(root, "catch-up");
-  const published = NodePath.join(folder, "accepted.json");
-  const reported = NodePath.join(folder, "github-result.json");
-  if (!NodeFS.existsSync(published)) return;
-  const { commit, night, upstream } = json<{
-    commit: string;
-    night: string;
-    upstream: { main: string };
-  }>(published);
-  if (NodeFS.existsSync(reported) && json<{ commit: string }>(reported).commit === commit) return;
+  const accepted = NodePath.join(folder, "accepted.json");
+  const file = NodePath.join(folder, "github-results.json");
+  if (!NodeFS.existsSync(accepted)) return;
+  const published = json<Published>(accepted);
+  const saved = NodeFS.existsSync(file)
+    ? json<{ last: string; open: Published[] }>(file)
+    : { last: "", open: [] };
+  const open = saved.last === published.commit ? saved.open : [...saved.open, published].slice(-5);
+  if (open.length === 0) return;
+  const save = (left: Published[]) => atomicJson(file, { last: published.commit, open: left });
+  save(open);
   const required = requiredChecks(repo);
   if (!Array.isArray(required)) return;
-  const [checks = []] = read(repo, [commit]);
-  const states = required.map((name) => checkState(checks, String(name)));
-  if (states.includes("waiting")) return;
-  if (states.includes("failed")) {
+  const results = read(
+    repo,
+    open.map(({ commit }) => commit),
+  );
+  const waiting = open.filter(({ commit, night, upstream }, index) => {
+    const checks = results[index] ?? [];
+    const states = required.map((name) => checkState(checks, String(name)));
+    if (states.includes("waiting")) return true;
+    if (!states.includes("failed")) return false;
     const names = new Set(checks.flatMap((entry) => entry.name ?? entry.context ?? []));
     const red = [...names].filter((name) => redConclusions.includes(latest(checks, name) ?? ""));
     recordFailure(root, "github-checks", {
@@ -387,8 +395,9 @@ export function reportRedCatchUp(
       commit,
       upstream: { main: upstream.main },
     });
-  }
-  atomicJson(reported, { commit });
+    return false;
+  });
+  save(waiting);
 }
 
 export function newestPassed(repo: string, installed: string | undefined, read = readChecks) {

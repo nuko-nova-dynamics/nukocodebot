@@ -97,30 +97,45 @@ describe("GitHub's result for the published catch-up", () => {
             ).reason,
         )
       : [];
-  const report = (check: string | null) =>
-    reportRedCatchUp(root, repo, { at: "2026-12-25T06:40:00Z", logPath: "update.log" }, () => [
-      [
-        ...checks(check, "SUCCESS"),
-        { name: "Test Web 2", conclusion: check, startedAt: "2026-12-25T06:30:00Z" },
-        { name: "Rust", conclusion: "SKIPPED", startedAt: "2026-12-25T06:30:00Z" },
-      ],
-    ]);
+  const results = new Map<string, string | null>();
+  const report = () =>
+    reportRedCatchUp(
+      root,
+      repo,
+      { at: "2026-12-25T06:40:00Z", logPath: "update.log" },
+      (_, commits) =>
+        commits.map((sha) => {
+          const check = results.get(sha) ?? null;
+          return [
+            ...checks(check, "SUCCESS"),
+            { name: "Test Web 2", conclusion: check, startedAt: "2026-12-25T06:30:00Z" },
+            { name: "Rust", conclusion: "SKIPPED", startedAt: "2026-12-25T06:30:00Z" },
+          ];
+        }),
+    );
 
   it("waits for the result, then names the failed jobs once", () => {
-    report("FAILURE");
+    report();
     expect(reasons()).toEqual([]);
     publish(green);
-    report(null);
+    report();
     expect(reasons()).toEqual([]);
-    report("FAILURE");
-    report("FAILURE");
+    results.set(green, "FAILURE");
+    report();
+    report();
     expect(reasons()).toEqual(["Check, Test Web 2"]);
   });
 
-  it("stays silent when the checks passed", () => {
+  it("still reports a commit whose result comes after the next one was published", () => {
+    publish(red);
+    report();
     publish(running);
-    report("SUCCESS");
-    report("FAILURE");
+    results.set(running, "SUCCESS");
+    report();
     expect(reasons()).toHaveLength(1);
+    results.set(red, "FAILURE");
+    report();
+    report();
+    expect(reasons()).toHaveLength(2);
   });
 });
