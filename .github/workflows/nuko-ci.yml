@@ -4,8 +4,8 @@
 #
 # Tiers:
 # - PR (every non-draft push): `lint` (deletion guard, upstream guard, then check:changed: format,
-#   knip, lint and type check of the affected packages, and the tests beside the changed files) and
-#   `nuko/regression-suite`. These two are the required checks.
+#   knip, lint and type check of the affected packages, and the tests beside the changed files that
+#   no ci.yml job runs) and `nuko/regression-suite`. Both are required, and so is ci.yml's `Check`.
 # - main (every push, one run per push however many upstream commits a catch-up merge carries):
 #   the deletion guard and `nuko/regression-suite` only; the PR already ran the rest.
 #
@@ -100,6 +100,9 @@ jobs:
           NUKO_PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: origin/${{ github.base_ref }}
           CHECK_CHANGED_TIMEOUT: "5400" # seconds for one step, in place of 900
+          # Leaves out the test files that Test, Test Web and Test Server run on this change. `Check`
+          # requires those jobs, so this needs `Check` to stay a required check on main.
+          NUKO_SPLIT_TEST_JOBS: "1"
         run: vp run check:changed "$BASE_REF" --compact
 
   regression-suite:
