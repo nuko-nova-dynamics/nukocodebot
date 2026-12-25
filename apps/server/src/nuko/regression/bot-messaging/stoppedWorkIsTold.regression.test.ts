@@ -7,6 +7,7 @@ import { resetMemoryControlStoreForTest } from "../../memory/controlRules.ts";
 import {
   answers,
   assertStaysPrivate,
+  backgroundWorkReports,
   createsBots,
   ownerJoins,
   ownerStarts,
@@ -186,6 +187,33 @@ describe("background work a restart stopped", () => {
         ownerJoins(bot, "Anything today?"),
         after,
         answers(bot, "Nothing today."),
+        restarts,
+        assertChatSays(...told),
+      ),
+  );
+
+  it.effect.each([
+    { when: "unless he wrote in it", joins: [], told: [] },
+    {
+      when: "once he wrote in it",
+      joins: ownerJoins(bot, "Anything today?"),
+      told: [`T3 Code restarted and stopped:\n- shell: ${JOB}`],
+    },
+  ])(
+    "e8d8d3fd00 never names work of a turn that also reports private work, $when: $told.length",
+    ({ when, joins, told }) =>
+      story(
+        `mixed-turn-${when.replaceAll(" ", "-")}`,
+        createsBots(bot),
+        ownerStarts(bot, "Compare the two funds"),
+        answers(bot, "It is running."),
+        routineStarts(bot, "Check the mail"),
+        answers(bot, "Mail check is running."),
+        backgroundWorkReports(bot, ["It is running.", "Mail check is running."], "both are done"),
+        Story.turnStarts(bot, /both are done/),
+        joins,
+        startsCommand,
+        answers(bot, "The first fund is better."),
         restarts,
         assertChatSays(...told),
       ),

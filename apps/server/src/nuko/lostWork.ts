@@ -363,13 +363,13 @@ const startedOffTheRecord = Effect.fn("Nuko.lostWorkStartedOffTheRecord")(
   ),
 );
 
-const startedAfterHeJoined = Effect.fn("Nuko.lostWorkStartedAfterHeJoined")(function* (
+const startedInHisPart = Effect.fn("Nuko.lostWorkStartedInHisPart")(function* (
   threads: Pick<Threads, "getThreadRecords">,
   threadId: ThreadId,
   run: OrchestrationV2Run,
   { id }: Work,
 ) {
-  if (run.nukoOwnerJoinedItemId === undefined) return true;
+  if (run.nukoOwnerJoinedItemId === undefined) return run.nukoVisibility === "owner";
   const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
     turnItemRunIds: [run.id],
   });
@@ -399,7 +399,7 @@ export const nukoTellOwnerOfLostWork = Effect.fn("Nuko.tellOwnerOfLostWork")(fun
     Effect.gen(function* () {
       const launcher = runs.find(({ id }) => id === stopped.runId);
       if (launcher === undefined || !ownerSees(launcher)) return [];
-      if (!(yield* startedAfterHeJoined(threads, threadId, launcher, stopped))) return [];
+      if (!(yield* startedInHisPart(threads, threadId, launcher, stopped))) return [];
       return (yield* startedOffTheRecord(sql, threads, threadId, launcher))
         ? [{ kind: stopped.kind, label: "off the record" }]
         : [stopped];
