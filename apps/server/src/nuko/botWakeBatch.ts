@@ -392,6 +392,7 @@ const heldByAFailedTurn = (sql: SqlClient.SqlClient) => sql`(
   run.status = 'queued' AND json_extract(run.payload_json, '$.queueHeld') IS 1
   AND json_extract(run.payload_json, '$.nukoHeldByRestart') IS NULL
   AND json_extract(run.payload_json, '$.nukoWorkspaceHeld') IS NULL
+  AND json_extract(run.payload_json, '$.nukoHeldBy') IS NULL
   AND NOT EXISTS (
     SELECT 1 FROM orchestration_v2_projection_turn_items AS stop
     WHERE stop.thread_id = run.thread_id AND stop.type = 'run_interrupt_request'

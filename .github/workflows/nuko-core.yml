@@ -1,0 +1,83 @@
+# The Bots' core (apps/server/src/nuko/core/blood): its Blood tests, and that the committed
+# core.wasm is what its source builds.
+#
+# This is its own workflow, not a job in nuko-ci.yml, because only a workflow can start on paths.
+# Never make it a required check: a PR that leaves the core alone never starts it, and a required
+# check that never starts holds the merge.
+name: Nuko core
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - apps/server/src/nuko/core/blood/**
+      - apps/server/src/nuko/core/core.wasm
+      - scripts/nuko/core-build.ts
+      - .github/workflows/nuko-core.yml
+  push:
+    branches:
+      - main
+    paths:
+      - apps/server/src/nuko/core/blood/**
+      - apps/server/src/nuko/core/core.wasm
+      - scripts/nuko/core-build.ts
+      - .github/workflows/nuko-core.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nuko-core-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  core:
+    name: core
+    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    # Not ubuntu-latest: LLD writes the core's machine code, and 24.04 is the image with LLD 18.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_VERSION: 0.0.22
+      BLOOD_SHA256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /package.json
+            /apps/server/src/nuko/core/
+            /scripts/nuko/core-build.ts
+          sparse-checkout-cone-mode: false
+
+      - name: Install LLD 18
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang-18 lld-18 >/dev/null
+
+      # The checksum is pinned here, so a release replaced later does not run.
+      - name: Install Blood
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 --max-time 300 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $archive" | sha256sum -c -
+          mkdir -p "$HOME/.blood/bin"
+          tar -xzf "$archive" -C "$HOME/.blood/bin"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: package.json
+
+      - name: Blood tests
+        working-directory: apps/server/src/nuko/core/blood
+        run: |
+          blood pkg fetch
+          blood check
+          blood test --timeout 600
+
+      - name: core.wasm matches its source
+        run: node scripts/nuko/core-build.ts --check

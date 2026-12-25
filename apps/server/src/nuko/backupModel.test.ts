@@ -6,6 +6,7 @@ import {
   GuestMessageId,
   MessageId,
   ProjectId,
+  ProviderTurnId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -162,6 +163,7 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
       failureClass: "provider_error" | "transport_error" = "provider_error",
       runId?: string,
       code: string | null = null,
+      wasTaken = true,
     ) =>
       Effect.gen(function* () {
         const runs = (yield* orchestrator.getThreadProjection(threadId)).runs;
@@ -176,6 +178,27 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
               occurredAt: now,
               payload: { ...run, status, completedAt: now },
             },
+            ...(wasTaken && run.providerThreadId !== null && run.rootNodeId !== null
+              ? [
+                  {
+                    id: EventId.make(`turn:${run.id}`),
+                    type: "provider-turn.updated" as const,
+                    threadId,
+                    occurredAt: now,
+                    payload: {
+                      id: ProviderTurnId.make(`turn:${run.id}`),
+                      providerThreadId: run.providerThreadId,
+                      nodeId: run.rootNodeId,
+                      runAttemptId: run.activeAttemptId,
+                      nativeTurnRef: null,
+                      ordinal: run.ordinal,
+                      status,
+                      startedAt: now,
+                      completedAt: now,
+                    },
+                  },
+                ]
+              : []),
             ...(status === "failed"
               ? [
                   {
@@ -238,7 +261,7 @@ it.effect(
         Effect.provide(registry(signIn)),
       );
       yield* send;
-      const failed = yield* end("failed");
+      const failed = yield* end("failed", "provider_error", undefined, null, false);
       // Pre-start domain event failure also triggers backup failover once.
       const failedRun = (yield* state).runs.find((run) => run.id === failed.id)!;
       yield* joined(
@@ -252,7 +275,7 @@ it.effect(
       const retried = yield* state;
       const retry = retried.runs.at(-1)!;
       assert.lengthOf(retried.runs, 2);
-      assert.equal(retry.manualContinuationOfRunId, failed.id);
+      assert.equal(retry.userMessageId, failed.userMessageId);
       const continuation = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
         (message) => message.id === retry.userMessageId,
       );
@@ -822,7 +845,9 @@ it.effect("runs what Alex wrote next when the backup cannot take the failed turn
     const failed = yield* end("failed", "transport_error", (yield* runOf("wake")).id);
     yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
     assert.notStrictEqual((yield* runOf("from-alex")).status, "queued");
-    assert.deepInclude(yield* runOf("from-a-bot"), { status: "queued", queueHeld: true });
+    const fromABot = yield* runOf("from-a-bot");
+    assert.strictEqual(fromABot.status, "queued");
+    assert.notStrictEqual(fromABot.queueHeld, true);
   }).pipe(Effect.provide(layerTest)),
 );
 
