@@ -31,6 +31,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
 import * as HostProcess from "./HostProcess.ts";
+import { logSlowStatement, logSlowWait } from "./nukoSlowDatabase.ts"; // nuko:
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
@@ -223,6 +224,8 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
+  // nuko: SQLite's 2 MB default reads a large database's pages from the OS again and again.
+  next.exec("PRAGMA cache_size = " + (workerData.readOnly ? -16 : -64) * 1024);
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -698,9 +701,10 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         });
         // A posted write runs to the end, as it did on the event loop; the caller and its lock
         // must not move on while the worker is still applying it. Reads stay cancellable.
-        return options.whileWaiting(
+        const answer = options.whileWaiting(
           options.role === "writer" ? Effect.uninterruptible(reply) : reply,
         );
+        return logSlowStatement(fiber, options.role, input, answer); // nuko:
       });
 
     const connection = Function.identity<SqlConnection.Connection>({
@@ -1340,6 +1344,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
         ) {
           annotateAcquired(fiber, acquired(target, clock, start), ownerAtWaitStart);
         }
+        logSlowWait(fiber, acquired(target, clock, start), ownerAtWaitStart?.name); // nuko:
         return use(target.connection);
       });
       const useOwnedConnection =
@@ -1373,6 +1378,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
             pending.acquired = acquired(target, clock, start);
             pending.ownerAtWaitStart = ownerAtWaitStart;
           }
+          logSlowWait(fiber, acquired(target, clock, start), ownerAtWaitStart?.name); // nuko:
           return Scope.addFinalizer(
             scope,
             Effect.sync(() => {

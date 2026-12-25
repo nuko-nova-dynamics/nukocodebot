@@ -621,7 +621,9 @@ export const make = Effect.gen(function* () {
                   cause,
                 }),
             ),
-          ))
+          )) &&
+          // nuko: a Bot's turn its backup model took over is the system's too, and no workflow's.
+          !(autoResendBotUser && !run.userMessageId.startsWith("workflow:"))
         )
           continue;
         resentRuns.push(run);
