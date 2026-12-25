@@ -2,11 +2,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { splitTests } from "../check-changed.ts";
 import { shardedTestFiles } from "../lib/sharded-tests.ts";
-import { SPLIT_TEST_JOBS, splitJobTests } from "./split-test-jobs.ts";
+import { mergedFiles, SPLIT_TEST_JOBS, splitJobTests } from "./split-test-jobs.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "../..");
 const workflow = (name: string) =>
@@ -103,6 +104,41 @@ describe("tests that lint leaves to the split jobs", () => {
     expect(workflow("nuko-ci.yml").match(/NUKO_SPLIT_TEST_JOBS: .*/g)).toEqual([
       `NUKO_SPLIT_TEST_JOBS: \${{ ${defaults} && '1' || '0' }}`,
     ]);
+  });
+
+  it("reads the change as ci.yml does, whatever happened to the base branch since", async () => {
+    const action = NodePath.join(root, ".github/actions/ci-changes/action.yml");
+    const detect = NodeFS.readFileSync(action, "utf8");
+    expect(detect).toContain("base=HEAD^1\n          mode=()\n");
+    expect(detect).toContain('git diff --name-only --no-renames -z "$base" HEAD');
+
+    const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "split-test-jobs-"));
+    try {
+      const git = (...args: string[]) =>
+        NodeChildProcess.execFileSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+          { cwd: repo },
+        );
+      const commit = (file: string) => {
+        NodeFS.writeFileSync(NodePath.join(repo, file), file);
+        git("add", ".");
+        git("commit", "-qm", file);
+      };
+      git("init", "-qb", "main");
+      commit("main.ts");
+      expect(await mergedFiles(repo)).toBeUndefined();
+      git("checkout", "-qb", "base");
+      commit("web.ts");
+      git("checkout", "-qb", "change");
+      commit("ssh.ts");
+      git("checkout", "-q", "--detach", "base");
+      git("merge", "-q", "--no-ff", "-m", "merge", "change");
+      git("branch", "-f", "base", "main");
+      expect(await mergedFiles(repo)).toEqual(["ssh.ts"]);
+    } finally {
+      NodeFS.rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it("fails Check when a split job did not pass", () => {

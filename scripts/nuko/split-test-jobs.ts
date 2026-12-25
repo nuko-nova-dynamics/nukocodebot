@@ -13,6 +13,12 @@ type Plan = {
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
+export async function mergedFiles(cwd: string) {
+  const args = ["diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"];
+  const diff = await execFile("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 }).catch(() => null);
+  return diff?.stdout.split("\0").filter(Boolean);
+}
+
 export async function splitJobTests(outputs: Outputs, root: string) {
   const everyOther = "!t3 !@t3tools/monorepo !@t3tools/web";
   const packages = {

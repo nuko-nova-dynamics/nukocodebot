@@ -583,11 +583,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         (await import("./nuko/test-baseline.ts")).withoutVerifiedUpstreamFailures(split),
       )
     : split;
-  // nuko: ci.yml's Test, Test Web and Test Server run these on the same change, and Check requires them.
+  // nuko: ci.yml's Test, Test Web and Test Server run these, and Check requires them. The jobs come from
+  // the diff ci.yml uses, not from `files`: a rewritten base branch makes the two differ.
   const inSplitJobs = splitJobs
-    ? yield* Effect.promise(async () =>
-        (await import("./nuko/split-test-jobs.ts")).splitJobTests(outputs, root),
-      )
+    ? yield* Effect.promise(async () => {
+        const { mergedFiles, splitJobTests } = await import("./nuko/split-test-jobs.ts");
+        const merged = await mergedFiles(root);
+        return merged
+          ? splitJobTests(decide(merged, packages, false).outputs, root)
+          : new Set<string>();
+      })
     : new Set<string>();
   const vitestTests = selectedTests.filter((file) => !inSplitJobs.has(file));
 
