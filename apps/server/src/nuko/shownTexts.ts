@@ -123,12 +123,13 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     for (const answer of of?.fuller ?? []) decide(answer, "answer");
     decide(text, of !== undefined && of.fuller.length > 0 && !of.wroteSince ? "also" : value);
   };
+  const answerSoFar = () => final ?? settled;
   const showSettled = () => {
     if (open) {
       show(final);
       show(settled);
       if (latest !== undefined && latest.fuller.length > 0) show(latest.text);
-    } else if (asker === "bot") decide(settled, "bot");
+    } else if (asker === "bot") decide(answerSoFar(), "bot");
   };
 
   for (const [index, item] of items.entries()) {
@@ -143,8 +144,8 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     }
     if (input) {
       if (fromOwner) {
-        if (onlyFinalAnswer) last = lastAnswer = labelled ? final : settled;
-        if (asker === "nobody") {
+        if (onlyFinalAnswer) last = lastAnswer = answerSoFar();
+        if (asker !== "owner") {
           latest = undefined;
           noted = false;
         }
@@ -153,7 +154,8 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
         if (nukoIsFromOwner(item, isBotChatMessage)) sent.clear();
       } else if (asker !== "owner")
         asker = !isFromBot(item) ? "nobody" : opening.kind === "start" ? "owner" : "bot";
-      settled = final = undefined;
+      if (fromOwner || !open) final = undefined;
+      settled = undefined;
       wrote = true;
       continue;
     }
@@ -190,9 +192,10 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
   }
 
   if (turn.end === "running") return { decided, closing: undefined };
-  const answer = onlyFinalAnswer ? (labelled ? final : settled) : last;
+  const finished = answerSoFar() ?? (labelled ? lastAnswer : undefined);
+  const answer = onlyFinalAnswer ? (finished ?? latest?.text) : last;
   if (!open) {
-    if (asker === "bot") decide(labelled ? lastAnswer : settled, "bot");
+    if (asker === "bot") decide(finished, "bot");
     return { decided, closing: undefined };
   }
   const quoted =

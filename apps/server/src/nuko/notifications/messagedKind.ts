@@ -349,7 +349,9 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
         end: end === "running" ? "cut" : end,
       }).decided;
   let answer: string | undefined;
-  return texts.flatMap((item): ReadonlyArray<ShownText> => {
+  return items.flatMap((item): ReadonlyArray<ShownText> => {
+    if (nukoIsOwnersInput(item)) answer = undefined;
+    if (item.type !== "assistant_message") return [];
     const value = item.nukoShows ?? decided.get(item.id);
     if (value === "answer") answer = item.text;
     else if (value !== "also" || answer === undefined) return [];
