@@ -7,10 +7,15 @@ import {
   type NukoDesktopPresenceInput,
   type NukoPushRegistration,
 } from "@t3tools/contracts/nuko/push";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -20,7 +25,9 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
+import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { NukoBotChat } from "../botChat/BotChatService.ts";
 import {
@@ -116,6 +123,296 @@ export type NukoUrgentPushResult =
     };
 
 const URGENT_PUSH_LIFETIME_MS = 60 * 60_000;
+const OUTBOX_CATCHUP_TTL_MS = 24 * 60 * 60_000;
+const OUTBOX_CONFIRMED_RETENTION_MS = 7 * 24 * 60 * 60_000;
+const INITIAL_THREAD_CONFIRM_WAIT_MS = 250;
+const MAX_THREAD_CONFIRM_WAIT_MS = 5_000;
+const OUTBOX_ERROR_BACKOFF_MS = 5_000;
+const OUTBOX_IDLE_SAFETY_NET_MS = 2 * 60_000;
+const OVERDUE_STAGED_RECHECK_MS = 60_000;
+const PRUNE_ERROR_BACKOFF_MS = 60_000;
+const PRUNE_IDLE_SAFETY_NET_MS = 30 * 60_000;
+
+export interface PushWakeSignal {
+  readonly trigger: () => void;
+  readonly current: () => Deferred.Deferred<void>;
+}
+
+export function makePushWakeSignal(): PushWakeSignal {
+  let deferred = Deferred.makeUnsafe<void>();
+  return {
+    trigger: () => {
+      const current = deferred;
+      deferred = Deferred.makeUnsafe<void>();
+      Deferred.doneUnsafe(current, Exit.void);
+    },
+    current: () => deferred,
+  };
+}
+
+interface OutboxPushDeadlineState {
+  readonly pushRetryAt: number | null;
+  readonly threadRetryAt: number | null;
+  readonly readyPushCount: number;
+}
+
+const parseDeadlineMs = (iso: string | null | undefined, offsetMs: number): number | null => {
+  if (iso == null) return null;
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? null : parsed + offsetMs;
+};
+
+const earliestDeadline = (deadlines: ReadonlyArray<number | null>): number | null => {
+  let min: number | null = null;
+  for (const value of deadlines) {
+    if (value !== null && (min === null || value < min)) min = value;
+  }
+  return min;
+};
+
+const isOutboxStageEvent = (event: OrchestrationV2DomainEvent): boolean =>
+  (event.type === "run.updated" &&
+    event.payload.status === "completed" &&
+    event.payload.startedAt !== null &&
+    event.payload.completedAt !== null) ||
+  (event.type === "turn-item.updated" &&
+    event.payload.type === "dynamic_tool" &&
+    event.payload.status === "completed" &&
+    sentMessageFromToolItem({
+      toolName: event.payload.toolName,
+      output: event.payload.output,
+    }) !== undefined);
+
+const readOutboxPushDeadlineState = (
+  sql: SqlClient.SqlClient,
+  nowMs: number,
+): Effect.Effect<OutboxPushDeadlineState, SqlError.SqlError> =>
+  sql<{
+    readonly pushRetryAt: number | null;
+    readonly threadRetryAt: number | null;
+    readonly readyPushCount: number | null;
+  }>`
+    SELECT
+      MIN(CASE WHEN thread_delivered_at IS NOT NULL THEN next_retry_at END) AS "pushRetryAt",
+      MIN(CASE WHEN thread_delivered_at IS NULL THEN next_retry_at END) AS "threadRetryAt",
+      SUM(CASE WHEN thread_delivered_at IS NOT NULL AND next_retry_at <= ${nowMs} THEN 1 ELSE 0 END) AS "readyPushCount"
+    FROM nuko_user_delivery_outbox
+    WHERE thread_delivered_at IS NULL OR push_delivered_at IS NULL
+  `.pipe(
+    Effect.map((rows) => {
+      const row = rows[0];
+      return {
+        pushRetryAt: row?.pushRetryAt ?? null,
+        threadRetryAt: row?.threadRetryAt ?? null,
+        readyPushCount: row?.readyPushCount ?? 0,
+      };
+    }),
+  );
+
+const readNextPruneDeadlineMs = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  nowMs: number,
+  includeRegistrations: boolean,
+) {
+  const pushExpiryIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs - OUTBOX_CATCHUP_TTL_MS));
+  const pendingRows = yield* sql<{
+    readonly pendingExpiryAt: string | null;
+    readonly stagedExpiryAt: string | null;
+    readonly hasOverdueStaged: number | null;
+  }>`
+    SELECT
+      MIN(CASE WHEN thread_delivered_at IS NOT NULL THEN occurred_at END) AS "pendingExpiryAt",
+      MIN(CASE WHEN thread_delivered_at IS NULL AND push_delivered_at IS NULL AND occurred_at >= ${pushExpiryIso} THEN occurred_at END) AS "stagedExpiryAt",
+      MAX(CASE WHEN thread_delivered_at IS NULL AND push_delivered_at IS NULL AND occurred_at < ${pushExpiryIso} THEN 1 ELSE 0 END) AS "hasOverdueStaged"
+    FROM nuko_user_delivery_outbox
+    WHERE thread_delivered_at IS NULL OR push_delivered_at IS NULL
+  `;
+  const confirmedRows = yield* sql<{ readonly confirmedUpdatedAt: string | null }>`
+    SELECT MIN(updated_at) AS "confirmedUpdatedAt"
+    FROM nuko_user_delivery_outbox
+    WHERE thread_delivered_at IS NOT NULL AND push_delivered_at IS NOT NULL
+  `;
+  let registrationDeadlineMs: number | null = null;
+  if (includeRegistrations) {
+    const regRows = yield* sql<{
+      readonly sessionExpiresAt: string | null;
+      readonly hasStaleRegistration: number | null;
+    }>`
+      SELECT
+        MIN(CASE WHEN s.session_id IS NOT NULL AND s.revoked_at IS NULL THEN s.expires_at END) AS "sessionExpiresAt",
+        MAX(CASE WHEN s.session_id IS NULL OR s.revoked_at IS NOT NULL THEN 1 ELSE 0 END) AS "hasStaleRegistration"
+      FROM nuko_push_registrations AS r
+      LEFT JOIN auth_sessions AS s ON s.session_id = r.session_id
+    `;
+    const regRow = regRows[0];
+    registrationDeadlineMs =
+      regRow?.hasStaleRegistration === 1 ? nowMs : parseDeadlineMs(regRow?.sessionExpiresAt, 1);
+  }
+  const pendingRow = pendingRows[0];
+  const confirmedRow = confirmedRows[0];
+  return earliestDeadline([
+    parseDeadlineMs(pendingRow?.pendingExpiryAt, OUTBOX_CATCHUP_TTL_MS + 1),
+    parseDeadlineMs(pendingRow?.stagedExpiryAt, OUTBOX_CATCHUP_TTL_MS + 1),
+    pendingRow?.hasOverdueStaged === 1 ? nowMs + OVERDUE_STAGED_RECHECK_MS : null,
+    parseDeadlineMs(confirmedRow?.confirmedUpdatedAt, OUTBOX_CONFIRMED_RETENTION_MS + 1),
+    registrationDeadlineMs,
+  ]);
+});
+
+export const runNukoPushOutboxScheduler = Effect.fn("NukoPush.runOutboxScheduler")(
+  function* (deps: {
+    readonly sql: SqlClient.SqlClient;
+    readonly flush: () => Effect.Effect<void>;
+    readonly wake: PushWakeSignal;
+    readonly onFlushed?: () => void;
+  }) {
+    let previousReadyPushCount: number | null = null;
+    let threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+    let probeOnly = false;
+    while (true) {
+      const before = deps.wake.current();
+      let now = yield* Clock.currentTimeMillis;
+      let stateResult: Option.Option<OutboxPushDeadlineState>;
+      if (probeOnly) {
+        stateResult = yield* readOutboxPushDeadlineState(deps.sql, now).pipe(Effect.option);
+        if (
+          Option.isSome(stateResult) &&
+          stateResult.value.pushRetryAt !== null &&
+          stateResult.value.pushRetryAt <= now
+        ) {
+          yield* deps.flush().pipe(Effect.ignoreCause);
+          deps.onFlushed?.();
+          now = yield* Clock.currentTimeMillis;
+          stateResult = yield* readOutboxPushDeadlineState(deps.sql, now).pipe(Effect.option);
+        }
+      } else {
+        yield* deps.flush().pipe(Effect.ignoreCause);
+        deps.onFlushed?.();
+        now = yield* Clock.currentTimeMillis;
+        stateResult = yield* readOutboxPushDeadlineState(deps.sql, now).pipe(Effect.option);
+      }
+      if (deps.wake.current() !== before) {
+        previousReadyPushCount = null;
+        threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+        probeOnly = false;
+        continue;
+      }
+      if (Option.isNone(stateResult)) {
+        previousReadyPushCount = null;
+        threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+        probeOnly = false;
+        yield* Deferred.await(before).pipe(
+          Effect.timeoutOption(Duration.millis(OUTBOX_ERROR_BACKOFF_MS)),
+        );
+        continue;
+      }
+      const state = stateResult.value;
+      if (state.pushRetryAt === null && state.threadRetryAt === null) {
+        previousReadyPushCount = null;
+        threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+        yield* Deferred.await(before).pipe(
+          Effect.timeoutOption(Duration.millis(OUTBOX_IDLE_SAFETY_NET_MS)),
+        );
+        probeOnly = deps.wake.current() === before;
+        continue;
+      }
+      if (state.pushRetryAt !== null && state.pushRetryAt <= now) {
+        threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+        const progressing =
+          previousReadyPushCount === null || state.readyPushCount < previousReadyPushCount;
+        previousReadyPushCount = state.readyPushCount;
+        probeOnly = false;
+        if (progressing) continue;
+        yield* Deferred.await(before).pipe(
+          Effect.timeoutOption(Duration.millis(OUTBOX_ERROR_BACKOFF_MS)),
+        );
+        continue;
+      }
+      previousReadyPushCount = null;
+      let threadDeadlineMs: number | null = null;
+      if (state.threadRetryAt !== null) {
+        if (state.threadRetryAt > now) {
+          threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+          threadDeadlineMs = state.threadRetryAt;
+        } else {
+          threadDeadlineMs = now + threadWaitMs;
+          threadWaitMs = Math.min(threadWaitMs * 2, MAX_THREAD_CONFIRM_WAIT_MS);
+        }
+      } else {
+        threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+      }
+      const nextDeadlineMs = earliestDeadline([state.pushRetryAt, threadDeadlineMs]);
+      if (nextDeadlineMs === null) {
+        yield* Deferred.await(before).pipe(
+          Effect.timeoutOption(Duration.millis(OUTBOX_IDLE_SAFETY_NET_MS)),
+        );
+        probeOnly = deps.wake.current() === before;
+        continue;
+      }
+      const remaining = Math.max(1, nextDeadlineMs - now);
+      const sleepMs = Math.min(remaining, OUTBOX_IDLE_SAFETY_NET_MS);
+      yield* Deferred.await(before).pipe(Effect.timeoutOption(Duration.millis(sleepMs)));
+      probeOnly = deps.wake.current() === before && sleepMs < remaining;
+    }
+  },
+);
+
+export const runNukoPushPruneScheduler = Effect.fn("NukoPush.runPruneScheduler")(function* (deps: {
+  readonly sql: SqlClient.SqlClient;
+  readonly includeRegistrations: boolean;
+  readonly prune: (nowMs: number) => Effect.Effect<void, SqlError.SqlError>;
+  readonly wake: PushWakeSignal;
+}) {
+  let runPrune = true;
+  while (true) {
+    const before = deps.wake.current();
+    const startedAt = yield* Clock.currentTimeMillis;
+    if (runPrune) {
+      yield* deps.prune(startedAt).pipe(Effect.ignore);
+    }
+    const now = yield* Clock.currentTimeMillis;
+    const deadlineResult = yield* readNextPruneDeadlineMs(
+      deps.sql,
+      now,
+      deps.includeRegistrations,
+    ).pipe(Effect.option);
+    if (deps.wake.current() !== before) {
+      runPrune = false;
+      continue;
+    }
+    if (Option.isNone(deadlineResult)) {
+      runPrune = true;
+      yield* Deferred.await(before).pipe(
+        Effect.timeoutOption(Duration.millis(PRUNE_ERROR_BACKOFF_MS)),
+      );
+      if (deps.wake.current() !== before) runPrune = false;
+      continue;
+    }
+    const deadline = deadlineResult.value;
+    if (deadline === null) {
+      runPrune = false;
+      yield* Deferred.await(before).pipe(
+        Effect.timeoutOption(Duration.millis(PRUNE_IDLE_SAFETY_NET_MS)),
+      );
+      continue;
+    }
+    if (deadline <= now) {
+      if (!runPrune) {
+        runPrune = true;
+        continue;
+      }
+      const delayMs = deadline <= startedAt ? PRUNE_ERROR_BACKOFF_MS : 1;
+      runPrune = true;
+      yield* Deferred.await(before).pipe(Effect.timeoutOption(Duration.millis(delayMs)));
+      if (deps.wake.current() !== before) runPrune = false;
+      continue;
+    }
+    const remaining = deadline - now;
+    const sleepMs = Math.min(remaining, PRUNE_IDLE_SAFETY_NET_MS);
+    yield* Deferred.await(before).pipe(Effect.timeoutOption(Duration.millis(sleepMs)));
+    runPrune = deps.wake.current() === before && sleepMs === remaining;
+  }
+});
 
 export const makeNukoUrgentPusher = (deps: {
   readonly environmentId: EnvironmentId;
@@ -227,6 +524,9 @@ const make = Effect.gen(function* () {
   const changes = yield* PubSub.sliding<void>(1);
   const publish = PubSub.publish(changes, undefined);
   const scope = yield* Effect.scope;
+  const chat = yield* Effect.serviceOption(NukoBotChat);
+  const outboxWake = makePushWakeSignal();
+  const pruneWake = makePushWakeSignal();
 
   const pushNotConfigured: NukoUrgentPushResult = {
     state: "skipped",
@@ -246,7 +546,6 @@ const make = Effect.gen(function* () {
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const environmentId = yield* environment.getEnvironmentId;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const chat = yield* Effect.serviceOption(NukoBotChat);
 
     const sendDeliveryToTarget = (
       target: { readonly token: string; readonly registeredAt: number },
@@ -356,7 +655,7 @@ const make = Effect.gen(function* () {
           // If this message or question card is tracked in the durable outbox, let the outbox own
           // delivery so there are no duplicate pushes and retries survive restarts.
           if (yield* isTrackedInOutbox(item.id)) {
-            yield* Effect.forkIn(pushOutbox.flush().pipe(Effect.ignoreCause), scope);
+            outboxWake.trigger();
             return;
           }
           if (pending.has(item.id) || pending.size >= 128) return;
@@ -451,39 +750,68 @@ const make = Effect.gen(function* () {
       },
     );
     yield* Effect.forkScoped(run);
-    // Immediately catch up any unconfirmed outbox pushes from before a restart, then sweep periodically.
+    // Catch up unconfirmed pre-restart pushes immediately, then sleep until the next deadline.
     yield* Effect.forkScoped(
-      pushOutbox
-        .flush()
-        .pipe(
-          Effect.ignoreCause,
-          Effect.andThen(
-            Effect.forever(
-              Effect.sleep("5 seconds").pipe(
-                Effect.andThen(pushOutbox.flush()),
-                Effect.ignoreCause,
-              ),
-            ),
-          ),
-        ),
+      runNukoPushOutboxScheduler({
+        sql,
+        flush: () => pushOutbox.flush(),
+        wake: outboxWake,
+        onFlushed: () => pruneWake.trigger(),
+      }),
     );
   }
-  // Run outbox expiration/pruning even when APNs is unconfigured so confirmed and expired rows
-  // never accumulate in SQLite or the partial pending index.
+  // Expire and prune outbox rows on their exact TTL deadlines even when APNs is unconfigured.
   if (setup) {
     yield* Effect.forkScoped(
-      Effect.forever(
-        Effect.sleep("1 minute").pipe(
-          Effect.andThen(Clock.currentTimeMillis),
-          Effect.flatMap((now) =>
-            (config === null ? Effect.void : store.prune(now)).pipe(
-              Effect.andThen(pruneConfirmedUserDeliveries(sql, now)),
-            ),
+      runNukoPushPruneScheduler({
+        sql,
+        includeRegistrations: config !== null,
+        prune: (now) =>
+          (config === null ? Effect.void : store.prune(now)).pipe(
+            Effect.andThen(pruneConfirmedUserDeliveries(sql, now)),
           ),
-          Effect.ignore,
-        ),
-      ),
+        wake: pruneWake,
+      }),
     );
+    const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
+    if (Option.isSome(orchestrator)) {
+      yield* orchestrator.value.streamDomainEvents.pipe(
+        Stream.filter(isOutboxStageEvent),
+        Stream.runForEach(() =>
+          Effect.sync(() => {
+            if (config !== null) outboxWake.trigger();
+            pruneWake.trigger();
+          }),
+        ),
+        Effect.ignoreCause,
+        Effect.forkScoped,
+      );
+    }
+    if (Option.isSome(chat)) {
+      yield* chat.value.asked.pipe(
+        Stream.runForEach(() =>
+          Effect.sync(() => {
+            if (config !== null) outboxWake.trigger();
+            pruneWake.trigger();
+          }),
+        ),
+        Effect.ignoreCause,
+        Effect.forkScoped,
+      );
+    }
+    const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+    if (config !== null && Option.isSome(sessions)) {
+      yield* sessions.value.streamChanges.pipe(
+        Stream.filter((change) => change.type === "clientRemoved"),
+        Stream.runForEach(() =>
+          Effect.sync(() => {
+            pruneWake.trigger();
+          }),
+        ),
+        Effect.ignoreCause,
+        Effect.forkScoped,
+      );
+    }
   }
 
   const hasPairedSession = (session: AuthenticatedSession) =>
@@ -526,6 +854,7 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(storageError));
     if (!registered) return yield* invalidSession();
+    pruneWake.trigger();
     yield* publish;
     return yield* status(session);
   });

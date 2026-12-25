@@ -105,6 +105,7 @@ import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nu
 import { activeConstitutionStore } from "../nuko/constitution/store.ts"; // nuko:
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { hasAllOutboxSendDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
+import { memoryStopNote } from "../nuko/memoryGuardThreads.ts";
 import { nukoWorkerOwnerNote } from "../nuko/workerOwnerNote.ts"; // nuko:
 import { nukoWorkerHandlesPullRequestNews } from "../nuko/workerPullRequestNews.ts"; // nuko:
 import { nukoBotReadTheEnd } from "../nuko/readAnswers.ts";
@@ -1723,7 +1724,8 @@ const make = Effect.gen(function* () {
         const settled = event.type === "thread.run_settled";
         const ownerLine =
           settled && event.threadId !== null
-            ? yield* nukoWorkerOwnerNote(projectionStore, event.threadId, event.runId) // nuko:
+            ? (event.outcome === "failed" ? yield* memoryStopNote(threads, event.threadId) : "") +
+              (yield* nukoWorkerOwnerNote(projectionStore, event.threadId, event.runId)) // nuko:
             : "";
         const isItsOwn =
           nukoAskers.length > 0 ? nukoAskers.includes(botThreadId) : botThreadId === leaderId;

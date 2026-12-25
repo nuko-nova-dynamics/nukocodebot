@@ -163,7 +163,7 @@
   "apps/server/src/nuko/askSourcePort.ts": 11,
   "apps/server/src/nuko/autoSettle/autoSettle.test.ts": 3,
   "apps/server/src/nuko/autoSettle/autoSettle.testkit.ts": 1,
-  "apps/server/src/nuko/autoSettle/dbGuards.ts": 7,
+  "apps/server/src/nuko/autoSettle/dbGuards.ts": 6,
   "apps/server/src/nuko/autoSettle/launchClaims.ts": 3,
   "apps/server/src/nuko/autoSettle/service.ts": 14,
   "apps/server/src/nuko/autoSettle/tier0.ts": 14,
