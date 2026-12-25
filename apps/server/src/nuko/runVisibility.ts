@@ -321,9 +321,10 @@ export const makeNukoRunVisibility = (
       } satisfies Held;
     });
 
-    const stamped = Effect.fnUntraced(function* (event: RunEvent) {
-      const run = event.payload;
-      const stored = yield* readRun(event.threadId, run.id);
+    const stamped = Effect.fnUntraced(function* (
+      { payload: run }: RunEvent,
+      stored: OrchestrationV2Run | undefined,
+    ) {
       if (stored === undefined) {
         if (ENDED.has(run.status)) return run;
         return withVisibility(run, yield* decide(run));
@@ -467,6 +468,16 @@ export const makeNukoRunVisibility = (
 
     const withMissedJoin = Effect.fnUntraced(
       function* (run: OrchestrationV2Run) {
+        const [worthALook] = yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${run.threadId} AND run_id = ${run.id}
+            AND type IN ('user_message', 'notification', 'user_input_request')
+            AND (type = 'user_input_request'
+              OR (type = 'user_message' AND COALESCE(json_extract(payload_json, '$.createdBy'), 'user') = 'user')
+              OR ${sql.in("turn_item_id", [...undecidedInputs])})
+          LIMIT 1
+        `;
+        if (worthALook === undefined) return run;
         const { turnItems } = yield* projections.getThreadRecords(run.threadId, ["turnItems"], {
           turnItemRunId: run.id,
           turnItemTypes: ["user_message", "notification", "user_input_request"],
@@ -494,10 +505,15 @@ export const makeNukoRunVisibility = (
     for (const event of events) {
       if (isRunEvent(event) && (yield* isBot(event.threadId))) {
         const before = yield* readRun(event.threadId, event.payload.id);
-        let payload = yield* stamped(event);
+        let payload = yield* stamped(event, before);
         runs.set(payload.id, payload);
         const ends = before !== undefined && !ENDED.has(before.status) && ENDED.has(payload.status);
-        if (ends && payload.nukoVisibility !== "owner") payload = yield* withMissedJoin(payload);
+        if (
+          ends &&
+          payload.nukoVisibility !== "owner" &&
+          payload.nukoOwnerJoinedItemId === undefined
+        )
+          payload = yield* withMissedJoin(payload);
         runs.set(payload.id, payload);
         out.push({ ...event, payload });
         continue;

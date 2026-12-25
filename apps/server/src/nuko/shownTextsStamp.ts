@@ -31,7 +31,7 @@ type RunEvent = Extract<OrchestrationV2DomainEvent, { type: "run.created" | "run
 type Text = Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>;
 type Projections = Pick<
   ProjectionStore.ProjectionStoreV2["Service"],
-  "findThread" | "getThreadRecords" | "getTurnItem"
+  "findThread" | "getThreadRecords"
 >;
 
 export const NUKO_INPUTS = [
@@ -134,25 +134,31 @@ export const makeNukoStampTexts = (sql: SqlClient.SqlClient, projections: Projec
     return bot;
   });
 
-  const storedValue = Effect.fnUntraced(function* (threadId: ThreadId, text: Text) {
-    if (text.nukoShows !== undefined) return text.nukoShows;
-    if (undecided.has(text.id)) return undefined;
-    const stored = yield* projections.getTurnItem({ threadId, itemId: text.id });
-    const value = stored?.type === "assistant_message" ? stored.nukoShows : undefined;
-    if (value === undefined) {
-      if (undecided.size >= 5_000) undecided.clear();
-      undecided.add(text.id);
-    }
-    return value;
+  const storedOf = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId, text: Text) {
+    const finished = text.streaming !== true;
+    if (text.nukoShows !== undefined || (!finished && undecided.has(text.id)))
+      return { shows: text.nukoShows, due: false };
+    const [stored] = yield* sql<{
+      readonly shows: NukoShows | null;
+      readonly status: OrchestrationV2Run["status"] | null;
+      readonly wroteAfter: number;
+    }>`
+      SELECT
+        (SELECT json_extract(payload_json, '$.nukoShows')
+          FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${text.id}) AS shows,
+        (SELECT status FROM orchestration_v2_projection_runs WHERE run_id = ${runId}) AS status,
+        EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND run_id = ${runId} AND ordinal > ${text.ordinal}
+            AND type IN ('user_message', 'user_input_request', 'notification')
+        ) AS "wroteAfter"
+    `;
+    if (stored?.shows != null) return { shows: stored.shows, due: false };
+    if (undecided.size >= 5_000) undecided.clear();
+    undecided.add(text.id);
+    const ended = stored?.status != null && nukoTurnEnd(stored.status) !== "running";
+    return { shows: undefined, due: finished && (ended || stored?.wroteAfter === 1) };
   });
-
-  const wroteAfter = (threadId: ThreadId, runId: RunId, ordinal: number) =>
-    sql<{ readonly found: number }>`
-      SELECT 1 AS found FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = ${threadId} AND run_id = ${runId} AND ordinal > ${ordinal}
-        AND type IN ('user_message', 'user_input_request', 'notification')
-      LIMIT 1
-    `.pipe(Effect.map((rows) => rows.length > 0));
 
   const stamp = Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
     const touched = new Map<
@@ -181,31 +187,22 @@ export const makeNukoStampTexts = (sql: SqlClient.SqlClient, projections: Projec
         else if (isItemEvent(event) && event.payload.runId === runId)
           changed.set(event.payload.id, event.payload);
       }
+      let due =
+        (run !== undefined && nukoTurnEnd(run.status) !== "running") ||
+        [...changed.values()].some((item) => INPUTS.has(item.type));
       for (const item of changed.values()) {
         if (item.type !== "assistant_message") continue;
-        const value = yield* storedValue(threadId, item);
-        if (value === undefined) continue;
-        values.set(item.id, value);
-        changed.set(item.id, { ...item, nukoShows: value });
+        const stored = yield* storedOf(threadId, runId, item);
+        due ||= stored.due;
+        if (stored.shows === undefined) continue;
+        values.set(item.id, stored.shows);
+        changed.set(item.id, { ...item, nukoShows: stored.shows });
       }
-      const runChanged = run !== undefined;
-      const finished = [...changed.values()].filter(
-        (item) =>
-          item.type === "assistant_message" && item.streaming !== true && !values.has(item.id),
-      );
-      const wrote = [...changed.values()].some((item) => INPUTS.has(item.type));
-      if (!runChanged && !wrote && finished.length === 0) continue;
+      if (!due) continue;
       run ??= (yield* projections.getThreadRecords(threadId, ["runs"], {
         runIds: [runId],
       })).runs.find((stored) => stored.id === runId);
       if (run === undefined) continue;
-      const end = nukoTurnEnd(run.status);
-      const due =
-        wrote ||
-        (end !== "running" && (runChanged || finished.length > 0)) ||
-        (finished.length > 0 &&
-          (yield* wroteAfter(threadId, runId, Math.min(...finished.map((item) => item.ordinal)))));
-      if (!due) continue;
 
       const items = yield* nukoRunItems(projections, threadId, runId, changed);
       const showedBefore =
@@ -214,7 +211,7 @@ export const makeNukoStampTexts = (sql: SqlClient.SqlClient, projections: Projec
       const { decided } = nukoDecideTexts({
         items,
         opening: nukoOpeningOf(run, items, showedBefore),
-        end,
+        end: nukoTurnEnd(run.status),
       });
       for (const [id, value] of decided) {
         values.set(id, value);
