@@ -231,6 +231,18 @@ const stillRunsWork = Effect.fnUntraced(function* (
   }
   return false;
 });
+/** nuko: the stored list can name a command for a moment after it ended, so the agent is asked. */
+const listedWorkEnded = Effect.fnUntraced(function* ({
+  hasPendingBackgroundWork,
+  hasRunningDetachedCommand,
+}: ProviderAdapter.ProviderAdapterSessionRuntime) {
+  if (hasPendingBackgroundWork === undefined) return false;
+  for (const probe of [hasPendingBackgroundWork, hasRunningDetachedCommand]) {
+    if (probe === undefined) continue;
+    if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return false;
+  }
+  return true;
+});
 /** nuko: a call still open in a turn that was cut is that turn's loss, not background work. */
 const outlivedItsRun = (
   item: OrchestrationV2TurnItem,
@@ -1638,6 +1650,14 @@ export const layerWithOptions = (
               const endingTasks = (providerThread.pendingBackgroundTasks ?? []).filter(
                 ({ taskId }) => input.reason === "manual_shutdown" || !isKeptCommand(taskId),
               );
+              // nuko: after a Stop or a crash the agent's own list is empty for what was cut off too.
+              const nothingRan =
+                (input.reason === "idle_timeout" || input.detachedThreadId !== undefined) &&
+                endingTasks.length > 0 &&
+                (yield* listedWorkEnded(input.entry.runtime));
+              const cutOffTasks = nothingRan
+                ? endingTasks.filter(({ taskId }) => isKeptCommand(taskId))
+                : endingTasks;
               const itemsRan =
                 input.reason === "runtime_error" ||
                 (yield* stillRunsWork(input.entry.runtime, providerThread)); // nuko:
@@ -1654,7 +1674,7 @@ export const layerWithOptions = (
                 note: { committed: false },
                 lostTasks: noteLostWork
                   ? [
-                      ...endingTasks.filter((task) => !isDetachedCommandTask(task)),
+                      ...cutOffTasks.filter((task) => !isDetachedCommandTask(task)), // nuko:
                       ...(providerThread.id === detachedOwner ? detached : []),
                     ]
                   : [],
