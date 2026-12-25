@@ -22,6 +22,7 @@ import { replyNeedsBot } from "./workerReplies.ts";
 export type WorkerRunTold =
   | {
       readonly state: "told";
+      readonly inBotRun?: RunId;
       readonly acknowledge: ReadonlyArray<{
         readonly taskId: NodeId;
         readonly observedByRunId: RunId;
@@ -108,6 +109,7 @@ const workerMessagesAtRunEnd = Effect.fn("Nuko.workerMessagesAtRunEnd")(function
           : sql`json_extract(message.payload_json, '$.linkedSender.environmentId') = ${run.environmentId}
               AND json_extract(message.payload_json, '$.linkedSender.threadId') = ${run.threadId}`
       }
+    ORDER BY message.created_at DESC
   `;
   return {
     accepted: rows
@@ -132,16 +134,23 @@ export const workerRunTold = Effect.fn("Nuko.workerRunTold")(function* (
   completedAskingNothing: boolean,
 ) {
   const tasks = yield* remoteDelegatedTasksOfRun(sql, run);
-  if (tasks.some((task) => completionReachedBot(task.delivery)))
+  if (tasks.some((task) => task.delivery === "delivered"))
     return { state: "told", acknowledge: [] } satisfies WorkerRunTold;
   const completionsToCome = tasks.filter((task) => task.delivery !== "disposed");
   const reports = completedAskingNothing
     ? yield* workerMessagesAtRunEnd(sql, run)
     : { accepted: [], pending: false };
   const observedByRunId = reports.accepted[0];
+  if (tasks.some((task) => completionReachedBot(task.delivery)))
+    return {
+      state: "told",
+      acknowledge: [],
+      ...(observedByRunId === undefined ? {} : { inBotRun: observedByRunId }),
+    } satisfies WorkerRunTold;
   if (observedByRunId !== undefined)
     return {
       state: "told",
+      inBotRun: observedByRunId,
       acknowledge: completionsToCome
         .filter((task) => TERMINAL_TASK_STATUSES.has(task.status))
         .map((task) => ({ taskId: task.taskId, observedByRunId })),
