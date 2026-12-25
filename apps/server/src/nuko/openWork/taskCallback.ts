@@ -35,6 +35,7 @@ import { parseBearerToken } from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as DirectEndpoints from "../../environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { loadUndici } from "../../outboundHttp.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 
@@ -60,9 +61,13 @@ const CALLBACK_STORED_SECRET_PREFIX = "nuko-ow-cb-";
 const CALLBACK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CALLBACK_MAX_URLS = 4;
 const CALLBACK_HEADER_MAX_LENGTH = 4_096;
+const ORIGIN_IDENTITY_CACHE_TTL_MS = 5 * 60 * 1000;
+const ORIGIN_IDENTITY_CACHE_MAX_ENTRIES = 256;
+const ORIGIN_CONNECTION_KEEP_ALIVE_MS = 90_000;
 const BRIDGE_DEFAULT_POLL_MS = 10_000;
 const BRIDGE_MAX_POLL_MS = 12_000;
 const BRIDGE_LEAD_ACTIVE_WINDOW_MS = 30_000;
+const BRIDGE_PICKUP_GRACE_MS = 1_500;
 const BRIDGE_REQUEST_TIMEOUT_MS = 20_000;
 // Exceeds the maximum 60-minute task lease so an active worker never loses the bridge mid-lease.
 export const BRIDGE_PUMP_IDLE_MS = 70 * 60 * 1000;
@@ -70,6 +75,13 @@ const BRIDGE_PUMP_MAX_ERRORS = 3;
 const BRIDGE_PUMP_MAX_BACKOFF_SECONDS = 30;
 
 const noRedirects = Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" });
+const withCallbackRequestInit = (dispatcher?: unknown) =>
+  dispatcher === undefined
+    ? noRedirects
+    : Effect.provideService(FetchHttpClient.RequestInit, {
+        redirect: "manual",
+        dispatcher,
+      } as RequestInit);
 
 const ReturnToolNameSchema = Schema.Literals([
   "t3_bot_open_work_task_claim",
@@ -423,6 +435,7 @@ const probeOriginIdentity = Effect.fn("Nuko.probeOpenWorkCallbackOrigin")(functi
   httpClient: HttpClient.HttpClient,
   url: string,
   expectedEnvironmentId: EnvironmentId,
+  dispatcher?: unknown,
 ) {
   return yield* httpClient
     .execute(
@@ -431,7 +444,7 @@ const probeOriginIdentity = Effect.fn("Nuko.probeOpenWorkCallbackOrigin")(functi
       ),
     )
     .pipe(
-      noRedirects,
+      withCallbackRequestInit(dispatcher),
       Effect.flatMap((response) => (response.status === 200 ? response.text : Effect.succeed(""))),
       Effect.map((text) => {
         const descriptor = decodeEnvironmentProbe(text);
@@ -453,6 +466,7 @@ const randomRequestId = (): string => {
 
 interface BridgePendingEntry {
   readonly request: OpenWorkTaskBridgeRequest;
+  readonly pickedUp: Deferred.Deferred<void>;
   readonly reply: Deferred.Deferred<CallbackResponseBody>;
 }
 
@@ -473,6 +487,26 @@ const emptyBridgeState: BridgeState = {
 const bridgeKey = (originEnvironmentId: EnvironmentId, sessionId: string) =>
   `${originEnvironmentId}\n${sessionId}`;
 
+interface BridgeRequestInput<A> {
+  readonly originEnvironmentId: EnvironmentId;
+  readonly sessionId: string;
+  readonly tool: OpenWorkTaskReturnToolName;
+  readonly arguments: Record<string, unknown>;
+  readonly sender: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly title: string;
+  };
+  readonly success: Schema.Decoder<A>;
+}
+
+interface PendingBridgeRequestHandle<A> {
+  readonly pickedUp: Deferred.Deferred<void>;
+  readonly cancelIfUnpicked: Effect.Effect<boolean>;
+  readonly awaitReply: Effect.Effect<A, OrchestratorMcpFailure>;
+  readonly cleanup: Effect.Effect<void>;
+}
+
 /** Worker-side reverse callback bridge allowing a tailnet-only lead to serve one-way workers. */
 export class OpenWorkTaskBridge extends Context.Service<
   OpenWorkTaskBridge,
@@ -481,18 +515,10 @@ export class OpenWorkTaskBridge extends Context.Service<
       originEnvironmentId: EnvironmentId,
       sessionId: string,
     ) => Effect.Effect<boolean>;
-    readonly request: <A>(input: {
-      readonly originEnvironmentId: EnvironmentId;
-      readonly sessionId: string;
-      readonly tool: OpenWorkTaskReturnToolName;
-      readonly arguments: Record<string, unknown>;
-      readonly sender: {
-        readonly environmentId: EnvironmentId;
-        readonly threadId: ThreadId;
-        readonly title: string;
-      };
-      readonly success: Schema.Decoder<A>;
-    }) => Effect.Effect<A, OrchestratorMcpFailure>;
+    readonly request: <A>(input: BridgeRequestInput<A>) => Effect.Effect<A, OrchestratorMcpFailure>;
+    readonly beginRequest?: <A>(
+      input: BridgeRequestInput<A>,
+    ) => Effect.Effect<PendingBridgeRequestHandle<A>>;
     readonly poll: (input: {
       readonly originEnvironmentId: EnvironmentId;
       readonly sessionId: string;
@@ -523,26 +549,46 @@ const makeBridge = Effect.gen(function* () {
   const poll: OpenWorkTaskBridge["Service"]["poll"] = Effect.fn("Nuko.OpenWorkTaskBridge.poll")(
     function* (input) {
       const key = bridgeKey(input.originEnvironmentId, input.sessionId);
-      const nowMs = yield* Clock.currentTimeMillis;
       const waitMs = Math.max(
         0,
         Math.min(BRIDGE_MAX_POLL_MS, Math.floor(input.waitMs ?? BRIDGE_DEFAULT_POLL_MS)),
       );
-      const takeQueued = Ref.modify(stateRef, (state) => {
-        const lastSeenByKey = new Map(state.lastSeenByKey);
-        lastSeenByKey.set(key, nowMs);
-        const queued = state.queuedByKey.get(key);
-        if (queued !== undefined && queued.length > 0) {
-          const queuedByKey = new Map(state.queuedByKey);
-          queuedByKey.delete(key);
-          return [queued, { ...state, queuedByKey, lastSeenByKey }] as const;
+      const takeQueued = Effect.fn("Nuko.OpenWorkTaskBridge.takeQueued")(function* (
+        clearWhenEmpty: boolean,
+      ) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const [taken, pickedEntries] = yield* Ref.modify(stateRef, (state) => {
+          const lastSeenByKey = new Map(state.lastSeenByKey);
+          const queued = state.queuedByKey.get(key);
+          if (queued !== undefined && queued.length > 0) {
+            lastSeenByKey.set(key, nowMs);
+            const queuedByKey = new Map(state.queuedByKey);
+            queuedByKey.delete(key);
+            const pending = state.pendingByKey.get(key);
+            const entries = queued
+              .map((item) => pending?.get(item.requestId))
+              .filter((entry): entry is BridgePendingEntry => entry !== undefined);
+            return [[queued, entries] as const, { ...state, queuedByKey, lastSeenByKey }] as const;
+          }
+          if (clearWhenEmpty) {
+            if (!state.waiterByKey.has(key)) lastSeenByKey.delete(key);
+          } else {
+            lastSeenByKey.set(key, nowMs);
+          }
+          return [
+            [
+              [] as ReadonlyArray<OpenWorkTaskBridgeRequest>,
+              [] as ReadonlyArray<BridgePendingEntry>,
+            ] as const,
+            { ...state, lastSeenByKey },
+          ] as const;
+        });
+        for (const entry of pickedEntries) {
+          yield* Deferred.succeed(entry.pickedUp, undefined);
         }
-        return [
-          [] as ReadonlyArray<OpenWorkTaskBridgeRequest>,
-          { ...state, lastSeenByKey },
-        ] as const;
+        return taken;
       });
-      const immediate = yield* takeQueued;
+      const immediate = yield* takeQueued(waitMs === 0);
       if (immediate.length > 0 || waitMs === 0) return immediate;
 
       const waiter = yield* Deferred.make<void>();
@@ -565,7 +611,7 @@ const makeBridge = Effect.gen(function* () {
           ];
         },
       );
-      if (priorWaiter.kind === "queued") return yield* takeQueued;
+      if (priorWaiter.kind === "queued") return yield* takeQueued(false);
       if (priorWaiter.existing !== undefined) {
         yield* Deferred.succeed(priorWaiter.existing, undefined);
       }
@@ -581,7 +627,7 @@ const makeBridge = Effect.gen(function* () {
           }),
         ),
       );
-      return yield* takeQueued;
+      return yield* takeQueued(false);
     },
   );
 
@@ -607,26 +653,17 @@ const makeBridge = Effect.gen(function* () {
     const response: CallbackResponseBody = input.reply.ok
       ? { ok: true, result: input.reply.result }
       : { ok: false, failure: input.reply.failure };
+    yield* Deferred.succeed(entry.pickedUp, undefined);
     yield* Deferred.succeed(entry.reply, response);
     return true;
   });
 
-  const request: OpenWorkTaskBridge["Service"]["request"] = Effect.fn(
-    "Nuko.OpenWorkTaskBridge.request",
-  )(function* <A>(input: {
-    readonly originEnvironmentId: EnvironmentId;
-    readonly sessionId: string;
-    readonly tool: OpenWorkTaskReturnToolName;
-    readonly arguments: Record<string, unknown>;
-    readonly sender: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-      readonly title: string;
-    };
-    readonly success: Schema.Decoder<A>;
-  }) {
+  const beginRequest: NonNullable<OpenWorkTaskBridge["Service"]["beginRequest"]> = Effect.fn(
+    "Nuko.OpenWorkTaskBridge.beginRequest",
+  )(function* <A>(input: BridgeRequestInput<A>): Effect.fn.Return<PendingBridgeRequestHandle<A>> {
     const key = bridgeKey(input.originEnvironmentId, input.sessionId);
     const requestId = randomRequestId();
+    const pickedUp = yield* Deferred.make<void>();
     const reply = yield* Deferred.make<CallbackResponseBody>();
     const queuedRequest: OpenWorkTaskBridgeRequest = {
       requestId,
@@ -643,7 +680,7 @@ const makeBridge = Effect.gen(function* () {
       queuedByKey.set(key, [...(queuedByKey.get(key) ?? []), queuedRequest]);
       const pendingByKey = new Map(state.pendingByKey);
       const pending = new Map(pendingByKey.get(key) ?? []);
-      pending.set(requestId, { request: queuedRequest, reply });
+      pending.set(requestId, { request: queuedRequest, pickedUp, reply });
       pendingByKey.set(key, pending);
       const waiterByKey = new Map(state.waiterByKey);
       const existing = waiterByKey.get(key);
@@ -653,56 +690,437 @@ const makeBridge = Effect.gen(function* () {
     if (waiter !== undefined) {
       yield* Deferred.succeed(waiter, undefined);
     }
-    const answered = yield* Deferred.await(reply).pipe(
-      Effect.timeoutOption(Duration.millis(BRIDGE_REQUEST_TIMEOUT_MS)),
-      Effect.ensuring(
-        Ref.update(stateRef, (state) => {
-          const queuedByKey = new Map(state.queuedByKey);
-          const remaining = (queuedByKey.get(key) ?? []).filter(
-            (item) => item.requestId !== requestId,
-          );
-          if (remaining.length === 0) queuedByKey.delete(key);
-          else queuedByKey.set(key, remaining);
-          const pendingByKey = new Map(state.pendingByKey);
-          const pending = pendingByKey.get(key);
-          if (pending?.has(requestId)) {
-            const nextPending = new Map(pending);
-            nextPending.delete(requestId);
-            if (nextPending.size === 0) pendingByKey.delete(key);
-            else pendingByKey.set(key, nextPending);
-          }
-          return { ...state, queuedByKey, pendingByKey };
-        }),
-      ),
-    );
-    if (Option.isNone(answered)) {
-      return yield* new OrchestratorMcpFailure({
-        code: "orchestration_error",
-        message: `Origin environment ${input.originEnvironmentId} did not answer the bridged task callback in time.`,
-      });
-    }
-    if (!answered.value.ok) {
-      return yield* new OrchestratorMcpFailure({
-        code: answered.value.failure.code,
-        message: answered.value.failure.message,
-      });
-    }
-    return yield* decodeCallbackSuccess(input.success, answered.value.result).pipe(
-      Effect.mapError(
-        () =>
-          // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the result decode detail is not shown to the agent
-          new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message: "The origin task callback result did not match this version.",
-          }),
-      ),
-    );
+    const cleanup = Ref.update(stateRef, (state) => {
+      const queuedByKey = new Map(state.queuedByKey);
+      const remaining = (queuedByKey.get(key) ?? []).filter((item) => item.requestId !== requestId);
+      if (remaining.length === 0) queuedByKey.delete(key);
+      else queuedByKey.set(key, remaining);
+      const pendingByKey = new Map(state.pendingByKey);
+      const pending = pendingByKey.get(key);
+      if (pending?.has(requestId)) {
+        const nextPending = new Map(pending);
+        nextPending.delete(requestId);
+        if (nextPending.size === 0) pendingByKey.delete(key);
+        else pendingByKey.set(key, nextPending);
+      }
+      return { ...state, queuedByKey, pendingByKey };
+    });
+    const cancelIfUnpicked = Ref.modify(stateRef, (state) => {
+      const queued = state.queuedByKey.get(key) ?? [];
+      if (!queued.some((item) => item.requestId === requestId)) {
+        return [false, state] as const;
+      }
+      const queuedByKey = new Map(state.queuedByKey);
+      const remaining = queued.filter((item) => item.requestId !== requestId);
+      if (remaining.length === 0) queuedByKey.delete(key);
+      else queuedByKey.set(key, remaining);
+      const pendingByKey = new Map(state.pendingByKey);
+      const pending = pendingByKey.get(key);
+      if (pending?.has(requestId)) {
+        const nextPending = new Map(pending);
+        nextPending.delete(requestId);
+        if (nextPending.size === 0) pendingByKey.delete(key);
+        else pendingByKey.set(key, nextPending);
+      }
+      const lastSeenByKey = new Map(state.lastSeenByKey);
+      if (!state.waiterByKey.has(key)) lastSeenByKey.delete(key);
+      return [true, { ...state, queuedByKey, pendingByKey, lastSeenByKey }] as const;
+    });
+    const awaitReply = Effect.gen(function* () {
+      const answered = yield* Deferred.await(reply).pipe(
+        Effect.timeoutOption(Duration.millis(BRIDGE_REQUEST_TIMEOUT_MS)),
+      );
+      if (Option.isNone(answered)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: `Origin environment ${input.originEnvironmentId} did not answer the bridged task callback in time.`,
+        });
+      }
+      if (!answered.value.ok) {
+        return yield* new OrchestratorMcpFailure({
+          code: answered.value.failure.code,
+          message: answered.value.failure.message,
+        });
+      }
+      return yield* decodeCallbackSuccess(input.success, answered.value.result).pipe(
+        Effect.mapError(
+          () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the result decode detail is not shown to the agent
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "The origin task callback result did not match this version.",
+            }),
+        ),
+      );
+    });
+    return { pickedUp, cancelIfUnpicked, awaitReply, cleanup };
   });
 
-  return OpenWorkTaskBridge.of({ isLeadActive, request, poll, deliverReply });
+  const request: OpenWorkTaskBridge["Service"]["request"] = Effect.fn(
+    "Nuko.OpenWorkTaskBridge.request",
+  )(function* <A>(input: BridgeRequestInput<A>) {
+    const handle = yield* beginRequest(input);
+    return yield* handle.awaitReply.pipe(Effect.ensuring(handle.cleanup));
+  });
+
+  return OpenWorkTaskBridge.of({ isLeadActive, request, beginRequest, poll, deliverReply });
 });
 
 export const layerOpenWorkTaskBridge = Layer.effect(OpenWorkTaskBridge, makeBridge);
+
+type UndiciModule = ReturnType<typeof loadUndici>;
+
+let loadedUndici: UndiciModule | null | undefined;
+const getUndici = (): UndiciModule | undefined => {
+  if (loadedUndici !== undefined) return loadedUndici ?? undefined;
+  try {
+    loadedUndici = loadUndici();
+    return loadedUndici;
+  } catch {
+    loadedUndici = null;
+    return undefined;
+  }
+};
+
+interface VerifiedOriginConnection {
+  readonly url: string;
+  readonly client: InstanceType<UndiciModule["Client"]>;
+  verifiedAtMs: number;
+  usedSocket: boolean;
+  blockedReconnect: boolean;
+  onIdleDisconnect: (() => void) | undefined;
+  readonly isAlive: () => boolean;
+  readonly markVerified: (verifiedAtMs: number) => void;
+  readonly destroy: () => void;
+}
+
+const createVerifiedOriginConnection = (url: string): VerifiedOriginConnection | undefined => {
+  const undici = getUndici();
+  if (undici === undefined) return undefined;
+  const parsed = URL.parse(url);
+  if (parsed === null) return undefined;
+  if (
+    undici.getGlobalDispatcher().constructor.name === "EnvHttpProxyAgent" &&
+    !isLocalLoopbackHost(parsed.hostname) &&
+    !isTailnetHost(parsed.hostname)
+  ) {
+    return undefined;
+  }
+  const defaultConnect = undici.buildConnector({ allowH2: false });
+  let allowConnect = true;
+  let disconnected = false;
+  let destroyed = false;
+  let activeSocket:
+    | {
+        readonly destroyed?: boolean;
+        readonly readableEnded?: boolean;
+        readonly writable?: boolean;
+        unref?: () => void;
+      }
+    | undefined;
+
+  const conn: VerifiedOriginConnection = {
+    url,
+    client: undefined as unknown as InstanceType<UndiciModule["Client"]>,
+    verifiedAtMs: 0,
+    usedSocket: false,
+    blockedReconnect: false,
+    onIdleDisconnect: undefined,
+    isAlive: () =>
+      !destroyed &&
+      !disconnected &&
+      !conn.client.closed &&
+      !conn.client.destroyed &&
+      activeSocket !== undefined &&
+      activeSocket.destroyed !== true &&
+      activeSocket.readableEnded !== true &&
+      activeSocket.writable !== false,
+    markVerified: (verifiedAtMs) => {
+      allowConnect = false;
+      conn.verifiedAtMs = verifiedAtMs;
+    },
+    destroy: () => {
+      if (destroyed) return;
+      destroyed = true;
+      conn.onIdleDisconnect = undefined;
+      void conn.client.destroy().catch(() => {});
+    },
+  };
+
+  const client = new undici.Client(url, {
+    pipelining: 1,
+    allowH2: false,
+    keepAliveTimeout: ORIGIN_CONNECTION_KEEP_ALIVE_MS,
+    keepAliveMaxTimeout: ORIGIN_CONNECTION_KEEP_ALIVE_MS,
+    connect: (options, callback) => {
+      if (!allowConnect) {
+        conn.blockedReconnect = true;
+        callback(new Error("CACHED_ORIGIN_CONNECTION_CLOSED"), null);
+        return;
+      }
+      defaultConnect(options, (error, socket) => {
+        if (error !== null || socket === null) {
+          callback(error ?? new Error("Origin connection failed"), null);
+          return;
+        }
+        conn.usedSocket = true;
+        activeSocket = socket;
+        if (typeof socket.unref === "function") socket.unref();
+        callback(null, socket);
+      });
+    },
+  });
+  (conn as { client: InstanceType<UndiciModule["Client"]> }).client = client;
+  client.on("disconnect", () => {
+    disconnected = true;
+    activeSocket = undefined;
+    const notify = conn.onIdleDisconnect;
+    conn.onIdleDisconnect = undefined;
+    notify?.();
+  });
+  client.on("connectionError", () => {
+    disconnected = true;
+    activeSocket = undefined;
+  });
+  return conn;
+};
+
+const cachedOriginConnections = new WeakMap<
+  HttpClient.HttpClient,
+  Map<EnvironmentId, VerifiedOriginConnection>
+>();
+
+const takeCachedOriginConnection = (
+  httpClient: HttpClient.HttpClient,
+  originEnvironmentId: EnvironmentId,
+  safeUrls: ReadonlyArray<string>,
+  nowMs: number,
+): VerifiedOriginConnection | undefined => {
+  const byOrigin = cachedOriginConnections.get(httpClient);
+  const conn = byOrigin?.get(originEnvironmentId);
+  if (conn === undefined) return undefined;
+  byOrigin!.delete(originEnvironmentId);
+  conn.onIdleDisconnect = undefined;
+  if (
+    !conn.isAlive() ||
+    nowMs < conn.verifiedAtMs ||
+    nowMs - conn.verifiedAtMs >= ORIGIN_IDENTITY_CACHE_TTL_MS ||
+    !safeUrls.includes(conn.url)
+  ) {
+    conn.destroy();
+    return undefined;
+  }
+  return conn;
+};
+
+const putCachedOriginConnection = (
+  httpClient: HttpClient.HttpClient,
+  originEnvironmentId: EnvironmentId,
+  conn: VerifiedOriginConnection,
+): void => {
+  if (!conn.isAlive()) {
+    conn.destroy();
+    return;
+  }
+  let byOrigin = cachedOriginConnections.get(httpClient);
+  if (byOrigin === undefined) {
+    byOrigin = new Map();
+    cachedOriginConnections.set(httpClient, byOrigin);
+  }
+  const previous = byOrigin.get(originEnvironmentId);
+  if (previous !== undefined && previous !== conn) {
+    byOrigin.delete(originEnvironmentId);
+    previous.destroy();
+  }
+  if (byOrigin.size >= ORIGIN_IDENTITY_CACHE_MAX_ENTRIES) {
+    const oldest = byOrigin.keys().next().value;
+    if (oldest !== undefined) {
+      const evicted = byOrigin.get(oldest);
+      byOrigin.delete(oldest);
+      evicted?.destroy();
+    }
+  }
+  const cacheMap = byOrigin;
+  conn.onIdleDisconnect = () => {
+    if (cacheMap.get(originEnvironmentId) === conn) {
+      cacheMap.delete(originEnvironmentId);
+    }
+    conn.destroy();
+  };
+  byOrigin.set(originEnvironmentId, conn);
+};
+
+type DirectCallbackPostResult<A> =
+  | { readonly ok: true; readonly value: A }
+  | {
+      readonly ok: false;
+      readonly requestSent: boolean;
+      readonly keepConnection: boolean;
+      readonly failure: OrchestratorMcpFailure;
+    };
+
+const postDirectOpenWorkTaskCallback = Effect.fn("Nuko.postDirectOpenWorkTaskCallback")(function* <
+  A,
+>(input: {
+  readonly url: string;
+  readonly token: string;
+  readonly bodyJson: string;
+  readonly success: Schema.Decoder<A>;
+  readonly httpClient: HttpClient.HttpClient;
+  readonly dispatcher?: unknown;
+}): Effect.fn.Return<DirectCallbackPostResult<A>> {
+  const responseRes = yield* input.httpClient
+    .execute(
+      HttpClientRequest.post(`${input.url}${OPEN_WORK_TASK_CALLBACK_PATH}`).pipe(
+        HttpClientRequest.setHeaders({
+          accept: "application/json",
+          authorization: `Bearer ${input.token}`,
+        }),
+        HttpClientRequest.setBody(HttpBody.text(input.bodyJson, "application/json")),
+      ),
+    )
+    .pipe(withCallbackRequestInit(input.dispatcher), Effect.result);
+  if (Result.isFailure(responseRes)) {
+    // Request left the worker: never fall back to the bridge or a pull-claim could double-claim.
+    return {
+      ok: false as const,
+      requestSent: true,
+      keepConnection: false,
+      failure: new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The connection to the origin task callback dropped before its reply arrived.",
+      }),
+    };
+  }
+  const response = responseRes.success;
+  if (response.status === 401) {
+    return {
+      ok: false as const,
+      requestSent: true,
+      keepConnection: false,
+      failure: new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "The origin environment no longer accepts this task callback. The link may have been revoked or expired.",
+      }),
+    };
+  }
+  if (response.status === 403) {
+    return {
+      ok: false as const,
+      requestSent: true,
+      keepConnection: false,
+      failure: new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message:
+          "The origin environment refused the task callback (Linked environments may be turned off there).",
+      }),
+    };
+  }
+  if (response.status !== 200) {
+    return {
+      ok: false as const,
+      requestSent: true,
+      keepConnection: false,
+      failure: new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: `The origin task callback answered HTTP ${response.status}.`,
+      }),
+    };
+  }
+  const textRes = yield* response.text.pipe(Effect.result);
+  if (Result.isFailure(textRes)) {
+    return {
+      ok: false as const,
+      requestSent: true,
+      keepConnection: false,
+      failure: new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "Could not read the origin task callback response.",
+      }),
+    };
+  }
+  const decoded = decodeCallbackResponseJson(textRes.success);
+  if (Option.isNone(decoded)) {
+    return {
+      ok: false as const,
+      requestSent: true,
+      keepConnection: false,
+      failure: new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The origin task callback answered in an unexpected shape.",
+      }),
+    };
+  }
+  if (!decoded.value.ok) {
+    return {
+      ok: false as const,
+      requestSent: true,
+      keepConnection: true,
+      failure: new OrchestratorMcpFailure({
+        code: decoded.value.failure.code,
+        message: decoded.value.failure.message,
+      }),
+    };
+  }
+  const valueRes = yield* decodeCallbackSuccess(input.success, decoded.value.result).pipe(
+    Effect.result,
+  );
+  if (Result.isFailure(valueRes)) {
+    return {
+      ok: false as const,
+      requestSent: true,
+      keepConnection: true,
+      failure: new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The origin task callback result did not match this version.",
+      }),
+    };
+  }
+  return { ok: true as const, value: valueRes.success };
+});
+
+interface ResolvedDirectOrigin {
+  readonly url: string;
+  readonly conn: VerifiedOriginConnection | undefined;
+  readonly fromCache: boolean;
+}
+
+const resolveDirectOriginTarget = Effect.fn("Nuko.resolveDirectOpenWorkCallbackOrigin")(function* (
+  httpClient: HttpClient.HttpClient,
+  originEnvironmentId: EnvironmentId,
+  safeUrls: ReadonlyArray<string>,
+): Effect.fn.Return<ResolvedDirectOrigin | undefined> {
+  const nowMs = yield* Clock.currentTimeMillis;
+  const cachedConn = takeCachedOriginConnection(httpClient, originEnvironmentId, safeUrls, nowMs);
+  if (cachedConn !== undefined) {
+    return { url: cachedConn.url, conn: cachedConn, fromCache: true };
+  }
+  for (const url of safeUrls) {
+    const conn = createVerifiedOriginConnection(url);
+    const matched = yield* probeOriginIdentity(
+      httpClient,
+      url,
+      originEnvironmentId,
+      conn?.client,
+    ).pipe(Effect.onInterrupt(() => Effect.sync(() => conn?.destroy())));
+    if (matched) {
+      if (conn !== undefined && conn.usedSocket && !conn.isAlive()) {
+        conn.destroy();
+        continue;
+      }
+      const verifiedAtMs = yield* Clock.currentTimeMillis;
+      if (conn !== undefined && conn.usedSocket) {
+        conn.markVerified(verifiedAtMs);
+        return { url, conn, fromCache: false };
+      }
+      conn?.destroy();
+      return { url, conn: undefined, fromCache: false };
+    }
+    conn?.destroy();
+  }
+  return undefined;
+});
 
 const callDirectOpenWorkTaskCallback = Effect.fn("Nuko.callDirectOpenWorkTaskCallback")(function* <
   A,
@@ -718,6 +1136,7 @@ const callDirectOpenWorkTaskCallback = Effect.fn("Nuko.callDirectOpenWorkTaskCal
   };
   readonly success: Schema.Decoder<A>;
   readonly httpClient: HttpClient.HttpClient;
+  readonly preResolved?: ResolvedDirectOrigin | undefined;
 }): Effect.fn.Return<
   | { readonly ok: true; readonly value: A }
   | { readonly ok: false; readonly requestSent: boolean; readonly failure: OrchestratorMcpFailure }
@@ -725,23 +1144,6 @@ const callDirectOpenWorkTaskCallback = Effect.fn("Nuko.callDirectOpenWorkTaskCal
   const safeUrls = input.stored.urls
     .map(normalizeCallbackOrigin)
     .filter((origin): origin is string => origin !== undefined);
-  let reachedUrl: string | undefined;
-  for (const url of safeUrls) {
-    if (yield* probeOriginIdentity(input.httpClient, url, input.originEnvironmentId)) {
-      reachedUrl = url;
-      break;
-    }
-  }
-  if (reachedUrl === undefined) {
-    return {
-      ok: false as const,
-      requestSent: false,
-      failure: new OrchestratorMcpFailure({
-        code: "orchestration_error",
-        message: `Origin environment ${input.originEnvironmentId} did not answer at ${safeUrls.join(", ") || "any allowed address"}.`,
-      }),
-    };
-  }
   const bodyJson = encodeCallbackRequestJson({
     tool: input.tool,
     arguments: input.arguments,
@@ -751,107 +1153,99 @@ const callDirectOpenWorkTaskCallback = Effect.fn("Nuko.callDirectOpenWorkTaskCal
       title: input.sender.title.slice(0, 256),
     },
   });
-  const responseRes = yield* input.httpClient
-    .execute(
-      HttpClientRequest.post(`${reachedUrl}${OPEN_WORK_TASK_CALLBACK_PATH}`).pipe(
-        HttpClientRequest.setHeaders({
-          accept: "application/json",
-          authorization: `Bearer ${input.stored.token}`,
-        }),
-        HttpClientRequest.setBody(HttpBody.text(bodyJson, "application/json")),
-      ),
-    )
-    .pipe(noRedirects, Effect.result);
-  if (Result.isFailure(responseRes)) {
-    // Request left the worker: never fall back to the bridge or a pull-claim could double-claim.
+  let target =
+    input.preResolved ??
+    (yield* resolveDirectOriginTarget(input.httpClient, input.originEnvironmentId, safeUrls));
+  if (target === undefined) {
     return {
       ok: false as const,
-      requestSent: true,
+      requestSent: false,
       failure: new OrchestratorMcpFailure({
         code: "orchestration_error",
-        message: "The connection to the origin task callback dropped before its reply arrived.",
+        message: `Origin environment ${input.originEnvironmentId} did not answer at ${safeUrls.join(", ") || "any allowed address"}.`,
       }),
     };
   }
-  const response = responseRes.success;
-  if (response.status === 401) {
-    return {
-      ok: false as const,
-      requestSent: true,
-      failure: new OrchestratorMcpFailure({
-        code: "capability_denied",
-        message:
-          "The origin environment no longer accepts this task callback. The link may have been revoked or expired.",
-      }),
-    };
+  if (target.fromCache && target.conn !== undefined) {
+    const cachedAttempt = yield* postDirectOpenWorkTaskCallback({
+      url: target.url,
+      token: input.stored.token,
+      bodyJson,
+      success: input.success,
+      httpClient: input.httpClient,
+      dispatcher: target.conn.client,
+    });
+    if (cachedAttempt.ok) {
+      putCachedOriginConnection(input.httpClient, input.originEnvironmentId, target.conn);
+      return cachedAttempt;
+    }
+    if (target.conn.blockedReconnect) {
+      target.conn.destroy();
+      target = yield* resolveDirectOriginTarget(
+        input.httpClient,
+        input.originEnvironmentId,
+        safeUrls,
+      );
+      if (target === undefined) {
+        return {
+          ok: false as const,
+          requestSent: false,
+          failure: new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: `Origin environment ${input.originEnvironmentId} did not answer at ${safeUrls.join(", ") || "any allowed address"}.`,
+          }),
+        };
+      }
+    } else {
+      if (cachedAttempt.keepConnection && target.conn.isAlive()) {
+        putCachedOriginConnection(input.httpClient, input.originEnvironmentId, target.conn);
+      } else {
+        target.conn.destroy();
+      }
+      return {
+        ok: false as const,
+        requestSent: cachedAttempt.requestSent,
+        failure: cachedAttempt.failure,
+      };
+    }
   }
-  if (response.status === 403) {
-    return {
-      ok: false as const,
-      requestSent: true,
-      failure: new OrchestratorMcpFailure({
-        code: "orchestration_error",
-        message:
-          "The origin environment refused the task callback (Linked environments may be turned off there).",
-      }),
-    };
+  const freshAttempt = yield* postDirectOpenWorkTaskCallback({
+    url: target.url,
+    token: input.stored.token,
+    bodyJson,
+    success: input.success,
+    httpClient: input.httpClient,
+    dispatcher: target.conn?.client,
+  });
+  if (freshAttempt.ok) {
+    if (target.conn !== undefined && target.conn.isAlive()) {
+      putCachedOriginConnection(input.httpClient, input.originEnvironmentId, target.conn);
+    } else {
+      target.conn?.destroy();
+    }
+    return freshAttempt;
   }
-  if (response.status !== 200) {
+  if (target.conn !== undefined && target.conn.blockedReconnect) {
+    target.conn.destroy();
     return {
       ok: false as const,
-      requestSent: true,
-      failure: new OrchestratorMcpFailure({
-        code: "orchestration_error",
-        message: `The origin task callback answered HTTP ${response.status}.`,
-      }),
-    };
-  }
-  const textRes = yield* response.text.pipe(Effect.result);
-  if (Result.isFailure(textRes)) {
-    return {
-      ok: false as const,
-      requestSent: true,
-      failure: new OrchestratorMcpFailure({
-        code: "orchestration_error",
-        message: "Could not read the origin task callback response.",
-      }),
-    };
-  }
-  const decoded = decodeCallbackResponseJson(textRes.success);
-  if (Option.isNone(decoded)) {
-    return {
-      ok: false as const,
-      requestSent: true,
-      failure: new OrchestratorMcpFailure({
-        code: "orchestration_error",
-        message: "The origin task callback answered in an unexpected shape.",
-      }),
-    };
-  }
-  if (!decoded.value.ok) {
-    return {
-      ok: false as const,
-      requestSent: true,
-      failure: new OrchestratorMcpFailure({
-        code: decoded.value.failure.code,
-        message: decoded.value.failure.message,
-      }),
-    };
-  }
-  const valueRes = yield* decodeCallbackSuccess(input.success, decoded.value.result).pipe(
-    Effect.result,
-  );
-  if (Result.isFailure(valueRes)) {
-    return {
-      ok: false as const,
-      requestSent: true,
+      requestSent: false,
       failure: new OrchestratorMcpFailure({
         code: "orchestration_error",
-        message: "The origin task callback result did not match this version.",
+        message: `Origin environment ${input.originEnvironmentId} closed the connection before receiving the task callback.`,
       }),
     };
   }
-  return { ok: true as const, value: valueRes.success };
+  if (target.conn !== undefined && freshAttempt.keepConnection && target.conn.isAlive()) {
+    putCachedOriginConnection(input.httpClient, input.originEnvironmentId, target.conn);
+  } else {
+    target.conn?.destroy();
+  }
+  return {
+    ok: false as const,
+    requestSent: freshAttempt.requestSent,
+    failure: freshAttempt.failure,
+  };
 });
 
 /** Calls a lead over the reverse bridge (when active) or direct HTTPS/tailnet/loopback callback. */
@@ -874,38 +1268,73 @@ export const callOpenWorkTaskCallback = Effect.fn("Nuko.callOpenWorkTaskCallback
 }): Effect.fn.Return<Option.Option<A>, OrchestratorMcpFailure> {
   if (!OPEN_WORK_TASK_RETURN_TOOLS.has(input.tool)) return Option.none();
   const tool = input.tool as OpenWorkTaskReturnToolName;
-  if (
-    input.bridge !== undefined &&
-    (yield* input.bridge.isLeadActive(input.originEnvironmentId, input.sessionId))
-  ) {
-    return Option.some(
-      yield* input.bridge.request({
-        originEnvironmentId: input.originEnvironmentId,
-        sessionId: input.sessionId,
-        tool,
-        arguments: input.arguments,
-        sender: input.sender,
-        success: input.success,
-      }),
-    );
-  }
+  const bridgeInput: BridgeRequestInput<A> = {
+    originEnvironmentId: input.originEnvironmentId,
+    sessionId: input.sessionId,
+    tool,
+    arguments: input.arguments,
+    sender: input.sender,
+    success: input.success,
+  };
   const stored = yield* readStoredCallback(
     input.secrets,
     input.originEnvironmentId,
     input.sessionId,
   );
+  if (
+    input.bridge !== undefined &&
+    (yield* input.bridge.isLeadActive(input.originEnvironmentId, input.sessionId))
+  ) {
+    if (
+      stored !== undefined &&
+      input.httpClient !== undefined &&
+      input.bridge.beginRequest !== undefined
+    ) {
+      const safeUrls = stored.urls
+        .map(normalizeCallbackOrigin)
+        .filter((origin): origin is string => origin !== undefined);
+      const handle = yield* input.bridge.beginRequest(bridgeInput);
+      return Option.some(
+        yield* Effect.gen(function* () {
+          const picked = yield* Deferred.await(handle.pickedUp).pipe(
+            Effect.timeoutOption(Duration.millis(BRIDGE_PICKUP_GRACE_MS)),
+          );
+          if (Option.isSome(picked)) return yield* handle.awaitReply;
+          const directOrPicked = yield* Effect.raceFirst(
+            Deferred.await(handle.pickedUp).pipe(Effect.as({ kind: "picked" as const })),
+            resolveDirectOriginTarget(input.httpClient!, input.originEnvironmentId, safeUrls).pipe(
+              Effect.map((target) => ({ kind: "direct" as const, target })),
+            ),
+          );
+          if (directOrPicked.kind === "picked" || directOrPicked.target === undefined) {
+            return yield* handle.awaitReply;
+          }
+          const cancelled = yield* handle.cancelIfUnpicked;
+          if (!cancelled) {
+            directOrPicked.target.conn?.destroy();
+            return yield* handle.awaitReply;
+          }
+          const direct = yield* callDirectOpenWorkTaskCallback({
+            originEnvironmentId: input.originEnvironmentId,
+            stored,
+            tool,
+            arguments: input.arguments,
+            sender: input.sender,
+            success: input.success,
+            httpClient: input.httpClient!,
+            preResolved: directOrPicked.target,
+          });
+          if (direct.ok) return direct.value;
+          if (!direct.requestSent) return yield* input.bridge!.request(bridgeInput);
+          return yield* direct.failure;
+        }).pipe(Effect.ensuring(handle.cleanup)),
+      );
+    }
+    return Option.some(yield* input.bridge.request(bridgeInput));
+  }
   if (stored === undefined) {
     if (input.bridge === undefined) return Option.none();
-    return Option.some(
-      yield* input.bridge.request({
-        originEnvironmentId: input.originEnvironmentId,
-        sessionId: input.sessionId,
-        tool,
-        arguments: input.arguments,
-        sender: input.sender,
-        success: input.success,
-      }),
-    );
+    return Option.some(yield* input.bridge.request(bridgeInput));
   }
   if (input.httpClient === undefined) {
     return yield* new OrchestratorMcpFailure({
@@ -942,6 +1371,7 @@ interface ActivePumpEntry {
   readonly pumpId: number;
   readonly generation: string | undefined;
   readonly deadlineMs: number;
+  readonly seq: number;
   readonly fiber?: Fiber.Fiber<void> | undefined;
 }
 
@@ -970,20 +1400,70 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
       function* (workerEnv: EnvironmentId, pumpId: number, expectedGeneration: string | undefined) {
         const executor = input.executor;
         if (executor === undefined) return;
+        const hasActiveTasks = () =>
+          executor.hasActiveTasks !== undefined
+            ? executor.hasActiveTasks().pipe(Effect.orElseSucceed(() => false))
+            : Effect.succeed(false);
+        const tryExit = (observedSeq: number) =>
+          Ref.modify(active, (map) => {
+            const current = map.get(workerEnv);
+            if (current === undefined || current.pumpId !== pumpId) {
+              return [true, map] as const;
+            }
+            if (current.seq !== observedSeq) {
+              return [false, map] as const;
+            }
+            const next = new Map(map);
+            next.delete(workerEnv);
+            return [true, next] as const;
+          });
         let consecutiveErrors = 0;
         let resolved: PeerLinks.ResolvedPeerLink | undefined;
+        const drainBeforeExit = Effect.fn("Nuko.OpenWorkTaskBridgePump.drainBeforeExit")(function* (
+          observedSeq: number,
+        ) {
+          const currentEntry = (yield* Ref.get(active)).get(workerEnv);
+          if (currentEntry === undefined || currentEntry.pumpId !== pumpId) {
+            return { kind: "exit" as const };
+          }
+          if (currentEntry.seq !== observedSeq) return { kind: "continue" as const };
+          if (resolved !== undefined) {
+            const closeRes = yield* input.httpClient
+              .execute(
+                HttpClientRequest.get(`${resolved.url}${OPEN_WORK_TASK_BRIDGE_PATH}?waitMs=0`).pipe(
+                  HttpClientRequest.setHeaders({
+                    accept: "application/json",
+                    authorization: `Bearer ${resolved.token}`,
+                  }),
+                ),
+              )
+              .pipe(noRedirects, Effect.timeoutOption(Duration.millis(5_000)), Effect.result);
+            if (
+              Result.isSuccess(closeRes) &&
+              Option.isSome(closeRes.success) &&
+              closeRes.success.value.status === 200
+            ) {
+              const closeText = yield* closeRes.success.value.text.pipe(
+                Effect.orElseSucceed(() => ""),
+              );
+              const closeParsed = decodeBridgePollResponseJson(closeText);
+              if (Option.isSome(closeParsed) && closeParsed.value.requests.length > 0) {
+                return { kind: "requests" as const, requests: closeParsed.value.requests };
+              }
+            }
+          }
+          if (yield* tryExit(observedSeq)) return { kind: "exit" as const };
+          return { kind: "continue" as const };
+        });
         while (true) {
           const nowMs = yield* Clock.currentTimeMillis;
           const entry = (yield* Ref.get(active)).get(workerEnv);
           if (entry === undefined || entry.pumpId !== pumpId) return;
-          if (nowMs >= entry.deadlineMs) {
-            const keepAlive =
-              executor.hasActiveTasks !== undefined
-                ? yield* executor.hasActiveTasks().pipe(Effect.orElseSucceed(() => false))
-                : false;
-            if (!keepAlive) return;
+          const observedSeq = entry.seq;
+          if (input.links.disabled !== undefined) {
+            if (yield* tryExit(observedSeq)) return;
+            continue;
           }
-          if (input.links.disabled !== undefined) return;
           const linkOpt = yield* input.links
             .get(workerEnv)
             .pipe(Effect.orElseSucceed(() => Option.none<PeerLink>()));
@@ -992,7 +1472,10 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
             linkOpt.value.access === "read-only" ||
             DateTime.toEpochMillis(linkOpt.value.expiresAt) <= nowMs
           ) {
-            return;
+            if (yield* tryExit(observedSeq)) return;
+            resolved = undefined;
+            consecutiveErrors = 0;
+            continue;
           }
           const liveGen = yield* readLiveGeneration(workerEnv, linkOpt.value);
           if (expectedGeneration !== undefined && liveGen !== expectedGeneration) return;
@@ -1007,12 +1490,10 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
             const next = yield* input.links.resolve(workerEnv).pipe(Effect.result);
             if (Result.isFailure(next)) {
               consecutiveErrors++;
-              if (consecutiveErrors >= BRIDGE_PUMP_MAX_ERRORS) {
-                const keepAlive =
-                  executor.hasActiveTasks !== undefined
-                    ? yield* executor.hasActiveTasks().pipe(Effect.orElseSucceed(() => false))
-                    : false;
-                if (!keepAlive) return;
+              if (consecutiveErrors >= BRIDGE_PUMP_MAX_ERRORS && !(yield* hasActiveTasks())) {
+                if (yield* tryExit(observedSeq)) return;
+                consecutiveErrors = 0;
+                continue;
               }
               yield* Effect.sleep(
                 Duration.seconds(Math.min(BRIDGE_PUMP_MAX_BACKOFF_SECONDS, consecutiveErrors * 2)),
@@ -1047,12 +1528,10 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
           if (Result.isFailure(pollRes) || Option.isNone(pollRes.success)) {
             resolved = undefined;
             consecutiveErrors++;
-            if (consecutiveErrors >= BRIDGE_PUMP_MAX_ERRORS) {
-              const keepAlive =
-                executor.hasActiveTasks !== undefined
-                  ? yield* executor.hasActiveTasks().pipe(Effect.orElseSucceed(() => false))
-                  : false;
-              if (!keepAlive) return;
+            if (consecutiveErrors >= BRIDGE_PUMP_MAX_ERRORS && !(yield* hasActiveTasks())) {
+              if (yield* tryExit(observedSeq)) return;
+              consecutiveErrors = 0;
+              continue;
             }
             yield* Effect.sleep(
               Duration.seconds(Math.min(BRIDGE_PUMP_MAX_BACKOFF_SECONDS, consecutiveErrors * 2)),
@@ -1060,33 +1539,58 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
             continue;
           }
           const response = pollRes.success.value;
+          let requests: ReadonlyArray<OpenWorkTaskBridgeRequest> = [];
           if (response.status === 204) {
             consecutiveErrors = 0;
+            const idleExit =
+              executor.hasActiveTasks !== undefined
+                ? !(yield* hasActiveTasks())
+                : (yield* Clock.currentTimeMillis) >= entry.deadlineMs;
+            if (!idleExit) continue;
+            const drained = yield* drainBeforeExit(observedSeq);
+            if (drained.kind === "exit") return;
+            if (drained.kind !== "requests") continue;
+            requests = drained.requests;
+          } else if (
+            response.status === 401 ||
+            response.status === 403 ||
+            response.status === 404
+          ) {
+            resolved = undefined;
+            if (yield* tryExit(observedSeq)) return;
+            consecutiveErrors = 0;
             continue;
-          }
-          if (response.status === 401 || response.status === 403 || response.status === 404) {
-            return;
-          }
-          if (response.status !== 200) {
+          } else if (response.status !== 200) {
             resolved = undefined;
             consecutiveErrors++;
-            if (consecutiveErrors >= BRIDGE_PUMP_MAX_ERRORS) {
-              const keepAlive =
-                executor.hasActiveTasks !== undefined
-                  ? yield* executor.hasActiveTasks().pipe(Effect.orElseSucceed(() => false))
-                  : false;
-              if (!keepAlive) return;
+            if (consecutiveErrors >= BRIDGE_PUMP_MAX_ERRORS && !(yield* hasActiveTasks())) {
+              if (yield* tryExit(observedSeq)) return;
+              consecutiveErrors = 0;
+              continue;
             }
             yield* Effect.sleep(
               Duration.seconds(Math.min(BRIDGE_PUMP_MAX_BACKOFF_SECONDS, consecutiveErrors * 2)),
             );
             continue;
+          } else {
+            consecutiveErrors = 0;
+            const bodyText = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
+            const parsed = decodeBridgePollResponseJson(bodyText);
+            if (Option.isNone(parsed) || parsed.value.requests.length === 0) {
+              const idleExit =
+                executor.hasActiveTasks !== undefined
+                  ? !(yield* hasActiveTasks())
+                  : (yield* Clock.currentTimeMillis) >= entry.deadlineMs;
+              if (!idleExit) continue;
+              const drained = yield* drainBeforeExit(observedSeq);
+              if (drained.kind === "exit") return;
+              if (drained.kind !== "requests") continue;
+              requests = drained.requests;
+            } else {
+              requests = parsed.value.requests;
+            }
           }
-          consecutiveErrors = 0;
-          const bodyText = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
-          const parsed = decodeBridgePollResponseJson(bodyText);
-          if (Option.isNone(parsed)) continue;
-          for (const req of parsed.value.requests) {
+          for (const req of requests) {
             const currentNow = yield* Clock.currentTimeMillis;
             const liveLinkOpt = yield* input.links
               .get(workerEnv)
@@ -1209,11 +1713,11 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
           const existing = map.get(workerEnv);
           if (existing !== undefined && existing.generation === targetGen) {
             const next = new Map(map);
-            next.set(workerEnv, { ...existing, deadlineMs });
+            next.set(workerEnv, { ...existing, deadlineMs, seq: existing.seq + 1 });
             return [{ kind: "reuse" }, next];
           }
           const next = new Map(map);
-          next.set(workerEnv, { pumpId, generation: targetGen, deadlineMs });
+          next.set(workerEnv, { pumpId, generation: targetGen, deadlineMs, seq: 1 });
           return [{ kind: "start", replacedFiber: existing?.fiber }, next];
         },
       );
