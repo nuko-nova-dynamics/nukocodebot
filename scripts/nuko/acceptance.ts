@@ -20,6 +20,7 @@ export const firstAccepted = {
 };
 export type UpstreamTips = typeof firstAccepted;
 export type Acceptance = { commit: string; upstream: UpstreamTips; night?: string };
+export type Tested = { readonly on: string; readonly run?: string };
 const nightPattern = /^\d{4}-\d{2}-\d{2}$/;
 
 export function nightAlreadyAccepted(options: {
@@ -108,6 +109,7 @@ export async function publishCatchUp(options: {
   /** How many moves of main this catch-up already merged. */
   moves: number;
   maxMoves: number;
+  tested?: () => Tested | undefined;
   beforePush: () => void;
   absorb: (
     main: string,
@@ -168,6 +170,7 @@ export async function publishCatchUp(options: {
       upstreamMain,
       acceptance,
       options.night,
+      options.tested?.(),
     );
     const args = [
       "push",
@@ -196,11 +199,17 @@ function acceptanceCommit(
   upstreamMain: string,
   acceptance: string | undefined,
   night: string,
+  tested: Tested | undefined,
 ) {
   if (!nightPattern.test(night)) throw new Error("The acceptance night must be YYYY-MM-DD.");
   const tree = git(cwd, "rev-parse", `${commit}^{tree}`);
   // Installed update timers still require `bots`. Both keys identify the same main tip.
-  const record = { commit, upstream: { main: upstreamMain, bots: upstreamMain }, night };
+  const record = {
+    commit,
+    upstream: { main: upstreamMain, bots: upstreamMain },
+    night,
+    ...(tested === undefined ? {} : { tested }),
+  };
   const accepted = git(
     cwd,
     "commit-tree",
@@ -221,8 +230,9 @@ export function publishAcceptance(
   upstreamMain: string,
   acceptance: string | undefined,
   night: string,
+  tested?: Tested,
 ) {
-  const { accepted } = acceptanceCommit(cwd, commit, upstreamMain, acceptance, night);
+  const { accepted } = acceptanceCommit(cwd, commit, upstreamMain, acceptance, night, tested);
   const args = [
     "push",
     "--no-follow-tags",
