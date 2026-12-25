@@ -37,10 +37,12 @@ export const saveMergeAnswers = Effect.fn("Nuko.saveMergeAnswers")(function* (
 ) {
   const now = yield* Clock.currentTimeMillis;
   yield* sql`DELETE FROM nuko_merge_answers WHERE answered_at_ms < ${now - KEPT_MS}`;
-  if (replacesAll)
+  const messageIds = answers.map(({ messageId }) => messageId);
+  if (replacesAll || messageIds.length > 0)
     yield* sql`
       DELETE FROM nuko_merge_answers
       WHERE bot_thread_id = ${botThreadId} AND pull_request = ${pullRequest}
+        ${replacesAll ? sql`` : sql`AND ${sql.in("message_id", messageIds)}`}
     `;
   const rows = answers.map((answer): Record<string, unknown> => ({
     bot_thread_id: botThreadId,

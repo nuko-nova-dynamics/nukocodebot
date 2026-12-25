@@ -64,7 +64,7 @@ import {
   privateMessagesOf,
   type ShownHold,
 } from "../constitution/mergeHold.ts";
-import { readBotWordsBefore } from "../constitution/ownerTexts.ts";
+import { ownerMessagesAmong, readBotWordsBefore } from "../constitution/ownerTexts.ts";
 import { olderWaitsOf, ownerMessagesSince } from "../constitution/ownerMessages.ts";
 import { readOncePerStep } from "../constitution/readOncePerStep.ts";
 import type { HandedJob } from "../constitution/handedOrder.ts";
@@ -2156,8 +2156,12 @@ const make = Effect.gen(function* () {
       const answeredIds = new Set(answers.map(({ messageId }) => messageId));
       const carried = new Set(yield* messagesGivenTo(sql, ownThreadIds));
       const orders = answered("orders");
+      const others = orders.filter((id) => !carried.has(id) && !listed.has(id));
+      const sinceStart = new Set(
+        yield* ownerMessagesAmong(sql, others, [...bots], Math.min(...starts)),
+      );
       const followed = new Set([
-        ...orders.filter((id) => carried.has(id) || listed.has(id)),
+        ...orders.filter((id) => carried.has(id) || listed.has(id) || sinceStart.has(id)),
         ...(holdsByItself ? [] : carried),
       ]);
       const carriers = yield* carriersOf(sql, [...followed]);

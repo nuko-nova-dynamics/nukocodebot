@@ -202,6 +202,10 @@ describe("the answers a Bot gave in an earlier merge check", () => {
         const corrected = answers.map((answer) => ({ ...answer, means: "unclear" as const }));
         const failed = yield* Effect.flip(world.checkWith(checkout, corrected));
         assert.include(failed.message, "could not keep your answers");
+        for (const { messageId } of corrected) assert.include(failed.message, messageId);
+        const restarted = yield* world.restart(world.checkWith(checkout)).pipe(Effect.scoped);
+        assert.isFalse(restarted.autoMerge);
+        assert.deepStrictEqual(texts(restarted), [ORDER, REMARK]);
         const next = yield* world.checkWith(checkout);
         assert.isFalse(next.autoMerge);
         assert.deepStrictEqual(texts(next), [ORDER, REMARK]);
@@ -288,6 +292,64 @@ describe("the answers a Bot gave in an earlier merge check", () => {
         assert.deepStrictEqual(texts(checked), []);
         assert.isTrue(checked.autoMerge);
         assert.include(checked.reasons.join(" "), stray!.id);
+      }),
+    ),
+  );
+
+  // Regression for #524
+  it.effect.each(
+    [false, true].flatMap((isLinked) =>
+      (["told before", "told to another Bot", "already merged"] as const).map((when) => ({
+        isLinked,
+        when,
+      })),
+    ),
+  )("#524 with the order of another pull request never merge this one (%j)", ({ isLinked, when }) =>
+    play((world) =>
+      Effect.gen(function* () {
+        const other = "Repaint the terrace of the restaurant.";
+        const bot = when === "told to another Bot" ? quay : harbor;
+        const sends = (worker: ThreadId, from: ThreadId, atMs: number, words: string) => {
+          const job = { text: `The owner wrote: "${words}"` };
+          if (from !== harbor)
+            return world.sendsToAnothersWorker(worker, atMs, isLinked, job, from);
+          return isLinked
+            ? world.messagesLinked(worker, "Work", atMs, "assignment", job)
+            : world.messages(worker, "Work", atMs, false, job);
+        };
+        const sql = yield* SqlClient.SqlClient;
+        yield* world.says("owner", bot, "other-1", other, pm(1));
+        yield* world.endTurn;
+        yield* world.says("report", bot, "other-2", "All green.", pm(1, 10));
+        yield* sends(menu, bot, pm(1, 11), other);
+        yield* world.endTurn;
+        if (when === "already merged") {
+          const service = yield* OpenWork;
+          const [open] = yield* sql<{ readonly id: string }>`SELECT id FROM nuko_open_work`;
+          yield* service.close({ botThreadId: harbor, id: open!.id, reason: "Merged.", by: "bot" });
+        }
+        yield* world.says("owner", harbor, "turn-1", ORDER, pm(2));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-2", "The build passed.", pm(3));
+        yield* sends(checkout, harbor, pm(3, 1), ORDER);
+        yield* world.endTurn;
+        const said = yield* sql<{ readonly messageId: string; readonly text: string }>`
+          SELECT message_id AS messageId, json_extract(payload_json, '$.text') AS text
+          FROM orchestration_v2_projection_messages
+          WHERE json_extract(payload_json, '$.createdBy') = 'user'
+        `;
+        assert.lengthOf(said, 2);
+        const answers = (order: string) =>
+          said.map(({ messageId, text }) => ({
+            messageId,
+            means: text === order ? ("orders" as const) : ("nothing" as const),
+          }));
+        const wrong = yield* world.checkWith(checkout, answers(other), undefined, isLinked, pm(6));
+        assert.isFalse(wrong.autoMerge);
+        const later = yield* world.checkWith(checkout, undefined, undefined, isLinked, pm(6));
+        assert.isFalse(later.autoMerge);
+        const right = yield* world.checkWith(checkout, answers(ORDER), undefined, isLinked, pm(6));
+        assert.isTrue(right.autoMerge);
       }),
     ),
   );

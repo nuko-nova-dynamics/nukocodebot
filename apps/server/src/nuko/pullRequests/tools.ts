@@ -815,8 +815,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   if (!isKept)
     return yield* new OrchestratorMcpFailure({
       code: "orchestration_error",
-      message:
-        "Nuko could not keep your answers. Do not merge it. Run this check again and pass ownerMeant for every message it lists.",
+      message: `Nuko could not keep your answers. Do not merge it. Run this check again and pass ownerMeant for every message it lists and for these again: ${meant.now.map(({ messageId }) => messageId).join(", ")}.`,
     });
   const said = decideByOwnerAnswers(ofJob, meant.all, urls);
   const isAnswered = (hold: LineageHold) =>
