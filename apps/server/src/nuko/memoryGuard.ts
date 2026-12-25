@@ -3,7 +3,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-const RANKS = ["worker", "bot", "owner"] as const;
+const RANKS = ["worker", "bot", "unread worker", "owner"] as const;
 export type MemoryGuardRank = (typeof RANKS)[number];
 
 export interface MemoryGuardThreads {

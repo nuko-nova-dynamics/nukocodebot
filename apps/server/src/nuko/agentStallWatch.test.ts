@@ -560,6 +560,25 @@ describe("agent stall watch", () => {
     ),
   );
 
+  it.effect("stops the largest worker first when no turn's origin can be read", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host }) =>
+        Effect.gen(function* () {
+          const bot = scope(`${OWNED}/t3code-claude-00000001.scope`, 10, 3e9);
+          const small = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 5e8);
+          const large = scope(`${OWNED}/t3code-claude-00000003.scope`, 10, 1e9);
+          watch.launched("bot", "t3code-claude-00000001.scope");
+          watch.launched("small", "t3code-claude-00000002.scope");
+          watch.launched("large", "t3code-claude-00000003.scope");
+          host(57);
+          yield* TestClock.adjust("8 seconds");
+          expect([bot, small, large].map(killed)).toEqual([false, false, true]);
+        }),
+      { bot: "owner", small: "unread worker", large: "unread worker" },
+    ),
+  );
+
   it.effect("stops a build before the agent that runs it, and tells its thread", () =>
     withWatch(UBUNTU_UNIT, ({ watch, scope, host, told }) =>
       Effect.gen(function* () {

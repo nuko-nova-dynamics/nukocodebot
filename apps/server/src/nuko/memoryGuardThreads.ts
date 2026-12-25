@@ -24,11 +24,22 @@ export const makeMemoryGuardThreads = (
   rank: Effect.fn("MemoryGuard.rank")(
     function* (threadId) {
       const id = ThreadId.make(threadId);
-      if ((yield* nukoCallerTurn(threads, id)).someByOwner) return "owner" as const;
-      const shell = yield* threads.getThreadShell(id);
-      return shell !== null && !nukoIsBot(shell) ? ("worker" as const) : ("bot" as const);
+      const { shell, turn } = yield* Effect.all(
+        {
+          shell: threads.getThreadShell(id).pipe(Effect.timeout("2 seconds")),
+          turn: nukoCallerTurn(threads, id).pipe(
+            Effect.timeout("2 seconds"),
+            Effect.orElseSucceed(() => undefined),
+          ),
+        },
+        { concurrency: "unbounded" },
+      );
+      if (turn?.someByOwner) return "owner" as const;
+      const isBot = shell === null || nukoIsBot(shell);
+      const originUnread = shell !== null && shell.activeRunId !== null && turn?.runId == null;
+      if (originUnread) return isBot ? ("owner" as const) : ("unread worker" as const);
+      return isBot ? ("bot" as const) : ("worker" as const);
     },
-    Effect.timeout("2 seconds"),
     Effect.orElseSucceed(() => "owner" as const),
   ),
   waitsOnBackgroundWork: Effect.fn("MemoryGuard.waitsOnBackgroundWork")(
