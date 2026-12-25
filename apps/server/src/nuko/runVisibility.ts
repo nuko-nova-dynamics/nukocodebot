@@ -40,6 +40,7 @@ interface Held {
   readonly byCardOnly: boolean;
   readonly askingRuns: ReadonlyArray<NukoAskingRun>;
   readonly mixedWork: boolean;
+  readonly ownerSeesFinalOnly?: boolean;
 }
 
 const sameAskers = (sources: ReadonlyArray<Pick<Held, "askingRuns">>) =>
@@ -89,7 +90,7 @@ const isInputEvent = (event: OrchestrationV2DomainEvent): event is ItemEvent =>
 
 const withVisibility = (
   run: OrchestrationV2Run,
-  { visibility, ownerWaits, byCardOnly, askingRuns, mixedWork }: Held,
+  { visibility, ownerWaits, byCardOnly, askingRuns, mixedWork, ownerSeesFinalOnly }: Held,
 ): OrchestrationV2Run => {
   const {
     nukoAskingRuns: _askingRuns,
@@ -107,6 +108,7 @@ const withVisibility = (
     ...(byCardOnly ? { nukoShowsByCardOnly: true as const } : {}),
     ...(waiting.length === 0 ? {} : { nukoAskingRuns: waiting }),
     ...(mixedWork ? { nukoMixedWork: true as const } : {}),
+    ...(ownerSeesFinalOnly ? { nukoMixedOriginWake: true as const } : {}),
   };
 };
 
@@ -165,6 +167,7 @@ export const makeNukoRunVisibility = (
           byCardOnly: run.nukoShowsByCardOnly === true,
           askingRuns: run.nukoAskingRuns ?? [],
           mixedWork: run.nukoMixedWork === true,
+          ownerSeesFinalOnly: run.nukoOwnerWaits === true && run.nukoMixedOriginWake === true,
         } satisfies Held,
       ];
     });
@@ -172,7 +175,14 @@ export const makeNukoRunVisibility = (
       storedOn(threadId, runId).pipe(
         Effect.map((found) =>
           found.map((source) =>
-            source.ownerWaits ? { ...source, visibility: "owner" as const } : source,
+            source.ownerWaits
+              ? {
+                  ...source,
+                  visibility: source.ownerSeesFinalOnly
+                    ? ("owner_final_only" as const)
+                    : ("owner" as const),
+                }
+              : source,
           ),
         ),
       );
@@ -260,6 +270,11 @@ export const makeNukoRunVisibility = (
       const handedOn = (yield* Effect.forEach(sources, (source) =>
         handedOnBy(threadId, source),
       )).flat();
+      const stoppedWorkOf = message.nukoStoppedWorkOf ?? [];
+      const stoppedWork = (yield* Effect.forEach(stoppedWorkOf, (startedIn) =>
+        startedIn === null ? Effect.succeed([]) : handedOnBy(threadId, startedIn),
+      )).flat();
+      const ownersWorkStopped = stoppedWork.some((source) => source.visibility !== "private");
       const written = isBotChatReplyInput(message);
       const visibility =
         written || (yield* answersCardOfOwnersWork(threadId, message))
@@ -281,7 +296,11 @@ export const makeNukoRunVisibility = (
           : [];
       return {
         visibility: closingTextGoesToSender ? "private" : visibility,
-        ownerWaits: closingTextGoesToSender && visibility !== "private",
+        ownerWaits: (closingTextGoesToSender && visibility !== "private") || ownersWorkStopped,
+        ownerSeesFinalOnly:
+          ownersWorkStopped &&
+          (stoppedWorkOf.includes(null) ||
+            stoppedWork.some((source) => source.visibility !== "owner")),
         byCardOnly:
           !written &&
           visibility !== "private" &&
@@ -321,6 +340,7 @@ export const makeNukoRunVisibility = (
         byCardOnly: showByCardOnly(sources),
         askingRuns: sources.flatMap((source) => source.askingRuns),
         mixedWork: run.nukoMixedOriginWake === true || sources.some((source) => source.mixedWork),
+        ownerSeesFinalOnly: sources.some((source) => source.ownerSeesFinalOnly),
       } satisfies Held;
     });
 
@@ -368,6 +388,8 @@ export const makeNukoRunVisibility = (
             stored.nukoMixedWork === true ||
             run.nukoMixedWork === true ||
             now.some((source) => source.mixedWork),
+          ownerSeesFinalOnly:
+            stored.nukoMixedOriginWake === true || now.some((source) => source.ownerSeesFinalOnly),
         }),
         ...(stored.nukoOwnerJoinedItemId === undefined
           ? {}
