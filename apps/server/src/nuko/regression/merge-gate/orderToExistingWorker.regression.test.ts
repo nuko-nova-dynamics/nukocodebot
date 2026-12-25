@@ -56,11 +56,7 @@ const HANDED = `New work. The owner wrote: "${ORDER}" Redesign the menu page.`;
 const nothing: Reading = () => ({ means: "nothing" });
 const orders: Reading = (text) => ({ means: text === ORDER ? "orders" : "nothing" });
 
-const ownWork = Effect.fnUntraced(function* (world: World, isDone = true) {
-  yield* world.says("report", harbor, "turn-3", "Time for the daily look.", pm(3));
-  yield* world.messages(checkout, "Tidy the docs", pm(3, 1));
-  yield* world.endTurn;
-  if (!isDone) return;
+const settles = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const [row] = yield* sql<{ readonly id: string }>`
     SELECT id FROM nuko_open_work WHERE bot_thread_id = ${harbor} AND thread_id = ${checkout}
@@ -69,6 +65,14 @@ const ownWork = Effect.fnUntraced(function* (world: World, isDone = true) {
   assert.isTrue(
     yield* service.close({ botThreadId: harbor, id: row!.id, reason: "Done.", by: "bot" }),
   );
+});
+
+const ownWork = Effect.fnUntraced(function* (world: World, isDone = true) {
+  yield* world.says("report", harbor, "turn-3", "Time for the daily look.", pm(3));
+  yield* world.messages(checkout, "Tidy the docs", pm(3, 1));
+  yield* world.endTurn;
+  if (!isDone) return;
+  yield* settles;
 });
 
 const opens = Effect.fnUntraced(function* (atMs: number, runAtMs: number) {
@@ -472,6 +476,49 @@ describe("an order handed to a worker the Bot already has", () => {
             if (grant?.kind === "owner") assert.deepStrictEqual(grant.allowedBaseBranches, []);
           }),
         ),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 needs the Bot's word when nothing tells which of two orders it is from", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const question = "What about the menu page?";
+        yield* world.says("owner", harbor, "turn-3", question, pm(3));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        const text = `The owner asked: "${question}"`;
+        yield* world.messages(checkout, "Menu", pm(4, 1), false, { text });
+        yield* world.endTurn;
+        yield* settles;
+        yield* world.says("owner", harbor, "turn-5", "Now do the till page.", pm(5));
+        yield* world.messages(checkout, "Till", pm(5, 1));
+        yield* world.endTurn;
+        const checked = yield* world.check(checkout, undefined, (said) => ({
+          means: said === question ? "nothing" : "otherJob",
+        }));
+        assert.strictEqual(verdict(checked), ASKS);
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 still lists an old order after the worker went on to another job", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* world.says("owner", harbor, "turn-1", ORDER, pm(1));
+        yield* world.endTurn;
+        yield* ownWork(world);
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        yield* world.messages(checkout, "Menu", pm(4, 1), false, { text: HANDED });
+        yield* opens(pm(4, 2), pm(4, 1));
+        yield* world.endTurn;
+        yield* settles;
+        yield* world.says("owner", harbor, "turn-5", "Now do the till page.", pm(5));
+        yield* world.messages(checkout, "Till", pm(5, 1));
+        yield* world.endTurn;
+        assert.strictEqual(verdict(yield* world.check(checkout, undefined, orders)), MERGES);
+      }),
     ),
   );
 
