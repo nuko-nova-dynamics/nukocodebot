@@ -253,6 +253,12 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     } as unknown as OrchestrationV2DomainEvent);
   }, asBot(harbor));
 
+  const launchesIdle = (worker: ThreadId) =>
+    Effect.sync(() => {
+      shells.set(worker, shellOf(worker, "Idle", null));
+      openWork.shells.set(worker, shells.get(worker) as never);
+    });
+
   const box = EnvironmentId.make("env-box");
   const linkedSends = PeerForwarding.layer.pipe(
     Layer.provide(
@@ -459,6 +465,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     taps,
     messages,
     messagesLinked,
+    launchesIdle,
     sendsToAnothersWorker,
     check,
     checkWith,

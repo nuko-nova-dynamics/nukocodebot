@@ -40,6 +40,7 @@ const runsOfTurn = (runs: ReadonlyArray<OrchestrationV2Run>, first: RunId | null
 };
 
 const FIRST_READ = 256;
+const FIRST_READ_FOR_OLDER = 4096;
 const LINK_TARGET = /\]\([^)\s]*\)/gu;
 
 export const refusalsOf = Effect.fn("NukoOwnerMessages.refusalsOf")(function* (
@@ -67,7 +68,7 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
   passedOn: ReadonlySet<string> = new Set(),
   older: ReadonlySet<string> = new Set(),
 ) {
-  for (let limit = FIRST_READ; ; limit *= 4) {
+  for (let limit = older.size > 0 ? FIRST_READ_FOR_OLDER : FIRST_READ; ; limit *= 4) {
     const { messages } = yield* threads.getThreadRecords(botThreadId, ["messages"], {
       messageRoles: ["user"],
       recentMessageLimit: limit,

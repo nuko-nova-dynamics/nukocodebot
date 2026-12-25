@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { ensureOwnerMessagesIndex, OWNER_MESSAGES_INDEX } from "./constitution/ownerTexts.ts";
 import { ensureUnwatchedWorkers } from "./unwatchedWorkers.ts";
 import { ensureLaterNotices } from "./wakeNews.ts";
 import { MANUAL_CONTINUATION_SOURCE } from "../orchestration-v2/manualContinuationLookup.ts";
@@ -90,7 +91,7 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     WHERE name IN (
       ${MANUAL_CONTINUATION_INDEX}, ${THREAD_PARENT_INDEX}, ${THREAD_GROUP_INDEX},
       ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX},
-      ${LATER_NOTICES_TABLE}, ${UNWATCHED_WORKERS_TABLE}
+      ${LATER_NOTICES_TABLE}, ${UNWATCHED_WORKERS_TABLE}, ${OWNER_MESSAGES_INDEX}
     ) OR name IN ${sql.in(REMOVED_TABLES)}
   `;
   const names = new Set(present.map((row) => row.name));
@@ -102,6 +103,7 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     names.has(USER_DELIVERY_OUTBOX_INDEX) &&
     names.has(LATER_NOTICES_TABLE) &&
     names.has(UNWATCHED_WORKERS_TABLE) &&
+    names.has(OWNER_MESSAGES_INDEX) &&
     REMOVED_TABLES.every((name) => !names.has(name))
   );
 });
@@ -155,6 +157,7 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
   `;
   yield* ensureLaterNotices(sql);
   yield* ensureUnwatchedWorkers(sql);
+  yield* ensureOwnerMessagesIndex(sql);
   // Dropping a table drops its indexes and any rows left in it.
   for (const table of REMOVED_TABLES) yield* sql`DROP TABLE IF EXISTS ${sql(table)}`;
 });

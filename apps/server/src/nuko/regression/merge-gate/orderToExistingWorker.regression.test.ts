@@ -915,4 +915,128 @@ describe("an order handed to a worker the Bot already has", () => {
       }),
     ),
   );
+
+  // Regression for #521
+  it.effect("#521 shows a worker in open work whose first message quotes the order", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        yield* world.launchesIdle(menu);
+        yield* world.messages(menu, "Menu", pm(4, 1), false, { text: HANDED });
+        yield* world.endTurn;
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql`SELECT by_owner FROM nuko_open_work WHERE thread_id = ${menu}`;
+        assert.deepStrictEqual(rows, [{ by_owner: 1 }]);
+        assert.strictEqual(verdict(yield* world.check(menu, undefined, orders)), MERGES);
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 does not count a worker as ordered when its first message quotes only a no", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const refusal = "Don't merge the menu before I have seen it.";
+        yield* world.says("owner", harbor, "turn-3", refusal, pm(3));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        yield* world.launchesIdle(menu);
+        const text = `The owner wrote: "${refusal}"`;
+        yield* world.messages(menu, "Menu", pm(4, 1), false, { text });
+        yield* world.endTurn;
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql`SELECT by_owner FROM nuko_open_work WHERE thread_id = ${menu}`;
+        assert.deepStrictEqual(rows, [{ by_owner: 0 }]);
+        const read: Reading = () => ({ means: "holds" });
+        assert.strictEqual(verdict(yield* world.check(menu, undefined, read)), "waits: withheld");
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 leaves a running worker's state alone when an order joins its run", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* ownWork(world, false);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE nuko_open_work SET stalled_woken = 1`;
+        const life = sql`
+          SELECT state, round, stalled_woken, unreported_woken, changed_at, last_activity_at
+          FROM nuko_open_work WHERE thread_id = ${checkout}
+        `;
+        const before = yield* life;
+        yield* world.says("owner", harbor, "turn-4", ORDER, pm(3, 30));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-5", "The build passed.", pm(4));
+        yield* world.messages(checkout, "Menu", pm(4, 2), true, { text: HANDED });
+        yield* world.endTurn;
+        assert.deepStrictEqual(yield* life, before);
+        yield* opens(pm(4, 3), pm(3, 1));
+        assert.strictEqual(verdict(yield* world.check(checkout, undefined, orders)), MERGES);
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 keeps an older no for every worker further down that carries the order", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const refusal = "Finish the checkout changes, but don't merge.";
+        yield* world.says("owner", quay, "quay-1", refusal, pm(1));
+        yield* world.endTurn;
+        yield* world.says("owner", harbor, "turn-2", ORDER, pm(2));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-3", "The build passed.", pm(3));
+        yield* world.messages(menu, "Menu", pm(3, 1), false, { text: HANDED });
+        yield* world.endTurn;
+        yield* world.says("report", quay, "quay-4", "Still running.", pm(4));
+        const passedOn = { text: `The owner said "don't merge".` };
+        yield* world.sendsToAnothersWorker(menu, pm(4, 1), false, passedOn);
+        yield* world.endTurn;
+        const read: Reading = (text) => (text === refusal ? { means: "holds" } : orders(text));
+        const chain = [menu, ...["second", "third", "fourth"].map((name) => ThreadId.make(name))];
+        for (const [n, next] of chain.slice(1).entries()) {
+          yield* world.says("bot", harbor, `turn-5-${n}`, "The list is ready.", pm(5, n), {
+            senderThreadId: chain[n]!,
+          });
+          yield* world.messages(next, "Next", pm(5, n) + 1000, false, { text: "Go on with it." });
+          yield* world.endTurn;
+          assert.includeMembers(yield* listed(world, next), [refusal, ORDER], next);
+          const checked = yield* world.check(next, undefined, read);
+          assert.strictEqual(verdict(checked), "waits: withheld", next);
+        }
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect(
+    "#521 lets a second worker's check place an older no with the first one's old job",
+    () =>
+      play((world) =>
+        Effect.gen(function* () {
+          const refusal = "Don't merge the docs before I have seen them.";
+          const second = ThreadId.make("worker-second");
+          yield* world.says("owner", harbor, "turn-1", refusal, pm(1));
+          yield* world.endTurn;
+          yield* ownWork(world);
+          yield* world.says("owner", harbor, "turn-2", ORDER, pm(3, 30));
+          yield* world.endTurn;
+          yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+          yield* world.messages(checkout, "Menu", pm(4, 1), false, { text: HANDED });
+          yield* world.endTurn;
+          yield* world.says("bot", harbor, "turn-5", "The list is ready.", pm(5), {
+            senderThreadId: checkout,
+          });
+          yield* world.messages(second, "Second", pm(5, 1), false, { text: HANDED });
+          yield* world.endTurn;
+          const read: Reading = (text) =>
+            text === refusal ? { means: "otherJob", job: checkout } : orders(text);
+          assert.include(yield* listed(world, second), refusal);
+          assert.strictEqual(verdict(yield* world.check(second, undefined, read)), MERGES);
+        }),
+      ),
+  );
 });

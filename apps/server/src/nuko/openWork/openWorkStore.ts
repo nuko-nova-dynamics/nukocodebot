@@ -575,9 +575,18 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
       readonly nextGeneration?: boolean | undefined;
       readonly cameFromJson?: string | null | undefined;
+      readonly isSameRun?: boolean | undefined;
       readonly at: string;
     },
   ) {
+    const newRound =
+      input.isSameRun === true
+        ? sql``
+        : sql`, state = 'running', outcome = NULL,
+        close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
+        changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},
+        last_read_at = NULL, unreported_woken = 0, stalled_woken = 0, escalated_at = NULL,
+        ended_run_id = NULL`;
     const updateGrant = input.mergeGrantJson !== undefined ? 1 : 0;
     const grantValue = input.mergeGrantJson ?? null;
     const bumpGeneration = input.nextGeneration === true ? 1 : 0;
@@ -599,12 +608,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         words_since_ms = ${oldestWords(input.wordsSinceMs)},
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
-        came_from_json = CASE WHEN ${bumpGeneration} = 1 THEN ${input.cameFromJson ?? null} ELSE came_from_json END,
-        state = 'running', outcome = NULL,
-        close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
-        changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},
-        last_read_at = NULL, unreported_woken = 0, stalled_woken = 0, escalated_at = NULL,
-        ended_run_id = NULL
+        came_from_json = CASE WHEN ${bumpGeneration} = 1 THEN ${input.cameFromJson ?? null} ELSE came_from_json END
+        ${newRound}
       WHERE id = ${existing.id} AND round = ${existing.round} AND state = ${existing.state}
         AND merge_grant_json IS ${existing.merge_grant_json}
       RETURNING id
@@ -725,7 +730,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         jobOrigin(existing) !== OPEN_WORK_BY_OWNER;
       // Same run again (e.g. a follow-up steering the running worker, including during its first
       // run): keep the round as-is, but still reconcile any newer the owner merge grant or hold.
-      if (input.runId !== null && existing.run_id === input.runId && !startsBesideAnother) {
+      const isSameRun = input.runId !== null && existing.run_id === input.runId;
+      if (isSameRun && !startsBesideAnother) {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
@@ -786,9 +792,10 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         mergeGrantJson,
         startsJob: kind === "assignment" || startsNextJob,
         nextGeneration: kind === "assignment",
+        isSameRun,
       });
       if (yield* startsNextJob ? sql.withTransaction(endJob(existing, reopened)) : reopened)
-        return true;
+        return !isSameRun;
     }
     return false;
   });

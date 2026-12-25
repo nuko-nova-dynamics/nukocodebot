@@ -35,6 +35,7 @@ import {
 } from "./lineage.ts";
 import { nukoTakesBack } from "../takesBack.ts";
 import { notePassedOn } from "./passedOn.ts";
+import { readOncePerStep } from "./readOncePerStep.ts";
 import { type HandedJob, mayHoldAnOrder, ownerWordsHandedOver } from "./handedOrder.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 
@@ -209,6 +210,28 @@ export const nukoHandedOverGrant = Effect.fn("NukoConstitution.handedOverGrant")
 
 type GrantOptions = Parameters<typeof nukoDeriveBotTurnTaskGrant>[1];
 
+const threadsForOneStep = Effect.fnUntraced(function* (
+  given: NonNullable<GrantOptions>["threads"],
+) {
+  const threads =
+    given ??
+    Option.getOrUndefined(
+      yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+    );
+  return threads === undefined ? undefined : readOncePerStep(threads);
+});
+
+const grantOfThisTurn = Effect.fnUntraced(function* (
+  botThreadId: ThreadId,
+  job: HandedJob | undefined,
+) {
+  const threads = yield* threadsForOneStep(undefined);
+  return (
+    (yield* nukoDeriveBotTurnTaskGrant(botThreadId, { threads }))?.grant ??
+    (yield* nukoHandedOverGrant(botThreadId, job, { threads }))
+  );
+});
+
 const PASSES_WORDS = new Set([
   "t3_thread_launch",
   "delegate_task",
@@ -258,14 +281,10 @@ export const nukoLaunchTaskGrant = Effect.fn("NukoConstitution.launchTaskGrant")
     botThreadId: ThreadId,
     options?: GrantOptions & { readonly job?: HandedJob | undefined },
   ): Effect.fn.Return<LineageTaskGrant | undefined> {
-    const derived = yield* nukoDeriveBotTurnTaskGrant(botThreadId, options);
-    if (derived !== undefined) return derived.grant;
-    const threads =
-      options?.threads ??
-      Option.getOrUndefined(
-        yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
-      );
+    const threads = yield* threadsForOneStep(options?.threads);
     if (threads === undefined) return undefined;
+    const derived = yield* nukoDeriveBotTurnTaskGrant(botThreadId, { ...options, threads });
+    if (derived !== undefined) return derived.grant;
     const run =
       options?.callerRun !== undefined
         ? options.callerRun
@@ -420,9 +439,7 @@ export const nukoReconcileLocalWorkerTaskGrant = Effect.fn(
   if (Option.isNone(scope) || scope.value.thread?.bot !== true) return;
   const botThreadId = scope.value.thread.threadId;
   if (job !== undefined) yield* nukoNotePassedOn(botThreadId, workerThreadId, job);
-  const grant =
-    (yield* nukoDeriveBotTurnTaskGrant(botThreadId))?.grant ??
-    (yield* nukoHandedOverGrant(botThreadId, job));
+  const grant = yield* grantOfThisTurn(botThreadId, job);
   if (grant === undefined) return;
   yield* Effect.ignore(store.reconcileLocalTaskGrant(workerThreadId, botThreadId, grant));
 });
@@ -446,8 +463,7 @@ export const nukoForwardRuleBundlePayload = Effect.fn("NukoConstitution.forwardR
     const taskGrant = !callerIsBot
       ? undefined
       : toolName === "t3_thread_send"
-        ? ((yield* nukoDeriveBotTurnTaskGrant(caller.id))?.grant ??
-          (yield* nukoHandedOverGrant(caller.id, job)))
+        ? yield* grantOfThisTurn(caller.id, job)
         : yield* nukoLaunchTaskGrant(caller.id, { job });
     const payload = store.buildForwardedBundlePayload({
       callerThreadId: caller.id,
