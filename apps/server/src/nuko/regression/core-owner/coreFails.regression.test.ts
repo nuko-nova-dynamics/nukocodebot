@@ -149,3 +149,65 @@ describe("when the owner's first of two messages cannot join the turn", () => {
     ),
   );
 });
+
+const firstCanBePutBack = (can: boolean) =>
+  Story.perform(
+    can ? "the first message can be saved again" : "the first message cannot be saved",
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      can
+        ? sql`DROP TRIGGER first_cannot_be_saved`
+        : sql`
+            CREATE TRIGGER first_cannot_be_saved BEFORE INSERT ON orchestration_v2_projection_runs
+            WHEN NEW.status = 'queued' AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_messages AS message
+              WHERE message.message_id = json_extract(NEW.payload_json, '$.userMessageId')
+                AND json_extract(message.payload_json, '$.text') = 'And the poster?'
+            )
+            BEGIN SELECT RAISE(ABORT, 'disk full'); END
+          `,
+    ),
+  );
+
+// Regression for c596b6fa5e3
+describe("when only the first of the owner's unread messages cannot be put back", () => {
+  const bothUnread = [
+    ownerWorks,
+    ownerWrites("And the poster?"),
+    joinsUnread(/And the poster/),
+    ownerWrites("And the menu?"),
+    joinsUnread(/And the menu/),
+    firstCanBePutBack(false),
+    done,
+  ];
+  it.effect("c596b6fa5e3 the second waits for it, also when the owner writes meanwhile", () =>
+    ownerStory(
+      "first-saved-on-the-third-try",
+      { openEnded: true },
+      bothUnread,
+      Story.advance("90 seconds"),
+      assertWaits("And the menu?"),
+      ownerWrites("And the logo?"),
+      assertWaits("And the menu?", "And the logo?"),
+      firstCanBePutBack(true),
+      Story.advance("30 seconds"),
+      starts(/And the poster/),
+    ),
+  );
+
+  it.effect("c596b6fa5e3 the second goes after three tries, and the Bot knows of the first", () =>
+    ownerStory(
+      "first-not-saved",
+      { openEnded: true },
+      bothUnread,
+      Story.advance("119 seconds"),
+      assertWaits("And the menu?"),
+      Story.advance("2 seconds"),
+      starts(/could not save it for a turn yet[\s\S]*And the poster\?[\s\S]*And the menu/),
+      firstCanBePutBack(true),
+      Story.advance("1 minute"),
+      joins(/And the poster/),
+      done,
+      assertAllRead("Check the deploy", "And the menu?", "And the poster?"),
+    ),
+  );
+});

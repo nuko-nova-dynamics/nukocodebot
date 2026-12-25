@@ -127,6 +127,7 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import { NukoBotToolsService, nukoBotToolsTurn } from "../nuko/botTools/tag.ts"; // nuko:
 import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import { nukoLaterNotices } from "../nuko/wakeNews.ts"; // nuko:
+import { nukoOwnerWordsLeftBehind } from "../nuko/ownerWordsLeftBehind.ts"; // nuko:
 import { nukoKeptCommandsNote } from "../nuko/keptCommands/registry.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
@@ -2158,6 +2159,14 @@ export const layer: Layer.Layer<
           });
       const turnContext = [
         yield* nukoLaterNotices(sql, run, compactionMessageIds()), // nuko:
+        compactionMessageIds().has(run.userMessageId)
+          ? ""
+          : yield* nukoOwnerWordsLeftBehind(sql, projection.thread, run, (messageIds) =>
+              Effect.map(
+                projectionStore.getThreadRecords(run.threadId, ["messages"], { messageIds }),
+                ({ messages }) => messages,
+              ),
+            ), // nuko:
         compactionMessageIds().has(run.userMessageId) ? "" : nukoKeptCommandsNote(run.threadId), // nuko:
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })

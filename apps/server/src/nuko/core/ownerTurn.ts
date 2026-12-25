@@ -66,6 +66,7 @@ type NewEvent = Omit<OrchestrationV2DomainEvent, "id">;
 type Facts = ReturnType<typeof ownerFacts>;
 
 const LOOK_AGAIN_MS = 60_000;
+const TRIES_TO_PUT_BACK = 3;
 const LATE_RESUME_MS = 5 * 60_000;
 const JOIN_COMMAND = "command:core-join:";
 
@@ -381,6 +382,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     { readonly attemptId: string | null; readonly ids: Set<string> }
   >();
   const puttingBack = new Set<ThreadId>();
+  const leftBehind = new Map<RunId, { readonly threadId: ThreadId; readonly since: number }>();
   const backupPlans = new Map<ThreadId, { readonly runId: RunId; readonly isOver: boolean }>();
 
   const settingsNow = serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
@@ -402,6 +404,12 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
             ? projectionStore.findThread(threadId).pipe(Effect.flatMap(decides))
             : Effect.succeed(false),
         );
+
+  const isStillTried = (threadId: ThreadId, now: number) =>
+    [...leftBehind.values()].some(
+      (left) =>
+        left.threadId === threadId && now - left.since < (TRIES_TO_PUT_BACK - 1) * LOOK_AGAIN_MS,
+    );
 
   const readRuns = Effect.fnUntraced(function* (threadId: ThreadId, keep: ReadonlyArray<RunId>) {
     const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
@@ -594,6 +602,10 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       stuckMessages.set(arriving.messageId, yield* stuckOn(arriving.runsOn));
     const stuckOnTheThreadsModel = yield* stuckOn(thread.modelSelection);
     const isWorkspaceBusy = queued.some(({ nukoWorkspaceHeld }) => nukoWorkspaceHeld === true);
+    const waitsForAnEarlierOne = isStillTried(
+      thread.id,
+      DateTime.toEpochMillis(yield* DateTime.now),
+    );
     const plan = yield* plannedFor(rows);
     const appliesLater: Array<ModelSelection> = [];
     if (active !== undefined && session !== undefined) {
@@ -635,7 +647,9 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       resuming: plan !== undefined || (yield* effectOutbox.nukoRestartContinuationDue(thread.id)),
       plan,
       stuck: (messageId) =>
-        isWorkspaceBusy ? "Blocked" : (stuckMessages.get(messageId) ?? stuckOnTheThreadsModel),
+        isWorkspaceBusy || waitsForAnEarlierOne
+          ? "Blocked"
+          : (stuckMessages.get(messageId) ?? stuckOnTheThreadsModel),
       owed,
       openRunId,
       confirms: session?.reportsSteerAcceptance === true,
@@ -841,6 +855,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     if (run === undefined) return;
     const facts = ownerFacts(rows, yield* know(rows), { ended: runId });
     const opensTogether = facts.state.msgs.filter(({ place }) => place === "Opens").length > 1;
+    let isLeftBehind = false;
     for (const msg of facts.state.msgs) {
       const messageId = facts.messageIds[msg.id - 1]!;
       const message = rows.messages.find(({ id }) => id === messageId);
@@ -900,6 +915,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
               messageId,
               cause,
             }).pipe(
+              Effect.andThen(Effect.sync(() => void (isLeftBehind = true))),
               Effect.andThen(
                 lookLater(threadId, `unread ${run.id}`, LOOK_AGAIN_MS, {
                   nukoUnreadInRunId: run.id,
@@ -910,6 +926,9 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         );
       if (opened !== undefined) yield* tellOpeningFailed(threadId, run, message.id);
     }
+    if (!isLeftBehind) leftBehind.delete(runId);
+    else if (!leftBehind.has(runId))
+      leftBehind.set(runId, { threadId, since: DateTime.toEpochMillis(yield* DateTime.now) });
   });
 
   const tellOpeningFailed = Effect.fnUntraced(function* (
@@ -1063,7 +1082,8 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       );
       if (run.status === "interrupted") yield* tellOwnerStillWaits(threadId, run.id);
     }
-    if (step === undefined && !isRepeated) return yield* look(threadId, options);
+    const comesLater = isStillTried(threadId, DateTime.toEpochMillis(yield* DateTime.now));
+    if (comesLater || (step === undefined && !isRepeated)) return yield* look(threadId, options);
     if (step === undefined || Option.isNone(step)) {
       yield* lookLater(threadId, "again", LOOK_AGAIN_MS);
       return false;
