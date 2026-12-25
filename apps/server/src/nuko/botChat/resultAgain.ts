@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type { ThreadManagementServiceShape } from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoOwnerStopped } from "../ownerRunsNext.ts";
 import { tellAgainPauseMs } from "../wakeNews.ts";
 import { BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE, type nukoLookAgain } from "./unfinishedTurn.ts";
 
@@ -44,8 +45,15 @@ export const nukoTellResultsAgain = Effect.fn("Nuko.tellResultsAgain")(function*
         compactDynamicToolOutput(item.output)?.isError !== true));
   const { turnItems } = yield* threads.getThreadRecords(botThreadId, ["turnItems"], {
     turnItemRunIds: turn.runIds,
-    turnItemTypes: ["notification", "user_message", "dynamic_tool"],
+    turnItemTypes: [
+      "notification",
+      "user_message",
+      "dynamic_tool",
+      "run_interrupt_request",
+      "run_interrupt_result",
+    ],
   });
+  if (nukoOwnerStopped(turnItems.filter(({ runId }) => runId === run.id))) return;
   const cameInAt = new Map(turnItems.map(({ id, ordinal }) => [id, ordinal]));
   const passedOn = new Set<string>();
   const open = new Set<string>();
