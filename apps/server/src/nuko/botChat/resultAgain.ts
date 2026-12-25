@@ -68,6 +68,7 @@ export const nukoTellResultsAgain = Effect.fn("Nuko.tellResultsAgain")(function*
       ),
     );
   const now = yield* DateTime.now;
+  const wasStopped = run.status === "interrupted";
   const waits: Array<DateTime.Utc> = [];
   for (const { id, result } of carried) {
     if (passedOnAfter(id)) continue;
@@ -76,10 +77,15 @@ export const nukoTellResultsAgain = Effect.fn("Nuko.tellResultsAgain")(function*
     const taskIds = result.taskIds.filter((taskId) => lastCarrierOf(taskId) === id);
     if (taskIds.length === 0) continue;
     const due = DateTime.addDuration(run.completedAt, {
-      milliseconds: tellAgainPauseMs(triesOf(result) - 1, run.status === "interrupted"),
+      milliseconds: tellAgainPauseMs(triesOf(result) - 1, wasStopped),
     });
     if (DateTime.isGreaterThan(due, now)) waits.push(due);
-    else yield* threads.nukoResultAgain(botThreadId, { parentRunId: result.parentRunId, taskIds });
+    else
+      yield* threads.nukoResultAgain(botThreadId, {
+        parentRunId: result.parentRunId,
+        taskIds,
+        wasStopped,
+      });
   }
   if (waits.length > 0) yield* look.at(waits.reduce(DateTime.min));
 });

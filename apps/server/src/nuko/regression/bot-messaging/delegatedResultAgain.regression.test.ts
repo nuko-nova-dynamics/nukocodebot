@@ -206,6 +206,52 @@ describe("a delegated result in a Bot turn that did not complete", () => {
     ),
   );
 
+  it.effect("177bcbd6a3 stays with a resumed turn that completed when its later work fails", () =>
+    story(
+      "work-of-a-resumed-turn-fails",
+      { continueThreadsAfterServerUpdate: true },
+      botDelegates,
+      reviewEnds,
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.advance("5 seconds"),
+      Story.turnStarts(bot, /Continue where you left off.*APPROVED/su),
+      answers(bot, "Read."),
+      Story.drive("a command of the resumed turn ends", (live) =>
+        Effect.flatMap(live.projection(bot), ({ runs }) =>
+          live.play(backgroundWorkEnds(bot, runs[1]!.id, "The build is done")),
+        ),
+      ),
+      Story.turnStarts(bot, /The build is done/),
+      turnFails,
+      Story.advance("10 hours"),
+      assertResultCame(1),
+    ),
+  );
+
+  it.effect.each([
+    {
+      turn: "its own turn",
+      reads: [answers(bot, "The review runs."), answers(child, "APPROVED"), resultComesAgain],
+    },
+    { turn: "the turn it had joined", reads: [reviewEnds] },
+  ])("177bcbd6a3 comes again half an hour after someone stopped $turn", ({ turn, reads }) =>
+    story(
+      `stopped-${turn.replaceAll(" ", "-")}`,
+      {},
+      botDelegates,
+      reads,
+      Story.when(Thread.stop(bot)),
+      Story.turnInterrupts(bot),
+      Story.advance("29 minutes"),
+      assertResultCame(1),
+      Story.advance("2 minutes"),
+      resultComesAgain,
+      answers(bot, "Read."),
+      Story.advance("10 hours"),
+      assertResultCame(2),
+    ),
+  );
+
   it.effect("177bcbd6a3 survives a restart while it waits", () =>
     story(
       "restart-in-the-pause",

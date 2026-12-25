@@ -701,7 +701,11 @@ export interface OrchestratorV2Shape {
   readonly nukoStartQueue: (threadId: ThreadId, failedRunId: RunId) => Effect.Effect<void>;
   readonly nukoResultAgain: (
     threadId: ThreadId,
-    result: { readonly parentRunId: RunId; readonly taskIds: ReadonlyArray<NodeId> },
+    result: {
+      readonly parentRunId: RunId;
+      readonly taskIds: ReadonlyArray<NodeId>;
+      readonly wasStopped: boolean;
+    },
   ) => Effect.Effect<void, OrchestratorProjectionError>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
@@ -23769,7 +23773,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadDispatch.withLock(threadId, effect).pipe(Effect.ignoreCause({ log: true })),
     ),
     nukoResultAgain: Effect.fn("OrchestratorV2.nukoResultAgain")(
-      function* (threadId, { parentRunId, taskIds }) {
+      function* (threadId, { parentRunId, taskIds, wasStopped }) {
         const projection = yield* projectionStore.getThreadRecords(
           threadId,
           ["runs", "subagents"],
@@ -23777,18 +23781,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         const parentRun = projection.runs.find((run) => run.id === parentRunId);
         const cohort = parentRun?.delegatedCompletion;
-        if (parentRun === undefined || cohort?.disposition !== "open") return;
+        if (parentRun === undefined || cohort === undefined || cohort.disposition === "disposed")
+          return;
         const again = projection.subagents.filter(
           (task) =>
             task.origin === "app_owned" &&
             taskIds.includes(task.id) &&
-            task.completionDelivery?.state === "delivered",
+            (task.completionDelivery?.state === "delivered" ||
+              (wasStopped &&
+                task.completionDelivery?.state === "disposed" &&
+                !task.completionDelivery.sharedRemoteResult)),
         );
         if (again.length === 0) return;
         yield* settleDelegatedCompletionTasks({
           projection,
           parentRun,
-          cohort,
+          cohort: { ...cohort, disposition: "open" },
           nextTaskStates: new Map(
             again.map((task) => [task.id, { state: "pending" as const, observedByRunId: null }]),
           ),
@@ -23798,9 +23806,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (effect, threadId) =>
         threadDispatch
           .withLock(threadId, effect)
-          .pipe(
-            Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
-          ),
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
     ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(

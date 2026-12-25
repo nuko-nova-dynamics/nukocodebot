@@ -603,8 +603,9 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         message.nukoOwedTo !== undefined &&
         chain.some(({ userMessageId }) => userMessageId === message.id),
     );
+    const lastCompleted = chain.findIndex(({ status }) => status === "completed");
     const cutRunIds = new Set(
-      chain.flatMap(({ id, status }) => (status === "completed" ? [] : [id])),
+      chain.slice(0, lastCompleted === -1 ? undefined : lastCompleted).map(({ id }) => id),
     );
     const lostResults = unfinished
       ? records.messages.filter(
