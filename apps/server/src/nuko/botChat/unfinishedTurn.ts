@@ -90,30 +90,21 @@ export const nukoCarriedOn = Effect.fn("Nuko.carriedOn")(function* (
   return continued.length > 0 ? "by its work" : "by nothing";
 });
 
-export const nukoLookedUpSince = (
+export const nukoReaderEnded = Effect.fn("Nuko.readerEnded")(function* (
   sql: SqlClient.SqlClient,
-  runId: RunId,
-  task: { readonly id: string; readonly childThreadId: ThreadId | null },
-) =>
-  sql`
-    SELECT 1 FROM orchestration_v2_projection_runs AS run
-    JOIN orchestration_v2_projection_runs AS later
-      ON later.thread_id = run.thread_id AND later.ordinal > run.ordinal
-        AND later.status NOT IN ${toldNothing(sql)}
-    JOIN orchestration_v2_projection_turn_items AS item
-      ON item.thread_id = later.thread_id AND item.run_id = later.run_id
-        AND item.type = 'dynamic_tool' AND item.status = 'completed'
-    WHERE run.run_id = ${runId}
-      AND (
-        json_extract(item.payload_json, '$.toolName') LIKE '%task_status'
-          AND json_extract(item.payload_json, '$.input.taskId') = ${task.id}
-        OR (
-          json_extract(item.payload_json, '$.toolName') LIKE '%t3_thread_read'
-          OR json_extract(item.payload_json, '$.toolName') LIKE '%t3_thread_wait'
-        ) AND json_extract(item.payload_json, '$.input.threadId') = ${task.childThreadId}
-      )
-    LIMIT 1
-  `.pipe(Effect.map((rows) => rows.length > 0));
+  reader: RunId,
+) {
+  const [run] = yield* sql<{ readonly failed: number; readonly over: number }>`
+    SELECT status IN ${toldNothing(sql)} AS failed,
+      status IN ('completed', 'rolled_back') AS over
+    FROM orchestration_v2_projection_runs WHERE run_id = ${reader}
+  `;
+  if (run === undefined || run.over === 1) return "having read it";
+  if (run.failed === 0) return "not yet";
+  const carried = yield* nukoCarriedOn(sql, reader);
+  if (carried === "soon") return "not yet";
+  return carried === "by a turn" ? "having read it" : "without use";
+});
 
 export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
   threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,

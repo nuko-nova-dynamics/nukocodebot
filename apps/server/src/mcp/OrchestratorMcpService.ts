@@ -2565,7 +2565,7 @@ const make = Effect.gen(function* () {
     if (
       acknowledgeTerminal &&
       isTerminalTaskStatus(status) &&
-      task.completionDelivery?.state !== "acknowledged" &&
+      (task.completionDelivery?.state !== "acknowledged" || scope.thread.bot === true) &&
       task.completionDelivery?.state !== "disposed"
     ) {
       const parentProjection = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);
@@ -2687,7 +2687,7 @@ const make = Effect.gen(function* () {
     if (
       acknowledgeTerminal &&
       terminal &&
-      task.completionDelivery?.state !== "acknowledged" &&
+      (task.completionDelivery?.state !== "acknowledged" || scope.thread.bot === true) &&
       (task.completionDelivery?.state !== "disposed" || task.completionDelivery.sharedRemoteResult)
     ) {
       const parentProjection = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);

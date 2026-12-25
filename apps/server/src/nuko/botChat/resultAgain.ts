@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 
 import type { ThreadManagementServiceShape } from "../../orchestration-v2/ThreadManagementService.ts";
 import { tellAgainPauseMs } from "../wakeNews.ts";
-import type { nukoLookAgain } from "./unfinishedTurn.ts";
+import { BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE, type nukoLookAgain } from "./unfinishedTurn.ts";
 
 type Result = NonNullable<OrchestrationV2ConversationMessage["delegatedCompletion"]>;
 
@@ -80,12 +80,14 @@ export const nukoTellResultsAgain = Effect.fn("Nuko.tellResultsAgain")(function*
       milliseconds: tellAgainPauseMs(triesOf(result) - 1, wasStopped),
     });
     if (DateTime.isGreaterThan(due, now)) waits.push(due);
-    else
+    else if (
       yield* threads.nukoResultAgain(botThreadId, {
         parentRunId: result.parentRunId,
         taskIds,
         inRunIds: turn.runIds,
-      });
+      })
+    )
+      waits.push(DateTime.addDuration(now, BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE));
   }
   if (waits.length > 0) yield* look.at(waits.reduce(DateTime.min));
 });

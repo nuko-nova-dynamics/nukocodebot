@@ -1,16 +1,32 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { backgroundWorkEnds } from "../../../../testkit/days/server.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import type * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
+import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import { answers, createsBots } from "./ownerChat.testkit.ts";
+import { answers, createsBots, home, layerMcpService } from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const child = Thread.ref("review");
 const other = Thread.ref("bot-mail");
+
+const asBot: McpInvocationContext.McpInvocationScope = {
+  environmentId: home,
+  requestNamespace: "session-guide",
+  thread: {
+    threadId: bot,
+    bot: true,
+    providerSessionId: "session-guide",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 1,
+};
 
 type Nested = Steps | ReadonlyArray<Nested>;
 const flat = (steps: Nested): ReadonlyArray<Step> =>
@@ -260,16 +276,12 @@ describe("a delegated result in a Bot turn that did not complete", () => {
   const readsItWithATool = Story.perform(
     "the Bot reads the result with task_status",
     Effect.gen(function* () {
-      const { dispatch, getThreadProjection } = yield* Orchestrator.OrchestratorV2;
-      const { runs, subagents } = yield* getThreadProjection(bot);
-      yield* dispatch({
-        type: "delegated_task.completion-delivery.acknowledge",
-        commandId: CommandId.make("command:read-with-a-tool"),
-        parentThreadId: bot,
-        taskId: subagents[0]!.id,
-        observedByRunId: runs.at(-1)!.id,
-      });
-    }),
+      const { getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+      const { subagents } = yield* getThreadProjection(bot);
+      const tools = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const { status } = yield* tools.taskStatus(asBot, subagents[0]!.id);
+      assert.strictEqual(status, "completed");
+    }).pipe(Effect.provide(layerMcpService)),
   );
   const resultOpensATurn: Nested = [
     answers(bot, "The review runs."),
@@ -301,14 +313,30 @@ describe("a delegated result in a Bot turn that did not complete", () => {
       turnFails,
       Story.when(Thread.send(bot, "What did the review say?")),
       Story.turnStarts(bot, /What did the review say/),
-      Story.drive("the Bot looks the result up again", (live) =>
-        Effect.flatMap(live.projection(bot), ({ subagents }) =>
-          live.play(botSends("task_status", { taskId: subagents[0]!.id }, { status: "completed" })),
-        ),
-      ),
+      readsItWithATool,
       answers(bot, "It approved."),
       Story.advance("10 hours"),
       assertResultCame(1),
+    ),
+  );
+
+  it.effect("177bcbd6a3 comes again when the later turn that looked it up fails too", () =>
+    story(
+      "looked-up-in-vain",
+      {},
+      botDelegates,
+      reviewEnds,
+      readsItWithATool,
+      turnFails,
+      Story.when(Thread.send(bot, "What did the review say?")),
+      Story.turnStarts(bot, /What did the review say/),
+      readsItWithATool,
+      Story.advance("10 minutes"),
+      assertResultCame(1),
+      turnFails,
+      Story.advance("2 minutes"),
+      resultComesAgain,
+      assertResultCame(2),
     ),
   );
 

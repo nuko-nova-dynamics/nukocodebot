@@ -2,7 +2,7 @@ import { hasKeptCommand, nukoStopKeptCommands } from "../nuko/keptCommands/regis
 import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts/nuko"; // nuko:
-import { nukoLookedUpSince } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
+import { nukoReaderEnded } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
 import type { NukoBotGroupMeta } from "@t3tools/contracts/nuko/botGroupChat"; // nuko:
 import type { NukoBotTurn } from "@t3tools/contracts/nuko/botTurnNote"; // nuko:
 import {
@@ -707,7 +707,7 @@ export interface OrchestratorV2Shape {
       readonly taskIds: ReadonlyArray<NodeId>;
       readonly inRunIds: ReadonlyArray<RunId>;
     },
-  ) => Effect.Effect<void, OrchestratorProjectionError>;
+  ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -5358,7 +5358,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // valid observations can race after their read preflight. Re-emit the
     // existing task row so the second dispatch is a successful idempotent
     // no-op rather than "already acknowledged/disposed" or empty-events.
+    const nukoReader = task.completionDelivery?.observedByRunId;
+    const nukoReadAgain =
+      task.completionDelivery?.state === "acknowledged" &&
+      nukoReader != null &&
+      resolution.observedByRunId !== null &&
+      (yield* nukoReaderEnded(nukoSql, nukoReader).pipe(mapDispatchError(command))) ===
+        "without use";
     if (
+      !nukoReadAgain &&
       task.completionDelivery?.state === resolution.state &&
       !task.completionDelivery.sharedRemoteResult
     ) {
@@ -23796,22 +23804,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const parentRun = projection.runs.find((run) => run.id === parentRunId);
         const cohort = parentRun?.delegatedCompletion;
         if (parentRun === undefined || cohort === undefined || cohort.disposition === "disposed")
-          return;
+          return false;
+        let stillRead = false;
         const again = yield* Effect.filter(
           projection.subagents,
           Effect.fnUntraced(function* (task) {
             if (task.origin !== "app_owned" || !taskIds.includes(task.id)) return false;
             const { state, observedByRunId } = task.completionDelivery ?? {};
             if (state === "delivered") return true;
-            return (
-              state === "acknowledged" &&
-              observedByRunId != null &&
-              inRunIds.includes(observedByRunId) &&
-              !(yield* nukoLookedUpSince(nukoSql, observedByRunId, task))
-            );
+            if (state !== "acknowledged" || observedByRunId == null) return false;
+            if (inRunIds.includes(observedByRunId)) return true;
+            const reader = yield* nukoReaderEnded(nukoSql, observedByRunId);
+            if (reader === "not yet") stillRead = true;
+            return reader === "without use";
           }),
         );
-        if (again.length === 0) return;
+        if (again.length === 0) return stillRead;
         yield* settleDelegatedCompletionTasks({
           projection,
           parentRun,
@@ -23821,6 +23829,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
           now: yield* DateTime.now,
         });
+        return stillRead;
       },
       (effect, threadId) =>
         threadDispatch
