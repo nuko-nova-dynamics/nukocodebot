@@ -66,7 +66,11 @@ import {
 import { ownerMessagesSince, refusalsOf } from "../constitution/ownerMessages.ts";
 import type { HandedJob } from "../constitution/handedOrder.ts";
 import { notePassedOn } from "../constitution/passedOn.ts";
-import { ensurePassedOnTable, readPassedOn } from "../constitution/passedOnTable.ts";
+import {
+  botsThatWroteTo,
+  ensurePassedOnTable,
+  readPassedOn,
+} from "../constitution/passedOnTable.ts";
 import {
   grantOfOwnerWords,
   nukoDeriveBotTurnTaskGrant,
@@ -2018,28 +2022,42 @@ const make = Effect.gen(function* () {
         ...origins.map(({ startedAtMs }) => startedAtMs),
         ...ours.flatMap((job) => job.words_since_ms ?? []),
       ];
-      const passedOn = yield* readPassedOn(sql, [
-        ...new Set([...workers, ...ours.map((job) => job.thread_id)]),
-      ]);
+      const threadIds = [...new Set([...workers, ...ours.map((job) => job.thread_id)])];
+      const passedOn = yield* readPassedOn(sql, threadIds);
+      const writers = input.restsOnPassedWords ? yield* botsThatWroteTo(sql, threadIds) : [];
+      const writersHere = writers.flatMap(({ bot, environment }) =>
+        bot === null || environment !== null ? [] : [bot],
+      );
       if (starts.length === 0 && input.orderedAtMs !== undefined) starts.push(input.orderedAtMs);
       const startMs = Math.min(...starts);
-      const chatsToRead = new Set([...bots, ...passedOn.keys()]);
+      const passers = [...passedOn].flatMap(([bot, ids]) =>
+        ids.size > 0 || input.restsOnPassedWords ? [bot] : [],
+      );
+      const chatsToRead = new Set([...bots, ...passers, ...writersHere]);
+      const shells = yield* Effect.forEach(chatsToRead, (bot) =>
+        threads.getThreadShell(ThreadId.make(bot)),
+      );
+      const isEveryChatRead =
+        shells.every((shell) => shell !== null) &&
+        writers.every(({ environment }) => environment === null);
+      const knownJobs = input.restsOnPassedWords ? yield* store.jobsOfBots([...chatsToRead]) : jobs;
       const chats = yield* Effect.forEach(starts.length === 0 ? [] : chatsToRead, (bot) =>
         Effect.gen(function* () {
           const threadId = ThreadId.make(bot);
           const passed = passedOn.get(bot) ?? new Set();
           const hasTheJob = bots.has(bot);
+          const older = input.restsOnPassedWords ? yield* refusalsOf(threadId) : new Set<string>();
           const listed = yield* ownerMessagesSince(
             threads,
             threadId,
             hasTheJob ? startMs : undefined,
             passed,
-            hasTheJob && input.restsOnPassedWords ? yield* refusalsOf(threadId) : undefined,
+            older,
           );
           const said =
             hasTheJob || input.includeAllBots
               ? listed
-              : listed.filter(({ message }) => passed.has(message.id));
+              : listed.filter(({ message }) => passed.has(message.id) || older.has(message.id));
           const isPrivate = yield* privateMessagesOf(sql, threadId);
           const chat = (yield* threads.getThreadShell(threadId))?.title;
           const privateRunIds = new Set(
@@ -2102,12 +2120,13 @@ const make = Effect.gen(function* () {
       return {
         messages,
         isJobKnown: starts.length > 0,
+        isEveryChatRead,
         orderedIn: orderedJobs.map(orderedInTurn).find((turn) => turn.length > 0) ?? [],
         isOtherJob: (named: string) => {
           const url = pullRequestUrlKey(named);
           return (
             !urls.has(url) &&
-            jobs.some(
+            knownJobs.some(
               (job) =>
                 !ourThreads.has(job.thread_id) && (job.thread_id === named || job.url === url),
             )

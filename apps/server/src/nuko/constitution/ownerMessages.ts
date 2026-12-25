@@ -8,9 +8,14 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { isLongEnough, onlyWords } from "./handedOrder.ts";
-import { evaluateSingleOwnerMessage, ownerMessageWithholdsMerge } from "./lineage.ts";
+import {
+  evaluateSingleOwnerMessage,
+  ownerMessageWithholdsMerge,
+  speaksOfMerging,
+} from "./lineage.ts";
 import { endsOrLifts } from "./passedOn.ts";
 import { activeConstitutionStore } from "./store.ts";
 
@@ -35,6 +40,7 @@ const runsOfTurn = (runs: ReadonlyArray<OrchestrationV2Run>, first: RunId | null
 };
 
 const FIRST_READ = 256;
+const LINK_TARGET = /\]\([^)\s]*\)/gu;
 
 export const refusalsOf = Effect.fn("NukoOwnerMessages.refusalsOf")(function* (
   botThreadId: ThreadId,
@@ -46,8 +52,10 @@ export const refusalsOf = Effect.fn("NukoOwnerMessages.refusalsOf")(function* (
   const refusals = texts.filter(({ text }) => ownerMessageWithholdsMerge(text));
   const firstMs = Math.min(...refusals.map(({ sentAtMs }) => sentAtMs));
   const lifts = texts.filter(
-    ({ text, sentAtMs }) =>
-      sentAtMs > firstMs && evaluateSingleOwnerMessage(text.trim()).explicitLift,
+    ({ id, text, sentAtMs }) =>
+      sentAtMs > firstMs &&
+      (evaluateSingleOwnerMessage(text.trim()).explicitLift ||
+        (!nukoIsQuestionAnswerMessage(id) && speaksOfMerging(text.replace(LINK_TARGET, "]")))),
   );
   return new Set<string>([...refusals, ...lifts].map(({ id }) => id));
 });

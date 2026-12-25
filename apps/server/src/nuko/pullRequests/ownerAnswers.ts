@@ -53,6 +53,7 @@ export interface OwnerMessagesOfJob {
   readonly messages: ReadonlyArray<OwnerMessage>;
   readonly isOtherJob: (job: string) => boolean;
   readonly isJobKnown: boolean;
+  readonly isEveryChatRead: boolean;
   readonly orderedIn: ReadonlyArray<OwnerMessage>;
 }
 

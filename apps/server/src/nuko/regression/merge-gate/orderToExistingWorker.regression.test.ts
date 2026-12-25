@@ -21,7 +21,15 @@ import {
 } from "../../openWork/reportedPullRequests.ts";
 import { swapNukoOwner } from "../../owner.ts";
 import { TEST_OWNER } from "../../testOwner.ts";
-import { checkout, harbor, makeHoldWorld, menu, pm, type Reading } from "./mergeHold.testkit.ts";
+import {
+  checkout,
+  harbor,
+  makeHoldWorld,
+  menu,
+  pm,
+  quay,
+  type Reading,
+} from "./mergeHold.testkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
@@ -138,79 +146,91 @@ const PASSED_ON = [
   ["in other words", () => "The owner would like to see it first."],
   ["not at all", () => ""],
 ] as const;
-const LIFT = "I have seen it. Merge it now.";
+const LIFT = "You can merge the checkout changes when ready.";
 
-const orderAfterRefusal = (one: {
-  readonly passedOn: string;
+interface OrderAndRefusal {
+  readonly order: "direct" | "quoted" | "joined";
   readonly refusal?: string;
+  readonly toldTo?: ThreadId;
+  readonly isAfterTheOrder?: boolean;
   readonly isLifted?: boolean;
-  readonly isJoined: boolean;
+  readonly passedOn: string;
+  readonly isApart?: boolean;
   readonly worker: ThreadId;
   readonly isLinked: boolean;
-  readonly inItsOwnMessage?: boolean;
   readonly means: Omit<OwnerAnswer, "messageId">;
-}) =>
+}
+
+const orderAndRefusal = (one: OrderAndRefusal) =>
   play((world) =>
     Effect.gen(function* () {
-      const other = ThreadId.make("worker-other");
-      const { isLinked, worker, refusal } = one;
-      if (refusal !== undefined) {
-        yield* world.says("owner", harbor, "turn-1", refusal, pm(1));
-        yield* world.messages(other, "Checkout", pm(1, 1));
-        yield* world.endTurn;
-      }
+      const { order, worker, isLinked, refusal, toldTo = harbor, isAfterTheOrder = false } = one;
+      const isApart = one.isApart === true || toldTo !== harbor || isAfterTheOrder;
       const sends = (atMs: number, isNew: boolean, job: HandedJob) =>
         isLinked
           ? world.messagesLinked(worker, "Menu", atMs, isNew ? "assignment" : "followUp", job)
           : world.messages(worker, "Menu", atMs, false, job);
+      const refuses = Effect.fnUntraced(function* (hour: number) {
+        if (refusal === undefined) return;
+        yield* world.says("owner", toldTo, `turn-no-${hour}`, refusal, pm(hour));
+        if (toldTo === harbor && !isAfterTheOrder)
+          yield* world.messages(ThreadId.make("worker-other"), "Checkout", pm(hour, 1));
+        yield* world.endTurn;
+        if (one.isLifted !== true) return;
+        yield* world.says("owner", toldTo, `turn-yes-${hour}`, LIFT, pm(hour, 10));
+        yield* world.endTurn;
+      });
+      if (!isAfterTheOrder) yield* refuses(1);
       if (worker === checkout) {
         yield* world.says("report", harbor, "turn-2", "Time for the daily look.", pm(2));
         yield* sends(pm(2, 1), true, { text: "Tidy the docs" });
         yield* world.endTurn;
         yield* settles;
       }
-      if (one.isLifted === true) {
-        yield* world.says("owner", harbor, "turn-lift", LIFT, pm(2, 30));
-        yield* world.endTurn;
-      }
-      if (one.isJoined) yield* joinsARunningTurn(world);
-      else {
-        yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+      if (order === "joined") yield* joinsARunningTurn(world);
+      else yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+      if (order === "quoted") {
         yield* world.endTurn;
         yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
       }
-      const order = one.isJoined ? withItsWords : { text: HANDED };
-      const isApart = one.inItsOwnMessage === true;
-      const text = isApart ? order.text : `${order.text} ${one.passedOn}`;
-      yield* sends(pm(4, 2), worker !== checkout, { ...order, text });
+      const job = order === "quoted" ? { text: HANDED } : { ...withItsWords };
+      const text = isApart ? job.text : `${job.text} ${one.passedOn}`;
+      yield* sends(pm(4, 2), worker !== checkout, { ...job, text });
       yield* world.endTurn;
+      if (isAfterTheOrder) yield* refuses(5);
       if (isApart) {
-        yield* world.says("report", harbor, "turn-5", "Still running.", pm(5));
-        yield* sends(pm(5, 1), false, { text: `Go on. ${one.passedOn}` });
+        yield* world.says("report", toldTo, "turn-6", "Still running.", pm(6));
+        const later = { text: `Go on. ${one.passedOn}` };
+        yield* toldTo === harbor
+          ? sends(pm(6, 1), false, later)
+          : world.sendsToAnothersWorker(worker, pm(6, 1), isLinked, later);
         yield* world.endTurn;
       }
-      const openedAtMs = pm(5, 2);
-      if (!isLinked) yield* opens(openedAtMs, pm(isApart ? 5 : 4, isApart ? 1 : 2));
+      const openedAtMs = pm(6, 2);
+      const lastRunMs = isApart && toldTo === harbor ? pm(6, 1) : pm(4, 2);
+      if (!isLinked) yield* opens(openedAtMs, lastRunMs);
       const first = yield* world.checkWith(worker, undefined, undefined, isLinked, openedAtMs);
-      const ownerMeant = (first.ownerSaid ?? []).map(({ messageId, text: said }) => ({
+      const said = first.ownerSaid ?? [];
+      const ownerMeant = said.map(({ messageId, text: words }) => ({
         messageId,
-        ...(said === refusal
+        ...(words === refusal
           ? one.means
-          : ({ means: said === ORDER ? "orders" : said === LIFT ? "allows" : "nothing" } as const)),
+          : ({
+              means: words === ORDER ? "orders" : words === LIFT ? "allows" : "nothing",
+            } as const)),
       }));
       const last = yield* world.checkWith(worker, ownerMeant, undefined, isLinked, openedAtMs);
-      return {
-        verdict: verdict(last),
-        said: (first.ownerSaid ?? []).map(({ text: said }) => said),
-      };
+      return { verdict: verdict(last), said: said.map(({ text: words }) => words) };
     }),
   );
 
-const WAYS = [false, true].flatMap((isJoined) =>
-  [menu, checkout].flatMap((worker) =>
-    [false, true].map((isLinked) => ({ isJoined, worker, isLinked })),
-  ),
+const WORKERS = [menu, checkout].flatMap((worker) =>
+  [false, true].map((isLinked) => ({ worker, isLinked })),
 );
+const REFUSED = [harbor, quay].flatMap((toldTo) =>
+  [false, true].map((isAfterTheOrder) => ({ toldTo, isAfterTheOrder })),
+);
+const HOLDS = { means: "holds" } as const;
 
 describe("an order handed to a worker the Bot already has", () => {
   // Regression for #521
@@ -808,41 +828,63 @@ describe("an order handed to a worker the Bot already has", () => {
 
   // Regression for #521
   it.effect.each(PASSED_ON)(
-    "#521 never merges past an older no that the Bot passes on %s",
+    "#521 waits where the same order given directly would, with a no passed on %s",
     ([, marked]) =>
       Effect.gen(function* () {
-        const cases = WAYS.map((way, n) => {
-          const [refusal, part] = REFUSALS[n % REFUSALS.length]!;
-          return { ...way, refusal, passedOn: marked(part), inItsOwnMessage: n % 4 > 1 };
-        });
-        const merged = yield* Effect.filter(cases, (one) =>
-          Effect.map(orderAfterRefusal({ ...one, means: { means: "holds" } }), (done) =>
-            done.verdict.startsWith("merges"),
-          ),
+        const cases = REFUSED.flatMap((refused, row) =>
+          [0, 1].map((n) => {
+            const [refusal, part] = REFUSALS[(row + n) % REFUSALS.length]!;
+            const way = WORKERS[(row + 2 * n + 1) % WORKERS.length]!;
+            const order = n === 0 ? ("quoted" as const) : ("joined" as const);
+            return { ...way, ...refused, order, refusal, passedOn: marked(part), means: HOLDS };
+          }),
         );
-        assert.deepStrictEqual(merged, []);
+        for (const one of cases)
+          assert.notInclude((yield* orderAndRefusal(one)).verdict, "merges", JSON.stringify(one));
       }),
   );
 
   // Regression for #521
-  it.effect.each(WAYS)(
+  it.effect.each(WORKERS)(
     "#521 merges when an older no was about another job, or was lifted (%j)",
     (way) =>
       Effect.gen(function* () {
         const [refusal] = REFUSALS[1];
-        const holds = { means: "holds" } as const;
-        const open = { ...way, passedOn: "", refusal, means: holds };
-        const held = yield* orderAfterRefusal(open);
+        const open = { ...way, order: "quoted", passedOn: "", refusal, means: HOLDS } as const;
+        const held = yield* orderAndRefusal(open);
         assert.strictEqual(held.verdict, "waits: withheld");
         assert.include(held.said, refusal);
         const otherJob = { means: "otherJob", job: "worker-other" } as const;
-        assert.strictEqual(
-          (yield* orderAfterRefusal({ ...open, means: otherJob })).verdict,
-          MERGES,
-        );
-        assert.strictEqual((yield* orderAfterRefusal({ ...open, isLifted: true })).verdict, MERGES);
-        const never = { ...way, passedOn: "", means: holds };
-        assert.strictEqual((yield* orderAfterRefusal(never)).verdict, MERGES);
+        assert.strictEqual((yield* orderAndRefusal({ ...open, means: otherJob })).verdict, MERGES);
+        assert.strictEqual((yield* orderAndRefusal({ ...open, isLifted: true })).verdict, MERGES);
+        const never = { ...way, order: "quoted", passedOn: "", means: HOLDS } as const;
+        assert.strictEqual((yield* orderAndRefusal(never)).verdict, MERGES);
       }),
+  );
+
+  // Regression for #521
+  it.effect("#521 waits when a Bot on another machine also wrote to the worker", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        yield* world.messages(menu, "Menu", pm(4, 1), false, { text: HANDED });
+        yield* world.endTurn;
+        assert.strictEqual(verdict(yield* world.check(menu, undefined, orders)), MERGES);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages
+            (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES ('from-afar', ${menu}, 'run-afar', 'user', 0, '2026-12-23T22:00:00.000Z',
+            '2026-12-23T22:00:00.000Z', json_object('text', 'Go on.', 'createdBy', 'agent',
+              'nukoBotTurn', json_object('bot', 'Dock'),
+              'linkedSender', json_object('threadId', 'bot-dock', 'environmentId', 'env-dock')))
+        `;
+        const checked = yield* world.check(menu, undefined, orders);
+        assert.strictEqual(verdict(checked), ASKS);
+        assert.include(checked.reasons.join(" "), "Another Bot also wrote to this worker");
+      }),
+    ),
   );
 });

@@ -12,20 +12,20 @@ export const ensurePassedOnTable = (sql: SqlClient.SqlClient) => sql`
   )
 `;
 
+const SENT_SOMETHING = "";
+
 export const savePassedOn = (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   workerThreadId: ThreadId,
   messageIds: ReadonlyArray<MessageId>,
 ) => {
-  const rows = messageIds.map((messageId): Record<string, unknown> => ({
+  const rows = Arr.map([SENT_SOMETHING, ...messageIds] as const, (messageId) => ({
     bot_thread_id: botThreadId,
     worker_thread_id: workerThreadId,
     message_id: messageId,
   }));
-  return Arr.isReadonlyArrayNonEmpty(rows)
-    ? sql`INSERT OR IGNORE INTO nuko_passed_on_words ${sql.insert(rows)}`.pipe(Effect.asVoid)
-    : Effect.void;
+  return sql`INSERT OR IGNORE INTO nuko_passed_on_words ${sql.insert(rows)}`.pipe(Effect.asVoid);
 };
 
 export const readPassedOn = (sql: SqlClient.SqlClient, workerThreadIds: ReadonlyArray<string>) =>
@@ -37,8 +37,21 @@ export const readPassedOn = (sql: SqlClient.SqlClient, workerThreadIds: Readonly
       `.pipe(
         Effect.map((rows) => {
           const byBot = new Map<string, Set<string>>();
-          for (const { bot_thread_id: bot, message_id: id } of rows)
-            byBot.set(bot, (byBot.get(bot) ?? new Set()).add(id));
+          for (const { bot_thread_id: bot, message_id: id } of rows) {
+            const ids = byBot.get(bot) ?? new Set();
+            byBot.set(bot, id === SENT_SOMETHING ? ids : ids.add(id));
+          }
           return byBot as ReadonlyMap<string, ReadonlySet<string>>;
         }),
       );
+
+export const botsThatWroteTo = (sql: SqlClient.SqlClient, workerThreadIds: ReadonlyArray<string>) =>
+  workerThreadIds.length === 0
+    ? Effect.succeed([])
+    : sql<{ readonly bot: string | null; readonly environment: string | null }>`
+        SELECT DISTINCT json_extract(payload_json, '$.senderThreadId') AS bot,
+          json_extract(payload_json, '$.linkedSender.environmentId') AS environment
+        FROM orchestration_v2_projection_messages
+        WHERE ${sql.in("thread_id", workerThreadIds)} AND role = 'user'
+          AND json_extract(payload_json, '$.nukoBotTurn') IS NOT NULL
+      `;
