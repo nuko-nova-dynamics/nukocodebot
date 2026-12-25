@@ -77,6 +77,12 @@ export interface NukoSubjectCardThere {
   readonly card: NukoSubjectCard;
 }
 
+export interface NukoSubjectOffer {
+  readonly botThreadId: ThreadId;
+  readonly subjectKey: string;
+  readonly card: NukoSubjectCard;
+}
+
 /**
  * How long a card the owner answered keeps its subject: another Bot asking about the same email or
  * issue within this time gets his answer, not a new card.
@@ -218,6 +224,13 @@ export interface NukoAskSourcePort {
     subjectKey: string,
     card: NukoSubjectCard,
   ) => Effect.Effect<ReadonlyArray<NukoSubjectCardThere>>;
+  readonly offerSubjects?: (
+    offers: ReadonlyArray<NukoSubjectOffer>,
+    onStanding?: (
+      questionId: string,
+      standing: ReadonlyArray<NukoSubjectCardThere>,
+    ) => Effect.Effect<void>,
+  ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<NukoSubjectCardThere>>>;
 }
 
 /**

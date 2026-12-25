@@ -30,6 +30,7 @@ import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -55,6 +56,7 @@ import {
   NukoAskSourceHolder,
   type NukoAskSourcePort,
   type NukoSubjectCard,
+  type NukoSubjectCardThere,
   nukoAnswersForSource,
   nukoSharedSeenFrom,
   nukoSubjectOfKey,
@@ -308,6 +310,7 @@ interface Deps {
   readonly continuationPending: (runId: RunId) => Effect.Effect<boolean>;
   readonly stopRequestedSince: ReturnType<typeof nukoStopRequestedSince>;
   readonly sources?: () => NukoAskSourcePort | undefined;
+  readonly sql?: SqlClient.SqlClient;
   readonly titleOf?: (botThreadId: ThreadId) => Effect.Effect<string>;
   readonly earlierAnswers?: (question: NukoStoredQuestion) => Effect.Effect<string>;
   readonly mail?: () => NukoDraftMailPort | undefined;
@@ -1130,36 +1133,122 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
 
   const lookSoon = Queue.offer(looks, undefined).pipe(Effect.asVoid);
 
+  const mirrorStandingAtomic = (
+    sql: SqlClient.SqlClient,
+    there: NukoSubjectCardThere,
+    subjectKey: string,
+    offeredAt: string,
+  ) =>
+    sql`
+      INSERT INTO nuko_bot_questions
+        (question_id, bot_thread_id, created_at, question, options_json, status, anchor,
+          source_key, answered_at, shared_json)
+      VALUES (${`remote:${there.environmentId}:${there.card.questionId}`}, '', ${there.card.createdAt},
+        '', '[]', 'remote', 'composer', ${subjectKey}, ${offeredAt}, ${JSON.stringify(there)})
+      ON CONFLICT (question_id) DO UPDATE SET
+        shared_json = excluded.shared_json, answered_at = excluded.answered_at
+      WHERE nuko_bot_questions.status = 'remote'
+        AND (
+          json_extract(nuko_bot_questions.shared_json, '$.card.status') = 'open'
+          OR (
+            ${there.card.status} = 'answered'
+            AND json_extract(nuko_bot_questions.shared_json, '$.card.status') IS NOT 'answered'
+          )
+        )
+    `.pipe(Effect.asVoid);
+
   const offerSubjects = Effect.gen(function* () {
     const port = deps.sources?.();
-    if (port?.offerSubject === undefined) return;
+    if (port?.offerSubject === undefined && port?.offerSubjects === undefined) return;
     const offered = yield* chat.subjects.offered;
+    const subjectCards = offered.filter(
+      (question): question is NukoStoredQuestion & { readonly subjectKey: string } =>
+        question.subjectKey !== null,
+    );
+    const applyStanding = Effect.fnUntraced(function* (
+      question: NukoStoredQuestion & { readonly subjectKey: string },
+      standing: ReadonlyArray<NukoSubjectCardThere>,
+    ) {
+      const [first] = standing;
+      if (first === undefined || question.status !== "open") return;
+      if (deps.sql !== undefined) {
+        const offeredAt = DateTime.formatIso(yield* DateTime.now);
+        yield* mirrorStandingAtomic(deps.sql, first, question.subjectKey, offeredAt);
+      } else {
+        const existing = yield* chat.subjects.remoteById(
+          first.environmentId,
+          first.card.questionId,
+        );
+        if (
+          existing === null ||
+          existing.status === "open" ||
+          (first.card.status === "answered" && existing.status !== "answered")
+        ) {
+          yield* chat.subjects.mirror(first, question.subjectKey);
+        }
+      }
+      yield* chat.subjects.yieldTo(question.questionId, {
+        environmentId: first.environmentId,
+        machine: first.machine,
+        questionId: first.card.questionId,
+        owner: first.card.owner,
+      });
+    });
+
+    if (port.offerSubjects !== undefined) {
+      const titles = new Map<ThreadId, string>();
+      const questionsById = new Map<string, NukoStoredQuestion & { readonly subjectKey: string }>();
+      const offers: Array<{
+        readonly botThreadId: ThreadId;
+        readonly subjectKey: string;
+        readonly card: NukoSubjectCard;
+      }> = [];
+      for (const question of subjectCards) {
+        let owner = titles.get(question.botThreadId);
+        if (owner === undefined) {
+          owner = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");
+          titles.set(question.botThreadId, owner);
+        }
+        questionsById.set(question.questionId, question);
+        offers.push({
+          botThreadId: question.botThreadId,
+          subjectKey: question.subjectKey,
+          card: nukoSubjectCardOf(question, owner),
+        });
+      }
+      const applied = new Set<string>();
+      const standingById = yield* port.offerSubjects(offers, (questionId, standing) => {
+        const question = questionsById.get(questionId);
+        if (question === undefined) return Effect.void;
+        applied.add(questionId);
+        return quietly(applyStanding(question, standing), questionId);
+      });
+      for (const [questionId, standing] of standingById) {
+        if (applied.has(questionId) || standing.length === 0) continue;
+        const question = questionsById.get(questionId);
+        if (question === undefined) continue;
+        yield* quietly(applyStanding(question, standing), questionId);
+      }
+      return;
+    }
+
     yield* Effect.forEach(
-      offered,
+      subjectCards,
       Effect.fn("Nuko.questionDelivery.offerSubject")(
         function* (question) {
-          if (question.subjectKey === null) return;
           const owner = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");
           const standing = yield* port.offerSubject!(
             question.botThreadId,
             question.subjectKey,
             nukoSubjectCardOf(question, owner),
           );
-          const [first] = standing;
-          if (first === undefined || question.status !== "open") return;
-          yield* chat.subjects.mirror(first, question.subjectKey);
-          yield* chat.subjects.yieldTo(question.questionId, {
-            environmentId: first.environmentId,
-            machine: first.machine,
-            questionId: first.card.questionId,
-            owner: first.card.owner,
-          });
+          yield* applyStanding(question, standing);
         },
         (effect, question) => quietly(effect, question.questionId),
       ),
       { concurrency: 4, discard: true },
     );
-  });
+  }).pipe(Effect.withSpan("Nuko.questionDelivery.offerSubjects"));
 
   const followLinkedShared = followShared(false).pipe(
     Effect.andThen(offerSubjects),
@@ -1478,6 +1567,7 @@ export const layer = Layer.effect(
     const sql = yield* SqlClient.SqlClient;
     return yield* makeNukoQuestionDelivery({
       sources: () => sources.port,
+      sql,
       mail: () => Option.getOrUndefined(Option.map(mail, (service) => service.port)),
       ...(Option.isNone(rsi)
         ? {}
