@@ -394,7 +394,7 @@ export const withWorkServer = <A, E>(
 const makeServer = Effect.fn("test.makeWorkServer")(function* (
   process: string,
   turns: ReadonlyMap<ThreadId, LiveTurn>,
-  running: ReadonlyMap<ThreadId, ReadonlyArray<string>>,
+  running: Map<ThreadId, ReadonlyArray<string>>,
   refusals: Queue.Queue<string>,
   hooks: Hooks,
 ) {
@@ -535,6 +535,20 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
     drain,
     leaveRunning: (threadId: ThreadId, running: ReadonlyArray<string>) =>
       after(threadId, "provider-thread.updated", turns.get(threadId)!.runCommands(running)),
+    releaseAsForceStopDoes: (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        const { providerSessions, providerThreads } =
+          yield* projections.getThreadProjection(threadId);
+        yield* sessions.releaseUnlessBusy({
+          providerSessionId: providerSessions.at(-1)!.id,
+          ownProviderThreadIds: providerThreads.map(({ id }) => id),
+          throughRunOrdinal: 1,
+          reason: "manual_shutdown",
+          detail: "Force stopped.",
+        });
+        yield* drain;
+      }),
+    endBeforeItIsReported: (threadId: ThreadId) => Effect.sync(() => running.delete(threadId)),
     crashWhileWritesFail: (threadId: ThreadId) =>
       Effect.gen(function* () {
         yield* sql`
