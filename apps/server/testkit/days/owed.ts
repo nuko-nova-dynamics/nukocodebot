@@ -139,7 +139,7 @@ export const makeLedger = () => {
     if (result === undefined) return;
     for (const [id, question] of questions) {
       if (question.from !== thread || question.to !== result.from) continue;
-      if (mark.startsWith("AN") || result.answers.includes(id)) question.heard = true;
+      if (result.answers.includes(id)) question.heard = true;
     }
   };
 
@@ -289,11 +289,12 @@ export const makeLedger = () => {
     answersItself: (turn: Turn, to: string) => {
       const id = nextId();
       const launchedBy = launchersIfAllOwed(openQuestions(to, turn.thread));
-      results.set(`AN${id}`, {
-        from: turn.thread,
-        launchedBy,
-        answers: [],
-      });
+      const read = [...questions].flatMap(([question, asked]) =>
+        asked.from === to && asked.to === turn.thread && reached.has(`QU${question}`)
+          ? [question]
+          : [],
+      );
+      results.set(`AN${id}`, { from: turn.thread, launchedBy, answers: read });
       return id;
     },
     closes: (turn: Turn) => {

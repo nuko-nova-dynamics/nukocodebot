@@ -61,6 +61,16 @@ describe("what the owner is owed", () => {
 });
 
 describe("what reaches a turn", () => {
+  it("counts a question as answered only when the answering Bot had read it", () => {
+    const ledger = makeLedger();
+    const asking = ledger.starts("run-1", BOT, "Routine RT9X");
+    const [read, waiting] = [ledger.asks(asking, OTHER), ledger.asks(asking, OTHER)];
+    const answering = ledger.starts("run-2", OTHER, `Question QU${read}X?`);
+    ledger.starts("run-3", BOT, `Own answer AN${ledger.answersItself(answering, BOT)}X.`);
+    assert.isTrue(ledger.questions.get(read)!.heard);
+    assert.isFalse(ledger.questions.get(waiting)!.heard);
+  });
+
   it("counts a message that comes again after its answer, not one a restart sends again", () => {
     const ledger = makeLedger();
     ledger.ownerWrote.set("OW1", BOT).set("OW2", BOT);
