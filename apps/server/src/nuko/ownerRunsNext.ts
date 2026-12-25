@@ -29,6 +29,15 @@ export const nukoIsOwnersOwnStop = ({ stoppedBy, message }: Stop) =>
   stoppedBy === undefined &&
   (message === RUN_STOPPED_BY_USER_REASON || message === NUKO_FORCE_STOP_REASON);
 
+export const nukoOwnerStopped = (turnItems: ReadonlyArray<OrchestrationV2TurnItem>) =>
+  turnItems.some(
+    (item) =>
+      (item.type === "run_interrupt_request" &&
+        item.status !== "cancelled" &&
+        nukoIsOwnersOwnStop(item)) ||
+      (item.type === "run_interrupt_result" && item.message === NUKO_FORCE_STOP_REASON),
+  );
+
 export const nukoIsOwnersNextMessage = (stop: Stop) =>
   stop.stoppedBy === undefined &&
   stop.message !== NUKO_AGENT_FORCE_STOP_REASON &&
