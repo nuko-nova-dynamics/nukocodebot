@@ -39,7 +39,8 @@ export const writeFailure = Effect.fn("test.writeMaintenanceFailure")(function* 
   overrides: {
     readonly night?: string;
     readonly cycle?: string;
-    readonly kind?: "update" | "catch-up";
+    readonly kind?: "update" | "catch-up" | "github-checks";
+    readonly commit?: string;
     readonly status?: "ok";
     readonly reason?: string;
     readonly gaveUp?: boolean;
