@@ -17,7 +17,7 @@ import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCallerRunFor } from "../../botTurnNote.ts";
-import { formatOwnerClock } from "../../dayReview/time.ts";
+import { formatOwnerClock, formatOwnerTime } from "../../dayReview/time.ts";
 import { renderOwnerText } from "../../owner.ts";
 import { nukoIsOwnerMessage } from "../../ownerMessage.ts";
 import {
@@ -92,7 +92,7 @@ const startHour = Effect.fn("Nuko.startHourOffTheRecord")(function* (
     },
     sql,
   );
-  return formatOwnerClock(endsMs);
+  return endsMs;
 });
 
 const writeLine = Effect.fn("Nuko.writeOffTheRecordLine")(
@@ -140,6 +140,8 @@ const writeLine = Effect.fn("Nuko.writeOffTheRecordLine")(
   },
   Effect.ignoreCause({ log: true }),
 );
+
+const atTime = (ms: number) => formatOwnerTime(DateTime.formatIso(DateTime.makeUnsafe(ms)));
 
 const quoted = (messages: ReadonlyArray<Message>) =>
   messages.map(({ text }) => `"${firstWords(text)}"`).join(" and ");
@@ -193,7 +195,8 @@ export const nukoDecideOffTheRecord = Effect.fn("Nuko.decideOffTheRecord")(funct
     (message) => keepOffTheRecord({ threadId, id: message.id, sentAtMs: sentAt(message) }, sql),
     { discard: true },
   );
-  const until = covers === "hour" ? yield* startHour(threadId, sentAt(first), sql) : undefined;
+  const endsMs = covers === "hour" ? yield* startHour(threadId, sentAt(first), sql) : undefined;
+  const until = endsMs === undefined ? undefined : formatOwnerClock(endsMs);
 
   const { runs, turnItems } = yield* threads.getThreadRecords(threadId, ["runs", "turnItems"], {
     runIds: callerRun === null ? [] : [callerRun.id],
@@ -206,9 +209,11 @@ export const nukoDecideOffTheRecord = Effect.fn("Nuko.decideOffTheRecord")(funct
       threadId,
       run,
       first,
-      until === undefined
+      endsMs === undefined
         ? `${quoted(named)} and its answer stay out of memory.`
-        : `Off the record until ${until}. No new memories from here.`,
+        : first.runId === run.id
+          ? `Off the record until ${until}. No new memories from here.`
+          : `Everything since your message from ${atTime(sentAt(first))} stays out of memory, until ${atTime(endsMs)}.`,
     );
 
   const stillKnown = yield* takeOutOfMemory(

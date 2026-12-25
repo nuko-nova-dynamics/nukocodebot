@@ -224,6 +224,23 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
       ),
     );
 
+    it.effect("the hour from an older message says since when everything stays out", () =>
+      story("the-hour-from-yesterday")(
+        ...createsBot,
+        starts(PRICE),
+        answers("That is a fair price."),
+        Story.advance("24 hours"),
+        starts("What I wrote about the neighbor yesterday was off the record."),
+        decides("hour", ["The neighbor would pay"]),
+        Story.projection(bot, (projection) =>
+          assert.deepEqual(noticesOf(projection), [
+            "Everything since your message from Jan 10, 12:00 PM ET stays out of memory, until Jan 11, 1:00 PM ET.",
+          ]),
+        ),
+        answers("Done."),
+      ),
+    );
+
     it.effect("a message queued past the hour stays out, by when it was sent", () =>
       story("queued-in-the-hour")(
         ...createsBot,
@@ -560,8 +577,9 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
         ),
         starts("Keep my question about the workshop plan off the record."),
         decides("message", ["Which plan is cheaper"]),
-        checks("it goes with what its own turn said; the answer that knew nothing of it stays", () =>
-          assert.lengthOf(unlearned, 2),
+        checks(
+          "it goes with what its own turn said; the answer that knew nothing of it stays",
+          () => assert.lengthOf(unlearned, 2),
         ),
         answers("Done."),
         starts(PRICE),
