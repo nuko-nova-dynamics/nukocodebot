@@ -33,6 +33,16 @@ const clockAt = (hour) => ({
   TZ: zoneWhereItIs(hour),
   CLOCK_SHIFT_MS: String((5 - new Date().getMinutes()) * 60_000),
 });
+async function waitUntil(what, isTrue, run) {
+  let ended;
+  void run.then((result) => (ended = result));
+  const limit = Date.now() + 60_000;
+  while (!isTrue()) {
+    if (ended) throw new Error(`The run ended before ${what}.\n${ended.log}${ended.stderr}`);
+    if (Date.now() > limit) throw new Error(`Waited 60 seconds, but not yet: ${what}.`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
 const fakeFnm = (online, calls) => `#!/bin/bash
 echo "$*" >> '${calls}'
 echo "Installing Node v$4 (x64)"
@@ -774,7 +784,7 @@ NodeTest.test(
     const before = checks();
     box.moveClockTo(6);
     const byHand = box.byHand();
-    while (checks() === before) await new Promise((done) => setTimeout(done, 50));
+    await waitUntil("it checked the merge", () => checks() > before, byHand);
     box.moveClockTo(7);
     const { log } = await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
     NodeAssert.match(log, /^skipped: Another maintenance job/m);
@@ -798,7 +808,7 @@ NodeTest.test(
     box.moveClockTo(7);
     write(box.at("github-wait"), "");
     const byHand = box.byHand();
-    while (!box.githubCalls().includes("wait")) await new Promise((done) => setTimeout(done, 50));
+    await waitUntil("it waited for GitHub", () => box.githubCalls().includes("wait"), byHand);
     const { log } = await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
     NodeAssert.match(log, /^skipped: Another maintenance job/m);
     NodeAssert.notEqual(box.last().gaveUp, true);
