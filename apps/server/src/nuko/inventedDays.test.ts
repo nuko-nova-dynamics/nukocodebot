@@ -76,6 +76,20 @@ describe("what the owner is owed", () => {
     assert.isFalse(owedAfterRestarts("Routine RT1X"));
   });
 
+  it("owes him the result when a restart cut the turn that was to start his work again", () => {
+    const resultIsOwed = (firstMessage: string) => {
+      const ledger = makeLedger();
+      ledger.ownerWrote.set("OW1", BOT);
+      const stopped = ledger.launches(ledger.starts("run-1", BOT, firstMessage));
+      const note = `Note: this background work was cancelled before it finished.\n- BG${stopped}X job`;
+      ledger.starts("run-2", BOT, note);
+      const again = ledger.launches(ledger.starts("run-3", BOT, "Continue where you left off."));
+      return ledger.isOwed(ledger.starts("run-4", BOT, `BG${again}X finished`).id);
+    };
+    assert.isTrue(resultIsOwed("Owner asks OW1X"));
+    assert.isFalse(resultIsOwed("Routine RT1X"));
+  });
+
   it("still owes him such a result when an earlier one came between two restarts", () => {
     const ledger = makeLedger();
     ledger.ownerWrote.set("OW1", BOT);

@@ -139,11 +139,15 @@ export const makeLedger = () => {
   };
 
   const stoppedBefore = (turnId: string, seen = new Set<string>()): ReadonlyArray<string> => {
-    if (seen.has(turnId)) return [];
+    const turn = turns.get(turnId);
+    if (turn === undefined || seen.has(turnId)) return [];
     seen.add(turnId);
-    return (turns.get(turnId)?.stoppedWork ?? [])
-      .flatMap((mark) => results.get(mark)?.launchedBy ?? [])
-      .flatMap((launcher) => [launcher, ...stoppedBefore(launcher, seen)]);
+    return [
+      ...turn.stoppedWork
+        .flatMap((mark) => results.get(mark)?.launchedBy ?? [])
+        .flatMap((launcher) => [launcher, ...stoppedBefore(launcher, seen)]),
+      ...(turn.continues === undefined ? [] : stoppedBefore(turn.continues, seen)),
+    ];
   };
   const isOwed = (turnId: string, seen = new Set<string>()): boolean => {
     if (seen.has(turnId)) return false;
