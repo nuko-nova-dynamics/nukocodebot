@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { backgroundWorkEnds } from "../../../../testkit/days/server.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { answers, createsBots } from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
@@ -15,7 +17,10 @@ const flat = (steps: Nested): ReadonlyArray<Step> =>
   Array.isArray(steps) ? steps.flatMap(flat) : [steps as Step];
 const story = (
   name: string,
-  options: { readonly continueThreadsAfterServerUpdate?: boolean },
+  options: {
+    readonly continueThreadsAfterServerUpdate?: boolean;
+    readonly providers?: { readonly codex: { readonly supportsResumeTurn: true } };
+  },
   ...steps: ReadonlyArray<Nested>
 ) => Story.make({ name, openEnded: true, ...options })(...flat(steps));
 
@@ -244,6 +249,78 @@ describe("a delegated result in a Bot turn that did not complete", () => {
       Story.turnInterrupts(bot),
       Story.advance("29 minutes"),
       assertResultCame(1),
+      Story.advance("2 minutes"),
+      resultComesAgain,
+      answers(bot, "Read."),
+      Story.advance("10 hours"),
+      assertResultCame(2),
+    ),
+  );
+
+  const readsItWithATool = Story.perform(
+    "the Bot reads the result with task_status",
+    Effect.gen(function* () {
+      const { dispatch, getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+      const { runs, subagents } = yield* getThreadProjection(bot);
+      yield* dispatch({
+        type: "delegated_task.completion-delivery.acknowledge",
+        commandId: CommandId.make("command:read-with-a-tool"),
+        parentThreadId: bot,
+        taskId: subagents[0]!.id,
+        observedByRunId: runs.at(-1)!.id,
+      });
+    }),
+  );
+  const resultOpensATurn: Nested = [
+    answers(bot, "The review runs."),
+    answers(child, "APPROVED"),
+    resultComesAgain,
+  ];
+
+  it.effect("177bcbd6a3 comes again when the failed turn had read it with a tool", () =>
+    story(
+      "read-with-a-tool",
+      {},
+      botDelegates,
+      reviewEnds,
+      readsItWithATool,
+      turnFails,
+      Story.advance("2 minutes"),
+      resultComesAgain,
+      assertResultCame(2),
+    ),
+  );
+
+  it.effect("177bcbd6a3 does not come again when the Bot read it after the Stop", () =>
+    story(
+      "read-after-a-stop",
+      {},
+      botDelegates,
+      resultOpensATurn,
+      Story.when(Thread.stop(bot)),
+      Story.turnInterrupts(bot),
+      Story.when(Thread.send(bot, "What did the review say?")),
+      Story.turnStarts(bot, /What did the review say/),
+      readsItWithATool,
+      answers(bot, "It approved."),
+      Story.advance("10 hours"),
+      assertResultCame(1),
+    ),
+  );
+
+  it.effect("177bcbd6a3 comes again when a stopped turn was resumed and then failed", () =>
+    story(
+      "stopped-resumed-failed",
+      { providers: { codex: { supportsResumeTurn: true } } },
+      botDelegates,
+      resultOpensATurn,
+      Story.when(Thread.stop(bot)),
+      Story.turnInterrupts(bot),
+      Story.when(Thread.continue(bot)),
+      Story.call(Provider.resumeTurn, { threadId: bot }),
+      Story.succeed(Provider.resumeTurn),
+      Story.emit(Provider.turnRunning(bot)),
+      turnFails,
       Story.advance("2 minutes"),
       resultComesAgain,
       answers(bot, "Read."),

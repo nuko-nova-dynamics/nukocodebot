@@ -84,7 +84,7 @@ export const nukoTellResultsAgain = Effect.fn("Nuko.tellResultsAgain")(function*
       yield* threads.nukoResultAgain(botThreadId, {
         parentRunId: result.parentRunId,
         taskIds,
-        wasStopped,
+        inRunIds: turn.runIds,
       });
   }
   if (waits.length > 0) yield* look.at(waits.reduce(DateTime.min));

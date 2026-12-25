@@ -704,7 +704,7 @@ export interface OrchestratorV2Shape {
     result: {
       readonly parentRunId: RunId;
       readonly taskIds: ReadonlyArray<NodeId>;
-      readonly wasStopped: boolean;
+      readonly inRunIds: ReadonlyArray<RunId>;
     },
   ) => Effect.Effect<void, OrchestratorProjectionError>;
   readonly autoArmLimitRecovery: (input: {
@@ -5566,6 +5566,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // An interrupted or cancelled wake disposes only the results it carried. The cohort stays
       // open, and its delivery stays the wake's, so the wake's terminal reserves any sibling's result.
       readonly interruptedWakeTaskIds?: ReadonlyArray<NodeId>;
+      readonly nukoIsBot?: boolean;
     },
   ) {
     const parentRun = input.projection.runs.find((candidate) => candidate.id === input.parentRunId);
@@ -5587,6 +5588,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? input.command.runId
         : undefined;
     const keptTaskIds = new Set<NodeId>();
+    const nukoReadTaskIds = new Set<NodeId>(
+      input.nukoIsBot === true &&
+        input.cancelQueuedDelivery !== false &&
+        completionDeliveryRun(input.projection, cohort?.delivery)?.startedAt != null
+        ? cohort?.delivery?.taskIds
+        : [],
+    );
     if (
       cohort?.disposition === "open" &&
       (wakeTaskIds !== undefined || interruptedRunId === parentRun.id)
@@ -5628,6 +5636,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             input.parentRunId,
           );
           if (!transferred) continue;
+          nukoReadTaskIds.delete(task.id);
           if (sibling.runId === input.parentRunId) keptTaskIds.add(sibling.id);
           break;
         }
@@ -5673,7 +5682,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...task,
           completionDelivery: {
-            state: "disposed",
+            state:
+              nukoReadTaskIds.has(task.id) && task.completionDelivery?.state === "claimed"
+                ? "delivered"
+                : "disposed",
             observedByRunId: null,
           },
           updatedAt: input.now,
@@ -18130,6 +18142,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...input,
         projection: pending.reduce(applyToProjection, base),
         disposition: "stopped",
+        nukoIsBot: nukoIsBot(projection.thread),
       });
     },
   );
@@ -23773,7 +23786,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadDispatch.withLock(threadId, effect).pipe(Effect.ignoreCause({ log: true })),
     ),
     nukoResultAgain: Effect.fn("OrchestratorV2.nukoResultAgain")(
-      function* (threadId, { parentRunId, taskIds, wasStopped }) {
+      function* (threadId, { parentRunId, taskIds, inRunIds }) {
         const projection = yield* projectionStore.getThreadRecords(
           threadId,
           ["runs", "subagents"],
@@ -23788,9 +23801,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             task.origin === "app_owned" &&
             taskIds.includes(task.id) &&
             (task.completionDelivery?.state === "delivered" ||
-              (wasStopped &&
-                task.completionDelivery?.state === "disposed" &&
-                !task.completionDelivery.sharedRemoteResult)),
+              (task.completionDelivery?.state === "acknowledged" &&
+                task.completionDelivery.observedByRunId !== null &&
+                inRunIds.includes(task.completionDelivery.observedByRunId))),
         );
         if (again.length === 0) return;
         yield* settleDelegatedCompletionTasks({

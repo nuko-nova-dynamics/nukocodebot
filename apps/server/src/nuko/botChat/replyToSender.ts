@@ -637,7 +637,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           {
             botThreadId: bot.id,
             run,
-            runIds,
+            runIds: [...cutRunIds],
             messages: lostResults,
             sendsToThreads: WRITES_TO_A_THREAD,
           },
