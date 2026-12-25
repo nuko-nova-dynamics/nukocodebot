@@ -201,6 +201,19 @@ describe("what a Bot hears of a worker's job", () => {
     assert.isTrue(ledger.pointedTo(mark));
   });
 
+  it("tells two ends on another machine apart, though the server's text names only the worker", () => {
+    const ledger = makeLedger();
+    const [first, second] = ["run-1", "run-2"].map((run) =>
+      ledger.linkedEnds(WORKER, "completed", () => run),
+    );
+    const text = `Linked worker's turn completed.\nRead it with t3_thread_read using threadId "${WORKER}"`;
+    const marked = (...news: ReadonlyArray<string>) =>
+      ledger.withLinkedMarks(text, new Set(news)).split("\n").at(-1);
+    assert.strictEqual(marked("run-2"), `Closing words ${second}X.`);
+    assert.strictEqual(marked("run-1"), `Closing words ${first}X.`);
+    assert.strictEqual(marked("run-3"), text.split("\n").at(-1));
+  });
+
   it("knows that the last thing a worker heard was that no answer came", () => {
     const ledger = makeLedger();
     ledger.starts("run-1", WORKER, `${BOT} has not answered your message.`);

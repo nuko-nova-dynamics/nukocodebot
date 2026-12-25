@@ -39,6 +39,7 @@ import { CheckBackProbes } from "../../src/nuko/checkBacks/until.ts";
 import * as OpenWork from "../../src/nuko/openWork/OpenWorkService.ts";
 import * as OwnerChat from "../../src/nuko/regression/bot-messaging/ownerChat.testkit.ts";
 import { nukoRetryFailedReplies } from "../../src/nuko/undeliveredAnswer.ts";
+import { NUKO_UPDATE_PREFIX } from "../../src/nuko/waitingUpdate.ts";
 import * as EffectOutbox from "../../src/orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts";
@@ -318,15 +319,44 @@ export const openWorkReminds = Story.perform(
   ),
 );
 
+/** The jobs a Bot's list still shows as running. */
+export const jobsListedAsRunning = (onEach: (job: string) => void) =>
+  Story.perform(
+    "the jobs listed as running",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const listed = yield* sql<{ readonly thread_id: string; readonly state: string }>`
+        SELECT thread_id, state FROM nuko_open_work WHERE state IN ('running', 'needsInput')
+      `;
+      for (const { state, thread_id } of listed) onEach(`${thread_id}: ${state}`);
+    }),
+  );
+
+export const updatesGoOut = Story.perform(
+  "updates that waited",
+  Effect.flatMap(BotService.BotService, (bots) => bots.flushWakeBatches()).pipe(
+    Effect.provide(OwnerChat.layerBots),
+    Effect.scoped,
+  ),
+);
+
+/** What the updates in this message are about, by the key each was saved under. */
+export const newsIn = (messageId: MessageId, onEach: (about: string) => void) =>
+  Story.perform(
+    `the updates in ${messageId}`,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const updates = yield* sql<{ readonly about: string }>`
+        SELECT json_extract(wake_key, '$[3]') AS about FROM nuko_bot_wakes
+        WHERE ${NUKO_UPDATE_PREFIX} || batch_id = ${messageId} AND wake_key LIKE '[%'
+      `;
+      for (const { about } of updates) onEach(about);
+    }),
+  );
+
 export const timersRun = [
   withCheckBacks("check-backs that are due", (checkBacks) => checkBacks.pollDue()),
-  Story.perform(
-    "updates that waited",
-    Effect.flatMap(BotService.BotService, (bots) => bots.flushWakeBatches()).pipe(
-      Effect.provide(OwnerChat.layerBots),
-      Effect.scoped,
-    ),
-  ),
+  updatesGoOut,
   Story.perform(
     "late retries of answers",
     Effect.gen(function* () {

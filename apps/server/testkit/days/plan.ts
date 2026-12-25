@@ -50,14 +50,22 @@ const WORKERS = {
   cardAsk: 0.5,
   cardAnswer: 0.5,
 };
+const LINKED = {
+  ...WORKERS,
+  linkedHire: 3.5,
+  linkedEnds: 6,
+  linkedAgain: 2.5,
+  linkedAway: 1.2,
+};
 
-export type StepKind = keyof typeof WITH_STOPS | keyof typeof WORKERS;
+export type StepKind = keyof typeof WITH_STOPS | keyof typeof LINKED;
 
 /** Each kind has its own steps, so a new kind leaves the days of the others as they were. */
 export const DAYS = {
   normal: EVERY_DAY,
   stops: WITH_STOPS,
   workers: WORKERS,
+  linked: LINKED,
 } satisfies Record<string, Partial<Record<StepKind, number>>>;
 export type DayKind = keyof typeof DAYS;
 

@@ -18,6 +18,7 @@ export interface Failure {
     | "UNHEARD"
     | "LATE"
     | "NOT LISTED"
+    | "STILL LISTED"
     | "NEVER ENDS"
     | "STALLED";
   readonly way: string;
@@ -46,7 +47,7 @@ const withoutStack = (error: string) =>
 
 export const judge = Effect.fnUntraced(function* (
   story: LiveStory,
-  { commands, lateNews, ledger, lostCards, toSendAgain, unlistedJobs }: Day,
+  { commands, jobsStillListed, lateNews, ledger, lostCards, toSendAgain, unlistedJobs }: Day,
   isBot: (thread: string) => boolean,
 ) {
   const found: Array<Failure> = [];
@@ -176,6 +177,8 @@ export const judge = Effect.fnUntraced(function* (
   for (const detail of lateNews) found.push({ check: "LATE", way: "a worker's end", detail });
   for (const detail of unlistedJobs)
     found.push({ check: "NOT LISTED", way: "a job a Bot gave", detail });
+  for (const detail of jobsStillListed)
+    found.push({ check: "STILL LISTED", way: "a job that is over", detail });
   for (const card of lostCards) found.push({ check: "LOST", way: "a card", detail: card });
   for (const bot of new Set(commands)) {
     const typed = commands.filter((other) => other === bot).length;
