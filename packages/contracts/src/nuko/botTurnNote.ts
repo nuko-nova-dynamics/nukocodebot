@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, RunId, ThreadId, TurnItemId } from "../baseSchemas.ts";
+import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "../baseSchemas.ts";
 import { NukoBotGroupMeta } from "./botGroupChat.ts";
 
 export const nukoBotLaunchOriginFields = {
@@ -40,6 +40,7 @@ export const NukoBotTurn = Schema.Struct({
    * wake, and the server found it was the owner's latest word to the Bot: his recent card answer.
    */
   ownerCarried: Schema.optional(Schema.Literal(true)),
+  orderMessageIds: Schema.optional(Schema.Array(MessageId)),
   /** `ownerMessage` holds the owner's answer to the Bot's card, whose text quotes the card. */
   ownerCardAnswer: Schema.optional(Schema.Literal(true)),
 });
@@ -53,6 +54,7 @@ export const nukoPlainBotTurn = (turn: NukoBotTurn): NukoBotTurn => {
     ownerMessage: _words,
     ownerCarried: _carried,
     ownerCardAnswer: _card,
+    orderMessageIds: _order,
     ...plain
   } = turn;
   return plain;

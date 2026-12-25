@@ -494,6 +494,33 @@ describe("threadHistoryMerge", () => {
     },
   );
 
+  it("pages past a working note when a restart cut off the answer after it", () => {
+    const text = (index: number, fields: object) => {
+      const base = row(index);
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          type: "assistant_message" as const,
+          runId: "chat-run" as never,
+          messageId: `message-${index}` as never,
+          streaming: false,
+          ...fields,
+        },
+      } as never;
+    };
+    const next = nextEarlierHistoryContinuationBudget(
+      { items: [text(1, { text: "Checking the draft." })], hasMoreHistory: true },
+      EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+      {
+        botThread: true,
+        botChatRunIds: new Set(["chat-run"]),
+        botExistingItems: [text(2, { text: "Here is", status: "cancelled", nukoShows: "also" })],
+      } as never,
+    );
+    expect(next).not.toBeNull();
+  });
+
   it("keeps paging across notifications and agent turns when hasEarlierUserMessage is set, within per-click bounds", () => {
     const notification = {
       ...row(1),

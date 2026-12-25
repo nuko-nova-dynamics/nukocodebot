@@ -15,7 +15,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
-import { withoutLegacyNukoMigrations } from "./nukoSchema.ts";
+import { nukoSchemaIsCurrent, withoutLegacyNukoMigrations } from "./nukoSchema.ts";
 
 const history = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -40,6 +40,23 @@ const objects = Effect.gen(function* () {
 });
 
 describe("Nuko schema", () => {
+  it.effect("gives a database with the rest of the schema the index on the owner's messages", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const names = sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master ORDER BY name
+      `.pipe(Effect.map((rows) => rows.map(({ name }) => name)));
+      yield* runMigrations();
+      const complete = yield* names;
+      yield* sql`DROP INDEX nuko_owner_messages_idx`;
+      assert.isFalse(yield* nukoSchemaIsCurrent());
+      yield* runMigrations();
+      assert.isTrue(yield* nukoSchemaIsCurrent());
+      assert.include(yield* names, "nuko_owner_messages_idx");
+      assert.deepStrictEqual(yield* names, complete);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("upgrades a database that recorded Nuko's legacy migrations 127 and 128", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

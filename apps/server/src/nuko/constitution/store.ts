@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -18,6 +18,10 @@ import { lineDiff, lines } from "../lineDiff.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { orderBehindMessages } from "./carriedOrder.ts";
+import type { OwnerText } from "./handedOrder.ts";
+import { readOwnerTexts } from "./ownerTexts.ts";
+import { ensurePassedOnTable, savePassedOn } from "./passedOnTable.ts";
+import { privateMessagesOf } from "./mergeHold.ts";
 import {
   type AttestationSource,
   type AttestedRuleRecord,
@@ -153,6 +157,18 @@ export interface ConstitutionStore {
     botThreadId: ThreadId,
     messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
   ) => Effect.Effect<LineageTaskGrant | undefined>;
+  readonly ownerTexts: (
+    botThreadId: ThreadId,
+    before: number,
+  ) => Effect.Effect<ReadonlyArray<OwnerText>, SqlError.SqlError>;
+  readonly savePassedOn: (
+    botThreadId: ThreadId,
+    workerThreadId: ThreadId,
+    messageIds: ReadonlyArray<MessageId>,
+  ) => Effect.Effect<void, SqlError.SqlError>;
+  readonly privateMessages: (
+    botThreadId: ThreadId,
+  ) => Effect.Effect<(message: Pick<OrchestrationV2ConversationMessage, "id" | "text">) => boolean>;
   readonly reconcileLocalTaskGrant: (
     threadId: ThreadId,
     originBotThreadId: ThreadId,
@@ -177,6 +193,7 @@ export interface ConstitutionStore {
 const ensureTables = Effect.fn("NukoConstitution.ensureTables")(function* (
   sql: SqlClient.SqlClient,
 ) {
+  yield* ensurePassedOnTable(sql);
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_attested_rules (
       rule_id TEXT PRIMARY KEY,
@@ -1111,6 +1128,12 @@ function makeInternalConstitutionStore(
         : orderBehindMessages(sql, botThreadId, messages).pipe(
             Effect.catchCause(() => Effect.undefined),
           ),
+    ownerTexts: (botThreadId, before) =>
+      sql === undefined ? Effect.succeed([]) : readOwnerTexts(sql, botThreadId, before),
+    savePassedOn: (botThreadId, workerThreadId, messageIds) =>
+      sql === undefined ? Effect.void : savePassedOn(sql, botThreadId, workerThreadId, messageIds),
+    privateMessages: (botThreadId) =>
+      sql === undefined ? Effect.succeed(() => true) : privateMessagesOf(sql, botThreadId),
     reconcileLocalTaskGrant,
     replaceTaskApproval,
     claimPeerBundleSignature,

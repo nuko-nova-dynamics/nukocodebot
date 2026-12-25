@@ -104,6 +104,21 @@ const orderOfJobs = (grants: ReadonlyArray<LineageTaskGrant>): LineageTaskGrant 
     : { ...newest, allowedBaseBranches: [] };
 };
 
+const asWeakAsTheWeakest = (
+  order: LineageTaskGrant | undefined,
+  grants: ReadonlyArray<LineageTaskGrant>,
+): LineageTaskGrant | undefined => {
+  const isAnyByWords = grants.some(({ wordsSinceMs }) => wordsSinceMs !== undefined);
+  return order === undefined || !isAnyByWords
+    ? order
+    : {
+        ...order,
+        wordsSinceMs: Math.min(
+          ...grants.map(({ wordsSinceMs, grantedAtMs }) => wordsSinceMs ?? grantedAtMs),
+        ),
+      };
+};
+
 export const orderBehindMessages = Effect.fn("NukoConstitution.orderBehindMessages")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
@@ -137,7 +152,7 @@ export const orderBehindMessages = Effect.fn("NukoConstitution.orderBehindMessag
       grants.push(isFromEarlierJob ? { ...grant, allowedBaseBranches: [] } : grant);
     }
   }
-  return orderOfJobs(grants);
+  return asWeakAsTheWeakest(orderOfJobs(grants), grants);
 });
 
 export const ownerOrderedWorkBehind = Effect.fn("NukoConstitution.ownerOrderedWorkBehind")(

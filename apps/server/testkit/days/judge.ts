@@ -16,6 +16,11 @@ export interface Failure {
     | "NOT ARRIVED"
     | "GAVE UP"
     | "UNHEARD"
+    | "LATE"
+    | "NOT LISTED"
+    | "STILL LISTED"
+    | "WRONGLY TOLD"
+    | "NOT STOPPED"
     | "NEVER ENDS"
     | "STALLED";
   readonly way: string;
@@ -44,7 +49,18 @@ const withoutStack = (error: string) =>
 
 export const judge = Effect.fnUntraced(function* (
   story: LiveStory,
-  { commands, ledger, lostCards, toSendAgain }: Day,
+  {
+    commands,
+    jobsStillListed,
+    toldNotTaken,
+    notStopped,
+    wronglyTold,
+    lateNews,
+    ledger,
+    lostCards,
+    toSendAgain,
+    unlistedJobs,
+  }: Day,
   isBot: (thread: string) => boolean,
 ) {
   const found: Array<Failure> = [];
@@ -115,6 +131,11 @@ export const judge = Effect.fnUntraced(function* (
       found.push({ check: "DOUBLED", way, detail: `${detail}, stored ${stored.length} times` });
   }
 
+  const carriedOnBy = (turn: Turn): ReadonlyArray<Turn> => [
+    turn,
+    ...order.filter(({ continues }) => continues === turn.id).flatMap(carriedOnBy),
+  ];
+
   for (const [mark, thread] of ledger.arrivals) {
     const way = ledger.kindOfNews(mark);
     if (ledger.turnsReachedBy(mark).length === 0 && toSendAgain.has(mark))
@@ -129,13 +150,63 @@ export const judge = Effect.fnUntraced(function* (
         way: "a note says that it was stopped",
         detail: `${mark} to ${thread}`,
       });
+    else if (ledger.turnsReachedBy(mark).length === 0 && ledger.writerKnowsItWaits(mark))
+      notes.push({
+        about: "TOLD",
+        way: "its writer was told that it waits behind a failed turn",
+        detail: `${mark} to ${thread}`,
+      });
+    else if (ledger.turnsReachedBy(mark).length === 0 && ledger.pointedTo(mark))
+      notes.push({
+        about: "TOLD",
+        way: "an update says that the worker replied, and where",
+        detail: `${mark} to ${thread}`,
+      });
+    else if (ledger.turnsReachedBy(mark).length === 0 && ledger.laterEndArrived(mark, thread))
+      notes.push({
+        about: "TOLD",
+        way: "the worker went straight on, and its later end arrived",
+        detail: `${mark} to ${thread}`,
+      });
     else if (ledger.turnsReachedBy(mark).length === 0)
       found.push({ check: "NOT ARRIVED", way, detail: `${mark} to ${thread}` });
     else if (ledger.cameAgainAfterItsAnswer(mark))
       found.push({ check: "TWICE", way, detail: `${mark} to ${thread}` });
+    else if (
+      mark.startsWith("RE") &&
+      ledger
+        .turnsReachedBy(mark)
+        .flatMap(carriedOnBy)
+        .every(({ failed }) => failed)
+    )
+      found.push({
+        check: "NOT ARRIVED",
+        way: `${way}, only in a turn that failed${ledger.remindedLater(mark, thread) ? ", then a reminder without it" : ""}`,
+        detail: `${mark} to ${thread}`,
+      });
   }
+  for (const [mark, { bot, message }] of ledger.toldBy)
+    if (
+      [...ledger.turnsReachedBy(message), ...ledger.turnsReachedBy(mark)]
+        .flatMap(carriedOnBy)
+        .every(({ failed }) => failed)
+    )
+      found.push({
+        check: "NOT ARRIVED",
+        way: "a worker's end, told only by its message in a turn that failed",
+        detail: `${mark} after ${message} to ${bot}`,
+      });
   for (const { mark, thread } of ledger.answersGivenTwice())
     found.push({ check: "TWICE", way: ledger.kindOfNews(mark), detail: `${mark} to ${thread}` });
+  for (const detail of lateNews) found.push({ check: "LATE", way: "a worker's end", detail });
+  for (const detail of unlistedJobs)
+    found.push({ check: "NOT LISTED", way: "a job a Bot gave", detail });
+  for (const detail of jobsStillListed)
+    found.push({ check: "STILL LISTED", way: "a job that is over", detail });
+  for (const detail of wronglyTold)
+    found.push({ check: "WRONGLY TOLD", way: "whether an answer to an approval counts", detail });
+  for (const detail of notStopped)
+    found.push({ check: "NOT STOPPED", way: "a worker the owner stopped", detail });
   for (const card of lostCards) found.push({ check: "LOST", way: "a card", detail: card });
   for (const bot of new Set(commands)) {
     const typed = commands.filter((other) => other === bot).length;
@@ -161,10 +232,6 @@ export const judge = Effect.fnUntraced(function* (
         });
   }
 
-  const carriedOnBy = (turn: Turn): ReadonlyArray<Turn> => [
-    turn,
-    ...order.filter(({ continues }) => continues === turn.id).flatMap(carriedOnBy),
-  ];
   for (const [mark, thread] of ledger.ownerWrote) {
     const detail = `${mark} to ${thread}`;
     const reached = ledger.turnsReachedBy(mark).flatMap(carriedOnBy);
@@ -197,21 +264,28 @@ export const judge = Effect.fnUntraced(function* (
         way: "a Bot asked, heard no answer",
         detail: `QU${id} by ${from} to ${to}`,
       });
-  for (const { bot, mark, worker } of ledger.unheardWorkers())
-    found.push({
-      check: "UNHEARD",
-      way: "a worker asked, heard no answer",
-      detail: `${mark} by ${worker} to ${bot}`,
-    });
+  for (const { bot, mark, worker } of ledger.unheardWorkers()) {
+    const detail = `${mark} by ${worker} to ${bot}`;
+    if (ledger.stoppedWorkers.has(worker))
+      notes.push({ about: "TOLD", way: "the owner stopped the worker that asked", detail });
+    else if (ledger.noAnswerWaits(worker, bot))
+      notes.push({
+        about: "TOLD",
+        way: "that no answer came waits behind its failed turn",
+        detail,
+      });
+    else if (ledger.lastToldNoAnswer(worker))
+      notes.push({ about: "TOLD", way: "it had just heard that no answer came", detail });
+    else found.push({ check: "UNHEARD", way: "a worker asked, heard no answer", detail });
+  }
 
   yield* story.play(
-    readsAbandonedSends(({ effect_type, last_error, thread_id }) =>
-      found.push({
-        check: "GAVE UP",
-        way: effect_type,
-        detail: `${thread_id}: ${withoutStack(last_error ?? "")}`,
-      }),
-    ),
+    readsAbandonedSends(({ effect_type, last_error, thread_id }) => {
+      const detail = `${thread_id}: ${withoutStack(last_error ?? "")}`;
+      if (toldNotTaken.some((requestId) => detail.includes(`request ${requestId} `)))
+        notes.push({ about: "TOLD", way: "the Bot heard that its answer was not taken", detail });
+      else found.push({ check: "GAVE UP", way: effect_type, detail });
+    }),
   );
   return { found, notes } satisfies Verdict;
 });

@@ -1,4 +1,5 @@
 import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
+import { nukoBotPassesOn } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import { NUKO_ALREADY_SENT, nukoDeliveryNote, nukoSendChoice } from "../../../nuko/sendChoice.ts"; // nuko:
 import { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
@@ -145,6 +146,7 @@ export const layer = McpToolAccess.toLayer(
               projection.thread.id,
               input,
             );
+            yield* nukoBotPassesOn(projection.thread.id, { message: input.message }); // nuko:
             const result = yield* sendToThread({
               retryable: input.clientRequestId !== undefined,
               projectId: projection.thread.projectId,
