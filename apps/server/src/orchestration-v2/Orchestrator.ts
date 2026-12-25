@@ -341,7 +341,7 @@ import { formatNewerMessageDetail } from "../nuko/botChatCas.ts"; // nuko:
 import { nukoIsSendNow, nukoSendNowRefusal, nukoWithEarlierTurns } from "../nuko/sendChoice.ts"; // nuko:
 import { nukoLimitAhead, nukoLimitRefusal } from "../nuko/usageLimitSend.ts"; // nuko:
 import { makeNukoOwnerTurn, type NukoAdvance, nukoIsCoreJoin } from "../nuko/core/ownerTurn.ts"; // nuko:
-import { nukoIsUnread } from "../nuko/core/ownerFacts.ts"; // nuko:
+import { nukoIsUnread, nukoKeepsItsPlace, nukoNamesNoModel } from "../nuko/core/ownerFacts.ts"; // nuko:
 import { nukoOpenOwnerMessages, nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
@@ -9333,11 +9333,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         input.delegatedCompletion === undefined &&
         input.notification === undefined &&
         input.createdBy !== "agent";
-      const nukoThread = nukoThreadAfter(
-        input.projection.thread,
-        input.modelSelection,
-        input.nukoPickedAt,
-      ); // nuko:
+      // nuko: joining on the turn's model is no pick, so the owner's newer one stays.
+      const nukoThread =
+        input.followsThreadSelection === true
+          ? undefined
+          : nukoThreadAfter(input.projection.thread, input.modelSelection, input.nukoPickedAt);
       if (steerCarriesSelection && nukoThread !== undefined) {
         yield* emitEvent({
           type: instanceChanged ? "thread.provider-switched" : "thread.model-selection-updated",
@@ -16674,12 +16674,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? "This answer counts only in a turn of its own, so it runs when this turn ends." // nuko:
           : "This turn holds an approval, so the message stays queued and runs after it.",
       });
+    // nuko: below, some messages go first without a question to the core. An agent's never does that
+    // while the owner's or a card for the chief waits before it.
+    const nukoCore = yield* nukoOwnerTurn.decides(projection.thread);
+    const nukoPlace = (run: OrchestrationV2Run) => run.queuePosition ?? run.ordinal;
+    const nukoPassesTheOwner =
+      nukoCore &&
+      command.nukoBy !== undefined &&
+      projection.runs.some(
+        (run) =>
+          run.status === "queued" &&
+          nukoPlace(run) < nukoPlace(queuedRun) &&
+          projection.messages.some(
+            (message) => message.id === run.userMessageId && nukoKeepsItsPlace(message),
+          ),
+      );
+    const nukoKeepsBehind = new OrchestratorDispatchError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause: "The owner's messages and cards for the chief of staff keep their place in line.",
+    });
     // A compacting turn cannot take steering input, so steering skips the compaction instead.
     if (
       target !== undefined &&
       targetMessage !== undefined &&
       isCompactionCommandMessage(targetMessage)
     ) {
+      if (nukoPassesTheOwner) return yield* nukoKeepsBehind; // nuko:
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
       }
@@ -16744,6 +16765,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           )
         : false;
     if (isCommand || needsOwnTurn) {
+      if (nukoPassesTheOwner) return yield* nukoKeepsBehind; // nuko:
       if (command.unattended === true) return yield* unattendedRefusal;
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
@@ -16792,7 +16814,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // nuko: on a Bot "send now" puts it first, and it joins if the turn takes it as it is.
-    const nukoCore = yield* nukoOwnerTurn.decides(projection.thread);
     if (nukoCore && !nukoJoins) {
       const now = yield* DateTime.now;
       const sent = yield* nukoOwnerTurn
@@ -16906,7 +16927,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // nuko: as in dispatchMessage, an agent's message that names no model joins on the turn's.
     const namesNoModel =
       (queuedMessage.createdBy === "agent" && queuedMessage.followsThreadSelection === true) ||
-      (nukoCore && nukoIsQuestionAnswerMessage(queuedMessage.id));
+      (nukoCore && nukoNamesNoModel(projection.thread, queuedMessage));
     // A steer that changes the model can restart on another provider, whose handoff covers every run.
     if (
       target !== undefined &&
@@ -16920,7 +16941,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events,
       effects,
       projection,
-      ...(namesNoModel ? { followsThreadSelection: true as const } : {}),
+      ...(namesNoModel && queuedMessage.notification === undefined
+        ? { followsThreadSelection: true as const }
+        : {}),
       modelSelection: namesNoModel ? (target?.modelSelection ?? modelSelection) : modelSelection,
       nukoPickedAt: nukoPickTime(queuedMessage), // nuko:
       targetRunId: command.targetRunId,
@@ -17025,20 +17048,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       moving,
       ...withoutMoving.slice(beforeIndex),
     ];
-    // nuko: an agent moves nothing of the owner's, and nothing past it.
+    // nuko: an agent moves nothing of the owner's and no card for the chief, and nothing past them.
     if (nukoOneLine && command.nukoBy !== undefined) {
-      const isOwners = (run: OrchestrationV2Run) =>
+      const keepsItsPlace = (run: OrchestrationV2Run) =>
         projection.messages.some(
-          (message) => message.id === run.userMessageId && nukoIsOwnerMessage(message),
+          (message) => message.id === run.userMessageId && nukoKeepsItsPlace(message),
         );
       const passed = queuedRuns
         .slice(0, queuedRuns.indexOf(moving))
         .filter((run) => reordered.indexOf(run) > reordered.indexOf(moving));
-      if (isOwners(moving) || passed.some(isOwners))
+      if (keepsItsPlace(moving) || passed.some(keepsItsPlace))
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "The owner's messages keep their place in line.",
+          cause: "The owner's messages and cards for the chief of staff keep their place in line.",
         });
     }
     const now = yield* DateTime.now;

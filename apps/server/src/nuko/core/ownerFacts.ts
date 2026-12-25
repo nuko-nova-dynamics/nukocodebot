@@ -220,6 +220,16 @@ const isMine = (message: Message) =>
       ? "Chief"
       : "Other";
 
+export const nukoNamesNoModel = (thread: OwnerRows["thread"], message: Message) =>
+  message.followsThreadSelection === true ||
+  message.delegatedCompletion !== undefined ||
+  message.notification !== undefined ||
+  nukoIsQuestionAnswerMessage(message.id) ||
+  nukoFollowsModel(thread, message);
+
+export const nukoKeepsItsPlace = (message: Message) =>
+  nukoIsOwnerMessage(message) || nukoIsChiefQuestionWake(message.id);
+
 export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMoment = {}) => {
   const { thread, runs, providerTurns } = rows;
   const messages = new Map(rows.messages.map((message) => [message.id as string, message]));
@@ -321,13 +331,7 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
     rest: Pick<OwnerMsg, "want" | "place" | "held" | "tries">,
   ): Omit<OwnerMsg, "seq"> => {
     const { modelSelection } = own;
-    const namesModel =
-      modelSelection !== undefined &&
-      message.followsThreadSelection !== true &&
-      message.delegatedCompletion === undefined &&
-      message.notification === undefined &&
-      !nukoIsQuestionAnswerMessage(message.id) &&
-      !nukoFollowsModel(thread, message);
+    const namesModel = modelSelection !== undefined && !nukoNamesNoModel(thread, message);
     const fits =
       active === undefined ||
       !(
