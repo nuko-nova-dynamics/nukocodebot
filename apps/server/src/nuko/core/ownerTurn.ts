@@ -316,6 +316,17 @@ export const nukoRestartedRows = (
   ];
 };
 
+const emptyRows = (createdWithTheMessage: OrchestrationV2AppThread): OwnerRows => ({
+  thread: createdWithTheMessage,
+  runs: [],
+  messages: [],
+  turnItems: [],
+  providerTurns: [],
+  providerThreads: [],
+  providerSessions: [],
+  runtimeRequests: [],
+});
+
 class OwnerTurnError extends Schema.TaggedError<OwnerTurnError>()("NukoOwnerTurnError", {
   threadId: Schema.String,
   cause: Schema.Defect(),
@@ -567,7 +578,8 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
   ) {
     const { thread, runs } = rows;
     const active = runs.findLast(isActiveRun);
-    const mayAskWhoWaits = arriving === undefined ? active === undefined : arriving.wantsToStop;
+    const mayAskWhoWaits =
+      runs.length > 0 && (arriving === undefined ? active === undefined : arriving.wantsToStop);
     const queued = runs.filter(({ status }) => status === "queued");
     const { owed, openRunId } = mayAskWhoWaits
       ? yield* readOwed(thread.id, queued.length)
@@ -1208,6 +1220,10 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         back,
         source === undefined ? [] : [source.id],
         command.nukoAutoBotReply === true ? command : undefined,
+      ).pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: () => Effect.succeed(emptyRows(thread)),
+        }),
       )),
       thread,
     };
