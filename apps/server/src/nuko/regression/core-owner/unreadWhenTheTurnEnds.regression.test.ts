@@ -40,13 +40,13 @@ const doesNotOpen = [
   Story.fail(Provider.startTurn, Provider.startError("connection refused")),
 ];
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe.each([
   { how: "completes", end: done },
   { how: "fails", end: fails },
   { how: "is stopped by that Bot", end: [otherBotStops, theTurnStops] },
 ])("the owner's unread message, when the turn of another Bot $how", ({ how, end }) => {
-  it.effect("#0 is the next turn, before what other Bots queued", () =>
+  it.effect("c596b6fa5e3 is the next turn, before what other Bots queued", () =>
     story(
       how,
       {},
@@ -65,9 +65,9 @@ describe.each([
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("the owner's unread message, when the turn of another Bot hits the usage limit", () => {
-  it.effect("#0 runs once the limit resets", () =>
+  it.effect("c596b6fa5e3 runs once the limit resets", () =>
     story(
       "limit",
       {},
@@ -85,9 +85,9 @@ describe("the owner's unread message, when the turn of another Bot hits the usag
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("the owner's message", () => {
-  it.effect("#0 to an idle Bot at its usage limit runs once, after the reset", () =>
+  it.effect("c596b6fa5e3 to an idle Bot at its usage limit runs once, after the reset", () =>
     ownerStory(
       "idle-at-the-limit",
       {},
@@ -101,7 +101,7 @@ describe("the owner's message", () => {
     ),
   );
 
-  it.effect("#0 goes first when his 'stop and send' ends the turn it had joined", () =>
+  it.effect("c596b6fa5e3 goes first when his 'stop and send' ends the turn it had joined", () =>
     ownerStory(
       "owner-replaces",
       { provider: { capabilities: { turns: { supportsSteeringByInterruptRestart: false } } } },
@@ -118,27 +118,29 @@ describe("the owner's message", () => {
     ),
   );
 
-  it.effect("#0 stays in line after his own Stop, over a restart too, until his next word", () =>
-    ownerStory(
-      "owner-stops",
-      {},
-      ownerWorks,
-      ownerWrites(POSTER),
-      joinsUnread(poster),
-      ownerStops,
-      theTurnStops,
-      crashes,
-      Story.advance("1 hour"),
-      assertWaits(POSTER),
-      ownerWrites("Go on"),
-      starts(poster),
-      joins(/Go on/),
-      done,
-      assertAllRead(DEPLOY, POSTER, "Go on"),
-    ),
+  it.effect(
+    "c596b6fa5e3 stays in line after his own Stop, over a restart too, until his next word",
+    () =>
+      ownerStory(
+        "owner-stops",
+        {},
+        ownerWorks,
+        ownerWrites(POSTER),
+        joinsUnread(poster),
+        ownerStops,
+        theTurnStops,
+        crashes,
+        Story.advance("1 hour"),
+        assertWaits(POSTER),
+        ownerWrites("Go on"),
+        starts(poster),
+        joins(/Go on/),
+        done,
+        assertAllRead(DEPLOY, POSTER, "Go on"),
+      ),
   );
 
-  it.effect("#0 runs next when an agent without read receipts could not take it", () =>
+  it.effect("c596b6fa5e3 runs next when an agent without read receipts could not take it", () =>
     ownerStory(
       "handover-fails",
       { openEnded: true, provider: { reportsSteerAcceptance: false } },
@@ -157,7 +159,7 @@ describe("the owner's message", () => {
   );
 
   it.effect(
-    "#0 that never opens a turn is tried 3 times, told once, and tried on his next word",
+    "c596b6fa5e3 that never opens a turn is tried 3 times, told once, and tried on his next word",
     () =>
       ownerStory(
         "never-opens",
@@ -180,23 +182,25 @@ describe("the owner's message", () => {
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("a turn that another Bot stops after it read the owner's message", () => {
-  it.effect("#0 says once that there is no answer, also when the next turn starts at once", () =>
-    story(
-      "read-then-stopped",
-      {},
-      ownerWorks,
-      ownerWrites(POSTER),
-      joinsUnread(poster),
-      otherBotStops,
-      theTurnStops,
-      starts(poster),
-      done,
-      assertAllRead(DEPLOY, POSTER),
-      assertToldInChat(1),
-      crashes,
-      assertToldInChat(1),
-    ),
+  it.effect(
+    "c596b6fa5e3 says once that there is no answer, also when the next turn starts at once",
+    () =>
+      story(
+        "read-then-stopped",
+        {},
+        ownerWorks,
+        ownerWrites(POSTER),
+        joinsUnread(poster),
+        otherBotStops,
+        theTurnStops,
+        starts(poster),
+        done,
+        assertAllRead(DEPLOY, POSTER),
+        assertToldInChat(1),
+        crashes,
+        assertToldInChat(1),
+      ),
   );
 });

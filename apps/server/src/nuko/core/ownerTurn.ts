@@ -66,7 +66,6 @@ type Facts = ReturnType<typeof ownerFacts>;
 
 const LOOK_AGAIN_MS = 60_000;
 const LATE_RESUME_MS = 5 * 60_000;
-const ONE_DAY_MS = 24 * 60 * 60_000;
 const JOIN_COMMAND = "command:core-join:";
 
 export const nukoIsCoreJoin = (commandId: string) => commandId.startsWith(JOIN_COMMAND);
@@ -949,10 +948,9 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
   const putBackAfterACrash = Effect.fn("Nuko.putBackAfterACrash")(function* (threadId: ThreadId) {
     const { runs } = yield* readRuns(threadId, []);
     const latest = latestExecutedRun(runs);
-    if (latest?.completedAt == null || runs.some(isActiveRun)) return;
-    const age =
-      DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(latest.completedAt);
-    if (age > ONE_DAY_MS || (yield* effectOutbox.nukoRestartContinuationDue(threadId))) return;
+    const wasTheCores = latest?.completedAt != null && latest.nukoInLine === true;
+    if (!wasTheCores || runs.some(isActiveRun)) return;
+    if (yield* effectOutbox.nukoRestartContinuationDue(threadId)) return;
     puttingBack.add(threadId);
     yield* putBack(threadId, latest.id, false).pipe(
       Effect.ensuring(Effect.sync(() => puttingBack.delete(threadId))),
@@ -1295,6 +1293,23 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     return lineRows(step, facts, rows.runs, yield* DateTime.now, deps);
   });
 
+  const released = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    by: "Owner" | "Other",
+    queuedRunId: RunId | undefined,
+  ) {
+    const rows = yield* readRows(threadId, {});
+    const facts = ownerFacts(rows, yield* know(rows));
+    const run = rows.runs.find(({ id }) => id === queuedRunId);
+    const id = facts.messageIds.indexOf(run?.userMessageId ?? "") + 1;
+    const step = yield* ask(
+      threadId,
+      facts,
+      id > 0 ? { kind: "SendNow", id, by } : { kind: "Release", by },
+    );
+    return lineRows(step, facts, rows.runs, yield* DateTime.now, deps);
+  });
+
   const sendNow = Effect.fnUntraced(function* (
     threadId: ThreadId,
     queuedRunId: RunId,
@@ -1337,6 +1352,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     putBackUnread,
     putBackAfterACrash,
     heldByStop,
+    released,
     sendNow,
     tellWhoWaits,
   };

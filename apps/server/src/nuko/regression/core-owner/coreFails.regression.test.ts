@@ -30,9 +30,9 @@ const moveOrdinals = (by: number) =>
     ),
   );
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("when the core cannot decide", () => {
-  it.effect("#0 what the owner writes is stored in line, and goes on once it can", () =>
+  it.effect("c596b6fa5e3 what the owner writes is stored in line, and goes on once it can", () =>
     ownerStory(
       "core-fails",
       {},
@@ -56,7 +56,7 @@ describe("when the core cannot decide", () => {
     ),
   );
 
-  it.effect("#0 a message to an idle Bot waits too, and starts once it can", () =>
+  it.effect("c596b6fa5e3 a message to an idle Bot waits too, and starts once it can", () =>
     ownerStory(
       "core-fails-idle",
       {},

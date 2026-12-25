@@ -69,10 +69,10 @@ const agentUsesTheQueue = (act: "sends it now" | "sends it into the turn" | "res
     }),
   );
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("what the owner's Stop holds", () => {
   it.effect.each(["sends it now", "sends it into the turn", "resumes the queue"] as const)(
-    "#0 stays held when an agent %s, and goes on with the owner's next word",
+    "c596b6fa5e3 stays held when an agent %s, and goes on with the owner's next word",
     (act) =>
       ownerStory(
         act,
@@ -130,9 +130,9 @@ const ownerResumes = Story.perform(
   }),
 );
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("what the owner's Stop holds, while another Bot's turn runs", () => {
-  it.effect("#0 is free again when the owner's next word joins that turn", () =>
+  it.effect("c596b6fa5e3 is free again when the owner's next word joins that turn", () =>
     story(
       "next-word-joins",
       {},
@@ -154,9 +154,47 @@ describe("what the owner's Stop holds, while another Bot's turn runs", () => {
   );
 });
 
-// Regression for #0
+const ownerResumesTwice = Story.perform(
+  "the owner resumes, and the app sends it again",
+  Effect.gen(function* () {
+    const { dispatch } = yield* Orchestrator.OrchestratorV2;
+    yield* dispatch({
+      type: "queue.resume",
+      commandId: CommandId.make("command:owner:resumes"),
+      threadId: bot,
+    });
+    const { storedEvents } = yield* dispatch({
+      type: "queue.resume",
+      commandId: CommandId.make("command:owner:resumes"),
+      threadId: bot,
+    });
+    assert.isTrue(
+      storedEvents.some(
+        ({ event }) => event.type === "run.updated" && event.payload.queueHeld === false,
+      ),
+    );
+  }),
+);
+
+// Regression for c596b6fa5e3
 describe("a retry of the owner's resume", () => {
-  it.effect("#0 does not undo a newer Stop", () =>
+  it.effect("c596b6fa5e3 finds what it freed saved with the first try", () =>
+    ownerStory(
+      "saved-release",
+      { openEnded: true },
+      ownerWorks,
+      ownerWrites(POSTER),
+      joinsUnread(poster),
+      ownerStops,
+      theTurnStops,
+      later,
+      ownerResumesTwice,
+      starts(poster),
+      assertWaits(),
+    ),
+  );
+
+  it.effect("c596b6fa5e3 does not undo a newer Stop", () =>
     ownerStory(
       "late-retry",
       { openEnded: true },
@@ -181,9 +219,9 @@ describe("a retry of the owner's resume", () => {
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("an agent that reorders the line", () => {
-  it.effect("#0 moves nothing of the owner's, and nothing past it", () =>
+  it.effect("c596b6fa5e3 moves nothing of the owner's, and nothing past it", () =>
     story(
       "agent-reorders",
       { openEnded: true },
@@ -213,12 +251,12 @@ describe("an agent that reorders the line", () => {
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("a message that the agent reports as dropped when its turn ends", () => {
   it.effect.each([
     { order: "before", steps: [receipt(two, "cancelled"), fails] },
     { order: "after", steps: [fails, receipt(two, "cancelled")] },
-  ])("#0 waits once when that report comes $order the end", ({ order, steps }) =>
+  ])("c596b6fa5e3 waits once when that report comes $order the end", ({ order, steps }) =>
     story(
       `dropped ${order}`,
       {},
@@ -250,10 +288,10 @@ const fromBeforeTheCore = Story.perform(
   ),
 );
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("a line that was stored before the core decided", () => {
   it.effect(
-    "#0 lets the next completed turn send on what others wrote, not the owner's words",
+    "c596b6fa5e3 lets the next completed turn send on what others wrote, not the owner's words",
     () =>
       story(
         "old-holds",

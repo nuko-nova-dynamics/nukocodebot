@@ -33,26 +33,28 @@ const workspaceIs = (state: "busy" | "free") =>
     ),
   );
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("what the owner writes while nothing can start", () => {
-  it.effect("#0 waits while the workspace is busy, and starts by itself once it is free", () =>
-    ownerStory(
-      "workspace-busy",
-      {},
-      ownerWorks,
-      Story.when(Thread.queue(bot, "And the poster?")),
-      workspaceIs("busy"),
-      done,
-      Story.advance("10 minutes"),
-      assertWaits("And the poster?"),
-      workspaceIs("free"),
-      Story.advance("1 minute"),
-      starts(/And the poster/),
-      done,
-    ),
+  it.effect(
+    "c596b6fa5e3 waits while the workspace is busy, and starts by itself once it is free",
+    () =>
+      ownerStory(
+        "workspace-busy",
+        {},
+        ownerWorks,
+        Story.when(Thread.queue(bot, "And the poster?")),
+        workspaceIs("busy"),
+        done,
+        Story.advance("10 minutes"),
+        assertWaits("And the poster?"),
+        workspaceIs("free"),
+        Story.advance("1 minute"),
+        starts(/And the poster/),
+        done,
+      ),
   );
 
-  it.effect("#0 at the limit of one model does not hold up a message for another", () =>
+  it.effect("c596b6fa5e3 at the limit of one model does not hold up a message for another", () =>
     ownerStory(
       "other-model",
       {},

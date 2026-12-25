@@ -12118,6 +12118,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rootNodeId,
         activeAttemptId: attemptId,
         status: dispatchMode.type === "defer_start" ? "preparing" : "starting",
+        ...(nukoPlan === undefined ? {} : { nukoInLine: true as const }), // nuko:
         ...(command.nukoHolder === undefined ? {} : { nukoHolder: command.nukoHolder }), // nuko:
         ...(command.nukoOwnTurnFrom === undefined
           ? {}
@@ -21846,6 +21847,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const now = yield* DateTime.now;
         // nuko: starting a card's answer releases that answer, not the messages held for review. On a
         // Bot the core says below which holds end, because an agent's word never ends the owner's.
+        const nukoFreed = nukoCore
+          ? yield* nukoOwnerTurn
+              .released(
+                command.threadId,
+                command.nukoBy === undefined ? "Owner" : "Other",
+                selectedRun?.id,
+              )
+              .pipe(mapDispatchError(command))
+          : [];
+        for (const run of nukoFreed)
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "run.updated",
+            threadId: command.threadId,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: run,
+          });
         const released = nukoCore
           ? []
           : queued.filter(
@@ -21881,7 +21903,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           });
         }
-        if (released.length === 0) {
+        if (released.length === 0 && nukoFreed.length === 0) {
           yield* emit(
             events,
             command,
@@ -22034,18 +22056,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
     if (command.type === "queue.resume" || command.type === "queued-run.start") {
-      // nuko: on a Bot a retry frees what waits only if nothing happened there since, or it would
-      // undo a newer Stop.
-      const nukoOnlyLooks =
-        (yield* nukoDecidesFor(command.threadId).pipe(mapDispatchError(command))) &&
-        storedEvents.at(-1)?.sequence !==
-          (yield* eventSink
-            .latestSequence({ threadId: command.threadId })
-            .pipe(mapDispatchError(command)));
+      // nuko: on a Bot the command itself saved what it frees, so a retry can't undo a newer Stop.
+      const nukoIsReleased = yield* nukoDecidesFor(command.threadId).pipe(
+        mapDispatchError(command),
+      );
       yield* mapDispatchError(command)(
         startNextQueuedRun(
           command.threadId,
-          nukoOnlyLooks
+          nukoIsReleased
             ? undefined
             : {
                 userStarted: true,

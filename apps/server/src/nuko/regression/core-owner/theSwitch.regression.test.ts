@@ -98,30 +98,32 @@ const hearsAnAnswerIsLost = Story.perform(
   ),
 );
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe.each(bothWays)("the core's setting turned $turned while messages wait", (way) => {
   const { turned, before, after } = way;
 
-  it.effect("#0 every message reaches the Bot once, the owner's in the order written", () =>
-    whileItRuns(`waits-${turned}`, before, (turns) => [
-      ownerWorks,
-      ownerWrites(POSTER),
-      joinsUnread(poster),
-      messagesBot(other, bot, "TWO", QUEUE, false),
-      later,
-      Story.when(Thread.queue(bot, MENU)),
-      turns(after),
-      done,
-      reaches(poster),
-      reaches(/And the menu/),
-      reaches(/TWO/),
-      crashes,
-      Story.advance("1 hour"),
-      assertAllRead(DEPLOY, POSTER, MENU),
-    ]),
+  it.effect(
+    "c596b6fa5e3 every message reaches the Bot once, the owner's in the order written",
+    () =>
+      whileItRuns(`waits-${turned}`, before, (turns) => [
+        ownerWorks,
+        ownerWrites(POSTER),
+        joinsUnread(poster),
+        messagesBot(other, bot, "TWO", QUEUE, false),
+        later,
+        Story.when(Thread.queue(bot, MENU)),
+        turns(after),
+        done,
+        reaches(poster),
+        reaches(/And the menu/),
+        reaches(/TWO/),
+        crashes,
+        Story.advance("1 hour"),
+        assertAllRead(DEPLOY, POSTER, MENU),
+      ]),
   );
 
-  it.effect("#0 at a usage limit they run once it resets", () =>
+  it.effect("c596b6fa5e3 at a usage limit they run once it resets", () =>
     whileItRuns(`limit-${turned}`, before, (turns) => [
       ownerWorks,
       Story.when(Thread.queue(bot, POSTER)),
@@ -143,7 +145,7 @@ describe.each(bothWays)("the core's setting turned $turned while messages wait",
     ]),
   );
 
-  it.effect("#0 the owner's Stop holds over it and a restart until their next word", () =>
+  it.effect("c596b6fa5e3 the owner's Stop holds over it and a restart until their next word", () =>
     whileItRuns(`stop-${turned}`, before, (turns) => [
       ownerWorks,
       ownerWrites(POSTER),
@@ -168,9 +170,9 @@ describe.each(bothWays)("the core's setting turned $turned while messages wait",
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("the core's setting turned off", () => {
-  it.effect("#0 a worker's end that waits is told again after a turn that failed", () =>
+  it.effect("c596b6fa5e3 a worker's end that waits is told again after a turn that failed", () =>
     whileItRuns("news-waits", true, (turns) => [
       ownerWorks,
       linkedTurnEnds(bot, "ONE", Thread.ref("worker-one"), { outcome: "failed" }),
@@ -188,19 +190,21 @@ describe("the core's setting turned off", () => {
   it.effect.each([
     { ends: "completes", steps: done },
     { ends: "is cut by a restart", steps: crashes },
-  ])("#0 a notice reaches the Bot when the turn it joined unread $ends", ({ ends, steps }) =>
-    whileItRuns(`notice-${ends}`, true, (turns) => [
-      ownerWorks,
-      hearsAnAnswerIsLost,
-      joinsUnread(lostAnswer),
-      turns(false),
-      steps,
-      reaches(lostAnswer),
-      assertWaits(),
-    ]),
+  ])(
+    "c596b6fa5e3 a notice reaches the Bot when the turn it joined unread $ends",
+    ({ ends, steps }) =>
+      whileItRuns(`notice-${ends}`, true, (turns) => [
+        ownerWorks,
+        hearsAnAnswerIsLost,
+        joinsUnread(lostAnswer),
+        turns(false),
+        steps,
+        reaches(lostAnswer),
+        assertWaits(),
+      ]),
   );
 
-  it.effect("#0 what the core was to look at again goes on without it", () =>
+  it.effect("c596b6fa5e3 what the core was to look at again goes on without it", () =>
     whileItRuns("look-again", true, (turns) => [
       ownerWorks,
       Story.when(Thread.queue(bot, MENU)),
@@ -215,14 +219,15 @@ describe("the core's setting turned off", () => {
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("a message whose turn ended before it opened, and that nobody put back in line", () => {
-  it.effect("#0 reaches the Bot once the core decides and the server starts", () =>
-    whileItRuns("never-put-back", false, (turns) => [
+  it.effect("c596b6fa5e3 reaches the Bot when the server starts, however long it was down", () =>
+    whileItRuns("never-put-back", true, (turns) => [
       ownerWrites(POSTER),
       Story.call(Provider.startTurn, { threadId: bot, text: poster }),
+      turns(false),
       Story.fail(Provider.startTurn, Provider.startError("connection refused")),
-      Story.advance("1 minute"),
+      Story.advance("2 days"),
       turns(true),
       crashes,
       reaches(poster),

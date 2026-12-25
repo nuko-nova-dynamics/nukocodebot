@@ -34,16 +34,16 @@ const MENU = "And the menu?";
 const poster = /And the poster/;
 const menu = /And the menu/;
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe.each([
   { from: "the web", writes: ownerWrites },
   { from: "a phone", writes: phoneWrites },
 ])("what the owner writes from $from", ({ from, writes }) => {
-  it.effect("#0 starts an idle Bot", () =>
+  it.effect("c596b6fa5e3 starts an idle Bot", () =>
     ownerStory(`idle ${from}`, {}, writes(POSTER), starts(poster), done, assertAllRead(POSTER)),
   );
 
-  it.effect("#0 joins a turn that was opening, once it runs", () =>
+  it.effect("c596b6fa5e3 joins a turn that was opening, once it runs", () =>
     story(
       `opening ${from}`,
       {},
@@ -59,7 +59,7 @@ describe.each([
     ),
   );
 
-  it.effect("#0 joins a running turn", () =>
+  it.effect("c596b6fa5e3 joins a running turn", () =>
     story(
       `running ${from}`,
       {},
@@ -71,7 +71,7 @@ describe.each([
     ),
   );
 
-  it.effect("#0 is the next turn when the agent is done and the turn is closing", () =>
+  it.effect("c596b6fa5e3 is the next turn when the agent is done and the turn is closing", () =>
     story(
       `closing ${from}`,
       {},
@@ -85,7 +85,7 @@ describe.each([
     ),
   );
 
-  it.effect("#0 runs after a turn that the owner is stopping", () =>
+  it.effect("c596b6fa5e3 runs after a turn that the owner is stopping", () =>
     ownerStory(
       `stopping ${from}`,
       {},
@@ -99,7 +99,7 @@ describe.each([
     ),
   );
 
-  it.effect("#0 waits for the turn that a restart cut, and joins it", () =>
+  it.effect("c596b6fa5e3 waits for the turn that a restart cut, and joins it", () =>
     ownerStory(
       `resuming ${from}`,
       {},
@@ -124,7 +124,7 @@ describe.each([
     ),
   );
 
-  it.effect("#0 runs after a compaction", () =>
+  it.effect("c596b6fa5e3 runs after a compaction", () =>
     ownerStory(
       `compacting ${from}`,
       {},
@@ -144,9 +144,9 @@ describe.each([
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("two messages of the owner in a row", () => {
-  it.effect("#0 both join a turn that was opening, in their order", () =>
+  it.effect("c596b6fa5e3 both join a turn that was opening, in their order", () =>
     ownerStory(
       "both-join",
       {},
@@ -163,7 +163,7 @@ describe("two messages of the owner in a row", () => {
     ),
   );
 
-  it.effect("#0 keep their order when the agent refused the first one", () =>
+  it.effect("c596b6fa5e3 keep their order when the agent refused the first one", () =>
     ownerStory(
       "first-refused",
       { openEnded: true },
@@ -180,7 +180,7 @@ describe("two messages of the owner in a row", () => {
     ),
   );
 
-  it.effect("#0 keep their order when the first one asks for another model", () =>
+  it.effect("c596b6fa5e3 keep their order when the first one asks for another model", () =>
     ownerStory(
       "first-other-model",
       { openEnded: true },
@@ -199,12 +199,12 @@ describe("two messages of the owner in a row", () => {
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe.each([
   { tool: "t3_bot_message", sends: messagesBot(other, bot, "TWO", SEND_NOW, false) },
   { tool: "t3_thread_send", sends: threadSend("TWO", SEND_NOW) },
 ])("an agent's message sent now with $tool", ({ tool, sends }) => {
-  it.effect("#0 does not go before the owner's waiting one", () =>
+  it.effect("c596b6fa5e3 does not go before the owner's waiting one", () =>
     story(
       tool,
       {},
@@ -220,19 +220,21 @@ describe.each([
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("an agent's 'stop and send'", () => {
-  it.effect.each([0, 21])("#0 joins a turn the owner waits on, with %s in line", (waiting) =>
-    story(
-      `agent-restart-${waiting}`,
-      { openEnded: waiting > 0 },
-      ownerWorks,
-      Array.from({ length: waiting }, (_, index) =>
-        messagesBot(other, bot, `QUEUED ${index}`, QUEUE, false),
+  it.effect.each([0, 21])(
+    "c596b6fa5e3 joins a turn the owner waits on, with %s in line",
+    (waiting) =>
+      story(
+        `agent-restart-${waiting}`,
+        { openEnded: waiting > 0 },
+        ownerWorks,
+        Array.from({ length: waiting }, (_, index) =>
+          messagesBot(other, bot, `QUEUED ${index}`, QUEUE, false),
+        ),
+        threadSend("Do this instead", "restart"),
+        joins(/Do this instead/),
+        waiting > 0 ? [] : [done, assertAllRead(DEPLOY)],
       ),
-      threadSend("Do this instead", "restart"),
-      joins(/Do this instead/),
-      waiting > 0 ? [] : [done, assertAllRead(DEPLOY)],
-    ),
   );
 });

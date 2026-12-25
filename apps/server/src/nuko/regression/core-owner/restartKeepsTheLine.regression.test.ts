@@ -36,12 +36,12 @@ const isOpening = (text: RegExp) => Story.call(Provider.startTurn, { threadId: b
 const workerEnd = /worker-1 completed/;
 const launched = [ownerWrites(DEPLOY), starts(/Check the deploy/), answers(bot, "Launched.")];
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe.each([
   { what: "a worker's end", text: workerEnd, sends: linkedTurnEnds(bot, "worker-1") },
   { what: "a workflow's end", text: /audit/, sends: workflowEnds(bot, "Launched.", "audit") },
 ])("$what, whose turn was opening when the server restarted", ({ what, text, sends }) => {
-  it.effect("#0 reaches the Bot", () =>
+  it.effect("c596b6fa5e3 reaches the Bot", () =>
     ownerStory(
       what,
       {},
@@ -55,9 +55,9 @@ describe.each([
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("a message whose turn was opening when the server restarted", () => {
-  it.effect("#0 the end of a worker reaches the Bot after a planned update", () =>
+  it.effect("c596b6fa5e3 the end of a worker reaches the Bot after a planned update", () =>
     ownerStory(
       "planned-update",
       {},
@@ -70,7 +70,7 @@ describe("a message whose turn was opening when the server restarted", () => {
     ),
   );
 
-  it.effect("#0 the owner's reaches the Bot", () =>
+  it.effect("c596b6fa5e3 the owner's reaches the Bot", () =>
     ownerStory(
       "owners",
       {},
@@ -83,7 +83,7 @@ describe("a message whose turn was opening when the server restarted", () => {
     ),
   );
 
-  it.effect("#0 another Bot's answer reaches the Bot that asked", () =>
+  it.effect("c596b6fa5e3 another Bot's answer reaches the Bot that asked", () =>
     story(
       "answer",
       {},
@@ -100,33 +100,35 @@ describe("a message whose turn was opening when the server restarted", () => {
     ),
   );
 
-  it.effect("#0 the owner's stays in line after four restarts, and the chat says so once", () =>
-    ownerStory(
-      "four-restarts",
-      {},
-      ownerWrites(POSTER),
-      isOpening(poster),
-      crashes,
-      isOpening(poster),
-      crashes,
-      isOpening(poster),
-      crashes,
-      Story.advance("1 hour"),
-      assertWaits(POSTER),
-      assertToldInChat(1),
-      crashes,
-      assertWaits(POSTER),
-      assertToldInChat(1),
-      ownerWrites("Are you there?"),
-      starts(poster),
-      joins(/Are you there/),
-      done,
-      assertAllRead(POSTER, "Are you there?"),
-    ),
+  it.effect(
+    "c596b6fa5e3 the owner's stays in line after four restarts, and the chat says so once",
+    () =>
+      ownerStory(
+        "four-restarts",
+        {},
+        ownerWrites(POSTER),
+        isOpening(poster),
+        crashes,
+        isOpening(poster),
+        crashes,
+        isOpening(poster),
+        crashes,
+        Story.advance("1 hour"),
+        assertWaits(POSTER),
+        assertToldInChat(1),
+        crashes,
+        assertWaits(POSTER),
+        assertToldInChat(1),
+        ownerWrites("Are you there?"),
+        starts(poster),
+        joins(/Are you there/),
+        done,
+        assertAllRead(POSTER, "Are you there?"),
+      ),
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe.each([
   { agent: "with read receipts", receipts: true, handedOver: joinsUnread(poster) },
   {
@@ -135,7 +137,7 @@ describe.each([
     handedOver: [Story.call(Provider.steerTurn, { threadId: bot, text: poster })],
   },
 ])("what the owner wrote to an agent $agent", ({ agent, receipts, handedOver }) => {
-  it.effect("#0 reaches it when a restart cut the turn it was joining", () =>
+  it.effect("c596b6fa5e3 reaches it when a restart cut the turn it was joining", () =>
     ownerStory(
       agent,
       { provider: { reportsSteerAcceptance: receipts } },
@@ -149,9 +151,9 @@ describe.each([
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("what the owner wrote into a turn that a restart cut", () => {
-  it.effect("#0 reaches the Bot when another Bot had started that turn", () =>
+  it.effect("c596b6fa5e3 reaches the Bot when another Bot had started that turn", () =>
     story(
       "others-turn",
       {},
@@ -165,7 +167,7 @@ describe("what the owner wrote into a turn that a restart cut", () => {
     ),
   );
 
-  it.effect("#0 reaches the Bot when it was to replace that turn", () =>
+  it.effect("c596b6fa5e3 reaches the Bot when it was to replace that turn", () =>
     ownerStory(
       "correction",
       {},
@@ -178,7 +180,7 @@ describe("what the owner wrote into a turn that a restart cut", () => {
     ),
   );
 
-  it.effect("#0 reaches the Bot once when a second restart cuts the resumed turn", () =>
+  it.effect("c596b6fa5e3 reaches the Bot once when a second restart cuts the resumed turn", () =>
     ownerStory(
       "second-restart",
       {},
@@ -195,7 +197,7 @@ describe("what the owner wrote into a turn that a restart cut", () => {
     ),
   );
 
-  it.effect("#0 is not sent again when it was answered before the restart", () =>
+  it.effect("c596b6fa5e3 is not sent again when it was answered before the restart", () =>
     ownerStory("answered", {}, ownerWorks, done, crashes, assertAllRead(DEPLOY)),
   );
 });

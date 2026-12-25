@@ -26,19 +26,21 @@ const runsWhenResumed = [
   Story.emit(Provider.turnCompleted(thread)),
 ];
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("a thread that is not a Bot keeps its own rules", () => {
-  it.effect("#0 a failed turn holds an unread message until someone resumes the queue", () =>
-    story("ordinary-fails")(
-      ...Story.runningTurn(thread, "Build the page"),
-      ...joinsUnread,
-      Story.emit(Provider.turnFailed(thread, { message: "Timed out" })),
-      ...runsWhenResumed,
-      assertWaitsOn(thread),
-    ),
+  it.effect(
+    "c596b6fa5e3 a failed turn holds an unread message until someone resumes the queue",
+    () =>
+      story("ordinary-fails")(
+        ...Story.runningTurn(thread, "Build the page"),
+        ...joinsUnread,
+        Story.emit(Provider.turnFailed(thread, { message: "Timed out" })),
+        ...runsWhenResumed,
+        assertWaitsOn(thread),
+      ),
   );
 
-  it.effect("#0 a restart holds an unread message until the resumed turn is over", () =>
+  it.effect("c596b6fa5e3 a restart holds an unread message until the resumed turn is over", () =>
     story("ordinary-restart")(
       ...Story.runningTurn(thread, "Build the page"),
       ...joinsUnread,
@@ -51,7 +53,7 @@ describe("a thread that is not a Bot keeps its own rules", () => {
     ),
   );
 
-  it.effect("#0 Stop drops an unread message and says so", () =>
+  it.effect("c596b6fa5e3 Stop drops an unread message and says so", () =>
     story("ordinary-stop")(
       ...Story.runningTurn(thread, "Build the page"),
       ...joinsUnread,

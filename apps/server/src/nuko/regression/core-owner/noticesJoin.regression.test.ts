@@ -95,7 +95,7 @@ const launchedThreadEnds = [
   later,
 ];
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe.each([
   {
     what: "that an answer was not delivered",
@@ -108,7 +108,7 @@ describe.each([
     text: /The thread you launched/,
   },
 ])("the server's notice $what", ({ what, notice, text }) => {
-  it.effect("#0 joins the owner's turn once it runs", () =>
+  it.effect("c596b6fa5e3 joins the owner's turn once it runs", () =>
     ownerStory(
       `${what} alone`,
       { openEnded: true },
@@ -120,7 +120,7 @@ describe.each([
     ),
   );
 
-  it.effect("#0 joins a running turn that holds the owner's card answer", () =>
+  it.effect("c596b6fa5e3 joins a running turn that holds the owner's card answer", () =>
     ownerStory(
       `${what} after a card`,
       { openEnded: true },
@@ -136,7 +136,7 @@ describe.each([
     ),
   );
 
-  it.effect("#0 joins right after a card answer that waited with it", () =>
+  it.effect("c596b6fa5e3 joins right after a card answer that waited with it", () =>
     ownerStory(
       `${what} behind a card`,
       { openEnded: true },
@@ -153,9 +153,9 @@ describe.each([
   );
 });
 
-// Regression for #0
+// Regression for c596b6fa5e3
 describe("an agent's message and a turn that holds the owner's card answer", () => {
-  it.effect("#0 waits when the card answer opened the turn", () =>
+  it.effect("c596b6fa5e3 waits when the card answer opened the turn", () =>
     story(
       "card-opens",
       {},
@@ -169,7 +169,7 @@ describe("an agent's message and a turn that holds the owner's card answer", () 
     ),
   );
 
-  it.effect("#0 waits when the card answer joined the turn as it began", () =>
+  it.effect("c596b6fa5e3 waits when the card answer joined the turn as it began", () =>
     story(
       "card-joins",
       {},
