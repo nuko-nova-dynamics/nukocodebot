@@ -35,6 +35,7 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { nukoCardAfterLaunch } from "../../../nuko/jobStatus/launchCard.ts"; // nuko:
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -67,8 +68,14 @@ const handlers = {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       const nukoBoxed = yield* nukoBoxDelegate(scope, input); // nuko: target.box, or the instabox switch
-      if (nukoBoxed !== undefined) return nukoBoxed; // nuko:
-      return yield* service.delegateTask(scope, input);
+      if (nukoBoxed !== undefined)
+        return { ...nukoBoxed, ...(yield* nukoCardAfterLaunch(input, null)) }; // nuko:
+      const task = yield* service.delegateTask(scope, input);
+      // nuko:
+      const worker =
+        task.remoteChild ??
+        (task.childThreadId === null ? null : { environmentId: "", threadId: task.childThreadId });
+      return { ...task, ...(yield* nukoCardAfterLaunch(input, worker)) };
     }),
   ),
   task_status: McpToolAccess.actsAsCaller(({ taskId }) =>

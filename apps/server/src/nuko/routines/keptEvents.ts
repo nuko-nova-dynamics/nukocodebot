@@ -3,11 +3,13 @@ import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttac
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { neverStarted } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { CREDENTIAL_NAME } from "../../scheduledTasks/webhookTemplate.ts";
+import { NUKO_WITHHELD_NAME } from "../../scheduledTasks/webhookTemplate.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { contentHash, webhookDataIn } from "./checklist.ts";
@@ -39,9 +41,7 @@ const EVENT_NAME_MAX_CHARS = 300;
 const EVENT_QUERY_MAX_CHARS = 100;
 const usesCredential = (template: string) =>
   [...template.matchAll(/\{\{([^{}]*)\}\}/gu)].some(([, expression = ""]) =>
-    expression
-      .split(".")
-      .some((name) => CREDENTIAL_NAME.test(name.trim()) || /pass|pwd|cookie/iu.test(name)),
+    expression.split(".").some((name) => NUKO_WITHHELD_NAME.test(name.trim())),
   );
 const EVENTS_KEPT_PER_ROUTINE = 200;
 const EVENTS_TEXT_MAX_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2;
@@ -131,6 +131,20 @@ export const takeWaitingEvents = Effect.fn("RoutineKeptEvents.take")(function* (
   `;
 });
 
+const decodeHeaders = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
+const headersNamedIn = (template: string, headersJson: string | null) => {
+  const names = [...template.matchAll(/\{\{\s*headers\.([^{}]*)\}\}/gu)].map(([, name = ""]) =>
+    name.trim().toLowerCase(),
+  );
+  const headers = Option.getOrElse(
+    decodeHeaders(headersJson),
+    (): Readonly<Record<string, string>> => ({}),
+  );
+  return [...new Set(names)].sort().map((name) => `${name}: ${headers[name] ?? ""}`);
+};
+
 export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function* (
   sql: SqlClient.SqlClient,
   run: { readonly id: string; readonly taskId: ScheduledTaskId; readonly startedAt: string },
@@ -142,6 +156,7 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
     readonly body: string | null;
     readonly body_bytes: number | null;
     readonly body_truncated: number | null;
+    readonly headers_json: string | null;
     readonly prompt: string | null;
     readonly template: string | null;
   }>`
@@ -153,7 +168,7 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
       UNION ALL SELECT ${run.id}, ${run.startedAt}, NULL WHERE NOT EXISTS (SELECT 1 FROM kept)
     )
     SELECT event.occurrence_id, event.received_at, log.query, log.body, log.body_bytes,
-      log.body_truncated, COALESCE(event.text, log.rendered_prompt) AS prompt,
+      log.body_truncated, log.headers_json, COALESCE(event.text, log.rendered_prompt) AS prompt,
       (SELECT prompt FROM scheduled_tasks WHERE task_id = ${run.taskId}) AS template
     FROM event LEFT JOIN scheduled_task_webhook_deliveries log
       ON log.task_id = ${run.taskId}
@@ -163,7 +178,10 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
   const content = events.map((event) =>
     event.body === null || event.body_truncated === 1
       ? event.occurrence_id
-      : `${event.query}\n${event.body_bytes}\n${event.body}`,
+      : [
+          `${event.query}\n${event.body_bytes}\n${event.body}`,
+          ...headersNamedIn(event.template ?? "", event.headers_json),
+        ].join("\n"),
   );
   const named = events.slice(0, EVENTS_NAMED_IN_A_WAKE).map((event) => {
     const chosen = webhookDataIn(usesCredential(event.template ?? "") ? "" : (event.prompt ?? ""))
