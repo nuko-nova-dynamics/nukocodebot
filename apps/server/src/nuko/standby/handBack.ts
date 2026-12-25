@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { StandbyError } from "@t3tools/contracts/nuko/standby";
@@ -124,7 +125,7 @@ export const readHandBackHistory = Effect.fn("Standby.readHandBackHistory")(func
       )
       SELECT h.seq,h.record_json FROM sized JOIN nuko_standby_hand_backs AS h USING(seq)
       WHERE sized.preceding<${remaining} ORDER BY h.seq DESC
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
     if (!rows.length) break;
     for (const row of rows) {
       before = row.seq;
@@ -143,7 +144,7 @@ export const readHandBackHistory = Effect.fn("Standby.readHandBackHistory")(func
 
 const historyRowsAfter = (sql: SqlClient.SqlClient, bot: ThreadId, through: number) =>
   sql<{ seq: number; quoted: string }>`SELECT seq,quoted FROM nuko_standby_history_parts
-    WHERE bot=${bot} AND seq>${through} ORDER BY seq LIMIT 64`;
+    WHERE bot=${bot} AND seq>${through} ORDER BY seq LIMIT 64`.pipe(NodeSqliteClient.readOnly);
 
 function fitHistory(
   rows: readonly { seq: number; quoted: string }[],
@@ -183,7 +184,9 @@ export const readHandBackPrompt = Effect.fn("Standby.readHandBackPrompt")(
     if (version === undefined) return undefined;
     const [last] = yield* sql<{
       through: number;
-    }>`SELECT through FROM nuko_standby_received_context WHERE bot=${bot}`;
+    }>`SELECT through FROM nuko_standby_received_context WHERE bot=${bot}`.pipe(
+      NodeSqliteClient.readOnly,
+    );
     const through = last?.through ?? 0;
     const rows = yield* historyRowsAfter(sql, bot, through);
     if (!rows.length) {

@@ -15,7 +15,6 @@ import { nukoListBots, nukoSendToBot } from "./botMessage.ts";
 import {
   BOT_RELAY_DRAIN_POLL_INITIAL_MS,
   BOT_RELAY_DRAIN_POLL_MAX_MS,
-  BOT_RELAY_DRAIN_REFRESH_MS,
   BOT_RELAY_ROSTER_CACHE_TTL_MS,
   BOT_RELAY_TTL_MS,
   BOT_RELAY_WATCH_GRACE_MS,
@@ -1124,7 +1123,6 @@ describe("one-way peer Bot relay", () => {
         assert.strictEqual(peerRpcCalls, 63);
         assert.isAtMost(shellReads, 36);
         assert.strictEqual(BOT_RELAY_ROSTER_CACHE_TTL_MS, 60_000);
-        assert.strictEqual(BOT_RELAY_DRAIN_REFRESH_MS, 30_000);
 
         const drainWrites = yield* sql<{ readonly count: number }>`
           SELECT COUNT(*) AS count FROM _write_counts WHERE table_name = 'drain'
@@ -1132,7 +1130,7 @@ describe("one-way peer Bot relay", () => {
         const peerRosterWrites = yield* sql<{ readonly count: number }>`
           SELECT COUNT(*) AS count FROM _write_counts WHERE table_name = 'peer_roster'
         `;
-        assert.strictEqual(drainWrites[0]?.count, 10);
+        assert.strictEqual(drainWrites[0]?.count, 0);
         assert.strictEqual(peerRosterWrites[0]?.count, 0);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

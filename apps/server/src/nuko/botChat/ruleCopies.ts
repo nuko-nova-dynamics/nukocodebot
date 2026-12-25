@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -234,7 +235,7 @@ export const makeRuleCopies = <E>(options: {
     const copies = yield* sql<Pick<SaveRow, "save_id" | "text">>`
       SELECT save_id, text FROM nuko_memory_saves
       WHERE rule_proposal_id IS NOT NULL AND status != 'removed'
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
     const store = activeConstitutionStore();
     for (const copy of copies) {
       if (!copy.text.split("\n").some((rule) => store.isTombstonedRule(rule))) continue;

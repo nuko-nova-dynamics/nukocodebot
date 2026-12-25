@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -291,10 +292,14 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
 });
 
 export const listRoutineOwners = (sql: SqlClient.SqlClient) =>
-  sql<RoutineRow>`SELECT * FROM nuko_routines`.pipe(Effect.map((rows) => rows.map(fromRow)));
+  sql<RoutineRow>`SELECT * FROM nuko_routines`.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map(fromRow)),
+  );
 
 export const findRoutineOwner = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
   sql<RoutineRow>`SELECT * FROM nuko_routines WHERE task_id = ${taskId}`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => (rows[0] === undefined ? null : fromRow(rows[0]))),
   );
 
@@ -658,11 +663,13 @@ const pruneOccurrences = (
 
 export const findOccurrence = (sql: SqlClient.SqlClient, occurrenceId: string) =>
   sql<OccurrenceRow>`SELECT * FROM nuko_routine_runs WHERE occurrence_id = ${occurrenceId}`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => (rows[0] === undefined ? null : occurrenceFromRow(rows[0]))),
   );
 
 export const findOccurrenceByThread = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
   sql<OccurrenceRow>`SELECT * FROM nuko_routine_runs WHERE thread_id = ${threadId}`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => (rows[0] === undefined ? null : occurrenceFromRow(rows[0]))),
   );
 
@@ -671,13 +678,19 @@ export const activeOccurrences = (sql: SqlClient.SqlClient, taskId: ScheduledTas
     SELECT * FROM nuko_routine_runs
     WHERE task_id = ${taskId} AND state IN ('launching', 'running')
     ORDER BY started_at DESC
-  `.pipe(Effect.map((rows) => rows.map(occurrenceFromRow)));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map(occurrenceFromRow)),
+  );
 
 export const lastStartedAt = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
   sql<{ started_at: string | null }>`
     SELECT MAX(started_at) AS started_at FROM nuko_routine_runs
     WHERE task_id = ${taskId} AND ${startedWorker(sql)}
-  `.pipe(Effect.map((rows) => rows[0]?.started_at ?? null));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows[0]?.started_at ?? null),
+  );
 
 /**
  * Whether the run that started just before `occurrence` failed. A run whose result is not
@@ -699,7 +712,10 @@ export const unfinishedOccurrences = (sql: SqlClient.SqlClient) =>
     SELECT * FROM nuko_routine_runs
     WHERE state IN ('launching', 'running') OR wake_state = 'pending'
     ORDER BY started_at ASC
-  `.pipe(Effect.map((rows) => rows.map(occurrenceFromRow)));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map(occurrenceFromRow)),
+  );
 
 export const updateOccurrenceChecklistParts = (
   sql: SqlClient.SqlClient,
@@ -1268,7 +1284,7 @@ export const occurrenceSummaries = Effect.fn("RoutineStore.occurrenceSummaries")
       SELECT task_id, thread_id FROM nuko_routine_runs WHERE state IN ('launching', 'running')
     `;
   return { skips, active };
-});
+}, NodeSqliteClient.readOnly);
 
 const RUN_TEXT_MAX_CHARS = 1_000;
 
@@ -1484,6 +1500,7 @@ export const isRoutineRunThread = (sql: SqlClient.SqlClient, threadId: string) =
   sql<{
     one: number;
   }>`SELECT 1 AS one FROM nuko_routine_runs WHERE thread_id = ${threadId} LIMIT 1`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows.length > 0),
   );
 
@@ -1530,6 +1547,7 @@ export const readAwayState = (sql: SqlClient.SqlClient, fallbackIso: string) =>
     readonly away_paused_at: string | null;
     readonly welcome_back_pending: number;
   }>`SELECT last_user_activity_at, away_paused_at, welcome_back_pending FROM nuko_away_state WHERE id = 1`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows): AwayStateRow => {
       const row = rows[0];
       if (row === undefined) {

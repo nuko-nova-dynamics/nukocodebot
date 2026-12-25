@@ -1,5 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for deterministic APNs collapse IDs.
 import * as NodeCrypto from "node:crypto";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   CommandId,
   type EnvironmentId,
@@ -345,7 +346,7 @@ const selectPendingThreadDeliveries = (sql: SqlClient.SqlClient, nowMs: number) 
     WHERE thread_delivered_at IS NULL AND next_retry_at <= ${nowMs}
     ORDER BY occurred_at ASC
     LIMIT 64
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 const selectPendingPushDeliveries = (sql: SqlClient.SqlClient, nowMs: number) =>
   sql<NukoUserDeliveryRow>`
@@ -368,7 +369,7 @@ const selectPendingPushDeliveries = (sql: SqlClient.SqlClient, nowMs: number) =>
       AND next_retry_at <= ${nowMs}
     ORDER BY occurred_at ASC
     LIMIT 64
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 const markThreadDelivered = (
   sql: SqlClient.SqlClient,
@@ -461,6 +462,7 @@ export const hasOutboxDeliveryForMessage = (
       AND occurred_at = ${occurredAt}
     LIMIT 1
   `.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows.length > 0),
     Effect.orElseSucceed(() => false),
   );
@@ -477,6 +479,7 @@ export const hasAllOutboxSendDeliveries = (
     FROM nuko_user_delivery_outbox
     WHERE delivery_id IN ${sql.in(deliveryIds)}
   `.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => (rows[0]?.count ?? 0) >= deliveryIds.length),
     Effect.orElseSucceed(() => false),
   );
@@ -493,6 +496,7 @@ export const hasOutboxDeliveryForQuestion = (
     WHERE delivery_id = ${questionDeliveryId(threadId, questionId)}
     LIMIT 1
   `.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows.length > 0),
     Effect.orElseSucceed(() => false),
   );
