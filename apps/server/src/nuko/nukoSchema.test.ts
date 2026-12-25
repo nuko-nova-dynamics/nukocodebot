@@ -1,8 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
@@ -10,8 +13,9 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
-import { withoutLegacyNukoMigrations } from "./nukoSchema.ts";
+import { nukoSchemaIsCurrent, withoutLegacyNukoMigrations } from "./nukoSchema.ts";
 
 const history = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -36,6 +40,23 @@ const objects = Effect.gen(function* () {
 });
 
 describe("Nuko schema", () => {
+  it.effect("gives a database with the rest of the schema the index on the owner's messages", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const names = sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master ORDER BY name
+      `.pipe(Effect.map((rows) => rows.map(({ name }) => name)));
+      yield* runMigrations();
+      const complete = yield* names;
+      yield* sql`DROP INDEX nuko_owner_messages_idx`;
+      assert.isFalse(yield* nukoSchemaIsCurrent());
+      yield* runMigrations();
+      assert.isTrue(yield* nukoSchemaIsCurrent());
+      assert.include(yield* names, "nuko_owner_messages_idx");
+      assert.deepStrictEqual(yield* names, complete);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("upgrades a database that recorded Nuko's legacy migrations 127 and 128", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -148,6 +169,7 @@ describe("Nuko schema", () => {
       // As after a startup that died between migration 131 and Nuko's indexes.
       yield* sql`DROP INDEX nuko_projection_threads_parent_idx`;
       yield* sql`DROP INDEX nuko_projection_threads_group_idx`;
+      yield* sql`DROP INDEX nuko_projection_threads_bots_idx`;
       const messages: Array<string> = [];
       const logger = Logger.make((options) => {
         messages.push(String(options.message));
@@ -164,7 +186,11 @@ describe("Nuko schema", () => {
       `;
       assert.deepStrictEqual(
         indexes.map((row) => row.name),
-        ["nuko_projection_threads_group_idx", "nuko_projection_threads_parent_idx"],
+        [
+          "nuko_projection_threads_bots_idx",
+          "nuko_projection_threads_group_idx",
+          "nuko_projection_threads_parent_idx",
+        ],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -219,6 +245,111 @@ describe("Nuko schema", () => {
       assert.ok(Exit.isFailure(yield* Effect.exit(runMigrations())));
       assert.deepStrictEqual(yield* history, before);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("indexes live bots without breaking malformed thread payloads", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      const baseRow = {
+        project_id: "proj-1",
+        default_provider: "codex",
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+      };
+      const rows = [
+        {
+          ...baseRow,
+          thread_id: "worker-1",
+          title: "Worker",
+          created_at: "2026-12-01T00:00:00.000Z",
+          updated_at: "2026-12-01T00:00:00.000Z",
+          deleted_at: null,
+          archived_at: null,
+          payload_json: "{}",
+        },
+        {
+          ...baseRow,
+          thread_id: "bot-second",
+          title: "Second",
+          created_at: "2026-12-03T00:00:00.000Z",
+          updated_at: "2026-12-03T00:00:00.000Z",
+          deleted_at: null,
+          archived_at: null,
+          payload_json: '{"botConfig":{"enabled":true}}',
+        },
+        {
+          ...baseRow,
+          thread_id: "bot-first",
+          title: "First",
+          created_at: "2026-12-02T00:00:00.000Z",
+          updated_at: "2026-12-02T00:00:00.000Z",
+          deleted_at: null,
+          archived_at: null,
+          payload_json: '{"botConfig":{"enabled":true}}',
+        },
+        {
+          ...baseRow,
+          thread_id: "bot-standby",
+          title: "Standby",
+          created_at: "2026-12-01T12:00:00.000Z",
+          updated_at: "2026-12-01T12:00:00.000Z",
+          deleted_at: null,
+          archived_at: null,
+          payload_json: '{"botConfig":{"enabled":true,"standbyOf":"bot-first"}}',
+        },
+        {
+          ...baseRow,
+          thread_id: "bot-archived",
+          title: "Archived",
+          created_at: "2026-12-01T13:00:00.000Z",
+          updated_at: "2026-12-01T13:00:00.000Z",
+          deleted_at: null,
+          archived_at: "2026-12-05T00:00:00.000Z",
+          payload_json: '{"botConfig":{"enabled":true}}',
+        },
+        {
+          ...baseRow,
+          thread_id: "corrupt-thread",
+          title: "Corrupt",
+          created_at: "2026-12-01T14:00:00.000Z",
+          updated_at: "2026-12-01T14:00:00.000Z",
+          deleted_at: null,
+          archived_at: null,
+          payload_json: "{not-json",
+        },
+      ];
+      for (const row of rows) {
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert(row)}`;
+      }
+      const plan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        SELECT thread_id AS "threadId", title
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND archived_at IS NULL
+          AND json_valid(payload_json)
+          AND json_extract(payload_json, '$.botConfig') IS NOT NULL
+          AND json_extract(payload_json, '$.botConfig.standbyOf') IS NULL
+        ORDER BY created_at ASC
+      `;
+      assert.isTrue(plan.some((row) => row.detail.includes("nuko_projection_threads_bots_idx")));
+      assert.isFalse(plan.some((row) => row.detail.includes("USE TEMP B-TREE FOR ORDER BY")));
+
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const bots = yield* projections.listBots();
+      assert.deepStrictEqual(bots, [
+        { threadId: ThreadId.make("bot-first"), title: "First" },
+        { threadId: ThreadId.make("bot-second"), title: "Second" },
+      ]);
+    }).pipe(
+      Effect.provide(
+        ProjectionStore.layer.pipe(
+          Layer.provide(NodeCrypto.layerDigest),
+          Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+        ),
+      ),
+    ),
   );
 
   it("releases only Nuko's legacy rows for the service preflight", () => {

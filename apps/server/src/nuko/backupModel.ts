@@ -418,6 +418,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       type: "queue.resume",
       commandId: CommandId.make(`nuko-backup-resume:${runId}`),
       threadId,
+      nukoBy: "server",
     });
   });
 

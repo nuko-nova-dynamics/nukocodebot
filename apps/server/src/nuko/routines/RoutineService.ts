@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { nukoAnswerCountsNext } from "../answersOwnTurn.ts";
 import { nukoHadSafetyStop } from "../safetyStop.ts";
 import { makePostToOwner } from "../botChat/postToOwner.ts";
@@ -494,6 +495,7 @@ const make = Effect.gen(function* () {
     const owners = yield* listRoutineOwners(sql).pipe(Effect.mapError(readFailed));
     const { skips, active } = yield* occurrenceSummaries(sql).pipe(Effect.mapError(readFailed));
     const runsByTask = yield* recentOccurrences(sql, ROUTINE_RECENT_RUNS).pipe(
+      NodeSqliteClient.readOnly,
       Effect.mapError(readFailed),
     );
     const nowIso = DateTime.formatIso(yield* DateTime.now);
@@ -1282,7 +1284,7 @@ const make = Effect.gen(function* () {
       WHERE o.thread_id = ${threadId} AND o.state IN ('launching', 'running')
         AND o.memory_tools = 1 AND r.memory_tools = 1 AND o.message_id IS NOT NULL
       LIMIT 1
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
       if (row === undefined) return;
       const active = (yield* threads.getThreadShell(threadId))?.activeRunId;
       if (!active) return;
@@ -2700,7 +2702,7 @@ const make = Effect.gen(function* () {
           SELECT MAX(started_at) AS started_at FROM nuko_routine_runs
           WHERE task_id = ${taskId} AND state = 'abandoned'
             AND failure_sig IS NOT NULL AND started_at > ${failedSince}
-        `;
+        `.pipe(NodeSqliteClient.readOnly);
       if (latestFailure?.started_at != null) {
         const retryAt = Date.parse(latestFailure.started_at) + WAITING_EVENT_FAILED_LAUNCH_RETRY_MS;
         if (Number.isFinite(retryAt) && retryAt >= nowMs) {

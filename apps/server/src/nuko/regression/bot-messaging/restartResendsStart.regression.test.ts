@@ -24,7 +24,7 @@ const crashesWhileStarting = (text: RegExp): ReadonlyArray<Steps> => [isStarting
 const updatesWhileStarting = (text: RegExp): ReadonlyArray<Steps> => [
   isStarting(text),
   Story.reconcile("shutdown", { abortInFlightCalls: true }),
-  ...crashesWhileStarting(text),
+  ...crashes,
 ];
 const reachesOnce = (text: RegExp): ReadonlyArray<Steps> => [
   ...Story.turnStarts(bot, text),
@@ -65,7 +65,7 @@ describe("what a Bot was about to read when the server restarted", () => {
   );
 
   it.effect(
-    "469b07436d the owner's correction reaches the turn it stopped, which then goes on",
+    "469b07436d the owner's correction reaches the Bot in the turn after the one it stopped",
     () =>
       story("correction")(
         ...createsBots(bot),
@@ -77,7 +77,7 @@ describe("what a Bot was about to read when the server restarted", () => {
         Story.projection(bot, ({ runs, providerTurns }) => {
           assert.deepEqual(
             runs.map(({ status }) => status),
-            ["completed"],
+            ["cancelled", "completed"],
           );
           assert.notInclude(
             providerTurns.map(({ status }) => status),

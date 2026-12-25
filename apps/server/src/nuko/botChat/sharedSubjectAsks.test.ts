@@ -1396,7 +1396,7 @@ it.effect(
 
       resetCounts();
       yield* looks.followLinkedShared;
-      assert.strictEqual(counts.linksCalls, 1);
+      assert.strictEqual(counts.linksCalls, 0);
       assert.strictEqual(counts.offerCalls, 0);
 
       yield* looks.answer({
@@ -1439,7 +1439,7 @@ it.effect(
 
       resetCounts();
       yield* looks.followLinkedShared;
-      assert.strictEqual(counts.linksCalls, 1);
+      assert.strictEqual(counts.linksCalls, 0);
       assert.strictEqual(counts.offerCalls, 0);
     }).pipe(Effect.scoped),
 );

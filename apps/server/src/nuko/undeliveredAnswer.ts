@@ -5,6 +5,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -16,6 +17,7 @@ import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadMan
 import { makeNukoQuietNotices } from "./wakeNews.ts";
 import type { NukoLinkedBotReply } from "./botChat/linkedReply.ts";
 import { NukoBotReplyNotDeliveredError, nukoDeliverBotReply } from "./botChat/replyToSender.ts";
+import { nukoBotReplyEffect } from "./botChat/unfinishedTurn.ts";
 import { nukoErrorReason } from "./errorReason.ts";
 import { ownerWords } from "./owner.ts";
 
@@ -138,7 +140,7 @@ export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(funct
         SELECT 1 FROM orchestration_v2_projection_messages AS notice
         WHERE notice.message_id = ${NOTICE} || json_extract(effect.payload_json, '$.runId')
       )
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   for (const { effect_id, thread_id, run_id, completed_at, last_error } of failed) {
     const botThreadId = ThreadId.make(thread_id);
     const runId = RunId.make(run_id);
@@ -152,10 +154,22 @@ export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(funct
       );
       continue;
     }
+    const run = { runId, threadId: botThreadId };
     const sent = yield* Effect.exit(
       nukoDeliverBotReply(threads, botThreadId, runId, {
         late: true,
         quiet: makeNukoQuietNotices(sql),
+        look: {
+          isFirst: effect_id === nukoBotReplyEffect(run).id,
+          due: DateTime.makeUnsafe(completed_at),
+          at: (when) =>
+            sql`
+              UPDATE orchestration_v2_effect_outbox
+              SET effect_id = ${nukoBotReplyEffect(run, when).id}, status = 'pending', attempt_count = 0, available_at = ${DateTime.formatIso(when)},
+                completed_at = NULL, last_error = NULL
+              WHERE effect_id = ${effect_id} AND status = 'failed'
+            `.pipe(Effect.orDie, Effect.asVoid),
+        },
       }),
     );
     if (sent._tag === "Success") {

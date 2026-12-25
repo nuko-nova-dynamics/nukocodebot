@@ -1,7 +1,18 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Standalone maintenance tooling.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { commandError, commandLog, git, gitFetch, json, refspec, run } from "./maintenance.ts";
+import {
+  atomicJson,
+  commandError,
+  commandLog,
+  git,
+  gitFetch,
+  json,
+  recordFailure,
+  refspec,
+  run,
+} from "./maintenance.ts";
 import { ancestor } from "./merge.ts";
 
 export const firstAccepted = {
@@ -9,6 +20,7 @@ export const firstAccepted = {
 };
 export type UpstreamTips = typeof firstAccepted;
 export type Acceptance = { commit: string; upstream: UpstreamTips; night?: string };
+export type Tested = { readonly on: string; readonly run?: string };
 const nightPattern = /^\d{4}-\d{2}-\d{2}$/;
 
 export function nightAlreadyAccepted(options: {
@@ -97,6 +109,7 @@ export async function publishCatchUp(options: {
   /** How many moves of main this catch-up already merged. */
   moves: number;
   maxMoves: number;
+  tested?: () => Tested | undefined;
   beforePush: () => void;
   absorb: (
     main: string,
@@ -157,6 +170,7 @@ export async function publishCatchUp(options: {
       upstreamMain,
       acceptance,
       options.night,
+      options.tested?.(),
     );
     const args = [
       "push",
@@ -185,11 +199,17 @@ function acceptanceCommit(
   upstreamMain: string,
   acceptance: string | undefined,
   night: string,
+  tested: Tested | undefined,
 ) {
   if (!nightPattern.test(night)) throw new Error("The acceptance night must be YYYY-MM-DD.");
   const tree = git(cwd, "rev-parse", `${commit}^{tree}`);
   // Installed update timers still require `bots`. Both keys identify the same main tip.
-  const record = { commit, upstream: { main: upstreamMain, bots: upstreamMain }, night };
+  const record = {
+    commit,
+    upstream: { main: upstreamMain, bots: upstreamMain },
+    night,
+    ...(tested === undefined ? {} : { tested }),
+  };
   const accepted = git(
     cwd,
     "commit-tree",
@@ -210,8 +230,9 @@ export function publishAcceptance(
   upstreamMain: string,
   acceptance: string | undefined,
   night: string,
+  tested?: Tested,
 ) {
-  const { accepted } = acceptanceCommit(cwd, commit, upstreamMain, acceptance, night);
+  const { accepted } = acceptanceCommit(cwd, commit, upstreamMain, acceptance, night, tested);
   const args = [
     "push",
     "--no-follow-tags",
@@ -289,13 +310,17 @@ type Contexts = ReadonlyArray<{
   readonly createdAt?: string;
 }>;
 
-export function checkState(contexts: Contexts, required: string): CheckState {
+function latest(contexts: Contexts, name: string) {
   const runs = contexts
-    .filter((entry) => (entry.name ?? entry.context) === required)
+    .filter((entry) => (entry.name ?? entry.context) === name)
     .toSorted((a, b) =>
       (a.startedAt ?? a.createdAt ?? "").localeCompare(b.startedAt ?? b.createdAt ?? ""),
     );
-  const outcome = runs.at(-1)?.conclusion ?? runs.at(-1)?.state;
+  return runs.at(-1)?.conclusion ?? runs.at(-1)?.state;
+}
+
+export function checkState(contexts: Contexts, required: string): CheckState {
+  const outcome = latest(contexts, required);
   if (outcome === "SUCCESS") return "passed";
   return outcome === undefined || outcome === "PENDING" || outcome === "EXPECTED"
     ? "waiting"
@@ -311,7 +336,7 @@ export function readChecks(repo: string, commits: ReadonlyArray<string>) {
   const query = `query{repository(owner:"${owner}",name:"${name}"){${commits
     .map((sha, index) => `c${index}:object(oid:"${sha}"){${fields}}`)
     .join(" ")}}}`;
-  const answer = run(repo, "gh", ["api", "graphql", "-f", `query=${query}`]);
+  const answer = run(repo, "gh", ["api", "graphql", "-f", `query=${query}`], process.env, 30_000);
   if (answer.status !== 0) throw commandError(repo, "gh", ["api", "graphql"], answer);
   const { repository } = (
     JSON.parse(answer.stdout) as {
@@ -328,6 +353,63 @@ export function readChecks(repo: string, commits: ReadonlyArray<string>) {
   );
 }
 
+const requiredChecks = (repo: string) =>
+  (
+    JSON.parse(git(repo, "show", "origin/main:.github/nuko-merge.json")) as {
+      requiredStatuses?: unknown;
+    }
+  ).requiredStatuses;
+
+const redConclusions = ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"];
+
+export function reportRedCatchUp(
+  root: string,
+  repo: string,
+  { at, logPath }: { at: string; logPath: string },
+  read = readChecks,
+) {
+  type Published = { commit: string; night: string; upstream: { main: string } };
+  const folder = NodePath.join(root, "catch-up");
+  const accepted = NodePath.join(folder, "accepted.json");
+  const file = NodePath.join(folder, "github-results.json");
+  if (!NodeFS.existsSync(accepted)) return;
+  const published = json<Published>(accepted);
+  const saved = NodeFS.existsSync(file)
+    ? json<{ last: string; open: Published[] }>(file)
+    : { last: "", open: [] };
+  const open = saved.last === published.commit ? saved.open : [...saved.open, published].slice(-5);
+  if (open.length === 0) return;
+  const save = (left: Published[]) => atomicJson(file, { last: published.commit, open: left });
+  save(open);
+  const required = requiredChecks(repo);
+  if (!Array.isArray(required)) return;
+  const results = read(
+    repo,
+    open.map(({ commit }) => commit),
+  );
+  const waiting = open.filter(({ commit, night, upstream }, index) => {
+    const checks = results[index] ?? [];
+    const states = required.map((name) => checkState(checks, String(name)));
+    if (states.includes("waiting")) return true;
+    if (!states.includes("failed")) return false;
+    const names = new Set(checks.flatMap((entry) => entry.name ?? entry.context ?? []));
+    const red = [...names].filter((name) => redConclusions.includes(latest(checks, name) ?? ""));
+    recordFailure(root, "github-checks", {
+      id: NodeCrypto.randomUUID(),
+      night,
+      at,
+      status: "failed",
+      step: null,
+      reason: red.join(", "),
+      logPath,
+      commit,
+      upstream: { main: upstream.main },
+    });
+    return false;
+  });
+  save(waiting);
+}
+
 export function newestPassed(repo: string, installed: string | undefined, read = readChecks) {
   const list = (...args: Array<string>) =>
     git(repo, "rev-list", ...args, installed ? `${installed}..origin/main` : "origin/main")
@@ -341,11 +423,7 @@ export function newestPassed(repo: string, installed: string | undefined, read =
   let required: unknown;
   let checks: ReadonlyArray<Contexts>;
   try {
-    required = (
-      JSON.parse(git(repo, "show", "origin/main:.github/nuko-merge.json")) as {
-        requiredStatuses?: unknown;
-      }
-    ).requiredStatuses;
+    required = requiredChecks(repo);
     checks = read(repo, commits);
   } catch {
     return { reason: "GitHub's check results could not be read, so this waits for the next run." };

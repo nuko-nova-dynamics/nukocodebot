@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -21,6 +22,8 @@ import { nukoContinues } from "./sharedTurn.ts";
 
 const LATER_RUNS = 100;
 export const BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE = { minutes: 2 };
+const WORKER_WAITS_AT_MOST = Duration.hours(24);
+const SECOND_LOOKS = { minimum: Duration.minutes(2), maximum: Duration.hours(1) };
 
 export const nukoBotReplyEffect = (
   run: { readonly runId: RunId; readonly threadId: ThreadId },
@@ -168,4 +171,32 @@ export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
   return run.status === "cancelled" && run.startedAt !== null
     ? "its turn was cut off"
     : "its turn was stopped";
+});
+
+export const nukoWorkerIsToldBy = (turn: OrchestrationV2Run) =>
+  DateTime.addDuration(turn.completedAt ?? turn.requestedAt, WORKER_WAITS_AT_MOST);
+
+export const nukoLookWhenWorkIsOver = Effect.fn("Nuko.lookWhenWorkIsOver")(function* (
+  look: ReturnType<typeof nukoLookAgain> | undefined,
+  run: OrchestrationV2Run,
+  atTheLatest: DateTime.Utc,
+) {
+  if (look === undefined) return;
+  const now = yield* DateTime.now;
+  const since = DateTime.distance(run.completedAt ?? now, now);
+  const next = DateTime.addDuration(now, Duration.clamp(since, SECOND_LOOKS));
+  yield* look.at(DateTime.min(next, atTheLatest));
+});
+
+export const nukoTurnsAfter = Effect.fn("Nuko.turnsAfter")(function* (
+  threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
+  turn: Pick<OrchestrationV2Run, "threadId" | "ordinal">,
+) {
+  for (let latestRunLimit = 1; ;) {
+    const { runs } = yield* threads.getThreadRecords(turn.threadId, ["runs"], { latestRunLimit });
+    const turnsSince = Math.max(...runs.map(({ ordinal }) => ordinal), 0) - turn.ordinal;
+    const hasUnreadTurns = turnsSince > latestRunLimit;
+    if (!hasUnreadTurns) return runs.filter(({ ordinal }) => ordinal > turn.ordinal);
+    latestRunLimit = turnsSince;
+  }
 });

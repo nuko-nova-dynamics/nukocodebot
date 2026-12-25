@@ -30,8 +30,47 @@ const EVERY_DAY = {
   burst: 0.7,
 };
 const WITH_STOPS = { ...EVERY_DAY, ownerStop: 1.5, botStop: 2.5, openRestart: 1.2 };
+const WORKERS = {
+  owner: 3,
+  routine: 0.8,
+  ask: 1,
+  finish: 7,
+  delegate: 2,
+  hire: 2.5,
+  waitForAll: 2,
+  jobTells: 1.5,
+  jobEnds: 6,
+  jobAgain: 2,
+  turnFails: 1.2,
+  slowStart: 1,
+  bgLaunch: 1.5,
+  bgReportBusy: 2,
+  restart: 1,
+  advance: 2.5,
+  cardAsk: 0.5,
+  cardAnswer: 0.5,
+};
+const LINKED = {
+  ...WORKERS,
+  linkedHire: 3.5,
+  linkedEnds: 6,
+  linkedAgain: 2.5,
+  linkedAway: 1.2,
+};
 
-export type StepKind = keyof typeof WITH_STOPS;
+const APPROVALS = { ...WORKERS, approvalNeeded: 7, approvalAnswer: 9 };
+
+export type StepKind = keyof typeof WITH_STOPS | keyof typeof LINKED | keyof typeof APPROVALS;
+
+/** Each kind has its own steps, so a new kind leaves the days of the others as they were. */
+export const DAYS = {
+  normal: EVERY_DAY,
+  stops: WITH_STOPS,
+  workers: WORKERS,
+  linked: LINKED,
+  approvals: APPROVALS,
+} satisfies Record<string, Partial<Record<StepKind, number>>>;
+export type DayKind = keyof typeof DAYS;
 
 const STEPS_PER_DAY = 32;
 
@@ -45,11 +84,9 @@ const seededRandom = (seed: number) => {
   };
 };
 
-export const planOf = (seed: number, withStops: boolean): ReadonlyArray<DayStep> => {
+export const planOf = (seed: number, days: DayKind): ReadonlyArray<DayStep> => {
   const random = seededRandom(seed * 7919 + 13);
-  const weights = Object.entries(withStops ? WITH_STOPS : EVERY_DAY) as ReadonlyArray<
-    [StepKind, number]
-  >;
+  const weights = Object.entries(DAYS[days]) as ReadonlyArray<[StepKind, number]>;
   const total = weights.reduce((sum, [, weight]) => sum + weight, 0);
   return Array.from({ length: STEPS_PER_DAY }, () => {
     let left = random() * total;

@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -53,10 +54,11 @@ const neverReachedAWorker = (sql: SqlClient.SqlClient) => sql`(
   )
 )`;
 
-const waitingEvents = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) => sql<KeptEvent>`
+const waitingEvents = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
+  sql<KeptEvent>`
   SELECT * FROM nuko_routine_kept_events WHERE task_id = ${taskId} AND ${neverReachedAWorker(sql)}
   ORDER BY received_at, rowid
-`;
+`.pipe(NodeSqliteClient.readOnly);
 
 export const keepEvent = Effect.fn("RoutineKeptEvents.keep")(function* (
   sql: SqlClient.SqlClient,
@@ -210,7 +212,7 @@ export const takenEventsText = Effect.fn("RoutineKeptEvents.text")(function* (
 ) {
   const events = yield* sql<KeptEvent>`
     SELECT * FROM nuko_routine_kept_events WHERE run_id = ${runId} ORDER BY received_at, rowid
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   if (events.length <= 1) return events[0]?.text ?? null;
   return [
     `[${events.length} events, from Nuko]`,
@@ -232,7 +234,10 @@ export const forgetHandledEvents = (sql: SqlClient.SqlClient) => sql`
 export const routinesWithWaitingEvents = (sql: SqlClient.SqlClient) =>
   sql<{ task_id: ScheduledTaskId }>`
     SELECT DISTINCT task_id FROM nuko_routine_kept_events WHERE ${neverReachedAWorker(sql)}
-  `.pipe(Effect.map((rows) => rows.map((row) => row.task_id)));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map((row) => row.task_id)),
+  );
 
 export const stillRunning = Effect.fn("RoutineKeptEvents.stillRunning")(function* (
   threads: Pick<
@@ -302,6 +307,6 @@ export const waitingEventsMayRun = Effect.fn("RoutineKeptEvents.mayRun")(functio
   const failed = yield* sql`
     SELECT 1 FROM nuko_routine_runs WHERE task_id = ${owner.taskId} AND state = 'abandoned'
       AND failure_sig IS NOT NULL AND started_at > ${since}
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   return failed.length === 0;
 });

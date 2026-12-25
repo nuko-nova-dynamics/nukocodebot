@@ -1,4 +1,5 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotTextWithoutContent } from "@t3tools/contracts/bots";
 import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
   type OrchestrationV2ConversationMessage,
@@ -26,24 +27,24 @@ import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadMan
 import { isServerPreCompactionFlushMessage } from "./botCompaction.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "./botChat/replyToSender.ts";
-import { nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
+import { nukoContinues, nukoIsSameTurn, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
 import { ownerWords, renderOwnerText } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
-import { nukoIsOwnersNextMessage, nukoIsOwnersOwnStop } from "./ownerRunsNext.ts";
+import {
+  NUKO_AGENT_FORCE_STOP_REASON,
+  NUKO_FORCE_STOP_REASON,
+  nukoIsOwnersNextMessage,
+  nukoIsOwnersOwnStop,
+} from "./ownerRunsNext.ts";
 import { nukoCameWithTheStart } from "./readWithTheStart.ts";
 
 type Threads = Pick<ThreadManagementServiceShape, "getThreadShell" | "getThreadRecords">;
 type Message = OrchestrationV2ConversationMessage;
 
-const CLAUDE_CODE_FILLER_AFTER_A_CUT = /^no response requested\.?$/iu;
-
 const MEMORY_IS_SAVED = /^flushed\.?$/iu;
 
 const isAnswer = (text: string | undefined) =>
-  text !== undefined &&
-  text.trim() !== "" &&
-  !CLAUDE_CODE_FILLER_AFTER_A_CUT.test(text.trim()) &&
-  !MEMORY_IS_SAVED.test(text.trim());
+  text !== undefined && !isBotTextWithoutContent(text) && !MEMORY_IS_SAVED.test(text.trim());
 
 const reachedOwner = (item: OrchestrationV2TurnItem) =>
   item.type === "dynamic_tool" &&
@@ -120,6 +121,42 @@ const joinedItsTurn = (
 
 const RESUME_PROMPT = "message:restart-continuation:";
 
+const startedBefore = (run: OrchestrationV2Run, next: OrchestrationV2Run) => {
+  if (run.startedAt === null || next.startedAt === null) return false;
+  const gap = DateTime.toEpochMillis(next.startedAt) - DateTime.toEpochMillis(run.startedAt);
+  return gap > 0 || (gap === 0 && run.ordinal < next.ordinal);
+};
+
+const withWhatTheOwnerReplaced = Effect.fn("Nuko.withWhatTheOwnerReplaced")(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  turnRunIds: ReadonlyArray<RunId>,
+) {
+  const runIds = [...turnRunIds];
+  for (;;) {
+    const first = runs.find(({ id }) => id === runIds.at(-1));
+    if (first?.nukoInLine !== true) return runIds;
+    const replaced = runs
+      .filter((run) => !runIds.includes(run.id) && startedBefore(run, first))
+      .toSorted((left, right) => (startedBefore(left, right) ? -1 : 1))
+      .at(-1);
+    if (replaced?.status !== "interrupted") return runIds;
+    const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemRunIds: [replaced.id],
+    });
+    const forTheNextMessage = turnItems.some(
+      (item) =>
+        item.type === "run_interrupt_request" &&
+        item.status !== "cancelled" &&
+        nukoIsOwnersNextMessage(item),
+    );
+    if (!forTheNextMessage) return runIds;
+    runIds.push(...nukoTurnRunIds(runs, replaced));
+  }
+});
+
 const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
   threads: Pick<Threads, "getThreadRecords">,
   threadId: ThreadId,
@@ -127,7 +164,12 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
   last: OrchestrationV2Run,
   whose: "the owner's" | "everyone's",
 ) {
-  const runIds = nukoTurnRunIds(runs, last).toReversed();
+  const turnRunIds = nukoTurnRunIds(runs, last);
+  const runIds = (
+    whose === "everyone's"
+      ? yield* withWhatTheOwnerReplaced(threads, threadId, runs, turnRunIds)
+      : turnRunIds
+  ).toReversed();
   const turn = runIds.flatMap((id) => runs.find((run) => run.id === id) ?? []);
   const records = yield* threads.getThreadRecords(
     threadId,
@@ -281,7 +323,7 @@ export const nukoOwedAfterRestart = Effect.fn("Nuko.owedAfterRestart")(function*
   return `${savedMemory ? savedMemoryNote : ""}${openMessagesNote(open)}`;
 });
 
-const SIGNAL = "nuko-owner-unanswered";
+export const NUKO_UNANSWERED_SIGNAL = "nuko-owner-unanswered";
 
 const anotherAgentStopped = (
   threads: Pick<Threads, "getThreadRecords">,
@@ -291,19 +333,138 @@ const anotherAgentStopped = (
   threads
     .getThreadRecords(threadId, ["turnItems"], {
       turnItemRunIds: [runId],
-      turnItemTypes: ["run_interrupt_request"],
-      turnItemStatuses: ["completed"],
+      turnItemTypes: ["run_interrupt_request", "run_interrupt_result"],
     })
     .pipe(
-      Effect.map(({ turnItems }) =>
-        turnItems.some(
-          (item) =>
-            item.type === "run_interrupt_request" &&
-            !nukoIsOwnersOwnStop(item) &&
-            !nukoIsOwnersNextMessage(item),
-        ),
-      ),
+      Effect.map(({ turnItems }) => {
+        const asked = turnItems.flatMap((item) =>
+          item.type === "run_interrupt_request" && item.status === "completed" ? [item] : [],
+        );
+        const wasForcedBy = (reason: string) =>
+          turnItems.some((item) => item.type === "run_interrupt_result" && item.message === reason);
+        if (wasForcedBy(NUKO_FORCE_STOP_REASON)) return false;
+        return asked.length === 0
+          ? wasForcedBy(NUKO_AGENT_FORCE_STOP_REASON)
+          : asked.some((item) => !nukoIsOwnersOwnStop(item) && !nukoIsOwnersNextMessage(item));
+      }),
     );
+
+const LATEST_RUNS = 100;
+
+export const nukoRunsOfTurn = Effect.fnUntraced(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const latest = yield* threads.getThreadRecords(threadId, ["runs"], {
+    latestRunLimit: LATEST_RUNS,
+  });
+  let run = latest.runs.find(({ id }) => id === runId);
+  if (run === undefined) return yield* threads.getThreadRecords(threadId, ["runs"], {});
+  const runs = [...latest.runs];
+  for (let earlierId = nukoContinues(run); earlierId !== undefined;) {
+    let earlier = runs.find(({ id }) => id === earlierId);
+    if (earlier === undefined) {
+      const older = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [earlierId] });
+      earlier = older.runs.find(({ id }) => id === earlierId);
+      if (earlier === undefined) break;
+      runs.unshift(earlier);
+    }
+    if (earlier.ordinal >= run.ordinal || !nukoIsSameTurn(earlier, run)) break;
+    run = earlier;
+    earlierId = nukoContinues(run);
+  }
+  return { ...latest, runs };
+});
+
+export const nukoWasCutShort = ({ status }: Pick<OrchestrationV2Run, "status">) =>
+  status === "interrupted" || status === "cancelled";
+
+export const nukoRunsThatTookTheirMessage = Effect.fnUntraced(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  attemptRunIds: ReadonlyArray<RunId>,
+) {
+  if (attemptRunIds.length === 0) return new Set<RunId>();
+  const { attempts } = yield* threads.getThreadRecords(threadId, ["attempts"], { attemptRunIds });
+  const sinceItWasReplaced = attempts.filter(
+    ({ runId, attemptOrdinal }) =>
+      !attempts.some(
+        (later) =>
+          later.runId === runId &&
+          later.reason === "steering_restart" &&
+          later.attemptOrdinal > attemptOrdinal,
+      ),
+  );
+  const { providerTurns } = yield* threads.getThreadRecords(threadId, ["providerTurns"], {
+    providerTurnAttemptIds: sinceItWasReplaced.map(({ id }) => id),
+  });
+  const took = new Set(
+    providerTurns.flatMap(({ status, promptDropped, runAttemptId }) =>
+      status === "pending" || promptDropped === true ? [] : [runAttemptId],
+    ),
+  );
+  return new Set(sinceItWasReplaced.flatMap(({ id, runId }) => (took.has(id) ? [runId] : [])));
+});
+
+const COMES_BACK_AT_MOST = 3;
+
+export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgentsStop")(function* (
+  threads: Threads,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const bot = yield* threads.getThreadShell(threadId);
+  if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return [];
+  if (!(yield* anotherAgentStopped(threads, threadId, runId))) return [];
+  const { runs } = yield* nukoRunsOfTurn(threads, threadId, runId);
+  const run = runs.find(({ id }) => id === runId);
+  if (run === undefined || !nukoWasCutShort(run)) return [];
+  if (runs.some((later) => nukoContinues(later) === runId)) return [];
+  const { ofOwner: open } = yield* nukoOpenMessages(threads, threadId, runs, run, "the owner's");
+  if (open.length === 0) return [];
+  const openedBy = (message: Message) =>
+    runs.find(({ id, userMessageId }) => id === message.runId && userMessageId === message.id);
+  const took = yield* nukoRunsThatTookTheirMessage(
+    threads,
+    threadId,
+    open.flatMap((message) => openedBy(message)?.id ?? []),
+  );
+  const ofOwner = open.flatMap((message) => {
+    const opened = openedBy(message);
+    const neverReachedTheAgent = opened !== undefined && !took.has(opened.id);
+    if (neverReachedTheAgent) return [message];
+    const { nukoCutsByAgents = 0 } = message;
+    return nukoCutsByAgents < COMES_BACK_AT_MOST
+      ? [{ ...message, nukoCutsByAgents: nukoCutsByAgents + 1 }]
+      : [];
+  });
+  const byItem = new Map(
+    ofOwner.map((message) => [IdAllocator.derive.userTurnItem({ messageId: message.id }), message]),
+  );
+  const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+    turnItemRunIds: [...new Set(ofOwner.flatMap((message) => message.runId ?? []))],
+    turnItemTypes: ["user_message"],
+  });
+  return turnItems.flatMap((item) => {
+    const message = byItem.get(item.id);
+    if (item.type !== "user_message" || message === undefined) return [];
+    const unread = { inputIntent: "steer", status: "pending", completedAt: null } as const;
+    return [{ message, item: { ...item, ...unread } }];
+  });
+});
+
+export const nukoOpenOwnerMessages = Effect.fn("Nuko.openOwnerMessages")(function* (
+  threads: Threads,
+  threadId: ThreadId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  last: OrchestrationV2Run,
+) {
+  const { ofOwner } = yield* nukoOpenMessages(threads, threadId, runs, last, "the owner's");
+  if (ofOwner.length === 0 || !nukoWasCutShort(last)) return ofOwner;
+  const comeBack = yield* nukoUnansweredByAnAgentsStop(threads, threadId, last.id);
+  return ofOwner.filter(({ id }) => !comeBack.some(({ message }) => message.id === id));
+});
 
 export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")(function* (
   threads: Threads,
@@ -319,7 +480,7 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
   if (run === undefined) return;
   const wasNeverCut = run.status === "completed" && nukoContinues(run) === undefined;
   if (wasNeverCut) return;
-  const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"], {});
+  const { thread, runs } = yield* nukoRunsOfTurn(threads, threadId, runId);
   if (runs.some((later) => nukoContinues(later) === runId)) return;
   const turnIds = new Set(nukoTurnRunIds(runs, run));
   const resumed = runs.some(
@@ -353,7 +514,7 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
         payload: {
-          id: IdAllocator.derive.runSignalTurnItem({ runId, signal: SIGNAL }),
+          id: IdAllocator.derive.runSignalTurnItem({ runId, signal: NUKO_UNANSWERED_SIGNAL }),
           threadId,
           runId,
           nodeId: null,

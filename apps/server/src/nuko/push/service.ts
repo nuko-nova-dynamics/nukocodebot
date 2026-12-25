@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { AuthClientSession } from "@t3tools/contracts/auth";
 import type { AuthSessionId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { nukoIsBot } from "@t3tools/contracts/nuko";
@@ -199,6 +200,7 @@ const readOutboxPushDeadlineState = (
     FROM nuko_user_delivery_outbox
     WHERE thread_delivered_at IS NULL OR push_delivered_at IS NULL
   `.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => {
       const row = rows[0];
       return {
@@ -257,7 +259,7 @@ const readNextPruneDeadlineMs = Effect.fnUntraced(function* (
     parseDeadlineMs(confirmedRow?.confirmedUpdatedAt, OUTBOX_CONFIRMED_RETENTION_MS + 1),
     registrationDeadlineMs,
   ]);
-});
+}, NodeSqliteClient.readOnly);
 
 export const runNukoPushOutboxScheduler = Effect.fn("NukoPush.runOutboxScheduler")(
   function* (deps: {
