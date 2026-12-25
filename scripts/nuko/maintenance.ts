@@ -1075,13 +1075,13 @@ export function endCatchUpLease(
   writeCatchUpLease(root, cycle, action, now);
 }
 
-export function assertCatchUpLeaseIdle(root: string) {
+export function catchUpLeaseHolder(root: string) {
   const file = catchUpLeaseFile(root);
   let lease: CatchUpLease;
   try {
     lease = json<CatchUpLease>(file);
   } catch {
-    return;
+    return undefined;
   }
   if (typeof lease.pid === "number" && typeof lease.start === "string") {
     let alive = true;
@@ -1090,10 +1090,16 @@ export function assertCatchUpLeaseIdle(root: string) {
     } catch (error) {
       alive = (error as NodeJS.ErrnoException).code === "EPERM";
     }
-    if (alive && processStart(lease.pid) === lease.start)
-      throw new Skip("The catch-up agent is still working in the prepared worktree.");
+    if (alive && processStart(lease.pid) === lease.start) return lease;
   }
   NodeFS.rmSync(file, { force: true });
+  return undefined;
+}
+
+export function assertCatchUpLeaseIdle(root: string) {
+  const holder = catchUpLeaseHolder(root);
+  if (holder && holder.action !== "fallback")
+    throw new Skip("The catch-up agent is still working in the prepared worktree.");
 }
 
 export function assertIdle(

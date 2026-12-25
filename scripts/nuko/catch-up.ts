@@ -26,6 +26,7 @@ import {
   assertRemote,
   atomicJson,
   beginCatchUpLease,
+  catchUpLeaseHolder,
   buildHosts,
   catchUpCycle,
   easternNight,
@@ -230,12 +231,7 @@ function reportNightWithoutPlace(skipped: Result) {
   const needs = github
     ? nobodyCould(github.refused, `the last run could not read ${github.url}: ${skipped.reason}`)
     : earlier && `${earlier} The last run could not try again: ${skipped.reason}`;
-  if (!needs) return;
-  try {
-    assertCatchUpLeaseIdle(root);
-  } catch {
-    return;
-  }
+  if (!needs || catchUpLeaseHolder(root)) return;
   const tried = NodeFS.existsSync(triesFile)
     ? json<{ cycle: string; tries: number }>(triesFile)
     : undefined;
@@ -1205,7 +1201,9 @@ await job(
       );
     }
     const agentWork = !dryRun && ["prepare", "verify", "review", "publish"].includes(action);
-    const stopLeaseRenewal = agentWork ? beginCatchUpLease(root, cycle, action) : undefined;
+    const isByHand = action === "fallback" && !dryRun && !values.scheduled;
+    const holdsLease = agentWork || isByHand;
+    const stopLeaseRenewal = holdsLease ? beginCatchUpLease(root, cycle, action) : undefined;
     try {
       if (action === "prepare") {
         await prepare();
@@ -1278,7 +1276,6 @@ await job(
       const noTimerRunLeft =
         (tried?.cycle === cycle && tried.last === true) || afterLastTimerStart();
       const isNightsAgent = agentWork && threadId !== undefined;
-      const isByHand = action === "fallback" && !dryRun && !values.scheduled;
       if (error instanceof Skip && unplaced && noTimerRunLeft && (isNightsAgent || isByHand))
         throw giveUp(new Error(), unplaced);
       if (agentWork && terminal && !(error instanceof Skip) && noTimerRunLeft) result.gaveUp = true;
@@ -1287,7 +1284,7 @@ await job(
       throw giveUp(error, known ? error.message : "See the last recorded step.");
     } finally {
       stopLeaseRenewal?.();
-      if (agentWork) endCatchUpLease(root, cycle, action, clearLease);
+      if (holdsLease) endCatchUpLease(root, cycle, action, clearLease || isByHand);
     }
   },
   {

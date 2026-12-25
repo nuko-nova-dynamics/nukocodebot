@@ -154,7 +154,11 @@ export function stopOnGitHub(cwd, asked) {
   log("stop " + asked.commit);
   return run(cwd, "git", ["push", "-q", "origin", ":" + asked.ref]).status === 0;
 }
-export const waitOnGitHub = async () => (log("wait"), readOnGitHub());
+export const waitOnGitHub = async () => {
+  log("wait");
+  while (FS.existsSync(${JSON.stringify(at("github-wait"))})) await new Promise((done) => setTimeout(done, 50));
+  return readOnGitHub();
+};
 `,
   );
   write(
@@ -782,6 +786,27 @@ NodeTest.test(
     NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
     NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: GitHub says undecided/);
     NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+  },
+);
+
+NodeTest.test(
+  "a 7:00 AM run reports nothing while a start by hand waits for GitHub",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.moveClockTo(7);
+    write(box.at("github-wait"), "");
+    const byHand = box.byHand();
+    while (!box.githubCalls().includes("wait")) await new Promise((done) => setTimeout(done, 50));
+    const { log } = await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
+    NodeAssert.match(log, /^skipped: Another maintenance job/m);
+    NodeAssert.notEqual(box.last().gaveUp, true);
+    NodeAssert.equal(NodeFS.existsSync(box.at("maintenance-failures")), false);
+    box.onlyGitHub("passed");
+    NodeFS.rmSync(box.at("github-wait"));
+    await byHand;
+    NodeAssert.equal(json(NodePath.join(box.folder, "prepared.json")).verdict.passed, true);
   },
 );
 
