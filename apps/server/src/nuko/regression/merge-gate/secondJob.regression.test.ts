@@ -212,15 +212,21 @@ describe("a worker's second job", () => {
         yield* opens(4);
         assert.deepStrictEqual(yield* branches, ["release/2.0"]);
         assert.deepStrictEqual(carried(checkout), ["release/2.0"]);
+        for (const [sentAt, worker, expected] of [
+          [pm(3, 30), "worker-late", []],
+          [pm(4, 30), "worker-now", ["release/2.0"]],
+        ] as const) {
+          yield* world.says("bot", harbor, `turn-${worker}`, "Found one.", sentAt, {
+            senderThreadId: checkout,
+          });
+          yield* world.messages(ThreadId.make(worker), "Fix the finding", pm(4, 40));
+          yield* world.endTurn;
+          assert.deepStrictEqual(carried(ThreadId.make(worker)), expected, worker);
+        }
         yield* settles;
         yield* job(world, 5, "owner");
         assert.deepStrictEqual(yield* branches, ["release/2.0"]);
         assert.deepStrictEqual(carried(checkout), []);
-        yield* world.says("bot", harbor, "turn-6", "Found one.", pm(6), {
-          senderThreadId: checkout,
-        });
-        yield* world.messages(menu, "Fix the finding", pm(6, 1));
-        assert.deepStrictEqual(carried(menu), []);
       }),
     ),
   );

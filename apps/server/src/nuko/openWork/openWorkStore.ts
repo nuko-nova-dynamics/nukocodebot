@@ -41,6 +41,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["origin_since", "TEXT"],
   ["job_by_owner", "INTEGER"],
   ["job_grant_json", "TEXT"],
+  ["job_since", "TEXT"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -553,6 +554,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           THEN ${input.at} ELSE origin_since END,
         job_by_owner = ${input.jobByOwner ?? null},
         job_grant_json = ${input.jobGrantJson ?? null},
+        job_since = CASE WHEN ${input.startsJob === true ? 1 : 0} = 1 THEN ${input.at} ELSE job_since END,
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
         came_from_json = CASE WHEN ${bumpGeneration} = 1 THEN ${input.cameFromJson ?? null} ELSE came_from_json END,
