@@ -550,21 +550,21 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       }
     );
   }
-  if (bundleGrant?.kind === "owner" || openWorkGrant?.kind === "owner") {
+  if (openWorkGrant?.kind === "unrequested") {
+    return input.callerIsChief ? { kind: "chief" } : openWorkGrant;
+  }
+  const approval = openWorkGrant?.kind === "owner" ? openWorkGrant : bundleGrant;
+  if (approval?.kind === "owner") {
     const turnMatchesPr =
       activeDerived !== undefined &&
       ownerTurnMatchesPullRequest(activeDerived.ownerText, input.pullRequestUrl);
     const branches = [
       ...new Set([
-        ...(bundleGrant?.kind === "owner" ? (bundleGrant.allowedBaseBranches ?? []) : []),
-        ...(openWorkGrant?.kind === "owner" ? (openWorkGrant.allowedBaseBranches ?? []) : []),
+        ...(approval?.kind === "owner" ? (approval.allowedBaseBranches ?? []) : []),
         ...(turnMatchesPr ? activeDerived.grant.allowedBaseBranches : []),
       ]),
     ].toSorted();
     return { kind: "owner", allowedBaseBranches: branches };
-  }
-  if (openWorkGrant?.kind === "unrequested") {
-    return input.callerIsChief ? { kind: "chief" } : openWorkGrant;
   }
   if (
     activeDerived !== undefined &&
