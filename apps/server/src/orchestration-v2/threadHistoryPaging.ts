@@ -942,6 +942,7 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
   chatRunIds: ReadonlySet<string>,
   activeRunId: string | null,
 ): ReadonlySet<string> {
+  // nuko:
   return botShownTextIds(
     candidates.flatMap(({ item, sourceItemId }) =>
       item.type === "assistant_message" && !isWithdrawnAssistantItem(item)
@@ -1092,7 +1093,7 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
   const botShownAssistantIds =
     botVisibleLimit !== undefined
       ? shownBotWindowAssistantIds(
-          candidates,
+          candidates, // nuko:
           botEffectiveChatRunIds ?? new Set(),
           input.botActiveRunId ?? null,
         )

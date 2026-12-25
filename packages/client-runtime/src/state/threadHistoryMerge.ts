@@ -891,7 +891,7 @@ function isQuietBackgroundMemoryAction(
 function isBotChatVisibleTurnItem(
   item: OrchestrationV2TurnItem,
   chatRunIds: ReadonlySet<string>,
-  shownReplies: ReadonlySet<string>,
+  shownReplies: ReadonlySet<string>, // nuko:
 ): boolean {
   if (item.type === "user_message") {
     return !isBotSystemMessage({ ...item, id: item.messageId });
@@ -909,7 +909,7 @@ function isBotChatVisibleTurnItem(
     return true;
   }
   if (item.type === "assistant_message") {
-    return shownReplies.has(item.id);
+    return shownReplies.has(item.id); // nuko:
   }
   if (item.type === "error") return item.status === "failed";
   if (item.type === "system_notice") return item.nukoBotTool === true;
@@ -933,6 +933,7 @@ function collectShownBotReplies(
   chatRunIds: ReadonlySet<string>,
   activeRunId: string | null,
 ): ReadonlySet<string> {
+  // nuko:
   return botShownTextIds(
     items.flatMap(({ item }) => (item.type === "assistant_message" ? [item] : [])),
     { activeRunId, chatRunIds },
@@ -988,8 +989,8 @@ export function nextEarlierHistoryContinuationBudget(
       }
       const activeRunId = options.botActiveRunId ?? null;
       const shownReplies = collectShownBotReplies(combinedItems, chatRunIds, activeRunId);
-      return !page.items.some(({ item }) =>
-        isBotChatVisibleTurnItem(item, chatRunIds, shownReplies),
+      return !page.items.some(
+        ({ item }) => isBotChatVisibleTurnItem(item, chatRunIds, shownReplies), // nuko:
       );
     }
     return (
