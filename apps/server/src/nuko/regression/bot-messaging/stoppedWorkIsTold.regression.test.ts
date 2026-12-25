@@ -47,7 +47,7 @@ const restarts = [
   Story.advance("5 seconds"),
 ];
 const goesOn = Story.turnStarts(bot, /background work was cancelled before it finished/);
-const chatSays = (...notices: ReadonlyArray<string>): Steps =>
+const assertChatSays = (...notices: ReadonlyArray<string>): Steps =>
   Story.projection(bot, ({ turnItems }) =>
     assert.deepEqual(
       turnItems.flatMap((item) =>
@@ -75,11 +75,11 @@ describe("background work a restart stopped", () => {
       restarts,
       goesOn,
       answers(bot, "Calendar checked."),
-      chatSays(STOPPED),
+      assertChatSays(STOPPED),
       assertStaysPrivate(bot, "Calendar checked."),
       restarts,
       Story.advance("1 minute"),
-      chatSays(STOPPED),
+      assertChatSays(STOPPED),
     ),
   );
 
@@ -93,7 +93,7 @@ describe("background work a restart stopped", () => {
       restarts,
       goesOn,
       answers(bot, "Noted."),
-      chatSays(STOPPED),
+      assertChatSays(STOPPED),
     ),
   );
 
@@ -106,7 +106,7 @@ describe("background work a restart stopped", () => {
       restarts,
       goesOn,
       answers(bot, "I started it again."),
-      chatSays(),
+      assertChatSays(),
     ),
   );
 
@@ -121,7 +121,7 @@ describe("background work a restart stopped", () => {
       restarts,
       goesOn,
       answers(bot, "Exported."),
-      chatSays(),
+      assertChatSays(),
     ),
   );
 
@@ -143,7 +143,7 @@ describe("background work a restart stopped", () => {
       restarts,
       goesOn,
       answers(bot, "Noted."),
-      chatSays("T3 Code restarted and stopped:\n- shell: off the record"),
+      assertChatSays("T3 Code restarted and stopped:\n- shell: off the record"),
     ),
   );
 
@@ -163,46 +163,47 @@ describe("background work a restart stopped", () => {
       restarts,
       goesOn,
       answers(bot, "Noted."),
-      chatSays("T3 Code restarted and stopped:\n- shell: off the record"),
+      assertChatSays("T3 Code restarted and stopped:\n- shell: off the record"),
     ),
   );
 
   it.effect.each([
-    { when: "before he joined", first: startsCommand, then: [], told: [] },
+    { when: "before he joined", before: startsCommand, after: [], told: [] },
     {
       when: "after he joined",
-      first: [],
-      then: startsCommand,
+      before: [],
+      after: startsCommand,
       told: [`T3 Code restarted and stopped:\n- shell: ${JOB}`],
     },
   ])(
     "e8d8d3fd00 in a routine he joined, tells of work started $when: $told.length",
-    ({ when, first, then, told }) =>
+    ({ when, before, after, told }) =>
       story(
         `routine-${when.replaceAll(" ", "-")}`,
         createsBots(bot),
         routineStarts(bot, "Check the calendar"),
-        first,
+        before,
         ownerJoins(bot, "Anything today?"),
-        then,
+        after,
         answers(bot, "Nothing today."),
         restarts,
-        chatSays(...told),
+        assertChatSays(...told),
       ),
   );
 
-  it.effect("e8d8d3fd00 also tells him of work from turns an older server saved", () =>
+  it.effect("e8d8d3fd00 says nothing when an older server did not record what he could see", () =>
     story(
       "older-server",
       createsBots(bot),
-      ownerStarts(bot, "Export the price list"),
+      routineStarts(bot, "Check the calendar"),
       startsWork(1),
-      answers(bot, "It is running."),
+      ownerJoins(bot, "Anything today?"),
+      answers(bot, "Nothing today."),
       savedBeforeTheUpdate(bot),
       restarts,
       goesOn,
       answers(bot, "Noted."),
-      chatSays(STOPPED),
+      assertChatSays(),
     ),
   );
 

@@ -27,7 +27,6 @@ import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadMan
 import { ownerGone } from "./autoSettle/launchClaims.ts";
 import { askedOffTheRecord } from "./botChat/heldCards.ts";
 import { nukoTurnRunIds } from "./botChat/sharedTurn.ts";
-import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
 
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 
@@ -80,6 +79,8 @@ const noticeEvent = (input: {
   },
 });
 
+const ownerSees = ({ nukoVisibility }: OrchestrationV2Run) =>
+  nukoVisibility !== undefined && nukoVisibility !== "private";
 const hasSettled = ({ status }: OrchestrationV2Run) =>
   status === "completed" || status === "waiting";
 
@@ -175,8 +176,9 @@ export const nukoLostWorkNotice = (input: {
             },
           } satisfies PendingOrchestrationEffectV2,
         ];
+  const ownerSeesItGoOn = input.continues && ownerSees(input.run) && !hasSettled(input.run);
   const tellOwner =
-    input.tellsOwner !== true || !nukoIsBot(input.thread)
+    input.tellsOwner !== true || !nukoIsBot(input.thread) || ownerSeesItGoOn
       ? []
       : [
           {
@@ -188,11 +190,7 @@ export const nukoLostWorkNotice = (input: {
               key: `${key}:owner`,
               message: input.reason,
               continues,
-              tellsOwner: {
-                runId: input.run.id,
-                turnGoesOn: input.continues && !hasSettled(input.run),
-                work: input.work,
-              },
+              tellsOwner: { runId: input.run.id, work: input.work },
             },
           } satisfies PendingOrchestrationEffectV2,
         ];
@@ -368,24 +366,17 @@ export const nukoTellOwnerOfLostWork = Effect.fn("Nuko.tellOwnerOfLostWork")(fun
   ids: Ids,
   threadId: ThreadId,
   request: { readonly key: string; readonly message: string },
-  lost: {
-    readonly runId: RunId;
-    readonly turnGoesOn: boolean;
-    readonly work: ReadonlyArray<Work>;
-  },
+  lost: { readonly runId: RunId; readonly work: ReadonlyArray<Work> },
 ) {
   const bot = yield* threads.getThreadShell(threadId);
   if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return;
   const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {});
   const run = runs.find(({ id }) => id === lost.runId);
   if (run === undefined) return;
-  const startedIn = lost.work.flatMap(({ runId }) => (runId === undefined ? [] : [runId]));
-  const inHisChat = yield* readNukoChatRunIds(sql, threadId, [...new Set([run.id, ...startedIn])]);
-  if (lost.turnGoesOn && inHisChat.includes(run.id)) return;
   const work = (yield* Effect.forEach(lost.work, (stopped) =>
     Effect.gen(function* () {
       const launcher = runs.find(({ id }) => id === stopped.runId);
-      if (launcher === undefined || !inHisChat.includes(launcher.id)) return [];
+      if (launcher === undefined || !ownerSees(launcher)) return [];
       if (!(yield* startedAfterHeJoined(threads, threadId, launcher, stopped))) return [];
       return (yield* startedOffTheRecord(sql, threads, threadId, runs, launcher))
         ? [{ kind: stopped.kind, label: "off the record" }]
