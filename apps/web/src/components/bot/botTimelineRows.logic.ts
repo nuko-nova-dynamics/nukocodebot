@@ -163,6 +163,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           runId: message.runId ?? null,
           text: message.text,
           createdAt: entry.createdAt,
+          phase: reply?.phase,
           nukoShows: reply?.nukoShows,
         });
       }
@@ -335,6 +336,7 @@ export function peerScanEntriesOfItems(
         runId: item.runId,
         text: item.text,
         createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
+        phase: item.phase,
         nukoShows: item.nukoShows,
       });
     } else {
@@ -436,6 +438,7 @@ export function deriveBotTimelineRows(
   );
   const peer = nukoExtractPeerChat(scanEntries, {
     activeRunId,
+    finalAnswerOnlyRunIds,
     homeEnvironmentId,
     knownHumanChatRunIds: knownChatRunIds,
     setupPromptId,

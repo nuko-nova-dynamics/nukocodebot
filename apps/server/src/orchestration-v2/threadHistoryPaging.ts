@@ -950,6 +950,7 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
               id: String(sourceItemId),
               runId: item.runId ?? null,
               text: isBlankSettledAssistantItem(item) ? "" : (item.text ?? "unread"),
+              phase: item.phase,
               nukoShows: item.nukoShows,
             },
           ]

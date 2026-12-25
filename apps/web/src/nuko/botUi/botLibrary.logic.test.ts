@@ -124,6 +124,20 @@ describe("nukoBotLibrarySources", () => {
     expect(nukoBotLibraryItems(shown).map((e) => e.label)).toEqual(["the plan", "the notes"]);
   });
 
+  it("takes no link from a private note of a turn the owner joined when the server decided nothing", () => {
+    const wake = user("wake", "wake-run", "user");
+    const shown = nukoBotLibrarySources(
+      [
+        { item: { ...wake.item, createdBy: "agent", creationSource: "server" } },
+        reply("note", "wake-run", "Private [bill](https://a.example/bill)."),
+        user("joins", "wake-run", "user"),
+      ] as never,
+      true,
+      null,
+    );
+    expect(nukoBotLibraryItems(shown)).toEqual([]);
+  });
+
   it("keeps a working note's links out when a restart cut off the answer after it", () => {
     const answer = reply("answer", "chat-run", "Here is [the plan](https://a.example/pl", "also");
     const shown = nukoBotLibrarySources(

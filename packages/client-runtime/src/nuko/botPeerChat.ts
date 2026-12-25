@@ -6,6 +6,7 @@ import {
   botShownTextIds,
   isBotTextWithoutContent,
   nukoLinkedBotIdentity,
+  nukoPrivateUntilJoined,
 } from "@t3tools/contracts/bots";
 import {
   type NukoBotGroupMember,
@@ -99,6 +100,7 @@ export type NukoPeerScanEntry =
       readonly runId: string | null;
       readonly text: string;
       readonly createdAt: string;
+      readonly phase?: string | undefined;
       readonly nukoShows?: NukoShows | undefined;
     }
   | {
@@ -361,10 +363,13 @@ export function nukoExtractPeerChat(
     readonly activeRunId: string | null;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly knownHumanChatRunIds?: ReadonlySet<string> | undefined;
+    readonly finalAnswerOnlyRunIds?: ReadonlySet<string> | undefined;
     readonly setupPromptId?: string | undefined;
   },
 ): NukoPeerChatExtraction {
   const humanChatRunIds = new Set<string>(options.knownHumanChatRunIds);
+  const ownerWroteIn = new Set<string>();
+  const beforeTheOwner = new Set<string>();
   const peerRunIds = new Set<string>();
   const peerMessageIds = new Set<string>();
   const peerHandoffIds = new Set<string>();
@@ -435,8 +440,13 @@ export function nukoExtractPeerChat(
         }
       }
       if (entry.id === options.setupPromptId || isBotChatReplyInput(msg)) {
-        if (entry.runId !== null) humanChatRunIds.add(entry.runId);
+        if (entry.runId !== null) {
+          humanChatRunIds.add(entry.runId);
+          ownerWroteIn.add(entry.runId);
+        }
       }
+    } else if (entry.kind === "assistant") {
+      if (entry.runId !== null && !ownerWroteIn.has(entry.runId)) beforeTheOwner.add(entry.id);
     } else if (entry.kind === "handoff") {
       peerHandoffIds.add(entry.id);
       const environmentId =
@@ -484,7 +494,17 @@ export function nukoExtractPeerChat(
     if (!humanChatRunIds.has(runId)) peerOnlyRunIds.add(runId);
   }
 
-  const texts = entries.filter((entry) => entry.kind === "assistant");
+  const wasPrivate = (runId: string) =>
+    ownerWroteIn.has(runId) ||
+    options.finalAnswerOnlyRunIds?.has(nukoPrivateUntilJoined(runId)) === true;
+  const texts = entries
+    .filter((entry) => entry.kind === "assistant")
+    .filter(
+      ({ id, runId, nukoShows }) =>
+        nukoShows !== undefined ||
+        !beforeTheOwner.has(id) ||
+        (runId !== null && !wasPrivate(runId)),
+    );
   const { activeRunId } = options;
   const shownReplyIds = botShownTextIds(texts, { activeRunId, chatRunIds: humanChatRunIds });
   const peerReplyPeerById = new Map<string, string>();

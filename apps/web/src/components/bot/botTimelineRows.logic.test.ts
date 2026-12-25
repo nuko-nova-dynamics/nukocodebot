@@ -173,6 +173,19 @@ describe("deriveBotTimelineRows", () => {
     expect(ids).toEqual(["ask", "hall"]);
   });
 
+  it("shows no private note of a turn the owner joined when the server decided nothing", () => {
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.kind !== "message") throw new Error("expected a message");
+    const wakes = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
+    const note = message("note", "assistant", 1, "Not telling Alex about the fee yet.");
+    const joins = message("joins", "user", 2, "Any news?");
+    expect(chatIds([wakes, note, joins])).toEqual(["joins"]);
+    expect(chatIds([wakes, note, joins, message("hall", "assistant", 3)])).toEqual([
+      "joins",
+      "hall",
+    ]);
+  });
+
   it("keeps a private turn out of chat and idle on presence, except explicit send_to_user bubbles", () => {
     const wakeRun = RunId.make("turn-2");
     const timelineEntries: TimelineEntry[] = [

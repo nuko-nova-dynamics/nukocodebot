@@ -39,10 +39,12 @@ export function nukoBotLibrarySources(
   activeRunId: string | null,
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   chatRunIds?: ReadonlySet<string>,
+  finalAnswerOnlyRunIds?: ReadonlySet<string>,
 ): NukoLibrarySource[] {
   const entries = peerScanEntriesOfItems(items);
   const { shownReplyIds } = nukoExtractPeerChat(entries, {
     activeRunId,
+    finalAnswerOnlyRunIds,
     knownHumanChatRunIds: botChatTurns(entries, greets, chatRunIds).chatRunIds,
   });
   const sources: NukoLibrarySource[] = [];

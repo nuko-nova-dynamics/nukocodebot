@@ -319,6 +319,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           runId: message.runId ?? null,
           text: message.text,
           createdAt: entry.createdAt,
+          phase: reply?.phase,
           nukoShows: reply?.nukoShows,
         });
       }
@@ -677,6 +678,7 @@ export function createBotFeedDeriver() {
       activeRunId,
       homeEnvironmentId: input.homeEnvironmentId,
       knownHumanChatRunIds: input.chatRunIds,
+      finalAnswerOnlyRunIds: input.finalAnswerOnlyRunIds,
       setupPromptId,
     });
     // nuko: a card already displays the question, selected option(s), and any typed answer; fold

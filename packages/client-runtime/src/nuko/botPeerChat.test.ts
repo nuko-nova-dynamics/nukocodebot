@@ -280,6 +280,41 @@ describe("nukoExtractPeerChat", () => {
     });
   });
 
+  it("guesses no private text when the server decided nothing", () => {
+    const run = RunId.make("run-undecided");
+    const user = (id: string, createdBy: string) =>
+      ({
+        kind: "user",
+        id,
+        messageId: id,
+        runId: run,
+        text: id,
+        createdAt: at(1),
+        createdBy,
+      }) as const;
+    const wake = { ...user("wake", "agent"), creationSource: "server" };
+    const text = (id: string, phase?: string) =>
+      ({ kind: "assistant", id, runId: run, text: id, createdAt: at(1), phase }) as const;
+    const shown = (
+      entries: ReadonlyArray<NukoPeerScanEntry>,
+      marks: ReadonlyArray<string> = [],
+    ) => [
+      ...nukoExtractPeerChat(entries, {
+        activeRunId: null,
+        knownHumanChatRunIds: new Set([run]),
+        finalAnswerOnlyRunIds: new Set(marks),
+      }).shownReplyIds,
+    ];
+    const joins = user("joins", "user");
+    expect(shown([wake, text("note"), joins])).toEqual([]);
+    expect(shown([wake, text("note"), joins, text("answer")])).toEqual(["answer"]);
+    expect(shown([joins, text("answer"), user("thanks", "user")])).toEqual(["answer"]);
+    expect(shown([wake, text("note")], [run, nukoPrivateUntilJoined(run)])).toEqual([]);
+    expect(shown([wake, text("answer")])).toEqual(["answer"]);
+    expect(shown([joins, text("answer"), text("tidying", "commentary")])).toEqual(["answer"]);
+    expect(shown([joins, text("tidying", "commentary")])).toEqual([]);
+  });
+
   it("keeps human steer and final reply in main chat while moving pre-steer peer exchange to peer lane", () => {
     const rMixed = RunId.make("run-mixed");
     const entries: NukoPeerScanEntry[] = [

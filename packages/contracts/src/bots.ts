@@ -180,6 +180,7 @@ export interface BotText {
   readonly id: string;
   readonly runId: string | null;
   readonly text: string;
+  readonly phase?: string | undefined;
   readonly nukoShows?: NukoShows | undefined;
 }
 
@@ -191,6 +192,7 @@ export function botShownTextIds(
   const newest = new Map<string, BotText>();
   for (const text of texts) {
     if (text.runId === null || isBotTextWithoutContent(text.text)) continue;
+    if (text.nukoShows === undefined && text.phase === "commentary") continue;
     newest.set(text.runId, text);
     if (text.nukoShows === "answer" || text.nukoShows === "also") shown.add(text.id);
   }

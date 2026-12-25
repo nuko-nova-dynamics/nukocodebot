@@ -107,6 +107,19 @@ describe("createBotFeedDeriver", () => {
     expect(ids).toEqual(["ask", "hall", "half"]);
   });
 
+  it("shows no private note of a turn the owner joined when the server decided nothing", () => {
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.type !== "message") throw new Error("expected a message");
+    const wakes = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
+    const note = message("note", "assistant", 1, "Not telling Alex about the fee yet.");
+    const joins = message("joins", "user", 2, "Any news?");
+    expect(feedIds([wakes, note, joins])).toEqual(["joins"]);
+    expect(feedIds([wakes, note, joins, message("hall", "assistant", 3)])).toEqual([
+      "joins",
+      "hall",
+    ]);
+  });
+
   it("shows only the last text of a turn that an older server left undecided", () => {
     const ids = feedIds([
       message("ask", "user", 1),
