@@ -326,7 +326,7 @@ export function readChecks(repo: string, commits: ReadonlyArray<string>) {
   const query = `query{repository(owner:"${owner}",name:"${name}"){${commits
     .map((sha, index) => `c${index}:object(oid:"${sha}"){${fields}}`)
     .join(" ")}}}`;
-  const answer = run(repo, "gh", ["api", "graphql", "-f", `query=${query}`]);
+  const answer = run(repo, "gh", ["api", "graphql", "-f", `query=${query}`], process.env, 30_000);
   if (answer.status !== 0) throw commandError(repo, "gh", ["api", "graphql"], answer);
   const { repository } = (
     JSON.parse(answer.stdout) as {
