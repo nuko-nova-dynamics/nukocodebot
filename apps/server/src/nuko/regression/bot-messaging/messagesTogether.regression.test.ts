@@ -484,6 +484,36 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       ),
   );
 
+  // Regression for 541c7b1caf3
+  it.effect(
+    "541c7b1caf3 is named after a restart when the owner had replaced a turn that was never marked",
+    () =>
+      busy(
+        true,
+        "replaced-then-cut",
+        threeUpdates,
+        finishes,
+        starts(allThree),
+        Story.perform(
+          "the server could never save that the Bot read them",
+          Effect.flatMap(SqlClient.SqlClient, (sql) =>
+            Effect.forEach([neverMarked, missed], (change) => sql.unsafe(change), {
+              discard: true,
+            }),
+          ),
+        ),
+        Story.when(Thread.restart(bot, "Do the header first")),
+        Story.turnInterrupts(bot),
+        starts(without("check failed|is green", "Do the header first")),
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+        Story.advance("5 seconds"),
+        starts(namedAgain),
+        Story.projection(bot, ({ runs }) =>
+          assert.isFalse(runs.some(({ status }) => status === "queued")),
+        ),
+      ),
+  );
+
   it.effect(
     "1a8901abe is not sent again when the owner restarts a turn that was never marked",
     () =>

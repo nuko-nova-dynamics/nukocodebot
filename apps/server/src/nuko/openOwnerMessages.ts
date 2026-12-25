@@ -89,17 +89,36 @@ const answersAfter = (
   );
 };
 
-const turnRan = (
-  run: OrchestrationV2Run,
-  { attempts, providerTurns }: ProjectionRecords<"attempts" | "providerTurns">,
-) =>
-  attempts.some(({ id, reason }) => id === run.activeAttemptId && reason !== "steering_restart") &&
-  providerTurns.some(
-    (turn) =>
-      turn.runAttemptId === run.activeAttemptId &&
-      turn.status !== "pending" &&
-      turn.promptDropped !== true,
+const runsWhoseTurnRan = Effect.fn("Nuko.runsWhoseTurnRan")(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  attemptRunIds: ReadonlyArray<RunId>,
+) {
+  if (attemptRunIds.length === 0) return new Set<RunId>();
+  const { attempts } = yield* threads.getThreadRecords(threadId, ["attempts"], { attemptRunIds });
+  const { providerTurns } = yield* threads.getThreadRecords(threadId, ["providerTurns"], {
+    providerTurnAttemptIds: attempts.flatMap(({ id, reason }) =>
+      reason === "steering_restart" ? [] : [id],
+    ),
+  });
+  const ran = new Set(
+    providerTurns.flatMap(({ status, promptDropped, runAttemptId }) =>
+      status === "pending" || promptDropped === true ? [] : [runAttemptId],
+    ),
   );
+  return new Set(attempts.flatMap(({ id, runId }) => (ran.has(id) ? [runId] : [])));
+});
+
+const joinedItsTurn = (
+  item: OrchestrationV2TurnItem | undefined,
+  message: Message,
+  run: OrchestrationV2Run,
+) =>
+  item?.type === "user_message"
+    ? item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer"
+    : item?.type === "notification" && message.id !== run.userMessageId;
+
+const RESUME_PROMPT = "message:restart-continuation:";
 
 const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
   threads: Pick<Threads, "getThreadRecords">,
@@ -112,15 +131,18 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
   const turn = runIds.flatMap((id) => runs.find((run) => run.id === id) ?? []);
   const records = yield* threads.getThreadRecords(
     threadId,
-    ["messages", "turnItems", "providerTurns", "attempts"],
+    ["messages", "turnItems", "providerTurns"],
     {
       messageRunIds: runIds,
       turnItemRunIds: runIds,
       turnItemTypes: [...nukoAnswerTurnItemTypes, "user_message", "notification"],
       providerTurnAttemptIds: turn.flatMap(({ activeAttemptId }) => activeAttemptId ?? []),
-      attemptIds: turn.flatMap(({ activeAttemptId }) => activeAttemptId ?? []),
     },
   );
+  const unmarked = records.turnItems.flatMap((item) =>
+    nukoCameWithTheStart(item) && item.runId !== null ? [item.runId] : [],
+  );
+  const ran = yield* runsWhoseTurnRan(threads, threadId, [...new Set(unmarked)]);
   const taken = turn.flatMap((run, index) =>
     records.messages
       .flatMap((message) => {
@@ -130,22 +152,23 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
           message.role !== "user" ||
           (!byOwner && whose === "the owner's") ||
           message.idleCompaction !== undefined ||
+          message.id.startsWith(RESUME_PROMPT) ||
           isServerPreCompactionFlushMessage(message) ||
           isNativeMaintenanceCommand(message)
         )
           return [];
         const found = { message, byOwner, run, later: turn.slice(index + 1) };
-        if (message.id === run.userMessageId) {
-          const onlyResumesATurn =
-            nukoContinues(run) !== undefined &&
-            (byOwner || run.backgroundContinuationOfRunId === undefined);
-          return onlyResumesATurn ? [] : [{ ...found, at: -Infinity }];
-        }
         const itemId = IdAllocator.derive.userTurnItem({ messageId: message.id });
-        const joined = records.turnItems.find(({ id }) => id === itemId);
-        const wasTaken =
-          joined?.status === "completed" || (nukoCameWithTheStart(joined) && turnRan(run, records));
-        return joined !== undefined && wasTaken ? [{ ...found, at: joined.ordinal }] : [];
+        const item = records.turnItems.find(({ id }) => id === itemId);
+        if (item !== undefined && joinedItsTurn(item, message, run)) {
+          const wasTaken =
+            item.status === "completed" || (nukoCameWithTheStart(item) && ran.has(run.id));
+          return wasTaken ? [{ ...found, at: item.ordinal }] : [];
+        }
+        const onlyResumesATurn =
+          nukoContinues(run) !== undefined &&
+          (byOwner || run.backgroundContinuationOfRunId === undefined);
+        return onlyResumesATurn ? [] : [{ ...found, at: -Infinity }];
       })
       .toSorted((left, right) => left.at - right.at),
   );
@@ -159,28 +182,34 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
   return { ofOwner: messagesOf(true), ofOthers: messagesOf(false) };
 });
 
+const quoted = ({ text }: Message, shown: number) =>
+  `"${nukoClip(text.replace(/\s+/gu, " "), shown) || "(attachments only)"}"`;
+
 const listed = (messages: ReadonlyArray<Message>, shownOfEach: number) =>
-  messages
-    .map(
-      ({ text }) =>
-        `- "${nukoClip(text.replace(/\s+/gu, " "), shownOfEach) || "(attachments only)"}"`,
-    )
-    .join("\n");
+  messages.map((message) => `- ${quoted(message, shownOfEach)}`).join("\n");
 
 const howToReadInFull = (message: Message) =>
   message.delegatedCompletion !== undefined
     ? delegatedCompletionText(message.delegatedCompletion.taskIds)
     : message.notification === undefined
-      ? threadMessageReference(message)
+      ? `${threadMessageReference(message)}. If it comes back cut (textTruncated), call it again with textOffset=nextTextOffset.`
       : undefined;
+
+const sender = ({ linkedSender, senderThreadId }: Message) => {
+  const threadId = linkedSender?.threadId ?? senderThreadId;
+  if (threadId === undefined) return "";
+  const on =
+    linkedSender === undefined ? "" : ` on linked environment "${linkedSender.environmentId}"`;
+  return `From the agent in T3 thread "${threadId}"${on}: `;
+};
 
 const listedForTheAgent = (messages: ReadonlyArray<Message>, shownOfEach: number) =>
   messages
     .map((message) => {
       const inFull = howToReadInFull(message);
       return message.text.length <= shownOfEach || inFull === undefined
-        ? listed([message], Infinity)
-        : `${listed([message], shownOfEach)} This one is shortened. ${inFull}`;
+        ? `- ${sender(message)}${quoted(message, Infinity)}`
+        : `- ${sender(message)}${quoted(message, shownOfEach)} This one is shortened. ${inFull}`;
     })
     .join("\n");
 

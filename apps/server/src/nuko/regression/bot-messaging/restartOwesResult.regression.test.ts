@@ -1,8 +1,23 @@
-import { ProviderInstanceId, ProviderSessionId } from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { EnvironmentId, ProviderInstanceId, ProviderSessionId } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import type * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
+import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as SecretRequests from "../../../secrets/SecretRequests.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
+import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 
 const lead = Thread.ref("lead");
 const review = Thread.ref("review");
@@ -28,6 +43,47 @@ const serverRestarts: ReadonlyArray<Steps> = [
   Story.reconcile("startup", { abortInFlightCalls: true }),
   Story.advance("5 seconds"),
 ];
+
+const asLead: McpInvocationContext.McpInvocationScope = {
+  environmentId: EnvironmentId.make("environment-restart"),
+  requestNamespace: "session-lead",
+  thread: {
+    threadId: lead,
+    providerSessionId: "session-lead",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 1,
+};
+const layerTools = OrchestratorMcpService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      Layer.succeed(
+        ThreadLaunchService.ThreadLaunchService,
+        {} as ThreadLaunchService.ThreadLaunchService["Service"],
+      ),
+      Layer.succeed(GitVcsDriver.GitVcsDriver, {} as GitVcsDriver.GitVcsDriver["Service"]),
+      Layer.succeed(ProviderRegistry.ProviderRegistry, {
+        getProviders: Effect.succeed([]),
+      } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+      Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
+        list: () => Effect.succeed([]),
+      } as unknown as ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]),
+      Layer.succeed(ScheduledTaskService.ScheduledTaskService, {
+        list: () => Effect.succeed({ tasks: [] }),
+      } as unknown as ScheduledTaskService.ScheduledTaskService["Service"]),
+      Layer.succeed(ProjectService.ProjectService, {} as ProjectService.ProjectService["Service"]),
+      Layer.succeed(SecretRequests.SecretRequests, {} as SecretRequests.SecretRequests["Service"]),
+      Layer.succeed(
+        RemoteDelegation.RemoteDelegation,
+        {} as RemoteDelegation.RemoteDelegation["Service"],
+      ),
+      ServerSettings.layerTest(),
+      NodeCrypto.layer,
+    ),
+  ),
+);
 
 // Regression for 541c7b1caf3
 describe("a delegated result the agent had taken when the server restarted", () => {
@@ -85,17 +141,40 @@ describe("a delegated result the agent had taken when the server restarted", () 
     ),
   );
 
+  it.effect("541c7b1caf3 stays named beside what the owner sent instead of the resumed turn", () =>
+    story("owes-after-replaced-resume")(
+      ...resultJoinsTheTurn,
+      ...serverRestarts,
+      ...Story.turnStarts(lead, /APPROVED/),
+      Story.when(Thread.restart(lead, "Fix the blue one first")),
+      ...Story.turnInterrupts(lead),
+      ...Story.turnStarts(lead, /the blue one/),
+      ...serverRestarts,
+      ...Story.turnStarts(
+        lead,
+        /^(?!.*"Continue where).*no final answer from you yet to:.*the blue one.*you followed:.*APPROVED/su,
+      ),
+      Story.projection(lead, ({ messages }) =>
+        assert.lengthOf(
+          messages.filter(({ delegatedCompletion }) => delegatedCompletion !== undefined),
+          1,
+        ),
+      ),
+    ),
+  );
+
   it.effect("541c7b1caf3 says how to read long news in full when the old session is gone", () => {
-    const long = (start: string, end: string) => `${start} ${"and more ".repeat(300)}${end}`;
+    const long = (start: string, times: number, end: string) =>
+      `${start} ${"and more ".repeat(times)}${end}`;
     return Story.make({
       name: "owes-long-result",
       openEnded: true,
       continueThreadsAfterServerUpdate: true,
       providers: { codex: { scriptResumeThread: true } },
     })(
-      ...resultJoins(long("APPROVED", "LAST_REMARK")),
+      ...resultJoins(long("APPROVED", 300, "LAST_REMARK")),
       Story.when(
-        Thread.steer(lead, long("QUESTION", "LAST_WORD"), {
+        Thread.steer(lead, long("QUESTION", 2_800, "LAST_WORD"), {
           createdBy: "agent",
           creationSource: "mcp",
           senderThreadId: review,
@@ -123,23 +202,39 @@ describe("a delegated result the agent had taken when the server restarted", () 
         lead,
         /no final answer from you followed:.*APPROVED.*QUESTION.*check what took effect/su,
       ),
-      Story.projection(lead, ({ contextHandoffs, messages, subagents, turnItems }) => {
-        assert.strictEqual(contextHandoffs.at(-1)?.strategy, "full_thread_summary");
-        const note = messages.find(({ id }) =>
-          id.startsWith("message:restart-continuation:"),
-        )!.text;
-        assert.notMatch(note, /LAST_REMARK|LAST_WORD/u);
-        const { taskId } = JSON.parse(
-          /This one is shortened\. .*task_status (\{.*?\})/u.exec(note)![1]!,
-        );
-        const { threadId, itemId } = JSON.parse(
-          /This one is shortened\. .*t3_thread_read (\{.*?\})/u.exec(note)![1]!,
-        );
-        assert.include(subagents.find(({ id }) => id === taskId)?.result, "LAST_REMARK");
-        const item = turnItems.find(({ id }) => id === itemId);
-        assert.strictEqual(threadId, lead);
-        assert.include(item?.type === "user_message" ? item.text : "", "LAST_WORD");
-      }),
+      Story.projection(lead, ({ contextHandoffs }) =>
+        assert.strictEqual(contextHandoffs.at(-1)?.strategy, "full_thread_summary"),
+      ),
+      Story.perform(
+        "the agent makes both calls the way the note writes them",
+        Effect.gen(function* () {
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const tools = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const { messages } = yield* threads.getThreadRecords(lead, ["messages"], {});
+          const note = messages.find(({ id }) =>
+            id.startsWith("message:restart-continuation:"),
+          )!.text;
+          assert.notMatch(note, /LAST_REMARK|LAST_WORD/u);
+          assert.include(note, `From the agent in T3 thread "${review}": "QUESTION`);
+          const callIn = (tool: string) =>
+            JSON.parse(
+              new RegExp(`This one is shortened\\. .*${tool} (\\{.*?\\})`, "u").exec(note)![1]!,
+            );
+
+          const { summary } = yield* tools.taskStatus(asLead, callIn("task_status").taskId);
+          assert.match(summary ?? "", /LAST_REMARK$/u);
+
+          const read = callIn("t3_thread_read");
+          const [first] = (yield* tools.readThread(asLead, read)).items;
+          assert.isTrue(first?.textTruncated);
+          assert.match(note, /textTruncated.*textOffset=nextTextOffset/u);
+          const [rest] = (yield* tools.readThread(asLead, {
+            ...read,
+            textOffset: first!.nextTextOffset,
+          })).items;
+          assert.match(rest?.text ?? "", /LAST_WORD$/u);
+        }).pipe(Effect.provide(layerTools)),
+      ),
     );
   });
 });
