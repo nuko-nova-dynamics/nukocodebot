@@ -1043,7 +1043,10 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const goesOn =
         goesOnIn !== undefined || (unfinished || isLaterLook ? backgroundGoesOn : stillWorking);
       if (goesOn || (isLaterLook && bot.activeRunId !== null)) {
-        const toldAtTheLatest = nukoWorkerIsToldBy(turnThatRead);
+        const itsEnd = chain
+          .slice(0, chain.indexOf(turnThatRead) + 1)
+          .findLast((part) => runOutcome(part) === "completed");
+        const toldAtTheLatest = nukoWorkerIsToldBy(itsEnd ?? run);
         if (DateTime.isLessThan(yield* DateTime.now, toldAtTheLatest)) {
           workersToldBy.push(toldAtTheLatest);
           return;

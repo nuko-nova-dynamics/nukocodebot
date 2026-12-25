@@ -116,8 +116,8 @@ export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
     : "its turn was stopped";
 });
 
-export const nukoWorkerIsToldBy = (turnThatRead: OrchestrationV2Run) =>
-  DateTime.addDuration(turnThatRead.completedAt ?? turnThatRead.requestedAt, WORKER_WAITS_AT_MOST);
+export const nukoWorkerIsToldBy = (turn: OrchestrationV2Run) =>
+  DateTime.addDuration(turn.completedAt ?? turn.requestedAt, WORKER_WAITS_AT_MOST);
 
 export const nukoLookWhenWorkIsOver = Effect.fn("Nuko.lookWhenWorkIsOver")(function* (
   look: ReturnType<typeof nukoLookAgain> | undefined,

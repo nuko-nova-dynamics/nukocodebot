@@ -265,6 +265,28 @@ describe("a Bot's own worker that asked its Bot", () => {
     ),
   );
 
+  it.effect("waits 24 hours from the end of a turn that a restart had cut and resumed", () =>
+    story(
+      "own-worker-and-long-resumed-turn",
+      { continueThreadsAfterServerUpdate: true },
+      asks,
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.advance("5 seconds"),
+      Story.turnStarts(bot),
+      hours(25),
+      heard(doors),
+      Story.emit(
+        Provider.backgroundTasks(bot, [{ taskId: "server", kind: "command", awaited: true }]),
+      ),
+      answers(bot, "The server runs."),
+      hours(23),
+      heard(doors),
+      hours(2),
+      heard(doors, none),
+      looksToCome(0),
+    ),
+  );
+
   it.effect("hears it once after 24 hours when the turn after that work hangs", () =>
     story(
       "own-worker-and-hanging-wake",
