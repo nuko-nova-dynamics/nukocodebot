@@ -26,7 +26,9 @@ import { ServerConfig } from "../config.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import type { PeerForwarding } from "../peer/PeerForwarding.ts";
 import type * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import { boxStore } from "./boxes/store.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
+import { workerLaunchClaims } from "./openWork/openWorkStore.ts";
 import { linkNeedsRenewal, linkWarning, renewIdleLinks } from "./linkHealth.ts";
 
 const home = EnvironmentId.make("home");
@@ -449,6 +451,30 @@ it.effect.each([{ gone: "forgotten" }, { gone: "expired" }] as const)(
       w.machine.answer = "completed";
       yield* w.sweepFor(6);
       expect(w.heard()).toEqual(["Launched thread unlinked", "Launched thread completed"]);
+    }).pipe(w.provide);
+  },
+);
+
+it.effect.each([{ toldFirst: false }, { toldFirst: true }])(
+  "ends a job once its box is deleted, told once (lost link told first: $toldFirst)",
+  ({ toldFirst }) => {
+    const w = launchedAway();
+    return Effect.gen(function* () {
+      yield* w.launched;
+      w.machine.link = "forgotten";
+      if (toldFirst) yield* w.sweepFor(2);
+      const sql = yield* boxStore;
+      const at = "2026-12-24T09:00:00.000Z";
+      yield* sql`
+        INSERT INTO nuko_boxes (id, box_name, size, owner_environment, caller_thread_id,
+          environment_id, state, step, expires_at, created_at, ended_at)
+        VALUES ('box', 'box', 4, ${home}, 'lead', ${remote}, 'deleted', 'deleted', ${at}, ${at}, ${at})
+      `;
+      yield* w.sweepFor(6);
+      expect(w.heard()).toEqual([
+        toldFirst ? "Launched thread unlinked" : "Launched thread unreachable",
+      ]);
+      expect(yield* workerLaunchClaims(sql).pending).toEqual([]);
     }).pipe(w.provide);
   },
 );

@@ -243,14 +243,14 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
     // while the destination may already have accepted the request.
     if (pending.workerNamespace !== undefined)
       yield* claims
-        .open(
-          pending.botThreadId,
-          pending.environmentId,
-          id,
-          null,
-          pending.params.title,
-          pending.ownerRun,
-        )
+        .open({
+          ownerId: pending.botThreadId,
+          environmentId: pending.environmentId,
+          threadId: id,
+          runId: null,
+          title: pending.params.title,
+          ownerRun: pending.ownerRun,
+        })
         .pipe(Effect.mapError(storageError));
 
     const result = yield* forwarding.call(
@@ -266,14 +266,14 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
     if (pending.workerNamespace !== undefined) {
       if (result.runId !== null) {
         yield* claims
-          .open(
-            pending.botThreadId,
-            pending.environmentId,
-            result.threadId,
-            result.runId,
-            pending.params.title,
-            pending.ownerRun,
-          )
+          .open({
+            ownerId: pending.botThreadId,
+            environmentId: pending.environmentId,
+            threadId: result.threadId,
+            runId: result.runId,
+            title: pending.params.title,
+            ownerRun: pending.ownerRun,
+          })
           .pipe(Effect.mapError(storageError));
       }
       yield* claims.clearReservation(id).pipe(Effect.mapError(storageError));

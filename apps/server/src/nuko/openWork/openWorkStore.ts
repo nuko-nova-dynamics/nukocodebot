@@ -1859,14 +1859,15 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
       sql`DELETE FROM nuko_open_work WHERE id LIKE 'launch:%' AND run_id IS NULL AND thread_id = ${key}`.pipe(
         Effect.asVoid,
       ),
-    open: Effect.fn("OpenWork.claimLaunch")(function* (
-      ownerId: string,
-      environmentId: string,
-      threadId: string,
-      runId: string | null,
-      title: string,
-      ownerRun: string | null = null,
-    ) {
+    open: Effect.fn("OpenWork.claimLaunch")(function* (launch: {
+      readonly ownerId: string;
+      readonly environmentId: string;
+      readonly threadId: string;
+      readonly runId: string | null;
+      readonly title: string;
+      readonly ownerRun?: string | null | undefined;
+    }) {
+      const { ownerId, environmentId, threadId, runId, title, ownerRun = null } = launch;
       const now = yield* Clock.currentTimeMillis;
       const at = isoAt(now);
       const id = `launch:${environmentId.length}:${environmentId}:${threadId}`;

@@ -16,6 +16,7 @@ import type { PeerForwarding } from "../../peer/PeerForwarding.ts";
 import type { PeerLinks } from "../../peer/PeerLinks.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 
+import { isDeletedBox } from "../boxes/store.ts";
 import { workerLaunchClaims } from "../openWork/openWorkStore.ts";
 
 // Internal forwarding receipt. Only the durable claim knows the original
@@ -116,12 +117,15 @@ export const deliverLaunchClaims = Effect.fn("LaunchClaims.deliver")(function* (
           } else {
             const environmentId = EnvironmentId.make(claim.environment_id);
             const link = yield* links.get(environmentId);
+            const deleted = yield* isDeletedBox(sql, environmentId);
             // Any live link to that machine serves, also a later one, as for a Bot's linked workers.
             // No answer is not an end: only the machine can say that the work is gone.
             const linked =
+              !deleted &&
               Option.isSome(link) &&
               DateTime.isGreaterThan(link.value.expiresAt, yield* DateTime.now);
             if (claim.state === "unlinked") {
+              if (deleted) return yield* store.finish(claim, "completed");
               if (!linked) return;
               yield* store.finish(claim, "claimed");
             }
@@ -145,17 +149,18 @@ export const deliverLaunchClaims = Effect.fn("LaunchClaims.deliver")(function* (
               : null;
             if (result?.timedOut) return yield* store.finish(claim, "claimed");
             if (!(yield* store.current(claim))) return;
+            const waits = !linked && !deleted;
             yield* deliverLaunchNotice(
               threads,
               owner.id,
               threadId,
               runId,
-              linked ? (result?.resultRun?.status ?? result?.status ?? "unreachable") : "unlinked",
+              waits ? "unlinked" : (result?.resultRun?.status ?? result?.status ?? "unreachable"),
               environmentId,
               undefined,
               claim.launch_owner_run,
             );
-            if (!linked) return yield* store.finish(claim, "unlinked");
+            if (waits) return yield* store.finish(claim, "unlinked");
           }
         }
         // A crash after queueing replays the same message. A follow-up advances the epoch.

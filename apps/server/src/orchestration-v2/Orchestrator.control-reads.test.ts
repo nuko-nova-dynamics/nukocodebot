@@ -5903,7 +5903,13 @@ it.effect("keeps a launcher open while the link to its job's machine is gone", (
     });
     yield* ensureOpenWorkTable(sql);
     const claims = workerLaunchClaims(sql);
-    yield* claims.open(threadId, "remote", "worker", "run", "Run tests");
+    yield* claims.open({
+      ownerId: threadId,
+      environmentId: "remote",
+      threadId: "worker",
+      runId: "run",
+      title: "Run tests",
+    });
     yield* claims.finish((yield* claims.pending)[0]!, "unlinked");
     const settle = Effect.fn(function* (commandId: string) {
       yield* orchestrator.dispatch({
