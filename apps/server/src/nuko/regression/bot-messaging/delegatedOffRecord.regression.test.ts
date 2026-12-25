@@ -188,6 +188,44 @@ describe("work the owner asked for off the record and the Bot delegated", () => 
   );
 
   // Regression for #438
+  it.effect("#438 stays private when the owner went off the record a message earlier", () =>
+    Effect.gen(function* () {
+      const bot = Thread.ref("bot-private-session");
+      const child = Thread.ref("session-child");
+      const outcome = yield* outcomeOf(
+        bot,
+        "delegated-private-session",
+        ...ownerStarts(bot, "Off the record from here on."),
+        ...answers(bot, "Understood."),
+        Story.advance("1 minute"),
+        ...ownerStarts(bot, "Is the disk full?"),
+        ...delegates(bot, child, "Read the disk"),
+        ...reports(child, bot, "DISK_READ"),
+      );
+      assert.deepEqual(outcome, onlyInTheChat);
+    }),
+  );
+
+  // Regression for #438
+  it.effect("#438 leaves ordinary work visible when the owner goes off the record later", () =>
+    Effect.gen(function* () {
+      const bot = Thread.ref("bot-later-session");
+      const child = Thread.ref("later-child");
+      const outcome = yield* outcomeOf(
+        bot,
+        "delegated-later-session",
+        ...ownerStarts(bot, "Is the disk full?"),
+        ...delegates(bot, child, "Read the disk"),
+        Story.advance("1 minute"),
+        ...ownerStarts(bot, "Off the record: who is coming on Friday?"),
+        ...answers(bot, "Nobody yet."),
+        ...reports(child, bot, "DISK_READ"),
+      );
+      assert.deepEqual(outcome, { sent: EVERY_WAY, inChat: [FINDING], found: 1 });
+    }),
+  );
+
+  // Regression for #438
   it.effect("#438 leaves work from an ordinary turn as visible as before", () =>
     Effect.gen(function* () {
       const bot = Thread.ref("bot-ordinary");

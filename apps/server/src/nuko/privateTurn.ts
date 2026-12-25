@@ -39,20 +39,25 @@ interface Asked {
   readonly runId: string;
   readonly text: string | null;
   readonly createdBy: string | null;
+  readonly sentAt: string;
 }
 
 const askedInTurn = (sql: SqlClient.SqlClient, runId: RunId) => sql<Asked>`
   ${turnRuns(sql, sql`${runId}`)}
   SELECT a.message_id AS id, a.run_id AS "runId", json_extract(a.payload_json, '$.text') AS text,
-    json_extract(a.payload_json, '$.createdBy') AS "createdBy"
+    json_extract(a.payload_json, '$.createdBy') AS "createdBy", a.created_at AS "sentAt"
   FROM orchestration_v2_projection_messages a
   WHERE a.role = 'user' AND a.run_id IN (SELECT run_id FROM turn)`;
 
 const isPrivate =
   (threadId: ThreadId, rules: ReadonlyArray<MemoryControlRule>, nowMs: number) =>
-  ({ id, text, createdBy }: Asked) =>
-    isMessageSuppressedByControlRules(rules, id, text ?? "", undefined, nowMs) ||
-    (createdBy === "user" && isIncognitoActiveForTurn(threadId, text ?? "", nowMs, rules));
+  ({ id, text, createdBy, sentAt }: Asked) => {
+    const rulesWhenSent = rules.filter((rule) => rule.createdAtMs <= Date.parse(sentAt));
+    return (
+      isMessageSuppressedByControlRules(rules, id, text ?? "", undefined, nowMs) ||
+      (createdBy === "user" && isIncognitoActiveForTurn(threadId, text ?? "", nowMs, rulesWhenSent))
+    );
+  };
 
 export const nukoAskedPrivately = Effect.fn("Nuko.askedPrivately")(function* (
   sql: SqlClient.SqlClient,
