@@ -22,9 +22,11 @@ import {
 } from "../../notifications/durableBotReplies.testkit.ts";
 import { memoryEngines } from "../BotMemory.ts";
 import {
+  addMemoryControlRule,
   attachMemoryControlStore,
   detectIncognitoDirective,
   keepOffTheRecord,
+  listActiveControlRules,
   resetMemoryControlStoreForTest,
 } from "../controlRules.ts";
 import { graphitiFixture } from "../graphiti.testkit.ts";
@@ -84,6 +86,23 @@ it.live("a correction is saved when its turn ends, under an id that lets it be t
     assert.isTrue(graphiti.episodes.some(({ id }) => id === answered));
     const save = yield* findSave(sql, ownerCorrectionSaveId(asked));
     assert.include(save?.text, "Railway");
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.live("a correction about something the owner had asked to forget is not saved", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const settings = { graphiti: graphiti.config };
+    swapLearners({ settings, engines: () => memoryEngines(settings) });
+    const text = "Use Railway instead of Fly.io.";
+    const sql = yield* chat(text);
+    yield* addMemoryControlRule({ botThreadId: botId, mode: "forget", claim: text }, sql);
+    yield* nukoLearnTurn(sql, botId, run);
+    assert.isNull(yield* findSave(sql, ownerCorrectionSaveId(asked)));
+    assert.lengthOf(
+      listActiveControlRules(botId).filter(({ mode }) => mode === "forget"),
+      1,
+    );
   }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
 );
 

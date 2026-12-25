@@ -358,6 +358,34 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
       ),
     );
 
+    it.effect("is taken out afterwards with the answer of the turn that decided", () =>
+      story("stopped-then-taken-out")(
+        ...createsBot,
+        starts(ORDINARY),
+        stops,
+        starts(TUNER),
+        answers("The small one, and Monday."),
+        isIn(ORDINARY, TUNER),
+        starts("What I asked about the plans was off the record."),
+        decides("message", ["Which plan is cheaper"]),
+        does(
+          "the message and that answer are taken out",
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const rows = yield* sql<{ readonly text: string }>`
+              SELECT json_extract(payload_json, '$.text') AS text
+              FROM orchestration_v2_projection_messages
+              WHERE ${sql.in("message_id", unlearned)}
+            `;
+            assert.sameMembers(
+              rows.map(({ text }) => text),
+              [ORDINARY, "The small one, and Monday."],
+            );
+          }),
+        ),
+      ),
+    );
+
     it.effect("can still be kept out by the turn that decides", () =>
       story("stopped-then-marked")(
         ...createsBot,

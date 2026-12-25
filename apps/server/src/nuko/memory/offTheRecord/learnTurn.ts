@@ -137,9 +137,10 @@ export const nukoLearnTurn = Effect.fn("Nuko.learnTurn")(function* (
   }
 
   const rules = listActiveControlRules(threadId);
+  const isSuppressed = ({ id, text }: OrchestrationV2ConversationMessage) =>
+    isMessageSuppressedByControlRules(rules, id, text);
   const answersSomethingPrivate = fromOwner.some(
-    ({ id, text }) =>
-      isOffTheRecord(id) || holdsSecret(text) || isMessageSuppressedByControlRules(rules, id, text),
+    (message) => isOffTheRecord(message.id) || holdsSecret(message.text) || isSuppressed(message),
   );
   const reply = answersSomethingPrivate
     ? undefined
@@ -157,6 +158,6 @@ export const nukoLearnTurn = Effect.fn("Nuko.learnTurn")(function* (
       discard: true,
     });
 
-  for (const message of mayLearn.filter(isCorrection))
+  for (const message of mayLearn.filter((one) => isCorrection(one) && !isSuppressed(one)))
     yield* learnCorrection(sql, threadId, message, settings, engineList);
 });
