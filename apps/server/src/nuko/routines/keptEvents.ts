@@ -46,6 +46,13 @@ const usesCredential = (template: string) =>
       .split(".")
       .some((name) => CREDENTIAL_NAME.test(name.trim()) || /pass|pwd|cookie/iu.test(name)),
   );
+const dataFromNamedHeaders = (template: string, prompt: string) => {
+  const names = [...template.matchAll(/\{\{([^{}]*)\}\}/gu)].map(([, name = ""]) => name.trim());
+  const showsEveryHeader = names.some((name) => name === "headers" || name === "request");
+  return !showsEveryHeader && names.some((name) => name.startsWith("headers."))
+    ? webhookDataIn(prompt)
+    : "";
+};
 const EVENTS_KEPT_PER_ROUTINE = 200;
 const EVENTS_TEXT_MAX_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2;
 
@@ -166,7 +173,12 @@ export const recordRunEvents = Effect.fn("RoutineKeptEvents.recordRun")(function
   const content = events.map((event) =>
     event.body === null || event.body_truncated === 1
       ? event.occurrence_id
-      : `${event.query}\n${event.body_bytes}\n${event.body}`,
+      : [
+          `${event.query}\n${event.body_bytes}\n${event.body}`,
+          dataFromNamedHeaders(event.template ?? "", event.prompt ?? ""),
+        ]
+          .filter(Boolean)
+          .join("\n"),
   );
   const named = events.slice(0, EVENTS_NAMED_IN_A_WAKE).map((event) => {
     const chosen = webhookDataIn(usesCredential(event.template ?? "") ? "" : (event.prompt ?? ""))
