@@ -329,6 +329,22 @@ export function peerScanEntriesOfItems(
         nukoBotGroup: item.nukoBotGroup,
         inputIntent: item.inputIntent,
       });
+    } else if (
+      item.type === "user_input_request" &&
+      item.questionAnswer !== undefined &&
+      item.responseMode !== "message"
+    ) {
+      const id = `async-answer:${item.questionAnswer.requestId}`;
+      const createdAt = DateTime.formatIso(item.completedAt ?? item.updatedAt);
+      entries.push({
+        kind: "user",
+        id,
+        messageId: id,
+        runId: item.runId,
+        text: "",
+        createdAt,
+        createdBy: "user",
+      });
     } else if (item.type === "assistant_message") {
       entries.push({
         kind: "assistant",
