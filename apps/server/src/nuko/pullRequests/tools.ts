@@ -810,7 +810,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       ? true
       : yield* openWork.keepAnswers(
           { botThreadId: callerId, pullRequest: urls.at(-1)!, jobKey: ofJob.jobKey },
-          meant.now,
+          meant.toKeep,
         );
   if (!isKept)
     return yield* new OrchestratorMcpFailure({

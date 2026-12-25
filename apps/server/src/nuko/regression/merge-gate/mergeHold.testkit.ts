@@ -185,6 +185,18 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     return message.id;
   });
 
+  const edits = Effect.fn("HoldWorld.edits")(function* (from: string, to: string) {
+    const index = said.findIndex(({ text }) => text === from);
+    said[index] = { ...said[index]!, text: to };
+    const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+    if (sql !== undefined)
+      yield* sql`
+        UPDATE orchestration_v2_projection_messages
+        SET payload_json = json_set(payload_json, '$.text', ${to})
+        WHERE message_id = ${said[index]!.id}
+      `.pipe(Effect.orDie);
+  });
+
   const asBot = (bot: ThreadId) =>
     Effect.provideService(McpInvocationContext.McpInvocationContext, {
       environmentId: EnvironmentId.make("env-home"),
@@ -495,6 +507,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
 
   return {
     says,
+    edits,
     taps,
     messages,
     messagesLinked,

@@ -103,6 +103,22 @@ describe("the answers a Bot gave in an earlier merge check", () => {
   );
 
   // Regression for #524
+  it.effect("#524 never cover a message whose words changed since", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* ordered(world, REMARK);
+        const first = yield* world.checkWith(checkout, yield* answersTo(world, nothing));
+        assert.isTrue(first.autoMerge);
+        const edited = "I would rather look at it on Friday.";
+        yield* world.edits(REMARK, edited);
+        const again = yield* world.checkWith(checkout);
+        assert.isFalse(again.autoMerge);
+        assert.deepStrictEqual(texts(again), [edited]);
+      }),
+    ),
+  );
+
+  // Regression for #524
   it.effect("#524 never cover a message the Bot could not place", () =>
     play((world) =>
       Effect.gen(function* () {
@@ -360,7 +376,7 @@ describe("the answers a Bot gave in an earlier merge check", () => {
       const sql = yield* SqlClient.SqlClient;
       yield* ensureMergeAnswersTable(sql);
       const of = { botThreadId: harbor, pullRequest: "https://example.test/pull/1", jobKey: "a" };
-      const answer = { messageId: "message-1", means: "nothing" } as const;
+      const answer = { messageId: "message-1", means: "nothing", saidHash: "a" } as const;
       yield* saveMergeAnswers(sql, of, [answer]);
       yield* TestClock.adjust("29 days");
       assert.deepStrictEqual(yield* readMergeAnswers(sql, of), [answer]);
@@ -404,7 +420,7 @@ describe("the answers a Bot gave in an earlier merge check", () => {
       const sql = yield* SqlClient.SqlClient;
       yield* ensureMergeAnswersTable(sql);
       const of = { botThreadId: harbor, pullRequest: "https://example.test/pull/1", jobKey: "a" };
-      const answer = { messageId: "message-1", means: "allows" } as const;
+      const answer = { messageId: "message-1", means: "allows", saidHash: "a" } as const;
       yield* saveMergeAnswers(sql, of, [answer]);
       assert.deepStrictEqual(yield* readMergeAnswers(sql, of), [answer]);
       const others = [

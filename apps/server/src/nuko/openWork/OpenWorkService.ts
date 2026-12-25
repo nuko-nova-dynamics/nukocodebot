@@ -92,7 +92,11 @@ import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
 import { ensureCardOrders, orderOfTurn, recordCardOrder } from "../jobStatus/cardOrders.ts";
 import { ensureOrderNames } from "../jobStatus/orderName.ts";
 import { isNoToSomethingElse } from "../pullRequests/namedPullRequests.ts";
-import type { OwnerAnswer, OwnerMessagesOfJob } from "../pullRequests/ownerAnswers.ts";
+import type {
+  OwnerAnswer,
+  OwnerMessagesOfJob,
+  RememberedAnswer,
+} from "../pullRequests/ownerAnswers.ts";
 import {
   type AnsweredFor,
   ensureMergeAnswersTable,
@@ -257,7 +261,7 @@ export class OpenWork extends Context.Service<
     }) => Effect.Effect<OwnerMessagesOfJob | null>;
     readonly keepAnswers?: (
       of: AnsweredFor,
-      answers: ReadonlyArray<OwnerAnswer>,
+      answers: ReadonlyArray<RememberedAnswer>,
     ) => Effect.Effect<boolean>;
     readonly explainHolds?: (
       holds: ReadonlyArray<LineageHold>,

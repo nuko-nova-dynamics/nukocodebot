@@ -36,6 +36,10 @@ export interface OwnerAnswer {
   readonly seemsAbout?: string | undefined;
 }
 
+export interface RememberedAnswer extends OwnerAnswer {
+  readonly saidHash: string;
+}
+
 export interface OwnerMessage {
   readonly id: MessageId;
   readonly threadId: ThreadId;
@@ -57,7 +61,7 @@ export interface OwnerMessagesOfJob {
   readonly isJobKnown: boolean;
   readonly isEveryChatRead: boolean;
   readonly jobKey: string;
-  readonly remembered: ReadonlyArray<OwnerAnswer>;
+  readonly remembered: ReadonlyArray<RememberedAnswer>;
   readonly orderedIn: ReadonlyArray<OwnerMessage>;
 }
 
