@@ -13,7 +13,8 @@ import {
   onlyWords,
   type OwnerText,
 } from "./handedOrder.ts";
-import { ownerSaid } from "./lineage.ts";
+import { nukoTakesBack } from "../takesBack.ts";
+import { evaluateSingleOwnerMessage, ownerSaid } from "./lineage.ts";
 import { activeConstitutionStore } from "./store.ts";
 
 const MARKED = [
@@ -33,7 +34,14 @@ const markedIn = (text: string): ReadonlyArray<string> => {
     .filter((words) => words.trim() !== "");
 };
 
-const saidIn = ({ text }: OwnerText) => onlyWords(ownerSaid(text.replace(CITATION, " ")));
+const typedIn = ({ text }: Pick<OwnerText, "text">) => ownerSaid(text.replace(CITATION, " ")).trim();
+
+const openingOf = (typed: string) => onlyWords(typed.split(/[.,;:!?\n]/u)[0] ?? "");
+
+export const endsOrLifts = (message: Pick<OwnerText, "text">) => {
+  const own = { text: message.text.replace(CITATION, " ") };
+  return nukoTakesBack(own) || evaluateSingleOwnerMessage(own.text.trim()).explicitLift;
+};
 
 export const ownerTextsPassedOn = (
   text: string,
@@ -43,15 +51,18 @@ export const ownerTextsPassedOn = (
   if (marked.length === 0) return [];
   const whole = onlyWords(text);
   const newestFirst = owners
-    .map((owner) => ({ owner, words: saidIn(owner), all: onlyWords(owner.text) }))
+    .map((owner) => {
+      const typed = typedIn(owner);
+      return { owner, words: onlyWords(typed), opening: openingOf(typed), all: onlyWords(owner.text) };
+    })
     .toSorted((left, right) => right.owner.sentAtMs - left.owner.sentAtMs);
   const unmarked = new Map<string, OwnerText>();
   for (const { owner, words } of newestFirst)
     if (isLongEnough(words) && !unmarked.has(words) && whole.includes(words))
       unmarked.set(words, owner);
   const byMark = marked.flatMap((quoted) => {
-    const found = newestFirst.find(({ words, all }) =>
-      isLongEnough(quoted) ? all.includes(quoted) : words.startsWith(quoted),
+    const found = newestFirst.find(({ words, opening, all }) =>
+      isLongEnough(quoted) ? all.includes(quoted) : words === quoted || opening === quoted,
     );
     return found === undefined ? [] : [found.owner];
   });

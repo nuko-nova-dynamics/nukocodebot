@@ -8,9 +8,8 @@ import * as Effect from "effect/Effect";
 
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import { nukoTakesBack } from "../takesBack.ts";
 import { isLongEnough, onlyWords } from "./handedOrder.ts";
-import { evaluateSingleOwnerMessage } from "./lineage.ts";
+import { endsOrLifts } from "./passedOn.ts";
 
 type Message = OrchestrationV2ConversationMessage;
 
@@ -31,9 +30,6 @@ const runsOfTurn = (runs: ReadonlyArray<OrchestrationV2Run>, first: RunId | null
   }
   return turn;
 };
-
-const endsOrLifts = (message: Message) =>
-  nukoTakesBack(message) || evaluateSingleOwnerMessage(message.text.trim()).explicitLift;
 
 const FIRST_READ = 256;
 
