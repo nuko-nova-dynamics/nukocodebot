@@ -95,6 +95,7 @@ type Editing = { readonly kind: "new" } | { readonly kind: "edit"; readonly rout
 const RUN_DOT_CLASS: Record<RoutineRunStatus, string> = {
   running: "bg-info",
   nothing: "bg-muted-foreground/30",
+  blind: "bg-foreground/45",
   reported: "bg-foreground/45",
   needsYou: "bg-warning",
   failed: "bg-foreground/45",

@@ -119,6 +119,7 @@ export function NukoOwnerSettings() {
         }
       />
       <BugFixAutoMergeRow />
+      <SightRow />
       <BotSkillListingBudgetRow />
       <BoxMaxLiveRow />
       <BoxDailySpendStopRow />
@@ -143,6 +144,29 @@ function BugFixAutoMergeRow() {
           checked={enabled}
           aria-label={gt`Bots merge reported bug fixes`}
           onCheckedChange={(checked) => updateSettings({ nukoBugFixAutoMerge: Boolean(checked) })}
+        />
+      }
+    />
+  );
+}
+
+function SightRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const enabled = useScopedSettings((settings) => settings.nukoSight);
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["nukoSight"]}
+      {...setting("nuko-sight")}
+      description={gt`Nuko tells you once when Behest can no longer read a mailbox and once when it is back. Until then a routine that checks it says "Couldn't see", not "Nothing new", and the morning brief counts the checks that can see. A change takes up to five minutes.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["nukoSight"]}
+          checked={enabled}
+          aria-label={gt`Say when a mailbox can't be seen`}
+          onCheckedChange={(checked) => updateSettings({ nukoSight: Boolean(checked) })}
         />
       }
     />

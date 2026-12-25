@@ -157,6 +157,43 @@ it.effect("persists the retry delay across restart and warns once at the deadlin
   }).pipe(provide);
 });
 
+it.effect.each(["confirmed", "never confirmed"] as const)(
+  "a box's own launch that is %s later adds no message to the box's",
+  (outcome) => {
+    const { provide, id, caller } = fixture();
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const links = yield* testLink;
+      const wakes: BotWake[] = [];
+      let attempts = 0;
+      const call: PeerForwarding["Service"]["call"] = () =>
+        Effect.suspend(() => {
+          attempts += 1;
+          return attempts === 1 || outcome === "never confirmed"
+            ? Effect.fail(lost)
+            : Effect.succeed({ threadId: worker, runId } as never);
+        });
+      const launches = yield* linkedWorkerLaunches(
+        { call },
+        {
+          ...bots,
+          wakeLinkedLaunch: (wake: BotWake) => Effect.sync(() => (wakes.push(wake), true)),
+        },
+        links,
+      );
+      const refused = yield* launches
+        .call(caller, launch, remote, { ...params, clientRequestId: "nuko-box:box-1" })
+        .pipe(Effect.flip);
+      expect(refused.message).toBe("Lost reply");
+      yield* TestClock.adjust(outcome === "confirmed" ? "5 seconds" : "24 hours");
+      yield* launches.refresh(home);
+      yield* launches.refresh(home);
+      expect(wakes).toEqual([]);
+      expect((yield* bots.watches(id)).length).toBe(outcome === "confirmed" ? 1 : 0);
+    }).pipe(provide);
+  },
+);
+
 it.effect("evaluates link health warnings, renewal thresholds, and idle renewal gating", () =>
   Effect.gen(function* () {
     const DAY = 86_400_000;

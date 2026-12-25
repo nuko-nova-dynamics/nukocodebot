@@ -36,11 +36,11 @@ describe("BotAutoSettle Tier 0", () => {
     assert.strictEqual(decision.tier, 0);
   });
 
-  it("settles a NOTHING TO REPORT routine run deterministically at Tier 0", () => {
+  it.each(["nothing", "blind"])("settles a quiet routine run (%s) at Tier 0", (kind) => {
     const decision = evaluateTier0(
       baseCandidate({
         deliveryKind: "routine",
-        routineResultKind: "nothing",
+        routineResultKind: kind,
         pullRequests: [],
         finalReportText: "NOTHING TO REPORT",
         substantiveCompletedAt: "2026-12-11T01:25:00.000Z",
@@ -550,9 +550,9 @@ describe("BotAutoSettleService sweep", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect(
-    "settles local reported worker, local routine, and linked reported worker while skipping non-done/other-bot threads",
-    () =>
+  it.effect.each(["nothing", "blind"])(
+    "settles local reported worker, local routine (%s), and linked reported worker while skipping non-done/other-bot threads",
+    (resultKind) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL)`;
@@ -577,7 +577,7 @@ describe("BotAutoSettleService sweep", () => {
         yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-1', ${botA}, '', ${localWorker}, 'reported', 'completed', 1, 'laptop', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
         yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-2', ${botA}, ${linkedEnv}, ${linkedWorker}, 'reported', 'completed', 1, 'laptop', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
         yield* sql`INSERT INTO nuko_routines (task_id, bot_thread_id) VALUES ('task-1', ${botA})`;
-        yield* sql`INSERT INTO nuko_routine_runs (occurrence_id, task_id, thread_id, message_id, state, result_kind, settled_at, handled_at) VALUES ('occ-1', 'task-1', ${localRoutine}, 'm-routine-start', 'settled', 'nothing', '2026-12-11T01:25:00.000Z', NULL)`;
+        yield* sql`INSERT INTO nuko_routine_runs (occurrence_id, task_id, thread_id, message_id, state, result_kind, settled_at, handled_at) VALUES ('occ-1', 'task-1', ${localRoutine}, 'm-routine-start', 'settled', ${resultKind}, '2026-12-11T01:25:00.000Z', NULL)`;
 
         const dispatchedLocal: Array<string> = [];
         const forwardedCalls: Array<{

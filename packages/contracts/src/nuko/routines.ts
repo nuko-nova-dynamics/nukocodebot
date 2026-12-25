@@ -115,8 +115,11 @@ export const NUKO_ROUTINE_WS_METHODS = {
   routinesResolveAwayPause: "nuko.routines.resolveAwayPause",
 } as const;
 
-/** `nothing`: the run said NOTHING TO REPORT. `attention`: it reported something. `failed`: its turn did not complete. */
-export const RoutineResultKind = Schema.Literals(["nothing", "attention", "failed"]);
+/**
+ * `nothing`: the run said NOTHING TO REPORT. `blind`: it said so, but a mailbox it checks could not
+ * be seen. `attention`: it reported something. `failed`: its turn did not complete.
+ */
+export const RoutineResultKind = Schema.Literals(["nothing", "blind", "attention", "failed"]);
 export type RoutineResultKind = typeof RoutineResultKind.Type;
 
 export const RoutineResult = Schema.Struct({

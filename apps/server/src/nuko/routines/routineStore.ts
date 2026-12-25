@@ -69,6 +69,7 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_epoch", "INTEGER"],
   ["heartbeat_hash", "TEXT"],
   ["needs_owner_now", "INTEGER"],
+  ["mail_seen", "TEXT"],
   ["event_sig", "TEXT"],
   ["event_text", "TEXT"],
   ["due_at", "TEXT"],
@@ -941,6 +942,7 @@ export const settleOccurrence = (
     readonly attentionSig?: string | null;
     /** Cooldown window (ms) during which an identical attention signature does not re-wake the Bot. */
     readonly attentionDedupWindowMs?: number;
+    readonly mailSeen?: string | null;
   },
 ) =>
   sql.withTransaction(
@@ -999,7 +1001,7 @@ export const settleOccurrence = (
         UPDATE nuko_routine_runs
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
-            failure_sig = ${failureSig},
+            failure_sig = ${failureSig}, mail_seen = ${result.mailSeen ?? null},
             needs_owner_now = ${result.needsOwnerNow === true ? 1 : 0},
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
@@ -1033,13 +1035,13 @@ export const settleOccurrence = (
               ELSE last_heartbeat_hash
             END,
             last_attention_sig = CASE
-              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} IN ('nothing', 'blind') THEN NULL
               WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
                 THEN ${result.attentionSig ?? null}
               ELSE last_attention_sig
             END,
             last_attention_at = CASE
-              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} IN ('nothing', 'blind') THEN NULL
               WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
                 THEN ${result.at}
               ELSE last_attention_at
@@ -1295,6 +1297,43 @@ export const markHandled = (
     WHERE occurrence_id = ${wake.occurrenceId} AND handled_at IS NULL
       AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${wake.wakeId}
   `.pipe(Effect.asVoid);
+
+export const tellAgain = (
+  sql: SqlClient.SqlClient,
+  wake: { readonly occurrenceId: string; readonly wakeId: string },
+  at: string,
+) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      const [run] = yield* sql<{ task_id: string; started_at: string; settled_at: string | null }>`
+        UPDATE nuko_routine_runs SET wake_state = 'dropped'
+        WHERE occurrence_id = ${wake.occurrenceId} AND wake_state = 'sent' AND handled_at IS NULL
+          AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${wake.wakeId}
+        RETURNING task_id, started_at, settled_at
+      `;
+      if (run === undefined) return;
+      yield* sql`
+        UPDATE nuko_routines SET last_attention_sig = NULL, last_attention_at = NULL
+        WHERE task_id = ${run.task_id} AND last_attention_at = ${run.settled_at}
+      `;
+      const [newerWasTold] = yield* sql`
+        SELECT 1 FROM nuko_routine_runs
+        WHERE task_id = ${run.task_id} AND started_at > ${run.started_at}
+          AND state = 'settled' AND wake_state <> 'none'
+        LIMIT 1
+      `;
+      if (newerWasTold !== undefined) return;
+      yield* sql`
+        UPDATE nuko_routines SET last_heartbeat_hash = NULL WHERE task_id = ${run.task_id}
+      `;
+      yield* settleRoutinePreCheckSnapshot(sql, {
+        taskId: run.task_id,
+        occurrenceId: wake.occurrenceId,
+        resultKind: "failed",
+        settledAt: at,
+      });
+    }),
+  );
 
 export const recentRunThreadIds = (sql: SqlClient.SqlClient, since: string) =>
   sql<{ thread_id: string }>`

@@ -834,7 +834,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             return;
           }
           if (card === null || card.status === "closed") {
-            yield* chat.subjects.end(row);
+            yield* chat.subjects.end({ ...row, closing: card?.closing ?? null });
             return;
           }
           if (card.status !== "answered" || card.answer === undefined) return;
@@ -1442,6 +1442,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     followLinkedShared,
     onDomainEvent,
     follow,
+    card: (questionId: string) =>
+      chat.questionState(questionId).pipe(
+        Effect.timeout("2 seconds"),
+        Effect.map((card) => card ?? undefined),
+        Effect.orElseSucceed(() => undefined),
+      ),
   };
 });
 

@@ -16,6 +16,8 @@ import {
   settled,
   world,
 } from "./botChatLine.testkit.ts";
+import { nukoQuestionAnswerMessageId } from "./botChat/answerMessage.ts";
+import { nukoQuestionAnswerText } from "./botChat/questions.ts";
 
 it.effect("puts what the Bot sends with send_to_user on its config as it is sent", () =>
   Effect.gen(function* () {
@@ -97,6 +99,113 @@ it.effect("keeps a line that looks like a secret off the config, even past the f
       { at: iso(1_000), byUser: true },
       { at: iso(2_000), byUser: true },
     ]);
+  }),
+);
+
+const typedOnCard = "sunflower42";
+
+const askedOnCard = [
+  "What is the wifi password?",
+  "Which password should I use for the router?",
+  "Paste the API token here",
+  "Which herbs should I plant?",
+];
+
+const typedAnswer = (question: string, at = 1_000) =>
+  userItem(
+    nukoQuestionAnswerMessageId("q", 0),
+    at,
+    nukoQuestionAnswerText(question, [], { text: typedOnCard }),
+  );
+
+it.effect("never shows what Alex typed on a card, whatever the card asked", () =>
+  Effect.gen(function* () {
+    for (const question of askedOnCard) {
+      const { lines, reactor } = world();
+      yield* reactor.onEvent(updated(typedAnswer(question)));
+      assert.deepStrictEqual(lines, [{ at: iso(1_000), text: "Answered", byUser: true }]);
+    }
+    const { lines, reactor } = world();
+    const reply = `> Send this?\n\n${typedOnCard}\n\n> Nuko: The card is still open.`;
+    yield* reactor.onEvent(updated(userItem("nuko-draft-reply:q:1", 1_000, reply)));
+    assert.deepStrictEqual(lines, [{ at: iso(1_000), text: "Answered", byUser: true }]);
+  }),
+);
+
+it.effect("shows the options Alex picked on a card, never the words typed beside them", () =>
+  Effect.gen(function* () {
+    const options = [{ label: "Yes" }, { label: "No" }, { label: "Ask me" }];
+    const base = { questionId: "q", question: "A. Red?", options, status: "answered" };
+    for (const { answer, picked, text } of [
+      { answer: { option: 0 }, picked: [0], text: "Yes" },
+      { answer: { options: [0, 2], text: typedOnCard }, picked: [0, 2], text: "Yes, Ask me" },
+      { answer: { text: "A" }, picked: undefined, text: "Answered" },
+    ]) {
+      const item = userItem(
+        nukoQuestionAnswerMessageId("q", 0),
+        1_000,
+        nukoQuestionAnswerText(base.question, options, answer),
+      );
+      const card = { ...base, answer, ...(picked === undefined ? {} : { picked }) };
+      const { config, reactor } = world({ cards: [card as never], turnItems: [item] });
+      yield* reactor.onEvent(updated(item));
+      const shown = { at: iso(1_000), text, byUser: true };
+      assert.deepStrictEqual(config().chatLine, shown);
+      yield* reactor.backfill();
+      assert.deepStrictEqual(config().chatLine, shown);
+    }
+  }),
+);
+
+it.effect("clears a typed answer an older version stored, and keeps other stored lines", () =>
+  Effect.gen(function* () {
+    for (const question of askedOnCard) {
+      const answer = typedAnswer(question);
+      const { config, reactor } = world({
+        turnItems: [answer],
+        initialChatLine: { at: iso(1_000), text: `${question} ${typedOnCard}`, byUser: true },
+      });
+      yield* reactor.backfill();
+      assert.deepStrictEqual(config().chatLine, { at: iso(1_000), text: "Answered", byUser: true });
+    }
+    const unreadable = { ...typedAnswer(askedOnCard[0]!), textOmitted: true } as never;
+    const cleared = world({
+      turnItems: [unreadable],
+      initialChatLine: { at: iso(1_000), text: `${askedOnCard[0]} ${typedOnCard}`, byUser: true },
+    });
+    yield* cleared.reactor.backfill();
+    assert.deepStrictEqual(cleared.config().chatLine, {
+      at: iso(1_000),
+      text: "Answered",
+      byUser: true,
+    });
+    const quoted = `${askedOnCard[3]} ${typedOnCard}`;
+    for (const kept of [
+      { at: iso(2_000), text: "Water the ferns.", byUser: true as const },
+      { at: iso(2_000), text: quoted, byUser: true as const },
+      { at: iso(1_000), text: quoted },
+    ]) {
+      const { config, reactor } = world({
+        turnItems: [typedAnswer(askedOnCard[3]!), userItem("m", 2_000, kept.text)],
+        initialChatLine: kept,
+      });
+      yield* reactor.backfill();
+      assert.deepStrictEqual(config().chatLine, kept);
+    }
+  }),
+);
+
+it.effect("keeps a typed answer off the line that startup puts in place of a polluted one", () =>
+  Effect.gen(function* () {
+    const cited =
+      "[Assistant quote](t3-citation://v1/env/thread/msg?text=ok&start=0&end=2&prefix=&suffix=)";
+    const { config, reactor } = world({
+      turnItems: [userItem("cite", 1_000, cited), typedAnswer(askedOnCard[0]!, 2_000)],
+      runs: [{ id: runId, ordinal: 1, startedAt: DateTime.makeUnsafe(1_000) }],
+      initialChatLine: { at: iso(1_000), text: "Assistant quote", byUser: true },
+    });
+    yield* reactor.backfill();
+    assert.deepStrictEqual(config().chatLine, { at: iso(2_000), text: "Answered", byUser: true });
   }),
 );
 
