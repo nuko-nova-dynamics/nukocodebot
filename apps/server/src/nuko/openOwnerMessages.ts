@@ -1,4 +1,5 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotTextWithoutContent } from "@t3tools/contracts/bots";
 import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
   type OrchestrationV2ConversationMessage,
@@ -35,15 +36,10 @@ import { nukoCameWithTheStart } from "./readWithTheStart.ts";
 type Threads = Pick<ThreadManagementServiceShape, "getThreadShell" | "getThreadRecords">;
 type Message = OrchestrationV2ConversationMessage;
 
-const CLAUDE_CODE_FILLER_AFTER_A_CUT = /^no response requested\.?$/iu;
-
 const MEMORY_IS_SAVED = /^flushed\.?$/iu;
 
 const isAnswer = (text: string | undefined) =>
-  text !== undefined &&
-  text.trim() !== "" &&
-  !CLAUDE_CODE_FILLER_AFTER_A_CUT.test(text.trim()) &&
-  !MEMORY_IS_SAVED.test(text.trim());
+  text !== undefined && !isBotTextWithoutContent(text) && !MEMORY_IS_SAVED.test(text.trim());
 
 const reachedOwner = (item: OrchestrationV2TurnItem) =>
   item.type === "dynamic_tool" &&

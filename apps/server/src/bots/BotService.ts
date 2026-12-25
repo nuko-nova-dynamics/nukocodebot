@@ -103,7 +103,7 @@ import {
 } from "../nuko/approvalWake.ts"; // nuko:
 import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nuko:
 import { activeConstitutionStore } from "../nuko/constitution/store.ts"; // nuko:
-import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
+import { nukoLoadRunAlertReplies, nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { hasAllOutboxSendDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import { memoryStopNote } from "../nuko/memoryGuardThreads.ts";
 import { nukoWorkerOwnerNote } from "../nuko/workerOwnerNote.ts"; // nuko:
@@ -1508,7 +1508,7 @@ const make = Effect.gen(function* () {
     at: string,
   ) {
     const message = yield* projectionStore.getRunMessage(threadId, runId);
-    const replied = (yield* nukoLoadRunHumanReplies(
+    const replied = (yield* nukoLoadRunAlertReplies(
       projectionStore,
       threadId,
       runId,

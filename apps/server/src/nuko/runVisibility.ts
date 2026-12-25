@@ -28,6 +28,7 @@ import {
 import { ownerOrderedWorkBehind } from "./constitution/carriedOrder.ts";
 import { NUKO_CARD_ANSWERED_PREFIX } from "./notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
+import { nukoIsFromOwner } from "./shownTexts.ts";
 
 type Visibility = NonNullable<OrchestrationV2Run["nukoVisibility"]>;
 type RunEvent = Extract<OrchestrationV2DomainEvent, { type: "run.created" | "run.updated" }>;
@@ -76,13 +77,15 @@ const nukoUniqueAskingRuns = (
 const isRunEvent = (event: OrchestrationV2DomainEvent): event is RunEvent =>
   event.type === "run.created" || event.type === "run.updated";
 
+const isInput = (item: OrchestrationV2TurnItem) =>
+  item.runId !== null &&
+  (item.type === "user_input_request"
+    ? item.questionAnswer !== undefined && item.responseMode !== "message"
+    : (item.type === "user_message" || item.type === "notification") &&
+      item.status === "completed");
+
 const isInputEvent = (event: OrchestrationV2DomainEvent): event is ItemEvent =>
-  event.type === "turn-item.updated" &&
-  event.payload.runId !== null &&
-  (event.payload.type === "user_input_request"
-    ? event.payload.questionAnswer !== undefined && event.payload.responseMode !== "message"
-    : (event.payload.type === "user_message" || event.payload.type === "notification") &&
-      event.payload.status === "completed");
+  event.type === "turn-item.updated" && isInput(event.payload);
 
 const withVisibility = (
   run: OrchestrationV2Run,
@@ -115,15 +118,19 @@ export const makeNukoRunVisibility = (
   >,
 ) => {
   const bots = new Map<ThreadId, boolean>();
+  const undecidedInputs = new Set<OrchestrationV2TurnItem["id"]>();
 
   const stamp = Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
     if (!events.some((event) => isRunEvent(event) || isInputEvent(event))) return events;
 
     const runs = new Map<RunId, OrchestrationV2Run>();
     const messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
+    const created = new Set<ThreadId>();
     for (const event of events) {
       if (event.type === "message.updated") messages.set(event.payload.id, event.payload);
-      if (event.type === "thread.created") bots.set(event.threadId, nukoIsBot(event.payload, true));
+      if (event.type !== "thread.created") continue;
+      created.add(event.threadId);
+      bots.set(event.threadId, nukoIsBot(event.payload, true));
     }
 
     const isBot = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -136,7 +143,7 @@ export const makeNukoRunVisibility = (
     });
     const readRun = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
       const known = runs.get(runId);
-      if (known !== undefined) return known;
+      if (known !== undefined || created.has(threadId)) return known;
       const stored = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
       return stored.runs.find((run) => run.id === runId);
     });
@@ -317,16 +324,22 @@ export const makeNukoRunVisibility = (
       } satisfies Held;
     });
 
-    const stamped = Effect.fnUntraced(function* (event: RunEvent) {
-      const run = event.payload;
-      const stored = yield* readRun(event.threadId, run.id);
+    const stamped = Effect.fnUntraced(function* (
+      { payload: run }: RunEvent,
+      stored: OrchestrationV2Run | undefined,
+    ) {
       if (stored === undefined) {
         if (ENDED.has(run.status)) return run;
         return withVisibility(run, yield* decide(run));
       }
       const starts =
         stored.status === "queued" && run.status !== "queued" && !ENDED.has(run.status);
-      const now = starts ? [yield* decide(run)] : [];
+      const missed =
+        stored.nukoVisibility === undefined &&
+        run.nukoVisibility === undefined &&
+        !ENDED.has(stored.status) &&
+        ENDED.has(run.status);
+      const now = starts || missed ? [yield* decide(run)] : [];
       const known = [stored.nukoVisibility, run.nukoVisibility].filter(
         (visibility) => visibility !== undefined,
       );
@@ -456,10 +469,54 @@ export const makeNukoRunVisibility = (
       };
     });
 
+    const withMissedJoin = Effect.fnUntraced(
+      function* (run: OrchestrationV2Run) {
+        const [worthALook] = yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${run.threadId} AND run_id = ${run.id}
+            AND type IN ('user_message', 'notification', 'user_input_request')
+            AND (type = 'user_input_request'
+              OR (type = 'user_message' AND COALESCE(json_extract(payload_json, '$.createdBy'), 'user') = 'user')
+              OR ${sql.in("turn_item_id", [...undecidedInputs])})
+          LIMIT 1
+        `;
+        if (worthALook === undefined) return run;
+        const { turnItems } = yield* projections.getThreadRecords(run.threadId, ["turnItems"], {
+          turnItemRunId: run.id,
+          turnItemTypes: ["user_message", "notification", "user_input_request"],
+        });
+        for (const item of turnItems
+          .filter(isInput)
+          .filter((item) => undecidedInputs.delete(item.id) || nukoIsFromOwner(item))
+          .toSorted((left, right) => left.ordinal - right.ordinal)) {
+          const joined = yield* joinedBy(run.threadId, item);
+          if (joined?.nukoOwnerJoinedItemId !== undefined) return joined;
+        }
+        return run;
+      },
+      (effect, run) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("Could not look again for who joined a Bot's turn.", { cause }).pipe(
+              Effect.as(run),
+            ),
+          ),
+        ),
+    );
+
     const out: Array<OrchestrationV2DomainEvent> = [];
     for (const event of events) {
       if (isRunEvent(event) && (yield* isBot(event.threadId))) {
-        const payload = yield* stamped(event);
+        const before = yield* readRun(event.threadId, event.payload.id);
+        let payload = yield* stamped(event, before);
+        runs.set(payload.id, payload);
+        const ends = before !== undefined && !ENDED.has(before.status) && ENDED.has(payload.status);
+        if (
+          ends &&
+          payload.nukoVisibility !== "owner" &&
+          payload.nukoOwnerJoinedItemId === undefined
+        )
+          payload = yield* withMissedJoin(payload);
         runs.set(payload.id, payload);
         out.push({ ...event, payload });
         continue;
@@ -486,7 +543,14 @@ export const makeNukoRunVisibility = (
       Effect.catchCause((cause) =>
         Effect.logError("Could not decide whether a Bot's turn shows to the owner.", {
           cause,
-        }).pipe(Effect.as(events)),
+        }).pipe(
+          Effect.map(() => {
+            if (undecidedInputs.size >= 1_000) undecidedInputs.clear();
+            for (const event of events)
+              if (isInputEvent(event)) undecidedInputs.add(event.payload.id);
+            return events;
+          }),
+        ),
       ),
     );
 };
