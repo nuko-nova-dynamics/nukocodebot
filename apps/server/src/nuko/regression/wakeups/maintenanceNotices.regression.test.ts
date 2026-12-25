@@ -2,7 +2,7 @@
  * Protected regression tests: a maintenance notice wakes the chief Bot once and never blocks the next.
  */
 import { expect, it } from "@effect/vitest";
-import { CommandId } from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

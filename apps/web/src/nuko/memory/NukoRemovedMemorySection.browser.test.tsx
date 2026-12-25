@@ -1,4 +1,4 @@
-import type { NukoRsiMemoryCleanupEntry } from "@t3tools/contracts";
+import type { NukoRsiMemoryCleanupEntry } from "@t3tools/contracts/nuko/rsi";
 import { expect, it } from "vite-plus/test";
 
 import { render } from "../../../test/render";

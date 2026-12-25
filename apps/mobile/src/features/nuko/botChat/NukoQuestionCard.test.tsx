@@ -1,13 +1,12 @@
 import { noteAnswer, resetAnswerGuardForTests } from "@t3tools/client-runtime/nuko/answer-guard";
-import {
-  EnvironmentId,
-  ThreadId,
-  type NukoBotChatState,
-  type NukoBotQuestion,
-  type NukoQuestionAnswerInput,
-  type NukoQuestionAnswerResult,
-  type NukoQuestionDismissInput,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  NukoBotChatState,
+  NukoBotQuestion,
+  NukoQuestionAnswerInput,
+  NukoQuestionAnswerResult,
+  NukoQuestionDismissInput,
+} from "@t3tools/contracts/nuko/botChat";
 import {
   clearNukoAnswerChoice,
   getNukoAnswerChoice,

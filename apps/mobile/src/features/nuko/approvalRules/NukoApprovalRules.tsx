@@ -1,9 +1,9 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   NUKO_APPROVAL_RULES_MAX,
   type NukoApprovalRule,
   type NukoApprovalRuleKind,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/approvalRules";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";

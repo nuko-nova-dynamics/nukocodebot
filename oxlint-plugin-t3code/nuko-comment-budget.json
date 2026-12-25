@@ -287,7 +287,7 @@
   "apps/server/src/nuko/botTools/workerTools.ts": 8,
   "apps/server/src/nuko/botTurnNote.test.ts": 7,
   "apps/server/src/nuko/botTurnNote.testkit.ts": 1,
-  "apps/server/src/nuko/botTurnNote.ts": 45,
+  "apps/server/src/nuko/botTurnNote.ts": 44,
   "apps/server/src/nuko/botWakeBatch.testkit.ts": 1,
   "apps/server/src/nuko/botWakeBatch.ts": 30,
   "apps/server/src/nuko/boxes/badge.ts": 6,

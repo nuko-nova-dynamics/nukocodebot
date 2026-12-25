@@ -1,9 +1,6 @@
-import {
-  nukoAgentText,
-  parseGoalCommand,
-  ThreadId,
-  withMessageSenderNote,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoAgentText } from "@t3tools/contracts/nuko/botTurnNote";
+import { parseGoalCommand, withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import { beforeEach, expect, it } from "vite-plus/test";
 
 import { makeClaudeUserMessage } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";

@@ -1,4 +1,7 @@
-import { OrchestrationV2TurnItemJson, type OrchestrationV2TurnItem } from "@t3tools/contracts";
+import {
+  OrchestrationV2TurnItemJson,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Schema from "effect/Schema";

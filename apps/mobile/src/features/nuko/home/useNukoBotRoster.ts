@@ -25,12 +25,10 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
-import {
-  compareNukoSidebarLayouts,
-  type EnvironmentId,
-  type NukoSidebarLayout,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { compareNukoSidebarLayouts, type NukoSidebarLayout } from "@t3tools/contracts/nuko/botChat";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, useMessages } from "gt-react-native";
 import { useContext, useEffect } from "react";
 

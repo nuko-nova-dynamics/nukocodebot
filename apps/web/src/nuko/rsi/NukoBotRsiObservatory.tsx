@@ -10,8 +10,8 @@ import {
   summarizeRsiEfficiency,
   summarizeRsiSnapshot,
 } from "@t3tools/client-runtime/nuko/rsi";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   NukoRsiUpdateBudgetInput,
   RsiAvoidedWorkKind,
   RsiBotSnapshot,
@@ -37,7 +37,7 @@ import type {
   RsiWeakness,
   RsiWeaknessSource,
   RsiWeaknessStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import { nukoKeyedLines } from "@t3tools/shared/nuko/chatCards";
 import {
   formatCount,

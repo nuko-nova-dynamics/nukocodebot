@@ -5,13 +5,15 @@ import * as Step from "./Step.ts";
 
 export { Thread } from "./ThreadCommands.ts";
 export type { StoryOptions, StoryRunner } from "./Runner.ts";
-export type { Steps } from "./Step.ts";
+export type { LiveStory, Steps } from "./Step.ts"; // nuko: LiveStory
 export type { StoryProviderConfig } from "./StubAdapter.ts";
 
 export const Story = {
   make: Runner.make,
   when: Step.when,
   perform: Step.perform, // nuko:
+  drive: Step.drive, // nuko:
+  whenBeforeEffects: Step.whenBeforeEffects,
   rejected: Step.rejected,
   call: Step.call,
   tag: Step.tag,

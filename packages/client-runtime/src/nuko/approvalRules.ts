@@ -1,12 +1,13 @@
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import {
   NUKO_APPROVAL_RULES_MAX,
   type NukoApprovalRule,
   nukoAlwaysAllowRuleText,
-  nukoApprovalOffers,
-  type ProviderApprovalOption,
-  type RuntimeRequestId,
-} from "@t3tools/contracts";
-import type { Atom, AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/nuko/approvalRules";
+import { nukoApprovalOffers } from "@t3tools/contracts/nuko/notifications";
+import type { ProviderApprovalOption } from "@t3tools/contracts/providerPolicy";
+import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 /** The approval "Always allow next time" would answer, as each client reads it. */
 export interface NukoAlwaysAllowApproval {

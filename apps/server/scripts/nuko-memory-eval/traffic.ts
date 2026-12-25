@@ -4,7 +4,7 @@
  */
 import * as NodeSqlite from "node:sqlite";
 
-import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import { nukoIsOwnerMessage } from "../../src/nuko/ownerMessage.ts";
