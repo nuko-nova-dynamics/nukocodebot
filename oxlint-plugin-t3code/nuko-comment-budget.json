@@ -493,7 +493,7 @@
   "apps/server/src/nuko/morningBrief.ts": 58,
   "apps/server/src/nuko/notifications/durableBotReplies.test.ts": 16,
   "apps/server/src/nuko/notifications/durableBotReplies.testkit.ts": 1,
-  "apps/server/src/nuko/notifications/messagedKind.ts": 21,
+  "apps/server/src/nuko/notifications/messagedKind.ts": 19,
   "apps/server/src/nuko/notifications/relay.test.ts": 2,
   "apps/server/src/nuko/notifications/relay.ts": 13,
   "apps/server/src/nuko/notifications/tools.ts": 3,

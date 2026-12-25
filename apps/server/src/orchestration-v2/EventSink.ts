@@ -59,6 +59,7 @@ import { nukoBotRoster } from "../nuko/botRoster.ts"; // nuko:
 import { makeNukoReturnSettled } from "../nuko/restingRun.ts"; // nuko:
 import { makeNukoReadWithTheStart } from "../nuko/readWithTheStart.ts"; // nuko:
 import { makeNukoRunVisibility } from "../nuko/runVisibility.ts"; // nuko:
+import { makeNukoStampTexts } from "../nuko/shownTextsStamp.ts"; // nuko:
 import { makeNukoOffTheRecordPlace } from "../nuko/memory/offTheRecordPlace.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
@@ -618,7 +619,8 @@ const layerBase: Layer.Layer<
     const nukoOffTheRecordPlace = makeNukoOffTheRecordPlace(sql, projectionStore);
     // nuko: "read" commits with the start of the provider's turn, so a crash between never sends twice
     const nukoReadWithTheStart = makeNukoReadWithTheStart(sql, projectionStore);
-    const nukoStampRunVisibility = makeNukoRunVisibility(sql, projectionStore); // nuko:
+    const nukoStampRunVisibility = makeNukoRunVisibility(sql, projectionStore);
+    const nukoStampTexts = makeNukoStampTexts(sql, projectionStore);
     const normalizeInOrder = (
       // nuko: normalizeEvents below adds the line that follows a message
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
@@ -717,6 +719,7 @@ const layerBase: Layer.Layer<
       ).pipe(
         Effect.flatMap((groups) => nukoReadWithTheStart(groups.flat())), // nuko:
         Effect.flatMap(nukoStampRunVisibility), // nuko:
+        Effect.flatMap(nukoStampTexts), // nuko:
         Effect.flatMap(nukoReturnSettled), // nuko:
       );
     };

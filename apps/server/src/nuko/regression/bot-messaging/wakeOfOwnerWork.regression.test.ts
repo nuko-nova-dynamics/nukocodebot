@@ -598,7 +598,7 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
         { notified: [finalReply], shownToOwner: finalReply },
       );
       yield* writeSteps(bot, wake, [{ reply: "The fees match." }], 11);
-      assert.deepEqual((yield* shownFor(bot, wake)).notified, ["The fees match."]);
+      assert.deepEqual((yield* shownFor(bot, wake)).notified, [finalReply, "The fees match."]);
     }).pipe(Effect.scoped),
   );
 

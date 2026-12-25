@@ -250,36 +250,45 @@ const chatEntryOf = (item: Shown): NukoPeerScanEntry => {
     : { kind: "sent-to-user", runId, text, listOnly: sentListOnlyFromToolItem(item) };
 };
 
-it.effect("the alert picks the replies the chat shows, in every short turn", () =>
-  Effect.gen(function* () {
-    const differences: string[] = [];
-    for (const start of STARTS)
-      for (const steps of [LABELLED, UNLABELLED].flatMap((all) => turnsOf(all, LONGEST_TURN))) {
-        const { turnItems, messages, run } = recordsOf(start, steps);
-        const store = makeMemoryProjectionStore({
-          runs: [run],
-          messages,
-          turnItems: [...turnItems],
-          botConfig: {},
-        });
-        const alert = (yield* nukoLoadRunHumanReplies(
-          store as never,
-          botId,
-          runId,
-          messages[0],
-        )).map((reply) => reply.id);
-        const projection = { messages, runs: [run] } as never;
-        const chat = nukoExtractPeerChat(turnItems.map(chatEntryOf), {
-          activeRunId: null,
-          knownHumanChatRunIds: botChatRunIds(projection),
-          finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds(projection),
-        });
-        const shown = [
-          ...new Set([...chat.humanAnsweredReplyIds, ...chat.humanFinalReplyIds]),
-        ].toSorted();
-        if (alert.join() !== shown.join())
-          differences.push(`${start}: ${steps.join(", ")} -> alert ${alert}, chat ${shown}`);
-      }
-    assert.deepStrictEqual(differences, []);
-  }),
+const LOSES_ANSWERS: ReadonlySet<Start> = new Set<Start>([
+  "continuation",
+  "final only",
+  "result joined",
+]);
+
+it.effect(
+  "the alert picks the replies the apps' older rule shows, and also the answers it loses",
+  () =>
+    Effect.gen(function* () {
+      const differences: string[] = [];
+      for (const start of STARTS)
+        for (const steps of [LABELLED, UNLABELLED].flatMap((all) => turnsOf(all, LONGEST_TURN))) {
+          const { turnItems, messages, run } = recordsOf(start, steps);
+          const store = makeMemoryProjectionStore({
+            runs: [run],
+            messages,
+            turnItems: [...turnItems],
+            botConfig: {},
+          });
+          const alert = (yield* nukoLoadRunHumanReplies(
+            store as never,
+            botId,
+            runId,
+            messages[0],
+          )).map((reply) => reply.id);
+          const projection = { messages, runs: [run] } as never;
+          const chat = nukoExtractPeerChat(turnItems.map(chatEntryOf), {
+            activeRunId: null,
+            knownHumanChatRunIds: botChatRunIds(projection),
+            finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds(projection),
+          });
+          const shown = [
+            ...new Set([...chat.humanAnsweredReplyIds, ...chat.humanFinalReplyIds]),
+          ].toSorted();
+          const lost = LOSES_ANSWERS.has(start) && shown.every((id) => alert.includes(id));
+          if (alert.toSorted().join() !== shown.join() && !lost)
+            differences.push(`${start}: ${steps.join(", ")} -> alert ${alert}, chat ${shown}`);
+        }
+      assert.deepStrictEqual(differences, []);
+    }),
 );

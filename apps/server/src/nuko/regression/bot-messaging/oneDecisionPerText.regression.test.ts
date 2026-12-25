@@ -1,0 +1,353 @@
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+  type RunId,
+  ScheduledTaskId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+
+const driver = ProviderDriverKind.make("codex");
+const instanceId = ProviderInstanceId.make("codex");
+const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
+  instanceId,
+  driver,
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+  openSession: () => Effect.die("These checks run no provider session."),
+};
+const layerDatabase = SqlitePersistence.layerMemory;
+const layerTest = Layer.mergeAll(
+  layerDatabase,
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "nuko-one-decision" },
+    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    { databaseLayer: layerDatabase, runEffectWorker: false },
+  ),
+);
+
+type Phase = "commentary" | "final_answer";
+type Step =
+  | { readonly text: string; readonly phase?: Phase; readonly streaming?: true }
+  | { readonly owner: string; readonly above?: string }
+  | { readonly studio: string }
+  | { readonly result: RunId }
+  | { readonly tool: string }
+  | { readonly end: OrchestrationV2Run["status"] };
+
+const startRun = Effect.fnUntraced(function* (bot: ThreadId, by: "owner" | "routine" | "studio") {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const messageId = MessageId.make(`start:${bot}:${by}`);
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`dispatch:${messageId}`),
+    threadId: bot,
+    messageId,
+    text: "Start",
+    attachments: [],
+    dispatchMode: { type: "queue_after_active" },
+    ...(by === "owner"
+      ? { createdBy: "user", creationSource: "mobile" }
+      : by === "routine"
+        ? {
+            createdBy: "agent",
+            creationSource: "server",
+            scheduledTaskId: ScheduledTaskId.make("scheduled-task:hotels"),
+          }
+        : {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread:studio"),
+          }),
+  });
+  const { runs } = yield* orchestrator.getThreadProjection(bot);
+  return runs.find((run) => run.userMessageId === messageId)!.id;
+});
+
+const newBot = Effect.fnUntraced(function* (name: string) {
+  const bot = ThreadId.make(`thread:one-decision:${name}`);
+  yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+    type: "thread.create",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make(`create:${name}`),
+    threadId: bot,
+    projectId: ProjectId.make("project:one-decision"),
+    title: "Nico",
+    modelSelection: { instanceId, model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: "/tmp/one-decision",
+    botConfig: { enabled: true, muteChildren: false },
+  });
+  return bot;
+});
+
+const play = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId, steps: ReadonlyArray<Step>) {
+  const sink = yield* EventSink.EventSinkV2;
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const itemId = (name: string) => TurnItemId.make(`item:${runId}:${name}`);
+  for (const [index, step] of steps.entries()) {
+    const now = yield* DateTime.now;
+    const { turnItems, runs } = yield* store.getThreadRecords(bot, ["turnItems", "runs"], {
+      turnItemRunId: runId,
+      runIds: [runId],
+    });
+    const event = (type: string, payload: object) => ({
+      id: EventId.make(`event:${runId}:${index}:${type}`),
+      type,
+      threadId: bot,
+      runId,
+      occurredAt: now,
+      payload,
+    });
+    if ("end" in step) {
+      const run = runs.find((candidate) => candidate.id === runId)!;
+      yield* sink.write({
+        events: [event("run.updated", { ...run, status: step.end, completedAt: now })],
+      } as never);
+      continue;
+    }
+    const name =
+      "text" in step
+        ? step.text
+        : "owner" in step
+          ? step.owner
+          : "studio" in step
+            ? step.studio
+            : "tool" in step
+              ? step.tool
+              : "result";
+    const existing = turnItems.find((item) => item.id === itemId(name));
+    const scope = { threadId: bot, runId, nodeId: null };
+    const messageId = MessageId.make(`message:${runId}:${name}`);
+    const item = {
+      ...scope,
+      id: itemId(name),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: existing?.ordinal ?? Math.max(0, ...turnItems.map(({ ordinal }) => ordinal)) + 1,
+      title: null,
+      status: "text" in step && step.streaming ? "running" : "completed",
+      startedAt: now,
+      completedAt: "text" in step && step.streaming ? null : now,
+      updatedAt: now,
+    };
+    if ("tool" in step) {
+      yield* sink.write({
+        events: [event("turn-item.updated", { ...item, type: "command_execution", input: name })],
+      } as never);
+      continue;
+    }
+    if ("text" in step) {
+      yield* sink.write({
+        events: [
+          event("turn-item.updated", {
+            ...item,
+            type: "assistant_message",
+            messageId,
+            text: name,
+            streaming: step.streaming === true,
+            ...(step.phase === undefined ? {} : { phase: step.phase }),
+          }),
+        ],
+      } as never);
+      continue;
+    }
+    const sender =
+      "owner" in step
+        ? { createdBy: "user", creationSource: "mobile" }
+        : "studio" in step
+          ? {
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: ThreadId.make("thread:studio"),
+            }
+          : { createdBy: "agent", creationSource: "server" };
+    yield* sink.write({
+      events: [
+        event("message.updated", {
+          ...scope,
+          ...sender,
+          id: messageId,
+          role: "user",
+          text: name,
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+          ...("result" in step
+            ? { delegatedCompletion: { parentRunId: step.result, taskIds: [], generation: 1 } }
+            : {}),
+        }),
+        event("turn-item.updated", {
+          ...item,
+          ...sender,
+          type: "user_message",
+          messageId,
+          text: name,
+          attachments: [],
+          inputIntent: "steer",
+        }),
+      ],
+      ...("owner" in step && step.above !== undefined
+        ? { moveTurnItemBefore: { itemId: item.id, beforeItemId: itemId(step.above) } }
+        : {}),
+    } as never);
+  }
+});
+
+const values = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const { turnItems } = yield* store.getThreadRecords(bot, ["turnItems"], {
+    turnItemRunId: runId,
+  });
+  return Object.fromEntries(
+    turnItems
+      .filter(
+        (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+          item.type === "assistant_message",
+      )
+      .map((item) => [item.text, item.nukoShows ?? null]),
+  );
+});
+
+it.layer(layerTest)("one decision per text", (it) => {
+  const decides = (
+    title: string,
+    by: "routine" | "studio",
+    steps: (owners: RunId) => ReadonlyArray<Step>,
+    expected: Readonly<Record<string, string | null>>,
+  ) =>
+    // Regression for #483
+    it.effect(`#483 ${title}`, () =>
+      Effect.gen(function* () {
+        const bot = yield* newBot(title);
+        const owners = yield* startRun(bot, "owner");
+        yield* play(bot, owners, [{ text: "On it." }, { end: "completed" }]);
+        assert.deepStrictEqual(yield* values(bot, owners), { "On it.": "answer" });
+        const runId = yield* startRun(bot, by);
+        yield* play(bot, runId, steps(owners));
+        assert.deepStrictEqual(yield* values(bot, runId), expected);
+      }),
+    );
+
+  decides(
+    "keeps an answer Alex got after a result opened the turn",
+    "routine",
+    (owners) => [
+      { text: "The card was declined." },
+      { result: owners },
+      { text: "The guest list is printed.", phase: "final_answer" },
+      { owner: "Any news?" },
+      { text: "Friday at 6 PM.", phase: "final_answer" },
+      { end: "completed" },
+    ],
+    {
+      "The card was declined.": "kept",
+      "The guest list is printed.": "answer",
+      "Friday at 6 PM.": "answer",
+    },
+  );
+
+  decides(
+    "keeps a working text to itself when a message is placed above it later",
+    "routine",
+    () => [
+      { text: "The card was declined." },
+      { owner: "Any news?" },
+      { owner: "And the hotel?", above: "The card was declined." },
+      { text: "Friday at 6 PM." },
+      { end: "completed" },
+    ],
+    { "The card was declined.": "kept", "Friday at 6 PM.": "answer" },
+  );
+
+  decides(
+    "shows an answer when the message it answers opens the turn late",
+    "routine",
+    () => [
+      { text: "Reading the mail." },
+      { tool: "mail" },
+      { text: "Friday at 6 PM." },
+      { owner: "Any news?", above: "Friday at 6 PM." },
+      { end: "completed" },
+    ],
+    { "Reading the mail.": "kept", "Friday at 6 PM.": "answer" },
+  );
+
+  decides(
+    "decides a text that Alex's message overtook once it is finished",
+    "routine",
+    () => [
+      { owner: "Any news?" },
+      { text: "Friday at 6 PM.", streaming: true },
+      { owner: "And the hotel?" },
+      { text: "Friday at 6 PM." },
+      { text: "Booked." },
+      { end: "completed" },
+    ],
+    { "Friday at 6 PM.": "answer", "Booked.": "answer" },
+  );
+
+  decides(
+    "keeps its decision when a text is written again after the end, and shows a late one",
+    "routine",
+    () => [
+      { owner: "Any news?" },
+      { text: "Looking.", phase: "commentary" },
+      { text: "Friday at 6 PM.", phase: "final_answer" },
+      { end: "completed" },
+      { text: "Friday at 6 PM.", phase: "commentary" },
+      { text: "Here is the map." },
+    ],
+    { "Looking.": null, "Friday at 6 PM.": "answer", "Here is the map.": "answer" },
+  );
+
+  decides(
+    "gives another Bot its answer and shows Alex none",
+    "studio",
+    () => [{ text: "The invoice is paid." }, { end: "completed" }],
+    { "The invoice is paid.": "bot" },
+  );
+
+  decides(
+    "shows what a cut turn left without quoting a progress note",
+    "routine",
+    () => [
+      { owner: "Any news?" },
+      { text: "Calling the venue.", phase: "commentary" },
+      { end: "cancelled" },
+    ],
+    { "Calling the venue.": "also" },
+  );
+
+  decides(
+    "keeps a routine's text to itself",
+    "routine",
+    () => [{ text: "Nothing new." }, { end: "completed" }],
+    { "Nothing new.": null },
+  );
+});
