@@ -381,6 +381,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       else if (yield* accepted("own answer", ...Server.sends(from, to, message, "queue", false))) {
         if (!isBot(to)) ledger.workerHears(thread, turn.thread);
         arrivals.set(`AN${id}`, to);
+        ledger.writers.set(`AN${id}`, turn.thread);
       }
       yield* play(
         Story.emit(
@@ -690,9 +691,9 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     const choice = choose(pick(fitting, die)?.thread ?? "none");
     return fitting.find(({ thread }) => thread === choice);
   };
-  /** The end of its last run stops being news only if nobody here had read it yet. */
+  /** The server tells nothing of an end it had not read when the worker went on. */
   const linkedGoesOn = Effect.fnUntraced(function* ({ lastEnd, thread }: LinkedJob) {
-    if (lastEnd !== undefined && unreadLinkedNews.has(lastEnd)) ledger.quietEnds.add(lastEnd);
+    if (lastEnd !== undefined && unreadLinkedNews.delete(lastEnd)) arrivals.delete(lastEnd);
     return machine.starts(thread, yield* Clock.currentTimeMillis);
   });
   const linkedStarts = Effect.fnUntraced(function* (
