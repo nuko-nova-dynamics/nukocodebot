@@ -21,6 +21,12 @@ import {
   type NukoSubjectOffer,
 } from "./botChat/askSource.ts";
 import { NukoPeerSharedAsk, type NukoPeerSharedAskParameters } from "./botChat/sharedAskPeer.ts";
+import {
+  clearNukoPeerWaiting,
+  getNukoPeerResetSeq,
+  noteNukoPeerReset,
+  setNukoPeerWaiting,
+} from "./peerRouteCache.ts";
 import { nukoIsPluginUserInput, nukoIsPluginUserInputItemId } from "./pluginUserInput.ts";
 import { AnswerSender, nukoAnswerAllowsText } from "./questionAnswerPrompt.ts";
 
@@ -29,6 +35,7 @@ const PendingRequest = ThreadToolkit.tools.t3_pending_request;
 const SUBJECT_CALL_TIMEOUT = "5 seconds";
 const OPEN_SUBJECT_ACK_REFRESH_MS = NUKO_SUBJECT_ANSWER_HOLD_MS / 2;
 const SUBJECT_ACK_PRUNE_GRACE_MS = 60_000;
+const SUBJECT_LINKS_RECHECK_MS = 60_000;
 
 interface SubjectOfferAck {
   readonly fingerprint: string;
@@ -97,6 +104,10 @@ export const makeNukoAskSourcePort = (deps: {
     Partial<Pick<PeerForwarding.PeerForwarding["Service"], "links">>;
   /** The Bot's scope for calls to other machines; undefined once it is gone. */
   readonly scopeFor: (botThreadId: ThreadId) => Effect.Effect<McpInvocationScope | undefined>;
+  readonly linkNames?: () => Effect.Effect<
+    ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly label: string }>
+  >;
+  readonly linkGeneration?: (environmentId: EnvironmentId) => Effect.Effect<Option.Option<string>>;
 }): NukoAskSourcePort => {
   const { threads, forwarding } = deps;
 
@@ -358,20 +369,94 @@ export const makeNukoAskSourcePort = (deps: {
     );
 
   const offeredAcks = new Map<string, Map<EnvironmentId, SubjectOfferAck>>();
+  let lastListedLinks:
+    | ReadonlyArray<{
+        readonly environmentId: EnvironmentId;
+        readonly label: string;
+        readonly access: string;
+        readonly status: string;
+      }>
+    | undefined;
+  let lastListedAt = -Infinity;
+  const lastAckedResetSeq = new Map<EnvironmentId, number>();
+  const lastAckedGeneration = new Map<EnvironmentId, string>();
+
+  const dropPeerAcks = (peerId: EnvironmentId) => {
+    for (const [questionId, peerAcks] of offeredAcks) {
+      peerAcks.delete(peerId);
+      if (peerAcks.size === 0) offeredAcks.delete(questionId);
+    }
+  };
+
+  const syncPeerResetAndGeneration = Effect.fnUntraced(function* (
+    peerIds: ReadonlyArray<EnvironmentId>,
+  ) {
+    let invalidated = false;
+    for (const peerId of peerIds) {
+      const seq = getNukoPeerResetSeq(peerId);
+      const prevSeq = lastAckedResetSeq.get(peerId);
+      if (prevSeq !== undefined && prevSeq !== seq) {
+        dropPeerAcks(peerId);
+        lastAckedResetSeq.set(peerId, seq);
+        invalidated = true;
+      }
+      if (deps.linkGeneration !== undefined) {
+        const genOpt = yield* deps.linkGeneration(peerId);
+        const prevGen = lastAckedGeneration.get(peerId);
+        if (Option.isNone(genOpt)) {
+          if (prevGen !== undefined) {
+            dropPeerAcks(peerId);
+            lastAckedGeneration.delete(peerId);
+            invalidated = true;
+          }
+        } else {
+          if (prevGen !== undefined && prevGen !== genOpt.value) {
+            dropPeerAcks(peerId);
+            invalidated = true;
+          }
+          lastAckedGeneration.set(peerId, genOpt.value);
+        }
+      }
+    }
+    return invalidated;
+  });
+
+  const isOfferPendingForLink = (
+    link: { readonly environmentId: EnvironmentId; readonly access: string },
+    subjectKey: string,
+    card: NukoSubjectCard,
+    now: number,
+  ): boolean => {
+    if (link.access === "read-only") return card.status === "open";
+    const ack = offeredAcks.get(card.questionId)?.get(link.environmentId);
+    if (ack === undefined || ack.fingerprint !== subjectOfferFingerprint(subjectKey, card)) {
+      return true;
+    }
+    return card.status === "open" && now - ack.ackedAt >= OPEN_SUBJECT_ACK_REFRESH_MS;
+  };
 
   /** The links reachable now for `scope`, dropping acks for peers that went unreachable. */
   const reachableLinksOf = Effect.fnUntraced(function* (scope: McpInvocationScope) {
     if (forwarding.links === undefined) return undefined;
     const listed = yield* forwarding.links(scope).pipe(Effect.option);
     if (listed._tag === "None") return undefined;
+    lastListedLinks = listed.value.links;
+    lastListedAt = yield* Clock.currentTimeMillis;
     const links = listed.value.links.filter((link) => link.status === "reachable");
     const reachableIds = new Set(links.map((link) => link.environmentId));
+    for (const link of listed.value.links) {
+      if (link.status !== "reachable") {
+        noteNukoPeerReset(link.environmentId);
+      }
+      lastAckedResetSeq.set(link.environmentId, getNukoPeerResetSeq(link.environmentId));
+    }
     for (const [questionId, peerAcks] of offeredAcks) {
       for (const peerId of peerAcks.keys()) {
         if (!reachableIds.has(peerId)) peerAcks.delete(peerId);
       }
       if (peerAcks.size === 0) offeredAcks.delete(questionId);
     }
+    yield* syncPeerResetAndGeneration(links.map((link) => link.environmentId));
     return links;
   });
 
@@ -453,7 +538,49 @@ export const makeNukoAskSourcePort = (deps: {
       }
       if (now - newest >= SUBJECT_ACK_PRUNE_GRACE_MS) offeredAcks.delete(questionId);
     }
-    if (offers.length === 0 || forwarding.links === undefined) return new Map();
+    if (offers.length === 0 || forwarding.links === undefined) {
+      clearNukoPeerWaiting("askSource");
+      return new Map();
+    }
+    const invalidatedBeforeList =
+      lastListedLinks === undefined
+        ? false
+        : yield* syncPeerResetAndGeneration(lastListedLinks.map((link) => link.environmentId));
+    if (
+      !invalidatedBeforeList &&
+      lastListedLinks !== undefined &&
+      now >= lastListedAt &&
+      now - lastListedAt < SUBJECT_LINKS_RECHECK_MS &&
+      (lastListedLinks.length > 0 || deps.linkNames !== undefined) &&
+      lastListedLinks.every((link) => link.status === "reachable")
+    ) {
+      let peerSetMatches = true;
+      if (deps.linkNames !== undefined) {
+        const currentNames = yield* deps.linkNames();
+        if (currentNames.length !== lastListedLinks.length) {
+          peerSetMatches = false;
+        } else {
+          const knownIds = new Set(lastListedLinks.map((link) => link.environmentId));
+          for (const entry of currentNames) {
+            if (!knownIds.has(entry.environmentId)) {
+              peerSetMatches = false;
+              break;
+            }
+          }
+        }
+      }
+      if (peerSetMatches) {
+        const anyPending = offers.some((offer) =>
+          lastListedLinks!.some((link) =>
+            isOfferPendingForLink(link, offer.subjectKey, offer.card, now),
+          ),
+        );
+        if (!anyPending) {
+          clearNukoPeerWaiting("askSource");
+          return new Map();
+        }
+      }
+    }
     const scopes = new Map<ThreadId, McpInvocationScope | undefined>();
     let linkScope: McpInvocationScope | undefined;
     for (const offer of offers) {
@@ -464,7 +591,14 @@ export const makeNukoAskSourcePort = (deps: {
     }
     if (linkScope === undefined) return new Map();
     const links = yield* reachableLinksOf(linkScope);
-    if (links === undefined || links.length === 0) return new Map();
+    const waitingPeers = new Set<string>();
+    for (const link of lastListedLinks ?? []) {
+      if (link.status === "unreachable") waitingPeers.add(link.environmentId);
+    }
+    if (links === undefined || links.length === 0) {
+      setNukoPeerWaiting("askSource", waitingPeers);
+      return new Map();
+    }
     const entries = yield* Effect.forEach(
       offers,
       Effect.fnUntraced(function* (offer) {
@@ -477,6 +611,15 @@ export const makeNukoAskSourcePort = (deps: {
       }),
       { concurrency: 4 },
     );
+    const afterNow = yield* Clock.currentTimeMillis;
+    for (const link of links) {
+      if (
+        offers.some((offer) => isOfferPendingForLink(link, offer.subjectKey, offer.card, afterNow))
+      ) {
+        waitingPeers.add(link.environmentId);
+      }
+    }
+    setNukoPeerWaiting("askSource", waitingPeers);
     const standingById = new Map<string, ReadonlyArray<NukoSubjectCardThere>>();
     for (const entry of entries) {
       if (entry !== undefined) standingById.set(entry[0], entry[1]);

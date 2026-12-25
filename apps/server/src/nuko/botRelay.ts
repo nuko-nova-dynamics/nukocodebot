@@ -38,6 +38,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { nukoClosingTextFields } from "./botTurnNote.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
+import { NukoPeerIdleProbe } from "./peerRouteCache.ts";
 import { nukoTellRelayLost } from "./undeliveredAnswer.ts";
 import { NUKO_RELAYED } from "./usageLimitSend.ts";
 
@@ -1664,8 +1665,13 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
         readonly bots: ReadonlyArray<RelayBotEntry>;
         readonly authorizedWorkers: ReadonlyArray<ThreadId>;
       },
-    ) =>
-      deps.forwarding
+    ) => {
+      const idleCheck =
+        peerDrainInfo(peer.environmentId).drainingOnly &&
+        ackIds.length === 0 &&
+        rejections.length === 0 &&
+        override === undefined;
+      return deps.forwarding
         .call(scope, NukoPeerBotRelay, peer.environmentId, {
           bots: override?.bots ?? bots,
           authorizedWorkers: override?.authorizedWorkers ?? authorizedWorkers,
@@ -1673,6 +1679,7 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
           ...(rejections.length === 0 ? {} : { rejections }),
         })
         .pipe(
+          idleCheck ? Effect.provideService(NukoPeerIdleProbe, true) : (effect) => effect,
           Effect.timeoutOrElse({
             duration: RELAY_CALL_TIMEOUT,
             orElse: () =>
@@ -1684,6 +1691,7 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
               ),
           }),
         );
+    };
 
     return yield* Effect.gen(function* () {
       const initialAcks = ackSet === undefined ? [] : [...ackSet].slice(0, MAX_ACK_IDS);

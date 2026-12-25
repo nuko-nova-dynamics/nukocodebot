@@ -43,6 +43,7 @@ import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
 import { nukoRetryFailedReplies, nukoTellLinkedUndelivered } from "./undeliveredAnswer.ts";
 import { NukoAskSourceHolder } from "./botChat/askSource.ts";
 import { makeNukoAskSourcePort } from "./askSourcePort.ts";
+import { clearNukoPeerWaiting, setNukoPeerWaiting } from "./peerRouteCache.ts";
 import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { awaitedWorkActivityAt, OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
@@ -854,6 +855,13 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         environmentId: linkedReply.environmentId,
         threads,
         forwarding,
+        linkNames: () => links.names.pipe(Effect.orElseSucceed(() => [])),
+        ...(links.generation === undefined
+          ? {}
+          : {
+              linkGeneration: (peerId: EnvironmentId) =>
+                links.generation!(peerId).pipe(Effect.orElseSucceed(Option.none)),
+            }),
         scopeFor: (botThreadId) =>
           threads.getThreadShell(botThreadId).pipe(
             Effect.map((bot) =>
@@ -870,6 +878,8 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       });
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
+          clearNukoPeerWaiting("linkedWatches");
+          clearNukoPeerWaiting("askSource");
           delete linkedReply.send;
           delete linkedReply.ownsLinkedWorker;
           delete askSources.port;
@@ -918,6 +928,10 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               ? [[botThreadId, { ...target, environmentId: target.environmentId }] as const]
               : [],
           ),
+        );
+        setNukoPeerWaiting(
+          "linkedWatches",
+          new Set(liveLinked.map(([, watch]) => watch.environmentId)),
         );
         cursors.keepOnly(liveLinked);
         const retryKeys = new Set(

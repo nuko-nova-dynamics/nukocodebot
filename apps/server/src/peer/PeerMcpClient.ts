@@ -2,6 +2,11 @@ import { nukoPeerToolParams } from "../nuko/linkedCommandSecrets.ts"; // nuko:
 import { nukoPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMarkBoxCallSent, nukoWithBoxWake } from "../nuko/boxes/wake.ts"; // nuko:
 import {
+  makeNukoPeerRouteCache,
+  noteNukoPeerReset,
+  nukoIsIdempotentPeerRead,
+} from "../nuko/peerRouteCache.ts"; // nuko:
+import {
   OpenWorkTaskReturnExecutor,
   createOpenWorkTaskBridgePump,
   mintOpenWorkTaskCallbackHeader,
@@ -136,6 +141,11 @@ class PeerGatewayError extends Schema.TaggedError<PeerGatewayError>()("PeerGatew
   toolRequestSent: Schema.Boolean,
 }) {}
 
+class PeerUnauthorizedError extends Schema.TaggedError<PeerUnauthorizedError>()(
+  "PeerUnauthorizedError",
+  { message: Schema.String },
+) {} // nuko:
+
 /** A peer link problem, as the agent that asked hears it. */
 const fromLinkError = (error: PeerLinkError) =>
   error.reason === "unreachable"
@@ -192,6 +202,7 @@ const make = Effect.gen(function* () {
   // One MCP session per peer and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
+  const routeCache = makeNukoPeerRouteCache(); // nuko:
 
   const post = (url: string, token: string, body: unknown, headers: Record<string, string>) =>
     httpClient
@@ -251,13 +262,16 @@ const make = Effect.gen(function* () {
       if (initialized.status >= 500) {
         return yield* new PeerGatewayError({ status: initialized.status, toolRequestSent: false });
       }
+      if (initialized.status === 401) {
+        return yield* new PeerUnauthorizedError({
+          message:
+            "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
+        });
+      } // nuko:
       if (initialized.status !== 200 || sessionId === undefined) {
         return yield* new OrchestratorMcpFailure({
-          code: initialized.status === 401 ? "capability_denied" : "orchestration_error",
-          message:
-            initialized.status === 401
-              ? "The linked environment no longer accepts this link. It may have been revoked there; link it again."
-              : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
+          code: "orchestration_error",
+          message: `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
         });
       }
       yield* recordLinkExpiry(link, initialized.headers);
@@ -286,173 +300,200 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       // nuko: box wake handled by nukoWithBoxWake below
-      const resolved = yield* links.resolve(input.environmentId);
-      const limitHeader = {
-        [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
-      };
-      const senderHeader =
-        input.sender === undefined
-          ? {}
-          : {
-              [McpInvocationContext.SENDER_THREAD_HEADER]: [
-                input.sender.environmentId,
-                input.sender.threadId,
-                // Whole code points, so a cut never leaves half an emoji for encodeURIComponent.
-                Array.from(input.sender.title).slice(0, SENDER_TITLE_MAX_LENGTH).join(""),
-              ]
-                // encodeURIComponent throws on an unpaired surrogate, which a title can hold.
-                .map((part) => encodeURIComponent(part.toWellFormed()))
-                .join("/"),
-              ...nukoPeerTurnHeader(input.sender, resolved.link.access), // nuko:
-              ...(yield* nukoPeerRuleBundleHeader(input.nukoRuleBundle, resolved.link.access, {
-                bearerToken: resolved.token,
-                senderEnvironmentId: input.sender.environmentId,
-                senderThreadId: input.sender.threadId,
-                tool: input.tool,
-                clientRequestId:
-                  typeof input.arguments.clientRequestId === "string"
-                    ? input.arguments.clientRequestId
-                    : undefined,
-              })), // nuko:
-            };
-      // The peer keeps the name this environment paired with; this one follows a rename.
-      const descriptor = yield* environment.getDescriptor;
-      const labelHeader = {
-        [McpInvocationContext.LINK_LABEL_HEADER]: encodeURIComponent(
-          `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${descriptor.label}`.toWellFormed(),
-        ),
-      };
-      const openWorkCallbackHeader = yield* mintOpenWorkTaskCallbackHeader({
-        tool: input.tool,
-        link: resolved.link,
-        linkGeneration: resolved.generation,
-        originEnvironmentId: descriptor.environmentId,
-        requestOrigin: input.requestOrigin,
-        secrets,
-        directEndpoints,
-      }); // nuko:
-      yield* openWorkBridgePump.ensurePolling(
-        resolved.link.environmentId,
-        input.tool,
-        resolved.link.access,
-        resolved.generation,
-      ); // nuko:
-      const sessionKey = `${input.environmentId} ${resolved.url}`;
-      const callOnce = (sessionId: string) =>
-        post(
-          resolved.url,
-          resolved.token,
-          {
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: nukoPeerToolParams(input.tool, input.arguments), // nuko:
-          },
-          {
-            ...limitHeader,
-            ...senderHeader,
-            ...(input.questionCursor === undefined
-              ? {}
-              : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),
-            ...labelHeader,
-            ...openWorkCallbackHeader, // nuko:
-            "mcp-session-id": sessionId,
-            "mcp-protocol-version": PROTOCOL_VERSION,
-          },
-        );
-      const existing = (yield* Ref.get(sessions)).get(sessionKey);
-      const sessionId = existing ?? (yield* openSession(resolved, limitHeader));
-      // The initialized session outlives a tool request, including a long wait or cancellation.
-      if (existing === undefined) {
-        yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
-      }
-      yield* nukoMarkBoxCallSent; // nuko:
-      let response = yield* callOnce(sessionId);
-      if (response.status === 404) {
-        const renewed = yield* openSession(resolved, limitHeader);
-        yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
-        response = yield* callOnce(renewed);
-      }
-      if (response.status === 401) {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message:
-            "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
-        });
-      }
-      if (response.status === 403) return yield* linkedEnvironmentsOffThere;
-      if (response.status >= 500) {
-        return yield* new PeerGatewayError({ status: response.status, toolRequestSent: true });
-      }
-      if (response.status !== 200) {
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: `The linked environment answered HTTP ${response.status}.`,
-        });
-      }
-      yield* recordLinkExpiry(resolved.link, response.headers);
-      const body = yield* decodeToolCallResponse(
-        responseJson(response.headers["content-type"], yield* response.text),
-      ).pipe(
-        Effect.mapError(
-          () =>
-            // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
-            new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: "The linked environment answered in an unexpected shape.",
-            }),
-        ),
-      );
-      if (body.error !== undefined) {
-        // Only JSON-RPC parse/protocol/param errors (-32700, -32600..-32602) guarantee the tool
-        // did not run; internal/server errors (-32603, -32000..-32099) may happen after side effects.
-        const isClientProtocolError =
-          body.error.code === -32700 ||
-          body.error.code === -32600 ||
-          body.error.code === -32601 ||
-          body.error.code === -32602;
-        return Result.fail(
-          new OrchestratorMcpFailure({
-            code: isClientProtocolError ? "invalid_request" : "orchestration_error",
-            message: body.error.message,
-          }),
-        );
-      }
-      if (body.result === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: "The linked environment returned no result.",
-        });
-      }
-      const text = body.result.content.map((part) => part.text ?? "").join("");
-      if (body.result.isError === true) {
-        // A refusal keeps the peer's own code, so the agent sees why it was refused.
-        const refused = decodeFailure(text);
-        return Result.fail(
-          refused._tag === "Some"
-            ? new OrchestratorMcpFailure({
-                code: refused.value.code,
-                message: refused.value.message,
-              })
-            : new OrchestratorMcpFailure({
+      const runWithResolved = Effect.fnUntraced(function* (resolved: PeerLinks.ResolvedPeerLink) {
+        const limitHeader = {
+          [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
+        };
+        const senderHeader =
+          input.sender === undefined
+            ? {}
+            : {
+                [McpInvocationContext.SENDER_THREAD_HEADER]: [
+                  input.sender.environmentId,
+                  input.sender.threadId,
+                  // Whole code points, so a cut never leaves half an emoji for encodeURIComponent.
+                  Array.from(input.sender.title).slice(0, SENDER_TITLE_MAX_LENGTH).join(""),
+                ]
+                  // encodeURIComponent throws on an unpaired surrogate, which a title can hold.
+                  .map((part) => encodeURIComponent(part.toWellFormed()))
+                  .join("/"),
+                ...nukoPeerTurnHeader(input.sender, resolved.link.access), // nuko:
+                ...(yield* nukoPeerRuleBundleHeader(input.nukoRuleBundle, resolved.link.access, {
+                  bearerToken: resolved.token,
+                  senderEnvironmentId: input.sender.environmentId,
+                  senderThreadId: input.sender.threadId,
+                  tool: input.tool,
+                  clientRequestId:
+                    typeof input.arguments.clientRequestId === "string"
+                      ? input.arguments.clientRequestId
+                      : undefined,
+                })), // nuko:
+              };
+        // The peer keeps the name this environment paired with; this one follows a rename.
+        const descriptor = yield* environment.getDescriptor;
+        const labelHeader = {
+          [McpInvocationContext.LINK_LABEL_HEADER]: encodeURIComponent(
+            `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${descriptor.label}`.toWellFormed(),
+          ),
+        };
+        const openWorkCallbackHeader = yield* mintOpenWorkTaskCallbackHeader({
+          tool: input.tool,
+          link: resolved.link,
+          linkGeneration: resolved.generation,
+          originEnvironmentId: descriptor.environmentId,
+          requestOrigin: input.requestOrigin,
+          secrets,
+          directEndpoints,
+        }); // nuko:
+        yield* openWorkBridgePump.ensurePolling(
+          resolved.link.environmentId,
+          input.tool,
+          resolved.link.access,
+          resolved.generation,
+        ); // nuko:
+        const sessionKey = `${input.environmentId} ${resolved.url}`;
+        const callOnce = (sessionId: string) =>
+          post(
+            resolved.url,
+            resolved.token,
+            {
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: nukoPeerToolParams(input.tool, input.arguments), // nuko:
+            },
+            {
+              ...limitHeader,
+              ...senderHeader,
+              ...(input.questionCursor === undefined
+                ? {}
+                : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),
+              ...labelHeader,
+              ...openWorkCallbackHeader, // nuko:
+              "mcp-session-id": sessionId,
+              "mcp-protocol-version": PROTOCOL_VERSION,
+            },
+          );
+        const existing = (yield* Ref.get(sessions)).get(sessionKey);
+        const sessionId = existing ?? (yield* openSession(resolved, limitHeader));
+        // The initialized session outlives a tool request, including a long wait or cancellation.
+        if (existing === undefined) {
+          yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
+        }
+        yield* nukoMarkBoxCallSent; // nuko:
+        let response = yield* callOnce(sessionId);
+        if (response.status === 404) {
+          noteNukoPeerReset(input.environmentId); // nuko:
+          const renewed = yield* openSession(resolved, limitHeader);
+          yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
+          response = yield* callOnce(renewed);
+        }
+        if (response.status === 401) {
+          return yield* new PeerUnauthorizedError({
+            message:
+              "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
+          });
+        } // nuko:
+        if (response.status === 403) return yield* linkedEnvironmentsOffThere;
+        if (response.status >= 500) {
+          return yield* new PeerGatewayError({ status: response.status, toolRequestSent: true });
+        }
+        if (response.status !== 200) {
+          return yield* new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: `The linked environment answered HTTP ${response.status}.`,
+          });
+        }
+        yield* recordLinkExpiry(resolved.link, response.headers);
+        const body = yield* decodeToolCallResponse(
+          responseJson(response.headers["content-type"], yield* response.text),
+        ).pipe(
+          Effect.mapError(
+            () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
+              new OrchestratorMcpFailure({
                 code: "orchestration_error",
-                message: text || "The linked environment refused the call.",
+                message: "The linked environment answered in an unexpected shape.",
               }),
+          ),
         );
-      }
-      const success = Schema.fromJsonString(input.success);
-      return yield* Schema.decodeEffect(success)(text).pipe(
-        Effect.map(Result.succeed),
-        Effect.mapError(
-          () =>
-            // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
+        if (body.error !== undefined) {
+          // Only JSON-RPC parse/protocol/param errors (-32700, -32600..-32602) guarantee the tool
+          // did not run; internal/server errors (-32603, -32000..-32099) may happen after side effects.
+          const isClientProtocolError =
+            body.error.code === -32700 ||
+            body.error.code === -32600 ||
+            body.error.code === -32601 ||
+            body.error.code === -32602;
+          return Result.fail(
             new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message:
-                "The linked environment's answer did not match this version. Update both environments.",
+              code: isClientProtocolError ? "invalid_request" : "orchestration_error",
+              message: body.error.message,
             }),
-        ),
-      );
+          );
+        }
+        if (body.result === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "The linked environment returned no result.",
+          });
+        }
+        const text = body.result.content.map((part) => part.text ?? "").join("");
+        if (body.result.isError === true) {
+          // A refusal keeps the peer's own code, so the agent sees why it was refused.
+          const refused = decodeFailure(text);
+          return Result.fail(
+            refused._tag === "Some"
+              ? new OrchestratorMcpFailure({
+                  code: refused.value.code,
+                  message: refused.value.message,
+                })
+              : new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: text || "The linked environment refused the call.",
+                }),
+          );
+        }
+        const success = Schema.fromJsonString(input.success);
+        return yield* Schema.decodeEffect(success)(text).pipe(
+          Effect.map(Result.succeed),
+          Effect.mapError(
+            () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message:
+                  "The linked environment's answer did not match this version. Update both environments.",
+              }),
+          ),
+        );
+      }); // nuko:
+      const { resolved, fromCache } = yield* routeCache.resolve(links, input.environmentId); // nuko:
+      return yield* runWithResolved(resolved).pipe(
+        Effect.catch((error) => {
+          routeCache.invalidate(input.environmentId);
+          const clearSession =
+            error._tag === "PeerUnauthorizedError" ||
+            error._tag === "PeerSessionNotStarted" ||
+            error._tag === "PeerGatewayError" ||
+            error._tag === "HttpClientError"
+              ? Ref.update(sessions, (current) => {
+                  const next = new Map(current);
+                  next.delete(`${input.environmentId} ${resolved.url}`);
+                  return next;
+                })
+              : Effect.void;
+          const retryFresh =
+            fromCache &&
+            (error._tag === "PeerUnauthorizedError" ||
+              nukoIsIdempotentPeerRead(input.tool, input.arguments));
+          if (!retryFresh) return clearSession.pipe(Effect.andThen(Effect.fail(error)));
+          return clearSession.pipe(
+            Effect.andThen(routeCache.resolve(links, input.environmentId, { bypassCache: true })),
+            Effect.flatMap(({ resolved: fresh }) => runWithResolved(fresh)),
+          );
+        }),
+      ); // nuko:
     },
     (effect, input) =>
       // nuko: cache awake state, single-flight probes, and retry once pre-send on mid-TTL pause
@@ -485,6 +526,10 @@ const make = Effect.gen(function* () {
         // A refusal is still an answer: the link works, so only this call fails.
         Effect.tap(() => links.recordOutcome(input.environmentId, { error: null })),
         Effect.catchTags({
+          PeerUnauthorizedError: (error) =>
+            Effect.fail(
+              new OrchestratorMcpFailure({ code: "capability_denied", message: error.message }),
+            ), // nuko:
           PeerLinkError: (error) => Effect.fail(fromLinkError(error)),
           PeerSessionNotStarted: () => Effect.fail(transportFailure.sessionNotStarted),
           PeerGatewayError: (error) =>
