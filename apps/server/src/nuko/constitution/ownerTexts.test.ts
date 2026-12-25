@@ -65,6 +65,7 @@ it.effect("shows what the Bot wrote before a message, never something private", 
       ["m6", "run-4", "user", "Keep this between us: the shop closes in May."],
       ["m7", "run-4", "assistant", "The shop closes in May."],
       ["m8", "run-5", "user", "Not yet"],
+      ["m9", "run-6", "assistant", "The roof is next."],
     ] as const;
     for (const [id, run, role, text] of said)
       yield* sql`
@@ -73,9 +74,21 @@ it.effect("shows what the Bot wrote before a message, never something private", 
         VALUES (${id}, ${chat}, ${run}, ${role}, 0, ${`2026-12-01T00:00:0${id[1]}.000Z`},
           '2026-12-01T00:00:00.000Z', json_object('text', ${text}, 'createdBy', 'user'))
       `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+      VALUES ('m10', ${chat}, 'run-7', 'user', 0, '2026-12-01T00:00:10.000Z',
+        '2026-12-01T00:00:00.000Z', json_object('text', 'Wait', 'createdBy', 'user'))
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+      VALUES ('run-6', ${chat}, 6, 'codex', 'completed', '2026-12-01T00:00:00.000Z', NULL,
+        json_object('id', 'run-6', 'restartContinuationOfRunId', 'run-4'))
+    `;
     const before = yield* readBotWordsBefore(
       sql,
-      ["m1", "m3", "m5", "m8"].map((id) => MessageId.make(id)),
+      ["m1", "m3", "m5", "m8", "m10"].map((id) => MessageId.make(id)),
       ({ text }) => isPrivateText(text),
     );
     assert.deepStrictEqual([...before], [[MessageId.make("m3"), "Should I open the invoice?"]]);

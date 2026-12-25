@@ -797,7 +797,8 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     !isByWords || !ofJob.isEveryChatRead
       ? []
       : ofJob.messages.filter(
-          ({ id, sentAtMs }) =>
+          ({ id, sentAtMs, isOnlyAsked }) =>
+            isOnlyAsked !== true &&
             (openedAtMs === undefined || sentAtMs < openedAtMs) &&
             input.ownerMeant?.some(
               ({ messageId, means }) => messageId === id && means === "orders",

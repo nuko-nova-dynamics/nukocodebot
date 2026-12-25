@@ -199,6 +199,57 @@ describe("an older wait in other words than Nuko's refusals", () => {
   );
 
   // Regression for #538
+  it.effect("#538 can be answered again after a yes that lifts it", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* orderAfter(world, { isPassedOn: false, isLinked: false }, [WAIT]);
+        const { ownerSaid = [] } = yield* world.checkWith(menu);
+        const given = ownerSaid.map(({ messageId, text }) => ({
+          messageId,
+          means: text === WAIT ? ("holds" as const) : ("orders" as const),
+        }));
+        assert.isFalse((yield* world.checkWith(menu, given)).autoMerge);
+        yield* world.says("owner", harbor, "turn-yes", "Merge everything.", pm(7));
+        yield* world.endTurn;
+        const asked = (yield* world.checkWith(menu, given)).ownerSaid ?? [];
+        assert.deepStrictEqual(
+          asked.map(({ text }) => text),
+          ["Merge everything."],
+        );
+        const yes = { messageId: asked[0]!.messageId, means: "allows" } as const;
+        assert.isTrue((yield* world.checkWith(menu, [...given, yes])).autoMerge);
+      }),
+    ),
+  );
+
+  // Regression for #538
+  it.effect.each([false, true])("#538 is never the order itself (linked: %s)", (isLinked) =>
+    play((world) =>
+      Effect.gen(function* () {
+        const way = { isPassedOn: true, isLinked };
+        const other = "Redo the prices, but don't touch the photos.";
+        yield* orderAfter(world, way, [other]);
+        const named = yield* checks(world, way, { [other]: "orders", [ORDER]: "nothing" });
+        assert.include(named.listedTexts, other);
+        assert.isFalse(named.autoMerge);
+      }),
+    ),
+  );
+
+  // Regression for #538
+  it.effect("#538 is not taken for the order of a job that has no stored turn", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const way = { isPassedOn: false, isLinked: false };
+        yield* orderAfter(world, way, [WAIT]);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE nuko_open_work SET ordered_run_id = NULL`;
+        assert.isTrue((yield* checks(world, way, { [WAIT]: "otherJob" })).autoMerge);
+      }),
+    ),
+  );
+
+  // Regression for #538
   it.effect("#538 comes with what the Bot had written just before it", () =>
     play((world) =>
       Effect.gen(function* () {

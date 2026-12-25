@@ -48,10 +48,12 @@ export const olderWaitsOf = Effect.fn("NukoOwnerMessages.olderWaitsOf")(function
   {
     holdsByItself,
     heldIds,
+    answeredIds,
     openedAtMs = -Infinity,
   }: {
     readonly holdsByItself: boolean;
     readonly heldIds: ReadonlySet<string>;
+    readonly answeredIds: ReadonlySet<string>;
     readonly openedAtMs?: number | undefined;
   },
 ) {
@@ -72,7 +74,7 @@ export const olderWaitsOf = Effect.fn("NukoOwnerMessages.olderWaitsOf")(function
       ((refusals.has(one) ||
         nukoAsksToWait(one.text) ||
         (one.sentAtMs >= openedAtMs && nukoTakesBack(one))) &&
-        !isLifted(one)),
+        (answeredIds.has(one.id) || !isLifted(one))),
   );
   const firstMs = Math.min(
     ...waits
@@ -81,7 +83,7 @@ export const olderWaitsOf = Effect.fn("NukoOwnerMessages.olderWaitsOf")(function
   );
   const lifts = texts.filter(
     ({ id, text, sentAtMs }) =>
-      sentAtMs > firstMs &&
+      (sentAtMs > firstMs || answeredIds.has(id)) &&
       (evaluateSingleOwnerMessage(text.trim()).explicitLift ||
         (!nukoIsQuestionAnswerMessage(id) && speaksOfMerging(text.replace(LINK_TARGET, "]")))),
   );

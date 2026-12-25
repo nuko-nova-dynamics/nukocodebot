@@ -25,9 +25,14 @@ export const readBotWordsBefore = Effect.fn("NukoOwnerTexts.readBotWordsBefore")
     readonly id: MessageId;
     readonly run: string | null;
     readonly text: string;
+    readonly continues: string | null;
   }>`
     SELECT owner.message_id AS before, bot.message_id AS id, bot.run_id AS run,
-      json_extract(bot.payload_json, '$.text') AS text
+      json_extract(bot.payload_json, '$.text') AS text,
+      (SELECT coalesce(json_extract(run.payload_json, '$.restartContinuationOfRunId'),
+          json_extract(run.payload_json, '$.usageLimitContinuationOfRunId'),
+          json_extract(run.payload_json, '$.manualContinuationOfRunId'))
+        FROM orchestration_v2_projection_runs AS run WHERE run.run_id = bot.run_id) AS continues
     FROM orchestration_v2_projection_messages AS owner
     JOIN orchestration_v2_projection_messages AS bot ON bot.message_id = (
       SELECT message_id FROM orchestration_v2_projection_messages AS earlier
@@ -49,7 +54,7 @@ export const readBotWordsBefore = Effect.fn("NukoOwnerTexts.readBotWordsBefore")
   const privateRuns = new Set(asked.filter(isPrivate).map(({ run }) => run));
   return new Map(
     found.flatMap((one) =>
-      isPrivate(one) || (one.run !== null && privateRuns.has(one.run))
+      isPrivate(one) || one.continues !== null || (one.run !== null && privateRuns.has(one.run))
         ? []
         : [[one.before, one.text] as const],
     ),

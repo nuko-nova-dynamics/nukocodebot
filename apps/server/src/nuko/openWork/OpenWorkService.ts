@@ -2087,6 +2087,7 @@ const make = Effect.gen(function* () {
         );
       const holdsByItself = input.restsOnPassedWords === true;
       const heldIds = new Set(answered("holds", "unclear"));
+      const answeredIds = new Set((input.answers ?? []).map(({ messageId }) => messageId));
       const given = holdsByItself ? [] : yield* messagesGivenTo(sql, ownThreadIds);
       const carriers = yield* carriersOf(sql, [...answered("orders"), ...given]);
       const threadIds = [...new Set([...ownThreadIds, ...carriers])];
@@ -2114,6 +2115,7 @@ const make = Effect.gen(function* () {
           const older = yield* olderWaitsOf(threadId, {
             holdsByItself,
             heldIds,
+            answeredIds,
             openedAtMs: input.openedAtMs,
           });
           const listed = yield* ownerMessagesSince(
@@ -2185,7 +2187,9 @@ const make = Effect.gen(function* () {
         .filter(({ order }) => order.origin === OPEN_WORK_BY_OWNER)
         .toSorted((left, right) => startOf(left.job) - startOf(right.job));
       const orderedInTurn = ({ job, order }: (typeof orderedJobs)[number]) => {
-        const inChat = messages.filter(({ threadId }) => threadId === job.bot_thread_id);
+        const inChat = messages.filter(
+          ({ threadId, isOnlyAsked }) => threadId === job.bot_thread_id && !isOnlyAsked,
+        );
         const orderRunIds = [
           order.job === "later" ? undefined : job.ordered_run_id,
           order.job === "first" ? undefined : parseStoredGrant(order.grantJson)?.originRunId,
