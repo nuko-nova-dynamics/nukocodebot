@@ -1,8 +1,9 @@
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import { McpSchema } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { RoutineToolkit } from "./mcp.ts";

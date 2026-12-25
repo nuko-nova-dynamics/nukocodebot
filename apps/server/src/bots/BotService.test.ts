@@ -1,34 +1,34 @@
 import { makeBotWakeBatch } from "../nuko/botWakeBatch.ts";
 import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Queue from "effect/Queue";
 import * as Deferred from "effect/Deferred";
 import * as Stream from "effect/Stream";
 import {
   EventId,
   NodeId,
-  ProviderDriverKind,
   ProviderSessionId,
   RuntimeRequestId,
   TurnItemId,
-} from "@t3tools/contracts";
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import * as BotWake from "./BotWakeReactor.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as Layer from "effect/Layer";
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  MessageId,
-  type MilestoneEvent,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  ProjectId,
-  RunId,
-  ThreadId,
-  type WorkflowRun,
-} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as TestClock from "effect/testing/TestClock";
@@ -1059,7 +1059,7 @@ it.effect(
     ];
     const runtime = botLayer(orchestration);
     return Effect.gen(function* () {
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       const completed = (threadId: ThreadId, ordinal: number, time: number) => {
         const id = RunId.make(`${threadId}-run-${ordinal}`);
         const now = DateTime.makeUnsafe(time);
@@ -1125,7 +1125,7 @@ it.effect("holds the worker end until delegated delivery settles", () => {
   const { orchestration, leader, worker, record } = setupWorker();
   return Effect.gen(function* () {
     const bots = yield* BotService.BotService;
-    const sql = yield* SqlClient;
+    const sql = yield* SqlClient.SqlClient;
     worker.pendingBackgroundTasks = [];
     yield* TestClock.adjust("1 second");
     worker.activeRunId = RunId.make("run:worker-1");
@@ -1600,7 +1600,7 @@ it.effect(
     const { orchestration, leader, worker, record } = setupWorker();
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       yield* bots.addWatch(leader.id, { threadId: worker.id, reason: "launched" });
       yield* bots.handleMilestone(yield* record(1, leader.id, "Still running tests, almost done."));
       assert.lengthOf(orchestration.sent, 0);
@@ -1626,7 +1626,7 @@ it.effect(
     const w2 = ThreadId.make("worker-avoided-2");
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       const batch = makeBotWakeBatch(sql);
       const now = Date.parse("2026-12-09T12:00:00.000Z");
       yield* TestClock.setTime(now);

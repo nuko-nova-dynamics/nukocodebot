@@ -3,7 +3,7 @@ import {
   botAvatarLook,
   type BotAvatarChoice,
   type BotAvatarShape,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
 import { mSource, msg } from "gt-i18n";
 import type { M, Msg } from "gt-i18n";
 import {

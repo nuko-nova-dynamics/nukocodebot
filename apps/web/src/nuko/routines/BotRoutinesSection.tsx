@@ -15,13 +15,9 @@ import {
   routineSaveInput,
   routinesForBot,
 } from "@t3tools/client-runtime/nuko/routines";
-import type {
-  EnvironmentId,
-  Routine,
-  RoutineRun,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { Routine, RoutineRun } from "@t3tools/contracts/nuko/routines";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {

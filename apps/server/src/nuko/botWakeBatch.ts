@@ -1,13 +1,9 @@
-import type {
-  EnvironmentId,
-  OrchestrationV2Notification,
-  ThreadId,
-  RunId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import { NUKO_UPDATE_PREFIX } from "./waitingUpdate.ts";
 import { LATER_NOTICE_WAIT_MS, toldNothing } from "./wakeNews.ts";
@@ -36,7 +32,7 @@ const TELL_AGAIN_MAX_MS = 4 * 60 * 60_000;
 export const JOIN_COMMAND_PREFIX = "bot-wake-join:";
 export const WITHDRAW_COMMAND_PREFIX = "bot-wake-withdraw:";
 
-export const ensureBotWakeBatch = (sql: SqlClient) =>
+export const ensureBotWakeBatch = (sql: SqlClient.SqlClient) =>
   sql`
     CREATE TABLE IF NOT EXISTS nuko_bot_wakes (
       wake_key TEXT NOT NULL PRIMARY KEY,
@@ -377,7 +373,7 @@ const workerKey = (member: BatchMember) => JSON.stringify([member.environmentId,
 /** A worker whose end was queued this recently, before its batch watch began, counts as done. */
 const ENDED_BEFORE_WATCH_MS = 10 * 60_000;
 
-const heldByAFailedTurn = (sql: SqlClient) => sql`(
+const heldByAFailedTurn = (sql: SqlClient.SqlClient) => sql`(
   run.status = 'queued' AND json_extract(run.payload_json, '$.queueHeld') IS 1
   AND json_extract(run.payload_json, '$.nukoHeldByRestart') IS NULL
   AND json_extract(run.payload_json, '$.nukoWorkspaceHeld') IS NULL
@@ -398,7 +394,7 @@ const heldByAFailedTurn = (sql: SqlClient) => sql`(
  * Sent batches whose turn, with the runs that continue it, has not completed. `over`: nothing will
  * complete it. An update someone took out of the queue counts as known, unless the server did it.
  */
-export const untoldBatches = (sql: SqlClient, wakes = sql`wake.text <> ''`) => sql`
+export const untoldBatches = (sql: SqlClient.SqlClient, wakes = sql`wake.text <> ''`) => sql`
   WITH RECURSIVE carrying(batch_id, run_id) AS (
     SELECT wake.batch_id, message.run_id
     FROM nuko_bot_wakes AS wake
@@ -459,7 +455,7 @@ export const untoldBatches = (sql: SqlClient, wakes = sql`wake.text <> ''`) => s
  * Sent rows keep their key, so a source that repeats a wake never sends it twice, and their text
  * until a turn that carried it completed: when that turn failed, the wake goes out again.
  */
-export const makeBotWakeBatch = (sql: SqlClient) => ({
+export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
   hasAny: (keys: ReadonlyArray<string>) =>
     sql<{ n: number }>`
       SELECT 1 AS n FROM nuko_bot_wakes WHERE ${sql.in("wake_key", keys)} LIMIT 1

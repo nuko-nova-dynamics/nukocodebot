@@ -1,10 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import {
-  EnvironmentId,
-  ThreadId,
-  type NukoOpenWorkItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

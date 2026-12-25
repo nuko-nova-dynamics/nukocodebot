@@ -1,8 +1,7 @@
+import { CommandId, type MessageId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  CommandId,
-  nukoIsBot,
   NukoBotChatError,
-  type MessageId,
   type NukoBotDraft,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
@@ -10,12 +9,12 @@ import {
   type NukoQuestionDismissInput,
   type NukoQuestionReplyInput,
   type NukoQuestionRetryInput,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import { nukoOptionLetter } from "@t3tools/shared/nuko/chatCards";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent";
 import {

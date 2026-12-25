@@ -1,15 +1,15 @@
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
   latestProviderTurnForAttempt,
-  type ModelSelection,
-  nukoIsBot,
   type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   parseGoalCommand,
-  type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import {
@@ -27,7 +27,7 @@ import {
 import { isLaunchCompletion, isUnreadSteer } from "../../orchestration-v2/NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "../../orchestration-v2/QueuedRunOrder.ts";
 import { nukoIsChiefQuestionWake, nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
-import { isServerNoticeMessage } from "../botTurnNote.ts";
+import { isServerNoticeMessage } from "../serverNotice.ts";
 import { nukoRunsAsCommand } from "../messageSkills.ts";
 import { nukoFollowsModel } from "../modelPick.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";

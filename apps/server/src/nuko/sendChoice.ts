@@ -1,12 +1,14 @@
+import type { RunId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import type {
   OrchestrationV2Command,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
-  OrchestratorMcpThreadSendResult,
-  RunId,
-  RuntimeRequestId,
-} from "@t3tools/contracts";
-import { nukoIsBot, OrchestratorMcpFailure } from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  type OrchestratorMcpThreadSendResult,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { routineApprovalCardState } from "@t3tools/client-runtime/nuko/routines";
-import type { EnvironmentId, NukoBotChatEvent } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotChatEvent } from "@t3tools/contracts/nuko/botChat";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { CalendarClockIcon } from "lucide-react";
 import { useState } from "react";

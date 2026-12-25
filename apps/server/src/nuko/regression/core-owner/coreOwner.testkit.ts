@@ -2,14 +2,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadProjection,
-  type OrchestratorMcpThreadSendInput,
-  ProviderInstanceId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadSendInput } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -189,6 +188,10 @@ export const agentIsDone = Story.emit({
   }),
 } satisfies ProviderEventBuilder);
 
+const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+  prefix: "nuko-core-owner-",
+}).pipe(Layer.provide(NodeServices.layer));
+
 const layerTools = OrchestratorMcpService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -206,6 +209,7 @@ const layerTools = OrchestratorMcpService.layer.pipe(
       }),
       ServerSettings.layerTest(),
       NodeCrypto.layer,
+      layerServerConfig,
     ),
   ),
 );
@@ -295,7 +299,7 @@ export const assertToldInChat = (times: number) =>
   );
 
 const layerCards = Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "nuko-core-owner-" })),
+  Layer.provide(layerServerConfig),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 export const anotherModelRestartsTheSession: StoryProviderConfig = {

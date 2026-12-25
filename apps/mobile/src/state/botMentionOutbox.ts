@@ -1,6 +1,7 @@
 import { nukoBotMentionSends } from "@t3tools/client-runtime/nuko/bot-mentions";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { CommandId, nukoIsBot } from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 
 import { makeQueuedMessageMetadata } from "../lib/commandMetadata";
 import { readThreadShell } from "./entities";

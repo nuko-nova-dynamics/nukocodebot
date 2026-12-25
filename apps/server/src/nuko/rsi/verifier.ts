@@ -1,4 +1,5 @@
-import { type NukoRsiError, type RsiImprovement, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoRsiError, RsiImprovement } from "@t3tools/contracts/nuko/rsi";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

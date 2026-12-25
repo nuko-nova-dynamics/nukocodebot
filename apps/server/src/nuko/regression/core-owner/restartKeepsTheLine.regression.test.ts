@@ -1,4 +1,6 @@
-import { describe, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
 import {
@@ -199,5 +201,76 @@ describe("what the owner wrote into a turn that a restart cut", () => {
 
   it.effect("c596b6fa5e3 is not sent again when it was answered before the restart", () =>
     ownerStory("answered", {}, ownerWorks, done, crashes, assertAllRead(DEPLOY)),
+  );
+});
+
+const AUDIT = "Audit the invoices";
+const audit = /Audit the invoices/;
+const workflowAsks = (endedAt: string | null) => [
+  Story.perform(
+    "a workflow step asks for a turn",
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      sql`
+        INSERT INTO workflow_runs
+          (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at, ended_at)
+        VALUES ('run', 'audit', 1, 'tag', 'key', 'Audit', 'running', '2026-01-01', '2026-01-01', ${endedAt})
+      `.pipe(
+        Effect.andThen(sql`
+          INSERT INTO workflow_steps (run_id, name, kind, status, started_at, message_id)
+          VALUES ('run', 'audit', 'agent', 'running', '2026-01-01', 'workflow:audit')
+        `),
+      ),
+    ),
+  ),
+  Story.when(
+    Thread.send(bot, AUDIT, {
+      messageId: "workflow:audit",
+      createdBy: "system",
+      creationSource: "server",
+    }),
+  ),
+  isOpening(audit),
+  crashes,
+];
+const assertStepKnowsItsTurn = Story.perform(
+  "the workflow step knows its turn",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly turn: string | null }>`
+      SELECT turn_id AS turn FROM workflow_steps
+      WHERE turn_id = (
+        SELECT run_id FROM orchestration_v2_projection_runs
+        WHERE json_extract(payload_json, '$.userMessageId') = 'workflow:audit'
+      )
+    `;
+    assert.strictEqual(rows.length, 1);
+  }),
+);
+
+// Regression for c596b6fa5e3
+describe("a workflow step whose turn was opening when the server restarted", () => {
+  it.effect("c596b6fa5e3 reaches the Bot, and the workflow can stop that turn", () =>
+    ownerStory(
+      "step",
+      {},
+      launched,
+      workflowAsks(null),
+      assertStepKnowsItsTurn,
+      reaches(audit),
+      assertAllRead(DEPLOY),
+    ),
+  );
+
+  it.effect("c596b6fa5e3 stays out when the workflow ended meanwhile", () =>
+    ownerStory(
+      "step-of-an-ended-workflow",
+      {},
+      launched,
+      workflowAsks("2026-01-02"),
+      ownerWrites(POSTER),
+      starts(poster),
+      done,
+      assertAllRead(DEPLOY, POSTER),
+    ),
   );
 });

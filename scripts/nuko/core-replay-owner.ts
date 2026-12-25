@@ -1,6 +1,8 @@
 import type * as NodeSqlite from "node:sqlite";
 
-import { type ModelSelection, RUN_STOPPED_BY_USER_REASON, type RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { RUN_STOPPED_BY_USER_REASON } from "@t3tools/contracts/orchestrationV2";
 import {
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
@@ -9,7 +11,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import {
   type OwnerAction,
@@ -425,7 +427,7 @@ const whileFilesAreSaved = (
 };
 
 interface ThreadLog {
-  readonly sql: SqlClient;
+  readonly sql: SqlClient.SqlClient;
   readonly groups: ReadonlyArray<Group>;
   readonly baseline: State;
   readonly knownFrom: number;
@@ -607,7 +609,9 @@ const ownerRows = (
 
 const sqlOf = (db: NodeSqlite.DatabaseSync) =>
   ((parts: TemplateStringsArray, ...values: ReadonlyArray<string>) =>
-    Effect.sync(() => db.prepare(parts.join("?")).all(...values))) as unknown as SqlClient;
+    Effect.sync(() =>
+      db.prepare(parts.join("?")).all(...values),
+    )) as unknown as SqlClient.SqlClient;
 
 export const readThread = (
   db: NodeSqlite.DatabaseSync,

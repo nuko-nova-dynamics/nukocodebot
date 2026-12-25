@@ -1,9 +1,12 @@
 import {
   CommandId,
   type MessageId,
-  type ModelSelection,
-  type NukoChainConfig,
-  nukoIsBot,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { type NukoChainConfig, nukoIsBot } from "@t3tools/contracts/nuko";
+import {
   type OrchestrationV2AppThread,
   type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
@@ -13,9 +16,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   parseGoalCommand,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import {
@@ -27,7 +28,7 @@ import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import { isActiveRun } from "../../orchestration-v2/CommandPolicy.ts";
 import type { EffectOutboxV2Shape } from "../../orchestration-v2/EffectOutbox.ts";
@@ -347,7 +348,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
   readonly freed: (run: OrchestrationV2Run) => OrchestrationV2Run;
   readonly nextItemOrdinal: (thread: OrchestrationV2AppThread) => Effect.Effect<number, object>;
   readonly write: (events: ReadonlyArray<NewEvent>) => Effect.Effect<void, object>;
-  readonly sql: SqlClient;
+  readonly sql: SqlClient.SqlClient;
   readonly markReadWithTheStart: (item: OrchestrationV2TurnItem) => Effect.Effect<unknown>;
   readonly openOwnerMessages: (
     threadId: ThreadId,

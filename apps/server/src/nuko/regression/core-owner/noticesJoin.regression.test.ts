@@ -1,5 +1,5 @@
 import { describe, it } from "@effect/vitest";
-import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import { Provider, Story } from "../../../../testkit/story/Story.ts";

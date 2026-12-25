@@ -1,5 +1,6 @@
 import type { NukoPeerConversation } from "@t3tools/client-runtime/nuko/bot-peer-chat";
-import type { EnvironmentId, NukoBotGroupMember } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotGroupMember } from "@t3tools/contracts/nuko/botGroupChat";
 import {
   assessGroupChatTokenBurn,
   type GroupChatTokenBurnAssessment,

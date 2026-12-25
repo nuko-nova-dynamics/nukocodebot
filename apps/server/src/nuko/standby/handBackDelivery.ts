@@ -1,12 +1,12 @@
-import { nukoIsBot } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import { acknowledgeStandbyContext, hasPendingHandBack, readHandBackPrompt } from "./handBack.ts";
 
@@ -52,7 +52,7 @@ export const withStandbyRunReceipt =
   };
 
 export function prepareStandbyDelivery(input: {
-  readonly sql: SqlClient;
+  readonly sql: SqlClient.SqlClient;
   readonly threadId: ThreadId;
   readonly thread: OrchestrationV2ThreadProjection["thread"];
   readonly slashCommand: boolean;

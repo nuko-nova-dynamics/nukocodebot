@@ -2,7 +2,7 @@ import {
   type NukoRoutineApproval,
   routineApprovalCardState,
 } from "@t3tools/client-runtime/nuko/routines";
-import { ScheduledTaskId } from "@t3tools/contracts";
+import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "vite-plus/test";
 
 import { heldRoutineAsk, routineAsk } from "./routineAsk";

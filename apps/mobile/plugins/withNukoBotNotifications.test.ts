@@ -1,6 +1,6 @@
 import * as NodeFS from "node:fs";
 
-import { BotAvatarShape } from "@t3tools/contracts";
+import { BotAvatarShape } from "@t3tools/contracts/bots";
 import { expect, it } from "vite-plus/test";
 
 it("bundles both avatar layers for every shape a Bot can wear", () => {

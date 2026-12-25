@@ -1,13 +1,8 @@
-import {
-  nukoIsBot,
-  nukoReportsUpTo,
-  type NukoBotChatEvent,
-  OrchestratorMcpFailure,
-  type Routine,
-  type RoutineError,
-  type ScheduledTaskId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot, nukoReportsUpTo } from "@t3tools/contracts/nuko";
+import type { NukoBotChatEvent } from "@t3tools/contracts/nuko/botChat";
+import type { Routine, RoutineError } from "@t3tools/contracts/nuko/routines";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

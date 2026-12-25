@@ -1,4 +1,5 @@
-import type { ExecutionEnvironmentCapabilities, ServerConfig } from "@t3tools/contracts";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { msg, mSource } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 
