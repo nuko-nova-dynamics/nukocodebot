@@ -522,23 +522,20 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
           : [],
       ),
     );
-    const limited = yield* Effect.forEach(limitedRunIds, (id) =>
+    const limited = (yield* Effect.forEach(limitedRunIds, (id) =>
       projectionStore.getRun(threadId, id),
-    );
-    const last = limited
-      .flatMap((run) => (run?.providerInstanceId === instanceId ? [run] : []))
-      .toSorted((left, right) => left.ordinal - right.ordinal)
-      .at(-1);
-    if (last === undefined) return undefined;
-    const ranSince = yield* deps.sql`
-      SELECT 1 FROM orchestration_v2_projection_runs
-      WHERE thread_id = ${threadId} AND ordinal > ${last.ordinal} AND status <> 'queued'
-        AND provider_instance_id = ${instanceId}
+    )).filter((run) => run?.providerInstanceId === instanceId);
+    if (limited.length === 0) return undefined;
+    const [lastThere] = yield* deps.sql<{ readonly run_id: RunId }>`
+      SELECT run_id FROM orchestration_v2_projection_runs
+      WHERE thread_id = ${threadId} AND provider_instance_id = ${instanceId}
+        AND status <> 'queued'
         AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+      ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC, run_id DESC
       LIMIT 1
     `;
-    if (ranSince.length > 0) return undefined;
-    return yield* nukoLimitedUntil({ runs: [last], turnItems, modelSelection, workedSince });
+    const runs = limited.flatMap((run) => (run?.id === lastThere?.run_id && run ? [run] : []));
+    return yield* nukoLimitedUntil({ runs, turnItems, modelSelection, workedSince });
   });
 
   const plannedFor = Effect.fnUntraced(function* (rows: OwnerRows) {
