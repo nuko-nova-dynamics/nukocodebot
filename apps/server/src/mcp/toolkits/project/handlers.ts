@@ -809,7 +809,7 @@ const launchesThread = McpToolAccess.startsThreads(
             Effect.mapError(unavailable),
           ),
           {
-            job: { text: input.message ?? "", includeOwnerMessage: input.includeOwnerMessage },
+            job: { text: input.message ?? "", includeOwnerMessage: input.includeOwnerMessage }, // nuko:
             launchBinding: {
               tool: "t3_thread_launch",
               clientRequestId: input.clientRequestId,

@@ -3755,7 +3755,7 @@ const make = Effect.gen(function* () {
                 isRetryOfAcceptedDelegation,
                 threadManagement.hasReceipt(commandId),
                 {
-                  job: { text: input.task },
+                  job: { text: input.task }, // nuko:
                   launchBinding: {
                     tool: "delegate_task",
                     clientRequestId: input.clientRequestId,
