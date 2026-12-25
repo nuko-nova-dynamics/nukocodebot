@@ -85,8 +85,18 @@ const parentOf = (thread: OrchestrationV2AppThread) =>
 const COMMANDS_NAMED = 10;
 const COMMAND_CHARS = 1_500;
 
-const ownerSees = ({ nukoVisibility }: Pick<OrchestrationV2Run, "nukoVisibility">) =>
-  nukoVisibility !== undefined && nukoVisibility !== "private";
+const ownerSees = ({
+  nukoOwnerWaits,
+  nukoVisibility,
+}: Pick<OrchestrationV2Run, "nukoOwnerWaits" | "nukoVisibility">) =>
+  nukoOwnerWaits === true || (nukoVisibility !== undefined && nukoVisibility !== "private");
+
+const startedIn = (work: ReadonlyArray<Work>) => [
+  ...new Set(work.flatMap(({ runId }) => (runId === undefined ? [] : [runId]))),
+];
+
+export const nukoStoppedWorkOf = (work: ReadonlyArray<Work>) =>
+  startedIn(work).length === 0 ? {} : { nukoStoppedWorkOf: startedIn(work) };
 
 export const nukoOwnerMayWait = (
   runs: ReadonlyArray<OrchestrationV2Run>,
@@ -180,6 +190,7 @@ export const nukoLostWorkNotice = (input: {
               message: wakesThread,
               continues,
               tellsThread: true,
+              stoppedWorkOf: startedIn(input.work),
             },
           } satisfies PendingOrchestrationEffectV2,
         ];
@@ -209,6 +220,7 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
     readonly message: string;
     readonly continues: boolean;
     readonly tellsThread?: true | undefined;
+    readonly stoppedWorkOf?: ReadonlyArray<RunId> | undefined;
   },
 ) {
   if (request.tellsThread === true) {
@@ -236,6 +248,7 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
         detail: request.message,
       },
       dispatchMode: { type: "queue_after_active" },
+      ...(request.stoppedWorkOf === undefined ? {} : { nukoStoppedWorkOf: request.stoppedWorkOf }),
     });
     return;
   }
