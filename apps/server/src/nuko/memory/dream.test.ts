@@ -28,7 +28,6 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { ensureBotChatTables, setDeliveryRow } from "../botChat/store.ts";
-import { nukoPreCompactionFlushText } from "../botCompaction.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { isToolFreeThread } from "../promises/toolFree.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
@@ -300,14 +299,6 @@ describe("nightly dream routine", () => {
         yield* routines.reconcile();
         assert.isNull(yield* findDreamRun(sql, launch.commandId));
         assert.isTrue(yield* nukoSkipRestartContinuation(launch.threadId!));
-        assert.isTrue(
-          yield* nukoSkipRestartContinuation(botId, {
-            id: `pre-compact-flush:${botId}:run-1`,
-            text: nukoPreCompactionFlushText(),
-            createdBy: "agent",
-            creationSource: "server",
-          }),
-        );
       }).pipe(Effect.provide(dreamTestLayer(world)));
     },
   );

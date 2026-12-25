@@ -737,6 +737,8 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
     delivery?: { readonly messageId: MessageId; readonly runId: RunId },
   ) => Effect.Effect<void>;
+  /** nuko: waits for the hand-over of the answer this command gave, true once the agent took it. */
+  readonly awaitAnswerTaken: (commandId: CommandId) => Effect.Effect<boolean>;
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, OrchestratorV2Error>;
@@ -4944,6 +4946,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     },
     (effect) => Effect.ignore(effect),
+  );
+
+  // nuko: a hand-over that returned was taken; one that failed or was cancelled was not.
+  const awaitAnswerTaken = Effect.fn("Orchestrator.awaitAnswerTaken")(
+    function* (commandId: CommandId) {
+      const handOver = (yield* effectOutbox.listByCommandId(commandId)).find(
+        ({ request }) => request.type === "runtime-request.respond",
+      );
+      if (handOver === undefined) return false;
+      yield* effectOutbox.awaitSettled(handOver.id);
+      return Option.exists(
+        yield* effectOutbox.get(handOver.id),
+        ({ status }) => status === "succeeded",
+      );
+    },
+    (effect) => Effect.orElseSucceed(effect, () => false),
   );
 
   // A launch without a message prepares its worktree with no run to queue behind. A message
@@ -22582,7 +22600,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         // nuko: what the agent took at the last moment is recorded before the rest is queued.
         if (run.status === "completed")
-          yield* awaitActiveSteerDelivery(threadId).pipe(Effect.timeoutOption("10 seconds"));
+          yield* effectOutbox
+            .listUnsettledSteerEffectIds(threadId, undefined, run.id)
+            .pipe(
+              Effect.flatMap(Effect.forEach(effectOutbox.awaitSettled, { discard: true })),
+              Effect.ignore,
+              Effect.timeoutOption("10 seconds"),
+            );
         yield* threadDispatch
           .withLock(
             threadId,
@@ -23510,6 +23534,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
     ),
     awaitActiveSteerDelivery,
+    awaitAnswerTaken, // nuko:
     listAppOwnedChildThreadIds: Effect.fn("OrchestratorV2.listAppOwnedChildThreadIds")(
       function (threadId) {
         return projectionStore
