@@ -100,8 +100,8 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
   const backgroundWork: Array<Work> = [];
   const heldQueues = new Set<ThreadId>();
   const jobs = new Map<string, Job>();
-  const wroteIn = new Map<string, string>();
-  const lastTook = new Map<string, { readonly at: number; readonly run: string | undefined }>();
+  const wroteIn = new Map<string, { readonly run: string; readonly at: number }>();
+  const lastTook = new Map<string, { readonly run: string; readonly at: number }>();
   const looks: Array<number> = [];
   const failedTries = new Map<string, number>();
   const sharedWaits: Array<SharedWait> = [];
@@ -174,7 +174,9 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     }
     for (const mark of marksIn(text)) {
       const writer = ledger.writers.get(mark);
-      if (writer !== undefined) lastTook.set(writer, { at: now, run: wroteIn.get(mark) });
+      const wrote = wroteIn.get(mark);
+      if (writer === undefined || wrote === undefined) continue;
+      if (wrote.at >= (lastTook.get(writer)?.at ?? 0)) lastTook.set(writer, wrote);
     }
   });
 
@@ -598,7 +600,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     const writes = (how: "steer" | "queue" | "auto") =>
       accepted("worker writes", ...Server.sends(sender, bot, text, how, needsAnswer));
     const run = working.get(thread)?.id;
-    if (run !== undefined) wroteIn.set(mark, run);
+    if (run !== undefined) wroteIn.set(mark, { run, at: yield* Clock.currentTimeMillis });
     if (!((yield* writes(mode)) || (mode === "steer" && (yield* writes("auto"))))) return;
     arrivals.set(mark, bot);
     ledger.writers.set(mark, thread);
