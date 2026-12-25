@@ -322,10 +322,11 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
   /** With a message id, only the steers that deliver that message. */
-  /** nuko: hand-overs of messages and answers to a running turn; a message id picks its own. */
+  /** nuko: hand-overs of messages and answers to a running turn; a message or run id picks its own. */
   readonly listUnsettledSteerEffectIds: (
     threadId: ThreadId,
     messageId?: MessageId,
+    givenToRunId?: RunId,
   ) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly listByCommandId: (
     commandId: CommandId,
@@ -660,7 +661,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
       ),
       listUnsettledSteerEffectIds: Effect.fn("EffectOutbox.listUnsettledSteerEffectIds")(
-        (threadId, messageId) =>
+        // nuko: a run's own hand-overs
+        (threadId, messageId, givenToRunId) =>
           sql<{ readonly effect_id: string }>`
             SELECT effect_id
             FROM orchestration_v2_effect_outbox
@@ -668,6 +670,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND status IN ('pending', 'running')
               AND effect_type IN ('provider-turn.steer', 'runtime-request.respond') -- nuko:
               ${messageId === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') = ${messageId}`}
+              ${
+                givenToRunId === undefined
+                  ? sql``
+                  : sql`AND json_extract(payload_json, '$.messageId') IN (
+                      SELECT message_id FROM orchestration_v2_projection_messages
+                      WHERE thread_id = ${threadId} AND run_id = ${givenToRunId}
+                    )`
+              }
             ORDER BY created_at ASC, effect_id ASC
           `,
         (effect) =>
