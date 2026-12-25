@@ -922,7 +922,7 @@ export const layerExecutor: Layer.Layer<
                 nukoDeliverBotReply(threads, effect.threadId, runId, {
                   quiet: nukoQuiet,
                   look,
-                  carriedOn: nukoCarriedOn(nukoSql, runId),
+                  carriedOn: nukoCarriedOn(nukoSql, runId), // nuko: for its delegated results
                 }).pipe(Effect.andThen(shown)),
               ),
               Effect.mapError(

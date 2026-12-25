@@ -700,6 +700,7 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
   /** nuko: starts the queue as the end of `failedRunId` does, once a Bot's backup left that turn. */
   readonly nukoStartQueue: (threadId: ThreadId, failedRunId: RunId) => Effect.Effect<void>;
+  /** nuko: sends results again that the cut runs had read; true while a later run still reads one. */
   readonly nukoResultAgain: (
     threadId: ThreadId,
     result: {
@@ -5358,6 +5359,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // valid observations can race after their read preflight. Re-emit the
     // existing task row so the second dispatch is a successful idempotent
     // no-op rather than "already acknowledged/disposed" or empty-events.
+    // nuko: unless the turn that had read it ended without use; then this one is its reader
     const nukoReader = task.completionDelivery?.observedByRunId;
     const nukoReadAgain =
       task.completionDelivery?.state === "acknowledged" &&
@@ -5575,7 +5577,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // An interrupted or cancelled wake disposes only the results it carried. The cohort stays
       // open, and its delivery stays the wake's, so the wake's terminal reserves any sibling's result.
       readonly interruptedWakeTaskIds?: ReadonlyArray<NodeId>;
-      readonly nukoIsBot?: boolean;
+      readonly nukoIsBot?: boolean; // nuko: a Bot gets back what the stopped turn had read
     },
   ) {
     const parentRun = input.projection.runs.find((candidate) => candidate.id === input.parentRunId);
@@ -5597,6 +5599,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? input.command.runId
         : undefined;
     const keptTaskIds = new Set<NodeId>();
+    // nuko: what a wake that had started already read counts as delivered, not as disposed
     const nukoReadTaskIds = new Set<NodeId>(
       input.nukoIsBot === true &&
         input.cancelQueuedDelivery !== false &&
@@ -5645,7 +5648,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             input.parentRunId,
           );
           if (!transferred) continue;
-          nukoReadTaskIds.delete(task.id);
+          nukoReadTaskIds.delete(task.id); // nuko: the sibling delivers it
           if (sibling.runId === input.parentRunId) keptTaskIds.add(sibling.id);
           break;
         }
@@ -5691,6 +5694,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...task,
           completionDelivery: {
+            // nuko: see nukoReadTaskIds
             state:
               nukoReadTaskIds.has(task.id) && task.completionDelivery?.state === "claimed"
                 ? "delivered"
@@ -18151,7 +18155,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...input,
         projection: pending.reduce(applyToProjection, base),
         disposition: "stopped",
-        nukoIsBot: nukoIsBot(projection.thread),
+        nukoIsBot: nukoIsBot(projection.thread), // nuko: see nukoReadTaskIds
       });
     },
   );
@@ -23794,6 +23798,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (effect, threadId) =>
         threadDispatch.withLock(threadId, effect).pipe(Effect.ignoreCause({ log: true })),
     ),
+    // nuko: like reopenUnreadDelegatedSteers, for results a turn had read before it was cut
     nukoResultAgain: Effect.fn("OrchestratorV2.nukoResultAgain")(
       function* (threadId, { parentRunId, taskIds, inRunIds }) {
         const projection = yield* projectionStore.getThreadRecords(

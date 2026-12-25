@@ -2565,6 +2565,7 @@ const make = Effect.gen(function* () {
     if (
       acknowledgeTerminal &&
       isTerminalTaskStatus(status) &&
+      // nuko: a Bot may read again what a turn that failed had read
       (task.completionDelivery?.state !== "acknowledged" || scope.thread.bot === true) &&
       task.completionDelivery?.state !== "disposed"
     ) {
@@ -2687,6 +2688,7 @@ const make = Effect.gen(function* () {
     if (
       acknowledgeTerminal &&
       terminal &&
+      // nuko: a Bot may read again what a turn that failed had read
       (task.completionDelivery?.state !== "acknowledged" || scope.thread.bot === true) &&
       (task.completionDelivery?.state !== "disposed" || task.completionDelivery.sharedRemoteResult)
     ) {
