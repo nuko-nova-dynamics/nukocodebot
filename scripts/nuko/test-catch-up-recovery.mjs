@@ -27,21 +27,25 @@ function write(file, content, mode = 0o644) {
 const startedAt = new Date();
 // Zones end at UTC-12 and UTC+14. All of 4 to 7 AM must take the same side: a test that moves
 // its clock from 4 to 7 AM must stay in one night.
-function zoneWhereItIs(hour, utcHour = startedAt.getUTCHours()) {
+function clockAt(hour, now = startedAt) {
+  const utcHour = now.getUTCHours();
   const offset = utcHour - hour - (utcHour > 12 + Math.min(hour, 4) ? 24 : 0);
-  return `Etc/GMT${offset < 0 ? "" : "+"}${offset}`;
+  return {
+    TZ: `Etc/GMT${offset < 0 ? "" : "+"}${offset}`,
+    CLOCK_SHIFT_MS: String((5 - now.getUTCMinutes()) * 60_000),
+  };
 }
-const clockAt = (hour) => ({
-  TZ: zoneWhereItIs(hour),
-  CLOCK_SHIFT_MS: String((5 - startedAt.getMinutes()) * 60_000),
-});
-async function waitUntil(what, isTrue, run) {
+async function waitUntil(box, what, isTrue, run) {
   let ended;
   void run.then((result) => (ended = result));
   const limit = Date.now() + 60_000;
   while (!isTrue()) {
     if (ended) throw new Error(`The run ended before ${what}.\n${ended.log}${ended.stderr}`);
-    if (Date.now() > limit) throw new Error(`Waited 60 seconds, but not yet: ${what}.`);
+    if (Date.now() > limit) {
+      box.stopRuns();
+      const { stdout, stderr } = await run;
+      throw new Error(`Waited 60 seconds, but not yet: ${what}.\n${stdout}${stderr}`);
+    }
     await new Promise((done) => setTimeout(done, 50));
   }
 }
@@ -223,11 +227,15 @@ registerHooks({
   };
   delete env.T3CODE_THREAD_ID;
   NodeFS.mkdirSync(at("home"));
+  const running = new Set();
   const start = async (command, args, extraEnv = {}) => {
     const child = NodeChildProcess.spawn(command, [...args, "--sandbox", root, "--repo", repo], {
       env: { ...env, ...extraEnv },
       stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
+    running.add(child);
+    child.on("close", () => running.delete(child));
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (data) => (stdout += data));
@@ -289,6 +297,7 @@ registerHooks({
     checksFail,
     vpFails,
     refuseAgents: () => server.close(),
+    stopRuns: () => running.forEach(({ pid }) => process.kill(-pid, "SIGKILL")),
     onlyGitHub: (says) => {
       write(at("checks-away"), "");
       write(at("github-says"), says);
@@ -362,15 +371,27 @@ async function approveReview(box, thread) {
   NodeAssert.equal(recorded.status, 0, recorded.stderr);
 }
 
-NodeTest.test("4 to 7 AM fall in one night, whatever the time is now", () => {
-  for (let utcHour = 0; utcHour < 24; utcHour += 1) {
-    const now = new Date(Date.UTC(2026, 11, 25, utcHour, 30));
-    const read = (hour) =>
-      now.toLocaleString("sv-SE", { timeZone: zoneWhereItIs(hour, utcHour) }).split(" ");
-    const [night] = read(4);
-    for (const hour of [4, 5, 6, 7])
-      NodeAssert.deepEqual(read(hour), [night, `0${hour}:30:00`], `at ${utcHour}:30 UTC`);
-    NodeAssert.equal(read(3)[1], "03:30:00", `at ${utcHour}:30 UTC`);
+NodeTest.test("4 to 7 AM fall in one night, whatever the time and the zone are now", (t) => {
+  const zone = process.env.TZ;
+  t.after(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
+  for (const here of ["UTC", "America/New_York", "Asia/Kolkata"]) {
+    process.env.TZ = here;
+    for (let utcHour = 0; utcHour < 24; utcHour += 1) {
+      const now = new Date(Date.UTC(2026, 11, 25, utcHour, 30));
+      const read = (hour) => {
+        const { TZ, CLOCK_SHIFT_MS } = clockAt(hour, now);
+        const shown = new Date(now.getTime() + Number(CLOCK_SHIFT_MS));
+        return shown.toLocaleString("sv-SE", { timeZone: TZ }).split(" ");
+      };
+      const at = `at ${utcHour}:30 UTC in ${here}`;
+      const [night] = read(4);
+      for (const hour of [4, 5, 6, 7])
+        NodeAssert.deepEqual(read(hour), [night, `0${hour}:05:00`], at);
+      NodeAssert.equal(read(3)[1], "03:05:00", at);
+    }
   }
 });
 
@@ -798,7 +819,7 @@ NodeTest.test(
     const before = checks();
     box.moveClockTo(6);
     const byHand = box.byHand();
-    await waitUntil("it checked the merge", () => checks() > before, byHand);
+    await waitUntil(box, "it checked the merge", () => checks() > before, byHand);
     box.moveClockTo(7);
     const { log } = await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
     NodeAssert.match(log, /^skipped: Another maintenance job/m);
@@ -822,7 +843,7 @@ NodeTest.test(
     box.moveClockTo(7);
     write(box.at("github-wait"), "");
     const byHand = box.byHand();
-    await waitUntil("it waited for GitHub", () => box.githubCalls().includes("wait"), byHand);
+    await waitUntil(box, "it waited for GitHub", () => box.githubCalls().includes("wait"), byHand);
     const { log } = await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
     NodeAssert.match(log, /^skipped: Another maintenance job/m);
     NodeAssert.notEqual(box.last().gaveUp, true);
