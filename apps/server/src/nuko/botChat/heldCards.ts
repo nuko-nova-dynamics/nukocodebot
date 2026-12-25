@@ -1,4 +1,6 @@
-import { type NukoBotQuestionOption, ThreadId } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotQuestionOption } from "@t3tools/contracts/nuko/botChat";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -124,7 +126,7 @@ const isHeld = Effect.fn("NukoBotChat.isHeldCard")(function* (
     FROM orchestration_v2_projection_messages
     WHERE message_id >= ${replies} AND message_id < ${`${replies.slice(0, -1)};`}
       AND thread_id = ${card.bot_thread_id} AND role = 'user'
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   const held = (messageId: string | undefined, text: string) =>
     isPrivateText(text) || isMessageSuppressedByControlRules(rules, messageId, text);
   return (
@@ -136,7 +138,8 @@ const isHeld = Effect.fn("NukoBotChat.isHeldCard")(function* (
   );
 });
 
-const withCopies = (sql: SqlClient.SqlClient, questionId: string) => sql<CardCopy>`
+const withCopies = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql<CardCopy>`
   WITH original AS (
     SELECT COALESCE((SELECT json_extract(shared_json, '$.questionId') FROM nuko_bot_questions
       WHERE question_id = ${questionId}), ${questionId}) AS id
@@ -146,7 +149,7 @@ const withCopies = (sql: SqlClient.SqlClient, questionId: string) => sql<CardCop
   FROM nuko_bot_questions, original
   WHERE bot_thread_id <> '' AND (question_id IN (${questionId}, original.id)
     OR (shared_json IS NOT NULL AND json_extract(shared_json, '$.questionId') = original.id))
-`;
+`.pipe(NodeSqliteClient.readOnly);
 
 const isHeldAnywhere = Effect.fn("NukoBotChat.isHeldAnywhere")(function* (
   sql: SqlClient.SqlClient,
@@ -173,6 +176,8 @@ export const answersHeldCard = Effect.fn("NukoBotChat.answersHeldCard")(function
 ) {
   const questionId = nukoCardOfMessage(messageId);
   if (questionId === null) return false;
-  const table = yield* sql`SELECT 1 FROM sqlite_master WHERE name = 'nuko_bot_questions'`;
+  const table = yield* sql`SELECT 1 FROM sqlite_master WHERE name = 'nuko_bot_questions'`.pipe(
+    NodeSqliteClient.readOnly,
+  );
   return table.length > 0 && (yield* isHeldAnywhere(sql, questionId));
 });

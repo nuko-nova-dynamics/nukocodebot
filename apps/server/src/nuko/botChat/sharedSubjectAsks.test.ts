@@ -1,15 +1,10 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  EnvironmentId,
-  MessageId,
-  type OrchestrationV2Run,
-  ProviderInstanceId,
-  RunId,
-  type ThreadBotConfig,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -213,7 +208,12 @@ const linkedPort = (
   });
 
 /** A server's answer delivery over Bot threads whose held answers start at once. */
-const deliveryOn = (chat: Chat, port?: NukoAskSourcePort, refuse?: ThreadId) => {
+const deliveryOn = (
+  chat: Chat,
+  port?: NukoAskSourcePort,
+  refuse?: ThreadId,
+  sql?: SqlClient.SqlClient,
+) => {
   const sent: Array<{ readonly threadId: ThreadId; readonly text: string }> = [];
   const runs = new Map<string, OrchestrationV2Run>();
   const messages = new Map<string, { readonly runId: RunId }>();
@@ -255,6 +255,7 @@ const deliveryOn = (chat: Chat, port?: NukoAskSourcePort, refuse?: ThreadId) => 
       continuationPending: () => Effect.succeed(false),
       stopRequestedSince: () => Effect.succeed(false),
       ...(port === undefined ? {} : { sources: () => port }),
+      ...(sql === undefined ? {} : { sql }),
     }),
   };
 };
@@ -1152,4 +1153,628 @@ it.effect.each([
     assert.lengthOf(read.split("Acme closed its card on laptop"), told ? 2 : 1);
     assert.strictEqual(read.includes('"Withdrawn"'), told);
   }).pipe(Effect.scoped),
+);
+
+interface InstrumentedPeer {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly chat: Chat;
+  online: boolean;
+  access?: "full-access" | "read-only";
+}
+
+const instrumentedMultiPeerPort = (
+  from: { readonly environmentId: EnvironmentId; readonly label: string },
+  peers: ReadonlyArray<InstrumentedPeer>,
+) => {
+  const byId = new Map(peers.map((peer) => [peer.environmentId, peer]));
+  const counts = {
+    linksCalls: 0,
+    peerStatusChecks: 0,
+    offerCalls: 0,
+    offerCallsByPeer: new Map<EnvironmentId, number>(),
+  };
+  const resetCounts = () => {
+    counts.linksCalls = 0;
+    counts.peerStatusChecks = 0;
+    counts.offerCalls = 0;
+    counts.offerCallsByPeer.clear();
+  };
+  const listLinks = () =>
+    Effect.sync(() => {
+      counts.linksCalls += 1;
+      counts.peerStatusChecks += peers.length;
+      return {
+        environmentId: from.environmentId,
+        notListed: "",
+        links: peers.map((peer) => ({
+          environmentId: peer.environmentId,
+          label: peer.label,
+          status: peer.online ? ("reachable" as const) : ("unreachable" as const),
+          access: peer.access ?? ("full-access" as const),
+          expiresAt: "2027-01-01T00:00:00.000Z",
+          lastError: peer.online ? null : "offline",
+        })),
+      };
+    });
+  type PeerCallParams = {
+    readonly action: "find" | "read" | "offer";
+    readonly subject?: string;
+    readonly card?: unknown;
+  };
+  const callPeer = (
+    botThreadId: ThreadId,
+    environmentId: EnvironmentId,
+    params: PeerCallParams,
+  ) => {
+    const target = byId.get(environmentId);
+    if (target === undefined) return Effect.die("no such link");
+    if (params.action === "offer") {
+      counts.offerCalls += 1;
+      counts.offerCallsByPeer.set(
+        environmentId,
+        (counts.offerCallsByPeer.get(environmentId) ?? 0) + 1,
+      );
+    }
+    if (!target.online) return Effect.fail({ code: "unreachable", message: "offline" } as never);
+    return nukoPeerSharedAskAction(params as never).pipe(
+      Effect.provideService(NukoBotChat.NukoBotChat, target.chat),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: target.environmentId,
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+        requestNamespace: "link",
+        client: {
+          sessionId: "link-session",
+          label: "link",
+          access: target.access ?? "full-access",
+          linked: true,
+          peerEnvironmentId: from.environmentId,
+          senderThread: {
+            environmentId: from.environmentId,
+            threadId: botThreadId,
+            title: titles.get(botThreadId) ?? "Acme",
+          },
+        },
+      } as never),
+      Effect.provideService(PeerLinks, {
+        get: () => Effect.succeedSome({ label: from.label }),
+      } as never),
+      Effect.provideService(ThreadManagementService.ThreadManagementService, {
+        getThreadShell: (id: ThreadId) => Effect.succeed({ title: titles.get(id) ?? "Acme" }),
+      } as never),
+    );
+  };
+  const port = makeNukoAskSourcePort({
+    environmentId: from.environmentId,
+    threads: {
+      getThreadShell: () => Effect.die("not used"),
+      getThreadRecords: () => Effect.die("not used"),
+      dispatch: () => Effect.die("not used"),
+    },
+    forwarding: {
+      call: ((
+        scope: { readonly thread: { readonly threadId: ThreadId } },
+        _tool: unknown,
+        environmentId: EnvironmentId,
+        params: PeerCallParams,
+      ) => callPeer(scope.thread.threadId, environmentId, params)) as never,
+      readThread: () => Effect.die("not used"),
+      links: () => listLinks() as never,
+    },
+    scopeFor: (botThreadId) => Effect.succeed({ thread: { threadId: botThreadId } } as never),
+  });
+  return { port, listLinks, callPeer, counts, resetCounts };
+};
+
+it.effect(
+  "a peer offline for an hour receives every open, answered, and closed card in the hold when it returns",
+  () =>
+    Effect.gen(function* () {
+      const onHome = yield* chatOnServer;
+      const peerOnline: InstrumentedPeer = {
+        environmentId: EnvironmentId.make("env-peer-online"),
+        label: "peer-online",
+        chat: yield* chatOnServer,
+        online: true,
+      };
+      const peerOffline: InstrumentedPeer = {
+        environmentId: EnvironmentId.make("env-peer-offline"),
+        label: "peer-offline",
+        chat: yield* chatOnServer,
+        online: false,
+      };
+      const { port, counts, resetCounts } = instrumentedMultiPeerPort(homeServer, [
+        peerOnline,
+        peerOffline,
+      ]);
+
+      const ask = asBot(home, acme, onHome);
+      const openId = cardOf(
+        yield* ask(nukoBotAskAction({ question: "Open question?", options, subject: "mail-open" })),
+      );
+      const answeredId = cardOf(
+        yield* ask(
+          nukoBotAskAction({ question: "Answered question?", options, subject: "mail-answered" }),
+        ),
+      );
+      yield* onHome.recordAnswer({
+        threadId: acme,
+        questionId: answeredId,
+        answer: { option: 0 },
+        source: "web",
+      });
+      const closedId = cardOf(
+        yield* ask(
+          nukoBotAskAction({ question: "Closed question?", options, subject: "mail-closed" }),
+        ),
+      );
+      yield* onHome.closeQuestion({
+        botThreadId: acme,
+        questionId: closedId,
+        reason: "Resolved in chat",
+      });
+
+      const looks = yield* deliveryOn(onHome, port).make;
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.linksCalls, 1);
+      assert.strictEqual(counts.offerCallsByPeer.get(peerOnline.environmentId), 3);
+      assert.isUndefined(counts.offerCallsByPeer.get(peerOffline.environmentId));
+
+      resetCounts();
+      for (let i = 0; i < 4; i++) {
+        yield* TestClock.adjust("15 minutes");
+        yield* looks.followLinkedShared;
+      }
+      assert.strictEqual(counts.linksCalls, 4);
+      assert.strictEqual(counts.offerCalls, 0);
+      assert.isNull(yield* peerOffline.chat.subjects.remoteById(home, openId));
+
+      resetCounts();
+      peerOffline.online = true;
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.linksCalls, 1);
+      assert.strictEqual(counts.offerCallsByPeer.get(peerOffline.environmentId), 3);
+      assert.isUndefined(counts.offerCallsByPeer.get(peerOnline.environmentId));
+
+      const mirroredOpen = yield* peerOffline.chat.subjects.remoteById(home, openId);
+      const mirroredAnswered = yield* peerOffline.chat.subjects.remoteById(home, answeredId);
+      const mirroredClosed = yield* peerOffline.chat.subjects.remoteById(home, closedId);
+      assert.strictEqual(mirroredOpen?.status, "open");
+      assert.strictEqual(mirroredAnswered?.status, "answered");
+      assert.deepStrictEqual(mirroredAnswered?.answer, { option: 0 });
+      assert.strictEqual(mirroredClosed?.status, "closed");
+      assert.deepStrictEqual(mirroredClosed?.closing, { by: "bot", reason: "Resolved in chat" });
+
+      peerOnline.online = false;
+      yield* TestClock.adjust("1 hour");
+      yield* looks.followLinkedShared;
+      resetCounts();
+      peerOnline.online = true;
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.offerCallsByPeer.get(peerOnline.environmentId), 3);
+      assert.isUndefined(counts.offerCallsByPeer.get(peerOffline.environmentId));
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "a card whose state or answer changes after acknowledgement is re-offered to every reachable peer",
+  () =>
+    Effect.gen(function* () {
+      const onHome = yield* chatOnServer;
+      const peerA: InstrumentedPeer = {
+        environmentId: EnvironmentId.make("env-peer-a"),
+        label: "peer-a",
+        chat: yield* chatOnServer,
+        online: true,
+      };
+      const peerB: InstrumentedPeer = {
+        environmentId: EnvironmentId.make("env-peer-b"),
+        label: "peer-b",
+        chat: yield* chatOnServer,
+        online: true,
+      };
+      const { port, counts, resetCounts } = instrumentedMultiPeerPort(homeServer, [peerA, peerB]);
+      const ask = asBot(home, acme, onHome);
+      const answerCardId = cardOf(
+        yield* ask(nukoBotAskAction({ question: "Ship today?", options, subject: "mail-ship" })),
+      );
+      const closeCardId = cardOf(
+        yield* ask(nukoBotAskAction({ question: "Book room?", options, subject: "mail-room" })),
+      );
+
+      const looks = yield* deliveryOn(onHome, port).make;
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.linksCalls, 1);
+      assert.strictEqual(counts.offerCalls, 4);
+
+      yield* asBot(
+        peerA.environmentId,
+        acmeWeb,
+        peerA.chat,
+      )(nukoBotAskAction({ question: "Ship today?", options, subject: "mail-ship" }));
+
+      resetCounts();
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.linksCalls, 0);
+      assert.strictEqual(counts.offerCalls, 0);
+
+      yield* looks.answer({
+        threadId: acme,
+        questionId: answerCardId,
+        answer: { text: "Ship at noon" },
+        client: "web",
+      });
+      yield* onHome.closeQuestion({
+        botThreadId: acme,
+        questionId: closeCardId,
+        reason: "Booked directly",
+      });
+
+      resetCounts();
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.linksCalls, 1);
+      assert.strictEqual(counts.offerCalls, 4);
+      assert.strictEqual(counts.offerCallsByPeer.get(peerA.environmentId), 2);
+      assert.strictEqual(counts.offerCallsByPeer.get(peerB.environmentId), 2);
+
+      for (const peer of [peerA, peerB]) {
+        const answered = yield* peer.chat.subjects.remoteById(home, answerCardId);
+        const closed = yield* peer.chat.subjects.remoteById(home, closeCardId);
+        assert.strictEqual(answered?.status, "answered");
+        assert.deepStrictEqual(answered?.answer, { text: "Ship at noon" });
+        assert.strictEqual(closed?.status, "closed");
+        assert.deepStrictEqual(closed?.closing, { by: "bot", reason: "Booked directly" });
+      }
+
+      const peerADelivery = deliveryOn(peerA.chat);
+      const peerALooks = yield* peerADelivery.make;
+      yield* peerALooks.followLinkedShared;
+      yield* peerALooks.reconcile;
+      assert.deepStrictEqual(
+        peerADelivery.sent.map((message) => message.threadId),
+        [acmeWeb],
+      );
+      assert.include(peerADelivery.sent[0]!.text, "Ship at noon");
+
+      resetCounts();
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.linksCalls, 0);
+      assert.strictEqual(counts.offerCalls, 0);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "10 sweeps over 5 minutes with 12 subject cards and 10 peers (1 offline) cuts link probes and offer RPCs by over 95% with zero lost cards or answers",
+  () =>
+    Effect.gen(function* () {
+      const makePeers = () =>
+        Effect.forEach(
+          Array.from({ length: 10 }, (_, index) => index),
+          (index) =>
+            Effect.map(chatOnServer, (chat): InstrumentedPeer => ({
+              environmentId: EnvironmentId.make(`env-peer-${index + 1}`),
+              label: `peer-${index + 1}`,
+              chat,
+              online: index < 9,
+            })),
+        );
+
+      const seedCards = (chat: Chat) =>
+        Effect.gen(function* () {
+          const ask = asBot(home, acme, chat);
+          const ids: Array<string> = [];
+          for (let i = 0; i < 12; i++) {
+            const id = cardOf(
+              yield* ask(
+                nukoBotAskAction({
+                  question: `Subject card ${i + 1}?`,
+                  options,
+                  subject: `mail-batch-${i + 1}`,
+                }),
+              ),
+            );
+            ids.push(id);
+            if (i >= 4 && i < 9) {
+              yield* chat.recordAnswer({
+                threadId: acme,
+                questionId: id,
+                answer: { option: i % 2 },
+                source: "web",
+              });
+            } else if (i >= 9) {
+              yield* chat.closeQuestion({
+                botThreadId: acme,
+                questionId: id,
+                reason: `Closed ${i + 1}`,
+              });
+            }
+          }
+          return ids;
+        });
+
+      const beforeChat = yield* chatOnServer;
+      const beforePeers = yield* makePeers();
+      const beforeIds = yield* seedCards(beforeChat);
+      const beforeHarness = instrumentedMultiPeerPort(homeServer, beforePeers);
+      const { offerSubjects: _unusedOfferSubjects, ...beforeBasePort } = beforeHarness.port;
+      const uncachedPort: NukoAskSourcePort = {
+        ...beforeBasePort,
+        offerSubject: (botThreadId, subjectKey, card) =>
+          Effect.gen(function* () {
+            const listed = yield* beforeHarness.listLinks();
+            const reachable = listed.links.filter((link) => link.status === "reachable");
+            yield* Effect.forEach(
+              reachable,
+              (link) =>
+                beforeHarness
+                  .callPeer(botThreadId, link.environmentId, {
+                    action: "offer",
+                    subject: subjectKey,
+                    card,
+                  })
+                  .pipe(Effect.orElseSucceed(() => ({}))),
+              { concurrency: 4, discard: true },
+            );
+            return [];
+          }),
+      };
+      const beforeLooks = yield* deliveryOn(beforeChat, uncachedPort).make;
+      yield* beforeLooks.followLinkedShared;
+      beforeHarness.resetCounts();
+      for (let sweep = 0; sweep < 10; sweep++) {
+        yield* TestClock.adjust("30 seconds");
+        yield* beforeLooks.followLinkedShared;
+      }
+      const before = {
+        linksCalls: beforeHarness.counts.linksCalls,
+        peerStatusChecks: beforeHarness.counts.peerStatusChecks,
+        offerCalls: beforeHarness.counts.offerCalls,
+      };
+
+      const afterChat = yield* chatOnServer;
+      const afterPeers = yield* makePeers();
+      const afterIds = yield* seedCards(afterChat);
+      const afterHarness = instrumentedMultiPeerPort(homeServer, afterPeers);
+      const afterLooks = yield* deliveryOn(afterChat, afterHarness.port).make;
+      yield* afterLooks.followLinkedShared;
+      assert.strictEqual(afterHarness.counts.linksCalls, 1);
+      assert.strictEqual(afterHarness.counts.offerCalls, 12 * 9);
+      afterHarness.resetCounts();
+      for (let sweep = 0; sweep < 10; sweep++) {
+        yield* TestClock.adjust("30 seconds");
+        yield* afterLooks.followLinkedShared;
+      }
+      const after = {
+        linksCalls: afterHarness.counts.linksCalls,
+        peerStatusChecks: afterHarness.counts.peerStatusChecks,
+        offerCalls: afterHarness.counts.offerCalls,
+      };
+
+      assert.strictEqual(before.linksCalls, 120);
+      assert.strictEqual(before.peerStatusChecks, 1200);
+      assert.strictEqual(before.offerCalls, 1080);
+      assert.strictEqual(after.linksCalls, 10);
+      assert.strictEqual(after.peerStatusChecks, 100);
+      assert.strictEqual(after.offerCalls, 0);
+
+      const beforeTotalCalls = before.linksCalls + before.offerCalls;
+      const afterTotalCalls = after.linksCalls + after.offerCalls;
+      const beforeTotalOps = before.peerStatusChecks + before.offerCalls;
+      const afterTotalOps = after.peerStatusChecks + after.offerCalls;
+      assert.isAbove(1 - afterTotalCalls / beforeTotalCalls, 0.95);
+      assert.isAbove(1 - afterTotalOps / beforeTotalOps, 0.95);
+
+      for (let p = 0; p < 9; p++) {
+        for (let i = 0; i < 12; i++) {
+          const expected = yield* beforePeers[p]!.chat.subjects.remoteById(home, beforeIds[i]!);
+          const actual = yield* afterPeers[p]!.chat.subjects.remoteById(home, afterIds[i]!);
+          assert.isNotNull(expected);
+          assert.isNotNull(actual);
+          assert.strictEqual(actual!.status, expected!.status);
+          assert.deepStrictEqual(actual!.answer, expected!.answer);
+          assert.deepStrictEqual(actual!.closing, expected!.closing);
+        }
+      }
+
+      afterHarness.resetCounts();
+      afterPeers[9]!.online = true;
+      yield* afterLooks.followLinkedShared;
+      assert.strictEqual(afterHarness.counts.linksCalls, 1);
+      assert.strictEqual(afterHarness.counts.offerCalls, 12);
+      assert.strictEqual(
+        afterHarness.counts.offerCallsByPeer.get(afterPeers[9]!.environmentId),
+        12,
+      );
+      for (let i = 0; i < 12; i++) {
+        const expected = yield* beforePeers[0]!.chat.subjects.remoteById(home, beforeIds[i]!);
+        const recovered = yield* afterPeers[9]!.chat.subjects.remoteById(home, afterIds[i]!);
+        assert.isNotNull(recovered);
+        assert.strictEqual(recovered!.status, expected!.status);
+        assert.deepStrictEqual(recovered!.answer, expected!.answer);
+        assert.deepStrictEqual(recovered!.closing, expected!.closing);
+      }
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "upgrading a reachable read-only peer to full access offers open, answered, and closed cards without an offline sweep",
+  () =>
+    Effect.gen(function* () {
+      const onHome = yield* chatOnServer;
+      const peer: InstrumentedPeer = {
+        environmentId: EnvironmentId.make("env-peer-ro"),
+        label: "peer-ro",
+        chat: yield* chatOnServer,
+        online: true,
+        access: "read-only",
+      };
+      const { port, counts, resetCounts } = instrumentedMultiPeerPort(homeServer, [peer]);
+      const ask = asBot(home, acme, onHome);
+      const openId = cardOf(
+        yield* ask(nukoBotAskAction({ question: "RO open?", options, subject: "mail-ro-open" })),
+      );
+      const answeredId = cardOf(
+        yield* ask(
+          nukoBotAskAction({ question: "RO answered?", options, subject: "mail-ro-answered" }),
+        ),
+      );
+      yield* onHome.recordAnswer({
+        threadId: acme,
+        questionId: answeredId,
+        answer: { option: 0 },
+        source: "web",
+      });
+      const closedId = cardOf(
+        yield* ask(
+          nukoBotAskAction({ question: "RO closed?", options, subject: "mail-ro-closed" }),
+        ),
+      );
+      yield* onHome.closeQuestion({
+        botThreadId: acme,
+        questionId: closedId,
+        reason: "Done",
+      });
+
+      const looks = yield* deliveryOn(onHome, port).make;
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.offerCalls, 1);
+      assert.isNull(yield* peer.chat.subjects.remoteById(home, openId));
+      assert.isNull(yield* peer.chat.subjects.remoteById(home, answeredId));
+      assert.isNull(yield* peer.chat.subjects.remoteById(home, closedId));
+
+      resetCounts();
+      peer.access = "full-access";
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.offerCalls, 3);
+      assert.strictEqual((yield* peer.chat.subjects.remoteById(home, openId))?.status, "open");
+      assert.strictEqual(
+        (yield* peer.chat.subjects.remoteById(home, answeredId))?.status,
+        "answered",
+      );
+      assert.strictEqual((yield* peer.chat.subjects.remoteById(home, closedId))?.status, "closed");
+
+      resetCounts();
+      yield* looks.followLinkedShared;
+      assert.strictEqual(counts.offerCalls, 0);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "a stale open standing response does not overwrite a concurrent or mirrored answer and preserves the mirror on read failure",
+  () =>
+    Effect.gen(function* () {
+      const homeStore = yield* serverWithStore;
+      const onHome = homeStore.chat;
+      const onLaptop = yield* chatOnServer;
+      const standingId = cardOf(
+        yield* asBot(
+          laptop,
+          acme,
+          onLaptop,
+        )(nukoBotAskAction({ question, options, subject: mailThread })),
+      );
+      yield* TestClock.adjust("1 second");
+      const losingId = cardOf(
+        yield* asBot(
+          home,
+          acmeWeb,
+          onHome,
+        )(nukoBotAskAction({ question, options, subject: mailThread })),
+      );
+      const staleOpen = (yield* onLaptop.delivery.find(standingId))!;
+      yield* onLaptop.recordAnswer({
+        threadId: acme,
+        questionId: standingId,
+        answer: { text: "Keep this answer" },
+        source: "web",
+      });
+      const answered = (yield* onLaptop.delivery.find(standingId))!;
+      const answeredThere = {
+        environmentId: laptop,
+        machine: "laptop",
+        card: {
+          questionId: answered.questionId,
+          owner: "Acme",
+          createdAt: answered.createdAt,
+          status: "answered" as const,
+          question: answered.question,
+          options: answered.options,
+          multiSelect: answered.multiSelect,
+          answer: answered.answer!,
+          answerSource: answered.answerSource,
+          answeredAt: answered.answeredAt!,
+        },
+      };
+      const staleStanding = [
+        {
+          environmentId: laptop,
+          machine: "laptop",
+          card: {
+            questionId: staleOpen.questionId,
+            owner: "Acme",
+            createdAt: staleOpen.createdAt,
+            status: "open" as const,
+            question: staleOpen.question,
+            options: staleOpen.options,
+            multiSelect: staleOpen.multiSelect,
+          },
+        },
+      ];
+
+      const stalePort: NukoAskSourcePort = {
+        environmentId: home,
+        read: () => Effect.fail("unreachable" as const),
+        respond: () => Effect.fail("unreachable" as const),
+        offerSubjects: (_offers, onStanding) =>
+          Effect.gen(function* () {
+            if (onStanding !== undefined) yield* onStanding(losingId, staleStanding);
+            return new Map([[losingId, staleStanding]]);
+          }),
+      };
+
+      const looks = yield* deliveryOn(onHome, stalePort, undefined, homeStore.sql).make;
+      yield* Effect.all(
+        [onHome.subjects.mirror(answeredThere, `subject:${mailThread}`), looks.followLinkedShared],
+        { concurrency: "unbounded", discard: true },
+      );
+      const mirrored = yield* onHome.subjects.remoteById(laptop, standingId);
+      assert.strictEqual(mirrored?.status, "answered");
+      assert.deepStrictEqual(mirrored?.answer, { text: "Keep this answer" });
+      assert.strictEqual((yield* onHome.delivery.find(losingId))?.movedTo?.questionId, standingId);
+
+      const fallbackHome = yield* chatOnServer;
+      const fallbackLosingId = cardOf(
+        yield* asBot(
+          home,
+          acmeWeb,
+          fallbackHome,
+        )(nukoBotAskAction({ question, options, subject: mailThread })),
+      );
+      let mirroredCalls = 0;
+      const failingReadChat: Chat = {
+        ...fallbackHome,
+        subjects: {
+          ...fallbackHome.subjects,
+          remoteById: () => Effect.fail({ message: "db read failed" } as never),
+          mirror: (there, key) =>
+            Effect.sync(() => {
+              mirroredCalls += 1;
+            }).pipe(Effect.andThen(fallbackHome.subjects.mirror(there, key))),
+        },
+      };
+      const fallbackPort: NukoAskSourcePort = {
+        environmentId: home,
+        read: () => Effect.fail("unreachable" as const),
+        respond: () => Effect.fail("unreachable" as const),
+        offerSubjects: (_offers, onStanding) =>
+          Effect.gen(function* () {
+            if (onStanding !== undefined) yield* onStanding(fallbackLosingId, staleStanding);
+            return new Map([[fallbackLosingId, staleStanding]]);
+          }),
+      };
+      const fallbackLooks = yield* deliveryOn(failingReadChat, fallbackPort).make;
+      yield* fallbackLooks.followLinkedShared;
+      assert.strictEqual(mirroredCalls, 0);
+    }).pipe(Effect.scoped),
 );

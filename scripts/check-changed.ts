@@ -38,8 +38,11 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { Argument, Command, Flag } from "effect/cli";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
@@ -391,6 +394,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
   if (ci.startsWith("nuko-nightly-")) process.umask(0o022); // nuko: tests expect CI's umask, not the service's 077
   const prBody = Option.getOrElse(yield* Config.option(Config.String("NUKO_PR_BODY")), () => ""); // nuko: regression guard waivers
+  const splitJobs = Option.contains(
+    yield* Config.option(Config.String("NUKO_SPLIT_TEST_JOBS")),
+    "1",
+  ); // nuko: GitHub's lint leaves out the tests its split jobs run
   const hashFiles = Effect.fn("checkChanged.hashFiles")(function* (
     fileList: ReadonlyArray<string>,
     prefix?: Uint8Array,
@@ -458,6 +465,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     // CI changes test behavior (vite.config.ts rejects .only under CI).
     keyHash.update(`${process.version}\0${base}\0${ci}\0`);
     keyHash.update(`${prBody}\0`); // nuko: a waiver in the PR body changes the regression guard
+    keyHash.update(`${splitJobs}\0`); // nuko: a pass without the split jobs' tests is not a full pass
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
       keyHash.update(`${category}:${categories[category]}\0`);
     }
@@ -570,11 +578,23 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const split = splitTests(tests, platform);
   const verifiedUpstream = yield* Config.option(Config.String("NUKO_VERIFIED_UPSTREAM_FAILURES")); // nuko: use results compared with upstream on this host
-  const { vitestTests, nodeTests } = Option.isSome(verifiedUpstream)
+  const { vitestTests: selectedTests, nodeTests } = Option.isSome(verifiedUpstream) // nuko: vitestTests follows
     ? yield* Effect.promise(async () =>
         (await import("./nuko/test-baseline.ts")).withoutVerifiedUpstreamFailures(split),
       )
     : split;
+  // nuko: ci.yml's Test, Test Web and Test Server run these, and Check requires them. The jobs come from
+  // the diff ci.yml uses, not from `files`: a rewritten base branch makes the two differ.
+  const inSplitJobs = splitJobs
+    ? yield* Effect.promise(async () => {
+        const { mergedFiles, splitJobTests } = await import("./nuko/split-test-jobs.ts");
+        const merged = await mergedFiles(root);
+        return merged
+          ? splitJobTests(decide(merged, packages, false).outputs, root)
+          : new Set<string>();
+      })
+    : new Set<string>();
+  const vitestTests = selectedTests.filter((file) => !inSplitJobs.has(file));
 
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step
@@ -677,9 +697,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
   // CI's Lint job checks the GT catalogs, which gt generates from these apps and the
   // packages they depend on.
-  const runI18n = ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
-    affected.includes(app),
-  );
+  const i18nApps = [
+    { dir: "apps/web", sources: ["@t3tools/web"] },
+    // Nitro's strings live in mobile's catalogs: apps/mobile/gt.config.json scans its source.
+    { dir: "apps/mobile", sources: ["@t3tools/mobile", "@t3tools/mobile-nitro"] },
+    { dir: "apps/desktop", sources: ["@t3tools/desktop"] },
+  ].flatMap(({ dir, sources }) => (sources.some((name) => affected.includes(name)) ? [dir] : []));
   // The affected packages include dependents, so a change is checked against its callers too.
   // A change that affects every package checks the whole workspace, root files included.
   const affectedDirs = packages.filter((pkg) => affected.includes(pkg.name)).map((pkg) => pkg.dir);
@@ -740,7 +763,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(affected.includes("@t3tools/shared") || files.includes("scripts/generate-html-render.ts")
       ? [command("HTML preview assets", ["run", "html-render:generate", "--check"])]
       : []),
-    ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
+    ...(i18nApps.length > 0 ? [command("i18n", ["run", "i18n:check", ...i18nApps])] : []),
     ...(affected.includes("@t3tools/marketing")
       ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
       : []),
@@ -810,6 +833,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     "release smoke": outputs.release_smoke,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
+  // nuko: how many test files the split jobs run in this run's place
+  if (splitJobs) {
+    const left = selectedTests.length - vitestTests.length;
+    summary.push(`  test files: ${selectedTests.length} selected, ${left} left to the split jobs`);
+  }
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
   yield* Console.log(`\n${summary.join("\n")}`);

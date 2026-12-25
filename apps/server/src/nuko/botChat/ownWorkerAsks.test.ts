@@ -1,11 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import { backgroundWorkEnds } from "../../../testkit/days/server.ts";
 import type { Step } from "../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../testkit/story/Story.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import {
   answers,
   createsBots,
@@ -16,6 +20,9 @@ import {
 } from "../regression/bot-messaging/ownerChat.testkit.ts";
 import { type NukoLinkedBotReply, NukoLinkedBotReplyHolder } from "./linkedReply.ts";
 import { answer, ask, fromBot, reply, runId, worker, world } from "./replyToSender.testkit.ts";
+import { nukoRetryFailedReplies } from "../undeliveredAnswer.ts";
+import { nukoContinues } from "./sharedTurn.ts";
+import { nukoTurnsAfter } from "./unfinishedTurn.ts";
 
 const bot = Thread.ref("bot-studio");
 const doors = Thread.ref("worker-doors");
@@ -181,6 +188,262 @@ describe("a Bot's own worker that asked its Bot", () => {
       });
       yield* reply(threads);
       assert.lengthOf(sent, 0);
+    }),
+  );
+
+  const helper = Thread.ref("helper");
+  const aHelperStillWorks = [
+    asks,
+    Story.when(Thread.delegate(bot, "Look up the hinge", { as: helper, completionWake: "always" })),
+    Story.turnStarts(helper, /Look up the hinge/),
+    answers(bot, "A helper looks it up."),
+    later,
+    heard(doors),
+    answers(helper, "It is brass."),
+    Story.turnStarts(bot, /brass/),
+    later,
+    heard(doors),
+  ];
+
+  it.effect("hears that no answer came once the work of that turn is over", () =>
+    story(
+      "own-worker-after-the-helper",
+      {},
+      aHelperStillWorks,
+      answers(bot, "Noted."),
+      later,
+      later,
+      heard(doors, none),
+    ),
+  );
+
+  it.effect("hears nothing more when the Bot answers after the work of that turn", () =>
+    story(
+      "own-worker-answered-after-the-helper",
+      {},
+      aHelperStillWorks,
+      botSendsTo(doors, "The brass one."),
+      answers(bot, "Told the worker."),
+      later,
+      later,
+      heard(doors),
+    ),
+  );
+
+  const hours = (count: number) => Array.from({ length: count }, () => Story.advance("1 hour"));
+  const looksToCome = (count: number) =>
+    Story.perform(
+      `${count} looks are still to come`,
+      Effect.flatMap(SqlClient.SqlClient, (sql) =>
+        Effect.map(
+          sql`
+            SELECT effect_id FROM orchestration_v2_effect_outbox
+            WHERE effect_type = 'nuko.bot-reply' AND status IN ('pending', 'running')
+          `,
+          (rows) => assert.lengthOf(rows, count),
+        ),
+      ),
+    );
+
+  it.effect("hears it once after 24 hours when the work of that turn never ends", () =>
+    story(
+      "own-worker-and-work-without-end",
+      { continueThreadsAfterServerUpdate: false },
+      asks,
+      Story.emit(
+        Provider.backgroundTasks(bot, [{ taskId: "server", kind: "command", awaited: true }]),
+      ),
+      answers(bot, "The server runs."),
+      hours(23),
+      heard(doors),
+      looksToCome(1),
+      hours(2),
+      heard(doors, none),
+      looksToCome(0),
+      hours(30),
+      heard(doors, none),
+    ),
+  );
+
+  it.effect("waits 24 hours from the end of a turn that a restart had cut and resumed", () =>
+    story(
+      "own-worker-and-long-resumed-turn",
+      { continueThreadsAfterServerUpdate: true },
+      asks,
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.advance("5 seconds"),
+      Story.turnStarts(bot),
+      hours(25),
+      heard(doors),
+      Story.emit(
+        Provider.backgroundTasks(bot, [{ taskId: "server", kind: "command", awaited: true }]),
+      ),
+      answers(bot, "The server runs."),
+      hours(23),
+      heard(doors),
+      hours(2),
+      heard(doors, none),
+      looksToCome(0),
+    ),
+  );
+
+  it.effect("hears it once after 24 hours when the turn after that work hangs", () =>
+    story(
+      "own-worker-and-hanging-wake",
+      {},
+      asks,
+      Story.emit(
+        Provider.backgroundTasks(bot, [{ taskId: "catalog", kind: "command", awaited: true }]),
+      ),
+      answers(bot, "I search the catalog."),
+      Story.emit(Provider.backgroundTasks(bot, [])),
+      backgroundWorkEnds(bot, derive.run({ threadId: bot, ordinal: 1 }), "The search is done"),
+      Story.turnStarts(bot, /The search is done/),
+      hours(23),
+      heard(doors),
+      looksToCome(1),
+      hours(2),
+      heard(doors, none),
+      looksToCome(0),
+      answers(bot, "Noted."),
+      later,
+      later,
+      heard(doors, none),
+      looksToCome(0),
+    ),
+  );
+
+  const lineCannotBeSaved = Story.perform(
+    "the database takes no line",
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql`
+        CREATE TRIGGER no_line BEFORE INSERT ON orchestration_v2_projection_messages
+        WHEN NEW.message_id LIKE 'nuko-bot-reply:%' BEGIN SELECT RAISE(ABORT, 'no room'); END
+      `,
+    ),
+  );
+  const lineCanBeSaved = Story.perform(
+    "the database takes the line again",
+    Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DROP TRIGGER no_line`),
+  );
+  const everyLookFails = [
+    aHelperStillWorks,
+    lineCannotBeSaved,
+    answers(bot, "Noted."),
+    Array.from({ length: 8 }, () => Story.advance("1 minute")),
+    lineCanBeSaved,
+    ownerStarts(bot, "Plan the opening"),
+  ];
+  const theServerTriesAgain = Story.perform(
+    "the server looks for lost answers",
+    Effect.gen(function* () {
+      yield* nukoRetryFailedReplies(
+        yield* SqlClient.SqlClient,
+        yield* ThreadManagementService.ThreadManagementService,
+      );
+    }),
+  );
+
+  it.effect("hears nothing from a late try when the Bot answered it since", () =>
+    story(
+      "own-worker-late-try-after-the-answer",
+      {},
+      everyLookFails,
+      botSendsTo(doors, "The brass one."),
+      theServerTriesAgain,
+      answers(bot, "The opening is planned."),
+      later,
+      heard(doors),
+    ),
+  );
+
+  it.effect("hears it once when a late try found the Bot still at work", () =>
+    story(
+      "own-worker-late-try-while-the-bot-works",
+      {},
+      everyLookFails,
+      theServerTriesAgain,
+      heard(doors),
+      answers(bot, "The opening is planned."),
+      Story.advance("1 hour"),
+      heard(doors, none),
+    ),
+  );
+
+  it.effect("hears nothing while the Bot answers it in the turn a late first try meets", () =>
+    story(
+      "own-worker-late-first-try",
+      {},
+      asks,
+      lineCannotBeSaved,
+      answers(bot, "The brass one."),
+      Array.from({ length: 6 }, () => Story.advance("1 minute")),
+      lineCanBeSaved,
+      ownerStarts(bot, "Answer the doors"),
+      theServerTriesAgain,
+      Story.advance("1 hour"),
+      Story.advance("1 hour"),
+      heard(doors),
+      botSendsTo(doors, "The brass one."),
+      answers(bot, "Told the worker."),
+      Story.advance("1 hour"),
+      heard(doors),
+    ),
+  );
+
+  it.effect("hears nothing when another turn answered before the background work reported", () =>
+    story(
+      "own-worker-answered-in-between",
+      {},
+      asks,
+      Story.emit(
+        Provider.backgroundTasks(bot, [{ taskId: "build", kind: "command", awaited: true }]),
+      ),
+      answers(bot, "The build looks it up."),
+      ownerStarts(bot, "Plan the opening"),
+      botSendsTo(doors, "The brass one."),
+      Story.emit(Provider.backgroundTasks(bot, [])),
+      answers(bot, "The opening is planned."),
+      Story.drive("the build reports", (live) =>
+        Effect.flatMap(live.projection(bot), ({ runs }) =>
+          live.play(backgroundWorkEnds(bot, runs[0]!.id, "The build is done")),
+        ),
+      ),
+      Story.turnStarts(bot, /The build is done/),
+      Story.projection(bot, ({ runs }) =>
+        assert.strictEqual(nukoContinues(runs.at(-1)!), runs[0]!.id),
+      ),
+      answers(bot, "Noted."),
+      later,
+      heard(doors),
+    ),
+  );
+
+  it.effect("looks through every later turn, also one that starts while it reads", () =>
+    Effect.gen(function* () {
+      const turns = Array.from({ length: 250 }, (_, at) => ({
+        id: `run-${at + 1}`,
+        ordinal: at + 1,
+      }));
+      const reads: Array<number> = [];
+      const later = yield* nukoTurnsAfter(
+        {
+          getThreadRecords: (
+            _: ThreadId,
+            __: ReadonlyArray<string>,
+            { latestRunLimit }: { readonly latestRunLimit: number },
+          ) =>
+            Effect.sync(() => {
+              reads.push(latestRunLimit);
+              if (reads.length === 2) turns.push({ id: "run-251", ordinal: 251 });
+              return { runs: turns.slice(-latestRunLimit) };
+            }),
+        } as never,
+        { threadId: bot, ordinal: 1 },
+      );
+      assert.lengthOf(later, 250);
+      assert.deepEqual(reads, [1, 249, 250]);
     }),
   );
 

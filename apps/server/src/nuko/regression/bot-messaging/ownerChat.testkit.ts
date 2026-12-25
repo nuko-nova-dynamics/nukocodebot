@@ -3,19 +3,19 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert } from "@effect/vitest";
 import {
-  botChatRunIds,
   CommandId,
   EnvironmentId,
-  type NukoBotChainUpdate,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
-  type OrchestrationV2Notification,
   RunId,
   ScheduledTaskId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { botChatRunIds } from "@t3tools/contracts/bots";
+import type { NukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -47,6 +47,7 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import { nukoRunLive } from "../../botCallsInFlight.ts";
 import { makeNukoBotChatLine } from "../../botChatLine.ts";
 import { nukoSendToBot } from "../../botMessage.ts";
+import { nukoCompactionCommand } from "../../botCompaction.ts";
 import { nukoCaptureWithThreads } from "../../botTurnNote.ts";
 import { BotWakeBatchWindowMs } from "../../botWakeBatch.ts";
 import { nukoCallerTurn } from "../../callerTurn.ts";
@@ -57,11 +58,16 @@ export type SendMode = Parameters<typeof nukoSendToBot>[0]["mode"];
 export const SEND_NOW = "steer" satisfies SendMode;
 export const QUEUE = "queue" satisfies SendMode;
 
-const home = EnvironmentId.make("env:owner-chat");
+export const home = EnvironmentId.make("env:owner-chat");
 
-const layerMcpService = OrchestratorMcpService.layer.pipe(
+const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+  prefix: "nuko-owner-chat-",
+}).pipe(Layer.provide(NodeServices.layer));
+
+export const layerMcpService = OrchestratorMcpService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerServerConfig,
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -122,7 +128,7 @@ const sendToBot = Effect.fn("OwnerChat.sendToBot")(function* (
   );
 });
 
-const mac = EnvironmentId.make("env:linked-mac");
+export const mac = EnvironmentId.make("env:linked-mac");
 const linkedBot = (bot: ThreadId) => ThreadId.make(`${bot}-on-the-mac`);
 export const layerBots = BotService.layer.pipe(
   Layer.provide(
@@ -134,9 +140,7 @@ export const layerBots = BotService.layer.pipe(
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getEnvironmentId: Effect.succeed(home),
       }),
-      ServerConfig.layerTest(process.cwd(), { prefix: "nuko-owner-chat-" }).pipe(
-        Layer.provide(NodeServices.layer),
-      ),
+      layerServerConfig,
       NodeServices.layer,
       NodeCrypto.layer,
     ),
@@ -265,6 +269,7 @@ export const stopsBot = (
   by: ThreadId,
   bot: ThreadId,
   how: "the turn" | "the thread" = "the turn",
+  time = "once",
 ): Steps =>
   Story.perform(
     `another Bot stops ${how}`,
@@ -273,13 +278,25 @@ export const stopsBot = (
       const shell = yield* threads.getThreadShell(bot);
       const stop = {
         threadId: bot,
-        commandId: CommandId.make("command:other-bot-stops"),
+        commandId: CommandId.make(`command:other-bot-stops:${time}`),
         reason: "Stopped by an agent",
         stoppedBy: { threadId: by },
       };
       if (how === "the turn")
         yield* threads.interruptThread({ ...stop, projectId: shell!.projectId });
       else yield* threads.dispatch({ ...stop, type: "thread.stop" });
+    }),
+  );
+
+export const forceStops = (bot: ThreadId, nukoReason?: string): Steps =>
+  Story.perform(
+    `${nukoReason ?? "the owner"} force stops ${bot}`,
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* threads.forceStopThread({
+        threadId: bot,
+        ...(nukoReason === undefined ? {} : { nukoReason }),
+      });
     }),
   );
 
@@ -293,15 +310,6 @@ export const postsToGroup = (
   Story.perform(
     `${bot} posts to a group with ${to}: ${message}`,
     postToGroup(bot, to, message, mode, conversationId),
-  );
-
-export const assertGroupPostRefused = (bot: ThreadId, to: ThreadId, why: RegExp): Steps =>
-  Story.perform(
-    `${bot} cannot post to a group with ${to}`,
-    postToGroup(bot, to, "Who is in?", SEND_NOW, undefined).pipe(
-      Effect.flip,
-      Effect.map((error) => assert.match(error.message, why)),
-    ),
   );
 
 export const messagesBot = (
@@ -379,6 +387,29 @@ export const routineStarts = (bot: ThreadId, text: string): ReadonlyArray<Steps>
 export const ownerStarts = (bot: ThreadId, text: string): ReadonlyArray<Steps> => [
   Story.when(Thread.send(bot, text)),
   Story.turnStarts(bot),
+];
+
+export const savesMemoryOf = (bot: ThreadId): ReadonlyArray<Steps> => [
+  Story.perform(
+    "the server saves the Bot's memory before a compaction",
+    Effect.gen(function* () {
+      const { thread, runs, messages } =
+        yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(bot);
+      const latest = runs.at(-1)!;
+      const nowMs = yield* Clock.currentTimeMillis;
+      const { kind, command } = nukoCompactionCommand({
+        thread,
+        runId: latest.id,
+        latestUserMessage: messages.find(({ id }) => id === latest.userMessageId),
+        windowEndMs: nowMs + 115_000,
+        nowMs,
+        alreadyFlushed: false,
+      });
+      assert.strictEqual(kind, "flush");
+      yield* (yield* ThreadManagementService.ThreadManagementService).dispatch(command);
+    }),
+  ),
+  ...Story.turnStarts(bot, /Pre-compaction memory flush/),
 ];
 
 export const backgroundWorkReports = (
@@ -541,7 +572,7 @@ export const savedBeforeTheUpdate = (bot: ThreadId): Steps =>
       SqlClient.SqlClient,
       (sql) => sql`
         UPDATE orchestration_v2_projection_runs
-        SET payload_json = json_remove(payload_json, '$.nukoVisibility')
+        SET payload_json = json_remove(payload_json, '$.nukoVisibility', '$.nukoOwnerJoinedItemId')
         WHERE thread_id = ${bot}
       `,
     ),

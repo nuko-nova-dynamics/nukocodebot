@@ -1,17 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
-import {
-  DEFAULT_RSI_MEMORY_POLICY,
-  MessageId,
-  ProjectId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_RSI_MEMORY_POLICY } from "@t3tools/contracts/nuko/rsi";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -19,7 +14,12 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { standbyReplyPrompt } from "../standby/replyPrompt.ts";
 import * as BotMemory from "./BotMemory.ts";
-import { listActiveControlRules, resetMemoryControlStoreForTest } from "./controlRules.ts";
+import {
+  attachMemoryControlStore,
+  listActiveControlRules,
+  recordForgetTombstone,
+  resetMemoryControlStoreForTest,
+} from "./controlRules.ts";
 import { invalidateTurnRecallCache, type MemoryEngine } from "./engines.ts";
 import {
   attachExpiryStore,
@@ -2069,5 +2069,439 @@ describe("turnMemory hygiene", () => {
         expect(observedGraphiti).toEqual([]);
         expect(observedHoncho).toEqual([]);
       }),
+  );
+
+  it.effect(
+    "overlaps policy, control-rule, tier-0 SQL, and remote engine recall with identical lossless output",
+    () =>
+      Effect.gen(function* () {
+        const rawSql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(rawSql);
+        yield* attachMemoryControlStore(rawSql);
+        yield* TestClock.setTime(Date.parse("2026-12-10T12:00:00.000Z"));
+
+        yield* recordKnowledge(rawSql, {
+          botThreadId: threadId,
+          scope: "private",
+          topic: "Hosting Migration",
+          claim:
+            "Switched from Fly.io to Railway on 2026-11-12 because Fly.io cold starts broke webhooks.",
+          evidence: ["owner decision"],
+          sourceType: "owner",
+          confidence: 0.92,
+        });
+        yield* recordKnowledge(rawSql, {
+          botThreadId: threadId,
+          scope: "private",
+          topic: "Forgotten Legacy",
+          claim: "Legacy server zeta-99 ran old Fly.io webhooks.",
+          evidence: ["old log"],
+          sourceType: "experience",
+          confidence: 0.9,
+        });
+        yield* recordForgetTombstone(
+          {
+            botThreadId: threadId,
+            claim: "Legacy server zeta-99 ran old Fly.io webhooks.",
+            reason: "forget",
+          },
+          rawSql,
+        );
+
+        const delayedSql = new Proxy(rawSql as unknown as Record<string | symbol, unknown>, {
+          apply(_target, thisArg, argArray) {
+            const strings = argArray[0];
+            const text = Array.isArray(strings) ? strings.join("?") : String(strings ?? "");
+            const eff = (
+              rawSql as unknown as (...args: ReadonlyArray<unknown>) => Effect.Effect<unknown>
+            ).apply(thisArg === delayedSql ? rawSql : thisArg, argArray);
+            if (text.includes("nuko_memory_control_rules") || text.includes("nuko_rsi_knowledge")) {
+              return Effect.sleep("100 millis").pipe(Effect.andThen(eff));
+            }
+            return eff;
+          },
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver);
+            if (typeof value === "function") return value.bind(rawSql);
+            return value;
+          },
+        }) as unknown as SqlClient.SqlClient;
+
+        const engine = (delayMs: number): MemoryEngine => ({
+          name: "hindsight",
+          recall: () =>
+            (delayMs > 0 ? Effect.sleep(`${delayMs} millis`) : Effect.void).pipe(
+              Effect.as({
+                groups: [
+                  [
+                    {
+                      engine: "hindsight" as const,
+                      memory: "own" as const,
+                      text: "API runs on Railway behind Caddy.",
+                    },
+                    {
+                      engine: "hindsight" as const,
+                      memory: "own" as const,
+                      text: "Legacy server zeta-99 ran old Fly.io webhooks.",
+                    },
+                  ],
+                ],
+                unavailable: [],
+                down: false,
+              }),
+            ),
+        });
+
+        let policyCalls = 0;
+        const makeStubRsi = (delayMs: number) =>
+          ({
+            getActiveMemoryPolicy: () => {
+              policyCalls += 1;
+              return (delayMs > 0 ? Effect.sleep(`${delayMs} millis`) : Effect.void).pipe(
+                Effect.as(DEFAULT_RSI_MEMORY_POLICY),
+              );
+            },
+            recordRecallStats: () => Effect.void,
+            recordAvoidedWork: () => Effect.void,
+          }) as unknown as RsiService["Service"];
+
+        const query = "Why did we switch from Fly.io to Railway last month?";
+        const causalGraph = () =>
+          Effect.succeed([
+            {
+              text: "Railway migration CAUSED_BY Fly.io cold starts",
+              citation: "kg:edge-1",
+              score: 0.9,
+            },
+          ]);
+
+        const baselineTurnMemory = makeTurnMemory(
+          {},
+          {
+            engines: [engine(0)],
+            sql: rawSql,
+            queryCausalGraph: causalGraph,
+            background: (w) => w,
+          },
+        );
+        const baselineOut = yield* baselineTurnMemory(
+          threadId,
+          ownerMessage("par-base-1", query),
+          [],
+          "Prompt",
+        ).pipe(Effect.provideService(RsiService, makeStubRsi(0)));
+
+        policyCalls = 0;
+        const parallelTurnMemory = makeTurnMemory(
+          {},
+          {
+            engines: [engine(200)],
+            sql: delayedSql,
+            queryCausalGraph: causalGraph,
+            background: (w) => w,
+          },
+        );
+        const fiber = yield* Effect.forkChild(
+          parallelTurnMemory(threadId, ownerMessage("par-conc-1", query), [], "Prompt").pipe(
+            Effect.provideService(RsiService, makeStubRsi(100)),
+          ),
+        );
+        yield* TestClock.adjust("450 millis");
+        const parallelOut = yield* Fiber.join(fiber);
+
+        expect(parallelOut).toBe(baselineOut);
+        expect(parallelOut).toContain("Switched from Fly.io to Railway on 2026-11-12");
+        expect(parallelOut).toContain("API runs on Railway behind Caddy.");
+        expect(parallelOut).toContain("Railway migration CAUSED_BY Fly.io cold starts");
+        expect(parallelOut).not.toContain("zeta-99");
+        expect(policyCalls).toBe(1);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "skips zero-counter recordRecallStats writes on both policy and default paths while keeping hits and recall-miss replays",
+    () =>
+      Effect.gen(function* () {
+        const recorded: Array<{
+          readonly injectedChars: number;
+          readonly staleFiltered: number;
+          readonly duplicatesFiltered: number;
+          readonly hasReplay: boolean;
+        }> = [];
+        const makeStubRsi = (policy: typeof DEFAULT_RSI_MEMORY_POLICY | undefined) =>
+          ({
+            getActiveMemoryPolicy: () =>
+              Effect.succeed(policy as unknown as typeof DEFAULT_RSI_MEMORY_POLICY),
+            recordRecallStats: (input: {
+              readonly injectedChars: number;
+              readonly staleFiltered: number;
+              readonly duplicatesFiltered: number;
+              readonly replay?: unknown;
+            }) =>
+              Effect.sync(() => {
+                recorded.push({
+                  injectedChars: input.injectedChars,
+                  staleFiltered: input.staleFiltered,
+                  duplicatesFiltered: input.duplicatesFiltered,
+                  hasReplay: input.replay !== undefined,
+                });
+              }),
+            recordAvoidedWork: () => Effect.void,
+          }) as unknown as RsiService["Service"];
+
+        const emptyUnavailableEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [[]],
+              unavailable: ["graphiti"],
+              down: false,
+            }),
+        };
+
+        const callbackStats: Array<{
+          readonly injectedChars: number;
+          readonly staleFiltered: number;
+          readonly duplicatesFiltered: number;
+        }> = [];
+
+        const tmPolicyEmpty = makeTurnMemory(
+          {},
+          {
+            engines: [emptyUnavailableEngine],
+            background: (w) => w,
+            onRecallStats: (s) => callbackStats.push(s),
+          },
+        );
+        yield* tmPolicyEmpty(
+          threadId,
+          ownerMessage("zero-pol-1", "Check quantum toaster status"),
+          [],
+          "Prompt",
+        ).pipe(Effect.provideService(RsiService, makeStubRsi(DEFAULT_RSI_MEMORY_POLICY)));
+
+        expect(recorded).toEqual([]);
+        expect(callbackStats).toHaveLength(1);
+        expect(callbackStats[0]!.injectedChars).toBe(0);
+
+        const tmDefaultEmpty = makeTurnMemory(
+          {},
+          {
+            engines: [emptyUnavailableEngine],
+            background: (w) => w,
+            onRecallStats: (s) => callbackStats.push(s),
+          },
+        );
+        yield* tmDefaultEmpty(
+          threadId,
+          ownerMessage("zero-def-1", "Check quantum toaster status"),
+          [],
+          "Prompt",
+        ).pipe(Effect.provideService(RsiService, makeStubRsi(undefined)));
+
+        expect(recorded).toEqual([]);
+        expect(callbackStats).toHaveLength(2);
+        expect(callbackStats[1]!.injectedChars).toBe(0);
+
+        const missEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    text: "Unrelated gardening reminder about basil.",
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const tmMiss = makeTurnMemory({}, { engines: [missEngine], background: (w) => w });
+        yield* tmMiss(
+          threadId,
+          ownerMessage("miss-1", "Deploy staging API server"),
+          [],
+          "Prompt",
+        ).pipe(
+          Effect.provideService(
+            RsiService,
+            makeStubRsi({ ...DEFAULT_RSI_MEMORY_POLICY, minRelevanceScore: 0.99 }),
+          ),
+        );
+
+        expect(recorded).toEqual([
+          {
+            injectedChars: 0,
+            staleFiltered: 0,
+            duplicatesFiltered: 0,
+            hasReplay: true,
+          },
+        ]);
+
+        const hitEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    text: "Staging API server uses port 8081.",
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const tmHit = makeTurnMemory({}, { engines: [hitEngine], background: (w) => w });
+        yield* tmHit(
+          threadId,
+          ownerMessage("hit-1", "Deploy staging API server"),
+          [],
+          "Prompt",
+        ).pipe(Effect.provideService(RsiService, makeStubRsi(DEFAULT_RSI_MEMORY_POLICY)));
+
+        expect(recorded).toHaveLength(2);
+        expect(recorded[1]!.injectedChars).toBeGreaterThan(0);
+      }),
+  );
+
+  it.effect(
+    "loads active memory policy at most once on trivial queries and honors skipTrivialQueries",
+    () =>
+      Effect.gen(function* () {
+        let policyCalls = 0;
+        let engineCalls = 0;
+        const engine: MemoryEngine = {
+          name: "hindsight",
+          recall: () => {
+            engineCalls += 1;
+            return Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    text: "Always confirm before force push.",
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            });
+          },
+        };
+        const makeStubRsi = (skipTrivialQueries: boolean) =>
+          ({
+            getActiveMemoryPolicy: () => {
+              policyCalls += 1;
+              return Effect.succeed({ ...DEFAULT_RSI_MEMORY_POLICY, skipTrivialQueries });
+            },
+            recordRecallStats: () => Effect.void,
+            recordAvoidedWork: () => Effect.void,
+          }) as unknown as RsiService["Service"];
+
+        const tm = makeTurnMemory({}, { engines: [engine], background: (w) => w });
+
+        const skipped = yield* tm(threadId, ownerMessage("triv-1", "ok"), [], "Prompt").pipe(
+          Effect.provideService(RsiService, makeStubRsi(true)),
+        );
+        expect(skipped).toBe("Prompt");
+        expect(policyCalls).toBe(1);
+        expect(engineCalls).toBe(0);
+
+        policyCalls = 0;
+        const recalled = yield* tm(threadId, ownerMessage("triv-2", "ok"), [], "Prompt").pipe(
+          Effect.provideService(RsiService, makeStubRsi(false)),
+        );
+        expect(recalled).toContain("Always confirm before force push.");
+        expect(policyCalls).toBe(1);
+        expect(engineCalls).toBe(1);
+      }),
+  );
+
+  it.effect(
+    "refreshes Lane-2 control rules when a forget tombstone lands while remote recall is in flight",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        yield* attachMemoryControlStore(sql);
+        yield* TestClock.setTime(Date.parse("2026-12-10T12:00:00.000Z"));
+
+        const sharedClaim =
+          "Shared Atlas service migrated from Fly.io to Railway because of cold-start latency.";
+        const keptSharedClaim =
+          "Shared Beacon service migrated from Fly.io to Railway because of webhook timeouts.";
+        yield* recordKnowledge(sql, {
+          botThreadId: otherThreadId,
+          scope: "shared",
+          topic: "Atlas Hosting",
+          claim: sharedClaim,
+          evidence: ["shared note"],
+          sourceType: "owner",
+          confidence: 0.4,
+        });
+        yield* recordKnowledge(sql, {
+          botThreadId: otherThreadId,
+          scope: "shared",
+          topic: "Beacon Hosting",
+          claim: keptSharedClaim,
+          evidence: ["shared note"],
+          sourceType: "owner",
+          confidence: 0.4,
+        });
+
+        const recallStarted = yield* Deferred.make<void>();
+        const releaseRecall = yield* Deferred.make<void>();
+        const slowEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(recallStarted, undefined);
+              yield* Deferred.await(releaseRecall);
+              return { groups: [], unavailable: [], down: false };
+            }),
+        };
+
+        const tm = makeTurnMemory(
+          {},
+          {
+            engines: [slowEngine],
+            sql,
+            background: (w) => w,
+          },
+        );
+
+        const fiber = yield* Effect.forkChild(
+          tm(
+            threadId,
+            ownerMessage("forget-mid-1", "Why did we switch from Fly.io to Railway last month?"),
+            [],
+            "Prompt",
+          ),
+        );
+        yield* Deferred.await(recallStarted);
+        yield* recordForgetTombstone(
+          {
+            botThreadId: threadId,
+            claim: sharedClaim,
+            ownOnly: true,
+            reason: "forget while recall pending",
+          },
+          sql,
+        );
+        yield* Deferred.succeed(releaseRecall, undefined);
+
+        const out = yield* Fiber.join(fiber);
+        expect(out).toContain("Beacon");
+        expect(out).not.toContain("Atlas");
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

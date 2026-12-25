@@ -1,24 +1,29 @@
 import {
+  MessageId,
+  type EnvironmentId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type BotAvatarChoice,
   isBotRestartBackgroundWorkNoticeMessage,
-  MessageId,
+  NukoLinkedBot,
+} from "@t3tools/contracts/bots";
+import { type NukoBotCandidate, nukoIsBot } from "@t3tools/contracts/nuko";
+import {
   NUKO_OWNER_QUOTE_MAX_CHARS,
   type NukoAskingRun,
   NukoBotTurn,
-  type NukoBotCandidate,
   nukoAgentText,
-  nukoIsBot,
-  NukoLinkedBot,
-  type EnvironmentId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2LinkedSender,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2ThreadShell,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { McpSchema } from "effect/ai";
+} from "@t3tools/contracts/nuko/botTurnNote";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2LinkedSender,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -27,7 +32,9 @@ import * as Schema from "effect/Schema";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { isServerNoticeMessage } from "./serverNotice.ts";
 import { nukoTakesBack } from "./takesBack.ts";
+import { ownerWordsHandedOver } from "./constitution/handedOrder.ts";
 import { ownerMessageWithholdsMerge } from "./constitution/lineage.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { nukoImageResult } from "./fileRead/imageResult.ts";
@@ -47,7 +54,7 @@ import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import { holdsSecretValue, quotesHoldSecretValue } from "./memory/secrets.ts";
 import { renderOwnerText } from "./owner.ts";
 
-export { nukoCopyBotTurn } from "./copyBotTurn.ts";
+export { nukoCopyBotTurn, nukoOwnTurnOf } from "./copyBotTurn.ts";
 
 type BotTurnThreads = Pick<
   ThreadManagement.ThreadManagementServiceShape,
@@ -83,6 +90,7 @@ export const nukoUnattestedBotTurn = (bot: string): NukoBotTurn => ({
 export interface NukoOwnerQuoteChoice {
   readonly includeOwnerMessage?: boolean | undefined;
   readonly inGroup?: boolean;
+  readonly handedText?: string | undefined;
   readonly needsAnswer?: boolean | undefined;
 }
 
@@ -262,6 +270,13 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
       ? yield* carriedOwnerQuote(threads, caller.id, captured)
       : undefined;
   if (quoting && !turn.byOwner) yield* nukoOpenAnswersOwnTurn(threads, caller.id, captured);
+  const order =
+    attested && worker && choice?.handedText !== undefined && choice.inGroup !== true
+      ? yield* ownerWordsHandedOver(threads, caller.id, turn, captured.enteredAt, {
+          text: choice.handedText,
+          includeOwnerMessage: choice.includeOwnerMessage,
+        }).pipe(Effect.orElseSucceed(() => []))
+      : [];
   // The quote is read across turns, so the call must still be in the run it arrived in.
   const stillAttested =
     carriedWords === undefined || (yield* activeRun(threads, caller.id)) === captured?.id;
@@ -278,6 +293,7 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
       ...(carriedWords === undefined || !stillAttested
         ? {}
         : { ...ownerFields(carriedWords), ownerCarried: true as const }),
+      ...(order.length === 0 ? {} : { orderMessageIds: order.map(({ id }) => id) }),
     },
   };
 });
@@ -578,7 +594,9 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     !("nukoOwnWorker" in input) &&
     !("nukoNeedsAnswer" in input) &&
     !("nukoOwedTo" in input) &&
-    !("nukoAskingRuns" in input)
+    !("nukoAskingRuns" in input) &&
+    !("nukoStoppedWorkOf" in input) &&
+    !("nukoCutsByAgents" in input)
   )
     return input;
   const {
@@ -589,6 +607,8 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoNeedsAnswer: _needsAnswer,
     nukoOwedTo: _owedTo,
     nukoAskingRuns: _askingRuns,
+    nukoStoppedWorkOf: _stoppedWorkOf,
+    nukoCutsByAgents: _cutsByAgents,
     ...rest
   } = input as T & {
     nukoBotTurn?: unknown;
@@ -598,6 +618,8 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoNeedsAnswer?: unknown;
     nukoOwedTo?: unknown;
     nukoAskingRuns?: unknown;
+    nukoStoppedWorkOf?: unknown;
+    nukoCutsByAgents?: unknown;
   };
   return rest as T;
 }
@@ -643,36 +665,6 @@ const nukoIsAttestedOwnerBotMessage = (
   message.nukoBotTurn.unattested !== true &&
   message.nukoBotTurn.personRunId !== undefined &&
   message.nukoBotTurn.personOnly === true;
-
-/**
- * Status-only server notices that may arrive in-band during an active turn (a delegated completion
- * notice or a system notification without peer-authored reply content). Peer Bot reply bodies
- * (`nuko-bot-reply:...`), MCP messages, guest messages, and group messages never qualify.
- */
-export const isServerNoticeMessage = (
-  message: Pick<
-    OrchestrationV2ConversationMessage,
-    | "id"
-    | "createdBy"
-    | "creationSource"
-    | "scheduledTaskId"
-    | "senderThreadId"
-    | "notification"
-    | "delegatedCompletion"
-    | "linkedSender"
-    | "nukoBotGroup"
-    | "context"
-  >,
-): boolean =>
-  message.creationSource === "server" &&
-  (message.createdBy === "agent" || message.createdBy === "system") &&
-  message.scheduledTaskId === undefined &&
-  message.senderThreadId === undefined &&
-  message.linkedSender === undefined &&
-  message.nukoBotGroup === undefined &&
-  message.context?.guest === undefined &&
-  !message.id.startsWith("nuko-bot-reply:") &&
-  (message.delegatedCompletion !== undefined || message.notification !== undefined);
 
 /** A message Nuko or the provider wrote to wake the Bot, never one a person, routine or other Bot sent. */
 const isWakeMessage = (message: OrchestrationV2ConversationMessage) =>
@@ -772,7 +764,7 @@ const waitingHolds = Effect.fn("Nuko.waitingHolds")(function* (
   );
 });
 
-const trustedContinuationSourceRunId = (
+export const trustedContinuationSourceRunId = (
   run: Pick<
     OrchestrationV2Run,
     | "restartContinuationOfRunId"

@@ -11,8 +11,9 @@ import {
 import { routineApprovals } from "@t3tools/client-runtime/nuko/routines";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { BotGroups } from "@t3tools/client-runtime/state/thread-grouping";
-import type { EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { botWorkerRequestsAtom, environmentThreadShells } from "~/state/threads";
@@ -126,7 +127,7 @@ const questionsWaitingAtom = environmentAtomList("web-nuko-questions-needs-you",
 );
 
 /** Each Bot's question cards that wait on the user, as the server counts them, on every machine. */
-export function useNukoQuestionsWaiting(
+function useNukoQuestionsWaiting(
   botGroups: BotGroups<EnvironmentThreadShell>,
 ): ReadonlyArray<NukoBotQuestionsWaiting> {
   const environmentIds = [

@@ -1,6 +1,7 @@
 import { nukoPeerToolParams } from "../nuko/linkedCommandSecrets.ts"; // nuko:
 import { nukoPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
-import { nukoWakeBox } from "../nuko/boxes/wake.ts"; // nuko:
+import { nukoMarkBoxCallSent, nukoWithBoxWake } from "../nuko/boxes/wake.ts"; // nuko:
+import { noteNukoPeerReset } from "../nuko/peerResetSeq.ts"; // nuko:
 import {
   OpenWorkTaskReturnExecutor,
   createOpenWorkTaskBridgePump,
@@ -10,14 +11,11 @@ import {
   type ForwardedLineageBundle,
   nukoPeerRuleBundleHeader,
 } from "../nuko/constitution/propagate.ts"; // nuko:
-import {
-  type EnvironmentId,
-  OrchestratorMcpFailure,
-  type PeerLinkError,
-  type ProviderInteractionMode,
-  type OrchestrationV2LinkedSender,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLinkError } from "@t3tools/contracts/peerLink";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -288,7 +286,7 @@ const make = Effect.gen(function* () {
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
-      yield* nukoWakeBox(httpClient, input.environmentId); // nuko: a paused box answers 502/503 while it resumes
+      // nuko: box wake handled by nukoWithBoxWake below
       const resolved = yield* links.resolve(input.environmentId);
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
@@ -369,8 +367,10 @@ const make = Effect.gen(function* () {
       if (existing === undefined) {
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
       }
+      yield* nukoMarkBoxCallSent; // nuko:
       let response = yield* callOnce(sessionId);
       if (response.status === 404) {
+        noteNukoPeerReset(input.environmentId); // nuko:
         const renewed = yield* openSession(resolved, limitHeader);
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
         response = yield* callOnce(renewed);
@@ -457,7 +457,32 @@ const make = Effect.gen(function* () {
       );
     },
     (effect, input) =>
-      effect.pipe(
+      // nuko: cache awake state, single-flight probes, and retry once pre-send on mid-TTL pause
+      nukoWithBoxWake(
+        httpClient,
+        input.environmentId,
+        {
+          canRetryPreSend: (error) =>
+            (error._tag === "PeerLinkError" && error.reason === "unreachable") ||
+            error._tag === "PeerSessionNotStarted" ||
+            (error._tag === "PeerGatewayError" && !error.toolRequestSent),
+          shouldInvalidate: (error) =>
+            (error._tag === "PeerLinkError" && error.reason === "unreachable") ||
+            error._tag === "PeerSessionNotStarted" ||
+            error._tag === "PeerGatewayError" ||
+            error._tag === "HttpClientError",
+        },
+        effect.pipe(
+          Effect.tapError((error) =>
+            (error._tag === "PeerLinkError" && error.reason === "unreachable") ||
+            error._tag === "PeerSessionNotStarted" ||
+            error._tag === "PeerGatewayError" ||
+            error._tag === "HttpClientError"
+              ? Effect.sync(() => noteNukoPeerReset(input.environmentId))
+              : Effect.void,
+          ),
+        ), // nuko:
+      ).pipe(
         Effect.tapError((error) =>
           // Listing checks again whether the peer answers, so a stored
           // "did not answer" would only outlast the peer waking up.

@@ -2,12 +2,12 @@ import {
   CommandId,
   MessageId,
   EnvironmentId,
-  nukoIsBot,
-  type OrchestrationV2ThreadShell,
-  type OrchestratorMcpThreadReadResult,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
@@ -38,11 +38,9 @@ import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import {
   finishedLaunch,
-  hasActiveBotWait,
-  hasHeldWorkerEnd,
-  hasLaunchClaim,
-  hasOpenBotQuestion,
-  hasPendingThreadReminder,
+  hasFreshSettleBlocker,
+  loadSweepAuxLocks,
+  type SweepAuxLocks,
 } from "./dbGuards.ts";
 import { workerLaunchClaims } from "../openWork/openWorkStore.ts";
 import { deliverLaunchClaims, ownerGone } from "./launchClaims.ts";
@@ -67,6 +65,107 @@ import type {
 /** How often the Bot auto-settlement sweeper checks for finished unsettled Bot/routine threads. */
 const AUTO_SETTLE_SWEEP_INTERVAL = "2 minutes";
 const LINKED_RPC_TIMEOUT_MS = 10_000;
+const DAY_MS = 24 * 60 * 60_000;
+const FALLBACK_GRAY_VERDICT_TTL_MS = 60 * 60_000;
+const MAX_TIER1_LEAVE_CACHE_SIZE = 500;
+
+const GRAY_VERDICT_AGE_THRESHOLDS_MS = [60 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000] as const;
+
+interface GrayVerdictAgeWindow {
+  readonly bucket: string;
+  readonly expiresAtMs: number;
+}
+
+const grayVerdictAgeWindow = (
+  completedAtIso: string | null,
+  nowMs: number,
+): GrayVerdictAgeWindow => {
+  const completedAtMs =
+    completedAtIso === null || completedAtIso === "" ? Number.NaN : Date.parse(completedAtIso);
+  if (!Number.isFinite(completedAtMs)) {
+    const slot = Math.floor(nowMs / FALLBACK_GRAY_VERDICT_TTL_MS);
+    return {
+      bucket: `fallback_${slot}`,
+      expiresAtMs: (slot + 1) * FALLBACK_GRAY_VERDICT_TTL_MS,
+    };
+  }
+  const elapsedMs = Math.max(0, nowMs - completedAtMs);
+  for (const thresholdMs of GRAY_VERDICT_AGE_THRESHOLDS_MS) {
+    if (elapsedMs < thresholdMs) {
+      return {
+        bucket: `lt_${thresholdMs}`,
+        expiresAtMs: completedAtMs + thresholdMs,
+      };
+    }
+  }
+  const dayIndex = Math.floor(elapsedMs / DAY_MS);
+  return {
+    bucket: `day_${dayIndex}`,
+    expiresAtMs: completedAtMs + (dayIndex + 1) * DAY_MS,
+  };
+};
+
+interface CachedTier1LeaveVerdict {
+  readonly fingerprint: string;
+  readonly reason: string;
+  readonly expiresAtMs: number;
+}
+
+const auxLockDigestOf = (candidate: BotWorkerSettlementCandidate): string =>
+  [
+    candidate.hasHeldEnd ? "1" : "0",
+    candidate.hasPendingBotWait ? "1" : "0",
+    candidate.hasPendingReminder ? "1" : "0",
+    candidate.hasOpenBotQuestion ? "1" : "0",
+    candidate.hasPendingBackgroundTasks ? "1" : "0",
+    candidate.blockedOnThreadWait ? "1" : "0",
+    String(candidate.pendingRequestCount),
+    String(candidate.pendingGuestMessageCount),
+  ].join(":");
+
+const pullRequestsDigestOf = (pullRequests: ReadonlyArray<SettlementPullRequestInfo>): string =>
+  pullRequests
+    .map(
+      (pr) =>
+        `${pr.url}@${pr.state}@${pr.mergedAt ?? ""}@${pr.closedAt ?? ""}@${pr.watched ? "1" : "0"}`,
+    )
+    .toSorted()
+    .join(",");
+
+const grayVerdictScopeKey = (
+  candidate: Pick<BotWorkerSettlementCandidate, "environmentId" | "threadId">,
+): string => `${candidate.environmentId ?? "local"}|${candidate.threadId}`;
+
+const grayVerdictCacheEntry = (
+  candidate: BotWorkerSettlementCandidate,
+  matchedSignal: string,
+  nowMs: number,
+): { readonly fingerprint: string; readonly expiresAtMs: number } => {
+  const anchorIso =
+    candidate.substantiveCompletedAt ?? candidate.latestRunCompletedAt ?? candidate.deliveredAt;
+  const ageWindow = grayVerdictAgeWindow(anchorIso, nowMs);
+  const fingerprint = [
+    candidate.environmentId ?? "local",
+    candidate.machine,
+    candidate.threadId,
+    candidate.latestRunId ?? "none",
+    candidate.latestRunStatus ?? "none",
+    candidate.updatedAt ?? "none",
+    String(candidate.messageCount ?? -1),
+    auxLockDigestOf(candidate),
+    pullRequestsDigestOf(candidate.pullRequests),
+    candidate.deliveryKind,
+    String(candidate.reportDeliveredToBot),
+    candidate.deliveredAt ?? "none",
+    anchorIso ?? "none",
+    candidate.snoozedUntil ?? "none",
+    candidate.title,
+    matchedSignal,
+    candidate.finalReportText,
+    ageWindow.bucket,
+  ].join("|");
+  return { fingerprint, expiresAtMs: ageWindow.expiresAtMs };
+};
 
 export interface AutoSettleSweepSummary {
   readonly evaluated: number;
@@ -239,6 +338,8 @@ const candidateFromLinkedRead = (input: {
     routineHandedOff: false,
     finalReportText: extracted.finalReportText,
     unclearFollowUp: extracted.unclearFollowUp,
+    updatedAt: detail.updatedAt,
+    messageCount: Math.max(detail.itemCount, input.read.items.length),
   };
 };
 
@@ -270,8 +371,8 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
   const homeMachine = (yield* environment.getDescriptor).label;
   const sweeping = yield* Semaphore.make(1);
 
-  // Cache Tier 1 "leave" decisions per (env, thread, latestRunId, PR and report context) so we don't re-bill on every sweep.
-  const tier1LeaveCache = new Map<string, string>();
+  // Cache Tier 1 "leave" decisions per (env, thread, latestRunId, PR, lock, report, and age bucket) so we don't re-bill on every sweep.
+  const tier1LeaveCache = new Map<string, CachedTier1LeaveVerdict>();
   // Skip already-settled linked open-work rounds on future sweeps without extra RPCs.
   const settledLinkedRounds = new Set<string>();
 
@@ -289,22 +390,11 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
     return { primary, fallback, callModel } satisfies Tier1ClassifierDeps;
   });
 
-  const checkAuxLocks = Effect.fn("BotAutoSettle.checkAuxLocks")(function* (
-    botThreadId: string,
-    threadId: string,
-  ) {
-    const [hasHeldEnd, hasPendingBotWait, hasPendingReminder, openBotQuestion] = yield* Effect.all([
-      hasHeldWorkerEnd(sql, threadId),
-      hasActiveBotWait(sql, botThreadId, threadId),
-      hasPendingThreadReminder(sql, threadId),
-      hasOpenBotQuestion(sql, botThreadId, threadId),
-    ]);
-    return {
-      hasHeldEnd,
-      hasPendingBotWait,
-      hasPendingReminder,
-      hasOpenBotQuestion: openBotQuestion,
-    };
+  const checkAuxLocks = (locks: SweepAuxLocks, botThreadId: string, threadId: string) => ({
+    hasHeldEnd: locks.hasHeldEnd(threadId),
+    hasPendingBotWait: locks.hasActiveBotWait(botThreadId, threadId),
+    hasPendingReminder: locks.hasPendingReminder(threadId),
+    hasOpenBotQuestion: locks.hasOpenBotQuestion(botThreadId, threadId),
   });
 
   const decideCandidate = Effect.fn("BotAutoSettle.decideCandidate")(function* (
@@ -316,31 +406,34 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       readonly enrichmentFailed: boolean;
     }>,
   ): Effect.fn.Return<SettlementDecision> {
+    const scopeKey = grayVerdictScopeKey(candidate);
     const tier0 = evaluateTier0(candidate, nowMs, {
       sweepBotThreadId,
       botQuietMs: options.botQuietMs,
       routineQuietMs: options.routineQuietMs,
     });
-    if (tier0.action !== "gray") return tier0;
+    if (tier0.action !== "gray") {
+      tier1LeaveCache.delete(scopeKey);
+      return tier0;
+    }
 
     const enrichedResult =
       enrichGrayCandidate === undefined
         ? { candidate, enrichmentFailed: false }
         : yield* enrichGrayCandidate(candidate);
-    // Key on what the classifier reads besides the run, so a PR attached or merged after a
-    // "not done" verdict gets a fresh look under the same latestRunId.
+    // Key on every classifier input plus elapsed-time bucket so PR, lock, message, run, or
+    // threshold transitions invalidate immediately without re-classifying unchanged threads.
     const enriched = enrichedResult.candidate;
-    const cacheKey = [
-      candidate.environmentId ?? "local",
-      candidate.threadId,
-      candidate.latestRunId ?? "none",
-      enriched.pullRequests.map((pr) => `${pr.url}@${pr.state}`).join(","),
-      String(enriched.reportDeliveredToBot),
-      enriched.deliveredAt ?? "none",
-    ].join("|");
-    const cachedReason = tier1LeaveCache.get(cacheKey);
-    if (cachedReason !== undefined) {
-      return { action: "leave", tier: 1, reason: cachedReason };
+    const { fingerprint, expiresAtMs } = grayVerdictCacheEntry(
+      enriched,
+      tier0.matchedSignal,
+      nowMs,
+    );
+    const cached = tier1LeaveCache.get(scopeKey);
+    if (cached !== undefined && cached.fingerprint === fingerprint && nowMs < cached.expiresAtMs) {
+      tier1LeaveCache.delete(scopeKey);
+      tier1LeaveCache.set(scopeKey, cached);
+      return { action: "leave", tier: 1, reason: cached.reason };
     }
 
     const tier1Deps = yield* resolveTier1Deps();
@@ -357,11 +450,14 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       tier1.action === "leave" &&
       (tier1.reason.startsWith("tier1_not_done") || tier1.reason.startsWith("tier1_low_confidence"))
     ) {
-      tier1LeaveCache.set(cacheKey, tier1.reason);
-      if (tier1LeaveCache.size > 500) {
+      tier1LeaveCache.delete(scopeKey);
+      tier1LeaveCache.set(scopeKey, { fingerprint, reason: tier1.reason, expiresAtMs });
+      if (tier1LeaveCache.size > MAX_TIER1_LEAVE_CACHE_SIZE) {
         const oldest = tier1LeaveCache.keys().next().value;
         if (oldest !== undefined) tier1LeaveCache.delete(oldest);
       }
+    } else {
+      tier1LeaveCache.delete(scopeKey);
     }
     return tier1;
   });
@@ -375,6 +471,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
     readonly routineResultKind: string | null;
     readonly routineStartMessageId: string | null;
     readonly nowMs: number;
+    readonly getSweepAuxLocks: () => Effect.Effect<SweepAuxLocks>;
   }): Effect.fn.Return<SettlementDecision | null> {
     const shell = yield* threads
       .getThreadShell(input.threadId)
@@ -461,13 +558,13 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       }
     }
 
-    const aux = yield* checkAuxLocks(
+    const lockBotThreadId =
       input.botThreadId ??
-        shell.groupedUnderThreadId ??
-        shell.linkOrigin?.nukoBotThreadId ??
-        shell.id,
-      input.threadId,
-    );
+      shell.groupedUnderThreadId ??
+      shell.linkOrigin?.nukoBotThreadId ??
+      shell.id;
+    const auxLocks = yield* input.getSweepAuxLocks();
+    const aux = checkAuxLocks(auxLocks, lockBotThreadId, input.threadId);
     let botOwnedLaunch = false;
     if (input.deliveryKind === "launch") {
       const first = userMessages[0];
@@ -507,6 +604,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
               runId: first.runId!,
               title: shell.title,
             });
+            auxLocks.markLaunchClaimOwner(launcher);
             return yield* sql`SELECT 1 FROM nuko_open_work WHERE thread_id = ${shell.id}
               AND environment_id = '' AND id LIKE 'launch:%' AND state = 'claimed' LIMIT 1`;
           }).pipe(Effect.option);
@@ -545,7 +643,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       pendingGuestMessageCount: shell.pendingGuestMessageCount ?? 0,
       hasOpenBotQuestion: aux.hasOpenBotQuestion,
       hasPendingBackgroundTasks:
-        pendingBackgroundForShell(shell) || (yield* hasLaunchClaim(sql, shell.id, undefined, true)),
+        pendingBackgroundForShell(shell) || auxLocks.hasLaunchClaim(shell.id),
       blockedOnThreadWait: shell.blockedOnThreadWait === true,
       hasHeldEnd: aux.hasHeldEnd,
       hasPendingBotWait: aux.hasPendingBotWait,
@@ -559,6 +657,8 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       routineHandedOff,
       finalReportText: extracted.finalReportText,
       unclearFollowUp: extracted.unclearFollowUp,
+      updatedAt: DateTime.formatIso(shell.updatedAt),
+      messageCount: records.messages.length,
     };
 
     if (botOwnedLaunch) return null;
@@ -611,6 +711,14 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
         : yield* decideCandidate(candidate, input.nowMs, input.botThreadId!);
     if (decision.action !== "settle" || latestRun === undefined) return decision;
 
+    if (
+      yield* hasFreshSettleBlocker(sql, lockBotThreadId, shell.id, {
+        includeLaunchClaims: true,
+      })
+    ) {
+      return { action: "leave", tier: decision.tier, reason: "lock_added_before_settle" };
+    }
+
     const settled = yield* threads
       .dispatch({
         type: "thread.auto-settle",
@@ -644,6 +752,18 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
     let settledTier0 = 0;
     let settledTier1 = 0;
     let leftOpen = 0;
+
+    let cachedSweepAuxLocks: SweepAuxLocks | undefined;
+    const getSweepAuxLocks = () =>
+      cachedSweepAuxLocks !== undefined
+        ? Effect.succeed(cachedSweepAuxLocks)
+        : loadSweepAuxLocks(sql).pipe(
+            Effect.tap((loaded) =>
+              Effect.sync(() => {
+                cachedSweepAuxLocks = loaded;
+              }),
+            ),
+          );
 
     const recordDecision = (decision: SettlementDecision | null) => {
       if (decision === null) return;
@@ -691,6 +811,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
           routineResultKind: null,
           routineStartMessageId: null,
           nowMs,
+          getSweepAuxLocks,
         }),
       );
     }
@@ -723,6 +844,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
           routineResultKind: null,
           routineStartMessageId: null,
           nowMs,
+          getSweepAuxLocks,
         });
         recordDecision(decision);
       }
@@ -759,6 +881,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
           routineResultKind: row.result_kind,
           routineStartMessageId: row.message_id,
           nowMs,
+          getSweepAuxLocks,
         });
         recordDecision(decision);
       }
@@ -856,7 +979,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
           continue;
         }
 
-        const aux = yield* checkAuxLocks(bot.id, row.thread_id);
+        const aux = checkAuxLocks(yield* getSweepAuxLocks(), bot.id, row.thread_id);
         const candidate = candidateFromLinkedRead({
           machine: row.machine ?? link.value.label,
           environmentId: row.environment_id,
@@ -905,6 +1028,19 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
         const decision = yield* decideCandidate(candidate, nowMs, bot.id, enrichGrayLinked);
         if (decision.action !== "settle" || candidate.latestRunId === null) {
           recordDecision(decision);
+          continue;
+        }
+
+        if (
+          yield* hasFreshSettleBlocker(sql, bot.id, row.thread_id, {
+            includeLaunchClaims: false,
+          })
+        ) {
+          recordDecision({
+            action: "leave",
+            tier: decision.tier,
+            reason: "lock_added_before_settle",
+          });
           continue;
         }
 

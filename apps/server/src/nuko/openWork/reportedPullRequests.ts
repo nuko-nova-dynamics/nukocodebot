@@ -1,11 +1,8 @@
-import {
-  nukoIsBot,
-  type OrchestrationV2DomainEvent,
-  type ProjectId,
-  type RunId,
-  type ThreadId,
-  type ThreadPullRequestLink,
-} from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import type { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -42,6 +39,14 @@ export const WorkerPullRequestObservation = Context.Reference<
   | undefined
 >("t3/nuko/WorkerPullRequestObservation", { defaultValue: () => undefined });
 
+export const ON_CURRENT_LATER_JOB = -1;
+
+const LATER_COLUMNS = [
+  ["reported_at", "TEXT"],
+  ["later_job_by_owner", "INTEGER"],
+  ["later_job_grant_json", "TEXT"],
+] as const;
+
 export const ensureReportedPullRequests = (sql: SqlClient.SqlClient) =>
   sql`
   CREATE TABLE IF NOT EXISTS nuko_open_work_pull_requests (
@@ -59,15 +64,19 @@ export const ensureReportedPullRequests = (sql: SqlClient.SqlClient) =>
     next_check_at INTEGER NOT NULL DEFAULT 0,
     assignment_generation INTEGER,
     reported_at TEXT,
+    later_job_by_owner INTEGER,
+    later_job_grant_json TEXT,
     PRIMARY KEY (thread_id, pr_key, linked_at)
   )
 `.pipe(
     Effect.andThen(
       sql<{ name: string }>`PRAGMA table_info(nuko_open_work_pull_requests)`.pipe(
         Effect.tap((columns) =>
-          columns.some((col) => col.name === "reported_at")
-            ? Effect.void
-            : sql`ALTER TABLE nuko_open_work_pull_requests ADD COLUMN reported_at TEXT`,
+          Effect.forEach(
+            LATER_COLUMNS.filter(([name]) => !columns.some((col) => col.name === name)),
+            ([name, type]) =>
+              sql.unsafe(`ALTER TABLE nuko_open_work_pull_requests ADD COLUMN ${name} ${type}`),
+          ),
         ),
         Effect.flatMap((columns) =>
           columns.some((col) => col.name === "assignment_generation")
@@ -136,8 +145,9 @@ export const readReportedPullRequestOrigins = Effect.fnUntraced(function* (
   prKey: string,
 ) {
   if (
-    (yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'nuko_open_work_pull_requests'`).length ===
-    0
+    (yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'nuko_open_work_pull_requests'`.pipe(
+      NodeSqliteClient.readOnly,
+    )).length === 0
   )
     return new Map<string, ReportedPullRequestOrigin>();
   const rows = yield* sql<{
@@ -167,8 +177,9 @@ export const claimReportedPullRequests = Effect.fnUntraced(function* (
 ) {
   // The general PR reactor can start before Nuko's first open-work owner has initialized its store.
   if (
-    (yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'nuko_open_work_pull_requests'`).length ===
-    0
+    (yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'nuko_open_work_pull_requests'`.pipe(
+      NodeSqliteClient.readOnly,
+    )).length === 0
   )
     return new Set<string>();
   const due = yield* sql<{
@@ -284,13 +295,12 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
     // Multiple legitimate delegators must not be guessed from the current grouping.
     if (items.length !== 1) return;
     const item = items[0]!;
-    const approvalCoversEarlierJobs = item.job_by_owner !== null;
-    if (approvalCoversEarlierJobs) return;
+    const job = item.job_by_owner === null ? null : ON_CURRENT_LATER_JOB;
     yield* sql`
       INSERT OR IGNORE INTO nuko_open_work_pull_requests
-        (thread_id, pr_key, linked_at, item_id, round, run_id, project_id, link_identity, origin_event_id, assignment_generation)
+        (thread_id, pr_key, linked_at, item_id, round, run_id, project_id, link_identity, origin_event_id, assignment_generation, later_job_by_owner)
       VALUES (${event.threadId}, ${origin.prKey}, ${link.linkedAt}, ${item.id}, ${item.round},
-        ${origin.runId}, ${event.payload.projectId}, ${reportedPullRequestLinkIdentity(link)}, ${event.id}, ${item.assignment_generation})
+        ${origin.runId}, ${event.payload.projectId}, ${reportedPullRequestLinkIdentity(link)}, ${event.id}, ${item.assignment_generation}, ${job})
     `;
     return;
   }

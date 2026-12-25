@@ -1,15 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   type NukoBotChatEvent,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
-  type ThreadId,
   nukoQuestionOptions,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 import {
   nukoComposerAnswerState,
   nukoComposerQuestions,
@@ -20,7 +20,6 @@ import {
   nukoQuestionTicks,
   nukoTypedAnswer,
 } from "@t3tools/shared/nuko/chatCards";
-import { nukoIsBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, MessageCircleQuestionIcon, XIcon } from "lucide-react";
 import { useState, useSyncExternalStore, type ReactNode } from "react";

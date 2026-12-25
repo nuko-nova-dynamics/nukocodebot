@@ -2,9 +2,9 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { checkState, newestPassed } from "./acceptance.ts";
+import { checkState, newestPassed, reportRedCatchUp } from "./acceptance.ts";
 import { git } from "./maintenance.ts";
 
 const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-newest-passed-"));
@@ -73,5 +73,72 @@ describe("the newest Nuko main whose checks passed", () => {
     const second = { name: "Check", conclusion: "SUCCESS", startedAt: "2026-12-24T21:30:00Z" };
     expect(checkState([second, first], "Check")).toBe("passed");
     expect(checkState([first, { ...second, conclusion: null }], "Check")).toBe("waiting");
+  });
+});
+
+describe("GitHub's result for the published catch-up", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-red-catch-up-"));
+  afterAll(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+  const queue = NodePath.join(root, "maintenance-failures");
+  const publish = (sha: string) => {
+    const upstream = { main: "c".repeat(40) };
+    const record = { commit: sha, night: "2026-12-25", upstream };
+    NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(root, "catch-up", "accepted.json"), JSON.stringify(record));
+  };
+  const notices = () =>
+    NodeFS.existsSync(queue)
+      ? NodeFS.readdirSync(queue).map((file) => {
+          const notice = JSON.parse(NodeFS.readFileSync(NodePath.join(queue, file), "utf8")) as {
+            commit: string;
+            reason: string;
+          };
+          return [notice.commit, notice.reason];
+        })
+      : [];
+  const results = new Map<string, string | null>();
+  beforeEach(() => {
+    results.clear();
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  });
+  const report = () =>
+    reportRedCatchUp(
+      root,
+      repo,
+      { at: "2026-12-25T06:40:00Z", logPath: "update.log" },
+      (_, commits) =>
+        commits.map((sha) => {
+          const check = results.get(sha) ?? null;
+          return [
+            ...checks(check, "SUCCESS"),
+            { name: "Test Web 2", conclusion: check, startedAt: "2026-12-25T06:30:00Z" },
+            { name: "Rust", conclusion: "SKIPPED", startedAt: "2026-12-25T06:30:00Z" },
+          ];
+        }),
+    );
+
+  it("waits for the result, then names the failed jobs once", () => {
+    report();
+    expect(notices()).toEqual([]);
+    publish(green);
+    report();
+    expect(notices()).toEqual([]);
+    results.set(green, "FAILURE");
+    report();
+    report();
+    expect(notices()).toEqual([[green, "Check, Test Web 2"]]);
+  });
+
+  it("still reports a commit whose result comes after the next one was published", () => {
+    publish(red);
+    report();
+    publish(running);
+    results.set(running, "SUCCESS");
+    report();
+    expect(notices()).toEqual([]);
+    results.set(red, "FAILURE");
+    report();
+    report();
+    expect(notices()).toEqual([[red, "Check, Test Web 2"]]);
   });
 });

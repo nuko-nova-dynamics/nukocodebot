@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId } from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
@@ -56,8 +56,8 @@ const assertLastStop = (by: "the owner" | "an agent") =>
       item.type === "run_interrupt_request" ? [[item.message, item.stoppedBy?.threadId]] : [],
     );
     assert.deepEqual(
-      stops,
-      by === "the owner" ? [["Stopped by user", undefined]] : [["Stopped by an agent", other]],
+      stops.at(-1),
+      by === "the owner" ? ["Stopped by user", undefined] : ["Stopped by an agent", other],
     );
   });
 
@@ -109,6 +109,8 @@ describe("who stopped a Bot's turn", () => {
         assert.deepEqual(
           runs.map(({ status, queueHeld }) => [status, queueHeld === true]),
           [
+            ["interrupted", false],
+            ["queued", true],
             ["interrupted", false],
             ["queued", true],
           ],

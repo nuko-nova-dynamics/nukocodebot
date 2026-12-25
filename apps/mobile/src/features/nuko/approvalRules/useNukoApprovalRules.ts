@@ -1,14 +1,9 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  AuthSettingsWriteScope,
-  type NukoApprovalRule,
-  type NukoApprovalRuleKind,
-  type NukoBotChainUpdate,
-  nukoIsBot,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { type NukoBotChainUpdate, nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoApprovalRule, NukoApprovalRuleKind } from "@t3tools/contracts/nuko/approvalRules";
 import { useGT } from "gt-react-native";
 
 import { uuidv4 } from "../../../lib/uuid";

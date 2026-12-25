@@ -1,11 +1,14 @@
 import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
+import { nukoBotPassesOn } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import { NUKO_ALREADY_SENT, nukoDeliveryNote, nukoSendChoice } from "../../../nuko/sendChoice.ts"; // nuko:
-import { type ChatAttachment, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
-import type { Tool } from "effect/ai";
+import type * as Tool from "effect/ai/Tool";
 import * as AssetSigner from "../../../assets/AssetSigner.ts";
 import * as PendingUploadOwners from "../../../assets/PendingUploadOwners.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -143,6 +146,7 @@ export const layer = McpToolAccess.toLayer(
               projection.thread.id,
               input,
             );
+            yield* nukoBotPassesOn(projection.thread.id, { message: input.message }); // nuko:
             const result = yield* sendToThread({
               retryable: input.clientRequestId !== undefined,
               projectId: projection.thread.projectId,

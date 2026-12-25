@@ -1,12 +1,10 @@
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   NukoBotDraft,
   NukoBotQuestionAnswer,
   NukoBotQuestionOption,
-  ProviderUserInputAnswers,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import { ownerWords, renderOwnerText } from "../owner.ts";
@@ -74,6 +72,12 @@ export interface NukoSubjectCard {
 export interface NukoSubjectCardThere {
   readonly environmentId: EnvironmentId;
   readonly machine: string;
+  readonly card: NukoSubjectCard;
+}
+
+export interface NukoSubjectOffer {
+  readonly botThreadId: ThreadId;
+  readonly subjectKey: string;
   readonly card: NukoSubjectCard;
 }
 
@@ -218,6 +222,13 @@ export interface NukoAskSourcePort {
     subjectKey: string,
     card: NukoSubjectCard,
   ) => Effect.Effect<ReadonlyArray<NukoSubjectCardThere>>;
+  readonly offerSubjects?: (
+    offers: ReadonlyArray<NukoSubjectOffer>,
+    onStanding?: (
+      questionId: string,
+      standing: ReadonlyArray<NukoSubjectCardThere>,
+    ) => Effect.Effect<void>,
+  ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<NukoSubjectCardThere>>>;
 }
 
 /**

@@ -1,10 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  EventId,
-  nukoPrivateUntilJoined,
-  type OrchestrationV2Run,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EventId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoPrivateUntilJoined } from "@t3tools/contracts/bots";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -489,10 +486,10 @@ it.effect.each([
     ],
   ],
 ] as const)(
-  "#55 shows and announces the answer when the owner's message restarts a private turn %s",
-  ([how, restarts]) =>
+  "#55 shows and announces the answer when the owner's message waits for a private turn to end, sent %s",
+  ([how, sends]) =>
     Story.make({
-      name: `owner-restarts-${how.replaceAll(" ", "-")}`,
+      name: `owner-waits-${how.replaceAll(" ", "-")}`,
       openEnded: true,
       providers: {
         codex: {
@@ -508,8 +505,8 @@ it.effect.each([
         messagesBot(studio, guide, "Did the invoice go through?", QUEUE),
         Story.turnStarts(guide, /invoice/),
         Story.emit(Provider.assistantMessage(guide, "The card was declined again.")),
-        restarts,
-        Story.turnInterrupts(guide),
+        sends,
+        Story.emit(Provider.turnCompleted(guide)),
         Story.turnStarts(guide, /Which day is the opening/),
         answers(guide, "The opening is on Friday."),
         assertOwnerSees(guide, "The opening is on Friday."),

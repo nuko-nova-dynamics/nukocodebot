@@ -1,5 +1,6 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import type { EnvironmentId, NukoBotChatEvent, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoBotChatEvent } from "@t3tools/contracts/nuko/botChat";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";

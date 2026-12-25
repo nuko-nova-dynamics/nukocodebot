@@ -1,6 +1,12 @@
-import { NodeHttpServer } from "@effect/platform-node";
+import {
+  activeConstitutionStore,
+  resetConstitutionStoreForTest,
+  setConstitutionStoreForTest,
+} from "./constitution/store.ts";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
-import { RuntimeRequestId, ThreadId, withMessageSenderNote } from "@t3tools/contracts";
+import { MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -161,5 +167,26 @@ it.effect("delivers an attested Bot answer through the linked MCP question route
       `on linked environment "${home.environmentId}" sent this message, acting for Alex (verified by Nuko).]`,
     );
     expect(deliver.prompt).toContain("Remove the unused build directory?\nYes");
-  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+
+    const passedOn: Array<unknown> = [];
+    setConstitutionStoreForTest({
+      ...activeConstitutionStore(),
+      ownerTexts: () =>
+        Effect.succeed([
+          { id: MessageId.make("limit"), text: "Keep that directory until Friday.", sentAtMs: 1 },
+        ]),
+      savePassedOn: (...saved) => Effect.sync(() => void passedOn.push(saved)),
+    });
+    yield* forward.call(scope, tool, remote.environmentId, {
+      action: "respond",
+      threadId: workerId,
+      requestId: question,
+      answers: { clean: 'No. Alex wrote: "Keep that directory until Friday."' },
+    });
+    expect(passedOn).toEqual([[botId, workerId, ["limit"]]]);
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetConstitutionStoreForTest)),
+    Effect.scoped,
+    Effect.provide(NodeHttpServer.layerTest),
+  ),
 );

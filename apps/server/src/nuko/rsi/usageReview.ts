@@ -1,13 +1,13 @@
-import {
-  type RsiFleetUsageReview,
-  type RsiTelemetryTriggerKind,
-  type RsiUsageReviewBotRow,
-  type RsiUsageReviewModelRow,
-  type RsiUsageReviewRoutineRow,
-  type RsiUsageReviewSuggestion,
-  type RsiUsageReviewTriggerRow,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  RsiFleetUsageReview,
+  RsiTelemetryTriggerKind,
+  RsiUsageReviewBotRow,
+  RsiUsageReviewModelRow,
+  RsiUsageReviewRoutineRow,
+  RsiUsageReviewSuggestion,
+  RsiUsageReviewTriggerRow,
+} from "@t3tools/contracts/nuko/rsi";
 import { nukoUnnamedBotLabel } from "@t3tools/shared/nuko/usageReview";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -405,8 +405,8 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
       WHERE created_at >= ${windowSince}
         AND id NOT LIKE 'rec-%'
         AND id NOT LIKE 'stall-%'
-      GROUP BY bot_thread_id
-      ORDER BY usd_cost DESC, (input_tokens + output_tokens) DESC
+      GROUP BY +bot_thread_id
+      ORDER BY usd_cost DESC, (input_tokens + output_tokens) DESC, bot_thread_id ASC
     `,
     sql<{
       readonly tokens: number;

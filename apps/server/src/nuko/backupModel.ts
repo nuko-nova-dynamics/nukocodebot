@@ -1,21 +1,16 @@
-import {
-  CommandId,
-  isBotChatMessage,
-  isBotPeerMessage,
-  MessageId,
-  type MilestoneEvent,
-  type ModelSelection,
-  type NukoChainConfig,
-  type NukoProviderHealth,
-  nukoIsBot,
-  nukoProviderTrouble,
-  resolveProjectProviderInstanceEnabled,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type ServerProvider,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotChatMessage, isBotPeerMessage } from "@t3tools/contracts/bots";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { type NukoChainConfig, nukoIsBot } from "@t3tools/contracts/nuko";
+import { type NukoProviderHealth, nukoProviderTrouble } from "@t3tools/contracts/nuko/backupModel";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import {
   latestExecutedRun,
@@ -423,6 +418,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       type: "queue.resume",
       commandId: CommandId.make(`nuko-backup-resume:${runId}`),
       threadId,
+      nukoBy: "server",
     });
   });
 

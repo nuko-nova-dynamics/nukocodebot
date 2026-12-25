@@ -1,7 +1,7 @@
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpEnvironmentLinkMachine,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import {
   nukoMarkHandoff,
   nukoStampForwardedHandoffEnvironment,
@@ -35,6 +35,7 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { nukoCardAfterLaunch } from "../../../nuko/jobStatus/launchCard.ts"; // nuko:
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -49,6 +50,7 @@ const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thr
 
 const UNMATCHED_WAIT_CODES = {
   never_listed: "task_not_found_never_listed",
+  foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
 const NUKO_FINISHED_WAIT_NOTE =
   "Nothing here is still running and at least one ID already finished, so no wait was registered and nothing will wake you. Read the finished output now. For other work, pass the ID of a running task."; // nuko:
@@ -66,8 +68,14 @@ const handlers = {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       const nukoBoxed = yield* nukoBoxDelegate(scope, input); // nuko: target.box, or the instabox switch
-      if (nukoBoxed !== undefined) return nukoBoxed; // nuko:
-      return yield* service.delegateTask(scope, input);
+      if (nukoBoxed !== undefined)
+        return { ...nukoBoxed, ...(yield* nukoCardAfterLaunch(input, null)) }; // nuko:
+      const task = yield* service.delegateTask(scope, input);
+      // nuko:
+      const worker =
+        task.remoteChild ??
+        (task.childThreadId === null ? null : { environmentId: "", threadId: task.childThreadId });
+      return { ...task, ...(yield* nukoCardAfterLaunch(input, worker)) };
     }),
   ),
   task_status: McpToolAccess.actsAsCaller(({ taskId }) =>
@@ -129,15 +137,17 @@ const handlers = {
           Effect.mapError((cause) => {
             const failure = new OrchestratorMcpFailure({
               code:
-                cause.reason === "unmatched"
+                cause.reason === "unmatched" && cause.unmatchedKind !== "foreground_subagent"
                   ? "task_not_found"
-                  : cause.reason === "unsupported" || cause.reason === "user_action_unsupported"
+                  : cause.reason === "unmatched" ||
+                      cause.reason === "unsupported" ||
+                      cause.reason === "user_action_unsupported"
                     ? "invalid_request"
                     : "orchestration_error",
               message: cause.message,
             });
-            // The agent reads one failure; analytics also learns whether the id was ever a task.
-            return cause.unmatchedKind !== "never_listed" // nuko: finished work is answered above
+            // Analytics also learns why nothing matched.
+            return cause.unmatchedKind === undefined || cause.unmatchedKind === "finished" // nuko: finished work is answered above
               ? failure
               : Object.defineProperty(failure, ToolFailures.FailureCode, {
                   value: UNMATCHED_WAIT_CODES[cause.unmatchedKind],
@@ -230,9 +240,13 @@ const handlers = {
       }),
     ),
     (_input, _environmentId, listed) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...listed, threads: listed.threads.map(withoutGroup) } : listed,
-      ),
+      Effect.map(McpInvocationContext.McpInvocationContext, (scope) => ({
+        ...listed,
+        threads: listed.threads.map((thread) => {
+          const row = OrchestratorMcpService.threadListRowFor(scope, listed.projectId, thread);
+          return scope.threadGroups === true ? row : withoutGroup(row);
+        }),
+      })),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
     McpToolAccess.readsHistory((input) =>
@@ -264,7 +278,10 @@ const handlers = {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           yield* nukoReconcileLinkedWorkerBundle(input.threadId, input.clientRequestId); // nuko:
-          yield* nukoReconcileLocalWorkerTaskGrant(input.threadId); // nuko:
+          yield* nukoReconcileLocalWorkerTaskGrant(input.threadId, {
+            text: input.message,
+            includeOwnerMessage: input.includeOwnerMessage,
+          }); // nuko:
           return yield* service
             .sendToThread(scope, input)
             .pipe(Effect.flatMap((sent) => nukoMarkHandoff(input, sent))); // nuko:

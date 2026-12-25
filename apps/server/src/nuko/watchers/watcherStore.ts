@@ -1,4 +1,6 @@
-import { ScheduledTaskId, ScheduledTaskWebhookFilter, ThreadId } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ScheduledTaskWebhookFilter } from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -111,6 +113,7 @@ const fromRow = (row: WatcherRow): WatcherRecord | null => {
 
 export const listWatchers = (sql: SqlClient.SqlClient) =>
   sql<WatcherRow>`SELECT * FROM nuko_watchers`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows.flatMap((row) => fromRow(row) ?? [])),
   );
 

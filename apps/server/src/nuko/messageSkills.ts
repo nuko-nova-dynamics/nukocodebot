@@ -1,9 +1,9 @@
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  nukoIsBot,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   withMessageSenderNote,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { nukoMentionsIn, nukoQuoteRecord, nukoTypedSkills } from "@t3tools/shared/nuko/typedSkills";
@@ -12,7 +12,10 @@ import { isProviderCommand } from "../orchestration-v2/runOutput.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 type Thread = Pick<OrchestrationV2AppThread, "botConfig" | "lineage"> | null;
-export type NukoSkillMessage = Pick<OrchestrationV2ConversationMessage, "text" | "attachments"> &
+export type NukoSkillMessage = Pick<
+  OrchestrationV2ConversationMessage,
+  "text" | "attachments" | "nukoCutsByAgents"
+> &
   Parameters<typeof nukoIsOwnerMessage>[0] &
   Parameters<typeof withMessageSenderNote>[0];
 
@@ -33,7 +36,10 @@ export const nukoMessageSkills = (
   return appControl == null ? [] : [appControl];
 };
 
-export const nukoMessagePrompt = (
+const CUT_BY_AGENT =
+  "[T3 Code: you had already read this message, or an earlier version of it, when another agent stopped your turn before you answered. So it comes to you again. Something you had started may have taken effect: check before you send, pay, post, merge or repeat anything.]";
+
+const promptAsSent = (
   thread: Thread,
   message: NukoSkillMessage,
   quote = (quoted: string) => quoted,
@@ -51,6 +57,14 @@ export const nukoMessagePrompt = (
     message,
     LEADING_COMMAND.test(text) ? `Message:\n${quoted}` : quoted,
   );
+};
+
+export const nukoMessagePrompt = (...input: Parameters<typeof promptAsSent>): string => {
+  const [, message] = input;
+  const prompt = promptAsSent(...input);
+  return message.nukoCutsByAgents !== undefined && !isProviderCommand(message)
+    ? `${prompt.trimEnd()}\n\n${CUT_BY_AGENT}`
+    : prompt;
 };
 
 export const nukoSkillRanges = (

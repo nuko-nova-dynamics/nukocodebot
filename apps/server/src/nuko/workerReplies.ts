@@ -1,13 +1,15 @@
-import { OrchestratorMcpFailure, RunId as RunIdSchema } from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
+import { RunId as RunIdSchema, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
-  OrchestratorMcpThreadDetail,
-  OrchestratorMcpThreadRun,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadDetail,
+  type OrchestratorMcpThreadRun,
+  type OrchestratorMcpThreadReadInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import * as Schema from "effect/Schema";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
@@ -15,9 +17,8 @@ import {
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
-import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts";
 import type { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { OWNER_NAME_END, ownerRegExp, ownerWords, renderOwnerText } from "./owner.ts";
@@ -498,7 +499,7 @@ const unreadableReplies = () =>
 // The home cursor can be pinned behind an active older run. Cache the current window per watcher.
 type PeerReply = { readonly origin: WorkerReplyOrigin; readonly asks: boolean };
 const peerClassifications = new WeakMap<
-  SqlClient,
+  SqlClient.SqlClient,
   Map<string, ReadonlyMap<string, PeerReply | null>>
 >();
 
@@ -510,7 +511,7 @@ export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
   const watcher = scope.client?.senderThread;
   const after = input.nukoWatchAfter;
   if (watcher === undefined || after === undefined) return {};
-  const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient));
+  const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
   if (sql === undefined) return {};
   const classified = peerClassifications.get(sql) ?? new Map();
   peerClassifications.set(sql, classified);

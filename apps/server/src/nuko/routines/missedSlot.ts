@@ -1,8 +1,8 @@
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import {
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ScheduledTaskSchedule,
-  type ScheduledTaskId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

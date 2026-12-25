@@ -1,13 +1,7 @@
 /** Shared fixtures for the Bot reply delivery regression tests (nukoDeliverBotReply). */
-import {
-  isRuntimeModeAbove,
-  MessageId,
-  ProjectId,
-  RunId,
-  type RuntimeMode,
-  type ThreadBotConfig,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -121,6 +115,7 @@ export const world = (input: {
   const sent: Array<Send> = [];
   const toldBot: Array<Send & { readonly runId?: RunId }> = [...(input.toldBot ?? [])];
   const threads = {
+    nukoTellWhoWaits: () => Effect.succeed(false),
     getThreadShell: (threadId: ThreadId) =>
       threadId === input.unreadable
         ? Effect.fail("database is locked")

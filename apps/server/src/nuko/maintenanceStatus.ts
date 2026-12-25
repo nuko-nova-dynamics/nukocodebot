@@ -1,13 +1,9 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Names a worker's attempt file as scripts/nuko/catch-up.ts does.
 import * as NodeCrypto from "node:crypto";
 import { nukoBotRoster } from "./botRoster.ts";
-import {
-  CommandId,
-  MessageId,
-  OrchestratorMcpFailure,
-  ThreadId,
-  nukoChief,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoChief } from "@t3tools/contracts/nuko";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -19,7 +15,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";
@@ -52,7 +50,7 @@ const Result = Schema.Struct({
 });
 const Failure = Schema.Struct({
   ...Result.fields,
-  kind: Schema.Literals(["catch-up", "update"]),
+  kind: Schema.Literals(["catch-up", "update", "github-checks"]),
 });
 
 const decodeResult = Schema.decodeUnknownEffect(Schema.fromJsonString(Result));
@@ -423,20 +421,19 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
   for (const { file, result } of ordered) {
     yield* Effect.gen(function* () {
       const failed = result.status === "failed";
-      const suffix = `${noticeKey(result)}-${failed ? result.kind : "bot-paths"}${result.gaveUp ? "-stopped" : ""}`;
+      const onGithub = result.kind === "github-checks";
+      // Day-keyed notices predate cycles, so they answer only for records without one.
+      const legacyApplies = failed && !onGithub && result.cycle === undefined;
+      const suffix = `${onGithub ? result.commit : noticeKey(result)}-${failed ? result.kind : "bot-paths"}${result.gaveUp ? "-stopped" : ""}`;
       const marker = path.join(queue, `sent-${suffix}`);
       // An old marker records the whole night and doesn't identify the job.
       const marked =
         (yield* fs.exists(marker)) ||
-        (failed &&
-          result.cycle === undefined &&
-          (yield* fs.exists(path.join(queue, `sent-${result.night}`))));
+        (legacyApplies && (yield* fs.exists(path.join(queue, `sent-${result.night}`))));
       if (!marked) {
         const key = `${NUKO_MAINTENANCE_MESSAGE_PREFIX}${suffix}`;
         const id = MessageId.make(key);
         const legacyId = MessageId.make(`${NUKO_MAINTENANCE_MESSAGE_PREFIX}${result.night}`);
-        // Day-keyed notices predate cycles, so they answer only for records without one.
-        const legacyApplies = failed && result.cycle === undefined;
         const messages = yield* projection.getMessagesById(
           chief.id,
           legacyApplies ? [id, legacyId] : [id],
@@ -448,9 +445,11 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
             legacy?.role === "user" &&
             legacy.notification?.summary.startsWith(`Nuko ${result.kind} failed at `) === true);
         if (!alreadyDelivered) {
-          const summary = failed
-            ? `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`
-            : "Nuko catch-up kept ownership of Bot paths changed by upstream.";
+          const summary = onGithub
+            ? `GitHub's checks failed on published catch-up ${result.commit?.slice(0, 10)}.`
+            : failed
+              ? `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`
+              : "Nuko catch-up kept ownership of Bot paths changed by upstream.";
           const next =
             !failed || result.kind !== "catch-up"
               ? ""
@@ -464,7 +463,9 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
             commandId: CommandId.make(key),
             messageId: id,
             // A later run can replace last.json, so the notice carries this failure's details.
-            text: `${summary}${upstream}${failed && result.reason ? ` Reason: ${result.reason}` : ""} Log: ${result.logPath}.${next} Read t3_bot_nuko_status for the latest result, then use send_to_user to tell ${ownerWords().name}.`,
+            text: onGithub
+              ? `${summary} Failed: ${result.reason}. Commit ${result.commit}. It stays published, and scheduled updates skip it. Find the cause from the failed jobs' logs, and tell ${ownerWords().name} with send_to_user if they need to act.`
+              : `${summary}${upstream}${failed && result.reason ? ` Reason: ${result.reason}` : ""} Log: ${result.logPath}.${next} Read t3_bot_nuko_status for the latest result, then use send_to_user to tell ${ownerWords().name}.`,
             notification: {
               source: { kind: "system" },
               outcome: failed ? "failed" : "updated",

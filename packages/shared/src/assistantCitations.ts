@@ -5,7 +5,7 @@ import {
   ASSISTANT_CITATION_MAX_HREF_LENGTH,
   type AssistantCitation,
   parseAssistantCitationHref,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/assistantCitations";
 
 export { parseAssistantCitationHref };
 

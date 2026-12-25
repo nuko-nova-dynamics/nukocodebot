@@ -1,6 +1,6 @@
+import { type AuthSessionId, type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot, nukoReportsUpTo } from "@t3tools/contracts/nuko";
 import {
-  type AuthSessionId,
-  type EnvironmentId,
   NukoBotChatError,
   type NukoBotChatState,
   NukoBotDraft,
@@ -18,10 +18,8 @@ import {
   type NukoProposalDecideInput,
   type NukoQuestionDismissInput,
   type NukoSidebarLayout,
-  ThreadId,
-  nukoIsBot,
-  nukoReportsUpTo,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -93,12 +91,14 @@ import { removeMemoryExpiryBySaveId } from "../memory/expiries.ts";
 import { dropRecallPromotionClaim } from "../memory/recallPromotion.ts";
 import { withdrawKnowledgeEvidence } from "../rsi/knowledge.ts";
 import {
+  backfillProposalRemoval,
   closeQuestionRow,
   decideProposalRow,
   ensureBotChatTables,
   findProposal,
   findOpenQuestionLike,
   findQuestion,
+  hasOpenProposals,
   listOfferedSubjectRows,
   listRemoteRows,
   repointSharedRows,
@@ -151,7 +151,7 @@ import {
   listProposals,
   listSaves,
   type NukoProposalTarget,
-  type ProposalRow,
+  type ProposalSummaryRow,
   recordProposalShared,
   type SaveRow,
   supersedeOpenProposals,
@@ -623,11 +623,18 @@ const MAX_CARD_LINE_CHARS = 300;
 const clipLines = (entries: ReadonlyArray<string>) =>
   entries.slice(0, MAX_CARD_LINES).map((line) => nukoClip(line, MAX_CARD_LINE_CHARS));
 
-const proposalOf = (row: ProposalRow): NukoInstructionsProposal => {
+const proposalRemovalOf = (row: ProposalSummaryRow) =>
+  row.removal_lines !== null && row.removal_of !== null
+    ? { lines: row.removal_lines, of: row.removal_of }
+    : nukoInstructionsRemoval(row.base_text ?? "", row.proposed_text ?? "");
+
+const proposalOf = (
+  row: ProposalSummaryRow,
+  removal = proposalRemovalOf(row),
+): NukoInstructionsProposal => {
   const removed = parseList<string>(row.removed_json);
   const added = parseList<string>(row.added_json);
   const open = row.status === "open";
-  const removal = nukoInstructionsRemoval(row.base_text, row.proposed_text);
   const clipped =
     !open &&
     (removed.length > MAX_CARD_LINES ||
@@ -1041,9 +1048,36 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       listSaves(sql, threadId),
       listQuestions(sql, threadId),
     ]).pipe(Effect.mapError(unreadable));
+    const missingRemoval: Array<{
+      readonly proposalId: string;
+      readonly lines: number;
+      readonly of: number;
+    }> = [];
+    const mappedProposals = proposals.map((row) => {
+      const removal = proposalRemovalOf(row);
+      if (row.removal_lines === null || row.removal_of === null) {
+        missingRemoval.push({
+          proposalId: row.proposal_id,
+          lines: removal.lines,
+          of: removal.of,
+        });
+      }
+      return proposalOf(row, removal);
+    });
+    if (missingRemoval.length > 0) {
+      yield* sql
+        .withTransaction(
+          Effect.forEach(
+            missingRemoval,
+            (entry) => backfillProposalRemoval(sql, entry.proposalId, entry.lines, entry.of),
+            { discard: true },
+          ),
+        )
+        .pipe(Effect.ignore);
+    }
     return {
       threadId,
-      proposals: proposals.map(proposalOf),
+      proposals: mappedProposals,
       saves: saves.map(saveOf),
       questions: questions.map(questionOf),
     } satisfies NukoBotChatState;
@@ -1052,8 +1086,10 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const subscribe: NukoBotChat["Service"]["subscribe"] = (threadId) =>
     Stream.unwrap(
       Effect.gen(function* () {
+        if (yield* hasOpenProposals(sql, threadId).pipe(Effect.orElseSucceed(() => true))) {
+          yield* instructionsChanged(threadId).pipe(Effect.ignore);
+        }
         const subscription = yield* PubSub.subscribe(changed);
-        yield* instructionsChanged(threadId).pipe(Effect.ignore);
         return Stream.concat(
           Stream.make(threadId),
           Stream.fromSubscription(subscription).pipe(Stream.filter((id) => id === threadId)),
@@ -1142,10 +1178,13 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   ) {
     const open = yield* listOpenProposals(sql, botThreadId).pipe(Effect.mapError(unreadable));
     if (open.length === 0) return false;
-    const current = {
-      instructions: yield* readTarget(botThreadId, "instructions"),
-      voice: yield* readTarget(botThreadId, "voice"),
-    };
+    const current: Partial<Record<NukoProposalTarget, string>> = {};
+    if (open.some((row) => row.target === "instructions")) {
+      current.instructions = yield* readTarget(botThreadId, "instructions");
+    }
+    if (open.some((row) => row.target === "voice")) {
+      current.voice = yield* readTarget(botThreadId, "voice");
+    }
     const at = yield* now;
     let settled = false;
     for (const row of open) {
@@ -1565,6 +1604,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       }).pipe(oneAtATime(botThreadId));
     }),
     waiting: listWaitingSharedRows(sql).pipe(
+      NodeSqliteClient.readOnly,
       Effect.map((rows) => rows.map(storedOf)),
       Effect.mapError(unreadable),
     ),
@@ -1597,7 +1637,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         Effect.mapError(unreadable),
       ),
     offered: subjectHeldSince.pipe(
-      Effect.flatMap((since) => listOfferedSubjectRows(sql, since)),
+      Effect.flatMap((since) => listOfferedSubjectRows(sql, since).pipe(NodeSqliteClient.readOnly)),
       Effect.flatMap(Effect.forEach(withoutPrivateReason)),
       Effect.map((rows) => rows.map(storedOf)),
       Effect.mapError(unreadable),

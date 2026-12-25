@@ -1,14 +1,16 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   NukoBotDraft,
   NukoBotQuestionAnswer,
   NukoBotQuestionOption,
   NukoInstructionsProposal,
   NukoMemorySave,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { nukoInstructionsRemoval } from "../instructionsChange.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import type { NukoSharedCard, NukoStoredAskSource } from "./askSource.ts";
 import { ensureMessageSeenTable } from "./seen.ts";
@@ -46,6 +48,11 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
     yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN shared_json TEXT`;
   if (!proposalColumns.has("target"))
     yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN target TEXT NOT NULL DEFAULT 'instructions'`;
+  if (!proposalColumns.has("removal_lines"))
+    yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN removal_lines INTEGER`;
+  if (!proposalColumns.has("removal_of"))
+    yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN removal_of INTEGER`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_instruction_proposals_open ON nuko_instruction_proposals (bot_thread_id) WHERE status = 'open'`;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_memory_saves (
       save_id TEXT PRIMARY KEY,
@@ -113,6 +120,37 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
   // Cards from before the owner setting name the owner after the first owner.
   yield* sql`UPDATE nuko_bot_questions SET closed_by = 'owner' WHERE closed_by = 'julio'`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_bot ON nuko_bot_questions (bot_thread_id, status, created_at)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_open ON nuko_bot_questions (created_at) WHERE status = 'open'`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_open_waiting ON nuko_bot_questions (bot_thread_id, created_at) WHERE status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL`;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_waiting
+    ON nuko_bot_questions (bot_thread_id, created_at)
+    WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL)
+       OR (status IN ('answered', 'shared') AND delivery = 'failed')
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_subject
+    ON nuko_bot_questions (status, answered_at)
+    WHERE source_key LIKE 'subject:%'
+  `;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_shared ON nuko_bot_questions (created_at, bot_thread_id) WHERE status = 'shared' AND source_state = 'open'`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_remote ON nuko_bot_questions (answered_at) WHERE status = 'remote'`;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_undelivered
+    ON nuko_bot_questions (delivery, answered_at)
+    WHERE delivery IN ('pending', 'sent', 'failed')
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_failed
+    ON nuko_bot_questions (answered_at)
+    WHERE delivery = 'failed'
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_unanchored
+    ON nuko_bot_questions (created_at)
+    WHERE status NOT IN ('shared', 'remote')
+      AND (anchor IS NULL OR (anchor = 'timeline' AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed'))))
+  `;
   yield* ensureMessageSeenTable(sql);
 });
 
@@ -135,6 +173,13 @@ export interface ProposalRow {
   readonly shared_json: string | null;
   /** `voice`: a change to the owner's voice profile every Bot reads, not the Bot's instructions. */
   readonly target: NukoProposalTarget;
+  readonly removal_lines: number | null;
+  readonly removal_of: number | null;
+}
+
+export interface ProposalSummaryRow extends Omit<ProposalRow, "base_text" | "proposed_text"> {
+  readonly base_text: string | null;
+  readonly proposed_text: string | null;
 }
 
 export type NukoProposalTarget = "instructions" | "voice";
@@ -167,21 +212,45 @@ export const insertProposal = (
     | "for_all_bots"
     | "shared_json"
     | "target"
+    | "removal_lines"
+    | "removal_of"
   > & {
     readonly target?: NukoProposalTarget;
     readonly forAllBots: boolean;
     readonly removed: ReadonlyArray<string>;
     readonly added: ReadonlyArray<string>;
   },
-) =>
-  sql`
+) => {
+  const removal = nukoInstructionsRemoval(row.base_text, row.proposed_text);
+  return sql`
     INSERT INTO nuko_instruction_proposals
       (proposal_id, bot_thread_id, created_at, reason, base_text, proposed_text, removed_json,
-        added_json, for_all_bots, target)
+        added_json, for_all_bots, target, removal_lines, removal_of)
     VALUES (${row.proposal_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.reason},
       ${row.base_text}, ${row.proposed_text}, ${JSON.stringify(row.removed)},
-      ${JSON.stringify(row.added)}, ${row.forAllBots ? 1 : 0}, ${row.target ?? "instructions"})
+      ${JSON.stringify(row.added)}, ${row.forAllBots ? 1 : 0}, ${row.target ?? "instructions"},
+      ${removal.lines}, ${removal.of})
   `.pipe(Effect.asVoid);
+};
+
+export const backfillProposalRemoval = (
+  sql: SqlClient.SqlClient,
+  proposalId: string,
+  removalLines: number,
+  removalOf: number,
+) =>
+  sql`
+    UPDATE nuko_instruction_proposals
+    SET removal_lines = ${removalLines}, removal_of = ${removalOf}
+    WHERE proposal_id = ${proposalId} AND (removal_lines IS NULL OR removal_of IS NULL)
+  `.pipe(Effect.asVoid);
+
+export const hasOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<{ readonly open: number }>`
+    SELECT 1 AS open FROM nuko_instruction_proposals
+    WHERE bot_thread_id = ${bot} AND status = 'open'
+    LIMIT 1
+  `.pipe(Effect.map((rows) => rows.length > 0));
 
 export const findProposal = (sql: SqlClient.SqlClient, proposalId: string) =>
   sql<ProposalRow>`SELECT * FROM nuko_instruction_proposals WHERE proposal_id = ${proposalId}`.pipe(
@@ -234,8 +303,24 @@ export const listOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
  * card Needs you counts is always one the chat can show and decide.
  */
 export const listProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
-  sql<ProposalRow>`
-    SELECT * FROM nuko_instruction_proposals
+  sql<ProposalSummaryRow>`
+    SELECT
+      proposal_id,
+      bot_thread_id,
+      created_at,
+      reason,
+      CASE WHEN removal_lines IS NULL OR removal_of IS NULL THEN base_text ELSE NULL END AS base_text,
+      CASE WHEN removal_lines IS NULL OR removal_of IS NULL THEN proposed_text ELSE NULL END AS proposed_text,
+      removed_json,
+      added_json,
+      status,
+      decided_at,
+      for_all_bots,
+      shared_json,
+      target,
+      removal_lines,
+      removal_of
+    FROM nuko_instruction_proposals
     WHERE bot_thread_id = ${bot} AND (
       status = 'open' OR proposal_id IN (
         SELECT proposal_id FROM nuko_instruction_proposals WHERE bot_thread_id = ${bot}
@@ -513,7 +598,7 @@ export const listOpenSourcedQuestions = (sql: SqlClient.SqlClient) =>
     SELECT * FROM nuko_bot_questions
     WHERE status = 'open' AND source_json IS NOT NULL
     ORDER BY created_at ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /**
  * Stores that `bot` follows another Bot's card about a subject, unless it already waits on one
@@ -565,7 +650,7 @@ export const listWaitingSharedRows = (sql: SqlClient.SqlClient) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
     WHERE status = 'shared' AND source_state = 'open'
-    ORDER BY created_at ASC
+    ORDER BY created_at ASC, bot_thread_id ASC
   `;
 
 /**
@@ -663,14 +748,14 @@ export const listChiefReviewQuestions = (sql: SqlClient.SqlClient) =>
     SELECT * FROM nuko_bot_questions
     WHERE status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NOT NULL
     ORDER BY created_at ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** Open cards still not announced that were asked before `before`, such as by a cut-off ask. */
 export const listUnannouncedRows = (sql: SqlClient.SqlClient, before: string) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
     WHERE status = 'open' AND announce_pending = 1 AND created_at < ${before}
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** A `shared` row now follows another card: the one its card gave way to. */
 export const refollowSharedRow = (
@@ -730,9 +815,14 @@ export const repointSharedRows = (
 export const listOfferedSubjectRows = (sql: SqlClient.SqlClient, since: string) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
-    WHERE source_key LIKE 'subject:%'
-      AND (status = 'open' OR (status IN ('answered', 'closed') AND answered_at >= ${since}))
-    ORDER BY created_at ASC
+    WHERE rowid IN (
+      SELECT rowid FROM nuko_bot_questions
+      WHERE source_key LIKE 'subject:%' AND status = 'open'
+      UNION ALL
+      SELECT rowid FROM nuko_bot_questions
+      WHERE source_key LIKE 'subject:%' AND status IN ('answered', 'closed') AND answered_at >= ${since}
+    )
+    ORDER BY created_at ASC, rowid ASC
   `;
 
 /** A linked machine's card about a subject, as it last offered it; `offered_at` is now. */
@@ -1022,7 +1112,7 @@ export const listUndeliveredQuestions = (sql: SqlClient.SqlClient) =>
     SELECT * FROM nuko_bot_questions
     WHERE status IN ('answered', 'shared') AND delivery IN ('pending', 'sent', 'failed')
     ORDER BY answered_at ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** Cards whose place in the chat is not known yet, and live ones a rewind may have hidden. */
 export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
@@ -1031,7 +1121,7 @@ export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
     WHERE status NOT IN ('shared', 'remote') AND (anchor IS NULL
       OR (anchor = 'timeline' AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed'))))
     ORDER BY created_at ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /**
  * Per Bot, the cards that wait on the owner: open ones, and answers that did not reach the Bot.
@@ -1047,14 +1137,14 @@ export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
     WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL)
       OR (status IN ('answered', 'shared') AND delivery = 'failed')
     GROUP BY bot_thread_id ORDER BY bot_thread_id
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** Every Bot's open proposals, oldest first, for Needs you. */
 export const listOpenProposalsWaiting = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; proposal_id: string; created_at: string }>`
     SELECT bot_thread_id, proposal_id, created_at FROM nuko_instruction_proposals
     WHERE status = 'open' ORDER BY created_at ASC, proposal_id ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** Per Bot, its newest open card. SQLite takes the bare columns from the row with MAX(). */
 export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
@@ -1131,4 +1221,4 @@ export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
         )
       ORDER BY answered_at DESC LIMIT ${CARD_LIMIT}
     )
-  `;
+  `.pipe(NodeSqliteClient.readOnly);

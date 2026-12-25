@@ -1,7 +1,8 @@
 /** Shared fixtures for maintenanceStatus.test.ts and its moved regression tests. */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProjectId, ProviderDriverKind, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -38,7 +39,8 @@ export const writeFailure = Effect.fn("test.writeMaintenanceFailure")(function* 
   overrides: {
     readonly night?: string;
     readonly cycle?: string;
-    readonly kind?: "update" | "catch-up";
+    readonly kind?: "update" | "catch-up" | "github-checks";
+    readonly commit?: string;
     readonly status?: "ok";
     readonly reason?: string;
     readonly gaveUp?: boolean;

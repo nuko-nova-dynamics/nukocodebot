@@ -2,6 +2,7 @@ import {
   nukoBotLaunchOriginFields,
   nukoBotTurnFields,
   nukoRunVisibilityFields,
+  nukoTextFields,
   type NukoBotTurn,
   nukoRenderBotTurnNote,
 } from "./nuko/botTurnNote.ts"; // nuko:
@@ -961,7 +962,7 @@ const WorktreeLaunchStrategy = Schema.Struct({
   branch: Schema.optional(GitRefName),
   startFromOrigin: Schema.optional(Schema.Boolean),
   repositories: Schema.optional(
-    Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
+    Schema.Array(Schema.Struct({ path: NonBlankString }))
       .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
       .annotate({
         description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
@@ -990,6 +991,8 @@ export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
 
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
+/** On a failed run or a rejected command: background work blocks it until the user presses Stop. */
+export const ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE = "background_work_running";
 
 /** What a run returned as data: a value the server accepted against the run's `outputSchema`. */
 export const OrchestrationV2RunOutput = Schema.Struct({
@@ -1026,6 +1029,14 @@ export const OrchestrationV2Run = Schema.Struct({
   nukoAutoBotReply: Schema.optional(Schema.Literal(true)), // nuko: a Bot's turn sent it by itself
   nukoHeldByRestart: Schema.optional(Schema.Literal(true)), // nuko: held by a restart, not by a person
   nukoHeldSince: Schema.optional(Schema.String), // nuko: the same for all runs of one hold
+  nukoTries: Schema.optional(NonNegativeInt), // nuko: how often its turn could not open
+  nukoGoesAlone: Schema.optional(Schema.Literal(true)), // nuko: the owner sent this one now
+  /** nuko: a card answer the Bot has read, given then, that waits for a turn of its own. */
+  nukoOwnTurnFrom: Schema.optional(IsoDateTime),
+  /** nuko: only the owner's next word ends the hold, or also the next turn that completes. */
+  nukoHeldBy: Schema.optional(Schema.Literals(["owner", "other"])),
+  /** nuko: the core placed it, so its position counts among all kinds of messages. */
+  nukoInLine: Schema.optional(Schema.Literal(true)),
   nukoHolder: Schema.optional(NukoHolder), // nuko: it collects a report this agent holds
   nukoExecutionCwd: Schema.optional(Schema.String), // nuko: where the run's turn started
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
@@ -1301,6 +1312,18 @@ export function orchestrationV2SubagentDisplayStatus(
   return subagent.status === "idle" && subagent.parked === true ? "waiting" : subagent.status;
 }
 
+const NATIVE_SUBAGENT_STOP_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "githubCopilot"]);
+
+/** Whether the agent that started this subagent can stop it alone, leaving its own turn running. */
+export const canStopNativeSubagent = (
+  subagent: Pick<OrchestrationV2Subagent, "origin" | "driver" | "runId" | "nativeTaskRef">,
+) =>
+  subagent.origin === "provider_native" &&
+  NATIVE_SUBAGENT_STOP_DRIVERS.has(subagent.driver) &&
+  subagent.runId !== null &&
+  subagent.nativeTaskRef?.strength === "strong" &&
+  subagent.nativeTaskRef.nativeId !== null;
+
 export function isOrchestrationV2WorkActive(
   status: OrchestrationV2ExecutionNode["status"],
 ): boolean {
@@ -1471,6 +1494,14 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
     Schema.Struct({ tools: Schema.Array(Schema.String), droppedMessage: Schema.Boolean }),
   ), // nuko: what ran in steps a safety stop removed, until the agent is told
   nukoEarlierSessions: Schema.optional(Schema.Array(TrimmedNonEmptyString)), // nuko: Claude sessions a safety stop set aside, oldest first
+  /** Digests of the T3 instructions already in this native conversation's history. */
+  deliveredInstructions: Schema.optional(
+    Schema.Struct({
+      nativeThreadId: TrimmedNonEmptyString,
+      instructions: Schema.optional(Schema.String),
+      runtimeInstructions: Schema.optional(Schema.String),
+    }),
+  ),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
@@ -1488,6 +1519,8 @@ export type OrchestrationV2ProviderGoalStatus = typeof OrchestrationV2ProviderGo
 export const OrchestrationV2ProviderGoal = Schema.Struct({
   objective: TrimmedNonEmptyString,
   status: OrchestrationV2ProviderGoalStatus,
+  /** Tells a watch this goal started from an older one; absent when the provider does not say. */
+  startedAt: Schema.optional(IsoDateTime),
   resumeOnWake: Schema.optional(Schema.Literal(true)),
   tokensUsed: Schema.optional(NonNegativeInt),
   tokenBudget: Schema.optional(Schema.NullOr(NonNegativeInt)),
@@ -1783,6 +1816,13 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     Schema.Struct({
       kind: Schema.Literal("monitor"),
       pullRequest: Schema.optional(MonitorPullRequestStamp),
+      /** Only for an approval-only notice. Keep the bounded list so later scans can extend it while queued. */
+      approvalBatch: Schema.optional(
+        Schema.Struct({
+          total: PositiveInt,
+          lines: Schema.Array(Schema.String),
+        }),
+      ),
       /** The other pull requests one wake covers; outdated ones leave it before it starts. */
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
     }),
@@ -2336,6 +2376,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       phase: Schema.optional(AssistantMessagePhase),
       /** The provider sent this mid-turn, apart from the turn's answer. */
       delivery: Schema.optional(Schema.Literal("async")),
+      ...nukoTextFields, // nuko:
       messageId: MessageId,
       text: Schema.String,
       textOmitted: DedupedBodyMarker,
@@ -3700,6 +3741,9 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+/** nuko: left out, the owner did it in an app. An agent or the server never ends what the owner's Stop holds. */
+const NukoQueueActor = Schema.optional(Schema.Literals(["agent", "server"]));
+
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -3920,13 +3964,8 @@ export const OrchestrationV2Command = Schema.Union([
     worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedBranch: Schema.optional(Schema.NullOr(GitRefName)),
-    /** Queue the next run in the same commit as the workspace change. */
-    continuation: Schema.optional(
-      Schema.Union([
-        Schema.Struct({ messageId: MessageId, text: Schema.String }),
-        Schema.Struct({ messageId: MessageId, resumeRunId: RunId }),
-      ]),
-    ),
+    /** Resume this run's task in the same commit as the workspace change. */
+    continuation: Schema.optional(Schema.Struct({ messageId: MessageId, resumeRunId: RunId })),
     /** Reject unless no message or run has landed on this thread. */
     expectedEmpty: Schema.optional(Schema.Boolean),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
@@ -4086,6 +4125,8 @@ export const OrchestrationV2Command = Schema.Union([
     nukoHolder: Schema.optional(NukoHolder),
     /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
     nukoAutoBotReply: Schema.optional(Schema.Boolean),
+    /** nuko: only the server sets it: a card answer, given then, that the Bot read and that needs a turn of its own. */
+    nukoOwnTurnFrom: Schema.optional(IsoDateTime),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,
@@ -4183,17 +4224,20 @@ export const OrchestrationV2Command = Schema.Union([
     targetRunId: RunId,
     /** A scheduled task's own promotion: refused unless it steers the turn as is. */
     unattended: Schema.optional(Schema.Boolean),
+    nukoBy: NukoQueueActor, // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("queue.resume"),
     commandId: CommandId,
     threadId: ThreadId,
+    nukoBy: NukoQueueActor, // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.start"),
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+    nukoBy: NukoQueueActor, // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.reorder"),
@@ -4201,6 +4245,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     beforeRunId: Schema.NullOr(RunId),
+    nukoBy: NukoQueueActor, // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.cancel"),
@@ -4584,6 +4629,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     providerTurnId: ProviderTurnId,
     /** Replaces the Stop's own reason on the result, as Force stop does. */
     reason: Schema.optional(Schema.String),
+    /** Set when only the turn was interrupted: its delegated tasks still work, unlike after Stop. */
+    keepDelegatedTasks: Schema.optional(Schema.Literal(true)),
     subagent: Schema.optional(
       Schema.Struct({
         id: NodeId,
@@ -5231,6 +5278,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     commandType: Schema.String,
     message: Schema.String,
     detail: Schema.optional(Schema.String),
+    /** Absent from older servers. */
+    code: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}

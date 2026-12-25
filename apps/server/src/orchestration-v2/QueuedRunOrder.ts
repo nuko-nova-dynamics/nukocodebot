@@ -1,9 +1,9 @@
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import type {
-  MessageId,
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoChiefNoticesNext } from "../nuko/botChat/chiefNotice.ts"; // nuko:
@@ -47,10 +47,11 @@ export function queuedRunsInDeliveryOrder(
       left.ordinal - right.ordinal,
   );
   const laneOf = (run: OrchestrationV2Run) => laneByMessageId.get(run.userMessageId) ?? "message";
-  if (queued.every((run) => laneOf(run) === "message")) return queued;
   const nukoOwners = new Set(
     projection.messages.filter(nukoIsOwnerMessage).map((message) => message.id),
   ); // nuko:
+  if (queued.every((run) => laneOf(run) === "message"))
+    return nukoChiefNoticesNext(queued, nukoOwners); // nuko:
   const lanes = LANES.map((lane) => ({
     runs: queued.filter((run) => laneOf(run) === lane),
     index: 0,

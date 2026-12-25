@@ -1,13 +1,10 @@
 import { botHasUnseenMessage, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import type { NukoTeam } from "@t3tools/client-runtime/nuko/bot-teams";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import {
-  type EnvironmentId,
-  nukoBotLatestLine,
-  type NukoBotLatestLine,
-  nukoWaitingOnCount,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoBotLatestLine, type NukoBotLatestLine } from "@t3tools/contracts/nuko";
+import { nukoWaitingOnCount } from "@t3tools/contracts/nuko/openWork";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 

@@ -1,13 +1,9 @@
-import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
-import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
-import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import { nukoExtractPeerChat } from "@t3tools/client-runtime/nuko/bot-peer-chat";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
-import {
-  type BotChatEntry,
-  botChatRules,
-  botChatShowsReply,
-} from "~/components/bot/botTimelineRows.logic";
+import { botChatTurns, peerScanEntriesOfItems } from "~/components/bot/botTimelineRows.logic";
 
 export type NukoLibraryKind = "page" | "media";
 export type NukoLibraryFilter = "all" | NukoLibraryKind;
@@ -34,7 +30,7 @@ const MARKDOWN_LINK = /(!?)\[([^\]]*)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\
 const BARE_URL = /https?:\/\/(?:[^\s<>()[\]"'`]|\([^\s<>()[\]"'`]*\))+/g;
 
 /**
- * What the Bot's chat shows from its thread: the replies it keeps (see `botChatRules`) and every
+ * What the Bot's chat shows from its thread: the replies the server decided to show and every
  * message sent with `send_to_user`. Hidden replies of routines, wakes and running turns stay out.
  */
 export function nukoBotLibrarySources(
@@ -45,72 +41,17 @@ export function nukoBotLibrarySources(
   chatRunIds?: ReadonlySet<string>,
   finalAnswerOnlyRunIds?: ReadonlySet<string>,
 ): NukoLibrarySource[] {
-  const lines: BotChatEntry[] = [];
-  for (const { item } of items) {
-    const sentText =
-      item.type === "dynamic_tool" && item.status === "completed"
-        ? sentMessageFromToolItem(item)
-        : undefined;
-    if (item.type === "user_message") {
-      lines.push({
-        id: item.messageId,
-        role: "user",
-        runId: item.runId,
-        text: item.text,
-        createdBy: item.createdBy,
-        scheduledTaskId: item.scheduledTaskId,
-        senderThreadId: item.senderThreadId,
-        linkedSender: item.linkedSender,
-        inputIntent: item.inputIntent,
-      });
-    } else if (
-      item.type === "user_input_request" &&
-      item.questionAnswer !== undefined &&
-      item.responseMode !== "message"
-    ) {
-      lines.push({
-        id: `async-answer:${item.questionAnswer.requestId}`,
-        role: "user",
-        runId: item.runId,
-        text: "",
-        createdBy: "user",
-      });
-    } else if (item.type === "assistant_message") {
-      lines.push({
-        id: item.messageId,
-        role: "assistant",
-        runId: item.runId,
-        text: item.text,
-        createdBy: "agent",
-        streaming: item.streaming,
-        status: item.status,
-        phase: item.phase,
-        delivery: item.delivery,
-      });
-    } else if (sentText !== undefined) {
-      lines.push({
-        role: "sent-to-user",
-        runId: item.runId,
-        text: sentText,
-        listOnly: item.type === "dynamic_tool" && sentListOnlyFromToolItem(item),
-      });
-    } else if (
-      item.type !== "reasoning" &&
-      item.type !== "todo_list" &&
-      item.type !== "checkpoint"
-    ) {
-      lines.push({ role: "work", runId: item.runId, bookkeeping: nukoIsBookkeeping(item) });
-    }
-  }
-  const rules = botChatRules(lines, greets, chatRunIds, finalAnswerOnlyRunIds);
+  const entries = peerScanEntriesOfItems(items);
+  const { shownReplyIds } = nukoExtractPeerChat(entries, {
+    activeRunId,
+    finalAnswerOnlyRunIds,
+    knownHumanChatRunIds: botChatTurns(entries, greets, chatRunIds).chatRunIds,
+  });
   const sources: NukoLibrarySource[] = [];
   for (const { item } of items) {
     const at = DateTime.formatIso(item.completedAt ?? item.updatedAt);
     if (item.type === "assistant_message") {
-      if (
-        !item.streaming &&
-        botChatShowsReply({ id: item.messageId, runId: item.runId }, rules, activeRunId)
-      )
+      if (!item.streaming && shownReplyIds.has(item.messageId))
         sources.push({ text: item.text, at });
     } else if (item.type === "dynamic_tool" && item.status === "completed") {
       const text = sentMessageFromToolItem(item);

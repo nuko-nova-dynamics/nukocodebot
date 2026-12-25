@@ -6,21 +6,24 @@ import {
 import { nukoForwardBotTurn, nukoLinkedBot } from "../nuko/botTurnNote.ts"; // nuko:
 import {
   nukoEnsureForwardedRequestId,
+  handedJobOf,
   nukoForwardRuleBundlePayload,
+  nukoNotePassedOn,
+  nukoPassesWords,
 } from "../nuko/constitution/propagate.ts"; // nuko:
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   OrchestratorMcpFailure,
-  type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
-  type PeerLinkError,
-  RuntimeMode,
-} from "@t3tools/contracts";
+  type OrchestratorMcpEnvironmentLinksResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLinkError } from "@t3tools/contracts/peerLink";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -246,7 +249,12 @@ const make = Effect.gen(function* () {
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {
       return yield* linkedAttachmentError(toolName); // nuko:
     }
-    const nukoRuleBundle = yield* nukoForwardRuleBundlePayload(caller, toolName); // nuko:
+    const nukoRuleBundle = yield* nukoForwardRuleBundlePayload(
+      caller,
+      toolName,
+      undefined,
+      handedJobOf(args),
+    ); // nuko:
     const requestId = nukoEnsureForwardedRequestId(
       args.clientRequestId,
       nukoRuleBundle !== undefined,
@@ -266,8 +274,14 @@ const make = Effect.gen(function* () {
             ...nukoLinkedBot(caller), // nuko:
           };
     // nuko: this server read it into the sender's turn; the other server reads only that.
+    const handed = handedJobOf(args);
     delete args.includeOwnerMessage;
-    return yield* peers.call({
+    delete args.ownWork;
+    const passes = nukoPassesWords(caller, toolName); // nuko:
+    const asked = { threads, callerRun: scope.nukoCallerRun }; // nuko:
+    if (passes && typeof args.threadId === "string")
+      yield* nukoNotePassedOn(caller.id, ThreadId.make(args.threadId), handed, asked); // nuko:
+    const result = yield* peers.call({
       environmentId,
       tool: toolName,
       questionCursor,
@@ -278,6 +292,10 @@ const make = Effect.gen(function* () {
       ...(scope.origin === undefined ? {} : { requestOrigin: scope.origin }), // nuko:
       success: success as Schema.Decoder<A>,
     });
+    const launched = (result as { readonly threadId?: unknown } | null)?.threadId; // nuko:
+    if (passes && args.threadId === undefined && typeof launched === "string")
+      yield* nukoNotePassedOn(caller.id, ThreadId.make(launched), handed, asked); // nuko:
+    return result;
   });
 
   const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>

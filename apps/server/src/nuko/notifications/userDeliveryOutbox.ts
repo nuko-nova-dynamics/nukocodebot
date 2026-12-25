@@ -1,23 +1,27 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for deterministic APNs collapse IDs.
 import * as NodeCrypto from "node:crypto";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   CommandId,
   type EnvironmentId,
-  type NukoBotChatLine,
+  type RunId,
+  type ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import { type NukoBotChatLine, nukoIsBot } from "@t3tools/contracts/nuko";
+import {
   nukoBotMessageKind,
   nukoBotMessageListOnly,
   nukoBotMessageUrgent,
   nukoCardCameWithMessage,
-  nukoIsBot,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadBotConfig,
-  type ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/notifications";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2StoredEvent,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   sentListOnlyFromToolItem,
   sentMessageFromToolItem,
@@ -108,6 +112,11 @@ export const ensureUserDeliveryOutboxTable = Effect.fn("NukoUserDeliveryOutbox.e
       CREATE INDEX IF NOT EXISTS nuko_user_delivery_outbox_pending_idx
       ON nuko_user_delivery_outbox(next_retry_at)
       WHERE thread_delivered_at IS NULL OR push_delivered_at IS NULL
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS nuko_user_delivery_outbox_confirmed_idx
+      ON nuko_user_delivery_outbox(updated_at)
+      WHERE thread_delivered_at IS NOT NULL AND push_delivered_at IS NOT NULL
     `;
   },
 );
@@ -337,7 +346,7 @@ const selectPendingThreadDeliveries = (sql: SqlClient.SqlClient, nowMs: number) 
     WHERE thread_delivered_at IS NULL AND next_retry_at <= ${nowMs}
     ORDER BY occurred_at ASC
     LIMIT 64
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 const selectPendingPushDeliveries = (sql: SqlClient.SqlClient, nowMs: number) =>
   sql<NukoUserDeliveryRow>`
@@ -360,7 +369,7 @@ const selectPendingPushDeliveries = (sql: SqlClient.SqlClient, nowMs: number) =>
       AND next_retry_at <= ${nowMs}
     ORDER BY occurred_at ASC
     LIMIT 64
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 const markThreadDelivered = (
   sql: SqlClient.SqlClient,
@@ -453,6 +462,7 @@ export const hasOutboxDeliveryForMessage = (
       AND occurred_at = ${occurredAt}
     LIMIT 1
   `.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows.length > 0),
     Effect.orElseSucceed(() => false),
   );
@@ -469,6 +479,7 @@ export const hasAllOutboxSendDeliveries = (
     FROM nuko_user_delivery_outbox
     WHERE delivery_id IN ${sql.in(deliveryIds)}
   `.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => (rows[0]?.count ?? 0) >= deliveryIds.length),
     Effect.orElseSucceed(() => false),
   );
@@ -485,6 +496,7 @@ export const hasOutboxDeliveryForQuestion = (
     WHERE delivery_id = ${questionDeliveryId(threadId, questionId)}
     LIMIT 1
   `.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows.length > 0),
     Effect.orElseSucceed(() => false),
   );

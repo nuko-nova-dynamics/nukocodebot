@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { SteerNotReadYet } from "@t3tools/provider-core/server/ProviderAdapter";
 import { assert, describe, it } from "@effect/vitest";
 
@@ -66,12 +66,14 @@ const assertRuns = (thread: typeof bot, statuses: ReadonlyArray<string>) =>
 
 // Regression for bb4628c421c
 describe("the owner's message to a running turn of an agent that confirms nothing", () => {
-  it.effect("bb4628c421c runs after a restart when the agent had not taken it", () =>
+  it.effect("bb4628c421c joins the resumed turn when a restart came before the agent took it", () =>
     story("message-restart")(
       ...ownerJoins,
       ...restarts,
-      ...resumes(bot),
-      ...assertRunsNext(bot, /And the poster/),
+      ...Story.turnStarts(bot, /Continue where you left off/),
+      handsPoster,
+      Story.succeed(Provider.steerTurn),
+      assertShown(bot, /And the poster/, "completed"),
     ),
   );
 

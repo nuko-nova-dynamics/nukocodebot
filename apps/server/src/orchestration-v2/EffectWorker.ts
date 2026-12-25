@@ -2,9 +2,14 @@ import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
-import { nukoLookAgain, nukoResumeIsDue } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
-import type { MessageId } from "@t3tools/contracts"; // nuko:
-import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
+import { nukoCarriedOn, nukoLookAgain, nukoResumeIsDue } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
+import type { MessageId } from "@t3tools/contracts/baseSchemas"; // nuko:
+import {
+  CommandId,
+  type RunId,
+  type ProviderTurnId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
 import * as Cause from "effect/Cause";
@@ -218,8 +223,15 @@ export const layerExecutor: Layer.Layer<
       if (endedAt != null && DateTime.toEpochMillis(endedAt) < stopRequestedAt)
         yield* providerSessions.stopDetachedCommands(threadId);
     });
+    // nuko: on a Bot the core decides for, it says when the owner still waits.
     const showOpenOwnerMessages = (threadId: ThreadId, runId: RunId) =>
-      nukoShowOpenOwnerMessages(threads, eventSink, idAllocator, threadId, runId); // nuko:
+      (threads.nukoTellWhoWaits?.(threadId, runId) ?? Effect.succeed(false)).pipe(
+        Effect.flatMap((told) =>
+          told
+            ? Effect.void
+            : nukoShowOpenOwnerMessages(threads, eventSink, idAllocator, threadId, runId),
+        ),
+      );
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -435,6 +447,9 @@ export const layerExecutor: Layer.Layer<
                           threadId: effect.threadId,
                           providerThreadId: request.providerThreadId,
                           providerTurnId: request.providerTurnId,
+                          ...(request.keepDelegatedTasks === undefined
+                            ? {}
+                            : { keepDelegatedTasks: request.keepDelegatedTasks }),
                         }),
                 ),
                 Effect.andThen(
@@ -513,6 +528,8 @@ export const layerExecutor: Layer.Layer<
                     const message = projection.messages.find((item) => item.id === messageId);
                     const run = projection.runs.find((item) => item.id === message?.runId);
                     if (message === undefined || run === undefined) return yield* error;
+                    // The end of the turn already requeued this steer as its own run.
+                    if (run.userMessageId === message.id) return;
                     // A turn can complete while Stop is in flight. Keep the source run so the
                     // orchestrator checks its Stop marker instead of treating this as a new send.
                     yield* threads
@@ -912,6 +929,7 @@ export const layerExecutor: Layer.Layer<
                 nukoDeliverBotReply(threads, effect.threadId, runId, {
                   quiet: nukoQuiet,
                   look,
+                  carriedOn: nukoCarriedOn(nukoSql, runId), // nuko: for its delegated results
                 }).pipe(Effect.andThen(shown)),
               ),
               Effect.mapError(
@@ -933,6 +951,10 @@ export const layerExecutor: Layer.Layer<
           threads.resumeQueuedRuns !== undefined
         ) {
           yield* threads.resumeQueuedRuns.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+          // nuko: only now is a continuation that started nothing over
+          yield* Effect.suspend(
+            () => threads.nukoTellWhoWaits?.(effect.threadId) ?? Effect.void,
+          ).pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
         }
       }),
     });

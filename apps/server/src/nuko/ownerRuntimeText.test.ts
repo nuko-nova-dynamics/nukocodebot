@@ -2,7 +2,7 @@ import {
   NUKO_DREAM_CHECKLIST,
   routineNeedsNowMarker,
   routineNeedsOwnerNow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
 import { afterEach, assert, it } from "@effect/vitest";
 
 import { renderOwnerText, swapNukoOwner } from "./owner.ts";

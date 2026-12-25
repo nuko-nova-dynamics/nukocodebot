@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -919,6 +919,147 @@ it.effect(
       assert.isBelow(loneP50, 1_000, "lone-worker median wake delay < 1s");
       assert.isAtMost(smartP95, 15_000, "exact timer eliminates 5s poll tail");
       assert.isAtMost(turnGrowthPct, 5, "Bot turn growth <= 5%");
+    }).pipe(provideBots(orchestration, 15_000));
+  },
+);
+
+it.effect(
+  "a lone-worker end sent immediately whose Bot turn fails is re-told once after the failed-turn pause, never early or twice",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread("thread:failed-retry-bot", { botConfig: bot });
+    const startIso = "2026-12-25T12:00:00.000Z";
+    const startMs = Date.parse(startIso);
+
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* TestClock.setTime(startMs);
+      yield* bots.addWatch(leader.id, { ...linkedWorker("w1"), reason: "launched" });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(bots.runWakeBatchTimer());
+          yield* TestClock.adjust(0);
+
+          yield* wakeLinkedEnd(bots, leader.id, "w1", "run:1");
+          assert.strictEqual(orchestration.sent.length, 1);
+          const firstMsg = orchestration.sent[0]!;
+          assert.include(firstMsg.text, "<w1:run:1>");
+
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_runs (
+              run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
+            ) VALUES (
+              ${"bot-run-failed-1"}, ${leader.id}, 1, ${"claudeAgent"}, ${"failed"},
+              ${startIso}, ${startIso}, ${"{}"}
+            )
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_messages (
+              message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json
+            ) VALUES (
+              ${firstMsg.commandId}, ${leader.id}, ${"bot-run-failed-1"}, ${"user"},
+              0, ${startIso}, ${startIso}, ${"{}"}
+            )
+          `;
+
+          yield* TestClock.adjust("30 seconds");
+          yield* wakeLinkedEnd(bots, leader.id, "w1", "run:1");
+          yield* bots.flushWakeBatches();
+          assert.strictEqual(orchestration.sent.length, 1);
+
+          yield* bots.addWatch(leader.id, { ...linkedWorker("w2"), reason: "launched" });
+          yield* wakeLinkedEnd(bots, leader.id, "w2", "run:1");
+          assert.strictEqual(orchestration.sent.length, 2);
+          assert.include(orchestration.sent[1]!.text, "<w2:run:1>");
+          assert.notInclude(orchestration.sent[1]!.text, "<w1:run:1>");
+
+          yield* TestClock.adjust("2 minutes");
+          yield* bots.flushWakeBatches();
+          assert.strictEqual(orchestration.sent.length, 3);
+          assert.include(orchestration.sent[2]!.text, "<w1:run:1>");
+
+          yield* wakeLinkedEnd(bots, leader.id, "w1", "run:1");
+          yield* bots.flushWakeBatches();
+          assert.strictEqual(orchestration.sent.length, 3);
+        }),
+      );
+    }).pipe(provideBots(orchestration, 15_000));
+  },
+);
+
+it.effect(
+  "a batch-held report reset by a failed turn stays held when an unrelated worker ends and the exact timer fires",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread("thread:held-failed-bot", { botConfig: bot });
+    const startIso = "2026-12-25T12:00:00.000Z";
+    const startMs = Date.parse(startIso);
+
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const sql = yield* SqlClient.SqlClient;
+      const wakeBatch = makeBotWakeBatch(sql);
+      yield* runMigrations();
+      yield* TestClock.setTime(startMs);
+
+      const w1 = linkedWorker("batch-1");
+      const w2 = linkedWorker("batch-2");
+      yield* bots.addWatch(leader.id, { ...w1, reason: "launched" });
+      yield* bots.addWatch(leader.id, { ...w2, reason: "launched" });
+      const { batchId } = yield* bots.watchBatch(leader.id, [w1, w2]);
+      assert.isNotNull(batchId);
+
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
+        ) VALUES (
+          ${"bot-run-held-1"}, ${leader.id}, 1, ${"claudeAgent"}, ${"failed"},
+          ${startIso}, ${startIso}, ${"{}"}
+        )
+      `;
+      yield* wakeBatch.told(
+        leader.id,
+        {
+          key: "linked:batch-1:run:1",
+          text: "<batch-1:run:1>",
+          notification: { source: { kind: "system" }, outcome: "completed", summary: "batch-1" },
+        },
+        startMs,
+        w1,
+        RunId.make("bot-run-held-1"),
+      );
+      const group = yield* wakeBatch.groupOf(leader.id, w1);
+      assert.isDefined(group);
+      yield* wakeBatch.markDone(group!.groupId, group!.members, w1);
+      yield* wakeBatch.holdTold("linked:batch-1:run:1", group!.groupId);
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(bots.runWakeBatchTimer());
+          yield* TestClock.adjust(0);
+
+          yield* TestClock.adjust("2 minutes");
+          yield* bots.flushWakeBatches();
+          assert.strictEqual(orchestration.sent.length, 0);
+
+          yield* bots.addWatch(leader.id, { ...linkedWorker("unrelated"), reason: "launched" });
+          yield* wakeLinkedEnd(bots, leader.id, "unrelated", "run:1");
+          assert.strictEqual(orchestration.sent.length, 0);
+
+          yield* TestClock.adjust("15 seconds");
+          assert.strictEqual(orchestration.sent.length, 1);
+          assert.include(orchestration.sent[0]!.text, "<unrelated:run:1>");
+          assert.notInclude(orchestration.sent[0]!.text, "<batch-1:run:1>");
+
+          yield* wakeLinkedEnd(bots, leader.id, "batch-2", "run:1");
+          assert.strictEqual(orchestration.sent.length, 2);
+          assert.include(orchestration.sent[1]!.text, "<batch-1:run:1>");
+          assert.include(orchestration.sent[1]!.text, "<batch-2:run:1>");
+        }),
+      );
     }).pipe(provideBots(orchestration, 15_000));
   },
 );

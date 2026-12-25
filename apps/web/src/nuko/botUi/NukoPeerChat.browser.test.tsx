@@ -1,18 +1,16 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createMemoryHistory } from "@tanstack/react-router";
+import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_BOT_CHAT_WS_METHODS, type NukoBotChatState } from "@t3tools/contracts/nuko/botChat";
 import {
-  MessageId,
-  NUKO_BOT_CHAT_WS_METHODS,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
-  type NukoBotChatState,
   type NukoBotGroupMember,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  RunId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botGroupChat";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -147,6 +145,7 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
       ...baseItem(rFromAcme, "item-nico-reply-acme", 4, 16),
       type: "assistant_message",
       messageId: MessageId.make("msg-nico-reply-acme"),
+      nukoShows: "bot",
       text: "Got it, Acme. I asked Acme Web to verify the site toggle before we reply to Sam.",
       streaming: false,
     },
@@ -179,6 +178,7 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
       ...baseItem(rFromStudio, "item-nico-internal-studio", 7, 20),
       type: "assistant_message",
       messageId: MessageId.make("msg-nico-internal-studio"),
+      nukoShows: "bot",
       text: "Thanks Acme Web, I updated Alex.",
       streaming: false,
     },

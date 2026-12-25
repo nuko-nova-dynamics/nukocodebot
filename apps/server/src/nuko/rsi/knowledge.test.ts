@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -1105,5 +1105,373 @@ describe("RSI Continuous Knowledge Engine", () => {
         expect((yield* status())[0]?.status).toBe("resolved");
       }),
     ),
+  );
+
+  it.effect(
+    "matches evidence-only, non-ASCII, special-char, stemmed, and mixed-expiry rows losslessly across activeOnly/stale/empty modes",
+    () =>
+      runWithSql((sql) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-06-01T12:00:00.000Z"));
+
+          const evidenceOnly = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "billing",
+            claim: "Invoices reconcile weekly.",
+            evidence: ["canary_runbook_v2 checked HTTP bodies for café receipts 中文名😀"],
+            sourceType: "research",
+            sourceRef: "runbook/canary.md",
+            confidence: 0.9,
+          });
+          const expiredNoMs = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "canary_runbook_v2",
+            claim: "Expired without fractional seconds.",
+            evidence: ["old"],
+            sourceType: "experience",
+            confidence: 0.95,
+            expiresAt: "2026-06-01T12:00:00Z",
+          });
+          const expiredOffset = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "canary_runbook_v2",
+            claim: "Expired via timezone offset.",
+            evidence: ["old"],
+            sourceType: "experience",
+            confidence: 0.95,
+            expiresAt: "2026-06-01T13:30:00+02:00",
+          });
+          const futureOffset = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "shared",
+            topic: "canary_runbook_v2",
+            claim: "Still valid via timezone offset.",
+            evidence: ["shared-evidence"],
+            sourceType: "owner",
+            confidence: 0.85,
+            expiresAt: "2026-06-01T14:30:00+02:00",
+          });
+          const staleOwn = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "project",
+            projectId: proj1,
+            allowedProjectIds: [proj1],
+            topic: "canary_runbook_v2",
+            claim: "Stale project entry.",
+            evidence: ["proj-evidence"],
+            sourceType: "experience",
+            confidence: 0.88,
+          });
+          yield* markKnowledgeStale(sql, {
+            botThreadId: botA,
+            knowledgeId: staleOwn.entry.id,
+          });
+          const supersededOld = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "api timeout",
+            claim: "API timeout is 30s.",
+            evidence: ["canary_runbook_v2"],
+            sourceType: "experience",
+            confidence: 0.8,
+          });
+          const supersededNew = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "api timeout",
+            claim: "API timeout is 60s.",
+            evidence: ["canary_runbook_v2"],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+          expect(supersededNew.contradictedId).toBe(supersededOld.entry.id);
+
+          const underscoreHits = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [proj1],
+            query: "canary_runbook_v2",
+            activeOnly: true,
+          });
+          const activeIds = underscoreHits.map((h) => h.entry.id);
+          expect(activeIds).toContain(evidenceOnly.entry.id);
+          expect(activeIds).toContain(futureOffset.entry.id);
+          expect(activeIds).toContain(supersededNew.entry.id);
+          expect(activeIds).not.toContain(expiredNoMs.entry.id);
+          expect(activeIds).not.toContain(expiredOffset.entry.id);
+          expect(activeIds).not.toContain(staleOwn.entry.id);
+          expect(activeIds).not.toContain(supersededOld.entry.id);
+          const evHit = underscoreHits.find((h) => h.entry.id === evidenceOnly.entry.id);
+          expect(evHit?.entry.sourceRef).toBe("runbook/canary.md");
+          expect(evHit?.entry.evidence).toEqual([
+            "canary_runbook_v2 checked HTTP bodies for café receipts 中文名😀",
+          ]);
+
+          const stemmedHits = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [proj1],
+            query: "body",
+            activeOnly: true,
+          });
+          expect(stemmedHits.map((h) => h.entry.id)).toEqual([evidenceOnly.entry.id]);
+
+          const nonAsciiHits = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [proj1],
+            query: "café",
+            activeOnly: true,
+          });
+          expect(nonAsciiHits.map((h) => h.entry.id)).toEqual([evidenceOnly.entry.id]);
+
+          const contractionAndLongQueryHits = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [proj1],
+            query:
+              "don't forget alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu café",
+            activeOnly: true,
+          });
+          expect(contractionAndLongQueryHits.map((h) => h.entry.id)).toContain(
+            evidenceOnly.entry.id,
+          );
+
+          const surrogateBoundaryHits = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [proj1],
+            query: "中文名😀",
+            activeOnly: true,
+          });
+          expect(surrogateBoundaryHits.map((h) => h.entry.id)).toEqual([evidenceOnly.entry.id]);
+
+          const stopwordHits = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [proj1],
+            query: "the and of",
+            activeOnly: true,
+          });
+          expect(stopwordHits).toEqual([]);
+
+          const withStaleAndContradicted = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [proj1],
+            query: "canary_runbook_v2",
+            includeStale: true,
+            activeOnly: false,
+          });
+          const allIds = withStaleAndContradicted.map((h) => h.entry.id);
+          expect(allIds).toContain(staleOwn.entry.id);
+          expect(allIds).toContain(supersededOld.entry.id);
+          expect(allIds).not.toContain(expiredNoMs.entry.id);
+          expect(allIds).not.toContain(expiredOffset.entry.id);
+
+          const emptyHits = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [proj1],
+            query: "",
+            activeOnly: true,
+            limit: 10,
+          });
+          expect(emptyHits.every((h) => h.score === 0)).toBe(true);
+          expect(emptyHits.map((h) => h.entry.id)).toEqual([
+            evidenceOnly.entry.id,
+            supersededNew.entry.id,
+            futureOffset.entry.id,
+          ]);
+        }),
+      ),
+  );
+
+  it.effect(
+    "preserves private-before-shared tie-break order even when the shared row has a lower rowid",
+    () =>
+      runWithSql((sql) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-06-01T12:00:00.000Z"));
+          const sharedFirst = yield* recordKnowledge(sql, {
+            botThreadId: botB,
+            scope: "shared",
+            topic: "release freeze",
+            claim: "Release freeze starts Friday evening.",
+            evidence: ["ops-handbook"],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+          const privateSecond = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "release freeze",
+            claim: "Release freeze starts Friday evening.",
+            evidence: ["ops-handbook"],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+
+          const scoredTop1 = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [],
+            query: "release freeze",
+            activeOnly: true,
+            limit: 1,
+          });
+          expect(scoredTop1.map((hit) => hit.entry.id)).toEqual([privateSecond.entry.id]);
+
+          const emptyTop1 = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [],
+            query: "",
+            activeOnly: true,
+            limit: 1,
+          });
+          expect(emptyTop1.map((hit) => hit.entry.id)).toEqual([privateSecond.entry.id]);
+
+          const both = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [],
+            query: "release freeze",
+            activeOnly: true,
+            limit: 2,
+          });
+          expect(both.map((hit) => hit.entry.id)).toEqual([
+            privateSecond.entry.id,
+            sharedFirst.entry.id,
+          ]);
+
+          const projZ = ProjectId.make("z");
+          const projA = ProjectId.make("a");
+          const projectZFirst = yield* recordKnowledge(sql, {
+            botThreadId: botB,
+            scope: "project",
+            projectId: projZ,
+            allowedProjectIds: [projZ, projA],
+            topic: "deploy window",
+            claim: "Deploy window opens Tuesday morning.",
+            evidence: ["ops-handbook"],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+          const projectASecond = yield* recordKnowledge(sql, {
+            botThreadId: botB,
+            scope: "project",
+            projectId: projA,
+            allowedProjectIds: [projZ, projA],
+            topic: "deploy window",
+            claim: "Deploy window opens Tuesday morning.",
+            evidence: ["ops-handbook"],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+          const projectScoredTop1 = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [projZ, projA],
+            query: "deploy window",
+            activeOnly: true,
+            limit: 1,
+          });
+          expect(projectScoredTop1.map((hit) => hit.entry.id)).toEqual([projectASecond.entry.id]);
+          const projectBoth = yield* searchKnowledgeScored(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [projZ, projA],
+            query: "deploy window",
+            activeOnly: true,
+            limit: 2,
+          });
+          expect(projectBoth.map((hit) => hit.entry.id)).toEqual([
+            projectASecond.entry.id,
+            projectZFirst.entry.id,
+          ]);
+        }),
+      ),
+  );
+
+  it.effect(
+    "retries hydration when Undo withdraws matching evidence or a winner expires between scoring and hydration",
+    () =>
+      runWithSql((sql) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-06-01T12:00:00.000Z"));
+
+          const undoTarget = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "billing schedule",
+            claim: "Invoices reconcile weekly.",
+            evidence: ["keep-other", "unique_undo_marker"],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+          let withdrewOnce = false;
+          const undoDuringHydrationSql = new Proxy(
+            sql as unknown as Record<string | symbol, unknown>,
+            {
+              apply(_target, thisArg, argArray) {
+                const eff = (
+                  sql as unknown as (...args: ReadonlyArray<unknown>) => Effect.Effect<unknown>
+                ).apply(thisArg === undoDuringHydrationSql ? sql : thisArg, argArray);
+                if (!withdrewOnce) {
+                  withdrewOnce = true;
+                  return withdrawKnowledgeEvidence(sql, {
+                    evidenceRef: "unique_undo_marker",
+                    knowledgeId: undoTarget.entry.id,
+                    reason: "undone mid-search",
+                  }).pipe(Effect.andThen(eff));
+                }
+                return eff;
+              },
+              get(target, prop, receiver) {
+                const value = Reflect.get(target, prop, receiver);
+                return typeof value === "function" ? value.bind(sql) : value;
+              },
+            },
+          ) as unknown as SqlClient.SqlClient;
+
+          const afterUndo = yield* searchKnowledgeScored(undoDuringHydrationSql, {
+            botThreadId: botA,
+            allowedProjectIds: [],
+            query: "unique_undo_marker",
+            activeOnly: true,
+          });
+          expect(afterUndo).toEqual([]);
+
+          const expiringTarget = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "flash freeze",
+            claim: "Flash freeze active for one second.",
+            evidence: ["ops"],
+            sourceType: "owner",
+            confidence: 0.9,
+            expiresAt: "2026-06-01T12:00:01.000Z",
+          });
+          let expiredOnce = false;
+          const expireDuringHydrationSql = new Proxy(
+            sql as unknown as Record<string | symbol, unknown>,
+            {
+              apply(_target, thisArg, argArray) {
+                const eff = (
+                  sql as unknown as (...args: ReadonlyArray<unknown>) => Effect.Effect<unknown>
+                ).apply(thisArg === expireDuringHydrationSql ? sql : thisArg, argArray);
+                if (!expiredOnce) {
+                  expiredOnce = true;
+                  return TestClock.adjust(Duration.seconds(2)).pipe(Effect.andThen(eff));
+                }
+                return eff;
+              },
+              get(target, prop, receiver) {
+                const value = Reflect.get(target, prop, receiver);
+                return typeof value === "function" ? value.bind(sql) : value;
+              },
+            },
+          ) as unknown as SqlClient.SqlClient;
+
+          const afterExpiry = yield* searchKnowledgeScored(expireDuringHydrationSql, {
+            botThreadId: botA,
+            allowedProjectIds: [],
+            query: "flash freeze",
+            activeOnly: true,
+          });
+          expect(afterExpiry.map((hit) => hit.entry.id)).not.toContain(expiringTarget.entry.id);
+        }),
+      ),
   );
 });

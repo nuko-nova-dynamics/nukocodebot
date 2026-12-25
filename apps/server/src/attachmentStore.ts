@@ -1,11 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import -- attachment ids and lookups are synchronous helpers: sha256 and randomUUID ids plus existsSync probes
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises"; // nuko:
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 
-import type { ChatAttachment } from "@t3tools/contracts";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
@@ -274,13 +275,14 @@ export function planAttachmentClaim(input: {
   };
 }
 
-export function sweepStalePendingAttachments(input: {
+// nuko: async, because a synchronous sweep froze the server for 14 seconds on a busy disk.
+export async function sweepStalePendingAttachments(input: {
   readonly attachmentsDir: string;
   readonly nowMs: number;
-}): { readonly deleted: number } {
+}): Promise<{ readonly deleted: number }> {
   let entries: string[];
   try {
-    entries = NodeFS.readdirSync(input.attachmentsDir);
+    entries = await NodeFSP.readdir(input.attachmentsDir); // nuko:
   } catch {
     return { deleted: 0 };
   }
@@ -309,8 +311,9 @@ export function sweepStalePendingAttachments(input: {
     }
     try {
       const maxAgeMs = isPartial ? PARTIAL_UPLOAD_MAX_AGE_MS : PENDING_ATTACHMENT_MAX_AGE_MS;
-      if (input.nowMs - NodeFS.statSync(resolved).mtimeMs > maxAgeMs) {
-        NodeFS.unlinkSync(resolved);
+      // nuko:
+      if (input.nowMs - (await NodeFSP.stat(resolved)).mtimeMs > maxAgeMs) {
+        await NodeFSP.unlink(resolved);
         deleted += 1;
       }
     } catch {

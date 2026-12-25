@@ -3,6 +3,8 @@ import * as NodeURL from "node:url";
 import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
 
+import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit.ts";
+
 const reactTests = [
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
   "src/features/settings/ReadAloudSection.test.tsx",
@@ -32,6 +34,8 @@ const reactTests = [
   "src/features/bots/BotInspectorPane.test.tsx", // nuko: Bot open work on mobile
   "src/features/nuko/botChat/NukoQuestionCard.test.tsx", // nuko: question card draft targeting
   "src/features/nuko/botChat/NukoDraftCard.test.tsx", // nuko: email and message draft cards
+  "src/features/nuko/botChat/useGroupChatBurn.test.tsx", // nuko: group chat burn memoization and clock scoping
+  "src/features/nuko/chat/NukoMessageSeen.test.tsx", // nuko: mobile sent-message sighting tracking
   "src/features/nuko/media/useNukoLoadTimeout.test.tsx", // nuko: a download that hangs
   "src/features/voice-input/useVoiceInputController.test.tsx", // nuko: dictation draft writer update
   "src/features/pull-requests/usePullRequestList.test.tsx",
@@ -100,6 +104,7 @@ export default defineConfig({
     alias: [{ find: /^gt-react-native$/, replacement: "gt-react-native/testing" }],
   },
   test: {
+    ...testWorkerLimit(),
     hookTimeout: 60_000,
     testTimeout: 60_000,
     projects: [

@@ -1,6 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for deterministic claim and query hashing.
 import * as NodeCrypto from "node:crypto";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -91,9 +92,13 @@ const parseStringArray = (raw: string | null | undefined): ReadonlyArray<string>
   }
 };
 
+const recallStatsTablesReady = new WeakSet<SqlClient.SqlClient>();
+const RECALL_UPSERT_CHUNK_SIZE = 2000;
+
 const ensureRecallStatsTable = Effect.fn("RecallPromotion.ensureTable")(function* (
   sql: SqlClient.SqlClient,
 ) {
+  if (recallStatsTablesReady.has(sql)) return;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_memory_recall_stats (
       bot_thread_id TEXT NOT NULL,
@@ -114,6 +119,12 @@ const ensureRecallStatsTable = Effect.fn("RecallPromotion.ensureTable")(function
     CREATE INDEX IF NOT EXISTS idx_nuko_memory_recall_stats_bot
     ON nuko_memory_recall_stats (bot_thread_id, last_recalled_at_ms DESC)
   `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS idx_nuko_memory_recall_stats_ungraduated
+    ON nuko_memory_recall_stats (last_recalled_at_ms DESC)
+    WHERE graduated_at_ms IS NULL
+  `;
+  recallStatsTablesReady.add(sql);
 });
 
 export const attachRecallPromotionStore = Effect.fn("RecallPromotion.attachStore")(function* (
@@ -281,26 +292,35 @@ export const persistRecallPromotionStats = Effect.fn("RecallPromotion.persistSta
   const sql = sqlOverride ?? attachedSql;
   if (sql === undefined || records.length === 0) return;
   yield* ensureRecallStatsTable(sql);
-  for (const rec of records) {
-    yield* sql`
-      INSERT INTO nuko_memory_recall_stats (
-        bot_thread_id, claim_hash, claim_text, engine, recall_count,
-        query_hashes_json, distinct_days_json, relevance_sum,
-        first_recalled_at_ms, last_recalled_at_ms, graduated_at_ms
-      ) VALUES (
-        ${rec.botThreadId}, ${rec.claimHash}, ${rec.claimText}, ${rec.engine}, ${rec.recallCount},
-        ${encodeRsiJson(rec.queryHashes)}, ${encodeRsiJson(rec.distinctDays)}, ${rec.relevanceSum},
-        ${rec.firstRecalledAtMs}, ${rec.lastRecalledAtMs}, ${rec.graduatedAtMs ?? null}
-      )
-      ON CONFLICT(bot_thread_id, claim_hash) DO UPDATE SET
-        claim_text = excluded.claim_text,
-        recall_count = excluded.recall_count,
-        query_hashes_json = excluded.query_hashes_json,
-        distinct_days_json = excluded.distinct_days_json,
-        relevance_sum = excluded.relevance_sum,
-        last_recalled_at_ms = excluded.last_recalled_at_ms
-    `;
+  const rows = records.map((rec) => ({
+    bot_thread_id: rec.botThreadId,
+    claim_hash: rec.claimHash,
+    claim_text: rec.claimText,
+    engine: rec.engine,
+    recall_count: rec.recallCount,
+    query_hashes_json: encodeRsiJson(rec.queryHashes),
+    distinct_days_json: encodeRsiJson(rec.distinctDays),
+    relevance_sum: rec.relevanceSum,
+    first_recalled_at_ms: rec.firstRecalledAtMs,
+    last_recalled_at_ms: rec.lastRecalledAtMs,
+    graduated_at_ms: rec.graduatedAtMs ?? null,
+  }));
+  const upsertChunk = (chunk: Arr.NonEmptyReadonlyArray<(typeof rows)[number]>) => sql`
+    INSERT INTO nuko_memory_recall_stats ${sql.insert(chunk)}
+    ON CONFLICT(bot_thread_id, claim_hash) DO UPDATE SET
+      claim_text = excluded.claim_text,
+      recall_count = excluded.recall_count,
+      query_hashes_json = excluded.query_hashes_json,
+      distinct_days_json = excluded.distinct_days_json,
+      relevance_sum = excluded.relevance_sum,
+      last_recalled_at_ms = excluded.last_recalled_at_ms
+  `;
+  const chunks = Arr.chunksOf(rows, RECALL_UPSERT_CHUNK_SIZE);
+  if (chunks.length === 1) {
+    yield* upsertChunk(chunks[0]!);
+    return;
   }
+  yield* sql.withTransaction(Effect.forEach(chunks, upsertChunk, { discard: true }));
 });
 
 /**

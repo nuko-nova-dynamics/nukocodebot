@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -100,9 +100,9 @@ describe("watch updates that arrive while a Bot works", () => {
         );
       }),
       answers(bot, "Deployed."),
-      Story.turnStarts(bot, /3 updates arrived together/),
-      answers(bot, "Read."),
       Story.turnStarts(bot, /Then the menu/),
+      answers(bot, "Menu done."),
+      Story.turnStarts(bot, /3 updates arrived together/),
     ),
   );
 

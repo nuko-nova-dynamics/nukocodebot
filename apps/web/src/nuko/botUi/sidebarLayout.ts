@@ -6,12 +6,10 @@ import {
 } from "@t3tools/client-runtime/nuko/bot-roster";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  compareNukoSidebarLayouts,
-  type EnvironmentId,
-  type NukoSidebarLayout,
-} from "@t3tools/contracts";
-import { Atom, AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { compareNukoSidebarLayouts, type NukoSidebarLayout } from "@t3tools/contracts/nuko/botChat";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg } from "gt-react";
 import { useEffect } from "react";
 
@@ -76,14 +74,15 @@ export function useNukoSidebarLayout(): {
   readonly canEdit: boolean;
 } {
   const key = useAtomValue(layoutEnvironmentsKeyAtom);
-  const editable = useAtomValue(editableAtom(key)).some(Boolean);
+  const permitted = useAtomValue(editableAtom(key));
+  const editable = permitted.some(Boolean);
   const ready = useAtomValue(readyAtom(key));
   const copies = useAtomValue(copiesAtom(key));
-  const permitted = useAtomValue(editableAtom(key));
   // A server that was away while the owner rearranged gets the newest layout when it is back. Each
   // copy a server sends is checked again, so a failed repair is retried on its next copy.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- copies the newest layout to servers that missed an edit while away
   useEffect(() => {
+    if (key === "") return;
     const layouts = copies.map((copy) => AsyncResult.getOrElse(copy, () => null));
     const newest = nukoNewestSidebarLayout(layouts);
     if (newest === null) return;

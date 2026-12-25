@@ -3,10 +3,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
-  type AttachmentCreateUploadUrlInput,
   AttachmentUploadSigningKeyError,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-} from "@t3tools/contracts";
+  type AttachmentCreateUploadUrlInput,
+} from "@t3tools/contracts/assets";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import { isSvgAttachment } from "@t3tools/shared/image";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -78,13 +78,17 @@ export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(f
     nowMs - previousSweep >= PENDING_ATTACHMENT_SWEEP_INTERVAL_MS
   ) {
     lastPendingSweepByDirectory.set(config.attachmentsDir, nowMs);
-    const swept = sweepStalePendingAttachments({
-      attachmentsDir: config.attachmentsDir,
-      nowMs,
-    });
-    if (swept.deleted > 0) {
-      yield* Effect.logInfo("Removed expired attachment uploads.", { deleted: swept.deleted });
-    }
+    // nuko: in the background, so an upload does not wait for old ones to be cleaned up.
+    yield* Effect.promise(() =>
+      sweepStalePendingAttachments({ attachmentsDir: config.attachmentsDir, nowMs }),
+    ).pipe(
+      Effect.tap(({ deleted }) =>
+        deleted > 0
+          ? Effect.logInfo("Removed expired attachment uploads.", { deleted })
+          : Effect.void,
+      ),
+      Effect.forkDetach,
+    );
   }
 
   const attachmentType = input.type ?? "image";

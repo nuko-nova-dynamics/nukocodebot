@@ -1,12 +1,6 @@
-import {
-  ChatImageAttachment,
-  CommandId,
-  EventId,
-  MessageId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ScheduledTaskId,
-} from "@t3tools/contracts";
+import { CommandId, EventId, MessageId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -504,6 +498,7 @@ describe("a report of background work", () => {
       steps: [
         waitsWhileTheThreadMoves,
         Story.emit(Provider.turnFailed(bot, { message: "Broken", class: "provider_error" })),
+        Story.advance("1 minute"),
         collects,
       ],
     },
@@ -995,6 +990,8 @@ describe("a report of background work", () => {
       "text",
       later,
       backgroundWorkReports(bot, "Check the deploy", "BUILD_DONE", "completed", "message_text"),
+      Story.call(Provider.steerTurn, { threadId: bot, text: /BUILD_DONE/ }),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
       ownerPicks("newest"),
       ends,
       Story.turnStarts(bot, /BUILD_DONE/, { model: "newest" }),

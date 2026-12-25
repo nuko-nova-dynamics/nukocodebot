@@ -3,19 +3,15 @@ import { workerLaunchClaims, ensureOpenWorkTable } from "./openWork/openWorkStor
 import * as SqlClient from "effect/sql/SqlClient";
 import { LINKED_RETRY_LIMIT_MS, nextReadRetry } from "./linkedWorkerRetry.ts";
 import * as Clock from "effect/Clock";
+import { CommandId, MessageId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBoxLaunchPending, nukoUnexpectedBoxLaunch } from "@t3tools/contracts/nuko/boxes";
 import {
-  CommandId,
-  MessageId,
-  EnvironmentId,
-  nukoIsBoxLaunchPending,
-  nukoUnexpectedBoxLaunch,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
-  type ProviderInstanceId,
-  ThreadId,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Tool from "effect/ai/Tool";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -34,6 +30,8 @@ import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import type { PeerForwarding } from "../peer/PeerForwarding.ts";
 import type { PeerLinks } from "../peer/PeerLinks.ts";
+import type { HandedJob } from "./constitution/handedOrder.ts";
+import { handedJobOf } from "./constitution/propagate.ts";
 import type { OpenWork } from "./openWork/OpenWorkService.ts";
 
 const Launch = ProjectToolkit.tools.t3_thread_launch;
@@ -107,6 +105,7 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
     readonly title: string;
     readonly scope: McpInvocationScope;
     readonly kind: "assignment" | "followUp";
+    readonly job: HandedJob;
   }) =>
     openWork === undefined
       ? Effect.void
@@ -122,6 +121,7 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
               title: input.title,
               machine,
               kind: input.kind,
+              job: input.job,
               // A recovered launch has no caller left to attest its run.
               callerRun: input.scope.nukoCallerRun ?? null,
             }),
@@ -290,6 +290,7 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
       title: pending.params.title,
       scope,
       kind: "assignment",
+      job: handedJobOf(pending.params),
     });
     yield* bots
       .addWatch(pending.botThreadId, {
@@ -426,6 +427,7 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
         scope,
         // Opens nothing for a thread the Bot never launched.
         kind: "followUp",
+        job: handedJobOf(params as OrchestratorMcpThreadSendInput),
       });
       yield* bots
         .addWatch(botThreadId, { environmentId, threadId, runId, reason: "launched" }, "asked")

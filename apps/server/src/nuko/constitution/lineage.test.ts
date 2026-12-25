@@ -1,7 +1,8 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Generates random test HMAC keys.
 import * as NodeCrypto from "node:crypto";
 
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -698,6 +699,27 @@ describe("Nuko constitution authority and lineage", () => {
       expect(sent.taskGrant.grantedBy).toBe("julio");
       const read = verifyPeerTaskGrantHeader(encoded, { bearerToken: "token", binding });
       expect(read?.grantedBy).toBe("owner");
+    });
+
+    it("sends a hold found in quoted words to a linked worker, but never an order", () => {
+      const binding = {
+        senderEnvironmentId: EnvironmentId.make("env-a"),
+        senderThreadId: botId,
+        tool: "t3_thread_send" as const,
+        clientRequestId: "req",
+        issuedAtMs: 1_000,
+      };
+      const sent = (mergeWithheld: boolean) =>
+        verifyPeerTaskGrantHeader(
+          signPeerTaskGrantHeader(
+            { ...payload.taskGrant!, mergeWithheld, wordsSinceMs: 500 },
+            binding,
+            "token",
+          ),
+          { bearerToken: "token", binding },
+        );
+      expect(sent(true)?.mergeWithheld).toBe(true);
+      expect(sent(false)).toBeUndefined();
     });
   });
 

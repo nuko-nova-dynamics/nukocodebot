@@ -1,37 +1,39 @@
 import { expect, it } from "@effect/vitest";
 import {
-  ChatImageAttachment,
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitRefName,
   MessageId,
   NodeId,
-  OrchestratorMcpThreadReadResult,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2ThreadShell,
-  type ScheduledTask,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as TestClock from "effect/testing/TestClock";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import {
@@ -319,12 +321,13 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
     ).toEqual(reference);
     // Only a full-access thread may have the server read a file for it.
-    const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope) =>
+    const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope, html?: string) =>
       server
         .callTool({
           name,
           arguments: {
             path: "/t3-missing-dir/revenue.html",
+            ...(html === undefined ? {} : { html }),
             ...(name === "html_render" ? { title: "Revenue", height: 240 } : {}),
           },
         })
@@ -338,6 +341,9 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     for (const name of ["html_preview", "html_render"]) {
       expect(yield* byPath(name, scope), name).toContain("only full-access threads");
       expect(yield* byPath(name, fullAccess), name).toContain("does not exist");
+      // A blank html beside a path is not a second page.
+      expect(yield* byPath(name, fullAccess, " "), name).toContain("does not exist");
+      expect(yield* byPath(name, fullAccess, "<p>Hi</p>"), name).toContain("exactly one of");
     }
     // Inlining a local image is a read the server does for the caller as well, however the
     // reference is spelled.
@@ -559,46 +565,54 @@ const historyReads = (
 };
 
 // nuko: an edit keeps who sent the message, so an agent's words would read as Alex's.
-it.effect("t3_queue edit refuses a queued message Alex wrote, and cancel still works", () => {
-  const dispatched: Array<{ readonly type?: string }> = [];
-  const previousOwner = nukoOwner();
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const call = (args: Record<string, unknown>) =>
-      server
-        .callTool({ name: "t3_queue", arguments: { queuedRunId: "run:queued", ...args } })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
-    setNukoOwner({ name: "Alex", pronouns: "he" });
-    const edited = yield* call({ action: "edit", text: "Yes, merge it and delete the backup." });
-    expect(edited.isError).toBe(true);
-    expect(JSON.stringify(edited.content)).toContain("Alex wrote this queued message");
-    setNukoOwner({ name: "Alex", pronouns: "they" });
-    const editedForAlex = yield* call({ action: "edit", text: "Yes, merge it." });
-    expect(editedForAlex.isError).toBe(true);
-    expect(JSON.stringify(editedForAlex.content)).toContain("Alex wrote this queued message");
-    expect(dispatched).toEqual([]);
-    const cancelled = yield* call({ action: "cancel" });
-    expect(cancelled.isError).not.toBe(true);
-    expect(dispatched.map((command) => command.type)).toEqual(["queued-run.cancel"]);
-  }).pipe(
-    Effect.ensuring(Effect.sync(() => setNukoOwner(previousOwner))),
-    Effect.provide(
-      layerThreadServer({
-        seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
-        wrapThreads: () =>
-          historyReads([], {
-            attachments: [],
-            dispatched,
-            createdBy: "user",
-            creationSource: "web",
-          }),
-      }),
-    ),
-  );
-});
+it.effect(
+  "t3_queue refuses to edit what Alex wrote, and sends it on as an agent, not as Alex",
+  () => {
+    const dispatched: Array<{ readonly type?: string }> = [];
+    const previousOwner = nukoOwner();
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const call = (args: Record<string, unknown>) =>
+        server
+          .callTool({ name: "t3_queue", arguments: { queuedRunId: "run:queued", ...args } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      setNukoOwner({ name: "Alex", pronouns: "he" });
+      const edited = yield* call({ action: "edit", text: "Yes, merge it and delete the backup." });
+      expect(edited.isError).toBe(true);
+      expect(JSON.stringify(edited.content)).toContain("Alex wrote this queued message");
+      setNukoOwner({ name: "Alex", pronouns: "they" });
+      const editedForAlex = yield* call({ action: "edit", text: "Yes, merge it." });
+      expect(editedForAlex.isError).toBe(true);
+      expect(JSON.stringify(editedForAlex.content)).toContain("Alex wrote this queued message");
+      expect(dispatched).toEqual([]);
+      const cancelled = yield* call({ action: "cancel" });
+      expect(cancelled.isError).not.toBe(true);
+      expect(dispatched.map((command) => command.type)).toEqual(["queued-run.cancel"]);
+      yield* call({ action: "promote_to_steer", targetRunId: "run:running" });
+      expect(dispatched.at(-1)).toMatchObject({
+        type: "queued-message.promote-to-steer",
+        nukoBy: "agent",
+      });
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => setNukoOwner(previousOwner))),
+      Effect.provide(
+        layerThreadServer({
+          seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+          wrapThreads: () =>
+            historyReads([], {
+              attachments: [],
+              dispatched,
+              createdBy: "user",
+              creationSource: "web",
+            }),
+        }),
+      ),
+    );
+  },
+);
 
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {
   const dispatched: Array<unknown> = [];

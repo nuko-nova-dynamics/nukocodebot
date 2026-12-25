@@ -1,16 +1,16 @@
 import {
-  DEFAULT_SERVER_SETTINGS,
   MessageId,
   NodeId,
   ProjectId,
-  type NukoChainConfig,
-  type NukoProviderHealth,
-  type OrchestrationV2Run,
-  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { NukoChainConfig } from "@t3tools/contracts/nuko";
+import type { NukoProviderHealth } from "@t3tools/contracts/nuko/backupModel";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -191,5 +191,32 @@ describe("deriveNukoBackupNotice", () => {
         providers: signedOut,
       }),
     ).toEqual({ kind: "onBackup", backup: codex, main: claude, reason: "signed_out" });
+  });
+
+  it("short-circuits non-Bot threads before mapping providers", () => {
+    let mapCalls = 0;
+    const trackedProviders = new Proxy(signedOut, {
+      get(target, prop, receiver) {
+        if (prop === "map") {
+          mapCalls += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(
+      deriveNukoBackupNotice({
+        thread: {
+          botConfig: null,
+          lineage: { parentThreadId: null },
+          modelSelection: claude,
+          projectId: ProjectId.make("project:acme"),
+        },
+        runs: [run("failed")],
+        turnItems: [failureItem("provider_error")],
+        providers: trackedProviders,
+        settings: DEFAULT_SERVER_SETTINGS,
+      }),
+    ).toBeNull();
+    expect(mapCalls).toBe(0);
   });
 });

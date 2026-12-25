@@ -1,13 +1,15 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -219,6 +221,32 @@ it.effect("delivers failed jobs per cycle/kind and still honors legacy markers",
     expect(sent[3]?.text).toContain(
       "Nuko catch-up kept ownership of Bot paths changed by upstream.",
     );
+  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
+);
+
+it.effect("tells the chief once per commit which GitHub jobs failed on a published catch-up", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-github-checks-" });
+    yield* fs.writeFileString(path.join(queue, `sent-${night}`), "");
+    const texts: string[] = [];
+    const send = (input: ThreadManagementService.ThreadManagementSendInput) =>
+      Effect.sync(() => {
+        texts.push(input.text);
+      });
+    const red = { kind: "github-checks", reason: "Check, Test Web 2" } as const;
+    const first = { ...red, commit: "a".repeat(40) };
+    const files = [
+      yield* writeFailure(queue, 1, first),
+      yield* writeFailure(queue, 2, first),
+      yield* writeFailure(queue, 3, { ...red, commit: "b".repeat(40) }),
+      yield* writeFailure(queue, 4, { kind: "update", night: "2026-11-30" }),
+    ];
+    yield* deliverMaintenanceFailures(queue, files, chief, send, new Map());
+    expect(texts).toHaveLength(3);
+    expect(texts[0]).toContain(`Failed: Check, Test Web 2. Commit ${"a".repeat(40)}.`);
+    expect(texts[1]).toContain(`failed on published catch-up ${"b".repeat(10)}.`);
   }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
 );
 

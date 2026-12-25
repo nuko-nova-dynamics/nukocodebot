@@ -1,17 +1,17 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
-  type AuthMcpClientAccess,
   CommandId,
   EnvironmentId,
   MessageId,
-  NukoLinkedBot,
-  type OrchestrationV2LinkedSender,
-  OrchestratorMcpFailure,
-  ProviderInteractionMode,
-  RuntimeMode,
   ThreadId,
   TrimmedNonEmptyString,
-  nukoAgentText,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { NukoLinkedBot } from "@t3tools/contracts/bots";
+import { nukoAgentText } from "@t3tools/contracts/nuko/botTurnNote";
+import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -24,7 +24,8 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import type * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -42,11 +43,15 @@ import { nukoTellRelayLost } from "./undeliveredAnswer.ts";
 import { NUKO_RELAYED } from "./usageLimitSend.ts";
 
 /** Stale roster entries and undelivered queued sends expire after 24 hours. */
-const BOT_RELAY_TTL_MS = 24 * 60 * 60_000;
+export const BOT_RELAY_TTL_MS = 24 * 60 * 60_000;
 /** Per-RPC cap so a stalled peer never blocks relay sync for other peers or worker watches. */
 const RELAY_CALL_TIMEOUT = "15 seconds";
 /** Keep pulling briefly after a watch ends so a worker's final t3_bot_message is still collected. */
-const BOT_RELAY_WATCH_GRACE_MS = 60_000;
+export const BOT_RELAY_WATCH_GRACE_MS = 60_000;
+export const BOT_RELAY_ROSTER_CACHE_TTL_MS = 60_000;
+export const BOT_RELAY_DRAIN_POLL_INITIAL_MS = 30_000;
+export const BOT_RELAY_DRAIN_POLL_MAX_MS = 5 * 60_000;
+const PEER_STATE_REFRESH_MS = 60 * 60_000;
 const MAX_ROSTER_BOTS_PER_PEER = 200;
 const MAX_AUTHORIZED_WORKERS_PER_PEER = 500;
 const MAX_PENDING_OUTBOX_PER_PEER = 200;
@@ -160,6 +165,43 @@ export const NukoPeerBotRelay = Tool.make("t3_peer_bot_relay", {
 const initLock = Semaphore.makeUnsafe(1);
 const initializedDbs = new WeakSet<SqlClient.SqlClient>();
 
+interface PeerWriteCacheEntry {
+  rosterSig?: string;
+  rosterWrittenAtMs?: number;
+  workersSig?: string;
+  workersWrittenAtMs?: number;
+}
+const peerWriteCaches = new WeakMap<SqlClient.SqlClient, Map<string, PeerWriteCacheEntry>>();
+
+const getPeerWriteCache = (sql: SqlClient.SqlClient) => {
+  let cache = peerWriteCaches.get(sql);
+  if (cache === undefined) {
+    cache = new Map<string, PeerWriteCacheEntry>();
+    peerWriteCaches.set(sql, cache);
+  }
+  return cache;
+};
+
+const clearPeerWriteCacheSession = (sql: SqlClient.SqlClient, sessionId: string) => {
+  const cache = peerWriteCaches.get(sql);
+  if (cache === undefined) return;
+  const suffix = `\0${sessionId}`;
+  for (const key of cache.keys()) {
+    if (key.endsWith(suffix)) cache.delete(key);
+  }
+};
+
+const rosterSignature = (bots: ReadonlyArray<RelayBotEntry>, machineLabel = ""): string =>
+  JSON.stringify([
+    machineLabel,
+    ...bots
+      .map((bot) => [bot.threadId, bot.name, bot.runtimeMode, bot.interactionMode] as const)
+      .toSorted((left, right) => left[0].localeCompare(right[0])),
+  ]);
+
+const workersSignature = (workers: Iterable<ThreadId>): string =>
+  JSON.stringify([...new Set(workers)].toSorted());
+
 const ensureBotRelayTables = (sql: SqlClient.SqlClient) =>
   initializedDbs.has(sql)
     ? Effect.void
@@ -178,6 +220,10 @@ const ensureBotRelayTables = (sql: SqlClient.SqlClient) =>
               updated_at INTEGER NOT NULL,
               PRIMARY KEY (peer_environment_id, session_id, bot_thread_id)
             )
+          `;
+          yield* sql`
+            CREATE INDEX IF NOT EXISTS idx_nuko_peer_bot_roster_session_updated
+            ON nuko_peer_bot_roster (session_id, updated_at)
           `;
           yield* sql`
             CREATE TABLE IF NOT EXISTS nuko_peer_bot_outbox (
@@ -214,6 +260,10 @@ const ensureBotRelayTables = (sql: SqlClient.SqlClient) =>
               updated_at INTEGER NOT NULL,
               PRIMARY KEY (peer_environment_id, session_id, worker_thread_id)
             )
+          `;
+          yield* sql`
+            CREATE INDEX IF NOT EXISTS idx_nuko_peer_bot_authorized_workers_session_worker
+            ON nuko_peer_bot_authorized_workers (session_id, worker_thread_id, updated_at)
           `;
           yield* sql`
             CREATE TABLE IF NOT EXISTS nuko_bot_relay_drain (
@@ -306,14 +356,18 @@ const isSessionActiveOrUnchecked = Effect.fn("Nuko.isRelaySessionActive")(functi
 });
 
 const purgeSessionRelayState = (sql: SqlClient.SqlClient, sessionId: string) =>
-  Effect.all(
-    [
-      sql`DELETE FROM nuko_peer_bot_roster WHERE session_id = ${sessionId}`.pipe(Effect.ignore),
-      sql`DELETE FROM nuko_peer_bot_authorized_workers WHERE session_id = ${sessionId}`.pipe(
-        Effect.ignore,
+  Effect.sync(() => clearPeerWriteCacheSession(sql, sessionId)).pipe(
+    Effect.andThen(
+      Effect.all(
+        [
+          sql`DELETE FROM nuko_peer_bot_roster WHERE session_id = ${sessionId}`.pipe(Effect.ignore),
+          sql`DELETE FROM nuko_peer_bot_authorized_workers WHERE session_id = ${sessionId}`.pipe(
+            Effect.ignore,
+          ),
+        ],
+        { discard: true },
       ),
-    ],
-    { discard: true },
+    ),
   );
 
 const relayNoticeId = (
@@ -350,7 +404,7 @@ export const nukoTellLostRelays = Effect.fn("Nuko.tellLostRelays")(function* (
     LEFT JOIN auth_sessions AS link ON link.session_id = waiting.session_id
     WHERE waiting.created_at < ${cutoff} OR link.session_id IS NULL
       OR link.revoked_at IS NOT NULL OR unixepoch(link.expires_at, 'subsec') * 1000 <= ${now}
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   for (const row of lost) {
     const told = yield* nukoTellRelayLost(threads, {
       id: yield* relayNoticeId(row.peer_environment_id, row.session_id, row),
@@ -707,86 +761,143 @@ export const nukoPeerBotRelayAction = Effect.fn("Nuko.peerBotRelay")(function* (
     }
   }
   const deleteIds = [...new Set([...ackIds, ...recordedRejectionIds])];
+  const dedupedBots: Array<RelayBotEntry> = [];
+  const seenBots = new Set<string>();
+  for (const bot of bots) {
+    if (seenBots.has(bot.threadId)) continue;
+    const cleanName = sanitizeSingleLine(bot.name);
+    if (cleanName === "") continue;
+    seenBots.add(bot.threadId);
+    dedupedBots.push({
+      threadId: bot.threadId,
+      name: cleanName as RelayBotEntry["name"],
+      runtimeMode: bot.runtimeMode,
+      interactionMode: bot.interactionMode,
+    });
+  }
+  const dedupedWorkers =
+    input.authorizedWorkers === undefined
+      ? undefined
+      : [...new Set(input.authorizedWorkers.slice(0, MAX_AUTHORIZED_WORKERS_PER_PEER))];
 
-  const rows = yield* sql
-    .withTransaction(
-      Effect.gen(function* () {
-        if (deleteIds.length > 0) {
-          yield* sql`
-            DELETE FROM nuko_peer_bot_outbox
-            WHERE peer_environment_id = ${peerEnvironmentId}
-              AND session_id = ${sessionId}
-              AND id IN ${sql.in(deleteIds)}
-          `;
-        }
-        yield* sql`
-          DELETE FROM nuko_peer_bot_roster
-          WHERE peer_environment_id = ${peerEnvironmentId}
-            AND session_id = ${sessionId}
-        `;
-        const seen = new Set<string>();
-        for (const bot of bots) {
-          if (seen.has(bot.threadId)) continue;
-          const cleanName = sanitizeSingleLine(bot.name);
-          if (cleanName === "") continue;
-          seen.add(bot.threadId);
-          yield* sql`
-            INSERT INTO nuko_peer_bot_roster (
-              peer_environment_id, session_id, bot_thread_id, machine_label,
-              bot_name, bot_runtime_mode, bot_interaction_mode, updated_at
-            ) VALUES (
-              ${peerEnvironmentId}, ${sessionId}, ${bot.threadId}, ${machineLabel},
-              ${cleanName}, ${bot.runtimeMode}, ${bot.interactionMode}, ${now}
-            )
-          `;
-        }
-        if (input.authorizedWorkers !== undefined) {
-          yield* sql`
-            DELETE FROM nuko_peer_bot_authorized_workers
-            WHERE peer_environment_id = ${peerEnvironmentId}
-              AND session_id = ${sessionId}
-          `;
-          const seenWorkers = new Set<string>();
-          for (const workerId of input.authorizedWorkers.slice(
-            0,
-            MAX_AUTHORIZED_WORKERS_PER_PEER,
-          )) {
-            if (seenWorkers.has(workerId)) continue;
-            seenWorkers.add(workerId);
-            yield* sql`
-              INSERT INTO nuko_peer_bot_authorized_workers (
-                peer_environment_id, session_id, worker_thread_id, updated_at
-              ) VALUES (
-                ${peerEnvironmentId}, ${sessionId}, ${workerId}, ${now}
-              )
-            `;
-          }
-        }
-        if (input.addAuthorizedWorker !== undefined) {
-          yield* sql`
-            INSERT INTO nuko_peer_bot_authorized_workers (
-              peer_environment_id, session_id, worker_thread_id, updated_at
-            ) VALUES (
-              ${peerEnvironmentId}, ${sessionId}, ${input.addAuthorizedWorker}, ${now}
-            )
-            ON CONFLICT(peer_environment_id, session_id, worker_thread_id)
-            DO UPDATE SET updated_at = excluded.updated_at
-          `;
-        }
-        return yield* sql<OutboxRow>`
-          SELECT
-            id, bot_thread_id, bot_name, sender_thread_id, sender_title,
-            sender_runtime_mode, sender_interaction_mode,
-            sender_bot_json, message, mode, created_at
-          FROM nuko_peer_bot_outbox
-          WHERE peer_environment_id = ${peerEnvironmentId}
-            AND session_id = ${sessionId} AND created_at >= ${cutoff}
-          ORDER BY created_at ASC, rowid ASC
-          LIMIT ${MAX_PULL_BATCH}
-        `;
-      }),
-    )
-    .pipe(Effect.mapError(storageFailure));
+  const writeCache = getPeerWriteCache(sql);
+  const cacheKey = `${peerEnvironmentId}\0${sessionId}`;
+  const cached = writeCache.get(cacheKey);
+  const nextRosterSig = rosterSignature(dedupedBots, machineLabel);
+  const nextWorkersSig =
+    dedupedWorkers === undefined ? undefined : workersSignature(dedupedWorkers);
+  const needsRosterWrite =
+    cached === undefined ||
+    cached.rosterSig !== nextRosterSig ||
+    cached.rosterWrittenAtMs === undefined ||
+    now < cached.rosterWrittenAtMs ||
+    now - cached.rosterWrittenAtMs >= PEER_STATE_REFRESH_MS;
+  const needsWorkersWrite =
+    dedupedWorkers !== undefined &&
+    (cached === undefined ||
+      cached.workersSig !== nextWorkersSig ||
+      cached.workersWrittenAtMs === undefined ||
+      now < cached.workersWrittenAtMs ||
+      now - cached.workersWrittenAtMs >= PEER_STATE_REFRESH_MS);
+
+  const selectOutbox = () =>
+    sql<OutboxRow>`
+      SELECT
+        id, bot_thread_id, bot_name, sender_thread_id, sender_title,
+        sender_runtime_mode, sender_interaction_mode,
+        sender_bot_json, message, mode, created_at
+      FROM nuko_peer_bot_outbox
+      WHERE peer_environment_id = ${peerEnvironmentId}
+        AND session_id = ${sessionId} AND created_at >= ${cutoff}
+      ORDER BY created_at ASC, rowid ASC
+      LIMIT ${MAX_PULL_BATCH}
+    `;
+
+  const needsWrite =
+    deleteIds.length > 0 ||
+    needsRosterWrite ||
+    needsWorkersWrite ||
+    input.addAuthorizedWorker !== undefined;
+
+  const rows = yield* (
+    !needsWrite
+      ? selectOutbox()
+      : sql.withTransaction(
+          Effect.gen(function* () {
+            if (deleteIds.length > 0) {
+              yield* sql`
+                DELETE FROM nuko_peer_bot_outbox
+                WHERE peer_environment_id = ${peerEnvironmentId}
+                  AND session_id = ${sessionId}
+                  AND id IN ${sql.in(deleteIds)}
+              `;
+            }
+            if (needsRosterWrite) {
+              yield* sql`
+                DELETE FROM nuko_peer_bot_roster
+                WHERE peer_environment_id = ${peerEnvironmentId}
+                  AND session_id = ${sessionId}
+              `;
+              for (const bot of dedupedBots) {
+                yield* sql`
+                  INSERT INTO nuko_peer_bot_roster (
+                    peer_environment_id, session_id, bot_thread_id, machine_label,
+                    bot_name, bot_runtime_mode, bot_interaction_mode, updated_at
+                  ) VALUES (
+                    ${peerEnvironmentId}, ${sessionId}, ${bot.threadId}, ${machineLabel},
+                    ${bot.name}, ${bot.runtimeMode}, ${bot.interactionMode}, ${now}
+                  )
+                `;
+              }
+            }
+            if (needsWorkersWrite && dedupedWorkers !== undefined) {
+              yield* sql`
+                DELETE FROM nuko_peer_bot_authorized_workers
+                WHERE peer_environment_id = ${peerEnvironmentId}
+                  AND session_id = ${sessionId}
+              `;
+              for (const workerId of dedupedWorkers) {
+                yield* sql`
+                  INSERT INTO nuko_peer_bot_authorized_workers (
+                    peer_environment_id, session_id, worker_thread_id, updated_at
+                  ) VALUES (
+                    ${peerEnvironmentId}, ${sessionId}, ${workerId}, ${now}
+                  )
+                `;
+              }
+            }
+            if (input.addAuthorizedWorker !== undefined) {
+              yield* sql`
+                INSERT INTO nuko_peer_bot_authorized_workers (
+                  peer_environment_id, session_id, worker_thread_id, updated_at
+                ) VALUES (
+                  ${peerEnvironmentId}, ${sessionId}, ${input.addAuthorizedWorker}, ${now}
+                )
+                ON CONFLICT(peer_environment_id, session_id, worker_thread_id)
+                DO UPDATE SET updated_at = excluded.updated_at
+              `;
+            }
+            return yield* selectOutbox();
+          }),
+        )
+  ).pipe(Effect.mapError(storageFailure));
+
+  if (needsWrite) {
+    const nextEntry: PeerWriteCacheEntry = { ...cached };
+    if (needsRosterWrite) {
+      nextEntry.rosterSig = nextRosterSig;
+      nextEntry.rosterWrittenAtMs = now;
+    }
+    if (needsWorkersWrite && nextWorkersSig !== undefined) {
+      nextEntry.workersSig = nextWorkersSig;
+      nextEntry.workersWrittenAtMs = now;
+    }
+    if (input.addAuthorizedWorker !== undefined) {
+      delete nextEntry.workersSig;
+      delete nextEntry.workersWrittenAtMs;
+    }
+    writeCache.set(cacheKey, nextEntry);
+  }
 
   const pending: Array<RelayOutboxItem> = [];
   for (const row of rows) {
@@ -983,48 +1094,253 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
   const unsupportedUntil = new Map<EnvironmentId, number>();
   const pendingAcks = new Map<EnvironmentId, Set<string>>();
   const pendingRejections = new Map<EnvironmentId, Map<string, RelayRejectionCode>>();
+
+  interface DrainRowState {
+    readonly env: EnvironmentId;
+    readonly threadId: ThreadId;
+    active: boolean;
+    lastSeenMs: number;
+  }
+  interface PeerSyncState {
+    lastRosterSig?: string;
+    lastWorkersSig?: string;
+    lastAttemptAtMs: number;
+    nextSyncAtMs: number;
+    backoffMs: number;
+  }
+
+  let rosterCache:
+    | {
+        readonly entries: ReadonlyArray<RelayBotEntry>;
+        readonly botIds: ReadonlySet<ThreadId>;
+        readonly loadedAtMs: number;
+      }
+    | undefined;
+  let rosterGeneration = 0;
+  let rosterLoadsInFlight = 0;
+  let drainRows: Map<string, DrainRowState> | undefined;
+  let hasRecordedWatches = false;
+  const peerSyncState = new Map<EnvironmentId, PeerSyncState>();
   // In-memory fallback when no SqlClient is provided (unit tests).
   const watchedUntil = new Map<
     string,
-    { readonly env: EnvironmentId; readonly threadId: ThreadId; readonly until: number }
+    {
+      readonly env: EnvironmentId;
+      readonly threadId: ThreadId;
+      active: boolean;
+      lastSeenMs: number;
+      until: number;
+    }
   >();
 
+  const drainKey = (env: EnvironmentId, threadId: ThreadId) => `${env}\0${threadId}`;
+
+  const resetPeerBackoff = (peerEnvironmentId: EnvironmentId) => {
+    const state = peerSyncState.get(peerEnvironmentId);
+    if (state !== undefined) {
+      state.nextSyncAtMs = 0;
+      state.backoffMs = 0;
+    }
+  };
+
+  const buildByEnv = (
+    rows: Iterable<{ readonly env: EnvironmentId; readonly threadId: ThreadId }>,
+  ) => {
+    const byEnv = new Map<EnvironmentId, Set<ThreadId>>();
+    for (const row of rows) {
+      const set = byEnv.get(row.env) ?? new Set<ThreadId>();
+      set.add(row.threadId);
+      byEnv.set(row.env, set);
+    }
+    return byEnv;
+  };
+
+  const peerDrainInfo = (peerEnvironmentId: EnvironmentId) => {
+    if (!hasRecordedWatches) {
+      return {
+        drainingOnly: false,
+        hasDraining: false,
+        oldestDrainingLastSeenMs: undefined as number | undefined,
+      };
+    }
+    const source:
+      | Iterable<{
+          readonly env: EnvironmentId;
+          readonly active: boolean;
+          readonly lastSeenMs: number;
+        }>
+      | undefined = deps.sql !== undefined ? drainRows?.values() : watchedUntil.values();
+    if (source === undefined) {
+      return {
+        drainingOnly: false,
+        hasDraining: true,
+        oldestDrainingLastSeenMs: undefined as number | undefined,
+      };
+    }
+    let activeCount = 0;
+    let drainingCount = 0;
+    let oldestDrainingLastSeenMs: number | undefined;
+    for (const row of source) {
+      if (row.env !== peerEnvironmentId) continue;
+      if (row.active) {
+        activeCount++;
+      } else {
+        drainingCount++;
+        oldestDrainingLastSeenMs =
+          oldestDrainingLastSeenMs === undefined
+            ? row.lastSeenMs
+            : Math.min(oldestDrainingLastSeenMs, row.lastSeenMs);
+      }
+    }
+    return {
+      drainingOnly: activeCount === 0 && drainingCount > 0,
+      hasDraining: drainingCount > 0,
+      oldestDrainingLastSeenMs,
+    };
+  };
+
+  const invalidateRoster = () => {
+    rosterGeneration++;
+    rosterCache = undefined;
+  };
+
+  const noteBotLifecycle = (threadId: ThreadId, botEnabled: boolean) => {
+    if (botEnabled || rosterLoadsInFlight > 0 || (rosterCache?.botIds.has(threadId) ?? false)) {
+      invalidateRoster();
+    }
+  };
+
   const loadRoster = Effect.fn("Nuko.loadBotRelayRoster")(function* () {
-    const listed = yield* deps.bots.otherBots(NO_THREAD_ID);
-    const entries = yield* Effect.forEach(
-      listed,
-      (bot) =>
-        deps.threads.getThreadShell(bot.threadId).pipe(
-          Effect.orElseSucceed(() => null),
-          Effect.map((shell): RelayBotEntry | undefined =>
-            shell === null || shell.deletedAt !== null
-              ? undefined
-              : {
-                  threadId: bot.threadId,
-                  name: bot.name,
-                  runtimeMode: shell.runtimeMode,
-                  interactionMode: shell.interactionMode,
-                },
+    const now = yield* Clock.currentTimeMillis;
+    if (
+      rosterCache !== undefined &&
+      now >= rosterCache.loadedAtMs &&
+      now - rosterCache.loadedAtMs < BOT_RELAY_ROSTER_CACHE_TTL_MS
+    ) {
+      return rosterCache.entries;
+    }
+    const generation = rosterGeneration;
+    let incomplete = false;
+    rosterLoadsInFlight++;
+    return yield* Effect.gen(function* () {
+      const listed = yield* deps.bots.otherBots(NO_THREAD_ID);
+      const entries = yield* Effect.forEach(
+        listed,
+        (bot) =>
+          deps.threads.getThreadShell(bot.threadId).pipe(
+            Effect.catch(() => {
+              incomplete = true;
+              return Effect.succeed(null);
+            }),
+            Effect.map((shell): RelayBotEntry | undefined =>
+              shell === null || shell.deletedAt !== null
+                ? undefined
+                : {
+                    threadId: bot.threadId,
+                    name: bot.name,
+                    runtimeMode: shell.runtimeMode,
+                    interactionMode: shell.interactionMode,
+                  },
+            ),
           ),
-        ),
-      { concurrency: 8 },
+        { concurrency: 8 },
+      );
+      const resolved = entries.filter((entry): entry is RelayBotEntry => entry !== undefined);
+      if (!incomplete && generation === rosterGeneration) {
+        rosterCache = {
+          entries: resolved,
+          botIds: new Set(listed.map((bot) => bot.threadId)),
+          loadedAtMs: now,
+        };
+      }
+      return resolved;
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          rosterLoadsInFlight--;
+        }),
+      ),
     );
-    return entries.filter((entry): entry is RelayBotEntry => entry !== undefined);
   });
+
+  const ensureDrainLoaded = (sql: SqlClient.SqlClient) =>
+    drainRows !== undefined
+      ? Effect.succeed(drainRows)
+      : Effect.gen(function* () {
+          yield* ensureBotRelayTables(sql).pipe(Effect.ignore);
+          const loaded = yield* sql<{
+            readonly peer_environment_id: string;
+            readonly worker_thread_id: string;
+            readonly active: number;
+            readonly last_seen_ms: number;
+          }>`
+            SELECT peer_environment_id, worker_thread_id, active, last_seen_ms
+            FROM nuko_bot_relay_drain
+          `.pipe(NodeSqliteClient.readOnly, Effect.option);
+          if (Option.isNone(loaded)) return undefined;
+          const map = new Map<string, DrainRowState>();
+          for (const row of loaded.value) {
+            const env = EnvironmentId.make(row.peer_environment_id);
+            const threadId = ThreadId.make(row.worker_thread_id);
+            map.set(drainKey(env, threadId), {
+              env,
+              threadId,
+              active: row.active !== 0,
+              lastSeenMs: row.last_seen_ms,
+            });
+          }
+          drainRows = map;
+          return map;
+        });
 
   const recordWatched = Effect.fn("Nuko.recordBotRelayWatches")(function* (
     active: ReadonlyArray<readonly [EnvironmentId, ThreadId]>,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const expiryCutoff = now - BOT_RELAY_TTL_MS;
+    hasRecordedWatches = true;
+    const nextActive = new Map<string, readonly [EnvironmentId, ThreadId]>();
+    for (const [env, threadId] of active) {
+      nextActive.set(drainKey(env, threadId), [env, threadId]);
+    }
     if (deps.sql !== undefined) {
       const sql = deps.sql;
-      yield* ensureBotRelayTables(sql).pipe(Effect.ignore);
-      yield* sql
+      const rows = yield* ensureDrainLoaded(sql);
+      if (rows === undefined) {
+        return new Map<EnvironmentId, Set<ThreadId>>();
+      }
+      const addedOrReactivated: Array<readonly [EnvironmentId, ThreadId]> = [];
+      for (const [key, pair] of nextActive) {
+        const existing = rows.get(key);
+        if (existing === undefined || !existing.active) {
+          addedOrReactivated.push(pair);
+        }
+      }
+      const deactivated: Array<DrainRowState> = [];
+      let hasExpiredDraining = false;
+      for (const [key, existing] of rows) {
+        if (existing.active && !nextActive.has(key)) {
+          deactivated.push(existing);
+        } else if (!existing.active && existing.lastSeenMs < expiryCutoff) {
+          hasExpiredDraining = true;
+        }
+      }
+      if (addedOrReactivated.length === 0 && deactivated.length === 0 && !hasExpiredDraining) {
+        return buildByEnv(rows.values());
+      }
+
+      const saved = yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            yield* sql`UPDATE nuko_bot_relay_drain SET active = 0`;
-            for (const [env, threadId] of active) {
+            for (const row of deactivated) {
+              yield* sql`
+                UPDATE nuko_bot_relay_drain
+                SET active = 0, last_seen_ms = ${now}
+                WHERE peer_environment_id = ${row.env}
+                  AND worker_thread_id = ${row.threadId}
+              `;
+            }
+            for (const [env, threadId] of addedOrReactivated) {
               yield* sql`
                 INSERT INTO nuko_bot_relay_drain (peer_environment_id, worker_thread_id, active, last_seen_ms)
                 VALUES (${env}, ${threadId}, 1, ${now})
@@ -1032,36 +1348,58 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
                 DO UPDATE SET active = 1, last_seen_ms = excluded.last_seen_ms
               `;
             }
-            yield* sql`
-              DELETE FROM nuko_bot_relay_drain
-              WHERE active = 0 AND last_seen_ms < ${expiryCutoff}
-            `;
+            if (hasExpiredDraining) {
+              yield* sql`
+                DELETE FROM nuko_bot_relay_drain
+                WHERE active = 0 AND last_seen_ms < ${expiryCutoff}
+              `;
+            }
           }),
         )
-        .pipe(Effect.ignore);
-      const rows = yield* sql<{
-        readonly peer_environment_id: string;
-        readonly worker_thread_id: string;
-      }>`
-        SELECT peer_environment_id, worker_thread_id
-        FROM nuko_bot_relay_drain
-      `.pipe(Effect.orElseSucceed(() => []));
-      const byEnv = new Map<EnvironmentId, Set<ThreadId>>();
-      for (const row of rows) {
-        const env = EnvironmentId.make(row.peer_environment_id);
-        const set = byEnv.get(env) ?? new Set<ThreadId>();
-        set.add(ThreadId.make(row.worker_thread_id));
-        byEnv.set(env, set);
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+      if (!saved) {
+        drainRows = undefined;
+        return new Map<EnvironmentId, Set<ThreadId>>();
       }
-      return byEnv;
+      for (const row of deactivated) {
+        row.active = false;
+        row.lastSeenMs = now;
+      }
+      for (const [env, threadId] of addedOrReactivated) {
+        rows.set(drainKey(env, threadId), { env, threadId, active: true, lastSeenMs: now });
+        resetPeerBackoff(env);
+      }
+      if (hasExpiredDraining) {
+        for (const [key, row] of rows) {
+          if (!row.active && row.lastSeenMs < expiryCutoff) rows.delete(key);
+        }
+      }
+      const livePeers = new Set<EnvironmentId>();
+      for (const row of rows.values()) livePeers.add(row.env);
+      for (const peerId of peerSyncState.keys()) {
+        if (!livePeers.has(peerId)) peerSyncState.delete(peerId);
+      }
+      return buildByEnv(rows.values());
     }
     const until = now + BOT_RELAY_WATCH_GRACE_MS;
-    for (const [env, threadId] of active) {
-      watchedUntil.set(`${env}\n${threadId}`, { env, threadId, until });
+    for (const [key, entry] of watchedUntil) {
+      if (!nextActive.has(key) && entry.active) {
+        entry.active = false;
+        entry.lastSeenMs = now;
+        entry.until = until;
+      }
+    }
+    for (const [key, [env, threadId]] of nextActive) {
+      const existing = watchedUntil.get(key);
+      if (existing === undefined || !existing.active) resetPeerBackoff(env);
+      watchedUntil.set(key, { env, threadId, active: true, lastSeenMs: now, until });
     }
     const byEnv = new Map<EnvironmentId, Set<ThreadId>>();
     for (const [key, entry] of watchedUntil) {
-      if (entry.until < now) {
+      if (!entry.active && entry.until < now) {
         watchedUntil.delete(key);
         continue;
       }
@@ -1069,7 +1407,50 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
       set.add(entry.threadId);
       byEnv.set(entry.env, set);
     }
+    for (const peerId of peerSyncState.keys()) {
+      if (!byEnv.has(peerId)) peerSyncState.delete(peerId);
+    }
     return byEnv;
+  });
+
+  const noteWatched = Effect.fn("Nuko.noteBotRelayWatch")(function* (
+    peerEnvironmentId: EnvironmentId,
+    workerThreadId: ThreadId,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const key = drainKey(peerEnvironmentId, workerThreadId);
+    if (deps.sql !== undefined) {
+      const sql = deps.sql;
+      yield* ensureBotRelayTables(sql).pipe(Effect.ignore);
+      const saved = yield* sql`
+        INSERT INTO nuko_bot_relay_drain (peer_environment_id, worker_thread_id, active, last_seen_ms)
+        VALUES (${peerEnvironmentId}, ${workerThreadId}, 1, ${now})
+        ON CONFLICT(peer_environment_id, worker_thread_id)
+        DO UPDATE SET active = 1, last_seen_ms = excluded.last_seen_ms
+      `.pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (saved && drainRows !== undefined) {
+        drainRows.set(key, {
+          env: peerEnvironmentId,
+          threadId: workerThreadId,
+          active: true,
+          lastSeenMs: now,
+        });
+      } else if (!saved) {
+        drainRows = undefined;
+      }
+    } else {
+      watchedUntil.set(key, {
+        env: peerEnvironmentId,
+        threadId: workerThreadId,
+        active: true,
+        lastSeenMs: now,
+        until: now + BOT_RELAY_WATCH_GRACE_MS,
+      });
+    }
+    resetPeerBackoff(peerEnvironmentId);
   });
 
   const inspectDrainState = Effect.fn("Nuko.inspectBotRelayDrain")(function* (
@@ -1077,6 +1458,9 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
     nowMs: number,
   ) {
     if (deps.sql === undefined) {
+      return { drainedCount: 0, remaining: [] as ReadonlyArray<ThreadId> };
+    }
+    if (drainRows !== undefined && !peerDrainInfo(peerEnvironmentId).hasDraining) {
       return { drainedCount: 0, remaining: [] as ReadonlyArray<ThreadId> };
     }
     const cutoff = nowMs - BOT_RELAY_WATCH_GRACE_MS;
@@ -1109,7 +1493,15 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
           WHERE peer_environment_id = ${peerEnvironmentId}
             AND active = 0
             AND last_seen_ms < ${nowMs - BOT_RELAY_WATCH_GRACE_MS}
-        `.pipe(Effect.asVoid, Effect.ignore);
+        `.pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              drainRows = undefined;
+            }),
+          ),
+          Effect.asVoid,
+          Effect.ignore,
+        );
 
   /** Records a newly watched worker and pushes the Bot roster + its grant to `peer`. */
   const authorizeWorker = Effect.fn("Nuko.authorizeBotRelayWorker")(function* (
@@ -1119,22 +1511,7 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
   ) {
     if (peer.access === "read-only") return;
     const now = yield* Clock.currentTimeMillis;
-    if (deps.sql !== undefined) {
-      const sql = deps.sql;
-      yield* ensureBotRelayTables(sql).pipe(Effect.ignore);
-      yield* sql`
-        INSERT INTO nuko_bot_relay_drain (peer_environment_id, worker_thread_id, active, last_seen_ms)
-        VALUES (${peer.environmentId}, ${workerThreadId}, 1, ${now})
-        ON CONFLICT(peer_environment_id, worker_thread_id)
-        DO UPDATE SET active = 1, last_seen_ms = excluded.last_seen_ms
-      `.pipe(Effect.ignore);
-    } else {
-      watchedUntil.set(`${peer.environmentId}\n${workerThreadId}`, {
-        env: peer.environmentId,
-        threadId: workerThreadId,
-        until: now + BOT_RELAY_WATCH_GRACE_MS,
-      });
-    }
+    yield* noteWatched(peer.environmentId, workerThreadId);
     const skipUntil = unsupportedUntil.get(peer.environmentId);
     if (skipUntil !== undefined && now < skipUntil) return;
     const bots = roster ?? (yield* loadRoster());
@@ -1165,6 +1542,36 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
       );
   });
 
+  const isPeerSyncDue = (
+    peerEnvironmentId: EnvironmentId,
+    authorizedSenders: ReadonlySet<ThreadId>,
+    roster: ReadonlyArray<RelayBotEntry> | undefined,
+    now: number,
+  ): boolean => {
+    if (authorizedSenders.size === 0 || inFlight.has(peerEnvironmentId)) return false;
+    const skipUntil = unsupportedUntil.get(peerEnvironmentId);
+    if (skipUntil !== undefined && now < skipUntil) return false;
+    const { drainingOnly } = peerDrainInfo(peerEnvironmentId);
+    if (!drainingOnly) return true;
+    if (pendingAcks.has(peerEnvironmentId) || pendingRejections.has(peerEnvironmentId)) return true;
+    const state = peerSyncState.get(peerEnvironmentId);
+    if (state === undefined) return true;
+    if (now < state.lastAttemptAtMs) return true;
+    if (roster !== undefined && rosterSignature(roster) !== state.lastRosterSig) return true;
+    if (workersSignature(authorizedSenders) !== state.lastWorkersSig) return true;
+    if (now - state.lastAttemptAtMs >= BOT_RELAY_DRAIN_POLL_MAX_MS) return true;
+    return now >= state.nextSyncAtMs;
+  };
+
+  const shouldSyncPeer = (
+    peerEnvironmentId: EnvironmentId,
+    authorizedSenders: ReadonlySet<ThreadId>,
+    roster?: ReadonlyArray<RelayBotEntry>,
+  ) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.map((now) => isPeerSyncDue(peerEnvironmentId, authorizedSenders, roster, now)),
+    );
+
   const syncPeer = Effect.fn("Nuko.syncBotRelayPeer")(function* (
     peer: RelayedPeerContext,
     authorizedSenders: ReadonlySet<ThreadId>,
@@ -1175,8 +1582,14 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
     const now = yield* Clock.currentTimeMillis;
     const skipUntil = unsupportedUntil.get(peer.environmentId);
     if (skipUntil !== undefined && now < skipUntil) return;
+    if (roster !== undefined && !isPeerSyncDue(peer.environmentId, authorizedSenders, roster, now))
+      return;
 
     const bots = roster ?? (yield* loadRoster());
+    if (roster === undefined && !isPeerSyncDue(peer.environmentId, authorizedSenders, bots, now))
+      return;
+    const currentRosterSig = rosterSignature(bots);
+    const currentWorkersSig = workersSignature(authorizedSenders);
     const ackSet = pendingAcks.get(peer.environmentId);
     const rejMap = pendingRejections.get(peer.environmentId);
 
@@ -1241,8 +1654,57 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
             );
             if (cleared) {
               yield* deleteDrainedRows(peer.environmentId, now);
+              if (drain.remaining.length === 0) {
+                peerSyncState.delete(peer.environmentId);
+              } else {
+                peerSyncState.set(peer.environmentId, {
+                  lastRosterSig: currentRosterSig,
+                  lastWorkersSig: workersSignature(drain.remaining),
+                  lastAttemptAtMs: now,
+                  nextSyncAtMs: 0,
+                  backoffMs: 0,
+                });
+              }
+              return;
             }
+            peerSyncState.set(peer.environmentId, {
+              lastRosterSig: currentRosterSig,
+              lastWorkersSig: currentWorkersSig,
+              lastAttemptAtMs: now,
+              nextSyncAtMs: 0,
+              backoffMs: 0,
+            });
+            return;
           }
+        }
+        const { drainingOnly, oldestDrainingLastSeenMs } = peerDrainInfo(peer.environmentId);
+        if (drainingOnly) {
+          const prev = peerSyncState.get(peer.environmentId);
+          const nextBackoff =
+            prev !== undefined && prev.backoffMs > 0
+              ? Math.min(prev.backoffMs * 2, BOT_RELAY_DRAIN_POLL_MAX_MS)
+              : BOT_RELAY_DRAIN_POLL_INITIAL_MS;
+          const drainReadyAtMs =
+            oldestDrainingLastSeenMs === undefined
+              ? Infinity
+              : oldestDrainingLastSeenMs + BOT_RELAY_WATCH_GRACE_MS + 1;
+          const nextSyncAtMs =
+            drainReadyAtMs > now ? Math.min(now + nextBackoff, drainReadyAtMs) : now + nextBackoff;
+          peerSyncState.set(peer.environmentId, {
+            lastRosterSig: currentRosterSig,
+            lastWorkersSig: currentWorkersSig,
+            lastAttemptAtMs: now,
+            nextSyncAtMs,
+            backoffMs: nextBackoff,
+          });
+        } else {
+          peerSyncState.set(peer.environmentId, {
+            lastRosterSig: currentRosterSig,
+            lastWorkersSig: currentWorkersSig,
+            lastAttemptAtMs: now,
+            nextSyncAtMs: 0,
+            backoffMs: 0,
+          });
         }
         return;
       }
@@ -1261,6 +1723,13 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
           }
         }
       }
+      peerSyncState.set(peer.environmentId, {
+        lastRosterSig: currentRosterSig,
+        lastWorkersSig: currentWorkersSig,
+        lastAttemptAtMs: now,
+        nextSyncAtMs: 0,
+        backoffMs: 0,
+      });
       if (nextAcks.length === 0 && nextRejs.length === 0) return;
 
       const flushed = yield* callPeer(nextAcks, nextRejs).pipe(
@@ -1288,6 +1757,19 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
       Effect.catch((failure: OrchestratorMcpFailure) => {
         if (isUnsupportedRelayFailure(failure)) {
           unsupportedUntil.set(peer.environmentId, now + UNSUPPORTED_PEER_RETRY_MS);
+        } else if (peerDrainInfo(peer.environmentId).drainingOnly) {
+          const prev = peerSyncState.get(peer.environmentId);
+          const nextBackoff =
+            prev !== undefined && prev.backoffMs > 0
+              ? Math.min(prev.backoffMs * 2, BOT_RELAY_DRAIN_POLL_MAX_MS)
+              : BOT_RELAY_DRAIN_POLL_INITIAL_MS;
+          peerSyncState.set(peer.environmentId, {
+            lastRosterSig: currentRosterSig,
+            lastWorkersSig: currentWorkersSig,
+            lastAttemptAtMs: now,
+            nextSyncAtMs: now + nextBackoff,
+            backoffMs: nextBackoff,
+          });
         }
         return Effect.void;
       }),
@@ -1297,8 +1779,12 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
 
   return {
     loadRoster,
+    invalidateRoster,
+    noteBotLifecycle,
     recordWatched,
+    noteWatched,
     authorizeWorker,
+    shouldSyncPeer,
     syncPeer,
   };
 };

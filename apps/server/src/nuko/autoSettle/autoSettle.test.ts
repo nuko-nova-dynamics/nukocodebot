@@ -1,16 +1,13 @@
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
-  type OrchestratorMcpThreadReadResult,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1319,6 +1316,449 @@ describe("BotAutoSettleService sweep", () => {
         assert.isTrue(settled);
         assert.strictEqual(second.settledTier1, 1);
         assert.deepStrictEqual(verdicts, ["not_done", "done"]);
+      }).pipe(Effect.scoped, Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "caches unchanged gray verdicts across sweeps, expires at elapsed-time thresholds, and invalidates immediately on run, message, or lock changes",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL)`;
+        yield* sql`CREATE TABLE nuko_open_work (id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, environment_id TEXT NOT NULL DEFAULT '', thread_id TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, round INTEGER NOT NULL DEFAULT 1, machine TEXT, ended_at TEXT, changed_at TEXT NOT NULL)`;
+        yield* sql`CREATE TABLE nuko_thread_reminders (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, target_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
+        yield* sql`CREATE TABLE nuko_check_backs (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
+
+        const completedMs = Date.parse("2026-12-11T01:00:00.000Z");
+        yield* TestClock.setTime(completedMs + 10 * 60_000);
+
+        const botA = ThreadId.make(BOT_A);
+        const idleWorker = ThreadId.make("mcp:launch:gray-idle");
+        const mutatingWorker = ThreadId.make("mcp:launch:gray-mutating");
+        for (const id of [idleWorker, mutatingWorker]) {
+          yield* sql`INSERT INTO orchestration_v2_projection_threads (thread_id, deleted_at, archived_at, payload_json) VALUES (${id}, NULL, NULL, '{"settledOverride":null,"settledAt":null}')`;
+          yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES (${`ow-${id}`}, ${botA}, '', ${id}, 'reported', 'completed', 1, 'laptop', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
+        }
+
+        const settled = new Set<string>();
+        let mutatingRunId = "run-1";
+        let mutatingUpdatedAt = "2026-12-11T01:00:00.000Z";
+        let mutatingMessages: Array<{
+          readonly id: string;
+          readonly runId: RunId;
+          readonly role: "user" | "assistant";
+          readonly text: string;
+          readonly createdBy: "agent";
+          readonly creationSource: "mcp" | "provider";
+        }> = [
+          {
+            id: "u-1",
+            runId: RunId.make("run-1"),
+            role: "user",
+            text: "Task",
+            createdBy: "agent",
+            creationSource: "mcp",
+          },
+          {
+            id: "a-1",
+            runId: RunId.make("run-1"),
+            role: "assistant",
+            text: "Waiting on confirmation before closing.",
+            createdBy: "agent",
+            creationSource: "provider",
+          },
+        ];
+
+        const llmCallsByThread = new Map<string, Array<number>>();
+        let mutatingShouldSettle = false;
+
+        const parseQuietMinutes = (prompt: string): number => {
+          const match = /"quietMinutes":(\d+)/u.exec(prompt);
+          return match === null ? -1 : Number(match[1]);
+        };
+
+        const evaluateModel = (threadId: string, quietMinutes: number) => {
+          if (threadId === idleWorker) {
+            return quietMinutes >= 1440 ? "done" : "not_done";
+          }
+          return mutatingShouldSettle ? "done" : "not_done";
+        };
+
+        const service = yield* makeBotAutoSettleService({
+          startLoop: false,
+          classifierDeps: {
+            primary: {
+              instanceId: ProviderInstanceId.make("opencode"),
+              model: "opencode/muse-ember-1.1-free",
+              options: [{ id: "variant", value: "low" }],
+            },
+            fallback: null,
+            callModel: ({ prompt }) =>
+              Effect.sync(() => {
+                const threadId = prompt.includes(idleWorker) ? idleWorker : mutatingWorker;
+                const quietMinutes = parseQuietMinutes(prompt);
+                const history = llmCallsByThread.get(threadId) ?? [];
+                history.push(quietMinutes);
+                llmCallsByThread.set(threadId, history);
+                const kind = evaluateModel(threadId, quietMinutes);
+                return {
+                  findings: [
+                    {
+                      kind,
+                      severity: 92,
+                      machine: "laptop",
+                      threadId,
+                      evidence:
+                        kind === "done" ? "Idle threshold or update resolved work." : "Still open.",
+                      suggestedAction: "none",
+                    },
+                  ],
+                };
+              }),
+          },
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(ServerEnvironment.ServerEnvironment)({
+                getEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+                getDescriptor: Effect.succeed({ label: "laptop" } as never),
+              }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                listBots: () => Effect.succeed([{ threadId: botA } as never]),
+                findThread: () =>
+                  Effect.succeed({
+                    id: botA,
+                    title: "Chief",
+                    providerInstanceId: ProviderInstanceId.make("claude_px"),
+                    botConfig: { enabled: true },
+                    lineage: { parentThreadId: null, relationshipToParent: null },
+                    archivedAt: null,
+                    deletedAt: null,
+                  } as never),
+              }),
+              Layer.mock(ThreadManagement.ThreadManagementService)({
+                getThreadShell: (id) =>
+                  Effect.succeed({
+                    id,
+                    projectId: ProjectId.make("proj-1"),
+                    title: `Worker ${id}`,
+                    createdBy: "agent",
+                    creationSource: "mcp",
+                    groupedUnderThreadId: botA,
+                    linkOrigin: null,
+                    lineage: { parentThreadId: null, relationshipToParent: null },
+                    botConfig: null,
+                    status: "completed",
+                    activeRunId: null,
+                    latestRunId: RunId.make(id === mutatingWorker ? mutatingRunId : "run-idle"),
+                    updatedAt: DateTime.makeUnsafe(
+                      id === mutatingWorker ? mutatingUpdatedAt : "2026-12-11T01:00:00.000Z",
+                    ),
+                    settledOverride: settled.has(id) ? "settled" : null,
+                    settledAt: settled.has(id)
+                      ? DateTime.makeUnsafe("2026-12-12T01:00:00.000Z")
+                      : null,
+                    pinnedAt: null,
+                    snoozedUntil: null,
+                    autoSettleDisabledAt: null,
+                    pendingBackgroundTasks: [],
+                    pendingGuestMessageCount: 0,
+                    blockedOnThreadWait: false,
+                    pullRequests: [],
+                    archivedAt: null,
+                    deletedAt: null,
+                  } as unknown as OrchestrationV2ThreadShell),
+                getThreadRecords: (id) =>
+                  Effect.succeed(
+                    id === mutatingWorker
+                      ? ({
+                          runs: [
+                            {
+                              id: RunId.make(mutatingRunId),
+                              ordinal: mutatingRunId === "run-1" ? 1 : 2,
+                              status: "completed",
+                              startedAt: DateTime.makeUnsafe("2026-12-11T00:55:00.000Z"),
+                              completedAt: DateTime.makeUnsafe("2026-12-11T01:00:00.000Z"),
+                              userMessageId: "u-1",
+                            },
+                          ],
+                          messages: mutatingMessages,
+                          runtimeRequests: [],
+                        } as never)
+                      : ({
+                          runs: [
+                            {
+                              id: RunId.make("run-idle"),
+                              ordinal: 1,
+                              status: "completed",
+                              startedAt: DateTime.makeUnsafe("2026-12-11T00:55:00.000Z"),
+                              completedAt: DateTime.makeUnsafe("2026-12-11T01:00:00.000Z"),
+                              userMessageId: "u-idle",
+                            },
+                          ],
+                          messages: [
+                            {
+                              id: "u-idle",
+                              runId: RunId.make("run-idle"),
+                              role: "user",
+                              text: "Task",
+                              createdBy: "agent",
+                              creationSource: "mcp",
+                            },
+                            {
+                              id: "a-idle",
+                              runId: RunId.make("run-idle"),
+                              role: "assistant",
+                              text: "Waiting on deploy approval.",
+                              createdBy: "agent",
+                              creationSource: "provider",
+                            },
+                          ],
+                          runtimeRequests: [],
+                        } as never),
+                  ),
+                dispatch: (command) =>
+                  Effect.sync(() => {
+                    if (command.type === "thread.auto-settle") settled.add(command.threadId);
+                    return { sequence: 1, storedEvents: [] } as never;
+                  }),
+              }),
+              Layer.mock(PeerLinks.PeerLinks)({ disabled: "Linked environments are off." }),
+              Layer.mock(PeerForwarding.PeerForwarding)({
+                call: () => Effect.fail(new Error("no linked calls expected") as never),
+              }),
+            ),
+          ),
+        );
+
+        for (let step = 0; step < 10; step += 1) {
+          yield* TestClock.setTime(completedMs + (10 + step * 2) * 60_000);
+          yield* service.sweep;
+        }
+        assert.deepStrictEqual(llmCallsByThread.get(idleWorker), [10]);
+        assert.deepStrictEqual(llmCallsByThread.get(mutatingWorker), [10]);
+        assert.isFalse(settled.has(idleWorker));
+        assert.isFalse(settled.has(mutatingWorker));
+
+        mutatingMessages = [
+          ...mutatingMessages,
+          {
+            id: "a-2",
+            runId: RunId.make("run-1"),
+            role: "assistant",
+            text: "Waiting on confirmation before closing.",
+            createdBy: "agent",
+            creationSource: "provider",
+          },
+        ];
+        yield* service.sweep;
+        assert.strictEqual(llmCallsByThread.get(mutatingWorker)?.length, 2);
+
+        mutatingRunId = "run-2";
+        mutatingUpdatedAt = "2026-12-11T01:05:00.000Z";
+        mutatingMessages = [
+          {
+            id: "u-1",
+            runId: RunId.make("run-2"),
+            role: "user",
+            text: "Task",
+            createdBy: "agent",
+            creationSource: "mcp",
+          },
+          {
+            id: "a-1",
+            runId: RunId.make("run-2"),
+            role: "assistant",
+            text: "Waiting on confirmation before closing.",
+            createdBy: "agent",
+            creationSource: "provider",
+          },
+        ];
+        yield* service.sweep;
+        assert.strictEqual(llmCallsByThread.get(mutatingWorker)?.length, 3);
+
+        yield* sql`INSERT INTO nuko_thread_reminders (check_back_id, bot_thread_id, target_thread_id, state) VALUES ('rem-lock', ${botA}, ${mutatingWorker}, 'scheduled')`;
+        yield* service.sweep;
+        assert.strictEqual(llmCallsByThread.get(mutatingWorker)?.length, 3);
+
+        yield* sql`UPDATE nuko_thread_reminders SET state = 'sent' WHERE check_back_id = 'rem-lock'`;
+        mutatingShouldSettle = true;
+        yield* service.sweep;
+        assert.strictEqual(llmCallsByThread.get(mutatingWorker)?.length, 4);
+        assert.isTrue(settled.has(mutatingWorker));
+
+        const timelineMinutes = [58, 60, 120, 358, 360, 720, 1438, 1440];
+        let verdictDifferences = 0;
+        for (const minutes of timelineMinutes) {
+          yield* TestClock.setTime(completedMs + minutes * 60_000);
+          const summary = yield* service.sweep;
+          const expectedSettledNow = minutes === 1440;
+          const actualSettledNow = summary.settledTier1 === 1;
+          if (actualSettledNow !== expectedSettledNow) verdictDifferences += 1;
+        }
+        assert.strictEqual(verdictDifferences, 0);
+        assert.isTrue(settled.has(idleWorker));
+        assert.deepStrictEqual(llmCallsByThread.get(idleWorker), [10, 60, 360, 1440]);
+      }).pipe(Effect.scoped, Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "revalidates locks inserted while an earlier candidate awaits classification before settling a later worker",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL)`;
+        yield* sql`CREATE TABLE nuko_open_work (id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, environment_id TEXT NOT NULL DEFAULT '', thread_id TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, round INTEGER NOT NULL DEFAULT 1, machine TEXT, ended_at TEXT, changed_at TEXT NOT NULL)`;
+        yield* sql`CREATE TABLE nuko_check_backs (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
+        yield* sql`CREATE TABLE nuko_bot_questions (question_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, status TEXT NOT NULL, source_json TEXT)`;
+
+        yield* TestClock.setTime(NOW_MS);
+
+        const botA = ThreadId.make(BOT_A);
+        const firstGray = ThreadId.make("mcp:launch:mid-sweep-first");
+        const secondDone = ThreadId.make("mcp:launch:mid-sweep-second");
+        for (const id of [firstGray, secondDone]) {
+          yield* sql`INSERT INTO orchestration_v2_projection_threads (thread_id, deleted_at, archived_at, payload_json) VALUES (${id}, NULL, NULL, '{"settledOverride":null,"settledAt":null}')`;
+          yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES (${`ow-${id}`}, ${botA}, '', ${id}, 'reported', 'completed', 1, 'laptop', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
+        }
+
+        const settled: Array<string> = [];
+
+        const service = yield* makeBotAutoSettleService({
+          startLoop: false,
+          classifierDeps: {
+            primary: {
+              instanceId: ProviderInstanceId.make("opencode"),
+              model: "opencode/muse-ember-1.1-free",
+              options: [{ id: "variant", value: "low" }],
+            },
+            fallback: null,
+            callModel: () =>
+              Effect.gen(function* () {
+                yield* sql`
+                  INSERT INTO nuko_check_backs (check_back_id, bot_thread_id, state, until_json)
+                  VALUES ('cb-mid-sweep', ${botA}, 'scheduled', ${JSON.stringify({ type: "thread_idle", threadId: secondDone })})
+                `;
+                yield* sql`
+                  INSERT INTO nuko_bot_questions (question_id, bot_thread_id, status, source_json)
+                  VALUES ('q-mid-sweep', ${botA}, 'open', ${JSON.stringify({ threadId: firstGray })})
+                `;
+                return {
+                  findings: [
+                    {
+                      kind: "done",
+                      severity: 95,
+                      machine: "laptop",
+                      threadId: firstGray,
+                      evidence: "Completed.",
+                      suggestedAction: "none",
+                    },
+                  ],
+                };
+              }).pipe(Effect.orDie),
+          },
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(ServerEnvironment.ServerEnvironment)({
+                getEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+                getDescriptor: Effect.succeed({ label: "laptop" } as never),
+              }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                listBots: () => Effect.succeed([{ threadId: botA } as never]),
+                findThread: () =>
+                  Effect.succeed({
+                    id: botA,
+                    title: "Chief",
+                    providerInstanceId: ProviderInstanceId.make("claude_px"),
+                    botConfig: { enabled: true },
+                    lineage: { parentThreadId: null, relationshipToParent: null },
+                    archivedAt: null,
+                    deletedAt: null,
+                  } as never),
+              }),
+              Layer.mock(ThreadManagement.ThreadManagementService)({
+                getThreadShell: (id) =>
+                  Effect.succeed({
+                    id,
+                    projectId: ProjectId.make("proj-1"),
+                    title: `Worker ${id}`,
+                    createdBy: "agent",
+                    creationSource: "mcp",
+                    groupedUnderThreadId: botA,
+                    linkOrigin: null,
+                    lineage: { parentThreadId: null, relationshipToParent: null },
+                    botConfig: null,
+                    status: "completed",
+                    activeRunId: null,
+                    latestRunId: RunId.make(`run-${id}`),
+                    updatedAt: DateTime.makeUnsafe("2026-12-11T01:00:00.000Z"),
+                    settledOverride: null,
+                    settledAt: null,
+                    pinnedAt: null,
+                    snoozedUntil: null,
+                    autoSettleDisabledAt: null,
+                    pendingBackgroundTasks: [],
+                    pendingGuestMessageCount: 0,
+                    blockedOnThreadWait: false,
+                    pullRequests: [],
+                    archivedAt: null,
+                    deletedAt: null,
+                  } as unknown as OrchestrationV2ThreadShell),
+                getThreadRecords: (id) =>
+                  Effect.succeed({
+                    runs: [
+                      {
+                        id: RunId.make(`run-${id}`),
+                        ordinal: 1,
+                        status: "completed",
+                        startedAt: DateTime.makeUnsafe("2026-12-11T00:55:00.000Z"),
+                        completedAt: DateTime.makeUnsafe("2026-12-11T01:00:00.000Z"),
+                        userMessageId: "u-1",
+                      },
+                    ],
+                    messages: [
+                      {
+                        id: "u-1",
+                        runId: RunId.make(`run-${id}`),
+                        role: "user",
+                        text: "Task",
+                        createdBy: "agent",
+                        creationSource: "mcp",
+                      },
+                      {
+                        id: `a-${id}`,
+                        runId: RunId.make(`run-${id}`),
+                        role: "assistant",
+                        text:
+                          id === firstGray
+                            ? "Waiting on confirmation before closing."
+                            : "Completed and verified.",
+                        createdBy: "agent",
+                        creationSource: "provider",
+                      },
+                    ],
+                    runtimeRequests: [],
+                  } as never),
+                dispatch: (command) =>
+                  Effect.sync(() => {
+                    if (command.type === "thread.auto-settle") settled.push(command.threadId);
+                    return { sequence: 1, storedEvents: [] } as never;
+                  }),
+              }),
+              Layer.mock(PeerLinks.PeerLinks)({ disabled: "Linked environments are off." }),
+              Layer.mock(PeerForwarding.PeerForwarding)({
+                call: () => Effect.fail(new Error("no linked calls expected") as never),
+              }),
+            ),
+          ),
+        );
+
+        const summary = yield* service.sweep;
+        assert.deepStrictEqual(settled, []);
+        assert.strictEqual(summary.settledTier0, 0);
+        assert.strictEqual(summary.settledTier1, 0);
+        assert.strictEqual(summary.leftOpen, 2);
       }).pipe(Effect.scoped, Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

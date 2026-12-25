@@ -1,21 +1,24 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { nukoAnswerCountsNext } from "../answersOwnTurn.ts";
 import { nukoHadSafetyStop } from "../safetyStop.ts";
 import { makePostToOwner } from "../botChat/postToOwner.ts";
 import * as ReadOutcome from "../readOutcome.ts";
-import { nukoChief, nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2Notification,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
+  type ProjectId,
+  type RunId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoChief, nukoIsBot } from "@t3tools/contracts/nuko";
+import {
   NUKO_DREAM_CHECKLIST,
   NUKO_DREAM_TIME,
   NUKO_DREAM_TITLE,
   NUKO_HEARTBEAT_CHECKLIST,
   NUKO_HEARTBEAT_TITLE,
-  type ProjectId,
   type Routine,
   RoutineError,
   type RoutineApproval,
@@ -30,13 +33,17 @@ import {
   ROUTINE_RECENT_RUNS,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   routineNeedsOwnerNow,
-  type RunId,
-  ScheduledTaskId,
-  type ScheduledTask,
-  type ScheduledTaskError,
-  type ScheduledTaskUpsertSchedule,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
+import type {
+  OrchestrationV2Notification,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  ScheduledTask,
+  ScheduledTaskError,
+  ScheduledTaskUpsertSchedule,
+} from "@t3tools/contracts/scheduledTask";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -48,6 +55,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -55,7 +63,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
-import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
@@ -157,6 +164,7 @@ import {
   insertRoutineOwner,
   isDreamRunThread,
   isRoutineRunThread,
+  lastStartedAt,
   listRoutineOwners,
   markHandled,
   launchFailureReason,
@@ -240,7 +248,49 @@ const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const ROUTINE_AUTO_PAUSE_FAILURES = 5;
 const WAITING_EVENTS_EVERY = Duration.seconds(30);
 const UNSENT_WAKES_EVERY = Duration.minutes(1);
+const AWAY_PAUSE_STARTUP_GRACE = Duration.minutes(1);
+const AWAY_PAUSE_RETRY_EVERY = Duration.minutes(5);
+const WAITING_EVENTS_SAFETY_NET = Duration.minutes(3);
+const UNSENT_WAKES_SAFETY_NET = Duration.minutes(3);
+const AWAY_PAUSE_SAFETY_NET = Duration.minutes(30);
+const WAITING_EVENT_FAILED_LAUNCH_RETRY_MS = 15 * 60_000;
 const BACKUP_MODEL_TAKES_OVER = Duration.minutes(2);
+
+const makeWakeSignal = () => {
+  let pending = false;
+  let waiter: Deferred.Deferred<void> | null = null;
+  const trigger: Effect.Effect<void> = Effect.suspend(() => {
+    const target = waiter;
+    if (target !== null) {
+      waiter = null;
+      return Deferred.succeed(target, undefined).pipe(Effect.asVoid);
+    }
+    pending = true;
+    return Effect.void;
+  });
+  const take: Effect.Effect<void> = Effect.suspend(() => {
+    if (pending) {
+      pending = false;
+      return Effect.void;
+    }
+    return Deferred.make<void>().pipe(
+      Effect.flatMap((next) => {
+        waiter = next;
+        return Deferred.await(next).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (waiter === next) waiter = null;
+            }),
+          ),
+        );
+      }),
+    );
+  });
+  const drain: Effect.Effect<void> = Effect.sync(() => {
+    pending = false;
+  });
+  return { trigger, take, drain };
+};
 
 const lastOfTurn = (
   first: OrchestrationV2Run | undefined,
@@ -416,6 +466,24 @@ const make = Effect.gen(function* () {
   );
 
   const notify = PubSub.publish(events.changed, undefined).pipe(Effect.asVoid);
+  const waitingEventsSignal = makeWakeSignal();
+  const unsentWakesSignal = makeWakeSignal();
+  const awayPauseSignal = makeWakeSignal();
+  let nextUnsentWakeAttemptAt: number | null = null;
+  let hasWaitingEvents = false;
+  let awayPauseArmed = false;
+  let awayPauseGraceUntilMs: number | null = null;
+  let promotedPreRestartEvents = false;
+  let needsHandledCleanup = false;
+  let handledCleanupAt: number | null = null;
+  const scheduleUnsentWakeRetry = Effect.fn("RoutineService.scheduleUnsentWakeRetry")(function* () {
+    const retryAt =
+      DateTime.toEpochMillis(yield* DateTime.now) + Duration.toMillis(UNSENT_WAKES_EVERY);
+    if (nextUnsentWakeAttemptAt === null || retryAt < nextUnsentWakeAttemptAt) {
+      nextUnsentWakeAttemptAt = retryAt;
+      yield* unsentWakesSignal.trigger;
+    }
+  });
   const noScratch = fail("Could not open No project for this routine.");
   const asRoutineSave = Effect.provideService(RoutineEvents.RoutineSaveScope, {
     from: "routines",
@@ -427,6 +495,7 @@ const make = Effect.gen(function* () {
     const owners = yield* listRoutineOwners(sql).pipe(Effect.mapError(readFailed));
     const { skips, active } = yield* occurrenceSummaries(sql).pipe(Effect.mapError(readFailed));
     const runsByTask = yield* recentOccurrences(sql, ROUTINE_RECENT_RUNS).pipe(
+      NodeSqliteClient.readOnly,
       Effect.mapError(readFailed),
     );
     const nowIso = DateTime.formatIso(yield* DateTime.now);
@@ -937,6 +1006,10 @@ const make = Effect.gen(function* () {
       }
     }
     yield* setOwnModel;
+    if (scheduleTypeChanged && existing?.schedule.type === "webhook") {
+      needsHandledCleanup = true;
+      handledCleanupAt = 0;
+    }
     yield* notify;
     const saved = yield* routineById(id);
     return createdRequestId === undefined ? saved : { ...saved, createdRequestId };
@@ -1012,74 +1085,85 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const deliverWake = Effect.fn("RoutineService.deliverWake")(function* (occurrenceId: string) {
-    const occurrence = yield* findOccurrence(sql, occurrenceId);
-    if (occurrence === null || occurrence.wakeState !== "pending") return;
-    const brief =
-      occurrence.state === "settled" && (yield* isMorningBrief(sql, occurrence.taskId))
-        ? occurrence.resultText
-        : null;
-    const owner = yield* findRoutineOwner(sql, occurrence.taskId);
-    const botOutcome =
-      owner === null
-        ? ReadOutcome.absent
-        : yield* ReadOutcome.fromNullable(projections.findThread(owner.botThreadId), {
-            onUnreadable: (error) =>
-              Effect.logWarning("Could not verify the routine wake owner; wake left pending.", {
-                errorKind: error._tag,
-              }),
-          });
-    if (botOutcome._tag === "unreadable") {
-      return brief === null ? undefined : yield* Effect.fail(botOutcome.error);
-    }
-    const bot = botOutcome._tag === "present" ? botOutcome.value : null;
-    if (
-      owner === null ||
-      bot === null ||
-      !nukoIsBot(bot) ||
-      bot.deletedAt !== null ||
-      bot.archivedAt !== null
-    ) {
-      yield* markWake(sql, occurrence, "dropped");
-      return;
-    }
-    const wakeId = occurrence.wakeId;
-    if (brief !== null) {
-      yield* postToOwner(owner.botThreadId, wakeId, brief);
-      yield* markHandled(sql, occurrence, DateTime.formatIso(yield* DateTime.now));
+  const deliverWake = Effect.fn("RoutineService.deliverWake")(
+    function* (occurrenceId: string, armRetry = true) {
+      const occurrence = yield* findOccurrence(sql, occurrenceId);
+      if (occurrence === null || occurrence.wakeState !== "pending") return;
+      const brief =
+        occurrence.state === "settled" && (yield* isMorningBrief(sql, occurrence.taskId))
+          ? occurrence.resultText
+          : null;
+      const owner = yield* findRoutineOwner(sql, occurrence.taskId);
+      const botOutcome =
+        owner === null
+          ? ReadOutcome.absent
+          : yield* ReadOutcome.fromNullable(projections.findThread(owner.botThreadId), {
+              onUnreadable: (error) =>
+                Effect.logWarning("Could not verify the routine wake owner; wake left pending.", {
+                  errorKind: error._tag,
+                }),
+            });
+      if (botOutcome._tag === "unreadable") {
+        if (brief === null) {
+          if (armRetry) yield* scheduleUnsentWakeRetry();
+          return;
+        }
+        return yield* Effect.fail(botOutcome.error);
+      }
+      const bot = botOutcome._tag === "present" ? botOutcome.value : null;
+      if (
+        owner === null ||
+        bot === null ||
+        !nukoIsBot(bot) ||
+        bot.deletedAt !== null ||
+        bot.archivedAt !== null
+      ) {
+        yield* markWake(sql, occurrence, "dropped");
+        return;
+      }
+      const wakeId = occurrence.wakeId;
+      if (brief !== null) {
+        yield* postToOwner(owner.botThreadId, wakeId, brief);
+        yield* markHandled(sql, occurrence, DateTime.formatIso(yield* DateTime.now));
+        yield* markWake(sql, occurrence, "sent");
+        yield* notify;
+        return;
+      }
+      yield* threads
+        .sendToThread({
+          projectId: bot.projectId,
+          commandId: CommandId.make(wakeId),
+          threadId: owner.botThreadId,
+          messageId: MessageId.make(wakeId),
+          text: occurrence.wakeText ?? "",
+          notification: {
+            source: { kind: "system" },
+            outcome: occurrence.resultKind === "failed" ? "failed" : "completed",
+            summary: occurrence.wakeSummary ?? "A routine needs attention",
+            detail: occurrence.wakeText ?? "",
+          },
+          attachments: [],
+          mode: "queue",
+          // The orchestrator shows only agent-created queued messages as notifications.
+          createdBy: "agent",
+          creationSource: "server",
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+      const { messages } = yield* threads
+        .getThreadRecords(owner.botThreadId, ["messages"], {
+          messageIds: [MessageId.make(wakeId)],
+        })
+        .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+      if (messages.length === 0) {
+        if (armRetry) yield* scheduleUnsentWakeRetry();
+        return;
+      }
       yield* markWake(sql, occurrence, "sent");
-      yield* notify;
-      return;
-    }
-    yield* threads
-      .sendToThread({
-        projectId: bot.projectId,
-        commandId: CommandId.make(wakeId),
-        threadId: owner.botThreadId,
-        messageId: MessageId.make(wakeId),
-        text: occurrence.wakeText ?? "",
-        notification: {
-          source: { kind: "system" },
-          outcome: occurrence.resultKind === "failed" ? "failed" : "completed",
-          summary: occurrence.wakeSummary ?? "A routine needs attention",
-          detail: occurrence.wakeText ?? "",
-        },
-        attachments: [],
-        mode: "queue",
-        // The orchestrator shows only agent-created queued messages as notifications.
-        createdBy: "agent",
-        creationSource: "server",
-      })
-      .pipe(Effect.ignoreCause({ log: true }));
-    const { messages } = yield* threads
-      .getThreadRecords(owner.botThreadId, ["messages"], {
-        messageIds: [MessageId.make(wakeId)],
-      })
-      .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-    if (messages.length === 0) return;
-    yield* markWake(sql, occurrence, "sent");
-    yield* settleHandledWakes(owner.botThreadId).pipe(Effect.ignoreCause({ log: true }));
-  });
+      yield* settleHandledWakes(owner.botThreadId).pipe(Effect.ignoreCause({ log: true }));
+    },
+    (effect, _occurrenceId, armRetry = true) =>
+      effect.pipe(Effect.tapCause(() => (armRetry ? scheduleUnsentWakeRetry() : Effect.void))),
+  );
 
   const turnEnd = Effect.fn("RoutineService.turnEnd")(function* (
     botThreadId: ThreadId,
@@ -1200,7 +1284,7 @@ const make = Effect.gen(function* () {
       WHERE o.thread_id = ${threadId} AND o.state IN ('launching', 'running')
         AND o.memory_tools = 1 AND r.memory_tools = 1 AND o.message_id IS NOT NULL
       LIMIT 1
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
       if (row === undefined) return;
       const active = (yield* threads.getThreadShell(threadId))?.activeRunId;
       if (!active) return;
@@ -2061,7 +2145,10 @@ const make = Effect.gen(function* () {
               at: DateTime.formatIso(yield* DateTime.now),
               wakeAtOnce: true,
             });
-            if (recorded.wake) yield* notify;
+            if (recorded.wake) {
+              yield* deliverWake(occurrence.occurrenceId).pipe(Effect.ignoreCause({ log: true }));
+              yield* notify;
+            }
             continue;
           }
           let dreamRecovery:
@@ -2357,6 +2444,27 @@ const make = Effect.gen(function* () {
     return ROUTINE_AWAY_THRESHOLD_MS;
   };
 
+  const isAwayPauseEligible = (owner: RoutineOwnerRow, task: ScheduledTask | undefined) => {
+    if (
+      task === undefined ||
+      !task.enabled ||
+      owner.disabledReason !== null ||
+      owner.pausedWithBot ||
+      owner.pausedWhileAway ||
+      owner.autoPauseOccurrenceId !== null
+    ) {
+      return false;
+    }
+    return (
+      owner.pauseWhenAway ??
+      defaultPauseWhenAway({
+        kind: owner.kind,
+        scheduleType: task.schedule.type,
+        isCatchUp: task.prompt === catchUpRoutinePrompt,
+      })
+    );
+  };
+
   const recordUserActivity: RoutineService["Service"]["recordUserActivity"] = Effect.fn(
     "RoutineService.recordUserActivity",
   )(function* (atIso?: string) {
@@ -2375,44 +2483,47 @@ const make = Effect.gen(function* () {
         }
       }),
     );
+    if (awayPauseArmed) {
+      yield* awayPauseSignal.trigger;
+    }
   });
 
-  const checkAwayPause: RoutineService["Service"]["checkAwayPause"] = (options) =>
+  const runAwayPauseCheck = (options?: {
+    readonly thresholdMs?: number | undefined;
+    readonly deferPauseMs?: number | undefined;
+  }) =>
     saveLock.withPermit(
       Effect.gen(function* () {
+        const owners = yield* listRoutineOwners(sql);
+        if (owners.length === 0) {
+          return { pausedCount: 0, nextDelayMs: null as number | null };
+        }
+        const { tasks } = yield* scheduledTasks.list();
+        const byId = new Map(tasks.map((task) => [task.id, task]));
+        const eligible = owners.filter((owner) =>
+          isAwayPauseEligible(owner, byId.get(owner.taskId)),
+        );
+        if (eligible.length === 0) {
+          return { pausedCount: 0, nextDelayMs: null as number | null };
+        }
         const now = yield* DateTime.now;
         const nowIso = DateTime.formatIso(now);
         const nowMs = DateTime.toEpochMillis(now);
         const thresholdMs = options?.thresholdMs ?? configuredAwayThresholdMs();
         const awayState = yield* readAwayState(sql, nowIso);
         const lastActiveMs = Date.parse(awayState.lastUserActivityAt);
-        if (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs < thresholdMs) {
-          return { pausedCount: 0 };
+        if (!Number.isFinite(lastActiveMs)) {
+          return { pausedCount: 0, nextDelayMs: null as number | null };
         }
-        const { tasks } = yield* scheduledTasks.list();
-        const byId = new Map(tasks.map((task) => [task.id, task]));
-        const owners = yield* listRoutineOwners(sql);
+        const remainingMs = lastActiveMs + thresholdMs - nowMs;
+        const waitMs = Math.max(remainingMs, options?.deferPauseMs ?? 0);
+        if (waitMs > 0) {
+          return { pausedCount: 0, nextDelayMs: waitMs };
+        }
         let pausedCount = 0;
-        for (const owner of owners) {
-          const task = byId.get(owner.taskId);
-          if (
-            task === undefined ||
-            !task.enabled ||
-            owner.disabledReason !== null ||
-            owner.pausedWithBot ||
-            owner.pausedWhileAway ||
-            owner.autoPauseOccurrenceId !== null
-          ) {
-            continue;
-          }
-          const shouldPause =
-            owner.pauseWhenAway ??
-            defaultPauseWhenAway({
-              kind: owner.kind,
-              scheduleType: task.schedule.type,
-              isCatchUp: task.prompt === catchUpRoutinePrompt,
-            });
-          if (!shouldPause) continue;
+        let failedCount = 0;
+        for (const owner of eligible) {
+          const task = byId.get(owner.taskId)!;
           yield* updateRoutineOwner(sql, owner.taskId, { pausedWhileAway: true });
           const disableOutcome = yield* scheduledTasks
             .setEnabled({ id: task.id, enabled: false })
@@ -2425,6 +2536,7 @@ const make = Effect.gen(function* () {
               taskId: task.id,
               error: disableOutcome.failure,
             });
+            failedCount += 1;
             continue;
           }
           pausedCount += 1;
@@ -2433,15 +2545,37 @@ const make = Effect.gen(function* () {
           yield* markAwayPaused(sql, nowIso);
           yield* notify;
         }
-        return { pausedCount };
+        return {
+          pausedCount,
+          nextDelayMs: failedCount > 0 ? Duration.toMillis(AWAY_PAUSE_RETRY_EVERY) : null,
+        };
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not evaluate away-pause for routines.", { cause }).pipe(
-            Effect.as({ pausedCount: 0 }),
+            Effect.as({
+              pausedCount: 0,
+              nextDelayMs: Duration.toMillis(AWAY_PAUSE_RETRY_EVERY) as number | null,
+            }),
           ),
         ),
       ),
     );
+
+  const checkAwayPause: RoutineService["Service"]["checkAwayPause"] = (options) =>
+    runAwayPauseCheck(options).pipe(Effect.map(({ pausedCount }) => ({ pausedCount })));
+
+  const evaluateAwayPause = Effect.fn("RoutineService.evaluateAwayPause")(function* () {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    if (awayPauseGraceUntilMs === null) {
+      awayPauseGraceUntilMs = nowMs + Duration.toMillis(AWAY_PAUSE_STARTUP_GRACE);
+    }
+    const graceRemainingMs = awayPauseGraceUntilMs - nowMs;
+    const { nextDelayMs } = yield* runAwayPauseCheck(
+      graceRemainingMs > 0 ? { deferPauseMs: graceRemainingMs } : undefined,
+    );
+    awayPauseArmed = nextDelayMs !== null;
+    return nextDelayMs;
+  });
 
   const resolveAwayPause: RoutineService["Service"]["resolveAwayPause"] = (input) =>
     saveLock.withPermit(
@@ -2535,47 +2669,215 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const nextWaitingEventsDelayMs = Effect.fn("RoutineService.nextWaitingEventsDelayMs")(function* (
+    taskIds: ReadonlyArray<ScheduledTaskId>,
+  ) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const { tasks } = yield* scheduledTasks.list();
+    const enabledById = new Set(
+      tasks
+        .filter((task) => task.enabled && task.schedule.type === "webhook")
+        .map((task) => task.id),
+    );
+    const failedSince = DateTime.formatIso(
+      DateTime.makeUnsafe(nowMs - WAITING_EVENT_FAILED_LAUNCH_RETRY_MS),
+    );
+    let earliestMs: number | null = null;
+    for (const taskId of taskIds) {
+      if (!enabledById.has(taskId)) continue;
+      const owner = yield* findRoutineOwner(sql, taskId);
+      if (owner === null || owner.disabledReason !== null) continue;
+      let waitMs = 0;
+      const everyMs = webhookEveryMs(owner.approvedTrigger);
+      if (everyMs > 0) {
+        const last = yield* lastStartedAt(sql, taskId);
+        if (last !== null) {
+          const rateAt = Date.parse(last) + everyMs;
+          if (Number.isFinite(rateAt) && rateAt > nowMs) {
+            waitMs = Math.max(waitMs, rateAt - nowMs);
+          }
+        }
+      }
+      const [latestFailure] = yield* sql<{ readonly started_at: string | null }>`
+          SELECT MAX(started_at) AS started_at FROM nuko_routine_runs
+          WHERE task_id = ${taskId} AND state = 'abandoned'
+            AND failure_sig IS NOT NULL AND started_at > ${failedSince}
+        `.pipe(NodeSqliteClient.readOnly);
+      if (latestFailure?.started_at != null) {
+        const retryAt = Date.parse(latestFailure.started_at) + WAITING_EVENT_FAILED_LAUNCH_RETRY_MS;
+        if (Number.isFinite(retryAt) && retryAt >= nowMs) {
+          waitMs = Math.max(waitMs, retryAt + 1 - nowMs);
+        }
+      }
+      if (waitMs === 0) {
+        waitMs = Duration.toMillis(WAITING_EVENTS_EVERY);
+      }
+      earliestMs = earliestMs === null ? waitMs : Math.min(earliestMs, waitMs);
+    }
+    return earliestMs;
+  });
+
   const runWaitingEvents = Effect.fn("RoutineService.runWaitingEvents")(function* () {
-    yield* keepEventsAcceptedBefore(sql, serverStartedAt);
-    yield* forgetHandledEvents(sql);
-    if (yield* restartPaused) return;
+    const anyKept = yield* sql<{ readonly one: number }>`
+      SELECT 1 AS one FROM nuko_routine_kept_events LIMIT 1
+    `;
+    if (anyKept.length === 0) {
+      promotedPreRestartEvents = true;
+      needsHandledCleanup = false;
+      handledCleanupAt = null;
+      hasWaitingEvents = false;
+      return null;
+    }
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    if (!promotedPreRestartEvents) {
+      yield* keepEventsAcceptedBefore(sql, serverStartedAt);
+      promotedPreRestartEvents = true;
+      yield* forgetHandledEvents(sql);
+      needsHandledCleanup = false;
+      handledCleanupAt = null;
+    } else if (handledCleanupAt !== null && nowMs >= handledCleanupAt) {
+      yield* forgetHandledEvents(sql);
+      needsHandledCleanup = false;
+      handledCleanupAt = null;
+    }
+    const waitingTaskIds = yield* routinesWithWaitingEvents(sql);
+    if (waitingTaskIds.length === 0) {
+      hasWaitingEvents = false;
+      if (!needsHandledCleanup) return null;
+      const cleanupDelayMs = Duration.toMillis(WAITING_EVENTS_EVERY);
+      if (handledCleanupAt === null) {
+        handledCleanupAt = nowMs + cleanupDelayMs;
+      }
+      return Math.max(1, handledCleanupAt - nowMs);
+    }
+    hasWaitingEvents = true;
+    if (yield* restartPaused) {
+      if (needsHandledCleanup && handledCleanupAt === null) {
+        handledCleanupAt = nowMs + Duration.toMillis(WAITING_EVENTS_EVERY);
+      }
+      return Duration.toMillis(WAITING_EVENTS_EVERY);
+    }
     yield* Effect.forEach(
-      yield* routinesWithWaitingEvents(sql),
+      waitingTaskIds,
       Effect.fnUntraced(
         function* (taskId) {
           const owner = yield* findRoutineOwner(sql, taskId);
           if (owner === null || owner.disabledReason !== null) return;
           const mayRun = waitingEventsMayRun(sql, threads, { continuationEnd, reportTurns }, owner);
-          if (scheduledTasks.nukoRunWaitingEvents !== undefined && (yield* mayRun))
+          if (scheduledTasks.nukoRunWaitingEvents !== undefined && (yield* mayRun)) {
+            needsHandledCleanup = true;
             yield* scheduledTasks.nukoRunWaitingEvents(taskId, mayRun);
+          }
         },
         Effect.ignoreCause({ log: true }),
       ),
       { concurrency: "unbounded", discard: true },
     );
+    const remainingTaskIds = yield* routinesWithWaitingEvents(sql);
+    hasWaitingEvents = remainingTaskIds.length > 0;
+    const waitingDelayMs =
+      remainingTaskIds.length === 0 ? null : yield* nextWaitingEventsDelayMs(remainingTaskIds);
+    if (needsHandledCleanup && handledCleanupAt === null) {
+      handledCleanupAt = nowMs + Duration.toMillis(WAITING_EVENTS_EVERY);
+    }
+    const cleanupDelayMs = handledCleanupAt === null ? null : Math.max(1, handledCleanupAt - nowMs);
+    if (waitingDelayMs === null) return cleanupDelayMs;
+    if (cleanupDelayMs === null) return waitingDelayMs;
+    return Math.min(waitingDelayMs, cleanupDelayMs);
   });
+
+  const pendingWakeOccurrenceIds = () =>
+    sql<{ readonly occurrence_id: string }>`
+      SELECT occurrence_id FROM nuko_routine_runs
+      WHERE wake_state = 'pending'
+      ORDER BY started_at ASC
+    `.pipe(Effect.map((rows) => rows.map((row) => row.occurrence_id)));
 
   const sendUnsentWakes = Effect.fn("RoutineService.sendUnsentWakes")(function* () {
-    for (const { occurrenceId, wakeState } of yield* unfinishedOccurrences(sql)) {
-      if (yield* restartPaused) return;
-      if (wakeState === "pending")
-        yield* deliverWake(occurrenceId).pipe(Effect.ignoreCause({ log: true }));
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    if (nextUnsentWakeAttemptAt !== null && nextUnsentWakeAttemptAt > nowMs) {
+      return nextUnsentWakeAttemptAt - nowMs;
     }
+    nextUnsentWakeAttemptAt = null;
+    const pending = yield* pendingWakeOccurrenceIds();
+    if (pending.length === 0) return null;
+    for (const occurrenceId of pending) {
+      if (yield* restartPaused) {
+        const retryMs = Duration.toMillis(UNSENT_WAKES_EVERY);
+        nextUnsentWakeAttemptAt = DateTime.toEpochMillis(yield* DateTime.now) + retryMs;
+        return retryMs;
+      }
+      yield* deliverWake(occurrenceId, false).pipe(Effect.ignoreCause({ log: true }));
+    }
+    const remaining = yield* pendingWakeOccurrenceIds();
+    if (remaining.length === 0) return null;
+    const retryMs = Duration.toMillis(UNSENT_WAKES_EVERY);
+    nextUnsentWakeAttemptAt = DateTime.toEpochMillis(yield* DateTime.now) + retryMs;
+    return retryMs;
   });
 
-  yield* forkParked(reconcile());
+  const startupReconcileDone = yield* Deferred.make<void>();
   yield* forkParked(
-    Effect.sleep(UNSENT_WAKES_EVERY).pipe(
-      Effect.andThen(sendUnsentWakes()),
-      Effect.ignoreCause({ log: true }),
-      Effect.forever,
-    ),
+    reconcile().pipe(Effect.ensuring(Deferred.succeed(startupReconcileDone, undefined))),
   );
+  const forkWakeLoop = <E>(
+    signal: ReturnType<typeof makeWakeSignal>,
+    pass: () => Effect.Effect<number | null, E>,
+    fallbackDelay: Duration.Duration,
+    safetyNetDelay: Duration.Duration,
+  ) => {
+    const safetyNetMs = Duration.toMillis(safetyNetDelay);
+    return forkParked(
+      Deferred.await(startupReconcileDone).pipe(
+        Effect.andThen(
+          Effect.forever(
+            Effect.gen(function* () {
+              yield* signal.drain;
+              const delayMs = yield* pass().pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Routine background loop pass failed.", { cause }).pipe(
+                    Effect.as(Duration.toMillis(fallbackDelay) as number | null),
+                  ),
+                ),
+              );
+              const waitMs =
+                delayMs === null ? safetyNetMs : Math.min(Math.max(1, delayMs), safetyNetMs);
+              yield* signal.take.pipe(Effect.timeoutOption(Duration.millis(waitMs)));
+            }),
+          ),
+        ),
+      ),
+    );
+  };
+  yield* forkWakeLoop(
+    unsentWakesSignal,
+    sendUnsentWakes,
+    UNSENT_WAKES_EVERY,
+    UNSENT_WAKES_SAFETY_NET,
+  );
+  yield* forkWakeLoop(
+    waitingEventsSignal,
+    runWaitingEvents,
+    WAITING_EVENTS_EVERY,
+    WAITING_EVENTS_SAFETY_NET,
+  );
+  yield* forkWakeLoop(
+    awayPauseSignal,
+    evaluateAwayPause,
+    AWAY_PAUSE_RETRY_EVERY,
+    AWAY_PAUSE_SAFETY_NET,
+  );
+  const changedSignals = yield* PubSub.subscribe(events.changed);
   yield* forkParked(
-    runWaitingEvents().pipe(
-      Effect.ignoreCause({ log: true }),
-      Effect.repeat(Schedule.spaced(WAITING_EVENTS_EVERY)),
-      Effect.asVoid,
+    Stream.fromSubscription(changedSignals).pipe(
+      Stream.runForEach(() =>
+        Effect.sync(() => {
+          needsHandledCleanup = true;
+        }).pipe(
+          Effect.andThen(waitingEventsSignal.trigger),
+          Effect.andThen(awayPauseSignal.trigger),
+        ),
+      ),
     ),
   );
   const launchFailureWakes = yield* PubSub.subscribe(events.launchFailureWakes);
@@ -2612,29 +2914,32 @@ const make = Effect.gen(function* () {
       }
       if (
         event.type === "run.updated" &&
-        ThreadManagementService.isTerminalRunStatus(event.payload.status) &&
-        event.payload.startedAt === null &&
-        event.payload.completedAt !== null
+        ThreadManagementService.isTerminalRunStatus(event.payload.status)
       ) {
-        const outcome = terminalOutcome(event.payload.status);
-        const told =
-          event.payload.restartContinuationOfRunId !== undefined
-            ? Effect.succeed(true)
-            : isDreamFallbackStatus(event.payload.status)
-              ? isDreamRunThread(sql, event.threadId)
-              : Effect.succeed(false);
-        return told.pipe(
-          Effect.orElseSucceed(() => false),
-          Effect.flatMap((settles) =>
-            settles
-              ? handleRunSettled({
-                  threadId: event.threadId,
-                  runId: event.payload.id,
-                  outcome,
-                }).pipe(Effect.asVoid)
-              : settleHandledWakes(event.threadId).pipe(Effect.ignoreCause({ log: true })),
-          ),
-        );
+        const wakeWaiting = hasWaitingEvents ? waitingEventsSignal.trigger : Effect.void;
+        if (event.payload.startedAt === null && event.payload.completedAt !== null) {
+          const outcome = terminalOutcome(event.payload.status);
+          const told =
+            event.payload.restartContinuationOfRunId !== undefined
+              ? Effect.succeed(true)
+              : isDreamFallbackStatus(event.payload.status)
+                ? isDreamRunThread(sql, event.threadId)
+                : Effect.succeed(false);
+          return told.pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.flatMap((settles) =>
+              settles
+                ? handleRunSettled({
+                    threadId: event.threadId,
+                    runId: event.payload.id,
+                    outcome,
+                  }).pipe(Effect.asVoid)
+                : settleHandledWakes(event.threadId).pipe(Effect.ignoreCause({ log: true })),
+            ),
+            Effect.andThen(wakeWaiting),
+          );
+        }
+        return wakeWaiting;
       }
       if (event.type === "thread.visit-recorded" && event.payload.opens !== undefined) {
         return isRoutineRunThread(sql, event.threadId).pipe(
@@ -2648,17 +2953,6 @@ const make = Effect.gen(function* () {
       }
       return Effect.void;
     }).pipe(Effect.ignoreCause({ log: true })),
-  );
-  yield* forkParked(
-    Effect.sleep(Duration.minutes(1)).pipe(
-      Effect.andThen(
-        Effect.repeat(
-          checkAwayPause().pipe(Effect.ignoreCause({ log: true })),
-          Schedule.spaced(Duration.minutes(5)),
-        ),
-      ),
-      Effect.ignoreCause({ log: true }),
-    ),
   );
 
   return RoutineService.of({

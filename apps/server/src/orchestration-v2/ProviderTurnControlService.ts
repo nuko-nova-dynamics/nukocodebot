@@ -1,14 +1,14 @@
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
-  type ModelSelection,
-  type NodeId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   ThreadId,
-} from "@t3tools/contracts";
+  type NodeId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -28,7 +28,7 @@ import {
 } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { nukoOffTheRecordLine } from "../nuko/memory/offTheRecordLine.ts"; // nuko:
 import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
-import { nukoRunsNextHoweverTheTurnEnds } from "../nuko/ownerRunsNext.ts"; // nuko:
+import { makeNukoComesBackUnread } from "../nuko/core/decides.ts"; // nuko:
 import { nukoMessagePrompt, nukoMessageSkills, nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
@@ -127,6 +127,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const nukoComesBackUnread = yield* makeNukoComesBackUnread;
     const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient); // nuko:
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
@@ -482,7 +483,7 @@ export const layer: Layer.Layer<
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
               ...(isLaunchCompletion(storedMessage) ||
-              nukoRunsNextHoweverTheTurnEnds(nukoThread, message) // nuko:
+              (yield* nukoComesBackUnread(nukoThread, message)) // nuko:
                 ? { requeuedIfUnread: true }
                 : {}),
               message: {
@@ -493,6 +494,9 @@ export const layer: Layer.Layer<
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
+                ...(message.delegatedCompletion === undefined
+                  ? {}
+                  : { delegatedCompletion: message.delegatedCompletion }),
                 ...(message.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),

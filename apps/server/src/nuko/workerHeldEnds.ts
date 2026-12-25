@@ -1,20 +1,20 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isCompactionCommandMessage,
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
-  type ProviderInstanceId,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
-export const ensureWorkerHeldEnds = (sql: SqlClient) => sql`
+export const ensureWorkerHeldEnds = (sql: SqlClient.SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_worker_held_ends (
     thread_id TEXT NOT NULL PRIMARY KEY,
     run_id TEXT NOT NULL,
@@ -37,9 +37,9 @@ const ENDED: ReadonlyArray<string> = ["completed", "failed", "interrupted", "can
 
 type LiveEnd = StagedEnd & { readonly ordinal: number };
 type CompletedEnd = { readonly run: OrchestrationV2Run; readonly completedAt: string };
-const liveFallbacks = new WeakMap<SqlClient, Map<ThreadId, LiveEnd>>();
+const liveFallbacks = new WeakMap<SqlClient.SqlClient, Map<ThreadId, LiveEnd>>();
 
-export const makeWorkerHeldEnds = (sql: SqlClient) => ({
+export const makeWorkerHeldEnds = (sql: SqlClient.SqlClient) => ({
   get: (threadId: ThreadId) =>
     Effect.suspend(() => {
       const live = liveFallbacks.get(sql)?.get(threadId);
@@ -83,7 +83,9 @@ export const makeWorkerHeldEnds = (sql: SqlClient) => ({
   all: sql<{
     threadId: ThreadId;
     completedAt: string;
-  }>`SELECT thread_id AS threadId, completed_at AS completedAt FROM nuko_worker_held_ends`,
+  }>`SELECT thread_id AS threadId, completed_at AS completedAt FROM nuko_worker_held_ends`.pipe(
+    NodeSqliteClient.readOnly,
+  ),
   remove: (threadId: ThreadId, runId: RunId) =>
     Effect.suspend(() => {
       const live = liveFallbacks.get(sql);
@@ -100,14 +102,18 @@ export const makeWorkerHeldEnds = (sql: SqlClient) => ({
     }),
 });
 
-export const openWorkerDeliveryOwners = (sql: SqlClient, threadId: ThreadId, runId: RunId) =>
+export const openWorkerDeliveryOwners = (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  runId: RunId,
+) =>
   sql<{ runId: RunId }>`
     SELECT run_id AS runId FROM orchestration_v2_projection_runs
     WHERE thread_id = ${threadId} AND run_id <> ${runId}
       AND status <> 'rolled_back'
       AND json_extract(payload_json, '$.delegatedCompletion.disposition') = 'open'
       AND json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 const CompactionPrompt = Schema.Struct({
   text: Schema.String,
@@ -162,7 +168,7 @@ const compactionBatch = (events: ReadonlyArray<OrchestrationV2StoredEvent>): Com
  * keeps the end, so a failure still wakes.
  */
 const quietCompactions = Effect.fnUntraced(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   ends: ReadonlyArray<CompletedEnd>,
   batch: CompactionBatch,
 ) {
@@ -201,7 +207,11 @@ const quietCompactions = Effect.fnUntraced(function* (
   return quiet;
 });
 
-const stageableEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>, batch: CompactionBatch) =>
+const stageableEnds = (
+  sql: SqlClient.SqlClient,
+  ends: ReadonlyArray<CompletedEnd>,
+  batch: CompactionBatch,
+) =>
   sql<{ kind: "run" | "thread"; id: string }>`
     SELECT 'run' AS kind, run_id AS id FROM orchestration_v2_projection_runs
     WHERE ${sql.in("status", ENDED)} AND ${sql.in(
@@ -230,7 +240,7 @@ const stageableEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>, batch:
 // The guards read inside the savepoint so a transaction SQLite ends there surfaces as a failed
 // rollback. They run before the projection applies this batch, so an earlier completion is not new.
 const stageEnds = (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   eligible: { ends: ReadonlyArray<CompletedEnd> },
   batch: CompactionBatch,
 ) =>
@@ -263,7 +273,7 @@ const stageEnds = (
 // did not complete is staged too: a restart may cut the turn and stop again before any Bot heard,
 // and the newest end replaces an earlier turn's, which must not be told as the worker's end.
 export const nukoStageWorkerEnds = Effect.fnUntraced(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   events: ReadonlyArray<OrchestrationV2StoredEvent>,
 ) {
   const completed = events.flatMap(({ event }) =>

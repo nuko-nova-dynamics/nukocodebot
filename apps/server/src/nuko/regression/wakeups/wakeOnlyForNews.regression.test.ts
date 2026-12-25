@@ -1,14 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  MessageId,
-  type PullRequestCheck,
-  RunId,
-  ThreadId,
-  type ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestCheck } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -293,7 +288,17 @@ it.effect("#190 an answer the Bot asked for wakes it, also when a follow-up turn
         ${JSON.stringify({ senderThreadId: leader })})
     `;
     const isIgnored = (run: string) => unwatched.ignores(leader, here, RunId.make(run));
-    const told = (run: string) => batches.told(leader, `run:${run}:${leader}`, 1, here);
+    const told = (run: string) =>
+      batches.told(
+        leader,
+        {
+          key: `run:${run}:${leader}`,
+          text: "",
+          notification: { source: { kind: "system" }, outcome: "completed", summary: run },
+        },
+        1,
+        here,
+      );
     yield* unwatched.unwatch(leader, here);
     yield* addRun("asked", worker, "completed", 1, 0);
     yield* addRun("follow-up", worker, "completed", 2, 2);

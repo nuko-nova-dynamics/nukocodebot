@@ -1,4 +1,5 @@
-import { ThreadId } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -109,6 +110,14 @@ export const ensureCheckBacksTable = Effect.fn("CheckBackStore.ensureTable")(fun
     // Rows from before the owner setting name the owner after the first owner.
     yield* sql`UPDATE ${sql.literal(table)} SET set_by = 'owner' WHERE set_by = 'julio'`;
   }
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_check_backs_state_run_at
+    ON nuko_check_backs (state, run_at)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_thread_reminders_state_run_at
+    ON nuko_thread_reminders (state, run_at)
+  `;
 });
 
 const decodeUntil = Schema.decodeUnknownOption(Schema.fromJsonString(CheckBackUntil));
@@ -225,7 +234,10 @@ export const listBotCheckBacks = (
           WHERE bot_thread_id = ${botThreadId} AND state IN ('scheduled', 'starting')
           ORDER BY run_at ASC
         `
-  ).pipe(Effect.map((rows) => rows.map(fromRow)));
+  ).pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map(fromRow)),
+  );
 
 export const cancelCheckBack = (
   sql: SqlClient.SqlClient,
@@ -277,7 +289,10 @@ export const listDueOrStartingCheckBacks = (sql: SqlClient.SqlClient, nowIso: st
     FROM nuko_thread_reminders
     WHERE state = 'starting' OR (state = 'scheduled' AND run_at <= ${nowIso})
     ORDER BY run_at ASC
-  `.pipe(Effect.map((rows) => rows.map(fromRow)));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map(fromRow)),
+  );
 
 /** Atomic at-most-once claim before sending a wake. Returns true only for the single winner. */
 export const claimCheckBack = (
@@ -333,7 +348,10 @@ export const listWaitingCheckBacks = (sql: SqlClient.SqlClient, nowIso: string) 
     FROM nuko_thread_reminders
     WHERE state = 'scheduled' AND until_json IS NOT NULL AND run_at > ${nowIso}
     ORDER BY run_at ASC
-  `.pipe(Effect.map((rows) => rows.map(fromRow)));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map(fromRow)),
+  );
 
 /** Records the last check of a waiting check-back's condition: its error, or null after a clean check. */
 export const recordUntilCheck = (

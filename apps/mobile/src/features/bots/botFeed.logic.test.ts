@@ -1,14 +1,14 @@
 import {
-  botChatRunIds,
   EnvironmentId,
   MessageId,
-  nukoBotGroupKey,
-  nukoBotGroupMemberKey,
   RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
+import { botChatRunIds } from "@t3tools/contracts/bots";
+import { nukoBotGroupKey, nukoBotGroupMemberKey } from "@t3tools/contracts/nuko/botGroupChat";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
@@ -59,6 +59,12 @@ const message = (
   },
 });
 
+const decided = (entry: ThreadFeedEntry, nukoShows: NukoShows): ThreadFeedEntry => {
+  if (entry.type !== "message") throw new Error("expected a message");
+  const item = { type: "assistant_message", runId: entry.message.runId, nukoShows };
+  return { ...entry, message: { ...entry.message, projectedItem: { item } as never } };
+};
+
 const activity = (id: string, second: number, item: object, workEntry: object = {}) =>
   ({
     id,
@@ -84,7 +90,45 @@ const running: ThreadFeedLatestRun = {
 
 const settled = { threadId, latestRun: null, awaitingUser: false, greeting: null };
 
+const feedIds = (feed: ThreadFeedEntry[]) =>
+  createBotFeedDeriver()(feed, { ...settled, greeting: { threadId, text: "Hi", createdAt: at(0) } })
+    .rows.map((row) => row.id)
+    .slice(1);
+
 describe("createBotFeedDeriver", () => {
+  it("shows exactly the texts the server decided to show", () => {
+    const ids = feedIds([
+      message("ask", "user", 1),
+      message("checking", "assistant", 2),
+      decided(message("hall", "assistant", 3), "answer"),
+      decided(message("half", "assistant", 4), "also"),
+      decided(message("own-note", "assistant", 5), "kept"),
+    ]);
+    expect(ids).toEqual(["ask", "hall", "half"]);
+  });
+
+  it("shows no private note of a turn the owner joined when the server decided nothing", () => {
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.type !== "message") throw new Error("expected a message");
+    const wakes = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
+    const note = message("note", "assistant", 1, "Not telling Alex about the fee yet.");
+    const joins = message("joins", "user", 2, "Any news?");
+    expect(feedIds([wakes, note, joins])).toEqual(["joins"]);
+    expect(feedIds([wakes, note, joins, message("hall", "assistant", 3)])).toEqual([
+      "joins",
+      "hall",
+    ]);
+  });
+
+  it("shows only the last text of a turn that an older server left undecided", () => {
+    const ids = feedIds([
+      message("ask", "user", 1),
+      message("checking", "assistant", 2),
+      message("hall", "assistant", 3),
+    ]);
+    expect(ids).toEqual(["ask", "hall"]);
+  });
+
   it.each([
     ["web", "turn_start"],
     [undefined, "steer"],
@@ -539,25 +583,6 @@ describe("createBotFeedDeriver", () => {
   );
 
   describe("#178 a question card the Bot asked during a mixed-origin wake", () => {
-    const answerRun = RunId.make("turn-answer");
-    const reply = (
-      id: string,
-      second: number,
-      phase: "commentary" | "final_answer",
-      run = runId,
-    ): ThreadFeedEntry => {
-      const entry = message(id, "assistant", second, id, run);
-      if (entry.type !== "message") throw new Error("expected a message");
-      return {
-        ...entry,
-        message: {
-          ...entry.message,
-          projectedItem: {
-            item: { type: "assistant_message", runId: run, status: "completed", phase },
-          } as never,
-        },
-      };
-    };
     const card = (answeredSecond: number) =>
       group("q-card", 2, [
         activity("q-card", 2, {
@@ -570,15 +595,6 @@ describe("createBotFeedDeriver", () => {
           completedAt: DateTime.makeUnsafe(at(answeredSecond)),
         }),
       ]);
-    const wake = message("wake", "user", 0, "Commands finished");
-    if (wake.type !== "message") throw new Error("expected a message");
-    const wakeStart = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
-    const shownIds = (feed: ThreadFeedEntry[], chatRunIds: ReadonlySet<string>) =>
-      createBotFeedDeriver()(feed, {
-        ...settled,
-        chatRunIds,
-        finalAnswerOnlyRunIds: new Set([runId]),
-      }).rows.map((row) => row.id);
 
     it("#55 keeps text from before a card's answer out of the status line", () => {
       const tool = group("tools", 6, [
@@ -607,55 +623,6 @@ describe("createBotFeedDeriver", () => {
         kind: "working",
         action: "Comparing the fees.",
       });
-    });
-
-    it("keeps the wake's commentary hidden when the answer started a later turn", () => {
-      const answer = message("async-answer:req-2", "user", 6, "Vanguard", answerRun);
-      if (answer.type !== "message") throw new Error("expected a message");
-      const ids = shownIds(
-        [
-          wakeStart,
-          reply("checking", 1, "commentary"),
-          card(6),
-          reply("final", 3, "final_answer"),
-          reply("noting", 4, "commentary"),
-          { ...answer, message: { ...answer.message, createdBy: "user" } },
-          reply("answer-reply", 7, "final_answer", answerRun),
-        ],
-        new Set([runId, answerRun]),
-      );
-      expect(ids).toContain("final");
-      expect(ids).toContain("answer-reply");
-      expect(ids).not.toContain("checking");
-      expect(ids).not.toContain("noting");
-    });
-
-    it("joins the wake where the answer reached it, not at the card", () => {
-      const ids = shownIds(
-        [
-          wakeStart,
-          reply("checking", 1, "commentary"),
-          card(5),
-          reply("final", 3, "final_answer"),
-          reply("noting", 4, "commentary"),
-          reply("after-answer", 6, "commentary"),
-        ],
-        new Set([runId]),
-      );
-      expect(ids).toContain("after-answer");
-      expect(ids).not.toContain("checking");
-      expect(ids).not.toContain("noting");
-      expect(
-        shownIds(
-          [
-            wakeStart,
-            reply("checking", 1, "commentary"),
-            card(9),
-            reply("noting", 4, "commentary"),
-          ],
-          new Set([runId]),
-        ),
-      ).not.toContain("noting");
     });
   });
 
@@ -788,10 +755,10 @@ describe("createBotFeedDeriver", () => {
       message("acme-reply-owner", "assistant", 1, "Sent to Sam."),
       fromNico,
       peerActions,
-      message("acme-reply-nico", "assistant", 5, "Sent you the findings.", peerRun),
+      decided(message("acme-reply-nico", "assistant", 5, "Sent you the findings.", peerRun), "bot"),
       fromStudio,
       sentToOwner,
-      message("acme-internal-after-studio", "assistant", 8, "Told Alex.", replyRun),
+      decided(message("acme-internal-after-studio", "assistant", 8, "Told Alex.", replyRun), "bot"),
     ];
 
     const derive = createBotFeedDeriver();
@@ -873,11 +840,11 @@ describe("createBotFeedDeriver", () => {
         message("setup", "user", 0),
         fromNico,
         peerWorker,
-        message("a-nico", "assistant", 3, "Deploy checked.", mixedRun),
+        decided(message("a-nico", "assistant", 3, "Deploy checked.", mixedRun), "bot"),
         steer1,
-        message("a-owner-1", "assistant", 5, "Metrics look good.", mixedRun),
+        decided(message("a-owner-1", "assistant", 5, "Metrics look good.", mixedRun), "answer"),
         steer2,
-        message("a-owner-2", "assistant", 7, "Zero alerts.", mixedRun),
+        decided(message("a-owner-2", "assistant", 7, "Zero alerts.", mixedRun), "answer"),
       ],
       settled,
     );
@@ -1191,6 +1158,7 @@ describe("createBotFeedDeriver", () => {
         creationSource: "mobile",
       }),
       message("a-live-streaming", "assistant", 3, "Working on it...", rLiveHuman),
+      message("a-live-flushed", "assistant", 4, "FLUSHED", rLiveHuman),
     ];
     const liveRunning: ThreadFeedLatestRun = {
       runId: rLiveHuman,
@@ -1205,6 +1173,7 @@ describe("createBotFeedDeriver", () => {
     expect(liveDev.rows.map((row) => [row.id, nukoSystemActivityOf(row)])).toEqual([
       ["nuko-action:a-orphan-mem", "background-activity"],
       ["u-live", null],
+      ["a-live-flushed", "system-reply"],
     ]);
   });
 

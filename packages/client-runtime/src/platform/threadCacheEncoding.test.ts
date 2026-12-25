@@ -5,15 +5,18 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
-  ProviderDriverKind,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -290,24 +293,17 @@ describe("cooperative thread cache encoding", () => {
     }),
   );
 
-  it.effect("writes versions that clients without deferred-turn folds discard", () =>
+  it.effect("reads no chat kept before its texts carried what shows", () =>
     Effect.gen(function* () {
-      // Clients before deferred-turn folds read only 5 (full) and 6 (compact). They would open
-      // a `deferredTurn` anchor as a work-only fold and hide its replies.
-      const preDeferredTurnVersions = [5, 6];
-      const projection = projectionWith(8);
-      for (const format of ["full", "compact"] as const) {
+      for (const [format, before] of [
+        ["full", 7],
+        ["compact", 8],
+      ] as const) {
         const payload = Option.getOrThrow(
-          yield* makeStoredThreadSnapshotEncoder({ format })(stored(projection)),
+          yield* makeStoredThreadSnapshotEncoder({ format })(stored(projectionWith(8))),
         );
-        const record = JSON.parse(payload) as { schemaVersion: number };
-        expect(preDeferredTurnVersions).not.toContain(record.schemaVersion);
-        // Their records hold no deferred-turn folds, so this client still reads them.
-        const legacy = JSON.stringify({
-          ...record,
-          schemaVersion: format === "full" ? 5 : 6,
-        });
-        expect((yield* decodeStoredThreadSnapshot(legacy)).snapshot.projection).toEqual(projection);
+        const older = JSON.stringify({ ...JSON.parse(payload), schemaVersion: before });
+        expect(Exit.isFailure(yield* Effect.exit(decodeStoredThreadSnapshot(older)))).toBe(true);
       }
     }),
   );

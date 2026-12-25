@@ -1,18 +1,18 @@
+import type { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   botReplyNotificationOwner,
-  isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
-  nukoBotMessagePlainText,
-  nukoBotMessagePreview,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
+  isBotTextWithoutContent,
+} from "@t3tools/contracts/bots";
+import { nukoBotMessagePlainText, nukoBotMessagePreview } from "@t3tools/contracts/nuko";
+import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   sentListOnlyFromToolItem,
   sentMessageFromToolItem,
@@ -21,8 +21,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { nukoByOrdinal, nukoDecideTexts, nukoIsOwnersInput } from "../shownTexts.ts";
+import { NUKO_INPUTS, nukoOpeningOf, nukoRunItems, nukoTurnEnd } from "../shownTextsStamp.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import { NUKO_FORCE_STOP_REASON, nukoIsOwnersOwnStop } from "../ownerRunsNext.ts";
 import { holdsSecretValue, quotesHoldSecretValue } from "../memory/secrets.ts";
 
 /** How much of a message's start is checked for a secret before its preview is kept. */
@@ -97,7 +100,7 @@ export function nukoShownText(input: {
   readonly sent: ReadonlyArray<ShownText>;
 }): string | undefined {
   const reply = input.chatTurn
-    ? input.replies.findLast((message) => message.text.trim() !== "")
+    ? input.replies.findLast((message) => !isBotTextWithoutContent(message.text))
     : undefined;
   const sent = input.sent.reduce<ShownText | undefined>(
     (latest, next) => (latest === undefined || next.at >= latest.at ? next : latest),
@@ -122,13 +125,6 @@ type RunUserOwnershipInput = Pick<
 
 type NukoRunReplyOwner = "human" | "peer" | "other";
 
-const sortTurnItemsByOrdinal = (
-  items: ReadonlyArray<OrchestrationV2TurnItem>,
-): ReadonlyArray<OrchestrationV2TurnItem> =>
-  items.every((item) => typeof item.ordinal === "number")
-    ? [...items].sort((left, right) => left.ordinal - right.ordinal)
-    : items;
-
 const ownerOfUser = (
   message: Pick<
     RunUserOwnershipInput,
@@ -143,30 +139,6 @@ const ownerOfUser = (
 ): NukoRunReplyOwner =>
   isBotChatReplyInput(message) ? "human" : isBotPeerMessage(message) ? "peer" : "other";
 
-const isFinishedText = (
-  item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>,
-): boolean => item.status === "completed" && item.streaming !== true && item.delivery !== "async";
-
-const isListedFinding = (item: OrchestrationV2TurnItem): boolean =>
-  item.type === "dynamic_tool" && item.status === "completed" && sentListOnlyFromToolItem(item);
-
-const isWorkInChat = (item: OrchestrationV2TurnItem): boolean => {
-  switch (item.type) {
-    case "user_message":
-    case "assistant_message":
-    case "reasoning":
-    case "todo_list":
-    case "checkpoint":
-      return false;
-    case "notification":
-      return item.source.kind !== "nuko_bot_group";
-    case "user_input_request":
-      return item.questionAnswer === undefined;
-    default:
-      return true;
-  }
-};
-
 const isSyncQuestionAnswerItem = (
   item: OrchestrationV2TurnItem,
 ): item is Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }> =>
@@ -174,141 +146,10 @@ const isSyncQuestionAnswerItem = (
   item.questionAnswer !== undefined &&
   item.responseMode !== "message";
 
-const isWrittenByOwner = (
-  item: OrchestrationV2TurnItem,
-  counts: typeof isBotChatMessage = isBotChatMessage,
-): boolean =>
-  (item.type === "user_message" &&
-    item.status === "completed" &&
-    counts({ ...item, id: item.messageId, createdBy: item.createdBy ?? "user" })) ||
-  isSyncQuestionAnswerItem(item);
-
-const isOwnerInputItem = (item: OrchestrationV2TurnItem): boolean =>
-  isWrittenByOwner(item, isBotChatReplyInput) ||
-  (item.type === "notification" && botReplyNotificationOwner(item.id) === "human");
-
 export interface NukoRunShown {
   readonly shows: boolean;
   readonly finalAnswerOnly: boolean;
   readonly joinedItemId?: string | undefined;
-}
-
-/**
- * The run's replies its chat with the owner shows, by the same rule as `nukoExtractPeerChat`. Text
- * from before he came in stays private. When only the answer shows, or his joining input is not
- * among these items, that is the last settled answer.
- */
-function nukoRunHumanRepliesFromTurnItems(
-  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
-  options: NukoRunShown & {
-    readonly completed: boolean;
-    readonly messageTextById?: ReadonlyMap<string, string> | undefined;
-  },
-): ReadonlyArray<ShownText> {
-  if (!options.shows) return [];
-  const items = sortTurnItemsByOrdinal(turnItems);
-  const joinedAt =
-    options.joinedItemId === undefined
-      ? -1
-      : items.findIndex((item) => item.id === options.joinedItemId);
-  const showsFromItsStart = !options.finalAnswerOnly && options.joinedItemId === undefined;
-  let finalAnswerOnly = !showsFromItsStart;
-  let answersSomeone = false;
-  const labelled = items.some(
-    (item) => item.type === "assistant_message" && item.phase !== undefined,
-  );
-  const sentSinceHeWrote = new Set<string>();
-  const texts: ShownText[] = [];
-  const answered = new Set<ShownText | undefined>();
-  let finalAnswer: ShownText | undefined;
-  let answer: ShownText | undefined;
-  let answerIsCommentary = false;
-  let answerBeforeJoin: ShownText | undefined;
-  let gaveLabelledAnswer = false;
-  let labelledAnswer: ShownText | undefined;
-  let textWithoutWorkAfter: ShownText | undefined;
-  let lastText:
-    | {
-        reply: ShownText;
-        thenNoted: boolean;
-        thenHeWrote: boolean;
-        fuller: ReadonlyArray<ShownText>;
-      }
-    | undefined;
-  const showFullerTexts = () => lastText?.fuller.forEach((text) => answered.add(text));
-  for (const [index, item] of items.entries()) {
-    if (item.type === "user_message" || isWrittenByOwner(item)) showFullerTexts();
-    if (isWrittenByOwner(item, isBotChatReplyInput)) {
-      answered.add(textWithoutWorkAfter).add(labelledAnswer);
-      if (finalAnswerOnly) {
-        finalAnswerOnly = false;
-        answer = answerBeforeJoin = options.finalAnswerOnly ? finalAnswer : undefined;
-        answerIsCommentary = false;
-      }
-      answersSomeone = true;
-      if (lastText !== undefined) lastText.thenHeWrote = true;
-      gaveLabelledAnswer = false;
-      labelledAnswer = textWithoutWorkAfter = undefined;
-      if (isWrittenByOwner(item)) sentSinceHeWrote.clear();
-    } else if (item.type === "user_message") {
-      answered.add(textWithoutWorkAfter).add(labelledAnswer);
-      textWithoutWorkAfter = undefined;
-      answersSomeone ||= showsFromItsStart && isBotPeerMessage({ ...item, id: item.messageId });
-    } else if (isListedFinding(item)) {
-      if (lastText !== undefined) lastText.thenNoted = true;
-    } else if (isWorkInChat(item)) {
-      const text =
-        item.type === "dynamic_tool" && item.status === "completed"
-          ? sentMessageFromToolItem({ toolName: item.toolName, output: item.output })
-          : undefined;
-      if (text !== undefined) sentSinceHeWrote.add(text.trim());
-      textWithoutWorkAfter = undefined;
-      if (!nukoIsBookkeeping(item)) lastText = undefined;
-      else if (lastText !== undefined) lastText.thenNoted = true;
-      if (finalAnswerOnly && !labelled) finalAnswer = undefined;
-      if (sentSinceHeWrote.size > 0 && answerIsCommentary) {
-        answer = answerBeforeJoin;
-        answerIsCommentary = false;
-      }
-    }
-    if (item.type !== "assistant_message" || !isFinishedText(item)) continue;
-    // A run he joined keeps its own text from before that to itself.
-    if (index < joinedAt && !options.finalAnswerOnly) continue;
-    const text =
-      item.textOmitted === true
-        ? (options.messageTextById?.get(item.messageId) ?? item.text)
-        : item.text;
-    if (text.trim() === "" || sentSinceHeWrote.has(text.trim())) continue;
-    const isFuller = lastText?.thenNoted === true && lastText.reply.text.length > text.length;
-    const fuller = isFuller && lastText !== undefined ? [...lastText.fuller, lastText.reply] : [];
-    const reply = {
-      id: item.messageId,
-      text,
-      at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
-      ...(isFuller && lastText?.thenHeWrote === false
-        ? { fullAnswer: nukoAlertTextOf(lastText.reply) }
-        : {}),
-    };
-    texts.push(reply);
-    if (finalAnswerOnly) {
-      if (!labelled || item.phase === "final_answer") finalAnswer = reply;
-      continue;
-    }
-    const isLabelledAnswer = item.phase === "final_answer";
-    if (answersSomeone) {
-      if (isLabelledAnswer) labelledAnswer = reply;
-      textWithoutWorkAfter = isLabelledAnswer || item.phase === undefined ? reply : undefined;
-    }
-    if (gaveLabelledAnswer && !isLabelledAnswer) continue;
-    gaveLabelledAnswer = isLabelledAnswer;
-    answer = reply;
-    if (answersSomeone) lastText = { reply, thenNoted: false, thenHeWrote: false, fuller };
-    answerIsCommentary = item.phase === "commentary";
-  }
-  showFullerTexts();
-  if (finalAnswerOnly) answer = finalAnswer;
-  else if (answerIsCommentary && !options.completed) answer = undefined;
-  return texts.filter((text) => text === answer || answered.has(text));
 }
 
 /**
@@ -323,7 +164,7 @@ export function nukoRunPeerTextsFromTurnItems(
 ): ReadonlyArray<ShownText> {
   let owner: NukoRunReplyOwner | undefined;
   const lines: ShownText[] = [];
-  for (const item of sortTurnItemsByOrdinal(turnItems)) {
+  for (const item of nukoByOrdinal(turnItems)) {
     if (item.type === "user_message") {
       if (item.status !== "completed") continue;
       const user = {
@@ -472,63 +313,92 @@ export const nukoRunChat = Effect.fnUntraced(function* <E>(
   };
 });
 
-export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
+const shownTexts = (
+  items: ReadonlyArray<OrchestrationV2TurnItem>,
+  decided: ReadonlyMap<TurnItemId, NukoShows> = new Map(),
+): ReadonlyArray<ShownText> => {
+  let answer: string | undefined;
+  return nukoByOrdinal(items).flatMap((item): ReadonlyArray<ShownText> => {
+    if (item.type === "user_message" || nukoIsOwnersInput(item)) answer = undefined;
+    if (item.type !== "assistant_message") return [];
+    const value = item.nukoShows ?? decided.get(item.id);
+    if (value === "answer") answer = item.text;
+    else if (value !== "also" || answer === undefined) return [];
+    return [
+      {
+        id: item.messageId,
+        text: item.text,
+        at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
+        ...(value === "also" ? { fullAnswer: answer } : {}),
+      },
+    ];
+  });
+};
+
+const loadRunReplies = Effect.fnUntraced(function* (
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
   threadId: ThreadId,
   runId: RunId,
   startedBy?: OrchestrationV2ConversationMessage | undefined,
 ) {
-  const chat = yield* nukoRunChat(projectionStore, threadId, runId, startedBy);
-  if (!chat.shows && !chat.fromBefore) return [];
-  const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
-    turnItemRunId: runId,
-  });
-  const inputs = chat.fromBefore
-    ? sortTurnItemsByOrdinal(turnItems).filter(
-        (item) =>
-          item.type === "user_message" || item.type === "notification" || isOwnerInputItem(item),
-      )
-    : [];
-  const ownersInput = inputs.find(isOwnerInputItem);
-  const shows = chat.shows || ownersInput !== undefined;
-  if (!shows) return [];
-  const joinedItemId =
-    chat.joinedItemId ?? (inputs[0] === ownersInput ? undefined : ownersInput?.id);
-  const assistantTurnItems = turnItems.filter((item) => item.type === "assistant_message");
-  if (assistantTurnItems.length > 0) {
-    const omittedIds = assistantTurnItems
-      .filter((item) => item.textOmitted === true)
-      .map((item) => item.messageId);
-    const messageTextById =
-      omittedIds.length === 0
-        ? undefined
-        : new Map(
-            (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
-              messageIds: omittedIds,
-            })).messages.map((message) => [message.id, message.text]),
-          );
-    return nukoRunHumanRepliesFromTurnItems(turnItems, {
-      ...chat,
-      shows,
-      joinedItemId,
-      completed: chat.chain[0]?.status === "completed",
-      messageTextById,
-    });
+  const none = { replies: [] as ReadonlyArray<ShownText>, endedByOwnersStop: false };
+  const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
+  const run = runs.find((stored) => stored.id === runId);
+  if (run?.nukoVisibility === "private") return none;
+  const end = run === undefined ? "completed" : nukoTurnEnd(run.status);
+  const endedByOwnersStop = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+    (run?.status === "interrupted" || run?.status === "cancelled") &&
+    items.some(
+      (item) =>
+        (item.type === "run_interrupt_request" &&
+          item.status !== "cancelled" &&
+          nukoIsOwnersOwnStop(item)) ||
+        (item.type === "run_interrupt_result" && item.message === NUKO_FORCE_STOP_REASON),
+    );
+  if (end !== "running") {
+    const written = yield* nukoRunItems(projectionStore, threadId, runId, undefined, [
+      "assistant_message",
+      "run_interrupt_request",
+      "run_interrupt_result",
+      ...NUKO_INPUTS,
+    ]);
+    const newest = nukoByOrdinal(written).findLast((item) => item.type === "assistant_message");
+    if (newest?.type === "assistant_message" && newest.nukoShows !== undefined)
+      return { replies: shownTexts(written), endedByOwnersStop: endedByOwnersStop(written) };
   }
-  const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
-    messageRunIds: [runId],
-    messageRoles: ["assistant"],
+  const { shows, fromBefore } = yield* nukoRunChat(projectionStore, threadId, runId, startedBy);
+  if (!shows && !fromBefore) return none;
+  const items = yield* nukoRunItems(projectionStore, threadId, runId);
+  if (!items.some((item) => item.type === "assistant_message")) {
+    const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      messageRunIds: [runId],
+      messageRoles: ["assistant"],
+    });
+    const replies = messages
+      .filter(
+        (message) =>
+          (shows || items.some(nukoIsOwnersInput)) && !isBotTextWithoutContent(message.text),
+      )
+      .map(({ id, text, createdAt }) => ({ id, text, at: DateTime.toEpochMillis(createdAt) }))
+      .toSorted((left, right) => left.at - right.at)
+      .slice(-1);
+    return { replies, endedByOwnersStop: endedByOwnersStop(items) };
+  }
+  const decided = nukoDecideTexts({
+    items,
+    opening: nukoOpeningOf(run, items, shows),
+    end: end === "running" ? "cut" : end,
   });
-  return messages
-    .filter((message) => message.text.trim() !== "")
-    .map((message) => ({
-      id: message.id,
-      text: message.text,
-      at: DateTime.toEpochMillis(message.createdAt),
-    }))
-    .toSorted((left, right) => left.at - right.at)
-    .slice(chat.finalAnswerOnly || joinedItemId !== undefined ? -1 : 0);
+  return { replies: shownTexts(items, decided), endedByOwnersStop: endedByOwnersStop(items) };
 });
+
+export const nukoLoadRunHumanReplies = (...of: Parameters<typeof loadRunReplies>) =>
+  loadRunReplies(...of).pipe(Effect.map(({ replies }) => replies));
+
+export const nukoLoadRunAlertReplies = (...of: Parameters<typeof loadRunReplies>) =>
+  loadRunReplies(...of).pipe(
+    Effect.map(({ replies, endedByOwnersStop }) => (endedByOwnersStop ? [] : replies)),
+  );
 
 const latestShownText = Effect.fnUntraced(function* (
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
@@ -536,7 +406,7 @@ const latestShownText = Effect.fnUntraced(function* (
   runId: RunId,
   startedBy: OrchestrationV2ConversationMessage | undefined,
 ) {
-  const replies = yield* nukoLoadRunHumanReplies(projectionStore, threadId, runId, startedBy);
+  const replies = yield* nukoLoadRunAlertReplies(projectionStore, threadId, runId, startedBy);
   const chatTurn = replies.length > 0;
   const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
     turnItemRunId: runId,

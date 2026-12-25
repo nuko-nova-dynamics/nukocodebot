@@ -2,20 +2,20 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import type { EnvironmentId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { type NukoBotGoal, nukoOpenBotGoals } from "@t3tools/contracts/nuko/botGoals";
+import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
 import {
-  type EnvironmentId,
-  type ModelSelection,
   NUKO_HEARTBEAT_CHECKLIST,
-  type NukoBotGoal,
-  nukoOpenBotGoals,
-  type NukoOpenWorkItem,
   ROUTINE_NOTHING_TO_REPORT,
-  type ScheduledTaskId,
-  type ServerProvider,
-  textGeneratorForSelection,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { textGeneratorForSelection } from "@t3tools/contracts/settings";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -585,72 +585,391 @@ const extractGitOriginUrl = (configText: string): string | null => {
 };
 
 const GIT_REMOTE_TIMEOUT_MS = 3_000;
+const GIT_CONFIG_INCLUDE_RE = /\[include(?:If)?(?:[\s.][^\]]*)?\]/iu;
+const MAX_LOCAL_GIT_REPO_CACHE_ENTRIES = 512;
+const NON_GITHUB_REMOTE_HOSTS = new Set([
+  "gitlab.com",
+  "bitbucket.org",
+  "codeberg.org",
+  "sr.ht",
+  "dev.azure.com",
+  "ssh.dev.azure.com",
+  "sourceforge.net",
+  "launchpad.net",
+  "savannah.gnu.org",
+  "localhost",
+  "127.0.0.1",
+  "::1",
+]);
 
-/** Fallback `.git/config` reader used only when `git remote get-url origin` cannot execute. */
-const resolveLocalProjectGithubRepoFromDotGit = (workspaceRoot: string): string | null => {
-  try {
-    const dotGit = NodePath.join(workspaceRoot, ".git");
-    const stat = NodeFS.statSync(dotGit);
-    let gitDir = dotGit;
-    if (stat.isFile()) {
-      const pointer = NodeFS.readFileSync(dotGit, "utf8");
-      const match = /^gitdir:\s*(.+)$/im.exec(pointer);
-      if (match?.[1] === undefined) return null;
-      gitDir = NodePath.resolve(workspaceRoot, match[1].trim());
-    } else if (!stat.isDirectory()) {
-      return null;
-    }
-    const candidateConfigs = [NodePath.join(gitDir, "config")];
-    const commonDirFile = NodePath.join(gitDir, "commondir");
-    if (NodeFS.existsSync(commonDirFile)) {
-      const commonRel = NodeFS.readFileSync(commonDirFile, "utf8").trim();
-      if (commonRel !== "") {
-        candidateConfigs.push(NodePath.join(NodePath.resolve(gitDir, commonRel), "config"));
-      }
-    }
-    for (const configPath of candidateConfigs) {
-      if (!NodeFS.existsSync(configPath)) continue;
-      const originUrl = extractGitOriginUrl(NodeFS.readFileSync(configPath, "utf8"));
-      if (originUrl !== null) {
-        return parseGithubRepoSlug(originUrl);
-      }
-    }
-    return null;
-  } catch {
-    return null;
+const isDefinitivelyNonGithubRemoteUrl = (remoteUrl: string): boolean => {
+  const trimmed = remoteUrl.trim();
+  if (trimmed === "") return false;
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("./") ||
+    trimmed.startsWith("../") ||
+    trimmed.startsWith("~/") ||
+    /^[A-Za-z]:[\\/]/u.test(trimmed)
+  ) {
+    return true;
   }
+  let host: string | null = null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "file:") return true;
+      host = parsed.hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  } else {
+    const scp = /^(?:[^@\s/:]+@)?([^:\s/]+):.+$/u.exec(trimmed);
+    if (scp?.[1] !== undefined) {
+      host = scp[1].toLowerCase();
+    }
+  }
+  if (host === null || host === "") return false;
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  for (const known of NON_GITHUB_REMOTE_HOSTS) {
+    if (host === known || host.endsWith(`.${known}`)) return true;
+  }
+  return false;
 };
 
-/**
- * Resolves a local git workspace's `origin` remote via `git remote get-url origin` (honoring
- * git config includes, worktrees, and URL rewrites), falling back safely to `.git/config` only
- * when `git` exits non-zero or is unavailable.
- */
-const resolveLocalProjectGithubRepo = (workspaceRoot: string): Effect.Effect<string | null> =>
-  Effect.callback<{ readonly ok: true; readonly url: string } | { readonly ok: false }>(
-    (resume) => {
+const classifyRemoteOriginUrl = (remoteUrl: string): LocalProjectGithubRepoResult => {
+  const slug = parseGithubRepoSlug(remoteUrl);
+  if (slug !== null) return { kind: "github", slug };
+  return isDefinitivelyNonGithubRemoteUrl(remoteUrl)
+    ? { kind: "non-github" }
+    : { kind: "unresolved" };
+};
+
+export type LocalProjectGithubRepoResult =
+  | { readonly kind: "github"; readonly slug: string }
+  | { readonly kind: "non-github" }
+  | { readonly kind: "unresolved" };
+
+type LocalGitExecResult =
+  | { readonly ok: true; readonly url: string }
+  | {
+      readonly ok: false;
+      readonly code: number | string | null;
+      readonly killed: boolean;
+      readonly stderr: string;
+    };
+
+const defaultLocalGitRemote = {
+  getOriginUrl: (workspaceRoot: string): Effect.Effect<LocalGitExecResult> =>
+    Effect.callback<LocalGitExecResult>((resume) => {
       const child = NodeChildProcess.execFile(
         "git",
         ["-C", workspaceRoot, "remote", "get-url", "origin"],
         { timeout: GIT_REMOTE_TIMEOUT_MS, maxBuffer: 64 * 1024 },
-        (error, stdout) => {
+        (error, stdout, stderr) => {
           if (error === null) {
             return resume(Effect.succeed({ ok: true as const, url: stdout.trim() }));
           }
-          return resume(Effect.succeed({ ok: false as const }));
+          return resume(
+            Effect.succeed({
+              ok: false as const,
+              code: error.code ?? null,
+              killed: error.killed === true || error.signal !== null,
+              stderr: String(stderr ?? ""),
+            }),
+          );
         },
       );
       return Effect.sync(() => {
         if (child.exitCode === null) child.kill();
       });
-    },
-  ).pipe(
-    Effect.map((result) =>
-      result.ok
-        ? parseGithubRepoSlug(result.url)
-        : resolveLocalProjectGithubRepoFromDotGit(workspaceRoot),
-    ),
-  );
+    }),
+};
+
+export const LocalGitRemote = Context.Reference<{
+  readonly getOriginUrl: (workspaceRoot: string) => Effect.Effect<LocalGitExecResult>;
+}>("t3/nuko/routines/LocalGitRemote", {
+  defaultValue: () => defaultLocalGitRemote,
+});
+
+interface LocalGitRepoCacheEntry {
+  readonly signature: string;
+  readonly result: Exclude<LocalProjectGithubRepoResult, { readonly kind: "unresolved" }>;
+}
+
+const localGitRepoCaches = new WeakMap<object, Map<string, LocalGitRepoCacheEntry>>();
+
+const getLocalGitRepoCache = (runner: object): Map<string, LocalGitRepoCacheEntry> => {
+  let cache = localGitRepoCaches.get(runner);
+  if (cache === undefined) {
+    cache = new Map();
+    localGitRepoCaches.set(runner, cache);
+  }
+  return cache;
+};
+
+const writeLocalGitRepoCache = (
+  runner: object,
+  workspaceRoot: string,
+  entry: LocalGitRepoCacheEntry,
+): void => {
+  const cache = getLocalGitRepoCache(runner);
+  if (cache.has(workspaceRoot)) cache.delete(workspaceRoot);
+  cache.set(workspaceRoot, entry);
+  while (cache.size > MAX_LOCAL_GIT_REPO_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+};
+
+type GitWorkspaceInspection =
+  | { readonly kind: "no-git" }
+  | { readonly kind: "unresolved" }
+  | {
+      readonly kind: "git";
+      readonly signature: string;
+      readonly configPaths: ReadonlyArray<string>;
+      readonly externalConfigPaths: ReadonlyArray<string>;
+      readonly cacheable: boolean;
+    };
+
+const externalGitConfigPaths = (): ReadonlyArray<string> => {
+  const paths: Array<string> = [];
+  const globalOverride = process.env.GIT_CONFIG_GLOBAL;
+  if (globalOverride !== undefined) {
+    if (globalOverride !== "") paths.push(globalOverride);
+  } else {
+    const home = NodeOS.homedir();
+    paths.push(NodePath.join(home, ".gitconfig"));
+    const xdgHome = process.env.XDG_CONFIG_HOME || NodePath.join(home, ".config");
+    paths.push(NodePath.join(xdgHome, "git", "config"));
+  }
+  if (!/^(?:1|true|yes)$/iu.test(process.env.GIT_CONFIG_NOSYSTEM ?? "")) {
+    const systemOverride = process.env.GIT_CONFIG_SYSTEM;
+    if (systemOverride === undefined) {
+      paths.push("/etc/gitconfig");
+    } else if (systemOverride !== "") {
+      paths.push(systemOverride);
+    }
+  }
+  return paths;
+};
+
+const statPathSignature = (filePath: string): string | null => {
+  try {
+    const st = NodeFS.statSync(filePath, { bigint: true });
+    return `${filePath}:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return `${filePath}:missing`;
+    return null;
+  }
+};
+
+/** Inspects local git workspace config files to build an mtime/size/inode cache key. */
+const inspectLocalGitWorkspace = (workspaceRoot: string): GitWorkspaceInspection => {
+  let currentDir: string;
+  try {
+    currentDir = NodeFS.realpathSync(workspaceRoot);
+    const rootStat = NodeFS.statSync(currentDir);
+    if (!rootStat.isDirectory()) return { kind: "unresolved" };
+  } catch {
+    return { kind: "unresolved" };
+  }
+
+  let dotGitPath: string | null = null;
+  let dotGitStat: NodeFS.BigIntStats | null = null;
+  while (true) {
+    const candidate = NodePath.join(currentDir, ".git");
+    try {
+      dotGitStat = NodeFS.statSync(candidate, { bigint: true });
+      dotGitPath = candidate;
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return { kind: "unresolved" };
+    }
+    const parent = NodePath.dirname(currentDir);
+    if (parent === currentDir) break;
+    currentDir = parent;
+  }
+
+  if (dotGitPath === null || dotGitStat === null) {
+    return { kind: "no-git" };
+  }
+
+  const sigParts: Array<string> = [];
+  let gitDir = dotGitPath;
+  if (dotGitStat.isFile()) {
+    sigParts.push(
+      `${dotGitPath}:${dotGitStat.dev}:${dotGitStat.ino}:${dotGitStat.size}:${dotGitStat.mtimeNs}:${dotGitStat.ctimeNs}`,
+    );
+    try {
+      const pointer = NodeFS.readFileSync(dotGitPath, "utf8");
+      const match = /^gitdir:\s*(.+)$/im.exec(pointer);
+      if (match?.[1] === undefined) return { kind: "unresolved" };
+      gitDir = NodePath.resolve(NodePath.dirname(dotGitPath), match[1].trim());
+    } catch {
+      return { kind: "unresolved" };
+    }
+  } else if (!dotGitStat.isDirectory()) {
+    return { kind: "unresolved" };
+  }
+
+  const configPaths = [NodePath.join(gitDir, "config")];
+  const commonDirFile = NodePath.join(gitDir, "commondir");
+  const commonDirSig = statPathSignature(commonDirFile);
+  if (commonDirSig === null) return { kind: "unresolved" };
+  sigParts.push(commonDirSig);
+  if (!commonDirSig.endsWith(":missing")) {
+    try {
+      const commonRel = NodeFS.readFileSync(commonDirFile, "utf8").trim();
+      if (commonRel !== "") {
+        const commonConfig = NodePath.join(NodePath.resolve(gitDir, commonRel), "config");
+        if (!configPaths.includes(commonConfig)) configPaths.push(commonConfig);
+      }
+    } catch {
+      return { kind: "unresolved" };
+    }
+  }
+  const worktreeConfig = NodePath.join(gitDir, "config.worktree");
+  if (!configPaths.includes(worktreeConfig)) configPaths.push(worktreeConfig);
+
+  for (const configPath of configPaths) {
+    const configSig = statPathSignature(configPath);
+    if (configSig === null) return { kind: "unresolved" };
+    sigParts.push(configSig);
+  }
+
+  let cacheable = true;
+  const gitConfigParams = process.env.GIT_CONFIG_PARAMETERS ?? "";
+  const gitConfigCount = process.env.GIT_CONFIG_COUNT ?? "";
+  sigParts.push(`params:${gitConfigParams}`, `count:${gitConfigCount}`);
+  const parsedCount = Number(gitConfigCount);
+  if (Number.isInteger(parsedCount) && parsedCount > 0) {
+    for (let i = 0; i < parsedCount; i += 1) {
+      sigParts.push(
+        `kv:${i}:${process.env[`GIT_CONFIG_KEY_${i}`] ?? ""}=${process.env[`GIT_CONFIG_VALUE_${i}`] ?? ""}`,
+      );
+    }
+  }
+  const externalConfigPaths = externalGitConfigPaths();
+  for (const extPath of externalConfigPaths) {
+    const extSig = statPathSignature(extPath);
+    if (extSig === null) {
+      cacheable = false;
+    } else {
+      sigParts.push(extSig);
+    }
+  }
+
+  return {
+    kind: "git",
+    signature: sigParts.join("\0"),
+    configPaths,
+    externalConfigPaths,
+    cacheable,
+  };
+};
+
+const readLocalGitConfigs = (
+  configPaths: ReadonlyArray<string>,
+  externalConfigPaths: ReadonlyArray<string>,
+): {
+  readonly originUrl: string | null;
+  readonly hasIncludes: boolean;
+  readonly readable: boolean;
+} => {
+  let originUrl: string | null = null;
+  let hasIncludes = false;
+  let readable = false;
+  for (const configPath of configPaths) {
+    try {
+      if (!NodeFS.existsSync(configPath)) continue;
+      const text = NodeFS.readFileSync(configPath, "utf8");
+      readable = true;
+      if (GIT_CONFIG_INCLUDE_RE.test(text)) hasIncludes = true;
+      if (originUrl === null) {
+        originUrl = extractGitOriginUrl(text);
+      }
+    } catch {
+      return { originUrl: null, hasIncludes: true, readable: false };
+    }
+  }
+  for (const extPath of externalConfigPaths) {
+    try {
+      if (!NodeFS.existsSync(extPath)) continue;
+      const text = NodeFS.readFileSync(extPath, "utf8");
+      if (GIT_CONFIG_INCLUDE_RE.test(text)) hasIncludes = true;
+    } catch {
+      hasIncludes = true;
+    }
+  }
+  return { originUrl, hasIncludes, readable };
+};
+
+/**
+ * Resolves a local workspace's `origin` remote via `git remote get-url origin`, caching
+ * definitive GitHub and non-GitHub outcomes by `.git/config` stat signature.
+ */
+const resolveLocalProjectGithubRepo = Effect.fn("Heartbeat.resolveLocalProjectGithubRepo")(
+  function* (workspaceRoot: string) {
+    const inspection = inspectLocalGitWorkspace(workspaceRoot);
+    if (inspection.kind === "unresolved") {
+      return { kind: "unresolved" } as LocalProjectGithubRepoResult;
+    }
+    if (inspection.kind === "no-git") {
+      return { kind: "non-github" } as LocalProjectGithubRepoResult;
+    }
+
+    const runner = yield* LocalGitRemote;
+    const cache = getLocalGitRepoCache(runner);
+    const cached = cache.get(workspaceRoot);
+    if (inspection.cacheable && cached !== undefined && cached.signature === inspection.signature) {
+      return cached.result;
+    }
+
+    const gitResult = yield* runner.getOriginUrl(workspaceRoot);
+    const configs = readLocalGitConfigs(inspection.configPaths, inspection.externalConfigPaths);
+
+    let resolved: LocalProjectGithubRepoResult;
+    if (gitResult.ok) {
+      resolved = classifyRemoteOriginUrl(gitResult.url);
+    } else if (gitResult.killed) {
+      resolved = { kind: "unresolved" };
+    } else if (gitResult.code === 2 || /no such remote\s+'origin'/iu.test(gitResult.stderr)) {
+      resolved = { kind: "non-github" };
+    } else if (configs.readable) {
+      if (configs.originUrl !== null) {
+        const classified = classifyRemoteOriginUrl(configs.originUrl);
+        resolved =
+          classified.kind === "github"
+            ? classified
+            : configs.hasIncludes
+              ? { kind: "unresolved" }
+              : classified;
+      } else {
+        resolved =
+          !configs.hasIncludes && gitResult.code === 128
+            ? { kind: "non-github" }
+            : { kind: "unresolved" };
+      }
+    } else {
+      resolved = { kind: "unresolved" };
+    }
+
+    if (resolved.kind !== "unresolved" && inspection.cacheable && !configs.hasIncludes) {
+      writeLocalGitRepoCache(runner, workspaceRoot, {
+        signature: inspection.signature,
+        result: resolved,
+      });
+    } else {
+      cache.delete(workspaceRoot);
+    }
+    return resolved;
+  },
+);
 
 /** The Bot's state a heartbeat run starts from. Every part is best effort: a read that fails is left out. */
 const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
@@ -659,7 +978,9 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
   readonly projects: ProjectService.ProjectService["Service"];
   readonly botThreadId: ThreadId;
   readonly taskId: ScheduledTaskId;
+  readonly bot?: OrchestrationV2AppThread | null | undefined;
   readonly environmentId?: EnvironmentId | undefined;
+  readonly now: DateTime.Utc;
 }) {
   // nuko: a read the snapshot leaves out makes it incomplete for a NukoScript program.
   let readFailed = false;
@@ -667,131 +988,131 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     readFailed = true;
     return fallback;
   };
-  const bot = yield* input.projections
-    .findThread(input.botThreadId)
-    .pipe(Effect.orElseSucceed(() => failedRead(null)));
+  const bot =
+    input.bot !== undefined
+      ? input.bot
+      : yield* input.projections
+          .findThread(input.botThreadId)
+          .pipe(Effect.orElseSucceed(() => failedRead(null)));
   const config = bot?.botConfig ?? null;
   const assignedProjects = config?.projects ?? [];
-  const localEnvironmentId: EnvironmentId | null =
-    input.environmentId !== undefined
-      ? input.environmentId
-      : yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment).pipe(
-          Effect.flatMap((envOpt) =>
-            Option.isSome(envOpt)
-              ? envOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
-              : Effect.succeed(null),
-          ),
-        );
-  const projectEntries = yield* Effect.forEach(assignedProjects, (project) => {
-    if (localEnvironmentId !== null && project.environmentId !== localEnvironmentId) {
-      return Effect.succeed({
-        label: `project ${project.projectId} on machine ${project.environmentId}`,
-        workspaceRoot: null as string | null,
-      });
-    }
-    return input.projects.getById(project.projectId).pipe(
-      Effect.map((found) =>
-        Option.match(found, {
-          onNone: () => ({
-            label: `project ${project.projectId} on machine ${project.environmentId}`,
-            workspaceRoot: null as string | null,
-          }),
-          onSome: (local) => ({
-            label: `${oneLine(typeof local.title === "string" ? local.title : String(local.id))} (${local.workspaceRoot})`,
-            workspaceRoot: typeof local.workspaceRoot === "string" ? local.workspaceRoot : null,
-          }),
-        }),
-      ),
-      Effect.orElseSucceed(() => ({
-        label: `project ${project.projectId} on machine ${project.environmentId}`,
-        workspaceRoot: null as string | null,
-      })),
-    );
-  });
-  const projects = projectEntries.map((entry) => entry.label);
-  let projectPullRequests: HeartbeatProjectPullRequests = null;
-  if (assignedProjects.length > 0) {
-    const resolvedByLower = new Map<string, string>();
-    let allResolved = true;
-    for (const entry of projectEntries) {
-      const slug =
-        entry.workspaceRoot === null
-          ? null
-          : yield* resolveLocalProjectGithubRepo(entry.workspaceRoot);
-      if (slug === null) {
-        allResolved = false;
-        continue;
-      }
-      const lower = slug.toLowerCase();
-      if (!resolvedByLower.has(lower)) {
-        resolvedByLower.set(lower, slug);
-      }
-    }
-    const resolvedSlugs = [...resolvedByLower.values()];
-    if (resolvedSlugs.length > 0) {
-      projectPullRequests = yield* projectOpenPullRequests(resolvedSlugs).pipe(
-        Effect.map((res) => ({
-          open: res.open,
-          total: res.total,
-          complete: res.complete && allResolved,
-        })),
-        Effect.catch((error) => Effect.succeed({ error: error.message })),
-      );
-    }
-  }
-  const rows = yield* input.sql<{
-    task_id: string;
-    title: string;
-    last_result_kind: string | null;
-    last_result_text: string | null;
-    last_result_at: string | null;
-    last_result_started_at: string | null;
-    last_result_thread_id: string | null;
-    consecutive_failures: number;
-    brief: number;
-  }>`
-    SELECT r.task_id, t.title, r.last_result_kind, r.last_result_text, r.last_result_at,
-      r.last_result_started_at, r.last_result_thread_id, r.consecutive_failures,
-      EXISTS (SELECT 1 FROM nuko_morning_brief AS b WHERE b.task_id = r.task_id) AS brief
-    FROM nuko_routines AS r JOIN scheduled_tasks AS t ON t.task_id = r.task_id
-    WHERE r.bot_thread_id = ${input.botThreadId} AND r.disabled_reason IS NULL
-    ORDER BY t.title
-  `.pipe(Effect.orElseSucceed(() => failedRead([])));
-  const result = (row: (typeof rows)[number]) => {
-    if (row.last_result_kind === null || row.last_result_at === null) return null;
-    const last = {
-      kind: row.last_result_kind,
-      text: row.last_result_text ?? "",
-      at: row.last_result_at,
-    };
-    return row.brief === 1 ? nukoBriefForBots(last) : last;
-  };
-  const own = rows.find((row) => row.task_id === input.taskId);
-  const lastReportedRows = yield* input.sql<{
-    result_kind: string | null;
-    result_text: string | null;
-    settled_at: string | null;
-  }>`
-    SELECT result_kind, result_text, settled_at
-    FROM nuko_routine_runs
-    WHERE task_id = ${input.taskId} AND state = 'settled' AND result_kind = 'attention'
-    ORDER BY settled_at DESC
-    LIMIT 1
-  `.pipe(Effect.orElseSucceed(() => failedRead([])));
-  const lastReportedRow = lastReportedRows[0];
-  const lastReportedHeartbeat =
-    lastReportedRow?.result_kind != null && lastReportedRow.settled_at != null
-      ? {
-          kind: lastReportedRow.result_kind,
-          text: lastReportedRow.result_text ?? "",
-          at: lastReportedRow.settled_at,
-        }
-      : null;
-  // What the previous heartbeat saw was read when it started; its settle time is the fallback.
-  const previousHeartbeatAt = own?.last_result_started_at ?? own?.last_result_at ?? null;
-  // Only the chief hears about Nuko's nightly jobs, so only its heartbeat reads them.
-  const maintenance =
-    config?.chief === true
+  const isChief = config?.chief === true;
+  const nowMs = DateTime.toEpochMillis(input.now);
+  const at = DateTime.formatIso(input.now);
+
+  const projectDataEffect =
+    assignedProjects.length === 0
+      ? Effect.succeed({
+          projects: [] as ReadonlyArray<string>,
+          projectPullRequests: null as HeartbeatProjectPullRequests,
+        })
+      : Effect.gen(function* () {
+          const localEnvironmentId: EnvironmentId | null =
+            input.environmentId !== undefined
+              ? input.environmentId
+              : yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment).pipe(
+                  Effect.flatMap((envOpt) =>
+                    Option.isSome(envOpt)
+                      ? envOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
+                      : Effect.succeed(null),
+                  ),
+                );
+          const projectEntries = yield* Effect.forEach(
+            assignedProjects,
+            (project) => {
+              if (localEnvironmentId === null || project.environmentId !== localEnvironmentId) {
+                return Effect.succeed({
+                  label: `project ${project.projectId} on machine ${project.environmentId}`,
+                  workspaceRoot: null as string | null,
+                });
+              }
+              return input.projects.getById(project.projectId).pipe(
+                Effect.map((found) =>
+                  Option.match(found, {
+                    onNone: () => ({
+                      label: `project ${project.projectId} on machine ${project.environmentId}`,
+                      workspaceRoot: null as string | null,
+                    }),
+                    onSome: (local) => ({
+                      label: `${oneLine(typeof local.title === "string" ? local.title : String(local.id))} (${local.workspaceRoot})`,
+                      workspaceRoot:
+                        typeof local.workspaceRoot === "string" ? local.workspaceRoot : null,
+                    }),
+                  }),
+                ),
+                Effect.orElseSucceed(() => ({
+                  label: `project ${project.projectId} on machine ${project.environmentId}`,
+                  workspaceRoot: null as string | null,
+                })),
+              );
+            },
+            { concurrency: "unbounded" },
+          );
+          const projects = projectEntries.map((entry) => entry.label);
+          const resolutions = yield* Effect.forEach(
+            projectEntries,
+            (entry) =>
+              entry.workspaceRoot === null
+                ? Effect.succeed<LocalProjectGithubRepoResult>({ kind: "unresolved" })
+                : resolveLocalProjectGithubRepo(entry.workspaceRoot),
+            { concurrency: "unbounded" },
+          );
+          const resolvedByLower = new Map<string, string>();
+          let allResolved = true;
+          for (const resolved of resolutions) {
+            if (resolved.kind === "unresolved") {
+              allResolved = false;
+              continue;
+            }
+            if (resolved.kind === "non-github") {
+              continue;
+            }
+            const lower = resolved.slug.toLowerCase();
+            if (!resolvedByLower.has(lower)) {
+              resolvedByLower.set(lower, resolved.slug);
+            }
+          }
+          const resolvedSlugs = [...resolvedByLower.values()];
+          let projectPullRequests: HeartbeatProjectPullRequests = null;
+          if (resolvedSlugs.length > 0) {
+            projectPullRequests = yield* projectOpenPullRequests(resolvedSlugs).pipe(
+              Effect.map((res) => ({
+                open: res.open,
+                total: res.total,
+                complete: res.complete && allResolved,
+              })),
+              Effect.catch((error) => Effect.succeed({ error: error.message })),
+            );
+          } else if (allResolved) {
+            projectPullRequests = { open: [], total: 0, complete: true };
+          }
+          return { projects, projectPullRequests };
+        });
+
+  const routinesAndMaintenanceEffect = Effect.gen(function* () {
+    const rows = yield* input.sql<{
+      task_id: string;
+      title: string;
+      last_result_kind: string | null;
+      last_result_text: string | null;
+      last_result_at: string | null;
+      last_result_started_at: string | null;
+      last_result_thread_id: string | null;
+      consecutive_failures: number;
+      brief: number;
+    }>`
+      SELECT r.task_id, t.title, r.last_result_kind, r.last_result_text, r.last_result_at,
+        r.last_result_started_at, r.last_result_thread_id, r.consecutive_failures,
+        EXISTS (SELECT 1 FROM nuko_morning_brief AS b WHERE b.task_id = r.task_id) AS brief
+      FROM nuko_routines AS r JOIN scheduled_tasks AS t ON t.task_id = r.task_id
+      WHERE r.bot_thread_id = ${input.botThreadId} AND r.disabled_reason IS NULL
+      ORDER BY t.title
+    `.pipe(Effect.orElseSucceed(() => failedRead([])));
+    const own = rows.find((row) => row.task_id === input.taskId);
+    // What the previous heartbeat saw was read when it started; its settle time is the fallback.
+    const previousHeartbeatAt = own?.last_result_started_at ?? own?.last_result_at ?? null;
+    // Only the chief hears about Nuko's nightly jobs, so only its heartbeat reads them.
+    const maintenance = isChief
       ? yield* Effect.all({
           config: Effect.serviceOption(ServerConfig.ServerConfig),
           fs: Effect.serviceOption(FileSystem.FileSystem),
@@ -809,15 +1130,79 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
           Effect.orElseSucceed(() => failedRead(null)),
         )
       : null;
+    return { rows, own, maintenance };
+  });
+
+  const lastReportedRowsEffect = input.sql<{
+    result_kind: string | null;
+    result_text: string | null;
+    settled_at: string | null;
+  }>`
+    SELECT result_kind, result_text, settled_at
+    FROM nuko_routine_runs
+    WHERE task_id = ${input.taskId} AND state = 'settled' AND result_kind = 'attention'
+    ORDER BY settled_at DESC
+    LIMIT 1
+  `.pipe(Effect.orElseSucceed(() => failedRead([])));
+
+  const rsiSummaryEffect = Effect.serviceOption(RsiService).pipe(
+    Effect.flatMap((rsiOpt) =>
+      Option.isSome(rsiOpt)
+        ? rsiOpt.value.getHeartbeatSummary(input.botThreadId).pipe(Effect.orElseSucceed(() => null))
+        : Effect.succeed(null),
+    ),
+  );
+
+  // The chief watches every repository the owner works in, so only its heartbeat reads them.
+  const pullRequestsEffect = isChief
+    ? openPullRequests.pipe(
+        Effect.map(({ pullRequests, total }) => ({ open: pullRequests, total })),
+        Effect.catch((error) => Effect.succeed({ error: error.message })),
+      )
+    : Effect.succeed(null);
+
+  const {
+    projectData,
+    routinesAndMaintenance,
+    lastReportedRows,
+    rsiSummary,
+    pullRequests,
+    workerResult,
+    linkResult,
+  } = yield* Effect.all(
+    {
+      projectData: projectDataEffect,
+      routinesAndMaintenance: routinesAndMaintenanceEffect,
+      lastReportedRows: lastReportedRowsEffect,
+      rsiSummary: rsiSummaryEffect,
+      pullRequests: pullRequestsEffect,
+      workerResult: readLocalWorkerStates(input.sql, input.botThreadId, input.taskId, nowMs),
+      linkResult: readPeerLinkStates(input.sql, nowMs),
+    },
+    { concurrency: "unbounded" },
+  );
+
+  const { rows, own, maintenance } = routinesAndMaintenance;
+  const result = (row: (typeof rows)[number]) => {
+    if (row.last_result_kind === null || row.last_result_at === null) return null;
+    const last = {
+      kind: row.last_result_kind,
+      text: row.last_result_text ?? "",
+      at: row.last_result_at,
+    };
+    return row.brief === 1 ? nukoBriefForBots(last) : last;
+  };
+  const lastReportedRow = lastReportedRows[0];
+  const lastReportedHeartbeat =
+    lastReportedRow?.result_kind != null && lastReportedRow.settled_at != null
+      ? {
+          kind: lastReportedRow.result_kind,
+          text: lastReportedRow.result_text ?? "",
+          at: lastReportedRow.settled_at,
+        }
+      : null;
   // A catch-up failure that is not new is not new as the catch-up routine's result either.
   const hiddenRuns = maintenance?.hiddenRuns ?? new Set<string>();
-  const rsiOpt = yield* Effect.serviceOption(RsiService);
-  const rsiSummary = Option.isSome(rsiOpt)
-    ? yield* rsiOpt.value
-        .getHeartbeatSummary(input.botThreadId)
-        .pipe(Effect.orElseSucceed(() => null))
-    : null;
-  const at = DateTime.formatIso(yield* DateTime.now);
   const snapshot: HeartbeatSnapshot = {
     at,
     today: localDayFor(at),
@@ -825,7 +1210,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     openWork: (config?.openWork ?? []).filter((item) => item.state !== "closed"),
     openWorkHidden: config?.openWorkHidden ?? 0,
     goals: nukoOpenBotGoals(config?.goals),
-    projects,
+    projects: projectData.projects,
     routines: rows
       .filter(
         (row) =>
@@ -841,18 +1226,15 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     ...(lastReportedHeartbeat === null ? {} : { lastReportedHeartbeat }),
     nuko: maintenance?.lines ?? null,
     ...(rsiSummary === null ? {} : { rsiSummary }),
-    // The chief watches every repository the owner works in, so only its heartbeat reads them.
-    pullRequests:
-      config?.chief === true
-        ? yield* openPullRequests.pipe(
-            Effect.map(({ pullRequests, total }) => ({ open: pullRequests, total })),
-            Effect.catch((error) => Effect.succeed({ error: error.message })),
-          )
-        : null,
-    ...(projectPullRequests === null ? {} : { projectPullRequests }),
+    pullRequests,
+    ...(projectData.projectPullRequests === null
+      ? {}
+      : { projectPullRequests: projectData.projectPullRequests }),
+    ...(workerResult.workers.length === 0 ? {} : { localWorkers: workerResult.workers }),
+    ...(linkResult.links.length === 0 ? {} : { peerLinks: linkResult.links }),
     ...(readFailed ? { readFailed: true } : {}),
   };
-  return snapshot;
+  return { snapshot, bot, workerResult, linkResult };
 });
 
 /** Skip reason recorded when a scheduled heartbeat's deterministic area fingerprint is unchanged. */
@@ -1279,38 +1661,33 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   readonly botThreadId: ThreadId;
   readonly botModel: ModelSelection;
   readonly taskId: ScheduledTaskId;
+  readonly bot?: OrchestrationV2AppThread | null | undefined;
   /** The heartbeat's own model, set with t3_bot_routine_save; absent: the Settings model. */
   readonly ownModel?: ModelSelection | undefined;
   /** Where an own model that is no longer offered runs instead; absent: the Bot's model. */
   readonly fallbackModel?: ModelSelection | null | undefined;
   readonly models?: Parameters<typeof heartbeatModel>[1];
   readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+  readonly providerRegistry?: Option.Option<ProviderRegistry["Service"]> | undefined;
   readonly consecutiveFailures?: number | undefined;
   readonly checklistPrompt?: string | undefined;
   readonly previousHash?: string | null | undefined;
   readonly isManual?: boolean | undefined;
+  readonly computeEvidenceComplete?: boolean | undefined;
   readonly environmentId?: EnvironmentId | undefined;
 }) {
-  const snapshot = yield* heartbeatSnapshot(input);
-  const bot = yield* input.projections
-    .findThread(input.botThreadId)
-    .pipe(Effect.orElseSucceed(() => null));
+  const now = yield* DateTime.now;
+  const {
+    snapshot: enrichedSnapshot,
+    bot,
+    workerResult,
+    linkResult,
+  } = yield* heartbeatSnapshot({ ...input, now });
   const isChief = bot?.botConfig?.chief === true;
   const hasProjects = (bot?.botConfig?.projects?.length ?? 0) > 0;
   const checklistPrompt = input.checklistPrompt ?? NUKO_HEARTBEAT_CHECKLIST;
-  const parsedNowMs = Date.parse(snapshot.at);
-  const nowMs = Number.isFinite(parsedNowMs)
-    ? parsedNowMs
-    : DateTime.toEpochMillis(yield* DateTime.now);
-  const [workerResult, linkResult] = yield* Effect.all([
-    readLocalWorkerStates(input.sql, input.botThreadId, input.taskId, nowMs),
-    readPeerLinkStates(input.sql, nowMs),
-  ]);
-  const enrichedSnapshot: HeartbeatSnapshot = {
-    ...snapshot,
-    ...(workerResult.workers.length === 0 ? {} : { localWorkers: workerResult.workers }),
-    ...(linkResult.links.length === 0 ? {} : { peerLinks: linkResult.links }),
-  };
+  const isManual = input.isManual ?? true;
+  const isCustomChecklist = checklistPrompt.trim() !== NUKO_HEARTBEAT_CHECKLIST.trim();
   const hasVerifyCommandGoals = (enrichedSnapshot.goals ?? []).some(
     (goal) => goal.verifyCommand !== undefined && goal.verifyCommand.trim() !== "",
   );
@@ -1318,43 +1695,76 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
     workerStates: workerResult.states,
     linkStates: linkResult.states,
   });
-  const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-  const ownerNews = yield* heartbeatNeedsOwner(input.sql, input.projections, {
-    botThreadId: input.botThreadId,
-    taskId: input.taskId,
-    checkedAt: now,
+  const canSkipCandidate = canSkipUnchangedHeartbeat({
+    isManual,
+    checklistPrompt,
+    isChief,
+    hasProjects,
+    lastHeartbeat: enrichedSnapshot.lastHeartbeat,
+    pullRequests: enrichedSnapshot.pullRequests,
+    projectPullRequests: enrichedSnapshot.projectPullRequests,
+    previousHash: input.previousHash ?? null,
+    currentHash: snapshotHash,
+    workersTruncated: workerResult.truncated,
+    peerLinksError: linkResult.error,
+    hasVerifyCommandGoals,
   });
-  const nothingForOwner = ownerNews?.reasons.length === 0;
-  if (
-    nothingForOwner &&
-    canSkipUnchangedHeartbeat({
-      isManual: input.isManual ?? true,
-      checklistPrompt,
-      isChief,
+  const baseEvidenceComplete =
+    // The snapshot covers the default checklist; a custom one can ask for checks it lacks
+    // (a shell command, another tool), so a program for it only ever runs in shadow.
+    !isCustomChecklist &&
+    // Without the Bot, its projects are unknown, so their pull request coverage is too.
+    bot !== null &&
+    // Whether a goal's written criteria are met is not in the snapshot.
+    !(enrichedSnapshot.goals ?? []).some((goal) => (goal.criteria ?? "").trim() !== "") &&
+    enrichedSnapshot.readFailed !== true &&
+    enrichedSnapshot.openWorkHidden === 0 &&
+    (enrichedSnapshot.pullRequests === undefined ||
+      enrichedSnapshot.pullRequests === null ||
+      ("open" in enrichedSnapshot.pullRequests &&
+        enrichedSnapshot.pullRequests.open.length >= enrichedSnapshot.pullRequests.total)) &&
+    heartbeatEvidenceComplete({
       hasProjects,
       lastHeartbeat: enrichedSnapshot.lastHeartbeat,
       pullRequests: enrichedSnapshot.pullRequests,
       projectPullRequests: enrichedSnapshot.projectPullRequests,
-      previousHash: input.previousHash ?? null,
-      currentHash: snapshotHash,
       workersTruncated: workerResult.truncated,
       peerLinksError: linkResult.error,
       hasVerifyCommandGoals,
-    })
-  ) {
+    });
+  const needOwnerNewsForEvidence = input.computeEvidenceComplete ?? !isManual;
+  const shouldCheckOwnerNews =
+    canSkipCandidate || (needOwnerNewsForEvidence && baseEvidenceComplete);
+  const ownerNews = shouldCheckOwnerNews
+    ? yield* heartbeatNeedsOwner(input.sql, input.projections, {
+        botThreadId: input.botThreadId,
+        taskId: input.taskId,
+        checkedAt: enrichedSnapshot.at,
+      })
+    : null;
+  const nothingForOwner = ownerNews?.reasons.length === 0;
+  if (nothingForOwner && canSkipCandidate) {
     return { skipReason: HEARTBEAT_UNCHANGED_SKIP_REASON, snapshotHash } as const;
   }
-  const settingsHeartbeatModel = yield* heartbeatModel(input.botModel, input.models);
-  const providerList =
-    input.providers !== undefined
-      ? input.providers
-      : yield* Effect.serviceOption(ProviderRegistry).pipe(
-          Effect.flatMap((registryOpt) =>
-            Option.isSome(registryOpt)
-              ? registryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
-              : Effect.undefined,
-          ),
-        );
+  const [settingsHeartbeatModel, providerList] = yield* Effect.all(
+    [
+      heartbeatModel(input.botModel, input.models),
+      input.providers !== undefined
+        ? Effect.succeed(input.providers)
+        : input.providerRegistry !== undefined
+          ? Option.isSome(input.providerRegistry)
+            ? input.providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
+            : Effect.undefined
+          : Effect.serviceOption(ProviderRegistry).pipe(
+              Effect.flatMap((registryOpt) =>
+                Option.isSome(registryOpt)
+                  ? registryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
+                  : Effect.undefined,
+              ),
+            ),
+    ],
+    { concurrency: "unbounded" },
+  );
   const ownModelFallback =
     input.ownModel === undefined || providerList === undefined
       ? null
@@ -1367,9 +1777,9 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
     });
   const baseHeartbeatModel =
     ownModelFallback?.modelSelection ?? input.ownModel ?? settingsHeartbeatModel;
-  const isCustomChecklist = checklistPrompt.trim() !== NUKO_HEARTBEAT_CHECKLIST.trim();
   const hadPriorGap =
-    snapshot.lastHeartbeat !== null && /(?:^|\n)\s*Gap:/iu.test(snapshot.lastHeartbeat.text);
+    enrichedSnapshot.lastHeartbeat !== null &&
+    /(?:^|\n)\s*Gap:/iu.test(enrichedSnapshot.lastHeartbeat.text);
   const hasCurrentPrError =
     (enrichedSnapshot.pullRequests !== undefined &&
       enrichedSnapshot.pullRequests !== null &&
@@ -1394,30 +1804,7 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
     // nuko: what a NukoScript heartbeat program reads, and whether its "nothing" may stand.
     snapshot: enrichedSnapshot,
     // A program sees only what the snapshot lists; the model could still read what it hides.
-    evidenceComplete:
-      // The snapshot covers the default checklist; a custom one can ask for checks it lacks
-      // (a shell command, another tool), so a program for it only ever runs in shadow.
-      !isCustomChecklist &&
-      nothingForOwner &&
-      // Without the Bot, its projects are unknown, so their pull request coverage is too.
-      bot !== null &&
-      // Whether a goal's written criteria are met is not in the snapshot.
-      !(enrichedSnapshot.goals ?? []).some((goal) => (goal.criteria ?? "").trim() !== "") &&
-      enrichedSnapshot.readFailed !== true &&
-      enrichedSnapshot.openWorkHidden === 0 &&
-      (enrichedSnapshot.pullRequests === undefined ||
-        enrichedSnapshot.pullRequests === null ||
-        ("open" in enrichedSnapshot.pullRequests &&
-          enrichedSnapshot.pullRequests.open.length >= enrichedSnapshot.pullRequests.total)) &&
-      heartbeatEvidenceComplete({
-        hasProjects,
-        lastHeartbeat: enrichedSnapshot.lastHeartbeat,
-        pullRequests: enrichedSnapshot.pullRequests,
-        projectPullRequests: enrichedSnapshot.projectPullRequests,
-        workersTruncated: workerResult.truncated,
-        peerLinksError: linkResult.error,
-        hasVerifyCommandGoals,
-      }),
+    evidenceComplete: baseEvidenceComplete && nothingForOwner,
   } as const;
 });
 
