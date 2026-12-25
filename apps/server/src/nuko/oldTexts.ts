@@ -85,7 +85,8 @@ export const makeNukoStoreOldTexts = (
         runs.filter((run) => run.nukoVisibility === undefined).map((run) => run.id),
       ),
     );
-    const entries: OldChatEntry[] = [];
+    const entriesOf = new Map<RunId, OldChatEntry[]>();
+    const answered = new Set<string>();
     const messages: Array<
       Pick<OrchestrationV2ConversationMessage, "id" | "role" | "runId" | "createdBy">
     > = [];
@@ -101,6 +102,8 @@ export const makeNukoStoreOldTexts = (
     for (const [index, run] of runs.entries()) {
       if (index % TURNS_AT_A_TIME === TURNS_AT_A_TIME - 1) yield* Effect.sleep(PAUSE);
       const items = nukoByOrdinal(yield* nukoRunItems(projections, threadId, run.id));
+      const entries: OldChatEntry[] = [];
+      entriesOf.set(run.id, entries);
       for (const item of items) {
         if (item.type === "user_message" && item.status === "completed")
           messages.push({
@@ -117,10 +120,12 @@ export const makeNukoStoreOldTexts = (
           }
           joined.add(run.id);
           entries.push(answerOf(id, run.id));
+          answered.add(id);
           continue;
         }
         const entry = entryOf(item);
         if (entry !== null) entries.push(entry);
+        if (entry?.kind === "user") answered.add(entry.id);
       }
       const end = nukoTurnEnd(run.status);
       if (end === "running") continue;
@@ -136,26 +141,36 @@ export const makeNukoStoreOldTexts = (
           setup: opening.kind === "setup",
         });
     }
-    const answered = new Set(entries.flatMap((entry) => (entry.kind === "user" ? [entry.id] : [])));
     for (const card of cards.toReversed()) {
       if (answered.has(card.id)) continue;
       joined.add(card.runId);
-      entries.splice(card.at, 0, answerOf(card.id, card.runId));
+      entriesOf.get(card.runId)?.splice(card.at, 0, answerOf(card.id, card.runId));
     }
     const projection = { messages, runs, nukoChatRunIds: [...shownBefore] };
     const known = botChatRunIds(projection);
-    const chat = nukoTextsTheOldChatShowed(entries, {
+    const options = {
       knownHumanChatRunIds: known,
       finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds(projection),
       ...(setupPromptId === undefined ? {} : { setupPromptId }),
-    });
+    };
+    const shown = new Set<string>();
+    const toBots = new Set<string>();
+    for (let at = 0; at < runs.length; at += TURNS_AT_A_TIME) {
+      const chat = nukoTextsTheOldChatShowed(
+        runs.slice(at, at + TURNS_AT_A_TIME).flatMap((run) => entriesOf.get(run.id) ?? []),
+        options,
+      );
+      for (const id of chat.shown) shown.add(id);
+      for (const id of chat.toBots) toBots.add(id);
+      yield* Effect.sleep("1 millis");
+    }
     return turns.map(({ run, texts, rule, setup }): TurnValues => {
       const inChat = setup || known.has(run.id) || joined.has(run.id);
       return texts.map((text) => {
         const value = rule.get(text.id);
-        if (inChat && chat.shown.has(text.messageId))
+        if (inChat && shown.has(text.messageId))
           return [text.id, value === "also" ? "also" : "answer"];
-        return [text.id, value === "bot" || chat.toBots.has(text.messageId) ? "bot" : "kept"];
+        return [text.id, value === "bot" || toBots.has(text.messageId) ? "bot" : "kept"];
       });
     });
   });
