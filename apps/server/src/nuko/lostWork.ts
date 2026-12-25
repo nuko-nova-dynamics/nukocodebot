@@ -329,7 +329,7 @@ const startedInHisPart = Effect.fn("Nuko.lostWorkStartedInHisPart")(function* (
   });
   const joined = turnItems.find((item) => item.id === run.nukoOwnerJoinedItemId);
   const started = turnItems.find((item) => item.id === id);
-  return joined !== undefined && started !== undefined && started.ordinal > joined.ordinal;
+  return joined !== undefined && (started === undefined || started.ordinal > joined.ordinal);
 });
 
 export const nukoTellOwnerOfLostWork = Effect.fn("Nuko.tellOwnerOfLostWork")(function* (

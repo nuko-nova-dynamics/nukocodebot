@@ -157,6 +157,7 @@ describe("background work a restart stopped", () => {
       after: startsCommand,
       told: [STOPPED],
     },
+    { when: "at a moment not on record", before: [], after: startsWork(1), told: [STOPPED] },
   ])(
     "e8d8d3fd00 in a routine he joined, tells of work started $when: $told.length",
     ({ when, before, after, told }) =>

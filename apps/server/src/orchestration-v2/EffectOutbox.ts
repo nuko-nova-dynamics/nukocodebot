@@ -167,7 +167,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     continues: Schema.Boolean,
     /** nuko: the thread itself hears it, and starts its commands again. */
     tellsThread: Schema.optional(Schema.Literal(true)),
-    /** nuko: the owner hears in the Bot's chat which of this work was theirs. */
+    /** nuko: the Bot's chat says that work stopped, if a turn the owner sees started any of it. */
     tellsOwner: Schema.optional(
       Schema.Struct({
         runId: RunId,
