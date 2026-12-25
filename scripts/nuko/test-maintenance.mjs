@@ -3045,6 +3045,68 @@ NodeTest.test("an updater installs the files the new build lists, not the ones i
   }),
 );
 
+NodeTest.test(
+  "a scheduled catch-up runs main's scripts, and the installed ones when main's cannot run",
+  { skip: NodePath.sep === "\\" },
+  () =>
+    withTempDir("nuko-latest-", (root) => {
+      const work = NodePath.join(root, "work");
+      const source = NodePath.join(work, "scripts", "nuko");
+      NodeFS.mkdirSync(source, { recursive: true });
+      git(work, "init", "-b", "main");
+      git(work, "config", "user.name", "Nuko Test");
+      git(work, "config", "user.email", "nuko@example.test");
+      git(work, "config", "commit.gpgSign", "false");
+      const files = ["nightly.sh", "runtime.sh", "maintenance.ts", "latest-scripts.ts"];
+      for (const file of files)
+        NodeFS.copyFileSync(NodePath.join(import.meta.dirname, file), NodePath.join(source, file));
+      const publish = (says, listed = [...files, "catch-up.ts", "maintenance-files.json"]) => {
+        NodeFS.writeFileSync(
+          NodePath.join(work, "package.json"),
+          JSON.stringify({ engines: { node: process.versions.node } }),
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(source, "catch-up.ts"),
+          `console.log(${JSON.stringify(says)}, ...process.argv.slice(2));\n`,
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(source, "maintenance-files.json"),
+          JSON.stringify(listed),
+        );
+        git(work, "add", "-A");
+        git(work, "commit", "-m", says);
+        git(work, "push", "origin", "main");
+      };
+      git(root, "init", "--bare", "-b", "main", "origin.git");
+      git(work, "remote", "add", "origin", NodePath.join(root, "origin.git"));
+      publish("old");
+      const checkout = NodePath.join(root, "checkout");
+      git(root, "clone", NodePath.join(root, "origin.git"), checkout);
+      refreshMaintenance(root, checkout, checkout);
+      const home = NodePath.join(root, "home");
+      NodeFS.mkdirSync(home);
+      const installedRun = `old fallback --scheduled --sandbox ${root}`;
+      const nightly = (...action) => {
+        const done = NodeChildProcess.spawnSync(
+          "bash",
+          [NodePath.join(root, "maintenance", "nightly.sh"), ...action, "--sandbox", root],
+          { encoding: "utf8", env: { ...process.env, HOME: home, NUKO_NODE: process.execPath } },
+        );
+        NodeAssert.strict.equal(done.status, 0, done.stderr);
+        return done.stdout.trim();
+      };
+
+      publish("new");
+      NodeAssert.strict.equal(nightly("--scheduled"), `new fallback --scheduled --sandbox ${root}`);
+      NodeAssert.strict.equal(nightly("accept"), `old accept --sandbox ${root}`);
+      git(checkout, "remote", "set-url", "origin", work);
+      NodeAssert.strict.equal(nightly("--scheduled"), installedRun);
+      git(checkout, "remote", "set-url", "origin", NodePath.join(root, "origin.git"));
+      publish("broken", ["no-such-file.ts"]);
+      NodeAssert.strict.equal(nightly("--scheduled"), installedRun);
+    }),
+);
+
 NodeTest.test("the accepted night is the Eastern date whatever the host's time zone", () => {
   NodeAssert.equal(easternNight(new Date("2026-12-16T02:00:00Z")), "2026-12-15");
   NodeAssert.equal(easternNight(new Date("2026-12-16T08:00:00Z")), "2026-12-16");

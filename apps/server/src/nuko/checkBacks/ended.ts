@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import { parsePullRequestUrl } from "../pullRequests/github.ts";
 import { nukoMergedPullRequestItself } from "../wakeNews.ts";
@@ -10,7 +10,7 @@ const WANTS_MORE_AFTER_IT =
 export const nukoWantsMoreAfterMerge = (note: string) => WANTS_MORE_AFTER_IT.test(note);
 
 export const nukoCheckBackCanWait = Effect.fn("Nuko.checkBackCanWait")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   row: CheckBackRecord,
 ): Effect.fn.Return<boolean> {
   if (row.until?.type !== "pr_checks_done" || nukoWantsMoreAfterMerge(row.note)) return false;

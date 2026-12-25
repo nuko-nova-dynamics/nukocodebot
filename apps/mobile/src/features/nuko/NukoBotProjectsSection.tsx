@@ -1,13 +1,12 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoIsBot, type NukoBotChainUpdate } from "@t3tools/contracts/nuko";
 import {
-  type NukoBotChainUpdate,
   type NukoBotProject,
   nukoProjectChoices,
   nukoSameProject,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botProjects";
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable } from "react-native";

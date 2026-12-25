@@ -1,21 +1,17 @@
 /** Shared fixtures for OpenWorkService.test.ts and its moved regression tests. */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  EnvironmentId,
-  MessageId,
   NUKO_BOT_CHAT_WS_METHODS,
   NukoListedOpenWorkDismissInput,
-  type NukoOpenWorkItem,
-  type MilestoneEvent,
-  type OrchestratorMcpThreadReadResult,
-  type OrchestrationV2DomainEvent,
-  RunId,
-  ThreadId,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
+import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
+import { WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

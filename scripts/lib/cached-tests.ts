@@ -20,7 +20,10 @@ interface TaskRunSummary {
   tasks: Array<{
     task_name: string;
     command: string;
-    result: { CacheHit?: { source: string; saved_duration_ms: number } };
+    result: {
+      CacheHit?: { source: string; saved_duration_ms: number };
+      Spawned?: { outcome: { Success?: unknown; Failed?: { exit_code: number } } }; // nuko: which files ran
+    };
   }>;
 }
 
@@ -77,13 +80,25 @@ export function matchesTestPath(file: string, filters: Array<string>) {
 }
 
 // Their `test` task is in their vite.config.ts, not package.json, and runs with the root config.
-const rootConfigTestPackages = new Set(["evals", "infra/relay", "packages/shared"]);
+const rootConfigTestPackages = new Set([
+  "evals",
+  "infra/relay",
+  "oxlint-plugin-t3code",
+  "packages/contracts",
+  "packages/provider-core",
+  "packages/provider-cursor",
+  "packages/provider-opencode",
+  "packages/shared",
+  "packages/source-control-github",
+  "packages/source-control-gitlab",
+]);
 
 // The request arrives as a file because Linux caps one environment string at 128 KiB, which the
 // checkout's full test list nearly fills.
 export function cachedTestTasks(
   requestFile: string | undefined,
   root = NodePath.resolve(import.meta.dirname, "../.."),
+  filesOf = new Map<string, Array<string>>(), // nuko: receives each task's files
 ): Record<string, CachedTestTask> {
   if (!requestFile) return {};
   const request: unknown = JSON.parse(NodeFS.readFileSync(requestFile, "utf8"));
@@ -166,6 +181,7 @@ export function cachedTestTasks(
     for (const group of groups) {
       const key = NodeCrypto.createHash("sha256").update(group.join("\0")).digest("hex");
       const cached = !uncached.includes(group[0]!);
+      filesOf.set(`test-cache:${key}`, group); // nuko: receives each task's files
       tasks[`test-cache:${key}`] = {
         dependsOn: [runTask],
         command: `${cached ? `${includeMarker}=1 ` : ""}${command} ${group.map((file) => `'${NodePath.relative(directory, NodePath.join(root, file)).replaceAll("'", "'\"'\"'")}'`).join(" ")}`,

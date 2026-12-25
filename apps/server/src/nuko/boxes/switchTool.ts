@@ -1,15 +1,16 @@
+import { NukoBoxSizeSchema } from "@t3tools/contracts/nuko/boxOption";
 import {
   NUKO_BOX_WS_METHODS,
-  NukoBoxSizeSchema,
   NukoBoxSwitchError,
   type NukoBoxSwitchSetInput,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/boxes";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";

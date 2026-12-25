@@ -1,16 +1,15 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   NUKO_STANDBY_WS_METHODS,
-  type PeerLinkSummary,
   type StandbyApproval,
-  type StandbyEnrollment,
   type StandbySetInput,
   type StandbyStatus,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/standby";
+import type { StandbyEnrollment } from "@t3tools/contracts/nuko/standbyChat";
+import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 

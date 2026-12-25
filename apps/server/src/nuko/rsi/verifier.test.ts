@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { NukoRsiError, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NukoRsiError } from "@t3tools/contracts/nuko/rsi";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

@@ -1,5 +1,5 @@
 import { botAvatarFor, botAvatarStillSvg } from "@t3tools/client-runtime/state/bot-avatar";
-import type { BotAvatarChoice } from "@t3tools/contracts";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
 
 const ICON_SIZE = 128;
 const icons = new Map<string, Promise<string | undefined>>();

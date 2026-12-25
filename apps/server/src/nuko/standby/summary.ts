@@ -1,9 +1,7 @@
-import {
-  type ModelSelection,
-  type StandbyError,
-  type TextGenerationError,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { StandbyError } from "@t3tools/contracts/nuko/standby";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

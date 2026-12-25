@@ -11,7 +11,7 @@ import {
   type NukoTeam,
   type NukoTeamRoster,
 } from "@t3tools/client-runtime/nuko/bot-teams";
-import { compareNukoSidebarLayouts, type NukoSidebarLayout } from "@t3tools/contracts";
+import { compareNukoSidebarLayouts, type NukoSidebarLayout } from "@t3tools/contracts/nuko/botChat";
 
 const at = (layout: NukoSidebarLayout | null) =>
   layout === null ? Number.NEGATIVE_INFINITY : Date.parse(layout.updatedAt);

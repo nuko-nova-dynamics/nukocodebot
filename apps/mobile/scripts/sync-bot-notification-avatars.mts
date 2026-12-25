@@ -6,7 +6,7 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { BotAvatarShape } from "@t3tools/contracts";
+import { BotAvatarShape } from "@t3tools/contracts/bots";
 import { botAvatarFor, botAvatarStillSvg } from "@t3tools/client-runtime/state/bot-avatar";
 
 const appDirectory = NodePath.resolve(

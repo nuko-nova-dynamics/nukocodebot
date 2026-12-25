@@ -1,4 +1,4 @@
-import type { NukoSidebarLayout } from "@t3tools/contracts";
+import type { NukoSidebarLayout } from "@t3tools/contracts/nuko/botChat";
 
 import type { NukoRoster, NukoRosterEntry, NukoRosterGroup } from "./botRoster.ts";
 

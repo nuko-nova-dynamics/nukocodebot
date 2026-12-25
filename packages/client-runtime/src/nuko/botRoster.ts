@@ -3,7 +3,7 @@ import {
   NUKO_SIDEBAR_SECTION_NAME_MAX,
   type NukoSidebarLayout,
   type NukoSidebarSection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 
 export interface NukoRosterEntry<T> {
   readonly bot: T;
