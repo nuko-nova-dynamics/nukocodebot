@@ -11,6 +11,7 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import { transportFailure } from "../../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import type { BoxDelegateRequest } from "./controller.ts";
 import { makeDeliver, nukoBoxDelegate } from "./delegate.ts";
@@ -230,7 +231,7 @@ it.effect("a branch with commits origin lacks is refused: the box would run othe
   ),
 );
 
-const deliveryHarness = (runStatuses: Array<string>, delegateFails = false) => {
+const deliveryHarness = (runStatuses: Array<string>, delegateFails = false, repliesLost = 0) => {
   const wakes: Array<string> = [];
   const delegations: Array<Record<string, unknown>> = [];
   const recorded: Array<string> = [];
@@ -256,9 +257,11 @@ const deliveryHarness = (runStatuses: Array<string>, delegateFails = false) => {
     delegate: (_scope: unknown, input: Record<string, unknown>) =>
       delegateFails
         ? Effect.fail({ message: "Parent run run-1 is not active." })
-        : Effect.sync(() => {
+        : Effect.suspend(() => {
             delegations.push(input);
-            return { taskId: "task-9" };
+            return delegations.length <= repliesLost
+              ? Effect.fail(transportFailure.replyLost)
+              : Effect.succeed({ taskId: "task-9" });
           }),
   };
   const deliver = makeDeliver({
@@ -338,6 +341,35 @@ it.effect("a parent that never runs again, or a refused start, gets the manual w
     assert.isFalse(yield* refused.run);
     assert.include(refused.wakes.at(-1) ?? "", "not active");
     assert.include(refused.wakes.at(-1) ?? "", "delegate_task again");
+  }),
+);
+
+it.effect("a box task whose start reply is lost runs once, recorded on its parent", () =>
+  Effect.gen(function* () {
+    const { run, wakes, delegations, recorded } = deliveryHarness(
+      ["running", "completed", "running"],
+      false,
+      1,
+    );
+    const fiber = yield* run.pipe(Effect.forkChild);
+    yield* TestClock.adjust("10 seconds");
+    assert.isTrue(yield* Fiber.join(fiber));
+    expect(delegations.map((input) => input.clientRequestId)).toEqual([
+      "nuko-box:box-r1",
+      "nuko-box:box-r1",
+    ]);
+    expect(recorded).toEqual(["box-r1 child-on-box"]);
+    expect(wakes).toEqual([expect.stringContaining("Do not delegate it again")]);
+  }),
+);
+
+it.effect("a box task the box never confirms is not handed back to its parent to start", () =>
+  Effect.gen(function* () {
+    const { run, wakes } = deliveryHarness(["running"], false, 99);
+    const fiber = yield* run.pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust("2 minutes");
+    assert.include((yield* Fiber.join(fiber)).message, "did not confirm the start");
+    expect(wakes).toEqual([]);
   }),
 );
 

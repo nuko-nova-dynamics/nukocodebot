@@ -129,6 +129,8 @@ export const updateBox = (
     Pick<
       BoxRow,
       | "box_id"
+      | "kind"
+      | "parent_thread_id"
       | "environment_id"
       | "box_url"
       | "thread_id"

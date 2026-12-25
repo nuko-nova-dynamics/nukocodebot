@@ -143,6 +143,7 @@ export interface BoxThreadState {
   /** A turn runs there, or background work that can start one. */
   readonly busy: boolean;
   readonly open: boolean;
+  readonly firstRunId?: string;
 }
 
 export const NEEDS_OWNER_OPTIONS = [
