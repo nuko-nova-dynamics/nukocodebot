@@ -46,6 +46,12 @@ export function heavyJobName(argv: ReadonlyArray<string>): string | undefined {
   return verb !== undefined && VERBS.has(verb.split(":")[0]!) ? `${program} ${verb}` : undefined;
 }
 
+const NUKO_INSTALL =
+  /(?:^|\/)(?:\.nuko\/maintenance|scripts\/nuko)\/(?:service|maintenance|catch-up)\.ts$|(?:^|\/)(?:\.nuko\/maintenance|scripts\/nuko)\/(?:update|install-service|nightly|remote-build)\.sh$/u;
+
+export const isNukoInstall = (argv: ReadonlyArray<string>) =>
+  argv.slice(0, 6).some((word) => NUKO_INSTALL.test(word));
+
 interface GuardedProcess {
   readonly pid: number;
   readonly startTime: string;
@@ -60,6 +66,29 @@ export interface HeavyJob {
 
 const tree = PosixProcessTree.makePosixProcessTreeController;
 
+const pidsIn = (procs: string) =>
+  procs
+    .split("\n")
+    .filter((line) => line !== "")
+    .map(Number);
+
+export const withoutNukoInstall = Effect.fn("memoryGuard.withoutNukoInstall")(function* <
+  Scope extends { readonly path: string },
+>(scopes: ReadonlyArray<Scope>) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const read = (file: string) =>
+    fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+  return yield* Effect.filter(
+    scopes,
+    Effect.fnUntraced(function* (scope) {
+      for (const pid of pidsIn(yield* read(`/sys/fs/cgroup${scope.path}/cgroup.procs`))) {
+        if (isNukoInstall((yield* read(`/proc/${pid}/cmdline`)).split("\0"))) return false;
+      }
+      return true;
+    }),
+  );
+});
+
 export const heaviestJob = Effect.fn("memoryGuard.heaviestJob")(function* (
   scopes: ReadonlyArray<{ readonly unit: string; readonly path: string }>,
   floorBytes: number,
@@ -70,10 +99,7 @@ export const heaviestJob = Effect.fn("memoryGuard.heaviestJob")(function* (
   const jobs = yield* Effect.forEach(
     scopes,
     Effect.fnUntraced(function* (scope) {
-      const pids = (yield* read(`/sys/fs/cgroup${scope.path}/cgroup.procs`))
-        .split("\n")
-        .filter((line) => line !== "")
-        .map(Number);
+      const pids = pidsIn(yield* read(`/sys/fs/cgroup${scope.path}/cgroup.procs`));
       const processes = new Map<
         number,
         GuardedProcess & { parent: number; memoryBytes: number; job: string | undefined }

@@ -14,6 +14,7 @@ import {
   mostProtected,
   stopJob,
   type HeavyJob,
+  withoutNukoInstall,
 } from "./memoryGuard.ts";
 
 const AGENT_SLICE = "app-t3code-agents.slice";
@@ -285,15 +286,15 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
     if (worst === undefined && !hostShort) return observed;
     const alone = hostShort ? undefined : worst;
     const hostFloor = totalMemoryBytes() * HOST_VICTIM_SHARE;
-    const candidates =
-      alone !== undefined
-        ? [alone]
-        : scopes.filter((scope) => scope.heldBytes >= hostFloor && isKnown(scope));
-    const job = yield* heaviestJob(
-      alone === undefined ? scopes.filter(isKnown) : candidates,
-      JOB_FLOOR_BYTES,
-    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
-    if (job !== undefined && (yield* stopJob(job))) {
+    const inFileSystem = Effect.provideService(FileSystem.FileSystem, fileSystem);
+    const stoppable = yield* withoutNukoInstall(
+      alone === undefined ? scopes.filter(isKnown) : [alone],
+    ).pipe(inFileSystem);
+    if (stoppable.length === 0) return observed;
+    const job = yield* heaviestJob(stoppable, JOB_FLOOR_BYTES).pipe(inFileSystem);
+    if (job !== undefined) {
+      const stopped = yield* stopJob(job);
+      if (!stopped) return observed;
       quietUntil = (yield* Clock.currentTimeMillis) + hostStepMs;
       overSince.clear();
       yield* Effect.logWarning("Stopped a job that ran while the host was short of memory", {
@@ -305,7 +306,8 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       yield* tellOfJob(job);
       return observed;
     }
-    const victim = alone ?? (yield* pickForHost(candidates));
+    const victim =
+      alone ?? (yield* pickForHost(stoppable.filter((scope) => scope.heldBytes >= hostFloor)));
     if (victim === undefined) return observed;
     const threads = guardThreads.current;
     const waiting =

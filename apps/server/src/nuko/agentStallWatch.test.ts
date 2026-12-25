@@ -33,6 +33,7 @@ const withWatch = <A, E>(
     };
     readonly host: (average: number, current?: number) => void;
     readonly told: Array<readonly [string, string]>;
+    readonly processes: Map<string, string>;
   }) => Effect.Effect<A, E>,
   ranks: Readonly<Record<string, MemoryGuardRank>> = {},
 ) =>
@@ -78,6 +79,7 @@ const withWatch = <A, E>(
           return fallback;
         }
       });
+    const processes = new Map<string, string>();
     let hostAverage = 0;
     let hostNow = 0;
     let stalledMicros = 0;
@@ -110,10 +112,12 @@ const withWatch = <A, E>(
         readFileString: (path, encoding) =>
           path === "/sys/fs/cgroup/user.slice/user-1.slice/user@1.service/memory.pressure"
             ? hostPressure
-            : sync(
-                () => NodeFS.readFileSync(fake(path), "utf8"),
-                fileSystem.readFileString(fake(path), encoding),
-              ),
+            : processes.has(path)
+              ? Effect.succeed(processes.get(path)!)
+              : sync(
+                  () => NodeFS.readFileSync(fake(path), "utf8"),
+                  fileSystem.readFileString(fake(path), encoding),
+                ),
         readDirectory: (path, options) =>
           Effect.suspend(() => {
             if (path.startsWith("/sys/fs/cgroup")) stats.cgroupDirectoryReads += 1;
@@ -141,7 +145,7 @@ const withWatch = <A, E>(
       NodeFS.writeFileSync(NodePath.join(directory, "cgroup.procs"), "");
       return directory;
     };
-    return yield* body({ watch, scope, stats, host, told }).pipe(
+    return yield* body({ watch, scope, stats, host, told, processes }).pipe(
       Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
@@ -489,6 +493,40 @@ describe("agent stall watch", () => {
           expect(yield* watch.reason("owner", Effect.succeed(false))).toMatch(/9\.0 GB/);
         }),
       { launcher: "worker", worker: "worker", owner: "owner" },
+    ),
+  );
+
+  it.effect("leaves an agent alone while its build just ended or while it installs Nuko", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host, processes }) =>
+        Effect.gen(function* () {
+          const run = (pid: number, ...argv: ReadonlyArray<string>) => {
+            processes.set(`/proc/${pid}/cmdline`, argv.join("\0"));
+            processes.set(`/proc/${pid}/stat`, `${pid} (x) S 1 ${"0 ".repeat(17)}77 0`);
+            processes.set(`/proc/${pid}/status`, "VmRSS:\t 900000 kB\n");
+          };
+          const gone = 4_194_305;
+          const installer = gone + 1;
+          run(gone, "node", "/w/node_modules/.bin/vitest", "run");
+          run(installer, "node", "/h/.nuko/maintenance/service.ts", "update");
+          const installing = scope(`${OWNED}/t3code-claude-00000001.scope`, 80, 9e9);
+          const worker = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 1e9);
+          NodeFS.writeFileSync(NodePath.join(installing, "cgroup.procs"), `${installer}\n`);
+          NodeFS.writeFileSync(NodePath.join(worker, "cgroup.procs"), `${gone}\n`);
+          watch.launched("installing", "t3code-claude-00000001.scope");
+          watch.launched("worker", "t3code-claude-00000002.scope");
+          host(57);
+          yield* TestClock.adjust("20 seconds");
+          expect([killed(installing), killed(worker)]).toEqual([false, false]);
+          NodeFS.writeFileSync(NodePath.join(worker, "cgroup.procs"), "");
+          yield* TestClock.adjust("2 seconds");
+          expect([killed(installing), killed(worker)]).toEqual([false, true]);
+          host(0);
+          yield* TestClock.adjust("30 seconds");
+          expect(killed(installing)).toBe(false);
+        }),
+      { installing: "worker", worker: "worker" },
     ),
   );
 
