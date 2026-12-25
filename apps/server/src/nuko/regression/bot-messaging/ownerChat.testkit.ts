@@ -64,7 +64,7 @@ const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
   prefix: "nuko-owner-chat-",
 }).pipe(Layer.provide(NodeServices.layer));
 
-const layerMcpService = OrchestratorMcpService.layer.pipe(
+export const layerMcpService = OrchestratorMcpService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerServerConfig,
