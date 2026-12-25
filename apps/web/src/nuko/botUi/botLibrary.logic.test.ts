@@ -138,6 +138,41 @@ describe("nukoBotLibrarySources", () => {
     expect(nukoBotLibraryItems(shown)).toEqual([]);
   });
 
+  it.each(["message", undefined] as const)(
+    "keeps a private turn's links from before a card answer out when the server decided nothing (%s)",
+    (responseMode) => {
+      const card = {
+        item: {
+          ...base,
+          id: TurnItemId.make("item-card"),
+          runId: RunId.make("wake-run"),
+          type: "user_input_request" as const,
+          responseMode,
+          questionAnswer: { requestId: "req-1" },
+        },
+      };
+      const note = reply("note", "wake-run", "Private [bill](https://a.example/bill).");
+      const labels = (...after: ReadonlyArray<unknown>) =>
+        nukoBotLibraryItems(
+          nukoBotLibrarySources(
+            [
+              user("wake", "wake-run", "system"),
+              ...(responseMode === "message"
+                ? [card, note, user("async-answer:req-1", "wake-run", "user")]
+                : [note, card]),
+              ...after,
+            ] as never,
+            true,
+            null,
+            new Set(["wake-run"]),
+          ),
+        ).map((entry) => entry.label);
+      expect(labels()).toEqual([]);
+      const answer = reply("after", "wake-run", "All in [the plan](https://a.example/plan).");
+      expect(labels(answer)).toEqual(["the plan"]);
+    },
+  );
+
   it("keeps a working note's links out when a restart cut off the answer after it", () => {
     const answer = reply("answer", "chat-run", "Here is [the plan](https://a.example/pl", "also");
     const shown = nukoBotLibrarySources(
