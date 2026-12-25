@@ -143,11 +143,12 @@ describe("a delegated result that arrives while the next turn starts", () => {
     ),
   );
 
-  it.effect.each([
-    { resetsIn: 30, reaches: "joins the turn the queue starts within a minute" },
-    { resetsIn: 600, reaches: "waits for a longer usage limit, and is next after the message" },
-  ])("52aa6addfd8 $reaches", ({ resetsIn }) =>
-    story(`result-while-a-message-waits-${resetsIn}`)(
+  const whileAMessageWaits = (
+    name: string,
+    resetInMs: number,
+    ...steps: ReadonlyArray<Steps | ReadonlyArray<Steps>>
+  ) =>
+    story(name)(
       Story.when(Thread.create(lead, { title: "Lead", bot: true })),
       Story.when(Thread.send(lead, "Fix the queue")),
       ...Story.turnStarts(lead, /Fix the queue/),
@@ -158,21 +159,52 @@ describe("a delegated result that arrives while the next turn starts", () => {
         Provider.turnFailed(lead, {
           message: "You've hit your usage limit.",
           class: "usage_limit",
-          resetInMs: resetsIn * 1_000,
+          resetInMs,
         }),
       ),
       ...ends(review, "APPROVED"),
       Story.advance("20 seconds"),
       assertTurns(["failed", "queued"]),
       Story.advance("1 minute"),
-      ...(resetsIn < 60
-        ? []
-        : [assertTurns(["failed", "queued", "queued"]), Story.advance("10 minutes")]),
-      ...Story.turnStarts(lead, /And the poster/),
+      ...steps.flat(),
+    );
+
+  it.effect("52aa6addfd8 joins the turn the queue starts within a minute", () =>
+    whileAMessageWaits(
+      "result-while-a-message-waits",
+      30_000,
+      Story.turnStarts(lead, /And the poster/),
       Story.advance("1 second"),
-      ...(resetsIn < 60
-        ? joins(/APPROVED/)
-        : [...ends(lead, "Poster done."), ...Story.turnStarts(lead, /APPROVED/)]),
+      joins(/APPROVED/),
+      assertTurns(["failed", "running"]),
     ),
+  );
+
+  it.effect.each([
+    { between: "nothing", steps: [] },
+    {
+      between: "a restart",
+      steps: [
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+        Story.advance("5 seconds"),
+        assertTurns(["failed", "queued", "queued"]),
+      ],
+    },
+  ])(
+    "52aa6addfd8 after a longer usage limit comes once, right after the owner's message, with $between in between",
+    ({ between, steps }) =>
+      whileAMessageWaits(
+        `result-at-a-limit-${between}`,
+        600_000,
+        assertTurns(["failed", "queued", "queued"]),
+        steps,
+        Story.advance("10 minutes"),
+        Story.turnStarts(lead, /And the poster/),
+        ends(lead, "Poster done."),
+        Story.turnStarts(lead, /APPROVED/),
+        ends(lead, "Read."),
+        Story.advance("1 hour"),
+        assertTurns(["failed", "completed", "completed"]),
+      ),
   );
 });
