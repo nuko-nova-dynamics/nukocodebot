@@ -7,7 +7,10 @@ import { useGT } from "gt-react";
 import { nukoShowRoutine } from "~/nuko/botUi/botPanelFocus";
 import { useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
 import { RoutineApprovalCard } from "~/nuko/routines/RoutineApprovalCard";
-import { useQuietThreadVisibleTurnItems } from "~/state/entities";
+import {
+  type useQuietThreadVisibleTurnItems,
+  useQuietThreadVisibleTurnItemsValue,
+} from "~/state/entities";
 
 import { useDeskConfirmations } from "./deskDecisions";
 import type { DeskCardItem } from "./deskParts";
@@ -31,15 +34,18 @@ const routineEvent = (item: DeskCardItem): RoutineEvent | null =>
 const routineKey = (event: RoutineEvent) =>
   `${event.routineId}:${event.requestId ?? event.requestedAt ?? ""}`;
 
-function useNeedsCard(chat: ScopedThreadRef | null): (item: DeskCardItem) => boolean {
-  const inTimeline = new Set<string>();
-  for (const { item } of useQuietThreadVisibleTurnItems(chat)) {
-    if (item.type !== "dynamic_tool") continue;
+const selectCardsInTimeline = (
+  rows: ReturnType<typeof useQuietThreadVisibleTurnItems>,
+): ReadonlyArray<string> =>
+  rows.flatMap(({ item }) => {
+    if (item.type !== "dynamic_tool") return [];
     const action = nukoBotActionOf(item);
-    if (action?.kind === "instructions") inTimeline.add(action.proposalId);
-    if (action?.kind === "routine" && action.action === "waiting")
-      inTimeline.add(routineKey(action));
-  }
+    if (action?.kind === "instructions") return [action.proposalId];
+    return action?.kind === "routine" && action.action === "waiting" ? [routineKey(action)] : [];
+  });
+
+function useNeedsCard(chat: ScopedThreadRef | null): (item: DeskCardItem) => boolean {
+  const inTimeline = useQuietThreadVisibleTurnItemsValue(chat, selectCardsInTimeline);
   return (item) => {
     const routine = routineEvent(item);
     const card = item.proposalId ?? item.proposal?.proposalId ?? (routine && routineKey(routine));
@@ -47,7 +53,7 @@ function useNeedsCard(chat: ScopedThreadRef | null): (item: DeskCardItem) => boo
       item.bot.id === chat?.threadId &&
       item.bot.environmentId === chat.environmentId &&
       !deskChatShowsItem(item) &&
-      (card == null || !inTimeline.has(card))
+      (card == null || !inTimeline.includes(card))
     );
   };
 }
