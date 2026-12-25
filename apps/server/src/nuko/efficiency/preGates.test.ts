@@ -6,16 +6,17 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
-  type MilestoneEvent,
-  MilestoneId,
-  NUKO_HEARTBEAT_CHECKLIST,
   ProjectId,
-  ProviderInstanceId,
-  ROUTINE_NEEDS_OWNER_NOW,
   RunId,
   ScheduledTaskId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
+import {
+  NUKO_HEARTBEAT_CHECKLIST,
+  ROUTINE_NEEDS_OWNER_NOW,
+} from "@t3tools/contracts/nuko/routines";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

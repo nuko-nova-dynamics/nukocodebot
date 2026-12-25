@@ -1,11 +1,7 @@
 import { assert, expect, it } from "@effect/vitest";
-import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  AuthSessionId,
-  NUKO_PUSH_WS_METHODS,
-  ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_PUSH_WS_METHODS } from "@t3tools/contracts/nuko/push";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

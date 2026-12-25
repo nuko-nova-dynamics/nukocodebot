@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useLocale, useMessages } from "gt-react";
 import { useState } from "react";
 import type { MessageResolver } from "../../i18n/messages";

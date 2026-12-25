@@ -1,17 +1,16 @@
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
-  type AuthMcpClientAccess,
   CommandId,
   EnvironmentId,
   MessageId,
-  NukoLinkedBot,
-  type OrchestrationV2LinkedSender,
-  OrchestratorMcpFailure,
-  ProviderInteractionMode,
-  RuntimeMode,
   ThreadId,
   TrimmedNonEmptyString,
-  nukoAgentText,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { NukoLinkedBot } from "@t3tools/contracts/bots";
+import { nukoAgentText } from "@t3tools/contracts/nuko/botTurnNote";
+import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -24,7 +23,8 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import type * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";

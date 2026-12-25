@@ -1,7 +1,12 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
+import type {
+  StandbyError,
+  StandbyGetInput,
+  StandbySetInput,
+  StandbyStatus,
+} from "@t3tools/contracts/nuko/standby";
 import {
-  EnvironmentId,
-  managedCapabilityDenial,
-  type StandbyError,
   StandbyHandBack,
   type StandbyChatCopy,
   type StandbyChatGetInput,
@@ -10,11 +15,7 @@ import {
   type StandbyChatSendResult,
   type StandbyEnrollment,
   type StandbyEnrollmentDecision,
-  type StandbyGetInput,
-  type StandbySetInput,
-  type StandbyStatus,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/standbyChat";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

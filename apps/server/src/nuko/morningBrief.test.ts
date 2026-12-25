@@ -1,5 +1,5 @@
 import { assert, beforeEach, it } from "@effect/vitest";
-import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";

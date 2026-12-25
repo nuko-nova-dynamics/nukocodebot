@@ -1,4 +1,5 @@
-import { EnvironmentId, StandbyApproval, type StandbyStatus } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { StandbyApproval, type StandbyStatus } from "@t3tools/contracts/nuko/standby";
 import * as Schema from "effect/Schema";
 
 import type { HomeCopyRow } from "./copyStore.ts";

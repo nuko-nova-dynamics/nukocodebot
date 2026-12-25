@@ -1,4 +1,4 @@
-import type { RsiImprovement } from "@t3tools/contracts";
+import type { RsiImprovement } from "@t3tools/contracts/nuko/rsi";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 

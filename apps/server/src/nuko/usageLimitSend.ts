@@ -1,10 +1,10 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Command,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
-  ModelSelection,
-  ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
   latestRootProviderFailure,
   usageLimitBlockedRun,

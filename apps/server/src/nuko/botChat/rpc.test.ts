@@ -3,10 +3,10 @@ import {
   AuthOrchestrationReadScope,
   type AuthEnvironmentScope,
   AuthProvidersManageScope,
-  NUKO_BOT_CHAT_WS_METHODS,
-  ThreadId,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_BOT_CHAT_WS_METHODS } from "@t3tools/contracts/nuko/botChat";
+import { WsRpcGroup } from "@t3tools/contracts/rpc";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

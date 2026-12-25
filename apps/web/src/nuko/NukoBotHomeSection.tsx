@@ -1,11 +1,11 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
   type NukoBotProject,
   nukoHomeProjectChoices,
   nukoSameProject,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botProjects";
+import { useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
 import { HouseIcon, PencilIcon, XIcon } from "lucide-react";
 import { useState } from "react";
