@@ -58,6 +58,23 @@ describe("what the owner is owed", () => {
     const before = ledger.starts("run-4", OTHER, `${lost}\n\nUser message:\nOwner asks OW9X`);
     assert.deepStrictEqual(before.startedWith, ["OW9"]);
   });
+
+  it("owes him the result of work that a restart stopped and a Bot started again, not a routine's", () => {
+    const owedAfterRestarts = (firstMessage: string) => {
+      const ledger = makeLedger();
+      ledger.ownerWrote.set("OW1", BOT);
+      let work = ledger.launches(ledger.starts("run-1", BOT, firstMessage));
+      for (const run of ["run-2", "run-3"]) {
+        const lost = `Note: this background work was cancelled before it finished.\n- BG${work}X job`;
+        const startsItAgain = ledger.starts(run, BOT, lost);
+        assert.isFalse(ledger.isOwed(startsItAgain.id));
+        work = ledger.launches(startsItAgain);
+      }
+      return ledger.isOwed(ledger.starts("run-4", BOT, `BG${work}X finished`).id);
+    };
+    assert.isTrue(owedAfterRestarts("Owner asks OW1X"));
+    assert.isFalse(owedAfterRestarts("Routine RT1X"));
+  });
 });
 
 it("owes him more than stopped work when he or his other work is in that turn too", () => {
