@@ -138,7 +138,10 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
   const frozen = new Map<string, string | undefined>();
   const machine = makeLinkedMachine((worker) => answersLinked("a Bot", worker));
   const wroteIn = new Map<string, { readonly run: string; readonly at: number }>();
-  const lastTook = new Map<string, { readonly run: string; readonly at: number }>();
+  const lastTook = new Map<
+    string,
+    { readonly run: string; readonly at: number; readonly mark: string }
+  >();
   const looks: Array<number> = [];
   const failedTries = new Map<string, number>();
   const sharedWaits: Array<SharedWait> = [];
@@ -237,7 +240,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       const writer = ledger.writers.get(mark);
       const wrote = wroteIn.get(mark);
       if (writer === undefined || wrote === undefined) continue;
-      if (wrote.at >= (lastTook.get(writer)?.at ?? 0)) lastTook.set(writer, wrote);
+      if (wrote.at >= (lastTook.get(writer)?.at ?? 0)) lastTook.set(writer, { ...wrote, mark });
     }
   });
 
@@ -572,7 +575,8 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     const took = lastTook.get(thread);
     const justWrote = took?.run === run && now - took.at < TOLD_BY_ITS_MESSAGE_MS;
     const toldAlready = end === "completed" && job.how === "launched" && justWrote;
-    if (!toldAlready) {
+    if (toldAlready) ledger.toldBy.set(mark, { message: took!.mark, bot: job.bot });
+    else {
       arrivals.set(mark, job.bot);
       mayArriveFrom.set(mark, now);
       if (end === "completed") ledger.quietEnds.add(mark);
@@ -833,7 +837,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     if (how === "asks") machine.asks(job.thread, `question:${mark}`);
     else machine.ends(job.thread, how as "completed" | "failed" | "interrupted", now);
     job.lastEnd = how === "completed" || how === "interrupted" ? mark : undefined;
-    if (toldAlready) return;
+    if (toldAlready) return void ledger.toldBy.set(mark, { message: took!.mark, bot: job.bot });
     arrivals.set(mark, job.bot);
     const from = now + (how === "interrupted" ? LINKED_STOP_PAUSE_MS : 0);
     unreadLinkedNews.set(mark, { worker: job.thread, from });

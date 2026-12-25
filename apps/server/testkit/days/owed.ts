@@ -95,6 +95,7 @@ export const makeLedger = () => {
   const reached = new Map<string, Array<string>>();
   const workerQuestions: Array<WorkerQuestion> = [];
   const quietEnds = new Set<string>();
+  const toldBy = new Map<string, { readonly message: string; readonly bot: string }>();
   const lastToldNoAnswer = new Set<string>();
   const stoppedWorkers = new Set<string>();
   const linkedEnds: Array<{
@@ -296,6 +297,8 @@ export const makeLedger = () => {
     writers,
     writerKnowsItWaits: (mark: string) => toldThatTheyWait.has(mark),
     quietEnds,
+    /** Ends the server does not tell, because the worker's last message had just said it. */
+    toldBy,
     stoppedWorkers,
     /** The Bot was told that the worker replied, and where to read it. */
     pointedTo: (mark: string) => repliesPointedTo.has(mark),

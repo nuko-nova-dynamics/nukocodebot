@@ -185,6 +185,17 @@ export const judge = Effect.fnUntraced(function* (
         detail: `${mark} to ${thread}`,
       });
   }
+  for (const [mark, { bot, message }] of ledger.toldBy)
+    if (
+      [...ledger.turnsReachedBy(message), ...ledger.turnsReachedBy(mark)]
+        .flatMap(carriedOnBy)
+        .every(({ failed }) => failed)
+    )
+      found.push({
+        check: "NOT ARRIVED",
+        way: "a worker's end, told only by its message in a turn that failed",
+        detail: `${mark} after ${message} to ${bot}`,
+      });
   for (const { mark, thread } of ledger.answersGivenTwice())
     found.push({ check: "TWICE", way: ledger.kindOfNews(mark), detail: `${mark} to ${thread}` });
   for (const detail of lateNews) found.push({ check: "LATE", way: "a worker's end", detail });
