@@ -67,7 +67,11 @@ describe("a message that comes back because another agent stopped the turn", () 
     "still starts its skill and carries the warning: %s",
     (text) => {
       const prompt = nukoMessagePrompt(bot, cut(text));
-      const sent = { text: prompt, nukoTypedSkills: ["$review"], ...nukoSkillRanges(text, [], prompt) };
+      const sent = {
+        text: prompt,
+        nukoTypedSkills: ["$review"],
+        ...nukoSkillRanges(text, [], prompt),
+      };
       expect(nukoInertSkills(prompt, sent, (name) => name === "review")).toBe(prompt);
       expect(prompt.startsWith(`${text}\n\n`)).toBe(true);
       expect(prompt).toContain("check before you send, pay, post, merge or repeat anything");
