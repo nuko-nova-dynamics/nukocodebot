@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -229,11 +230,12 @@ const world = (options?: {
       peer.reads.push({ countsAsUse: !(yield* BoxReaderCall) });
       peer.inFlightReads += 1;
       peer.maxConcurrentReads = Math.max(peer.maxConcurrentReads, peer.inFlightReads);
+      const snapshot = reply();
       return yield* Effect.gen(function* () {
         if (options?.readDelayMs !== undefined && options.readDelayMs > 0) {
           yield* Effect.sleep(`${options.readDelayMs} millis`);
         }
-        return reply();
+        return snapshot;
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
@@ -705,6 +707,37 @@ it.effect(
           expect(w.peer.maxConcurrentReads).toBe(1);
           expect(w.peer.reads.length - readsBeforeRecovery).toBe(1);
           expect(w.heard()).toEqual([ENDED]);
+        }),
+      );
+    }).pipe(Effect.provide(w.machine), Effect.scoped);
+  },
+);
+
+it.effect(
+  "queues a second awake-box check behind an in-flight ended-worker read so a new run is not missed",
+  () => {
+    const w = world({ readDelayMs: 500 });
+    return Effect.gen(function* () {
+      yield* w.start;
+      managedBoxes.set(target.environmentId, "https://box.example");
+      yield* w.server(
+        Effect.gen(function* () {
+          yield* w.launched;
+          w.peer.runs = ["completed"];
+          yield* TestClock.adjust("1 minute");
+          expect(w.heard()).toEqual([ENDED]);
+          const readsBeforeChecks = w.peer.reads.length;
+          const firstCheck = yield* Effect.forkChild(awakeBoxWasRead(target.environmentId));
+          yield* TestClock.adjust("100 millis");
+          w.peer.runs = ["completed", "completed"];
+          const secondCheck = yield* Effect.forkChild(awakeBoxWasRead(target.environmentId));
+          yield* TestClock.adjust("1500 millis");
+          yield* Fiber.join(firstCheck);
+          yield* Fiber.join(secondCheck);
+          expect(w.peer.reads.length - readsBeforeChecks).toBe(2);
+          expect(w.peer.maxConcurrentReads).toBe(1);
+          yield* TestClock.adjust("10 seconds");
+          expect(w.heard()).toEqual([ENDED, ENDED]);
         }),
       );
     }).pipe(Effect.provide(w.machine), Effect.scoped);
