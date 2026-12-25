@@ -16,7 +16,7 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
     "a settings page: adds a typed secret, or checks a tool again",
   "features/nuko/home/NukoDecision.tsx": "PendingApprovalCard holds the guard",
   "features/projects/AddProjectScreen.tsx": "a move the owner started",
-  "features/settings/SettingsProviderAccountsRouteScreen.tsx": "a sign-in form the owner opened",
+  "features/settings/ProviderAccount.tsx": "a sign-in form the owner opened",
   "features/threads/ChildThreadApprovals.tsx": "PendingApprovalCard holds the guard",
   "features/threads/ThreadHandoffSheet.tsx": "a sheet the owner opened",
   "features/threads/useStartSideChat.ts": "looks up a side chat already sent, answers nothing",

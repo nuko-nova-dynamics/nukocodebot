@@ -7,20 +7,15 @@ import {
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import { ThreadSnapshotLoader } from "@t3tools/client-runtime/state/threads";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  NUKO_ROUTINE_WS_METHODS,
-  type RuntimeRequestId,
-  sessionGrantsScope,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, sessionGrantsScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_ROUTINE_WS_METHODS } from "@t3tools/contracts/nuko/routines";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import type { AtomRegistry } from "effect/reactivity";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { AppState } from "react-native";
 
 import { connectionAtomRuntime } from "../../../connection/runtime";

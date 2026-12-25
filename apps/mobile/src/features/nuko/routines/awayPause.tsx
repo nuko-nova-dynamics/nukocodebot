@@ -1,11 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { routineAwayPauseWelcomeBack } from "@t3tools/client-runtime/nuko/routines";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type RoutineResolveAwayPauseInput,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RoutineResolveAwayPauseInput } from "@t3tools/contracts/nuko/routines";
 import * as Haptics from "expo-haptics";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";

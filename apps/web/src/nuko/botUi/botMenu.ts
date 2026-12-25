@@ -6,12 +6,9 @@ import {
 } from "@t3tools/client-runtime/nuko/bot-roster";
 import { nukoHomeOf, nukoMoveTeam } from "@t3tools/client-runtime/nuko/bot-teams";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  type ContextMenuItem,
-  type EnvironmentId,
-  nukoIsBot,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import { getMessages, msg } from "gt-react";
 
 import type { ThreadActionMenuId } from "~/components/threadActionMenu.logic";

@@ -4,7 +4,7 @@ import { tapRequest } from "@t3tools/client-runtime/nuko/answer-guard";
 import { deskDecisionKey, type DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import type { HomeFailure } from "@t3tools/client-runtime/nuko/home-brief";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";

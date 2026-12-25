@@ -1,9 +1,9 @@
-import { RunId, type ThreadId } from "@t3tools/contracts";
+import { RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 const ThreadRead = Schema.Struct({
   structuredContent: Schema.Struct({
@@ -67,7 +67,7 @@ export const nukoReadHoldsTheEnd = (
 const LOOK_BACK_MS = 24 * 60 * 60_000;
 
 export const nukoBotReadTheEnd = Effect.fn("Nuko.botReadTheEnd")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   worker: ThreadId,
   runId: RunId,

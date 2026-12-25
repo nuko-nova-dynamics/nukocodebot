@@ -1,14 +1,11 @@
 import { assert, it } from "@effect/vitest";
+import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   botChatRunIds,
   botFinalAnswerOnlyRunIds,
-  MessageId,
   NUKO_OWNER_RELAY_PREFIX,
-  type OrchestrationV2TurnItem,
-  RunId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
 import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";

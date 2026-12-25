@@ -1,9 +1,9 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoNotifyKind } from "@t3tools/contracts/nuko/notifications";
 import type {
   NukoDesktopPresenceClient,
   NukoDesktopPresenceInput,
-  NukoNotifyKind,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/push";
 
 /** How long a desktop/web presence heartbeat stays active before auto-expiring on silence. */
 export const NUKO_DESKTOP_PRESENCE_TTL_MS = 90_000;

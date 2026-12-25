@@ -1,9 +1,6 @@
-import type {
-  ModelSelection,
-  ProviderOptionDescriptor,
-  ProviderOptionSelection,
-  ServerProvider,
-} from "@t3tools/contracts";
+import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 export type AdaptiveTaskKind =
   | "interactive"

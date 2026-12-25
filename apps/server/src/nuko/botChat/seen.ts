@@ -1,13 +1,8 @@
-import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
-import type {
-  AuthSessionId,
-  NukoMessageSeen,
-  NukoMessageSeenInput,
-  OrchestrationV2TurnItem,
-  OrchestratorMcpThreadTimelineItem,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import type { AuthSessionId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
+import type { NukoMessageSeen, NukoMessageSeenInput } from "@t3tools/contracts/nuko/botChat";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadTimelineItem } from "@t3tools/contracts/orchestratorMcp";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

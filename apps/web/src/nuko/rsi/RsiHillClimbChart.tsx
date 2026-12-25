@@ -1,5 +1,5 @@
 import { formatRsiDelta, formatRsiPercent } from "@t3tools/client-runtime/nuko/rsi";
-import type { RsiEvalSplit, RsiEvalSuite, RsiHillClimbPoint } from "@t3tools/contracts";
+import type { RsiEvalSplit, RsiEvalSuite, RsiHillClimbPoint } from "@t3tools/contracts/nuko/rsi";
 import { formatDateTimeShort } from "@t3tools/shared/usageFormat";
 import { T, useGT, useLocale, Var } from "gt-react";
 import { useState } from "react";

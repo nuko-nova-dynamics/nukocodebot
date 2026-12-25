@@ -1,8 +1,8 @@
-import type { NukoOwner } from "@t3tools/contracts";
+import type { NukoOwner } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { McpSchema } from "effect/ai";
-import type { McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import type * as McpServer from "effect/ai/McpServer";
 
 import { hasOwnerTokens, nukoOwner, nukoOwnerChanges, renderOwnerJson } from "./owner.ts";
 

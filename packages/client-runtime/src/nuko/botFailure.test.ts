@@ -1,9 +1,9 @@
 import {
   AuthOrchestrationOperateScope,
   EnvironmentAuthorizationError,
-  EnvironmentId,
-} from "@t3tools/contracts";
-import { RpcClientError } from "effect/rpc";
+} from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as RpcClientError from "effect/rpc/RpcClientError";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

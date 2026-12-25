@@ -8,9 +8,9 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "@effect/vitest";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 
@@ -176,7 +176,7 @@ import {
 import { onNukoSendFailed } from "@t3tools/shared/nuko/sendFailures";
 import { nukoPruneSendShakes } from "./nukoSendFailureShake";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mSource } from "gt-react-native";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 

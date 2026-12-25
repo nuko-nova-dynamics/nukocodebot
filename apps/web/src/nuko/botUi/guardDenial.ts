@@ -1,4 +1,4 @@
-import type { EnvironmentAuthorizationError } from "@t3tools/contracts";
+import type { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 
 // Refusals the client guard made itself, before sending anything. A refusal the host sent is
 // never in here, so it always stays a real "no".

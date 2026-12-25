@@ -1,6 +1,6 @@
 import * as Predicate from "effect/Predicate";
 import * as SchemaAST from "effect/SchemaAST";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 
 import { nukoAdvertiseSendChoice } from "../nuko/sendChoice.ts"; // nuko:
 
