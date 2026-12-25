@@ -13,6 +13,7 @@ export const ensurePassedOnTable = (sql: SqlClient.SqlClient) => sql`
 `;
 
 const SENT_SOMETHING = "";
+const ORDER = "order:";
 
 export const savePassedOn = (
   sql: SqlClient.SqlClient,
@@ -28,6 +29,31 @@ export const savePassedOn = (
   return sql`INSERT OR IGNORE INTO nuko_passed_on_words ${sql.insert(rows)}`.pipe(Effect.asVoid);
 };
 
+export const saveOrder = (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  workerThreadId: ThreadId,
+  order: string,
+) =>
+  sql`
+    INSERT OR IGNORE INTO nuko_passed_on_words (bot_thread_id, worker_thread_id, message_id)
+    VALUES (${botThreadId}, ${workerThreadId}, ${`${ORDER}${order}`})
+  `.pipe(Effect.asVoid);
+
+export const carriersOf = (
+  sql: SqlClient.SqlClient,
+  botThreadIds: ReadonlyArray<string>,
+  orders: ReadonlyArray<string | undefined>,
+) => {
+  const keys = orders.flatMap((order) => (order === undefined ? [] : [`${ORDER}${order}`]));
+  return keys.length === 0
+    ? Effect.succeed([])
+    : sql<{ readonly worker: string }>`
+        SELECT DISTINCT worker_thread_id AS worker FROM nuko_passed_on_words
+        WHERE ${sql.in("bot_thread_id", botThreadIds)} AND ${sql.in("message_id", keys)}
+      `.pipe(Effect.map((rows) => rows.map(({ worker }) => worker)));
+};
+
 export const readPassedOn = (sql: SqlClient.SqlClient, workerThreadIds: ReadonlyArray<string>) =>
   workerThreadIds.length === 0
     ? Effect.succeed(new Map<string, ReadonlySet<string>>())
@@ -39,7 +65,7 @@ export const readPassedOn = (sql: SqlClient.SqlClient, workerThreadIds: Readonly
           const byBot = new Map<string, Set<string>>();
           for (const { bot_thread_id: bot, message_id: id } of rows) {
             const ids = byBot.get(bot) ?? new Set();
-            byBot.set(bot, id === SENT_SOMETHING ? ids : ids.add(id));
+            byBot.set(bot, id === SENT_SOMETHING || id.startsWith(ORDER) ? ids : ids.add(id));
           }
           return byBot as ReadonlyMap<string, ReadonlySet<string>>;
         }),

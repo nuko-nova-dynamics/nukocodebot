@@ -224,6 +224,116 @@ const orderAndRefusal = (one: OrderAndRefusal) =>
     }),
   );
 
+const randomFrom = (seed: number) => {
+  let state = seed + 1;
+  return (below: number) => {
+    state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x6d2b79f5;
+    state ^= state >>> 12;
+    return (state >>> 0) % below;
+  };
+};
+const ROUTES = ["launch", "first message", "idle worker", "running worker"] as const;
+
+const chainOfWorkers = (seed: number, isRefused = true) =>
+  play((world) =>
+    Effect.gen(function* () {
+      const pick = randomFrom(seed * 7919);
+      const [refusal, part] = REFUSALS[pick(REFUSALS.length)]!;
+      const isLinked = pick(3) === 0;
+      const length = 2 + pick(4);
+      const toldAt = pick(length);
+      const told = pick(toldAt + 1);
+      const isOlder = pick(2) === 0;
+      const steps: Array<string> = [isLinked ? "linked" : "local"];
+      const hands = (
+        to: ThreadId,
+        atMs: number,
+        isNew: boolean,
+        isJoining: boolean,
+        job: HandedJob,
+      ) =>
+        isLinked
+          ? world.messagesLinked(
+              to,
+              "Menu",
+              atMs,
+              isNew ? "assignment" : "followUp",
+              job,
+              isJoining,
+            )
+          : world.messages(to, "Menu", atMs, isJoining, job);
+      const refuses = world
+        .says("owner", quay, "quay-no", refusal, pm(isOlder ? 1 : 4))
+        .pipe(Effect.andThen(world.endTurn), Effect.when(Effect.succeed(isRefused)));
+      const workers = Array.from({ length }, (_, n) => ThreadId.make(`worker-${n}`));
+      const routes = workers.map(() => ROUTES[pick(ROUTES.length)]!);
+      if (isOlder) yield* refuses;
+      for (const [n, route] of routes.entries()) {
+        if (!route.endsWith("worker")) continue;
+        yield* world.says("report", harbor, `turn-own-${n}`, "Daily look.", pm(2, n));
+        yield* hands(workers[n]!, pm(2, n) + 1000, true, false, { text: "Tidy the docs" });
+        yield* world.endTurn;
+      }
+      yield* world.says("owner", harbor, "turn-order", ORDER, pm(3));
+      const isDirect = isOlder && pick(2) === 0;
+      const direct = new Set(isDirect ? [workers[0]!] : []);
+      if (isDirect) steps.push("0 ordered directly");
+      if (!isOlder) {
+        yield* world.endTurn;
+        yield* refuses;
+      }
+      for (const [n, worker] of workers.entries()) {
+        const route = routes[n]!;
+        const from = n > 0 && pick(4) > 0 ? workers[pick(n)]! : undefined;
+        const at = pm(5, n * 3);
+        if (n > 0 || !isDirect) {
+          yield* world.endTurn;
+          yield* world.says(
+            from === undefined ? "report" : "bot",
+            harbor,
+            `turn-${n}`,
+            "The list is ready.",
+            at,
+            from === undefined ? {} : { senderThreadId: from },
+          );
+        }
+        const isInherited = route === "launch" && from !== undefined && pick(2) === 0;
+        if (route === "launch" && from !== undefined && direct.has(from)) direct.add(worker);
+        if (route === "first message") yield* world.launchesIdle(worker);
+        const isJoining = route === "running worker";
+        const text = isInherited ? "Go on with it." : HANDED;
+        yield* hands(worker, at + 1000, route === "launch", isJoining, { text });
+        yield* world.endTurn;
+        steps.push(
+          `${n} ${route}${from === undefined ? "" : ` after ${from}`}${isInherited ? ", inherited" : ""}`,
+        );
+        if (n !== toldAt || !isRefused) continue;
+        const passedOn = PASSED_ON[pick(PASSED_ON.length)]![1](part) || "Go on.";
+        yield* world.says("report", quay, `quay-${n}`, "Still running.", at + 60_000);
+        yield* world.sendsToAnothersWorker(workers[told]!, at + 61_000, isLinked, {
+          text: passedOn,
+        });
+        yield* world.endTurn;
+        steps.push(`no to ${told}`);
+      }
+      const merged: Array<string> = [];
+      for (const worker of workers) {
+        const openedAtMs = pm(6);
+        const check = (ownerMeant?: ReadonlyArray<OwnerAnswer>) =>
+          world.checkWith(worker, ownerMeant, undefined, isLinked, openedAtMs);
+        const { ownerSaid = [] } = yield* check();
+        const last = yield* check(
+          ownerSaid.map(({ messageId, text }) => ({
+            messageId,
+            ...(text === refusal ? { means: "holds" as const } : orders(text ?? "")),
+          })),
+        );
+        if (last.autoMerge && !direct.has(worker)) merged.push(worker);
+      }
+      return { merged, about: `${seed}: ${steps.join("; ")}` };
+    }),
+  );
+
 const WORKERS = [menu, checkout].flatMap((worker) =>
   [false, true].map((isLinked) => ({ worker, isLinked })),
 );
@@ -1007,6 +1117,41 @@ describe("an order handed to a worker the Bot already has", () => {
           const checked = yield* world.check(next, undefined, read);
           assert.strictEqual(verdict(checked), "waits: withheld", next);
         }
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect.each([0, 1, 2, 3])(
+    "#521 merges for no worker a Bot handed the order to, however it got there, group %i",
+    (group) =>
+      Effect.gen(function* () {
+        const seeds = Array.from({ length: 8 }, (_, n) => group * 8 + n);
+        const chains = yield* Effect.forEach(seeds, (seed) => chainOfWorkers(seed));
+        const merged = chains.filter((chain) => chain.merged.length > 0);
+        assert.deepStrictEqual(merged, []);
+        const open = yield* chainOfWorkers(group, false);
+        assert.isAbove(open.merged.length, 0, open.about);
+      }),
+  );
+
+  // Regression for #521
+  it.effect("#521 does not count a worker as ordered when its launch quotes only a no", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const refusal = "Don't merge the menu before I have seen it.";
+        yield* world.says("owner", harbor, "turn-1", refusal, pm(1));
+        yield* world.endTurn;
+        yield* ownWork(world, false);
+        yield* world.says("bot", harbor, "turn-4", "The list is ready.", pm(4), {
+          senderThreadId: checkout,
+        });
+        const text = `The owner wrote: "${refusal}"`;
+        yield* world.messages(menu, "Menu", pm(4, 1), false, { text });
+        yield* world.endTurn;
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql`SELECT by_owner FROM nuko_open_work WHERE thread_id = ${menu}`;
+        assert.deepStrictEqual(rows, [{ by_owner: 0 }]);
       }),
     ),
   );
