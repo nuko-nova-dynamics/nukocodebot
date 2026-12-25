@@ -60,7 +60,7 @@ describe("a message that comes back because another agent stopped the turn", () 
       attachments: [],
       createdBy: "user",
       creationSource: "web",
-      nukoCutByAgent: true,
+      nukoCutsByAgents: 1,
     }) as const;
 
   it.each(["$review the patch", "Look at the patch with $review"])(

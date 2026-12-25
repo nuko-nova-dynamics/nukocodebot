@@ -359,6 +359,26 @@ const anotherAgentStopped = (
       }),
     );
 
+const LATEST_RUNS = 100;
+
+const runsSince = Effect.fnUntraced(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const latest = yield* threads.getThreadRecords(threadId, ["runs"], {
+    latestRunLimit: LATEST_RUNS,
+  });
+  return latest.runs.some(({ id }) => id === runId)
+    ? latest
+    : yield* threads.getThreadRecords(threadId, ["runs"], {});
+});
+
+export const nukoWasCutShort = ({ status }: Pick<OrchestrationV2Run, "status">) =>
+  status === "interrupted" || status === "cancelled";
+
+const COMES_BACK_AT_MOST = 3;
+
 export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgentsStop")(function* (
   threads: Threads,
   threadId: ThreadId,
@@ -367,18 +387,17 @@ export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgents
   const bot = yield* threads.getThreadShell(threadId);
   if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return [];
   if (!(yield* anotherAgentStopped(threads, threadId, runId))) return [];
-  const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {});
+  const { runs } = yield* runsSince(threads, threadId, runId);
   const run = runs.find(({ id }) => id === runId);
-  const crashedBeforeItStopped = run?.status === "cancelled";
-  const wasStopped = run?.status === "interrupted" || crashedBeforeItStopped;
-  if (run === undefined || !wasStopped || runs.some((later) => nukoContinues(later) === runId))
-    return [];
-  const { ofOwner } = yield* nukoOpenMessages(threads, threadId, runs, run, "the owner's");
+  if (run === undefined || !nukoWasCutShort(run)) return [];
+  if (runs.some((later) => nukoContinues(later) === runId)) return [];
+  const { ofOwner: open } = yield* nukoOpenMessages(threads, threadId, runs, run, "the owner's");
+  const ofOwner = open.filter(({ nukoCutsByAgents = 0 }) => nukoCutsByAgents < COMES_BACK_AT_MOST);
   if (ofOwner.length === 0) return [];
   const byItem = new Map(
     ofOwner.map((message) => [
       IdAllocator.derive.userTurnItem({ messageId: message.id }),
-      { ...message, nukoCutByAgent: true as const },
+      { ...message, nukoCutsByAgents: (message.nukoCutsByAgents ?? 0) + 1 },
     ]),
   );
   const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
@@ -407,7 +426,7 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
   if (run === undefined) return;
   const wasNeverCut = run.status === "completed" && nukoContinues(run) === undefined;
   if (wasNeverCut) return;
-  const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"], {});
+  const { thread, runs } = yield* runsSince(threads, threadId, runId);
   if (runs.some((later) => nukoContinues(later) === runId)) return;
   const turnIds = new Set(nukoTurnRunIds(runs, run));
   const resumed = runs.some(

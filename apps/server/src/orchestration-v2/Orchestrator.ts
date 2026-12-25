@@ -347,6 +347,7 @@ import {
   nukoOpenOwnerMessages,
   nukoShowOpenOwnerMessages,
   nukoUnansweredByAnAgentsStop,
+  nukoWasCutShort,
 } from "../nuko/openOwnerMessages.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
@@ -5214,14 +5215,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
-    endedRunIds?: ReadonlyArray<RunId>,
+    runIds?: ReadonlyArray<RunId>,
   ) {
-    // nuko:
-    const reopened = yield* Effect.forEach(endedRunIds ?? [], (runId) =>
-      nukoReopenAfterAnAgentsStop(threadId, runId),
-    );
-    const runIds =
-      endedRunIds === undefined ? undefined : [...new Set([...endedRunIds, ...reopened.flat()])]; // nuko:
     if (yield* nukoDecidesFor(threadId))
       return yield* nukoOwnerTurn.putBackUnread(threadId, runIds); // nuko:
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
@@ -5394,6 +5389,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
   });
+
+  // nuko: how a turn ended says whether an agent's stop can have left something unanswered.
+  const nukoRequeueAfter = (threadId: ThreadId, run: Pick<OrchestrationV2Run, "id" | "status">) =>
+    (nukoWasCutShort(run)
+      ? nukoReopenAfterAnAgentsStop(threadId, run.id)
+      : Effect.succeed([])
+    ).pipe(
+      Effect.flatMap((reopened) =>
+        requeueUnreadSteers(threadId, [...new Set([run.id, ...reopened])]),
+      ),
+    );
 
   const resumeQueuedRuns = Effect.gen(function* () {
     const threadIds = yield* projectionStore.getRecoveryThreadIds("queued-runs");
@@ -23506,7 +23512,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : Effect.void
             ).pipe(
               Effect.andThen(
-                requeueUnreadSteers(threadId, [run.id]).pipe(
+                // nuko: requeueUnreadSteers, after what an agent's stop left open is unread again
+                nukoRequeueAfter(threadId, run).pipe(
                   Effect.catchCause((cause) =>
                     Effect.logWarning("Failed to read unread steers", { threadId, cause }),
                   ),
@@ -24260,8 +24267,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     nukoTellWhoWaits: Effect.fn("OrchestratorV2.nukoTellWhoWaits")(
       function* (threadId, endedRunId) {
         // nuko: the reaction to the turn's end does this first; after a crash only this look is left.
-        if (endedRunId !== undefined)
-          yield* threadDispatch.withLock(threadId, requeueUnreadSteers(threadId, [endedRunId]));
+        const ended =
+          endedRunId === undefined ? null : yield* projectionStore.getRun(threadId, endedRunId);
+        if (ended != null && nukoWasCutShort(ended))
+          yield* threadDispatch.withLock(threadId, nukoRequeueAfter(threadId, ended));
         if (!(yield* nukoDecidesFor(threadId))) return false;
         yield* threadDispatch.withLock(threadId, nukoOwnerTurn.tellWhoWaits(threadId, endedRunId));
         return true;

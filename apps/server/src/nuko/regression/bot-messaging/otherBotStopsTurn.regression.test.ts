@@ -169,6 +169,24 @@ describe("a turn with the owner's message that another Bot stops", () => {
       ),
     );
 
+    it.effect("2613e49d34 it comes back three times, then the owner is told", () =>
+      story(
+        `stopped in a loop, core ${core}`,
+        { core },
+        ownerStarts(bot, QUESTION),
+        ["first", "second", "third"].map((time) => [
+          stopsBot(other, bot, "the turn", time),
+          turnEnds,
+          Story.turnStarts(bot, /Which hall is free/),
+        ]),
+        assertNotices(0),
+        stopsBot(other, bot, "the turn", "fourth"),
+        turnEnds,
+        assertAtRest,
+        assertNotices(1),
+      ),
+    );
+
     it.effect("2613e49d34 the owner's Stop ends the turn that brought it back", () =>
       story(
         `the owner stops it then, core ${core}`,

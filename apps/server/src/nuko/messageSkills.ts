@@ -14,7 +14,7 @@ import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 type Thread = Pick<OrchestrationV2AppThread, "botConfig" | "lineage"> | null;
 export type NukoSkillMessage = Pick<
   OrchestrationV2ConversationMessage,
-  "text" | "attachments" | "nukoCutByAgent"
+  "text" | "attachments" | "nukoCutsByAgents"
 > &
   Parameters<typeof nukoIsOwnerMessage>[0] &
   Parameters<typeof withMessageSenderNote>[0];
@@ -62,7 +62,7 @@ const promptAsSent = (
 export const nukoMessagePrompt = (...input: Parameters<typeof promptAsSent>): string => {
   const [, message] = input;
   const prompt = promptAsSent(...input);
-  return message.nukoCutByAgent === true && !isProviderCommand(message)
+  return message.nukoCutsByAgents !== undefined && !isProviderCommand(message)
     ? `${prompt.trimEnd()}\n\n${CUT_BY_AGENT}`
     : prompt;
 };
