@@ -8,7 +8,15 @@ import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/S
 import type * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import { answers, createsBots, home, layerMcpService } from "./ownerChat.testkit.ts";
+import { NUKO_AGENT_FORCE_STOP_REASON } from "../../ownerRunsNext.ts";
+import {
+  answers,
+  createsBots,
+  forceStops,
+  home,
+  layerMcpService,
+  stopsBot,
+} from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const child = Thread.ref("review");
@@ -53,6 +61,10 @@ const reviewEnds: Nested = [
   answers(child, "APPROVED"),
   Story.call(Provider.steerTurn, { threadId: bot, text: /APPROVED/ }),
   Story.succeed(Provider.steerTurn),
+];
+const ownersMessageComesBack: Nested = [
+  Story.turnStarts(bot, /Check the release/),
+  answers(bot, "I am on it."),
 ];
 const resultComesAgain = Story.turnStarts(bot, /APPROVED/);
 const botSends = (toolName: string, input: object, output: object) =>
@@ -281,18 +293,111 @@ describe("a delegated result in a Bot turn that did not complete", () => {
     {
       turn: "its own turn",
       reads: [answers(bot, "The review runs."), answers(child, "APPROVED"), resultComesAgain],
+      ownersMessageComesBack: [],
     },
-    { turn: "the turn it had joined", reads: [reviewEnds] },
-  ])("177bcbd6a3 comes again half an hour after someone stopped $turn", ({ turn, reads }) =>
+    { turn: "the turn it had joined", reads: [reviewEnds], ownersMessageComesBack },
+    {
+      turn: "the turn before it had read it",
+      reads: [reviewEnds, Story.emit(Provider.steerUpdated(bot, { status: "pending" }))],
+      ownersMessageComesBack,
+    },
+  ])(
+    "177bcbd6a3 comes again half an hour after someone stopped $turn",
+    ({ turn, reads, ...then }) =>
+      story(
+        `stopped-${turn.replaceAll(" ", "-")}`,
+        {},
+        botDelegates,
+        reads,
+        stopsBot(other, bot),
+        Story.turnInterrupts(bot),
+        then.ownersMessageComesBack,
+        Story.advance("29 minutes"),
+        assertResultCame(1),
+        Story.advance("2 minutes"),
+        resultComesAgain,
+        answers(bot, "Read."),
+        Story.advance("10 hours"),
+        assertResultCame(2),
+      ),
+  );
+
+  // Regression for #576
+  it.effect.each(
+    [
+      { how: "Stop", ownerStops: [Story.when(Thread.stop(bot)), Story.turnInterrupts(bot)] },
+      { how: "Force stop", ownerStops: [forceStops(bot)] },
+      {
+        how: "Stop after an agent's",
+        ownerStops: [stopsBot(other, bot), Story.when(Thread.stop(bot)), Story.turnInterrupts(bot)],
+      },
+    ].flatMap(({ how, ownerStops }) => [
+      { how, ownerStops, had: "read it", reads: [reviewEnds] },
+      {
+        how,
+        ownerStops,
+        had: "not read it yet",
+        reads: [reviewEnds, Story.emit(Provider.steerUpdated(bot, { status: "pending" }))],
+      },
+    ]),
+  )("#576 never comes again after the owner's $how when the Bot had $had", (stopped) =>
     story(
-      `stopped-${turn.replaceAll(" ", "-")}`,
+      `owner-${stopped.how}-${stopped.had}`.toLowerCase().replaceAll(" ", "-"),
       {},
       botDelegates,
-      reads,
+      stopped.reads,
+      stopped.ownerStops,
+      Story.advance("10 hours"),
+      assertRunning(false),
+      assertResultCame(1),
+    ),
+  );
+
+  // Regression for #576
+  it.effect("#576 stays out of what the owner writes after their Stop", () =>
+    story(
+      "owner-stops-then-writes",
+      {},
+      botDelegates,
+      reviewEnds,
       Story.when(Thread.stop(bot)),
       Story.turnInterrupts(bot),
+      Story.when(Thread.send(bot, "Plan the party instead")),
+      Story.turnStarts(bot, /Plan the party instead/),
+      answers(bot, "Planned."),
+      Story.advance("10 hours"),
+      assertRunning(false),
+      assertResultCame(1),
+    ),
+  );
+
+  // Regression for #576
+  it.effect("#576 comes again after an agent's forced stop", () =>
+    story(
+      "agent-forces",
+      {},
+      botDelegates,
+      resultOpensATurn,
+      forceStops(bot, NUKO_AGENT_FORCE_STOP_REASON),
       Story.advance("29 minutes"),
       assertResultCame(1),
+      Story.advance("2 minutes"),
+      resultComesAgain,
+      answers(bot, "Read."),
+      Story.advance("10 hours"),
+      assertResultCame(2),
+    ),
+  );
+
+  // Regression for #576
+  it.effect("#576 comes again when the turn fails before the Bot had read it", () =>
+    story(
+      "unread-then-failed",
+      {},
+      botDelegates,
+      reviewEnds,
+      Story.emit(Provider.steerUpdated(bot, { status: "pending" })),
+      turnFails,
       Story.advance("2 minutes"),
       resultComesAgain,
       answers(bot, "Read."),
@@ -374,7 +479,7 @@ describe("a delegated result in a Bot turn that did not complete", () => {
       {},
       botDelegates,
       resultOpensATurn,
-      Story.when(Thread.stop(bot)),
+      stopsBot(other, bot),
       Story.turnInterrupts(bot),
       Story.when(Thread.send(bot, "What did the review say?")),
       Story.turnStarts(bot, /What did the review say/),

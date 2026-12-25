@@ -37,6 +37,7 @@ import {
   nukoIsOwnersNextMessage,
   nukoIsOwnersOwnStop,
   nukoOwnersNextRun,
+  nukoOwnerStopped,
   nukoRunsNextHoweverTheTurnEnds,
   nukoUsageLimitResetMs,
 } from "../nuko/ownerRunsNext.ts"; // nuko:
@@ -21390,6 +21391,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       if (unread.length === 0 || (yield* projectionStore.hasRunInterruptRequest(threadId, runId)))
         return;
+      const { turnItems: nukoForced } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["turnItems"],
+        { turnItemTypes: ["run_interrupt_result"], turnItemRunIds: [runId] },
+      );
+      if (nukoOwnerStopped(nukoForced)) return; // nuko: a forced stop leaves no request
       for (const parentRunId of new Set(unread.map(({ ownership }) => ownership.parentRunId))) {
         const projection = yield* projectionStore.getThreadRecords(
           threadId,
