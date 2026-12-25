@@ -477,12 +477,36 @@ it.effect("a heartbeat needs Alex now once for a Bot that waits on him with no o
       );
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+    }),
+  );
+});
 
-      yield* sql`UPDATE nuko_routine_runs SET wake_state = 'pending' WHERE thread_id = ${threadId}`;
-      const late = world.startReportRun(threadId, "delegated");
-      world.finishRun(threadId, "completed", "NOTHING TO REPORT");
-      yield* routines.handleRunSettled({ threadId, runId: late.id, outcome: "completed" });
-      assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
+it.effect("a heartbeat's undelivered news for Alex stays in every later report of that run", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
+      yield* TestClock.adjust("2 minutes");
+      const threadId = (yield* runOnce(world, heartbeat.task.id, FINDING)).threadId!;
+      yield* TestClock.adjust("2 minutes");
+      yield* runOnce(world, heartbeat.task.id, FINDING);
+      for (const reply of ["NOTHING TO REPORT", "The backup ran."]) {
+        yield* sql`UPDATE nuko_routine_runs SET wake_state = 'pending' WHERE thread_id = ${threadId}`;
+        const report = world.startReportRun(threadId, "delegated");
+        world.finishRun(threadId, "completed", reply);
+        yield* routines.handleRunSettled({ threadId, runId: report.id, outcome: "completed" });
+        const wake = world.sent.at(-1)!;
+        assert.isTrue(wake.commandId.startsWith("routine-wake:"));
+        assert.include(wake.text, '"Ana" waits for his answer');
+      }
+      assert.include(world.sent.at(-1)!.text, "The backup ran.");
     }),
   );
 });

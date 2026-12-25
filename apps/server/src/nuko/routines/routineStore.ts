@@ -991,15 +991,31 @@ export const settleOccurrence = (
         occurrence.dueAt === null || result.dream === true
           ? ""
           : `\n\n${renderOwnerText(`This run was due at ${formatOwnerTime(occurrence.dueAt)} and started late. If you tell {{owner}} about it, say when it was due.`)}`;
-      const effectiveWakeText =
+      const [undelivered] = yield* sql<{ wake_text: string; wake_summary: string | null }>`
+        SELECT runs.wake_text, runs.wake_summary FROM nuko_routine_runs AS runs
+        JOIN nuko_routines AS owners ON owners.task_id = runs.task_id
+        WHERE runs.occurrence_id = ${occurrence.occurrenceId} AND owners.kind = 'heartbeat'
+          AND runs.state = 'settled' AND runs.wake_state = 'pending'
+          AND runs.wake_text IS NOT NULL
+          AND COALESCE(runs.wake_id, '') NOT LIKE ${`${NUKO_LIST_ONLY_MESSAGE_PREFIX}%`}
+      `;
+      const ownWakeText =
         duplicateAttentionWake || result.wakeText === null ? null : `${result.wakeText}${late}`;
-      const effectiveWakeSummary = duplicateAttentionWake ? null : result.wakeSummary;
-      const listOnlyPrefix = result.listOnly === true ? NUKO_LIST_ONLY_MESSAGE_PREFIX : "";
+      const effectiveWakeText =
+        undelivered === undefined
+          ? ownWakeText
+          : [undelivered.wake_text, result.listOnly === true ? result.text : ownWakeText]
+              .filter((part) => part !== null && part !== "")
+              .join("\n\n");
+      const effectiveWakeSummary =
+        undelivered?.wake_summary ?? (duplicateAttentionWake ? null : result.wakeSummary);
+      const listOnly = result.listOnly === true && undelivered === undefined;
+      const listOnlyPrefix = listOnly ? NUKO_LIST_ONLY_MESSAGE_PREFIX : "";
       const dreamWakeId =
         result.dream === true ? `${DREAM_WAKE_ID_PREFIX}${occurrence.occurrenceId}` : null;
       const explicitWakeId =
         dreamWakeId ??
-        (result.listOnly === true
+        (listOnly
           ? `${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}`
           : null);
       const replacedWakeId =

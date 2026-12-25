@@ -23,19 +23,13 @@ const newsIn = Effect.fn("Heartbeat.ownerNewsIn")(function* (
     readonly bot: OrchestrationV2AppThread;
     readonly roster: ReadonlyArray<OrchestrationV2AppThread>;
     readonly taskId: ScheduledTaskId;
-    readonly occurrenceId: string | null;
     readonly checkedAt: string;
   },
 ) {
-  const { bot, roster, taskId, occurrenceId, checkedAt } = heartbeat;
+  const { bot, roster, taskId, checkedAt } = heartbeat;
   const reports = yield* sql<{ readonly at: string | null }>`
     SELECT max(settled_at) AS at FROM nuko_routine_runs
     WHERE task_id = ${taskId} AND ${checkedForOwner(sql)}
-      AND settled_at < COALESCE((
-        SELECT settled_at FROM nuko_routine_runs
-        WHERE occurrence_id = ${occurrenceId} AND state = 'settled'
-          AND wake_state = 'pending' AND needs_owner_now = 1
-      ), '9999')
   `;
   const lastCheck = reports[0]?.at ?? null;
   const since = lastCheck === null ? "" : beforeWriteLag(lastCheck);
@@ -83,7 +77,6 @@ export const heartbeatNeedsOwner = (
   heartbeat: {
     readonly botThreadId: ThreadId;
     readonly taskId: ScheduledTaskId;
-    readonly occurrenceId: string | null;
     readonly checkedAt: string;
   },
 ): Effect.Effect<ReadonlyArray<string> | null> =>

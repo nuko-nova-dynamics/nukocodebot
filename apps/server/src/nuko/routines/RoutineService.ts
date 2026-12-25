@@ -1460,7 +1460,6 @@ const make = Effect.gen(function* () {
       ownerNews = yield* heartbeatNeedsOwner(sql, projections, {
         botThreadId: owner.botThreadId,
         taskId: occurrence.taskId,
-        occurrenceId: occurrence.occurrenceId,
         checkedAt: settledAt,
       });
       if (ownerNews !== null && ownerNews.length > 0 && result.kind === "nothing")
