@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { type NukoBotQuestionAnswer, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotQuestionAnswer } from "@t3tools/contracts/nuko/botChat";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";

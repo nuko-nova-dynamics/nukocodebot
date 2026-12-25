@@ -1,4 +1,4 @@
-import type { ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts";
+import type { ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

@@ -1,4 +1,5 @@
-import type { EnvironmentId, HostPressureLevel } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 
 /**
  * 15-minute load average per CPU core at or above which a host is treated as overloaded

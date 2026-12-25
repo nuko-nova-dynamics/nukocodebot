@@ -1,4 +1,5 @@
-import type { EnvironmentId, ExecutionEnvironmentCapabilities } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
 import { useGT } from "gt-react";
 import { SettingsRow } from "../components/settings/settingsLayout";

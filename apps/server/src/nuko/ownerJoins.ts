@@ -2,12 +2,12 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ThreadProjection,
   parseGoalCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 import { isActiveRun, isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
-import { isServerNoticeMessage } from "./botTurnNote.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { isServerNoticeMessage } from "./serverNotice.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 type Dispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;

@@ -30,8 +30,12 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
   detail: Schema.optional(Schema.String),
 }) {}
 
+/** Starts the message of a story whose server waits for something that cannot come. */
+export const STALLED = "stalled, waiting for: "; // nuko:
+
 export const describeStep = (step: Step): string => {
   switch (step._tag) {
+    case "Drive": // nuko:
     case "Perform": // nuko:
       return step.label;
     case "When":

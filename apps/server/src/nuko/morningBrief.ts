@@ -1,19 +1,15 @@
 import { SEND_TO_USER_MAX_LENGTH } from "@t3tools/shared/toolOutput";
+import type { EnvironmentId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type NukoApprovalQuestion, nukoChief } from "@t3tools/contracts/nuko";
+import { type NukoBotGoal, nukoOpenBotGoals } from "@t3tools/contracts/nuko/botGoals";
+import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
 import {
-  type EnvironmentId,
-  type NukoApprovalQuestion,
-  type NukoBotGoal,
-  type NukoOpenWorkItem,
   ROUTINE_NOTHING_TO_REPORT,
   type RoutineError,
   type RoutineResult,
-  type ScheduledTaskId,
-  type OrchestrationV2AppThread,
-  type ThreadId,
-  type ThreadPullRequestLink,
-  nukoChief,
-  nukoOpenBotGoals,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import { parseUrl } from "@t3tools/shared/url";

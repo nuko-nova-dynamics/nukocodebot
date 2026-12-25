@@ -1,13 +1,13 @@
 import { nukoArrangeRoster } from "@t3tools/client-runtime/nuko/bot-roster";
 import { botWorkersBoard, groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
 import {
-  type BotAvatarChoice,
   type NukoMenuBarBot,
   nukoMenuBarParseOpenBotAction,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/menuBar";
 import type { AnyRouter } from "@tanstack/react-router";
-import type { AtomRegistry } from "effect/reactivity";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { resolveBotStatus } from "~/components/bot/botStatus";
 import { environmentThreadShells } from "~/state/threads";

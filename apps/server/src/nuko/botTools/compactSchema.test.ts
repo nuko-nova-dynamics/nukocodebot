@@ -6,7 +6,9 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { McpServer, type McpSchema, type Tool } from "effect/ai";
+import * as McpServer from "effect/ai/McpServer";
+import type * as McpSchema from "effect/ai/McpSchema";
+import type * as Tool from "effect/ai/Tool";
 import { describe, expect, it } from "vite-plus/test";
 
 import { BotService } from "../../bots/BotService.ts";

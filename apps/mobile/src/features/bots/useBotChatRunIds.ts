@@ -1,11 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  botChatRunIds,
-  botFinalAnswerOnlyRunIds,
-  type EnvironmentId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { botChatRunIds, botFinalAnswerOnlyRunIds } from "@t3tools/contracts/bots";
 
 import { environmentThreadDetails } from "../../state/threads";
 

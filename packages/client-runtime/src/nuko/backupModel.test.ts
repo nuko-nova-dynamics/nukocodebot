@@ -1,16 +1,16 @@
 import {
-  DEFAULT_SERVER_SETTINGS,
   MessageId,
   NodeId,
   ProjectId,
-  type NukoChainConfig,
-  type NukoProviderHealth,
-  type OrchestrationV2Run,
-  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { NukoChainConfig } from "@t3tools/contracts/nuko";
+import type { NukoProviderHealth } from "@t3tools/contracts/nuko/backupModel";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
