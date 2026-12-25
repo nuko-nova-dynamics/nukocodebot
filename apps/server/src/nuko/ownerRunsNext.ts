@@ -13,6 +13,7 @@ import { queuedRunsInDeliveryOrder } from "../orchestration-v2/QueuedRunOrder.ts
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 export const NUKO_FORCE_STOP_REASON = "Force stopped by user";
+export const NUKO_AGENT_FORCE_STOP_REASON = "Force stopped by an agent";
 
 export const nukoRunsNextHoweverTheTurnEnds = (
   thread: Parameters<typeof nukoIsBot>[0],

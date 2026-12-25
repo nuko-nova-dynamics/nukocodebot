@@ -2,6 +2,7 @@ import {
   nukoBotLaunchOriginFields,
   nukoBotTurnFields,
   nukoRunVisibilityFields,
+  nukoTextFields,
   type NukoBotTurn,
   nukoRenderBotTurnNote,
 } from "./nuko/botTurnNote.ts"; // nuko:
@@ -2367,6 +2368,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       phase: Schema.optional(AssistantMessagePhase),
       /** The provider sent this mid-turn, apart from the turn's answer. */
       delivery: Schema.optional(Schema.Literal("async")),
+      ...nukoTextFields, // nuko:
       messageId: MessageId,
       text: Schema.String,
       textOmitted: DedupedBodyMarker,
