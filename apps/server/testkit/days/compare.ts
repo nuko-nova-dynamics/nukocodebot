@@ -2,16 +2,24 @@ import type { Failure } from "./judge.ts";
 
 export interface SavedDay {
   readonly seed: number;
-  readonly stops: boolean;
+  readonly days: string;
   readonly unplayed?: string;
   readonly found: ReadonlyArray<Pick<Failure, "check" | "way">>;
 }
 
+/** Files from before a day had a kind only say whether it had stops. */
+const withItsKind = (line: unknown): unknown => {
+  const { days, stops, ...day } = (line ?? {}) as { days?: unknown; stops?: unknown };
+  return days === undefined && typeof stops === "boolean"
+    ? { ...day, days: stops ? "stops" : "normal" }
+    : line;
+};
+
 const isSavedDay = (line: unknown): line is SavedDay => {
-  const { found, seed, stops, unplayed } = (line ?? {}) as Partial<SavedDay>;
+  const { days, found, seed, unplayed } = (line ?? {}) as Partial<SavedDay>;
   return (
     Number.isSafeInteger(seed) &&
-    typeof stops === "boolean" &&
+    typeof days === "string" &&
     (unplayed === undefined || typeof unplayed === "string") &&
     Array.isArray(found) &&
     found.every((failure) => typeof failure?.check === "string" && typeof failure.way === "string")
@@ -24,7 +32,7 @@ export const savedDaysIn = (text: string): ReadonlyArray<SavedDay> | undefined =
     const lines: ReadonlyArray<unknown> = text
       .split("\n")
       .filter((line) => line !== "")
-      .map((line) => JSON.parse(line));
+      .map((line) => withItsKind(JSON.parse(line)));
     return lines.every(isSavedDay) ? lines : undefined;
   } catch {
     return undefined;
@@ -36,8 +44,8 @@ export const whyNotComparable = (files: ReadonlyArray<ReadonlyArray<SavedDay>>) 
     if (days.length === 0) return "a file has no days";
     if (new Set(days.map(({ seed }) => seed)).size < days.length) return "a seed is saved twice";
   }
-  return new Set(files.flat().map(({ stops }) => stops)).size > 1
-    ? "some days were played with --stops and some without"
+  return new Set(files.flat().map(({ days }) => days)).size > 1
+    ? "the days are of different kinds"
     : undefined;
 };
 
