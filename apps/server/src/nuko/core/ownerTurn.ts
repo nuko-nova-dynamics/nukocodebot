@@ -1064,7 +1064,12 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     const ended =
       endedId === undefined ? latestExecutedRun(runs) : runs.find(({ id }) => id === endedId);
     const isNews = ended != null && ended.status !== "queued" && !runs.some(isActiveRun);
-    if (isNews && ended.status === "completed" && !runs.some(({ status }) => status === "queued")) {
+    if (
+      isNews &&
+      ended.status === "completed" &&
+      nukoContinues(ended) === undefined &&
+      !runs.some(({ status }) => status === "queued")
+    ) {
       const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
         turnItemRunIds: [ended.id],
         turnItemTypes: ["user_message", "notification"],
