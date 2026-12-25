@@ -29,6 +29,7 @@ import {
   pm,
   quay,
   type Reading,
+  wharf,
 } from "./mergeHold.testkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
@@ -267,7 +268,7 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
             )
           : world.messages(to, "Menu", atMs, isJoining, job);
       const refuses = world
-        .says("owner", quay, "quay-no", refusal, pm(isOlder ? 1 : 4))
+        .says("owner", wharf, "wharf-no", refusal, pm(isOlder ? 1 : 4))
         .pipe(Effect.andThen(world.endTurn), Effect.when(Effect.succeed(isRefused)));
       const workers = Array.from({ length }, (_, n) => ThreadId.make(`worker-${n}`));
       const prices = ThreadId.make("worker-prices");
@@ -283,8 +284,13 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
         yield* hands(workers[n]!, pm(2, n) + 1000, true, false, { text: "Tidy the docs" });
         yield* world.endTurn;
       }
-      yield* world.says("owner", harbor, "turn-order", ORDER, pm(3));
-      const isDirect = isOlder && pick(2) === 0;
+      const isForwarded = pick(4) === 0;
+      const ownOrder = "The photos page needs new pictures.";
+      yield* world.says("owner", harbor, "turn-own-order", ownOrder, pm(2, 58));
+      yield* world.endTurn;
+      yield* world.says("owner", isForwarded ? quay : harbor, "turn-order", ORDER, pm(3));
+      if (isForwarded) steps.push("order passed on by a second Bot");
+      const isDirect = !isForwarded && isOlder && pick(2) === 0;
       const direct = new Set(isDirect ? [workers[0]!] : []);
       if (isDirect) steps.push("0 ordered directly");
       if (!isOlder) {
@@ -317,22 +323,33 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
         const isBoth = !isInherited && pick(3) === 0;
         const text = isInherited
           ? "Go on with it."
-          : isBoth
-            ? `${HANDED} And about the prices: "${pricesNo}"`
-            : pick(4) === 0
-              ? `New work.\n> ${ORDER}\n\nRedesign the menu page.`
-              : HANDED;
+          : isForwarded
+            ? `The owner wrote: "${ownOrder}"`
+            : isBoth
+              ? `${HANDED} And about the prices: "${pricesNo}"`
+              : pick(4) === 0
+                ? `New work.\n> ${ORDER}\n\nRedesign the menu page.`
+                : HANDED;
         yield* hands(worker, at + 1000, route === "launch", isJoining, { text });
         yield* world.endTurn;
+        if (isForwarded && !isInherited) {
+          yield* world.says("report", quay, `quay-${n}`, "Still running.", at + 30_000);
+          yield* world.sendsToAnothersWorker(worker, at + 31_000, isLinked, { text: HANDED });
+          yield* world.endTurn;
+        }
         steps.push(
           `${n} ${route}${from === undefined ? "" : ` after ${from}`}${isInherited ? ", inherited" : isBoth ? ", with another no" : ""}`,
         );
         if (n !== toldAt || !isRefused) continue;
         const passedOn = PASSED_ON[pick(PASSED_ON.length)]![1](part) || "Go on.";
-        yield* world.says("report", quay, `quay-${n}`, "Still running.", at + 60_000);
-        yield* world.sendsToAnothersWorker(workers[told]!, at + 61_000, isLinked, {
-          text: passedOn,
-        });
+        yield* world.says("report", wharf, `wharf-${n}`, "Still running.", at + 60_000);
+        yield* world.sendsToAnothersWorker(
+          workers[told]!,
+          at + 61_000,
+          isLinked,
+          { text: passedOn },
+          wharf,
+        );
         yield* world.endTurn;
         steps.push(`no to ${told}`);
       }
@@ -1181,6 +1198,59 @@ describe("an order handed to a worker the Bot already has", () => {
         }
       }),
     ),
+  );
+
+  // Regression for #521
+  it.effect.each([false, true])(
+    "#521 finds a no behind another worker when a second Bot passed the order on (linked: %s)",
+    (isLinked) =>
+      play((world) =>
+        Effect.gen(function* () {
+          const refusal = "Don't merge the checkout changes before Friday.";
+          const checkoutOrder = "The checkout page needs a second look.";
+          const third = ThreadId.make("worker-third");
+          const starts = (worker: ThreadId, atMs: number, job: HandedJob) =>
+            isLinked
+              ? world.messagesLinked(worker, "Work", atMs, "assignment", job)
+              : world.messages(worker, "Work", atMs, false, job);
+          yield* world.says("owner", wharf, "wharf-1", refusal, pm(1));
+          yield* world.says("owner", quay, "quay-1", checkoutOrder, pm(1, 1));
+          yield* world.says("owner", harbor, "turn-1", ORDER, pm(1, 2));
+          yield* world.endTurn;
+          for (const [n, worker] of [checkout, menu].entries()) {
+            yield* world.says("report", harbor, `turn-2-${n}`, "The build passed.", pm(2, n));
+            yield* starts(worker, pm(2, n) + 1000, { text: HANDED });
+            yield* world.endTurn;
+            yield* world.says("report", quay, `quay-3-${n}`, "The build passed.", pm(3, n));
+            const text = `The owner wrote: "${checkoutOrder}"`;
+            yield* world.sendsToAnothersWorker(worker, pm(3, n) + 1000, isLinked, { text });
+            yield* world.endTurn;
+          }
+          yield* world.says("report", wharf, "wharf-4", "Still running.", pm(4));
+          const text = "The owner would like to see it first.";
+          yield* world.sendsToAnothersWorker(checkout, pm(4) + 1000, isLinked, { text }, wharf);
+          yield* world.endTurn;
+          yield* world.says("bot", harbor, "turn-5", "The list is ready.", pm(5), {
+            senderThreadId: menu,
+          });
+          yield* starts(third, pm(5) + 1000, { text: "Go on with it." });
+          yield* world.endTurn;
+          const read: Reading = (words) => ({
+            means: words === refusal ? "holds" : words === checkoutOrder ? "orders" : "nothing",
+          });
+          const { listedTexts, ...checked } = yield* world.answerAll(
+            menu,
+            read,
+            undefined,
+            isLinked,
+            pm(6),
+          );
+          assert.include(listedTexts, refusal);
+          assert.strictEqual(verdict(checked), "waits: withheld");
+          const last = yield* world.answerAll(third, read, undefined, isLinked, pm(6));
+          assert.isFalse(last.autoMerge);
+        }),
+      ),
   );
 
   // Regression for #521

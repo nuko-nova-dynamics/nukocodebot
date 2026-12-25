@@ -2079,7 +2079,7 @@ const make = Effect.gen(function* () {
       ];
       const ownThreadIds = [...new Set([...workers, ...ours.map((job) => job.thread_id)])];
       const carriers = input.restsOnPassedWords
-        ? yield* carriersOf(sql, [...bots], input.namedOrders ?? [])
+        ? yield* carriersOf(sql, input.namedOrders ?? [])
         : [];
       const threadIds = [...new Set([...ownThreadIds, ...carriers])];
       const passedOn = yield* readPassedOn(sql, threadIds);

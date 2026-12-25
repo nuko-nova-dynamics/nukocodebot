@@ -37,6 +37,7 @@ import { answers, facts, input, withGh } from "../../pullRequests/tools.testkit.
 
 export const harbor = ThreadId.make("bot-harbor");
 export const quay = ThreadId.make("bot-quay");
+export const wharf = ThreadId.make("bot-wharf");
 export const checkout = ThreadId.make("worker-checkout");
 export const menu = ThreadId.make("worker-menu");
 
@@ -88,6 +89,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
   const shells = new Map([
     [harbor, shellOf(harbor, "Harbor", { enabled: true, ...role })],
     [quay, shellOf(quay, "Quay", { enabled: true })],
+    [wharf, shellOf(wharf, "Wharf", { enabled: true })],
   ]);
   const said: Array<Said> = [];
   const ended = new Map<RunId, DateTime.Utc>();
@@ -337,16 +339,19 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       job,
     });
   }, asBot(harbor));
-  const sendsToAnothersWorker = Effect.fn("HoldWorld.sendsToAnothersWorker")(function* (
+  const sendsToAnothersWorker = (
     worker: ThreadId,
     atMs: number,
     isLinked: boolean,
     job: HandedJob,
-  ) {
-    if (isLinked) return yield* sendsLinked(quay, worker, atMs, false, job);
-    yield* TestClock.setTime(atMs);
-    yield* nukoReconcileLocalWorkerTaskGrant(worker, job);
-  }, asBot(quay));
+    bot: ThreadId = quay,
+  ) =>
+    isLinked
+      ? sendsLinked(bot, worker, atMs, false, job)
+      : TestClock.setTime(atMs).pipe(
+          Effect.andThen(nukoReconcileLocalWorkerTaskGrant(worker, job)),
+          asBot(bot),
+        );
 
   const tapped = new Map<string, number>();
   const subjects = new Map<string, string>();
@@ -438,7 +443,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
 
   const endTurn = DateTime.now.pipe(
     Effect.map((now) => {
-      for (const id of [harbor, quay]) {
+      for (const id of [harbor, quay, wharf]) {
         const bot = shells.get(id)!;
         if (bot.activeRunId !== null) ended.set(bot.activeRunId, now);
         bot.activeRunId = null;

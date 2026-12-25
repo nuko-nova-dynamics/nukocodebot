@@ -5,14 +5,26 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { FROM_THE_OWNER } from "./ownerTexts.ts";
 
-export const ensurePassedOnTable = (sql: SqlClient.SqlClient) => sql`
-  CREATE TABLE IF NOT EXISTS nuko_passed_on_words (
-    bot_thread_id TEXT NOT NULL,
-    worker_thread_id TEXT NOT NULL,
-    message_id TEXT NOT NULL,
-    PRIMARY KEY (bot_thread_id, worker_thread_id, message_id)
-  )
-`;
+export const ensurePassedOnTable = Effect.fn("NukoConstitution.ensurePassedOnTable")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_passed_on_words (
+      bot_thread_id TEXT NOT NULL,
+      worker_thread_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      PRIMARY KEY (bot_thread_id, worker_thread_id, message_id)
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_passed_on_words_message_idx
+    ON nuko_passed_on_words (message_id, worker_thread_id)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_passed_on_words_worker_idx
+    ON nuko_passed_on_words (worker_thread_id, bot_thread_id, message_id)
+  `;
+});
 
 const SENT_SOMETHING = "";
 const CARRIED = "carried:";
@@ -45,8 +57,7 @@ export const saveCarried = (
           UNION SELECT CASE WHEN substr(message_id, 1, ${CARRIED.length}) = ${CARRIED}
             THEN message_id ELSE ${CARRIED} || message_id END
           FROM nuko_passed_on_words
-          WHERE bot_thread_id = ${botThreadId} AND ${sql.in("worker_thread_id", workersBehind)}
-            AND message_id <> ${SENT_SOMETHING}
+          WHERE ${sql.in("worker_thread_id", workersBehind)} AND message_id <> ${SENT_SOMETHING}
         `;
   return sql`
     INSERT OR IGNORE INTO nuko_passed_on_words (bot_thread_id, worker_thread_id, message_id)
@@ -59,20 +70,15 @@ export const saveCarried = (
   `.pipe(Effect.asVoid);
 };
 
-export const carriersOf = (
-  sql: SqlClient.SqlClient,
-  botThreadIds: ReadonlyArray<string>,
-  messageIds: ReadonlyArray<string>,
-) =>
+export const carriersOf = (sql: SqlClient.SqlClient, messageIds: ReadonlyArray<string>) =>
   messageIds.length === 0
     ? Effect.succeed([])
     : sql<{ readonly worker: string }>`
         SELECT DISTINCT worker_thread_id AS worker FROM nuko_passed_on_words
-        WHERE ${sql.in("bot_thread_id", botThreadIds)}
-          AND ${sql.in(
-            "message_id",
-            messageIds.flatMap((id) => [id, `${CARRIED}${id}`]),
-          )}
+        WHERE ${sql.in(
+          "message_id",
+          messageIds.flatMap((id) => [id, `${CARRIED}${id}`]),
+        )}
       `.pipe(Effect.map((rows) => rows.map(({ worker }) => worker)));
 
 export const textsPassedTo = (
