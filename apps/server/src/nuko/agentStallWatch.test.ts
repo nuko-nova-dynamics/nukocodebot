@@ -99,7 +99,10 @@ const withWatch = <A, E>(
     const watch = yield* start({ systemctl: "systemctl" }, OWNED).pipe(
       Effect.provideService(MemoryGuardThreadsRef, {
         current: {
-          rank: (threadId) => Effect.succeed(ranks[threadId] ?? "bot"),
+          rank: (threadId) =>
+            Effect.succeed(ranks[threadId] ?? "bot").pipe(
+              Effect.delay(threadId.startsWith("slow") ? "1500 millis" : 0),
+            ),
           waitsOnBackgroundWork: (threadId) => Effect.succeed(threadId === "waiting"),
           tell: (threadId, text) => Effect.sync(() => void told.push([threadId, text])),
         },
@@ -425,7 +428,7 @@ describe("agent stall watch", () => {
             const light = agent("00000003", 45, 1e9);
             const swapped = agent("00000004", 5, 1e9);
             NodeFS.writeFileSync(NodePath.join(swapped, "memory.swap.current"), "2000000000\n");
-            const small = agent("00000005", 49, 1e8);
+            const small = agent("00000005", 49, 9e7);
             const unknown = agent("00000006", 49, 4e9);
             const ids = ["owner", "waiting", "light", "swapped", "small"];
             ids.forEach((id, index) =>
@@ -527,6 +530,28 @@ describe("agent stall watch", () => {
           expect(killed(installing)).toBe(false);
         }),
       { installing: "worker", worker: "worker" },
+    ),
+  );
+
+  it.effect("stops a small worker before a large Bot, and nobody once the stall is over", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host }) =>
+        Effect.gen(function* () {
+          const bot = scope(`${OWNED}/t3code-claude-00000001.scope`, 10, 2e9);
+          const worker = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 3e8);
+          watch.launched("slow bot", "t3code-claude-00000001.scope");
+          watch.launched("worker", "t3code-claude-00000002.scope");
+          host(57);
+          yield* TestClock.adjust("6 seconds");
+          host(57, 0);
+          yield* TestClock.adjust("4 seconds");
+          expect([killed(bot), killed(worker)]).toEqual([false, false]);
+          host(57);
+          yield* TestClock.adjust("4 seconds");
+          expect([killed(bot), killed(worker)]).toEqual([false, true]);
+        }),
+      { "slow bot": "bot", worker: "worker" },
     ),
   );
 

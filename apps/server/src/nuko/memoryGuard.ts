@@ -49,7 +49,7 @@ export function heavyJobName(argv: ReadonlyArray<string>): string | undefined {
 const NUKO_INSTALL =
   /(?:^|\/)(?:\.nuko\/maintenance|scripts\/nuko)\/(?:service|maintenance|catch-up)\.ts$|(?:^|\/)(?:\.nuko\/maintenance|scripts\/nuko)\/(?:update|install-service|nightly|remote-build)\.sh$/u;
 
-export const isNukoInstall = (argv: ReadonlyArray<string>) =>
+const isNukoInstall = (argv: ReadonlyArray<string>) =>
   argv.slice(0, 6).some((word) => NUKO_INSTALL.test(word));
 
 interface GuardedProcess {

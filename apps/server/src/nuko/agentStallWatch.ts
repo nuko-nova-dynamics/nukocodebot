@@ -23,8 +23,7 @@ const IDLE_SAFETY_NET_INTERVAL = "2 minutes";
 const LAUNCH_GRACE_MS = 10_000;
 const COOLDOWN_MS = 15_000;
 const MEMORY_SHARE = 0.1;
-const HOST_VICTIM_SHARE = 0.02;
-const JOB_FLOOR_BYTES = 100e6;
+const STOPPABLE_BYTES = 100e6;
 const HOST_SAMPLE_MS = 1_000;
 const SAMPLE_MAX_AGE_MS = 30_000;
 const MAX_REMEMBERED = 500;
@@ -228,6 +227,20 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
   let hostStallNow = 0;
   let lastHost: { readonly at: number; readonly stalledMicros: number } | undefined;
   let quietUntil = 0;
+  const sampleHost = Effect.gen(function* () {
+    const pressure = yield* read(hostControlGroup, "memory.pressure");
+    const at = yield* Clock.currentTimeMillis;
+    const stalledMicros = stalledMicrosOf(pressure);
+    if (lastHost === undefined || at - lastHost.at >= HOST_SAMPLE_MS) {
+      hostStallNow =
+        lastHost === undefined
+          ? 0
+          : (stalledMicros - lastHost.stalledMicros) / ((at - lastHost.at) * 10);
+      lastHost = { at, stalledMicros };
+    }
+    return stallOf(pressure);
+  });
+  const hostStillShort = Effect.map(sampleHost, () => hostStallNow >= watch.limit);
   const check = Effect.gen(function* () {
     sliceControlGroup ??=
       /^ControlGroup=(.+)$/m.exec(
@@ -264,16 +277,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
     );
     for (const unit of overSince.keys()) if (!stalling.has(unit)) overSince.delete(unit);
     for (const unit of stalling.keys()) if (!overSince.has(unit)) overSince.set(unit, now);
-    const hostPressure = yield* read(hostControlGroup, "memory.pressure");
-    const hostStall = stallOf(hostPressure);
-    const stalledMicros = stalledMicrosOf(hostPressure);
-    if (lastHost === undefined || now - lastHost.at >= HOST_SAMPLE_MS) {
-      hostStallNow =
-        lastHost === undefined
-          ? 0
-          : (stalledMicros - lastHost.stalledMicros) / ((now - lastHost.at) * 10);
-      lastHost = { at: now, stalledMicros };
-    }
+    const hostStall = yield* sampleHost;
     hostOverSince = hostStall >= watch.limit ? (hostOverSince ?? now) : undefined;
     if (now < quietUntil) return observed;
     const worst = [...stalling.values()]
@@ -285,14 +289,14 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       hostStallNow >= watch.limit;
     if (worst === undefined && !hostShort) return observed;
     const alone = hostShort ? undefined : worst;
-    const hostFloor = totalMemoryBytes() * HOST_VICTIM_SHARE;
     const inFileSystem = Effect.provideService(FileSystem.FileSystem, fileSystem);
     const stoppable = yield* withoutNukoInstall(
       alone === undefined ? scopes.filter(isKnown) : [alone],
     ).pipe(inFileSystem);
     if (stoppable.length === 0) return observed;
-    const job = yield* heaviestJob(stoppable, JOB_FLOOR_BYTES).pipe(inFileSystem);
+    const job = yield* heaviestJob(stoppable, STOPPABLE_BYTES).pipe(inFileSystem);
     if (job !== undefined) {
+      if (alone === undefined && !(yield* hostStillShort)) return observed;
       const stopped = yield* stopJob(job);
       if (!stopped) return observed;
       quietUntil = (yield* Clock.currentTimeMillis) + hostStepMs;
@@ -307,7 +311,8 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       return observed;
     }
     const victim =
-      alone ?? (yield* pickForHost(stoppable.filter((scope) => scope.heldBytes >= hostFloor)));
+      alone ??
+      (yield* pickForHost(stoppable.filter((scope) => scope.heldBytes >= STOPPABLE_BYTES)));
     if (victim === undefined) return observed;
     const threads = guardThreads.current;
     const waiting =
@@ -316,6 +321,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
         : yield* Effect.filter(threadsOf(victim.unit), threads.waitsOnBackgroundWork, {
             concurrency: "unbounded",
           });
+    if (alone === undefined && !(yield* hostStillShort)) return observed;
     remember(killed, victim.unit, { scope: victim, forHost: alone === undefined });
     const signaled =
       (yield* fileSystem
