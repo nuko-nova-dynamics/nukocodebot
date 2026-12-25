@@ -386,7 +386,7 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
     return message !== undefined && nukoIsOwnerMessage(message);
   };
   const line = isFromBeforeTheCore
-    ? [...byPosition.filter(isOwnersRun), ...byPosition.filter((run) => !isOwnersRun(run))]
+    ? [...inOrder.filter(isOwnersRun), ...inOrder.filter((run) => !isOwnersRun(run))]
     : byPosition;
   const byItem = new Map(
     rows.messages.map((message) => [derive.userTurnItem({ messageId: message.id }), message]),
