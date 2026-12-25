@@ -64,9 +64,12 @@ export const runsThatAnswer = (sql: SqlClient.SqlClient, runIds: ReadonlyArray<s
 )`;
 };
 
-export const keepsItsAnswerOut = (sql: SqlClient.SqlClient, message: string) => sql`(
+export const keepsItsAnswerOut = (sql: SqlClient.SqlClient, message: string) =>
+  botDecidesOffTheRecord()
+    ? sql`(
   NOT ${messageIsDecided(sql, message)} AND NOT ${sql.literal(answeringTurnNeverSaw(message))}
-)`;
+)`
+    : sql.literal("0");
 
 export const theTurnThatAnswered = (sql: SqlClient.SqlClient, own: string, message: string) =>
   botDecidesOffTheRecord()

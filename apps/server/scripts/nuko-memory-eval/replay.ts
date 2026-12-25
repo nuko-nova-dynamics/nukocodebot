@@ -16,7 +16,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { nukoIsOwnerMessage } from "../../src/nuko/botCreateTool.ts";
 import { hindsightEngine } from "../../src/nuko/memory/hindsight.ts";
 import type { MemoryConfig } from "../../src/nuko/memory/config.ts";
+import {
+  isMessageSuppressedByControlRules,
+  readActiveControlRules,
+} from "../../src/nuko/memory/controlRules.ts";
 import { readDreamReplies } from "../../src/nuko/memory/dream.ts";
+import { ownerMessageIsDecided } from "../../src/nuko/memory/offTheRecord/decided.ts";
+import { swapBotDecidesOffTheRecord } from "../../src/nuko/memory/offTheRecord/switch.ts";
+import { UNDECIDED_MESSAGES_TABLE } from "../../src/nuko/memory/offTheRecord/undecided.ts";
 import { holdsSecret } from "../../src/nuko/memory/secrets.ts";
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 import { BOTS, type BotAlias } from "./cases.ts";
@@ -46,32 +53,48 @@ const escapeCell = (value: string) =>
 const BOT_REPLY_CHARS = 1_200;
 const INPUT_CHARS = 400_000;
 
+/** A copy without the table is from a server that went by the owner's words, so read it that way. */
+const asItsServerDecided = <A, E, R>(sql: SqlClient.SqlClient, read: Effect.Effect<A, E, R>) =>
+  Effect.flatMap(
+    sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${UNDECIDED_MESSAGES_TABLE}`,
+    (found) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => swapBotDecidesOffTheRecord(found.length > 0)),
+        () => read,
+        (restore) => Effect.sync(restore),
+      ),
+  );
+
 /** Keep the eval's existing rows only when the real dream selector also attests that reply. */
 export async function dreamInput(stateDb: string, bot: string, days: number): Promise<Line[]> {
   const now = Date.now();
   const since = new Date(now - days * 86_400_000).toISOString();
   const until = new Date(now).toISOString();
-  const { rows, replies } = await Effect.runPromise(
+  const { rows, replies, rules } = await Effect.runPromise(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const rows = yield* sql<{
-            id: string;
-            run: string | null;
-            role: string;
-            at: string;
-            payload: string;
-          }>`
+      const read = Effect.gen(function* () {
+        const botId = ThreadId.make(bot);
+        const rules = yield* readActiveControlRules(sql, botId);
+        const rows = yield* sql<{
+          id: string;
+          run: string | null;
+          role: string;
+          at: string;
+          payload: string;
+        }>`
             SELECT message_id AS id, run_id AS run, role, created_at AS at, payload_json AS payload
             FROM orchestration_v2_projection_messages
             WHERE thread_id = ${bot} AND streaming = 0 AND created_at >= ${since} AND created_at <= ${until}
+              AND (role <> 'user' OR ${ownerMessageIsDecided(sql, "orchestration_v2_projection_messages")})
             ORDER BY created_at
           `;
-          const replies = yield* readDreamReplies(sql, ThreadId.make(bot), { since, until });
-          return { rows, replies };
-        }),
-      );
+        const replies = yield* readDreamReplies(sql, botId, { since, until }, ({ id, text }) =>
+          isMessageSuppressedByControlRules(rules, id, text),
+        );
+        return { rows, replies, rules };
+      });
+      return yield* sql.withTransaction(asItsServerDecided(sql, read));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: stateDb, readonly: true }))),
   );
   const attestedText = new Map(replies.map((reply) => [reply.messageId, reply.text]));
@@ -84,6 +107,7 @@ export async function dreamInput(stateDb: string, bot: string, days: number): Pr
     const payload = JSON.parse(row.payload) as Payload;
     const text = (payload.text ?? "").trim();
     if (text === "" || holdsSecret(text)) return;
+    if (isMessageSuppressedByControlRules(rules, row.id, text)) return;
     if (
       row.role === "user" &&
       nukoIsOwnerMessage(payload as Parameters<typeof nukoIsOwnerMessage>[0]) &&
