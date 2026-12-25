@@ -310,7 +310,7 @@ export const checkLine = (
         report("another message went before one of the owner's", passed.id, row.at, {
           "it came":
             mover === undefined
-              ? "before the log begins"
+              ? "at an unknown time"
               : mover.at === passed.at
                 ? "at the same moment"
                 : mover.at > passed.at
