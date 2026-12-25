@@ -1,18 +1,35 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   OrchestratorMcpFailure,
   ThreadId,
   RunId,
+  type OrchestrationV2DomainEvent,
   type OrchestratorMcpThreadReadResult,
+  type PeerLink,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, it } from "@effect/vitest";
 import { BotService, type BotWake } from "../bots/BotService.ts";
-import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
+import { botLayer, makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
+import * as ServerConfig from "../config.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
   LINKED_WORKER_WATCH_INTERVAL,
   followLinkedWorker,
+  layer as linkedWorkersLayer,
   makeLinkedWatchCursors,
   nukoLinkedWorkerOwner,
 } from "./linkedWorkerWatches.ts";
@@ -1069,4 +1086,179 @@ it.effect(
       expect(legacyWakes[0]?.worker?.phase).toBe("progress");
       expect(legacyWakes[0]?.worker?.reply?.asks).toBe(true);
     }),
+);
+
+it.effect(
+  "followLinkedWatches caches live Bot shells and invalidates immediately on OrchestratorV2 lifecycle events",
+  () => {
+    const startMs = Date.parse("2026-12-25T02:00:00.000Z");
+    const orchestration = makeOrchestration();
+    const bot = orchestration.addThread(botThreadId, {
+      title: "Nico",
+      botConfig: { enabled: true, muteChildren: false },
+    }) as unknown as {
+      runtimeMode: "auto" | "full-access";
+      interactionMode: "default";
+      archivedAt: string | null;
+    };
+    bot.runtimeMode = "auto";
+    bot.interactionMode = "default";
+    const secondBotId = ThreadId.make("bot-disabling");
+    const secondBot = orchestration.addThread(secondBotId, {
+      title: "Helper",
+      botConfig: { enabled: true, muteChildren: false },
+    }) as unknown as {
+      runtimeMode: "auto" | "full-access";
+      interactionMode: "default";
+      botConfig: { readonly enabled: true; readonly muteChildren: boolean } | null;
+    };
+    secondBot.runtimeMode = "auto";
+    secondBot.interactionMode = "default";
+    const link: PeerLink = {
+      environmentId: target.environmentId,
+      label: "Build Box",
+      urls: ["https://build-box.example"],
+      access: "full-access",
+      linkedAt: DateTime.makeUnsafe(startMs),
+      expiresAt: DateTime.makeUnsafe(startMs + 30 * 86_400_000),
+      lastReachedAt: null,
+      lastError: null,
+    };
+    let shellReads = 0;
+    let peerThreadReads = 0;
+    const syncedRosters: Array<
+      ReadonlyArray<{ readonly threadId: string; readonly runtimeMode: string }>
+    > = [];
+    const peerCall = (input: { readonly tool: string; readonly arguments?: unknown }) =>
+      Effect.sync(() => {
+        if (input.tool === "t3_peer_bot_relay") {
+          const botsList = (
+            input.arguments as {
+              readonly bots?: ReadonlyArray<{
+                readonly threadId: string;
+                readonly runtimeMode: string;
+              }>;
+            }
+          )?.bots;
+          if (botsList !== undefined) syncedRosters.push(botsList);
+          return { pending: [] };
+        }
+        peerThreadReads++;
+        return worker([run("run-1", 1, "running", null, "2026-12-25T02:00:00.000Z")], {
+          latestRunId: "run-1",
+          activeRunId: "run-1",
+          pendingRequestCount: 0,
+          nukoAwaitingBackgroundWork: true,
+        });
+      });
+
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(startMs);
+      const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const secondBotEntered = yield* Deferred.make<void>();
+      const releaseSecondBot = yield* Deferred.make<void>();
+      let interceptSecondBot = true;
+      const files = new Map<string, string>();
+      const emptyFs = FileSystem.makeNoop({});
+      const memoryFs = FileSystem.makeNoop({
+        makeDirectory: () => Effect.void,
+        readDirectory: () => Effect.succeed([]),
+        writeFileString: (path, text) => Effect.sync(() => void files.set(path, text)),
+        rename: (from, to) =>
+          Effect.sync(() => {
+            files.set(to, files.get(from) ?? "");
+            files.delete(from);
+          }),
+        readFileString: (path, encoding) => {
+          const text = files.get(path);
+          return text === undefined ? emptyFs.readFileString(path, encoding) : Effect.succeed(text);
+        },
+      });
+      const baseLayer = botLayer(orchestration).pipe(
+        Layer.provideMerge(ServerConfig.layerTest("/home", "/home/base")),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            SqlitePersistence.layerMemory,
+            Layer.succeed(FileSystem.FileSystem, memoryFs),
+          ),
+        ),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.succeed(PeerMcpClient.PeerMcpClient, { call: peerCall } as never),
+            Layer.succeed(PeerLinks.PeerLinks, {
+              disabled: undefined,
+              get: () => Effect.succeedSome(link),
+            } as never),
+            Layer.succeed(Orchestrator.OrchestratorV2, {
+              streamReactorEvents: () => Stream.fromQueue(events),
+            } as never),
+          ),
+        ),
+      );
+
+      const envLayer = Layer.effect(
+        ThreadManagement.ThreadManagementService,
+        Effect.map(ThreadManagement.ThreadManagementService, (threads) => ({
+          ...threads,
+          getThreadShell: (id: ThreadId) =>
+            Effect.gen(function* () {
+              shellReads++;
+              if (id === secondBotId && interceptSecondBot) {
+                interceptSecondBot = false;
+                yield* Deferred.succeed(secondBotEntered, undefined);
+                yield* Deferred.await(releaseSecondBot);
+              }
+              return yield* threads.getThreadShell(id);
+            }),
+        })),
+      ).pipe(Layer.provideMerge(baseLayer));
+
+      yield* Effect.gen(function* () {
+        const bots = yield* BotService;
+        yield* bots.addWatch(botThreadId, {
+          ...target,
+          runId: RunId.make("run-1"),
+          reason: "launched",
+        });
+
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(secondBotEntered);
+        secondBot.botConfig = null;
+        yield* Queue.offer(events, {
+          type: "thread.metadata-updated",
+          payload: { id: secondBotId, botConfig: null },
+        } as unknown as OrchestrationV2DomainEvent);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseSecondBot, undefined);
+        yield* TestClock.adjust("5 seconds");
+        expect(syncedRosters.at(-1)?.map((entry) => entry.threadId)).toEqual([botThreadId]);
+
+        const readsAfterInit = shellReads;
+        const peerReadsAfterInit = peerThreadReads;
+        yield* TestClock.adjust("5 minutes");
+        const peerDelta = peerThreadReads - peerReadsAfterInit;
+        expect(peerDelta).toBe(60);
+        expect(shellReads - readsAfterInit - peerDelta).toBeLessThanOrEqual(20);
+        expect(syncedRosters.at(-1)?.[0]?.runtimeMode).toBe("auto");
+
+        bot.runtimeMode = "full-access";
+        yield* Queue.offer(events, {
+          type: "thread.runtime-mode-updated",
+          payload: { id: botThreadId, botConfig: { enabled: true } },
+        } as unknown as OrchestrationV2DomainEvent);
+        yield* TestClock.adjust("5 seconds");
+        expect(syncedRosters.at(-1)?.[0]?.runtimeMode).toBe("full-access");
+
+        bot.archivedAt = "2026-12-25T02:06:00.000Z";
+        yield* Queue.offer(events, {
+          type: "thread.archived",
+          payload: { id: botThreadId, botConfig: { enabled: true } },
+        } as unknown as OrchestrationV2DomainEvent);
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* bots.watches(botThreadId)).toEqual([]);
+      }).pipe(Effect.provide(linkedWorkersLayer.pipe(Layer.provideMerge(envLayer))), Effect.scoped);
+    });
+  },
 );
