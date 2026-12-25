@@ -485,7 +485,7 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
   );
 
   // Regression for 541c7b1caf3
-  it.effect("541c7b1caf3 still says after a restart how each of two senders gets its answer", () =>
+  it.effect("541c7b1caf3 still says after a restart which of two senders wrote what", () =>
     busyBot(
       "two-senders-cut",
       from(worker, "ALPHA?"),
@@ -495,7 +495,7 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       Story.reconcile("startup", { abortInFlightCalls: true }),
       Story.advance("5 seconds"),
       starts(
-        /^(?!.*closing text goes back).*you followed:.*Answer it with t3_thread_send \(threadId "thread:worker-one".*"ALPHA\?".*Answer it with t3_thread_send \(threadId "thread:worker-two".*"BRAVO\?"/su,
+        /you followed:.*T3 thread "thread:worker-one" sent this message, not the user\.\] "ALPHA\?".*T3 thread "thread:worker-two" sent this message, not the user\.\] "BRAVO\?"/su,
       ),
       assertTurnsStarted(2),
     ),

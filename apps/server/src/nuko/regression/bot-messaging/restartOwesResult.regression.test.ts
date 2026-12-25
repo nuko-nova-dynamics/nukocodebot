@@ -19,6 +19,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import {
+  answers,
   createsBots,
   messagesBot,
   ownerJoins,
@@ -189,38 +190,49 @@ describe("a delegated result the agent had taken when the server restarted", () 
   );
 
   it.effect.each([
-    { who: "only one asker wrote", joins: [], says: /your closing text goes back to this thread/u },
+    { when: "nobody else wrote", joins: [], sendsItself: [] },
     {
-      who: "it also sent an update that needs no answer",
+      when: "it also sent an update that needs no answer",
       joins: [
         ...[messagesBot(other, guide, "The sign is up.", SEND_NOW, false)].flat(),
         Story.call(Provider.steerTurn, { threadId: guide, text: /The sign is up/ }),
         Story.succeed(Provider.steerTurn),
       ],
-      says: /your closing text goes back to this thread/u,
+      sendsItself: [],
     },
     {
-      who: "the owner joined later",
+      when: "the owner joined later",
       joins: [ownerJoins(guide, "Fix the sign too")].flat(),
-      says: /someone else also wrote in this turn, so your closing text will not go to this thread/u,
+      sendsItself: [
+        ...Story.turnStarts(guide, /Your answer was not sent to a thread that asked you/),
+        ...[messagesBot(guide, other, "Friday works.", QUEUE, false)].flat(),
+        Story.emit(Provider.turnCompleted(guide)),
+      ],
     },
-  ])("541c7b1caf3 says how the answer reaches another Bot when $who", ({ who, joins, says }) =>
-    story(`owes-bot-answer-${joins.length}`)(
-      ...[createsBots(guide, other), ownerStarts(other, "Ask the guide")].flat(),
-      ...[messagesBot(other, guide, "Which day works?", QUEUE)].flat(),
-      ...Story.turnStarts(guide, /your closing text goes back to this thread.*Which day works/su),
-      ...joins,
-      ...serverRestarts,
-      ...Story.turnStarts(guide, /you followed:.*"Which day works\?"/su),
-      Story.projection(guide, ({ messages }) => {
-        const note = messages.find(({ id }) => id.startsWith("message:restart-continuation:"))!;
-        assert.match(note.text, says, who);
-        assert.lengthOf(
-          note.text.match(/your closing text (?:goes back|will not go) to this thread/gu) ?? [],
-          1,
-        );
-      }),
-    ),
+  ])(
+    "541c7b1caf3 a Bot that asked gets the answer once after a restart when $when",
+    ({ when, joins, sendsItself }) =>
+      story(`owes-bot-answer-${when.replaceAll(" ", "-")}`)(
+        ...[createsBots(guide, other), ownerStarts(other, "Ask the guide")].flat(),
+        ...[messagesBot(other, guide, "Which day works?", QUEUE)].flat(),
+        ...Story.turnStarts(guide, /Which day works/),
+        ...joins,
+        ...serverRestarts,
+        ...Story.turnStarts(
+          guide,
+          /^(?!.*closing text).*you followed:.*bot-other.*"Which day works\?"/su,
+        ),
+        ...[answers(guide, "Friday works.")].flat(),
+        Story.advance("1 minute"),
+        ...sendsItself,
+        Story.advance("2 minutes"),
+        Story.projection(other, ({ messages }) =>
+          assert.lengthOf(
+            messages.filter(({ role, text }) => role === "user" && text.includes("Friday works.")),
+            1,
+          ),
+        ),
+      ),
   );
 
   it.effect("541c7b1caf3 says how to read long news in full when the old session is gone", () => {

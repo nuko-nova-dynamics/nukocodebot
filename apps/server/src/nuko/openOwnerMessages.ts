@@ -27,7 +27,7 @@ import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadMan
 import { isServerPreCompactionFlushMessage } from "./botCompaction.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "./botChat/replyToSender.ts";
-import { nukoContinues, nukoIsSharedTurn, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
+import { nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
 import { ownerWords, renderOwnerText } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { nukoIsOwnersNextMessage, nukoIsOwnersOwnStop } from "./ownerRunsNext.ts";
@@ -136,12 +136,7 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
     {
       messageRunIds: runIds,
       turnItemRunIds: runIds,
-      turnItemTypes: [
-        ...nukoAnswerTurnItemTypes,
-        "user_message",
-        "notification",
-        "user_input_request",
-      ],
+      turnItemTypes: [...nukoAnswerTurnItemTypes, "user_message", "notification"],
       providerTurnAttemptIds: turn.flatMap(({ activeAttemptId }) => activeAttemptId ?? []),
     },
   );
@@ -149,9 +144,6 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
     nukoCameWithTheStart(item) && item.runId !== null ? [item.runId] : [],
   );
   const ran = yield* runsWhoseTurnRan(threads, threadId, [...new Set(unmarked)]);
-  const isUnread = (item: OrchestrationV2TurnItem) =>
-    item.status !== "completed" &&
-    !(nukoCameWithTheStart(item) && item.runId !== null && ran.has(item.runId));
   const taken = turn.flatMap((run, index) =>
     records.messages
       .flatMap((message) => {
@@ -175,7 +167,9 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
           later: turn.slice(index + 1),
         };
         if (item !== undefined && joinedItsTurn(item, message, run))
-          return isUnread(item) ? [] : [{ ...found, at: item.ordinal }];
+          return item.status === "completed" || (nukoCameWithTheStart(item) && ran.has(run.id))
+            ? [{ ...found, at: item.ordinal }]
+            : [];
         const onlyResumesATurn =
           nukoContinues(run) !== undefined &&
           (byOwner || run.backgroundContinuationOfRunId === undefined);
@@ -188,25 +182,8 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
       !answersAfter(run, at, records) &&
       !later.some((next) => answersAfter(next, -Infinity, records)),
   );
-  const prompts = new Set(
-    turn.flatMap((run) => (nukoContinues(run) === undefined ? [] : [run.userMessageId])),
-  );
-  const unread = new Set(
-    records.turnItems.flatMap((item) =>
-      item.type === "user_message" && isUnread(item) ? [item.messageId] : [],
-    ),
-  );
-  const isShared =
-    turn.some((run) => run.nukoMixedOriginWake === true) ||
-    nukoIsSharedTurn(
-      threadId,
-      records.messages.filter(({ id }) => !prompts.has(id) && !unread.has(id)),
-      records.turnItems,
-    );
-  const asAnsweredNow = (message: Message): Message =>
-    isShared && message.nukoAnswerBy === "reply" ? { ...message, nukoAnswerBy: "tool" } : message;
   const messagesOf = (owner: boolean) =>
-    open.flatMap(({ byOwner, message }) => (byOwner === owner ? [asAnsweredNow(message)] : []));
+    open.flatMap(({ byOwner, message }) => (byOwner === owner ? [message] : []));
   return { ofOwner: messagesOf(true), ofOthers: messagesOf(false) };
 });
 
@@ -223,11 +200,18 @@ const howToReadInFull = (message: Message) =>
       ? `${threadMessageReference(message)}. If it comes back cut (textTruncated), call it again with textOffset=nextTextOffset.`
       : undefined;
 
+const senderOf = ({
+  nukoAnswerBy: _answerBy,
+  nukoOwnWorker: _ownWorker,
+  nukoNeedsAnswer: _needsAnswer,
+  ...message
+}: Message) => withMessageSenderNote(message, "").replace(/\s+/gu, " ").trim();
+
 const listedForTheAgent = (messages: ReadonlyArray<Message>, shownOfEach: number) =>
   messages
     .map((message) => {
       const inFull = howToReadInFull(message);
-      const sender = withMessageSenderNote(message, "").replace(/\s+/gu, " ").trim();
+      const sender = senderOf(message);
       const text =
         message.text.length <= shownOfEach || inFull === undefined
           ? quoted(message, Infinity)
