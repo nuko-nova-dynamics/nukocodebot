@@ -263,11 +263,12 @@ export const makeNukoRunVisibility = (
       const handedOn = (yield* Effect.forEach(sources, (source) =>
         handedOnBy(threadId, source),
       )).flat();
-      const stoppedWorkOf = message.nukoStoppedWorkOf ?? [];
-      const stoppedWork = (yield* Effect.forEach(stoppedWorkOf, (startedIn) =>
+      const stoppedWork = yield* Effect.forEach(message.nukoStoppedWorkOf ?? [], (startedIn) =>
         startedIn === null ? Effect.succeed([]) : handedOnBy(threadId, startedIn),
-      )).flat();
-      const ownersWorkStopped = stoppedWork.some((source) => source.visibility !== "private");
+      );
+      const mayBeOwners = stoppedWork.some((startedBy) => startedBy.length === 0);
+      const stoppedFor = stoppedWork.flat().map((source) => source.visibility);
+      const ownerMayWait = mayBeOwners || highest(stoppedFor) !== "private";
       const written = isBotChatReplyInput(message);
       const visibility =
         written || (yield* answersCardOfOwnersWork(threadId, message))
@@ -289,11 +290,9 @@ export const makeNukoRunVisibility = (
           : [];
       return {
         visibility: closingTextGoesToSender ? "private" : visibility,
-        ownerWaits: (closingTextGoesToSender && visibility !== "private") || ownersWorkStopped,
+        ownerWaits: (closingTextGoesToSender && visibility !== "private") || ownerMayWait,
         ownerSeesFinalOnly:
-          ownersWorkStopped &&
-          (stoppedWorkOf.includes(null) ||
-            stoppedWork.some((source) => source.visibility !== "owner")),
+          ownerMayWait && (mayBeOwners || stoppedFor.some((shown) => shown !== "owner")),
         byCardOnly:
           !written &&
           visibility !== "private" &&
