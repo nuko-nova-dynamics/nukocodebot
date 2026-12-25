@@ -39,7 +39,6 @@ export const createLruCache = <K, V>(maxEntries: number): LruCache<K, V> => {
 
 export interface BackoffState {
   readonly failures: number;
-  readonly lastFailedAtMs: number;
   readonly nextAllowedAtMs: number;
   readonly lastError: string;
 }
@@ -68,7 +67,6 @@ export const createPollBackoff = (options: {
       const delayMs = Math.min(options.maxDelayMs, options.baseDelayMs * 2 ** (failures - 1));
       const next: BackoffState = {
         failures,
-        lastFailedAtMs: nowMs,
         nextAllowedAtMs: nowMs + delayMs,
         lastError: error,
       };

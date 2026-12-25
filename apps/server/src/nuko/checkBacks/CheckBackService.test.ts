@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { isBotChatMessage, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -48,6 +49,7 @@ const makeWorld = (
       options?: { readonly etag?: string | null; readonly lastModified?: string | null },
     ) => Effect.Effect<SafeHttpResponse, SafeHttpError>;
     readonly threadRuns: CheckBackProbes["Service"]["threadRuns"];
+    readonly onSendDelay?: (text: string) => Effect.Effect<void>;
   }>,
 ) => {
   const sent: Array<SentMessage> = [];
@@ -130,8 +132,11 @@ const makeWorld = (
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: () => Effect.succeed({ activeRunId: "run-1" } as never),
       sendToThread: (input) =>
-        Effect.suspend(() => {
-          if (state.failSend) return Effect.fail("offline" as never);
+        Effect.gen(function* () {
+          if (probesOverride?.onSendDelay !== undefined) {
+            yield* probesOverride.onSendDelay(input.text);
+          }
+          if (state.failSend) return yield* Effect.fail("offline" as never);
           sent.push({
             threadId: input.threadId,
             messageId: String(input.messageId),
@@ -144,8 +149,7 @@ const makeWorld = (
           const set = deliveredByThread.get(input.threadId) ?? new Set<string>();
           set.add(String(input.messageId));
           deliveredByThread.set(input.threadId, set);
-          return Effect.void as never;
-        }),
+        }) as never,
       getThreadRecords: (threadId, _sections, opts) => {
         if (opts?.messageIds !== undefined) {
           const deliveredIds = deliveredByThread.get(threadId) ?? new Set<string>();
@@ -240,7 +244,7 @@ const makeWorld = (
       ),
     );
 
-  return { state, sent, deliveredByThread, run };
+  return { state, sent, deliveredByThread, run, layer };
 };
 
 const decodeCheckBack = Schema.decodeEffect(NukoBotCheckBack.parametersSchema);
@@ -1332,7 +1336,7 @@ it.effect(
 );
 
 it.effect(
-  "bypasses backoff for the final scheduled probe before a deadline when PR or HTTP recovers",
+  "runs one final check at deadline when latest check was skipped by backoff and reports met",
   () => {
     let prFail = true;
     let httpFail = true;
@@ -1351,17 +1355,8 @@ it.effect(
             endedAt: null,
           });
         }),
-      httpGet: (url) =>
+      httpGet: () =>
         Effect.suspend(() => {
-          if (url !== "https://recover.acme.dev/health") {
-            return Effect.succeed({
-              status: 503,
-              etag: null,
-              lastModified: null,
-              body: "waiting",
-              truncated: false,
-            });
-          }
           httpCalls += 1;
           if (httpFail) return Effect.fail(new SafeHttpError({ message: "HTTP 503 upstream" }));
           return Effect.succeed({
@@ -1379,30 +1374,27 @@ it.effect(
         const service = yield* CheckBackService.CheckBackService;
         yield* nukoBotCheckBackAction({
           action: "schedule",
-          in: "122s",
-          note: "PR recovers at 62s",
+          in: "90s",
+          note: "PR met during backoff",
           until: { type: "pr_merged", pr: "https://github.com/acme/app/pull/77" },
         });
         yield* nukoBotCheckBackAction({
           action: "schedule",
-          in: "122s",
-          note: "HTTP recovers at 62s",
+          in: "90s",
+          note: "HTTP met during backoff",
           until: { type: "url", url: "https://recover.acme.dev/health", text: "healthy" },
         });
-        for (let i = 0; i < 9; i += 1) {
-          yield* nukoBotCheckBackAction({
-            action: "schedule",
-            delayMinutes: 30,
-            note: `Sibling ${i}`,
-            until: { type: "url", url: `https://sibling-${i}.acme.dev/slow`, text: "done" },
-          });
-        }
 
         yield* service.pollDue();
         assert.strictEqual(prCalls, 1);
         assert.strictEqual(httpCalls, 1);
 
-        yield* TestClock.adjust("31 seconds");
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+        assert.strictEqual(prCalls, 2);
+        assert.strictEqual(httpCalls, 2);
+
+        yield* TestClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 2);
         assert.strictEqual(httpCalls, 2);
@@ -1410,16 +1402,343 @@ it.effect(
 
         prFail = false;
         httpFail = false;
-        yield* TestClock.adjust("31 seconds");
+        yield* TestClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 3);
         assert.strictEqual(httpCalls, 3);
         assert.lengthOf(world.sent, 2);
         for (const wake of world.sent) {
-          assert.include(wake.text, "Condition met before the deadline");
+          assert.include(wake.text, "Condition met (deadline");
+          assert.notInclude(wake.text, "Condition met before the deadline");
         }
+
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+        assert.strictEqual(prCalls, 3);
+        assert.strictEqual(httpCalls, 3);
+        assert.lengthOf(world.sent, 2);
       }),
     );
+  },
+);
+
+it.effect(
+  "sends deadline wake with latest error without holding up other due rows when final check fails",
+  () => {
+    let prCalls = 0;
+    let errorMessage = "gh failed: HTTP 502";
+    const world = makeWorld({
+      pullRequest: () =>
+        Effect.suspend(() => {
+          prCalls += 1;
+          return Effect.fail(new NukoGhError({ message: errorMessage }));
+        }),
+    });
+
+    return world.run(
+      Effect.gen(function* () {
+        const service = yield* CheckBackService.CheckBackService;
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          in: "90s",
+          note: "PR still failing at deadline",
+          until: { type: "pr_merged", pr: "https://github.com/acme/app/pull/78" },
+        });
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          in: "90s",
+          note: "Plain due reminder",
+        });
+
+        yield* service.pollDue();
+        assert.strictEqual(prCalls, 1);
+
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+        assert.strictEqual(prCalls, 2);
+
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+        assert.strictEqual(prCalls, 2);
+
+        errorMessage = "gh failed: HTTP 503";
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+        assert.strictEqual(prCalls, 3);
+        assert.lengthOf(world.sent, 2);
+        assert.include(world.sent[0]!.text, "Plain due reminder");
+        assert.include(world.sent[1]!.text, "PR still failing at deadline");
+        assert.include(world.sent[1]!.text, "Deadline reached; the condition was not met");
+        assert.include(world.sent[1]!.text, "Last check failed: gh failed: HTTP 503");
+        assert.notInclude(world.sent[1]!.text, "Late wake:");
+
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+        assert.strictEqual(prCalls, 3);
+        assert.lengthOf(world.sent, 2);
+      }),
+    );
+  },
+);
+
+it.effect(
+  "still runs final check and reports met after a 19s neighbor probe and 8s delivery push past deadline",
+  () => {
+    let targetFail = true;
+    let targetCalls = 0;
+    let neighborMatches = false;
+    const world = makeWorld({
+      pullRequest: () =>
+        Effect.suspend(() => {
+          targetCalls += 1;
+          if (targetFail) return Effect.fail(new NukoGhError({ message: "gh failed: HTTP 502" }));
+          return Effect.succeed({
+            state: "MERGED",
+            checks: "SUCCESS",
+            checksDone: true,
+            cancelledAt: null,
+            endedAt: null,
+          });
+        }),
+      httpGet: () =>
+        Effect.gen(function* () {
+          if (neighborMatches) {
+            yield* Effect.sleep("19 seconds");
+            return {
+              status: 200,
+              etag: null,
+              lastModified: null,
+              body: "neighbor ready",
+              truncated: false,
+            };
+          }
+          return {
+            status: 503,
+            etag: null,
+            lastModified: null,
+            body: "waiting",
+            truncated: false,
+          };
+        }),
+      onSendDelay: (text) =>
+        text.includes("Slow neighbor") ? Effect.sleep("8 seconds") : Effect.void,
+    });
+
+    return world.run(
+      Effect.gen(function* () {
+        const service = yield* CheckBackService.CheckBackService;
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          in: "118s",
+          note: "Target PR after slow neighbor",
+          until: { type: "pr_merged", pr: "https://github.com/acme/app/pull/79" },
+        });
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          delayMinutes: 10,
+          note: "Slow neighbor",
+          until: { type: "url", url: "https://neighbor.acme.dev/status", text: "neighbor ready" },
+        });
+
+        yield* service.pollDue();
+        assert.strictEqual(targetCalls, 1);
+
+        yield* TestClock.adjust("31 seconds");
+        yield* service.pollDue();
+        assert.strictEqual(targetCalls, 2);
+
+        neighborMatches = true;
+        yield* TestClock.adjust("31 seconds");
+        const sweepFiber = yield* Effect.forkChild(service.pollDue());
+        yield* TestClock.adjust("19 seconds");
+        yield* TestClock.adjust("8 seconds");
+        yield* Fiber.join(sweepFiber);
+        assert.strictEqual(targetCalls, 2);
+        assert.lengthOf(world.sent, 1);
+        assert.include(world.sent[0]!.text, "Slow neighbor");
+
+        targetFail = false;
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+        assert.strictEqual(targetCalls, 3);
+        assert.lengthOf(world.sent, 2);
+        assert.include(world.sent[1]!.text, "Target PR after slow neighbor");
+        assert.include(world.sent[1]!.text, "Condition met (deadline");
+      }),
+    );
+  },
+);
+
+it.effect(
+  "runs slow final probes concurrently with ordinary waiting checks and delivers fast final checks immediately",
+  () => {
+    let slowFinalFail = true;
+    let fastFinalFail = true;
+    let slowFinalDelay = false;
+    let urgentReady = false;
+    const world = makeWorld({
+      pullRequest: (url) =>
+        Effect.gen(function* () {
+          if (url.endsWith("/82")) {
+            if (fastFinalFail) return yield* new NukoGhError({ message: "gh failed: HTTP 502" });
+            return {
+              state: "MERGED",
+              checks: "SUCCESS",
+              checksDone: true,
+              cancelledAt: null,
+              endedAt: null,
+            };
+          }
+          if (slowFinalDelay) yield* Effect.sleep("19 seconds");
+          if (slowFinalFail) return yield* new NukoGhError({ message: "gh failed: HTTP 502" });
+          return {
+            state: "MERGED",
+            checks: "SUCCESS",
+            checksDone: true,
+            cancelledAt: null,
+            endedAt: null,
+          };
+        }),
+      httpGet: () =>
+        Effect.sync(() => ({
+          status: urgentReady ? 200 : 503,
+          etag: null,
+          lastModified: null,
+          body: urgentReady ? "urgent ok" : "pending",
+          truncated: false,
+        })),
+    });
+
+    return world.run(
+      Effect.gen(function* () {
+        const service = yield* CheckBackService.CheckBackService;
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          in: "90s",
+          note: "Slow final check PR",
+          until: { type: "pr_merged", pr: "https://github.com/acme/app/pull/81" },
+        });
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          in: "90s",
+          note: "Fast final check PR",
+          until: { type: "pr_merged", pr: "https://github.com/acme/app/pull/82" },
+        });
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          in: "95s",
+          note: "Urgent sibling check",
+          until: { type: "url", url: "https://urgent.acme.dev/ready", text: "urgent ok" },
+        });
+
+        yield* service.pollDue();
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+
+        slowFinalFail = false;
+        fastFinalFail = false;
+        slowFinalDelay = true;
+        urgentReady = true;
+        yield* TestClock.adjust("30 seconds");
+        const sweepFiber = yield* Effect.forkChild(service.pollDue());
+        yield* TestClock.adjust("1 second");
+        assert.isTrue(world.sent.some((item) => item.text.includes("Fast final check PR")));
+        assert.isFalse(world.sent.some((item) => item.text.includes("Slow final check PR")));
+
+        yield* TestClock.adjust("18 seconds");
+        yield* Fiber.join(sweepFiber);
+
+        assert.lengthOf(world.sent, 3);
+        const urgentWake = world.sent.find((item) => item.text.includes("Urgent sibling check"));
+        const fastWake = world.sent.find((item) => item.text.includes("Fast final check PR"));
+        const slowWake = world.sent.find((item) => item.text.includes("Slow final check PR"));
+        assert.isDefined(urgentWake);
+        assert.isDefined(fastWake);
+        assert.isDefined(slowWake);
+        assert.include(urgentWake!.text, "Condition met before the deadline");
+        assert.include(fastWake!.text, "Condition met (deadline");
+        assert.include(slowWake!.text, "Condition met (deadline");
+      }),
+    );
+  },
+);
+
+it.effect(
+  "preserves the pending final check across server restart and atomically persists met state",
+  () => {
+    let prFail = true;
+    let prCalls = 0;
+    const world = makeWorld({
+      pullRequest: () =>
+        Effect.suspend(() => {
+          prCalls += 1;
+          if (prFail) return Effect.fail(new NukoGhError({ message: "gh failed: HTTP 502" }));
+          return Effect.succeed({
+            state: "MERGED",
+            checks: "SUCCESS",
+            checksDone: true,
+            cancelledAt: null,
+            endedAt: null,
+          });
+        }),
+    });
+
+    const withFreshService = <A, E>(
+      effect: Effect.Effect<
+        A,
+        E,
+        | CheckBackService.CheckBackService
+        | BotService.BotService
+        | ThreadManagementService.ThreadManagementService
+        | McpInvocationContext.McpInvocationContext
+        | SqlClient.SqlClient
+      >,
+    ) => effect.pipe(Effect.provide(CheckBackService.layer));
+
+    return Effect.gen(function* () {
+      yield* withFreshService(
+        Effect.gen(function* () {
+          const service = yield* CheckBackService.CheckBackService;
+          yield* nukoBotCheckBackAction({
+            action: "schedule",
+            in: "90s",
+            note: "PR across restart",
+            until: { type: "pr_merged", pr: "https://github.com/acme/app/pull/80" },
+          });
+          yield* service.pollDue();
+          assert.strictEqual(prCalls, 1);
+
+          yield* TestClock.adjust("30 seconds");
+          yield* service.pollDue();
+          assert.strictEqual(prCalls, 2);
+
+          yield* TestClock.adjust("30 seconds");
+          yield* service.pollDue();
+          assert.strictEqual(prCalls, 2);
+        }),
+      );
+
+      prFail = false;
+      world.state.failSend = true;
+      yield* TestClock.adjust("30 seconds");
+      yield* withFreshService(
+        Effect.gen(function* () {
+          const service = yield* CheckBackService.CheckBackService;
+          yield* service.pollDue();
+          assert.strictEqual(prCalls, 3);
+          assert.lengthOf(world.sent, 0);
+
+          world.state.failSend = false;
+          yield* service.pollDue();
+          assert.strictEqual(prCalls, 3);
+          assert.lengthOf(world.sent, 1);
+          assert.include(world.sent[0]!.text, "PR across restart");
+          assert.include(world.sent[0]!.text, "Condition met (deadline");
+        }),
+      );
+    }).pipe(Effect.provide(Layer.merge(world.layer, SqlitePersistence.layerMemory)));
   },
 );
 
