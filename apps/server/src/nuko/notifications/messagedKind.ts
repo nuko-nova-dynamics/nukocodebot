@@ -222,6 +222,13 @@ function nukoRunHumanRepliesFromTurnItems(
   const answered = new Set<ShownText | undefined>();
   let finalAnswer: ShownText | undefined;
   let closingText: ShownText | undefined;
+  let answersPeer = false;
+  let peerAnswer: ShownText | undefined;
+  const givenToPeers = new Set<ShownText | undefined>();
+  const settledAnswer = () => {
+    const settled = finalAnswer ?? closingText;
+    return givenToPeers.has(settled) ? undefined : settled;
+  };
   let answer: ShownText | undefined;
   let answerIsCommentary = false;
   let answerBeforeJoin: ShownText | undefined;
@@ -238,14 +245,15 @@ function nukoRunHumanRepliesFromTurnItems(
     | undefined;
   const showFullerTexts = () => lastText?.fuller.forEach((text) => answered.add(text));
   for (const [index, item] of items.entries()) {
-    if (item.type === "user_message" || isWrittenByOwner(item)) showFullerTexts();
+    if (item.type === "user_message" || isWrittenByOwner(item)) {
+      showFullerTexts();
+      givenToPeers.add(peerAnswer);
+    }
     if (isWrittenByOwner(item, isBotChatReplyInput)) {
       answered.add(textWithoutWorkAfter).add(labelledAnswer);
       if (finalAnswerOnly) {
         finalAnswerOnly = false;
-        answer = answerBeforeJoin = options.finalAnswerOnly
-          ? (finalAnswer ?? closingText)
-          : undefined;
+        answer = answerBeforeJoin = options.finalAnswerOnly ? settledAnswer() : undefined;
         answerIsCommentary = false;
       }
       answersSomeone = true;
@@ -256,7 +264,9 @@ function nukoRunHumanRepliesFromTurnItems(
     } else if (item.type === "user_message") {
       answered.add(textWithoutWorkAfter).add(labelledAnswer);
       textWithoutWorkAfter = closingText = undefined;
-      answersSomeone ||= showsFromItsStart && isBotPeerMessage({ ...item, id: item.messageId });
+      const isFromPeer = isBotPeerMessage({ ...item, id: item.messageId });
+      answersSomeone ||= showsFromItsStart && isFromPeer;
+      if (isFromPeer) answersPeer = item.nukoBotGroup === undefined;
     } else if (isListedFinding(item)) {
       if (lastText !== undefined) lastText.thenNoted = true;
     } else if (isWorkInChat(item)) {
@@ -269,20 +279,23 @@ function nukoRunHumanRepliesFromTurnItems(
       if (!nukoIsBookkeeping(item)) lastText = undefined;
       else if (lastText !== undefined) lastText.thenNoted = true;
       if (finalAnswerOnly && !labelled) finalAnswer = undefined;
-      closingText = undefined;
+      closingText = peerAnswer = undefined;
       if (sentSinceHeWrote.size > 0 && answerIsCommentary) {
         answer = answerBeforeJoin;
         answerIsCommentary = false;
       }
     }
-    if (item.type !== "assistant_message" || !isFinishedText(item)) continue;
-    // A run he joined keeps its own text from before that to itself.
-    if (index < joinedAt && !options.finalAnswerOnly) continue;
+    if (item.type !== "assistant_message") continue;
     const text =
       item.textOmitted === true
         ? (options.messageTextById?.get(item.messageId) ?? item.text)
         : item.text;
-    if (text.trim() === "" || sentSinceHeWrote.has(text.trim())) continue;
+    if (text.trim() === "") continue;
+    closingText = undefined;
+    if (!isFinishedText(item)) peerAnswer = undefined;
+    if (!isFinishedText(item) || sentSinceHeWrote.has(text.trim())) continue;
+    // A run he joined keeps its own text from before that to itself.
+    if (index < joinedAt && !options.finalAnswerOnly) continue;
     const isFuller = lastText?.thenNoted === true && lastText.reply.text.length > text.length;
     const fuller = isFuller && lastText !== undefined ? [...lastText.fuller, lastText.reply] : [];
     const reply = {
@@ -296,7 +309,8 @@ function nukoRunHumanRepliesFromTurnItems(
     texts.push(reply);
     if (finalAnswerOnly) {
       if (!labelled || item.phase === "final_answer") finalAnswer = reply;
-      closingText = item.phase === undefined ? reply : undefined;
+      if (item.phase === undefined) closingText = reply;
+      if (answersPeer) peerAnswer = reply;
       continue;
     }
     const isLabelledAnswer = item.phase === "final_answer";
@@ -311,7 +325,7 @@ function nukoRunHumanRepliesFromTurnItems(
     answerIsCommentary = item.phase === "commentary";
   }
   showFullerTexts();
-  if (finalAnswerOnly) answer = finalAnswer ?? closingText;
+  if (finalAnswerOnly) answer = settledAnswer();
   else if (answerIsCommentary && !options.completed) answer = undefined;
   return texts.filter((text) => text === answer || answered.has(text));
 }

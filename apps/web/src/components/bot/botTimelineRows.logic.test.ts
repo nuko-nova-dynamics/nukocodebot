@@ -521,6 +521,55 @@ describe("deriveBotTimelineRows", () => {
     });
   });
 
+  it("keeps the answer of a turn a result opened when a later turn adds a widget", () => {
+    const later = RunId.make("turn-later");
+    const byServer = (id: string, second: number, run: RunId) => {
+      const entry = message(id, "user", second, id, run);
+      if (entry.kind !== "message") throw new Error("expected a message");
+      return { ...entry, message: { ...entry.message, createdBy: "agent" as const } };
+    };
+    const labelled = {
+      ...message("checking", "assistant", 1),
+      projectedItem: {
+        item: { type: "assistant_message", runId, status: "completed", phase: "commentary" },
+      },
+    } as TimelineEntry;
+    const widget = (run: RunId): TimelineEntry => ({
+      id: "widget",
+      kind: "home-widget",
+      createdAt: at(5),
+      runId: run,
+      widgetId: "widget-1",
+    });
+    const shownWith = (run: RunId) =>
+      chatRows(
+        {
+          timelineEntries: [
+            byServer("wake", 0, runId),
+            labelled,
+            work("read", 2, { toolLifecycleStatus: "completed" }),
+            message("answer", "assistant", 3),
+            ...(run === later ? [byServer("next-wake", 4, later)] : []),
+            widget(run),
+          ],
+          isWorking: false,
+        },
+        null,
+        new Set([runId, later]),
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        false,
+        undefined,
+        new Set([runId, later]),
+      ).map((row) => row.id);
+    expect(shownWith(later)).toContain("answer");
+    expect(shownWith(later)).not.toContain("checking");
+    expect(shownWith(runId)).not.toContain("answer");
+  });
+
   it("#55 keeps text from before a card's answer out of the status line", () => {
     const presence = (...after: TimelineEntry[]) =>
       presenceOf(

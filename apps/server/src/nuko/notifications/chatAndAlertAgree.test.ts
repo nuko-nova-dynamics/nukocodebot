@@ -39,7 +39,11 @@ type Step =
   | "final"
   | "comment"
   | "plain"
+  | "cut"
+  | "peer"
+  | "group"
   | "repeat"
+  | "plain repeat"
   | "respaced"
   | "listed"
   | "tool"
@@ -89,7 +93,27 @@ const CLAUDE: ReadonlyArray<Step> = [
   "owner",
   "relay",
 ];
+const UNSETTLED: ReadonlyArray<Step> = [
+  "comment",
+  "plain",
+  "peer",
+  "send",
+  "plain repeat",
+  "final",
+  "tool",
+  "owner",
+];
+const BESIDE_A_PEER: ReadonlyArray<Step> = ["plain", "final", "peer", "group", "owner"];
 const LONGEST_TURN = 4;
+const STUDIO = { threadId: ThreadId.make("thread:studio"), name: "Studio" };
+const GROUP = {
+  groupId: "opening",
+  groupName: "Opening",
+  hop: 0,
+  recentSpeakers: [],
+  sender: STUDIO,
+  members: [STUDIO],
+};
 
 const runId = RunId.make("run:1");
 
@@ -99,6 +123,11 @@ const turnsOf = (steps: ReadonlyArray<Step>, length: number): ReadonlyArray<Read
     : turnsOf(steps, length - 1).flatMap((turn) =>
         turn.length === length - 1 ? [turn, ...steps.map((step) => [...turn, step])] : [turn],
       );
+
+const TURNS = [
+  ...[LABELLED, UNLABELLED, CLAUDE, UNSETTLED].flatMap((all) => turnsOf(all, LONGEST_TURN)),
+  ...turnsOf(BESIDE_A_PEER, 5),
+];
 
 const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Shown> => {
   let lastSent = "nothing sent yet";
@@ -154,6 +183,14 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
         });
       case "news":
         return news(ordinal);
+      case "peer":
+        return input(ordinal, byBot);
+      case "group":
+        return input(ordinal, { ...byBot, nukoBotGroup: GROUP });
+      case "cut":
+        return { ...text(ordinal, `cut text ${ordinal}`), status: "interrupted" as const };
+      case "plain repeat":
+        return text(ordinal, lastSent);
       case "tool":
         return {
           ...base(ordinal),
@@ -204,7 +241,7 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
 };
 
 const firstOwnerInputIn = (turnItems: ReadonlyArray<Shown>) =>
-  turnItems.find((item) => item.type === "user_message")?.id;
+  turnItems.find((item) => item.type === "user_message" && item.creationSource !== "mcp")?.id;
 
 const recordsOf = (start: Start, steps: ReadonlyArray<Step>) => {
   const turnItems = turnItemsOf(start, steps);
@@ -243,6 +280,7 @@ const chatEntryOf = (item: Shown): NukoPeerScanEntry => {
       createdBy: item.createdBy ?? "user",
       creationSource: item.creationSource,
       ...(item.senderThreadId === undefined ? {} : { senderThreadId: item.senderThreadId }),
+      nukoBotGroup: item.nukoBotGroup,
     };
   if (item.type === "assistant_message")
     return {
@@ -251,7 +289,7 @@ const chatEntryOf = (item: Shown): NukoPeerScanEntry => {
       runId,
       text: item.text,
       createdAt,
-      status: "completed",
+      status: item.status,
       ...(item.phase === undefined ? {} : { phase: item.phase }),
     };
   if (item.type === "notification") return { kind: "work", runId };
@@ -297,6 +335,10 @@ const EXPECTED: ReadonlyArray<readonly [Start, ReadonlyArray<Step>, ReadonlyArra
   ["result joined", ["comment", "plain", "tool"], []],
   ["result joined", ["comment", "plain", "news"], []],
   ["final only", ["comment", "plain", "news", "comment"], []],
+  ["result joined", ["comment", "plain", "cut"], []],
+  ["result joined", ["comment", "send", "plain", "plain repeat"], []],
+  ["final only", ["comment", "peer", "plain", "owner"], []],
+  ["final only", ["peer", "final", "cut", "owner"], [3]],
   ["private", ["comment", "tool", "plain"], []],
   ["private", ["comment", "tool", "plain", "owner"], []],
 ];
@@ -317,9 +359,7 @@ it.effect("the alert picks the replies the chat shows, in every short turn", () 
   Effect.gen(function* () {
     const differences: string[] = [];
     for (const start of STARTS)
-      for (const steps of [LABELLED, UNLABELLED, CLAUDE].flatMap((all) =>
-        turnsOf(all, LONGEST_TURN),
-      )) {
+      for (const steps of TURNS) {
         const { alert, shown } = yield* repliesOf(start, steps);
         if (alert.join() !== shown.join())
           differences.push(`${start}: ${steps.join(", ")} -> alert ${alert}, chat ${shown}`);
