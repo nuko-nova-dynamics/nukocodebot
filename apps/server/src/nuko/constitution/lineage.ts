@@ -58,7 +58,7 @@ export interface LineageTaskGrant {
   readonly mergeWithheld: boolean;
   /** True only when the owner explicitly authorized lifting an earlier merge hold ("yes, merge it"). */
   readonly explicitMergeLift?: boolean | undefined;
-  readonly byWords?: boolean | undefined;
+  readonly wordsSinceMs?: number | undefined;
   /** Non-default release/hotfix base branches explicitly targeted by the owner's task. */
   readonly allowedBaseBranches: ReadonlyArray<string>;
   readonly earlierHolds?: ReadonlyArray<LineageHold> | undefined;
@@ -583,7 +583,7 @@ const normalizeTaskGrant = (
   ...(grant.explicitMergeLift === true && grant.mergeWithheld !== true
     ? { explicitMergeLift: true }
     : {}),
-  ...(grant.byWords === true ? { byWords: true } : {}),
+  ...(grant.wordsSinceMs === undefined ? {} : { wordsSinceMs: Math.trunc(grant.wordsSinceMs) }),
   allowedBaseBranches: [
     ...new Set(
       grant.allowedBaseBranches
@@ -614,7 +614,7 @@ export const isValidTaskGrant = (value: unknown): value is LineageTaskGrant =>
   Number.isFinite(value.grantedAtMs) &&
   typeof value.mergeWithheld === "boolean" &&
   (value.explicitMergeLift === undefined || typeof value.explicitMergeLift === "boolean") &&
-  (value.byWords === undefined || typeof value.byWords === "boolean") &&
+  (value.wordsSinceMs === undefined || Number.isFinite(value.wordsSinceMs)) &&
   Array.isArray(value.allowedBaseBranches) &&
   value.allowedBaseBranches.length <= MAX_GRANT_BASE_BRANCHES &&
   value.allowedBaseBranches.every(
@@ -622,6 +622,24 @@ export const isValidTaskGrant = (value: unknown): value is LineageTaskGrant =>
   ) &&
   (value.earlierHolds === undefined ||
     (Array.isArray(value.earlierHolds) && value.earlierHolds.every(isValidHold)));
+
+const latestDecision = (
+  current: LineageTaskGrant,
+  incoming: LineageTaskGrant,
+): LineageTaskGrant => {
+  if (incoming.grantedAtMs < current.grantedAtMs)
+    return current.mergeWithheld ? withHoldsOf(current, incoming) : normalizeTaskGrant(current);
+  if (incoming.mergeWithheld) return withHoldsOf(incoming, current);
+  if (current.mergeWithheld) {
+    return incoming.grantedAtMs > current.grantedAtMs && incoming.explicitMergeLift === true
+      ? normalizeTaskGrant(incoming)
+      : normalizeTaskGrant(current);
+  }
+  return normalizeTaskGrant({
+    ...incoming,
+    allowedBaseBranches: [...current.allowedBaseBranches, ...incoming.allowedBaseBranches],
+  });
+};
 
 /**
  * Combines an existing task grant with a follow-up grant using recorded owner timestamps:
@@ -635,19 +653,10 @@ export const mergeTaskGrants = (
 ): LineageTaskGrant | undefined => {
   if (incoming === undefined) return current;
   if (current === undefined) return normalizeTaskGrant(incoming);
-  if (incoming.grantedAtMs < current.grantedAtMs)
-    return current.mergeWithheld ? withHoldsOf(current, incoming) : normalizeTaskGrant(current);
-  if (incoming.mergeWithheld) return withHoldsOf(incoming, current);
-  if (current.mergeWithheld) {
-    return incoming.grantedAtMs > current.grantedAtMs && incoming.explicitMergeLift === true
-      ? normalizeTaskGrant(incoming)
-      : normalizeTaskGrant(current);
-  }
-  return normalizeTaskGrant({
-    ...incoming,
-    byWords: incoming.byWords === true && current.byWords === true,
-    allowedBaseBranches: [...current.allowedBaseBranches, ...incoming.allowedBaseBranches],
-  });
+  const { wordsSinceMs: _ofTheLatest, ...latest } = latestDecision(current, incoming);
+  return current.wordsSinceMs === undefined
+    ? latest
+    : { ...latest, wordsSinceMs: current.wordsSinceMs };
 };
 
 const normalizePayload = (
@@ -941,7 +950,7 @@ export const signPeerTaskGrantHeader = (
   bearerToken: string,
 ): string | undefined => {
   if (bearerToken.trim() === "" || !isValidTaskGrant(taskGrant)) return undefined;
-  const { earlierHolds: _unknown, byWords: _unknownToOlderPeers, ...sent } = taskGrant;
+  const { earlierHolds: _unknown, wordsSinceMs: _unknownToOlderPeers, ...sent } = taskGrant;
   const normalized = normalizeTaskGrant(sent, NUKO_LEGACY_OWNER_VALUE);
   const signature = hmacHex(peerKey(bearerToken), peerGrantBody(normalized, binding));
   const encoded = Buffer.from(

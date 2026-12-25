@@ -83,11 +83,16 @@ export const grantOfOwnerWords = (
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
 ): LineageTaskGrant | undefined => {
   const order = messages.findLast(holdsMerge) ?? messages.at(-1);
+  const sentAtMs = messages.map(({ createdAt }) => DateTime.toEpochMillis(createdAt));
   if (order === undefined || order.runId === null) return undefined;
   const grant = grantFrom(botThreadId, order.runId, messages)?.grant;
   return grant === undefined
     ? undefined
-    : { ...grant, byWords: true, grantedAtMs: DateTime.toEpochMillis(order.createdAt) };
+    : {
+        ...grant,
+        grantedAtMs: DateTime.toEpochMillis(order.createdAt),
+        wordsSinceMs: Math.min(...sentAtMs),
+      };
 };
 
 export const handedJobOf = (args: Readonly<Record<string, unknown>>): HandedJob => {

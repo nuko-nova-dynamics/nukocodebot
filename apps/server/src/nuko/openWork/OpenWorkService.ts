@@ -721,7 +721,7 @@ const make = Effect.gen(function* () {
     const { job, origin, grantJson, isGuess } = pullRequestOrder(row, recorded, openedAtMs);
     if (origin === OPEN_WORK_BY_OWNER) {
       const order = job === "unknown" ? undefined : parseStoredGrant(grantJson);
-      const mustBeNamed = isGuess === true || parseStoredGrant(grantJson)?.byWords === true;
+      const mustBeNamed = isGuess === true || parseStoredGrant(grantJson)?.wordsSinceMs !== undefined;
       const named = mustBeNamed ? { mustBeNamed } : {};
       return stored === undefined || stored.mergeWithheld
         ? { kind: "owner", allowedBaseBranches: [], ...named }
@@ -843,8 +843,8 @@ const make = Effect.gen(function* () {
     const cameFromJson =
       isLaunch && origin !== "owner" && derivedGrant !== undefined && !isOnlyAHold
         ? startsNoLaterThan(
-            derivedGrant.byWords === true ? undefined : behindJson,
-            derivedGrant.grantedAtMs,
+            derivedGrant.wordsSinceMs === undefined ? behindJson : undefined,
+            derivedGrant.wordsSinceMs ?? derivedGrant.grantedAtMs,
           )
         : undefined;
     const isOrdered =
@@ -1962,7 +1962,10 @@ const make = Effect.gen(function* () {
       const starts = [
         ...ours.map((job) => ms(job.started_at)),
         ...origins.map(({ startedAtMs }) => startedAtMs),
-        ...ours.flatMap((job) => parseStoredGrant(job.job_grant_json)?.grantedAtMs ?? []),
+        ...ours.flatMap((job) => {
+          const order = parseStoredGrant(job.job_grant_json);
+          return order === undefined ? [] : [order.wordsSinceMs ?? order.grantedAtMs];
+        }),
       ];
       if (starts.length === 0 && input.orderedAtMs !== undefined) starts.push(input.orderedAtMs);
       const startMs = Math.min(...starts);

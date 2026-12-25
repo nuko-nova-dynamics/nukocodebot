@@ -17,6 +17,7 @@ type Message = OrchestrationV2ConversationMessage;
 
 const REPORT_SCAN_LIMIT = 512;
 const MIN_QUOTED_WORDS = 4;
+const MIN_QUOTED_LENGTH = 14;
 const MAX_MESSAGES = 8;
 const QUOTED = /"([^"\n]+)"|«([^»\n]+)»/gu;
 const CITATION = /\[[^\]\n]*\]\(t3-citation:[^)\s]*\)/gu;
@@ -28,12 +29,14 @@ const onlyWords = (text: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim()} `;
 
+const WORDS_BEFORE_A_QUOTE = 3;
+
 const isLongEnough = (words: string) =>
-  words.split(" ").filter((word) => word.length > 1).length >= MIN_QUOTED_WORDS;
+  words.trim().split(" ").length >= MIN_QUOTED_WORDS && words.length >= MIN_QUOTED_LENGTH;
 
 interface Quote {
   readonly words: string;
-  readonly line: string;
+  readonly inPlace: string;
 }
 
 const quotesIn = (text: string): ReadonlyArray<Quote> =>
@@ -42,10 +45,14 @@ const quotesIn = (text: string): ReadonlyArray<Quote> =>
     .split(/\r?\n/u)
     .filter((line) => !/^\s*>/u.test(line))
     .flatMap((line) =>
-      [...line.matchAll(QUOTED)].map((match) => ({
-        words: onlyWords(match[1] ?? match[2] ?? ""),
-        line: onlyWords(line),
-      })),
+      [...line.matchAll(QUOTED)].map((match) => {
+        const words = onlyWords(match[1] ?? match[2] ?? "");
+        const before = onlyWords(line.slice(0, match.index)).trim().split(" ");
+        return {
+          words,
+          inPlace: onlyWords(`${before.slice(-WORDS_BEFORE_A_QUOTE).join(" ")}${words}`),
+        };
+      }),
     )
     .filter(({ words }) => isLongEnough(words));
 
@@ -67,18 +74,18 @@ const sentAt = (message: Message) => DateTime.toEpochMillis(message.createdAt);
 export const ownerTextsQuotedIn = (
   text: string,
   owners: ReadonlyArray<OwnerText>,
-): ReadonlyArray<OwnerText & Pick<Quote, "line">> => {
+): ReadonlyArray<OwnerText & Pick<Quote, "inPlace">> => {
   const newestFirst = owners
     .map((owner) => ({ owner, words: typedWords(owner) }))
     .toSorted((left, right) => right.owner.sentAtMs - left.owner.sentAtMs);
-  return quotesIn(text).flatMap(({ words: quoted, line }) => {
+  return quotesIn(text).flatMap(({ words: quoted, inPlace }) => {
     const newest = newestFirst.find(({ words }) => words.includes(quoted));
-    return newest === undefined ? [] : [{ ...newest.owner, line }];
+    return newest === undefined ? [] : [{ ...newest.owner, inPlace }];
   });
 };
 
-export const isForwarded = (line: string, reports: ReadonlyArray<string>) =>
-  reports.some((report) => onlyWords(report).includes(line));
+export const isForwarded = (inPlace: string, reports: ReadonlyArray<string>) =>
+  reports.some((report) => onlyWords(report).includes(inPlace));
 
 export const ownerWordsHandedOver = Effect.fn("NukoConstitution.ownerWordsHandedOver")(function* (
   threads: Pick<ThreadManagementService.ThreadManagementServiceShape, "getThreadRecords">,
@@ -104,7 +111,7 @@ export const ownerWordsHandedOver = Effect.fn("NukoConstitution.ownerWordsHanded
     const reports = recent
       .filter((message) => !nukoIsOwnerMessage(message))
       .map((message) => message.text);
-    const messageIds = quoted.filter(({ line }) => !isForwarded(line, reports)).map(({ id }) => id);
+    const messageIds = quoted.filter(({ inPlace }) => !isForwarded(inPlace, reports)).map(({ id }) => id);
     if (messageIds.length === 0) return [];
     const { messages } = yield* threads.getThreadRecords(botThreadId, ["messages"], { messageIds });
     return messages.filter((message) => messageIds.includes(message.id));
@@ -113,7 +120,13 @@ export const ownerWordsHandedOver = Effect.fn("NukoConstitution.ownerWordsHanded
     includeOwnerMessage === true
       ? [...new Set([...turn.approvingSteers, ...turn.cardAnswers])]
       : [];
-  const words = (joined.length > 0 ? joined : yield* quotedWords()).filter(nukoIsOwnerMessage);
+  const words = [
+    ...new Map(
+      [...joined, ...(yield* quotedWords())]
+        .filter(nukoIsOwnerMessage)
+        .map((message) => [message.id, message] as const),
+    ).values(),
+  ];
   if (words.length === 0) return [];
   const isPrivate = yield* store.privateMessages(botThreadId);
   return words

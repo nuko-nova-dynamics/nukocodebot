@@ -116,7 +116,7 @@ const MergeCheckParameters = Schema.Struct({
     ),
   ).annotate({
     description:
-      "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), orders (it asked for the very work in this pull request), otherJob (it is about another job: give that worker's threadId or pull request URL as job), unclear (it asks to wait, and you cannot tell for which job: say in seemsAbout, in a few words, what it seems to be about; it holds until {{owner}} answers) or nothing (not about merging). A yes on a card ends a wait only for the pull requests the card names. Unsure in any other way: holds.",
+      "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, or {{they}} refused what this pull request does, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), orders (it asked for the very work in this pull request), otherJob (it is about another job: give that worker's threadId or pull request URL as job), unclear (it asks to wait, and you cannot tell for which job: say in seemsAbout, in a few words, what it seems to be about; it holds until {{owner}} answers) or nothing (not about this pull request). A yes on a card ends a wait only for the pull requests the card names. Unsure in any other way: holds.",
   }),
   bugFix: Schema.optional(
     Schema.Struct({
@@ -504,7 +504,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
                 kind: "owner",
                 allowedBaseBranches: tg.allowedBaseBranches,
                 grantedAtMs: tg.grantedAtMs,
-                mustBeNamed: tg.byWords,
+                mustBeNamed: tg.wordsSinceMs !== undefined,
               };
         } else if (input.callerIsChief && isHeld(tg)) {
           bundleGrant = {

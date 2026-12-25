@@ -196,7 +196,7 @@ describe("an order handed to a worker the Bot already has", () => {
 
   // Regression for #521
   it.effect("#521 does not count a quote that is forwarded or off the record", () =>
-    Effect.forEach(["forwarded", "quoted lines", "off the record"] as const, (how) =>
+    Effect.forEach(["forwarded", "forwarded inline", "quoted lines", "off the record"] as const, (how) =>
       play((world) =>
         Effect.gen(function* () {
           yield* ownWork(world);
@@ -208,6 +208,8 @@ describe("an order handed to a worker the Bot already has", () => {
           const text =
             how === "forwarded"
               ? `Please read this from the menu worker.\n${report}`
+              : how === "forwarded inline"
+                ? `Worker update: ${report}`
               : how === "quoted lines"
                 ? `Please read this.\n> "${ORDER}"`
                 : HANDED;
@@ -363,6 +365,75 @@ describe("an order handed to a worker the Bot already has", () => {
           means: text === ORDER ? "orders" : "otherJob",
         }));
         assert.strictEqual(verdict(checked), MERGES);
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 has the Bot say what a later no on a card means for this pull request", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const no = "> Should the app show the supplier's name on the wall?\n>\n> B. No\n\nB";
+        yield* ownWork(world);
+        yield* joinsARunningTurn(world);
+        yield* world.messages(checkout, "Menu", pm(4, 2), false, withItsWords);
+        yield* world.endTurn;
+        yield* world.taps("card-wall", "turn-5", no, pm(5), pm(5));
+        yield* world.endTurn;
+        yield* opens(pm(6), pm(4, 2));
+        const { ownerSaid, autoMerge } = yield* world.checkWith(checkout);
+        assert.isFalse(autoMerge);
+        assert.include(ownerSaid?.map(({ text }) => text) ?? [], no);
+        const read = (means: "holds" | "otherJob") =>
+          world.check(checkout, undefined, (text) => ({ means: text === no ? means : "orders" }));
+        assert.strictEqual(verdict(yield* read("holds")), "waits: withheld");
+        const elsewhere = yield* read("otherJob");
+        assert.strictEqual(verdict(elsewhere), MERGES);
+        assert.include(elsewhere.next, "on the wall");
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 keeps a hold the Bot quotes beside a message that joined the turn", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const hold = "Don't merge the menu changes.";
+        yield* world.says("owner", harbor, "turn-3", hold, pm(3));
+        yield* world.endTurn;
+        yield* joinsARunningTurn(world);
+        yield* world.messages(menu, "Menu", pm(4, 2), false, {
+          text: `Redesign it. The owner also wrote: "${hold}"`,
+          includeOwnerMessage: true,
+        });
+        yield* world.endTurn;
+        const checked = yield* world.check(menu, undefined, (text) => ({
+          means: text === ORDER ? "orders" : "holds",
+        }));
+        assert.strictEqual(verdict(checked), "waits: withheld");
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 still needs the Bot's word after the owner orders another job directly", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const question = "What about the menu page?";
+        yield* world.says("owner", harbor, "turn-3", question, pm(3));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        const text = `The owner asked: "${question}"`;
+        yield* world.messages(checkout, "Menu", pm(4, 1), false, { text });
+        yield* opens(pm(4, 2), pm(4, 1));
+        yield* world.endTurn;
+        yield* world.says("owner", harbor, "turn-5", "Now do the till page.", pm(5));
+        yield* world.messages(checkout, "Till", pm(5, 1));
+        yield* world.endTurn;
+        const checked = yield* world.check(checkout, undefined, (said) => ({
+          means: said === question ? "nothing" : "otherJob",
+        }));
+        assert.strictEqual(verdict(checked), ASKS);
       }),
     ),
   );
