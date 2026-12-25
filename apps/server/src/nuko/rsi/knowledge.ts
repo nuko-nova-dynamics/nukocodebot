@@ -622,26 +622,37 @@ export function detectClaimRelationship(
   return "distinct";
 }
 
+interface KnowledgeTokens {
+  readonly topic: ReadonlyArray<string>;
+  readonly claim: ReadonlyArray<string>;
+  readonly aliases: ReadonlyArray<string>;
+}
+
+const tokenizeKnowledge = (
+  entry: Pick<RsiKnowledgeEntry, "topic" | "claim">,
+  aliases: ReadonlyArray<string>,
+): KnowledgeTokens => ({
+  topic: tokenizeForMatching(entry.topic),
+  claim: tokenizeForMatching(entry.claim),
+  aliases: aliases.flatMap(tokenizeForMatching),
+});
+
+const tokenizeQuery = (query: string): ReadonlyArray<string> => [
+  ...new Set(tokenizeForMatching(query)),
+];
+
 /**
  * Computes corpus-discriminative inverse-document-frequency (IDF) weights over a candidate set
  * (SIRA-style rare-term boosting) so specific entity/domain tokens outrank common boilerplate.
  */
 function computeKnowledgeCorpusIdf(
-  entries: ReadonlyArray<{
-    readonly topic: string;
-    readonly claim: string;
-    readonly aliases?: ReadonlyArray<string> | undefined;
-  }>,
+  entries: ReadonlyArray<KnowledgeTokens>,
 ): ReadonlyMap<string, number> {
   const n = entries.length;
   if (n === 0) return new Map();
   const docFreq = new Map<string, number>();
   for (const entry of entries) {
-    const unique = new Set<string>([
-      ...tokenizeForMatching(entry.topic),
-      ...tokenizeForMatching(entry.claim),
-      ...(entry.aliases ?? []).flatMap(tokenizeForMatching),
-    ]);
+    const unique = new Set<string>([...entry.topic, ...entry.claim, ...entry.aliases]);
     for (const token of unique) {
       docFreq.set(token, (docFreq.get(token) ?? 0) + 1);
     }
@@ -665,17 +676,21 @@ export function scoreKnowledgeMatch(
   options?: {
     readonly aliases?: ReadonlyArray<string> | undefined;
     readonly idfByToken?: ReadonlyMap<string, number> | undefined;
+    readonly queryTokens?: ReadonlyArray<string> | undefined;
+    readonly entryTokens?: KnowledgeTokens | undefined;
   },
 ): number {
   if (entry.status === "retracted" || entry.effectiveConfidence <= 0) return 0;
 
-  const queryTokens = [...new Set(tokenizeForMatching(query))];
+  const queryTokens = options?.queryTokens ?? tokenizeQuery(query);
   if (queryTokens.length === 0) return 0;
 
-  const topicTokens = tokenizeForMatching(entry.topic);
-  const claimTokens = tokenizeForMatching(entry.claim);
+  const {
+    topic: topicTokens,
+    claim: claimTokens,
+    aliases: aliasTokens,
+  } = options?.entryTokens ?? tokenizeKnowledge(entry, options?.aliases ?? []);
   const evidenceTokens = entry.evidence.flatMap(tokenizeForMatching);
-  const aliasTokens = (options?.aliases ?? []).flatMap(tokenizeForMatching);
   const idfByToken = options?.idfByToken;
 
   const countTermMatches = (tokens: ReadonlyArray<string>, q: string): number => {
@@ -1389,18 +1404,19 @@ export const searchKnowledgeScored = Effect.fn("NukoRsi.searchKnowledge")(functi
       .slice(0, limit);
   }
 
-  const idfByToken = computeKnowledgeCorpusIdf(
-    candidates.map(({ entry, aliases }) => ({
-      topic: entry.topic,
-      claim: entry.claim,
-      aliases,
-    })),
-  );
+  const queryTokens = tokenizeQuery(trimmedQuery);
+  const tokens = candidates.map(({ entry, aliases }) => tokenizeKnowledge(entry, aliases));
+  const idfByToken = computeKnowledgeCorpusIdf(tokens);
 
   return candidates
-    .map(({ entry, aliases }) => ({
+    .map(({ entry, aliases }, index) => ({
       entry,
-      score: scoreKnowledgeMatch(entry, trimmedQuery, { aliases, idfByToken }),
+      score: scoreKnowledgeMatch(entry, trimmedQuery, {
+        aliases,
+        idfByToken,
+        queryTokens,
+        entryTokens: tokens[index],
+      }),
     }))
     .filter(({ score }) => score > 0)
     .toSorted((left, right) => {
