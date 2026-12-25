@@ -17,6 +17,7 @@ import type {
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
   OrchestrationV2RemoteTaskChild,
+  OrchestrationV2Run,
   OrchestrationV2ServerCommand,
   OrchestrationV2StoredEvent,
   OrchestrationV2ThreadProjection,
@@ -126,6 +127,7 @@ interface SendOptions {
   readonly idleCompaction?: OrchestrationV2IdleCompaction;
   readonly nukoBotTurn?: NukoBotTurn; // nuko:
   readonly explicitQueue?: true;
+  readonly outputSchema?: OrchestrationV2Run["outputSchema"];
 }
 
 const dispatchMessage = (
@@ -157,6 +159,7 @@ const dispatchMessage = (
   ...(options.nukoBotTurn === undefined ? {} : { nukoBotTurn: options.nukoBotTurn }), // nuko:
   ...(options.nukoUnawaitedWork === undefined ? {} : { nukoUnawaitedWork: true as const }), // nuko:
   ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
+  ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",
   creationSource: options.creationSource ?? "web",
