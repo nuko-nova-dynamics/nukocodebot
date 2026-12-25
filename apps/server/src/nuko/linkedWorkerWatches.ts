@@ -854,6 +854,13 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         environmentId: linkedReply.environmentId,
         threads,
         forwarding,
+        linkNames: () => links.names.pipe(Effect.orElseSucceed(() => [])),
+        ...(links.generation === undefined
+          ? {}
+          : {
+              linkGeneration: (peerId: EnvironmentId) =>
+                links.generation!(peerId).pipe(Effect.orElseSucceed(Option.none)),
+            }),
         scopeFor: (botThreadId) =>
           threads.getThreadShell(botThreadId).pipe(
             Effect.map((bot) =>
