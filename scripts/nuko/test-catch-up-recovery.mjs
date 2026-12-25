@@ -29,6 +29,10 @@ function zoneWhereItIs(hour) {
   const offset = behind > 12 ? behind - 24 : behind;
   return `Etc/GMT${offset < 0 ? "" : "+"}${offset < -14 ? offset + 24 : offset}`;
 }
+const clockAt = (hour) => ({
+  TZ: zoneWhereItIs(hour),
+  CLOCK_SHIFT_MS: String((5 - new Date().getMinutes()) * 60_000),
+});
 const fakeFnm = (online, calls) => `#!/bin/bash
 echo "$*" >> '${calls}'
 echo "Installing Node v$4 (x64)"
@@ -193,8 +197,7 @@ registerHooks({
   const env = {
     ...process.env,
     HOME: at("home"),
-    TZ: zoneWhereItIs(hour),
-    CLOCK_SHIFT_MS: String((5 - new Date().getMinutes()) * 60_000),
+    ...clockAt(hour),
     PATH: `${at("bin")}:${process.env.PATH}`,
     VITE_PLUS_BIN_DIR: at("bin"),
     NUKO_NODE: process.execPath,
@@ -298,7 +301,7 @@ registerHooks({
     },
     started: () => started,
     fnmCalls: () => NodeFS.readFileSync(fnmCalls, "utf8").trim().split("\n").filter(Boolean),
-    moveClockTo: (at) => (env.TZ = zoneWhereItIs(at)),
+    moveClockTo: (at) => Object.assign(env, clockAt(at)),
     mainNow: () => git(at("origin.git"), "rev-parse", "refs/heads/main"),
     published: () => git(at("origin.git"), "rev-parse", "refs/heads/main") !== mainTip,
     shared: () => git(at("origin.git"), "show", "main:shared.txt"),
