@@ -111,13 +111,15 @@ describe("a Bot's own work, started in a turn that holds only reports of ordered
   );
 
   // Regression for #521
-  it.effect.each(TURNS)("#521 merges when the Bot names the order it belongs to (%j)", (turn) =>
-    Effect.gen(function* () {
-      const checked = yield* ownWorkAfter(
-        { ...turn, secondOrder: SECOND },
-        { [SECOND]: { means: "orders" } },
-      );
-      assert.isTrue(checked.autoMerge);
-    }),
+  it.effect.each(TURNS.flatMap((turn) => [FIRST, SECOND].map((order) => ({ ...turn, order }))))(
+    "#521 merges when the Bot names the order it belongs to (%j)",
+    ({ order, ...turn }) =>
+      Effect.gen(function* () {
+        const checked = yield* ownWorkAfter(
+          { ...turn, secondOrder: SECOND },
+          { [order]: { means: "orders" } },
+        );
+        assert.isTrue(checked.autoMerge);
+      }),
   );
 });

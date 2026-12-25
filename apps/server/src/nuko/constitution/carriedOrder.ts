@@ -108,10 +108,15 @@ const asWeakAsTheWeakest = (
   order: LineageTaskGrant | undefined,
   grants: ReadonlyArray<LineageTaskGrant>,
 ): LineageTaskGrant | undefined => {
-  const since = grants.flatMap(({ wordsSinceMs }) => wordsSinceMs ?? []);
-  return order === undefined || since.length === 0
+  const isAnyByWords = grants.some(({ wordsSinceMs }) => wordsSinceMs !== undefined);
+  return order === undefined || !isAnyByWords
     ? order
-    : { ...order, wordsSinceMs: Math.min(...since) };
+    : {
+        ...order,
+        wordsSinceMs: Math.min(
+          ...grants.map(({ wordsSinceMs, grantedAtMs }) => wordsSinceMs ?? grantedAtMs),
+        ),
+      };
 };
 
 export const orderBehindMessages = Effect.fn("NukoConstitution.orderBehindMessages")(function* (
