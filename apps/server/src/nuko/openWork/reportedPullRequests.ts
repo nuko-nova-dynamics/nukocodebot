@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { nukoIsBot } from "@t3tools/contracts/nuko";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
@@ -144,8 +145,9 @@ export const readReportedPullRequestOrigins = Effect.fnUntraced(function* (
   prKey: string,
 ) {
   if (
-    (yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'nuko_open_work_pull_requests'`).length ===
-    0
+    (yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'nuko_open_work_pull_requests'`.pipe(
+      NodeSqliteClient.readOnly,
+    )).length === 0
   )
     return new Map<string, ReportedPullRequestOrigin>();
   const rows = yield* sql<{
@@ -175,8 +177,9 @@ export const claimReportedPullRequests = Effect.fnUntraced(function* (
 ) {
   // The general PR reactor can start before Nuko's first open-work owner has initialized its store.
   if (
-    (yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'nuko_open_work_pull_requests'`).length ===
-    0
+    (yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'nuko_open_work_pull_requests'`.pipe(
+      NodeSqliteClient.readOnly,
+    )).length === 0
   )
     return new Set<string>();
   const due = yield* sql<{

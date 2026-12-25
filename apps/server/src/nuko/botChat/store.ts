@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   NukoBotDraft,
@@ -597,7 +598,7 @@ export const listOpenSourcedQuestions = (sql: SqlClient.SqlClient) =>
     SELECT * FROM nuko_bot_questions
     WHERE status = 'open' AND source_json IS NOT NULL
     ORDER BY created_at ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /**
  * Stores that `bot` follows another Bot's card about a subject, unless it already waits on one
@@ -747,14 +748,14 @@ export const listChiefReviewQuestions = (sql: SqlClient.SqlClient) =>
     SELECT * FROM nuko_bot_questions
     WHERE status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NOT NULL
     ORDER BY created_at ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** Open cards still not announced that were asked before `before`, such as by a cut-off ask. */
 export const listUnannouncedRows = (sql: SqlClient.SqlClient, before: string) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
     WHERE status = 'open' AND announce_pending = 1 AND created_at < ${before}
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** A `shared` row now follows another card: the one its card gave way to. */
 export const refollowSharedRow = (
@@ -1111,7 +1112,7 @@ export const listUndeliveredQuestions = (sql: SqlClient.SqlClient) =>
     SELECT * FROM nuko_bot_questions
     WHERE status IN ('answered', 'shared') AND delivery IN ('pending', 'sent', 'failed')
     ORDER BY answered_at ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** Cards whose place in the chat is not known yet, and live ones a rewind may have hidden. */
 export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
@@ -1120,7 +1121,7 @@ export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
     WHERE status NOT IN ('shared', 'remote') AND (anchor IS NULL
       OR (anchor = 'timeline' AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed'))))
     ORDER BY created_at ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /**
  * Per Bot, the cards that wait on the owner: open ones, and answers that did not reach the Bot.
@@ -1136,14 +1137,14 @@ export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
     WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL)
       OR (status IN ('answered', 'shared') AND delivery = 'failed')
     GROUP BY bot_thread_id ORDER BY bot_thread_id
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** Every Bot's open proposals, oldest first, for Needs you. */
 export const listOpenProposalsWaiting = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; proposal_id: string; created_at: string }>`
     SELECT bot_thread_id, proposal_id, created_at FROM nuko_instruction_proposals
     WHERE status = 'open' ORDER BY created_at ASC, proposal_id ASC
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /** Per Bot, its newest open card. SQLite takes the bare columns from the row with MAX(). */
 export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
@@ -1220,4 +1221,4 @@ export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
         )
       ORDER BY answered_at DESC LIMIT ${CARD_LIMIT}
     )
-  `;
+  `.pipe(NodeSqliteClient.readOnly);

@@ -1,5 +1,6 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoIsChiefQuestionWake } from "./answerMessage.ts";
@@ -37,4 +38,4 @@ export const listNoticesNoLongerInReview = (sql: SqlClient.SqlClient) =>
         WHERE card.question_id = substr(message.message_id, length('nuko-chief-question:') + 1)
           AND card.status = 'open' AND card.chief_review_bot_id IS NOT NULL
       )
-  `;
+  `.pipe(NodeSqliteClient.readOnly);

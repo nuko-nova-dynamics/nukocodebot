@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isCompactionCommandMessage,
@@ -82,7 +83,9 @@ export const makeWorkerHeldEnds = (sql: SqlClient.SqlClient) => ({
   all: sql<{
     threadId: ThreadId;
     completedAt: string;
-  }>`SELECT thread_id AS threadId, completed_at AS completedAt FROM nuko_worker_held_ends`,
+  }>`SELECT thread_id AS threadId, completed_at AS completedAt FROM nuko_worker_held_ends`.pipe(
+    NodeSqliteClient.readOnly,
+  ),
   remove: (threadId: ThreadId, runId: RunId) =>
     Effect.suspend(() => {
       const live = liveFallbacks.get(sql);
@@ -110,7 +113,7 @@ export const openWorkerDeliveryOwners = (
       AND status <> 'rolled_back'
       AND json_extract(payload_json, '$.delegatedCompletion.disposition') = 'open'
       AND json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 const CompactionPrompt = Schema.Struct({
   text: Schema.String,
