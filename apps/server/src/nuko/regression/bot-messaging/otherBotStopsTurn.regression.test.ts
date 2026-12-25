@@ -55,7 +55,7 @@ const turnEnds = [
 ];
 const anotherBotStops = [stopsBot(other, bot), turnEnds];
 const answered = [
-  Story.turnStarts(bot, /Which hall is free/),
+  Story.turnStarts(bot, /another agent stopped your turn[^]*Which hall is free/),
   answers(bot, "The big one."),
   later,
 ];
@@ -114,11 +114,7 @@ describe("a turn with the owner's message that another Bot stops", () => {
       },
       {
         when: "the agent forces the stop",
-        steps: [
-          ownerStarts(bot, QUESTION),
-          forceStops(bot, NUKO_AGENT_FORCE_STOP_REASON),
-          later,
-        ],
+        steps: [ownerStarts(bot, QUESTION), forceStops(bot, NUKO_AGENT_FORCE_STOP_REASON), later],
       },
       {
         when: "the agent stops the whole thread",
@@ -169,6 +165,20 @@ describe("a turn with the owner's message that another Bot stops", () => {
         Story.turnStarts(bot, /Which hall is free/),
         Story.when(Thread.stop(bot)),
         turnEnds,
+        assertAtRest,
+        assertNotices(0),
+      ),
+    );
+
+    it.effect("2613e49d34 the owner's forced Stop ends a turn that an agent could not stop", () =>
+      story(
+        `the owner forces it, core ${core}`,
+        { core },
+        ownerStarts(bot, QUESTION),
+        stopsBot(other, bot),
+        Story.call(Provider.interruptTurn, { threadId: bot }),
+        forceStops(bot),
+        later,
         assertAtRest,
         assertNotices(0),
       ),

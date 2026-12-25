@@ -32,6 +32,7 @@ import { ownerWords, renderOwnerText } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import {
   NUKO_AGENT_FORCE_STOP_REASON,
+  NUKO_FORCE_STOP_REASON,
   nukoIsOwnersNextMessage,
   nukoIsOwnersOwnStop,
 } from "./ownerRunsNext.ts";
@@ -254,6 +255,7 @@ const senderOf = ({
   nukoAnswerBy: _answerBy,
   nukoOwnWorker: _ownWorker,
   nukoNeedsAnswer: _needsAnswer,
+  nukoCutByAgent: _cutByAgent,
   ...message
 }: Message) => withMessageSenderNote(message, "").trim();
 
@@ -349,20 +351,15 @@ const anotherAgentStopped = (
         const asked = turnItems.flatMap((item) =>
           item.type === "run_interrupt_request" && item.status === "completed" ? [item] : [],
         );
-        const wasForced = turnItems.some(
-          (item) =>
-            item.type === "run_interrupt_result" && item.message === NUKO_AGENT_FORCE_STOP_REASON,
-        );
+        const wasForcedBy = (reason: string) =>
+          turnItems.some((item) => item.type === "run_interrupt_result" && item.message === reason);
+        if (wasForcedBy(NUKO_FORCE_STOP_REASON)) return false;
         return asked.length === 0
-          ? wasForced
+          ? wasForcedBy(NUKO_AGENT_FORCE_STOP_REASON)
           : asked.some((item) => !nukoIsOwnersOwnStop(item) && !nukoIsOwnersNextMessage(item));
       }),
     );
 
-/**
- * The owner's messages the Bot had read, but not answered, when another agent stopped its turn. They
- * count as unread again, so they go back in line like any message the agent never got.
- */
 export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgentsStop")(function* (
   threads: Threads,
   threadId: ThreadId,
@@ -373,23 +370,28 @@ export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgents
   if (!(yield* anotherAgentStopped(threads, threadId, runId))) return [];
   const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {});
   const run = runs.find(({ id }) => id === runId);
-  // A crash before the agent stopped leaves the turn cancelled.
-  const wasStopped = run?.status === "interrupted" || run?.status === "cancelled";
-  if (!wasStopped || runs.some((later) => nukoContinues(later) === runId)) return [];
+  const crashedBeforeItStopped = run?.status === "cancelled";
+  const wasStopped = run?.status === "interrupted" || crashedBeforeItStopped;
+  if (run === undefined || !wasStopped || runs.some((later) => nukoContinues(later) === runId))
+    return [];
   const { ofOwner } = yield* nukoOpenMessages(threads, threadId, runs, run, "the owner's");
   if (ofOwner.length === 0) return [];
-  const itemIds = new Set(
-    ofOwner.map(({ id }) => IdAllocator.derive.userTurnItem({ messageId: id })),
+  const byItem = new Map(
+    ofOwner.map((message) => [
+      IdAllocator.derive.userTurnItem({ messageId: message.id }),
+      { ...message, nukoCutByAgent: true as const },
+    ]),
   );
   const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
     turnItemRunIds: [...new Set(ofOwner.flatMap((message) => message.runId ?? []))],
     turnItemTypes: ["user_message"],
   });
-  return turnItems.flatMap((item) =>
-    item.type === "user_message" && itemIds.has(item.id)
-      ? [{ ...item, inputIntent: "steer" as const, status: "pending" as const, completedAt: null }]
-      : [],
-  );
+  return turnItems.flatMap((item) => {
+    const message = byItem.get(item.id);
+    if (item.type !== "user_message" || message === undefined) return [];
+    const unread = { inputIntent: "steer", status: "pending", completedAt: null } as const;
+    return [{ message, item: { ...item, ...unread } }];
+  });
 });
 
 export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")(function* (

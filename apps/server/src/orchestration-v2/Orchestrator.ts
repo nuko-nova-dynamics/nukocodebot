@@ -5166,13 +5166,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  // nuko: only the owner's own Stop ends what they asked. After an agent's stop it goes back in line.
+  // nuko: marks them unread, so the path below puts them back in line. The owner's Stop still ends them.
   const nukoReopenAfterAnAgentsStop = Effect.fn("Orchestrator.nukoReopenAfterAnAgentsStop")(
     function* (threadId: ThreadId, runId: RunId) {
       const failsWith = Effect.mapError(
         (cause: object) => new OrchestratorProjectionError({ threadId, cause }),
       );
-      const items = yield* nukoUnansweredByAnAgentsStop(
+      const unanswered = yield* nukoUnansweredByAnAgentsStop(
         {
           getThreadShell: (id) => projectionStore.getThreadShell(id).pipe(failsWith),
           getThreadRecords: (id, fields, filter) =>
@@ -5181,20 +5181,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId,
         runId,
       );
-      if (items.length === 0) return [];
+      if (unanswered.length === 0) return [];
       const now = yield* DateTime.now;
       yield* writeSystemEvents(
-        items.map((item) => ({
-          type: "turn-item.updated" as const,
-          threadId,
-          ...(item.runId === null ? {} : { runId: item.runId }),
-          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-          occurredAt: now,
-          payload: { ...item, updatedAt: now },
-        })),
+        unanswered.flatMap(({ item, message }) => {
+          const saved = {
+            threadId,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            occurredAt: now,
+          };
+          return [
+            { ...saved, type: "message.updated" as const, payload: { ...message, updatedAt: now } },
+            { ...saved, type: "turn-item.updated" as const, payload: { ...item, updatedAt: now } },
+          ];
+        }),
       );
-      return [...new Set(items.flatMap((item) => item.runId ?? []))];
+      return [...new Set(unanswered.flatMap(({ item }) => item.runId ?? []))];
     },
+    // Whatever goes wrong here, the messages the agent never read still go back in line.
+    (effect, threadId, runId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not reopen what an agent's stop left unanswered", {
+            threadId,
+            runId,
+            cause,
+          }).pipe(Effect.as<ReadonlyArray<RunId>>([])),
+        ),
+      ),
   );
 
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (

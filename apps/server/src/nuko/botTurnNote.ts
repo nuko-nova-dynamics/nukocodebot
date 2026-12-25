@@ -585,7 +585,8 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     !("nukoNeedsAnswer" in input) &&
     !("nukoOwedTo" in input) &&
     !("nukoAskingRuns" in input) &&
-    !("nukoStoppedWorkOf" in input)
+    !("nukoStoppedWorkOf" in input) &&
+    !("nukoCutByAgent" in input)
   )
     return input;
   const {
@@ -597,6 +598,7 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoOwedTo: _owedTo,
     nukoAskingRuns: _askingRuns,
     nukoStoppedWorkOf: _stoppedWorkOf,
+    nukoCutByAgent: _cutByAgent,
     ...rest
   } = input as T & {
     nukoBotTurn?: unknown;
@@ -607,6 +609,7 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoOwedTo?: unknown;
     nukoAskingRuns?: unknown;
     nukoStoppedWorkOf?: unknown;
+    nukoCutByAgent?: unknown;
   };
   return rest as T;
 }

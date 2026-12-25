@@ -12,6 +12,7 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoOwedTo?: NukoOwedTo | undefined;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
   readonly nukoStoppedWorkOf?: ReadonlyArray<RunId | null> | undefined;
+  readonly nukoCutByAgent?: true | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoBotGroup?: NukoBotGroupMeta;
@@ -22,6 +23,7 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoOwedTo?: NukoOwedTo;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
   readonly nukoStoppedWorkOf?: ReadonlyArray<RunId | null>;
+  readonly nukoCutByAgent?: true;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
   ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
@@ -34,4 +36,5 @@ export const nukoCopyBotTurn = (source: {
   ...(source.nukoStoppedWorkOf === undefined
     ? {}
     : { nukoStoppedWorkOf: source.nukoStoppedWorkOf }),
+  ...(source.nukoCutByAgent === undefined ? {} : { nukoCutByAgent: source.nukoCutByAgent }),
 });
