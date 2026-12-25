@@ -18,12 +18,15 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type { SqlClient } from "effect/sql/SqlClient";
 
 import type { PendingOrchestrationEffectV2 } from "../orchestration-v2/EffectOutbox.ts";
 import type { EventSinkV2Shape } from "../orchestration-v2/EventSink.ts";
 import { delegatedTaskRuns, lostWorkList } from "../orchestration-v2/RestartBackgroundNote.ts";
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 import { ownerGone } from "./autoSettle/launchClaims.ts";
+import { askedOffTheRecord } from "./botChat/heldCards.ts";
+import { nukoTurnRunIds } from "./botChat/sharedTurn.ts";
 
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 
@@ -43,6 +46,7 @@ const noticeEvent = (input: {
   readonly threadId: ThreadId;
   readonly run: Pick<OrchestrationV2Run, "id" | "providerInstanceId" | "providerThreadId">;
   readonly message: string;
+  readonly inBotChat?: boolean;
   readonly now: DateTime.Utc;
 }): OrchestrationV2DomainEvent => ({
   id: input.eventId,
@@ -71,8 +75,14 @@ const noticeEvent = (input: {
     updatedAt: input.now,
     type: "system_notice",
     message: input.message,
+    ...(input.inBotChat === true ? { level: "warning" as const, nukoBotTool: true as const } : {}),
   },
 });
+
+const ownerSees = ({ nukoVisibility }: OrchestrationV2Run) =>
+  nukoVisibility !== undefined && nukoVisibility !== "private";
+const hasSettled = ({ status }: OrchestrationV2Run) =>
+  status === "completed" || status === "waiting";
 
 const parentOf = (thread: OrchestrationV2AppThread) =>
   thread.lineage.relationshipToParent === "subagent" && !isProviderNativeSubagentThread(thread)
@@ -123,6 +133,7 @@ export const nukoLostWorkNotice = (input: {
   readonly reason: string;
   readonly continues: boolean;
   readonly startAgain?: string | undefined;
+  readonly tellsOwner?: boolean;
   readonly now: DateTime.Utc;
 }): {
   readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -165,10 +176,29 @@ export const nukoLostWorkNotice = (input: {
             },
           } satisfies PendingOrchestrationEffectV2,
         ];
+  const ownerSeesItContinue = input.continues && ownerSees(input.run) && !hasSettled(input.run);
+  const tellOwner =
+    input.tellsOwner !== true || !nukoIsBot(input.thread) || ownerSeesItContinue
+      ? []
+      : [
+          {
+            id: `effect:nuko-lost-work:${key}:owner`,
+            commandId: CommandId.make(`command:nuko-lost-work:${key}:owner`),
+            threadId,
+            request: {
+              type: "nuko.lost-work",
+              key: `${key}:owner`,
+              message: input.reason,
+              continues,
+              tellsOwner: { runId: input.run.id, work: input.work },
+            },
+          } satisfies PendingOrchestrationEffectV2,
+        ];
   return {
     events: continues ? [] : [notice],
     effects: [
       ...tellThread,
+      ...tellOwner,
       ...(lostMoreThanLeftovers && parentOf(input.thread) !== null ? [tellParent] : []),
     ],
   };
@@ -283,6 +313,68 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
       threads: [{ threadId }],
     },
     dispatchMode: { type: "queue_after_active" },
+  });
+});
+
+const startedOffTheRecord = Effect.fn("Nuko.lostWorkStartedOffTheRecord")(
+  function* (
+    sql: SqlClient,
+    threads: Pick<Threads, "getThreadRecords">,
+    threadId: ThreadId,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+    run: OrchestrationV2Run,
+  ) {
+    const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+      messageRunIds: nukoTurnRunIds(runs, run),
+      messageRoles: ["user"],
+    });
+    for (const at of [run.startedAt ?? run.requestedAt, run.completedAt ?? (yield* DateTime.now)])
+      if (yield* askedOffTheRecord(sql, threadId, DateTime.formatIso(at), messages)) return true;
+    return false;
+  },
+  Effect.catchCause((cause) =>
+    Effect.logError("Could not read whether stopped work was off the record.", { cause }).pipe(
+      Effect.as(true),
+    ),
+  ),
+);
+
+export const nukoTellOwnerOfLostWork = Effect.fn("Nuko.tellOwnerOfLostWork")(function* (
+  sql: SqlClient,
+  threads: Threads,
+  eventSink: Pick<EventSinkV2Shape, "write">,
+  ids: Ids,
+  threadId: ThreadId,
+  request: { readonly key: string; readonly message: string },
+  lost: { readonly runId: RunId; readonly work: ReadonlyArray<Work> },
+) {
+  const bot = yield* threads.getThreadShell(threadId);
+  if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return;
+  const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {});
+  const run = runs.find(({ id }) => id === lost.runId);
+  if (run === undefined) return;
+  const work = (yield* Effect.forEach(lost.work, (stopped) =>
+    Effect.gen(function* () {
+      const startedIn = runs.find(({ id }) => id === stopped.runId);
+      if (startedIn === undefined || !ownerSees(startedIn)) return [];
+      return (yield* startedOffTheRecord(sql, threads, threadId, runs, startedIn))
+        ? [{ kind: stopped.kind, label: "off the record" }]
+        : [stopped];
+    }),
+  )).flat();
+  if (work.length === 0) return;
+  yield* eventSink.write({
+    events: [
+      noticeEvent({
+        eventId: yield* ids.allocate.event({ threadId }),
+        key: request.key,
+        threadId,
+        run,
+        message: `${request.message}\n${lostWorkList(work)}`,
+        inBotChat: true,
+        now: yield* DateTime.now,
+      }),
+    ],
   });
 });
 

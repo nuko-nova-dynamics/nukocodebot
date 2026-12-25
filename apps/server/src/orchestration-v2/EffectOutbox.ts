@@ -7,6 +7,7 @@ import {
   NodeId,
   NonNegativeInt,
   OrchestrationV2ProviderThread,
+  OrchestrationV2RestartCancelledBackgroundWork,
   ProviderSessionId,
   RunAttemptId,
   ProviderApprovalDecision,
@@ -161,6 +162,13 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     continues: Schema.Boolean,
     /** nuko: the thread itself hears it, and starts its commands again. */
     tellsThread: Schema.optional(Schema.Literal(true)),
+    /** nuko: the owner hears in the Bot's chat which of this work was theirs. */
+    tellsOwner: Schema.optional(
+      Schema.Struct({
+        runId: RunId,
+        work: Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
+      }),
+    ),
   }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
