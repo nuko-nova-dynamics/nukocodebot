@@ -15,6 +15,7 @@ import type { NukoBotChainUpdate } from "@t3tools/contracts/nuko";
 import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -46,6 +47,7 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import { nukoRunLive } from "../../botCallsInFlight.ts";
 import { makeNukoBotChatLine } from "../../botChatLine.ts";
 import { nukoSendToBot } from "../../botMessage.ts";
+import { nukoCompactionCommand } from "../../botCompaction.ts";
 import { nukoCaptureWithThreads } from "../../botTurnNote.ts";
 import { BotWakeBatchWindowMs } from "../../botWakeBatch.ts";
 import { nukoCallerTurn } from "../../callerTurn.ts";
@@ -372,6 +374,29 @@ export const routineStarts = (bot: ThreadId, text: string): ReadonlyArray<Steps>
 export const ownerStarts = (bot: ThreadId, text: string): ReadonlyArray<Steps> => [
   Story.when(Thread.send(bot, text)),
   Story.turnStarts(bot),
+];
+
+export const savesMemoryOf = (bot: ThreadId): ReadonlyArray<Steps> => [
+  Story.perform(
+    "the server saves the Bot's memory before a compaction",
+    Effect.gen(function* () {
+      const { thread, runs, messages } =
+        yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(bot);
+      const latest = runs.at(-1)!;
+      const nowMs = yield* Clock.currentTimeMillis;
+      const { kind, command } = nukoCompactionCommand({
+        thread,
+        runId: latest.id,
+        latestUserMessage: messages.find(({ id }) => id === latest.userMessageId),
+        windowEndMs: nowMs + 115_000,
+        nowMs,
+        alreadyFlushed: false,
+      });
+      assert.strictEqual(kind, "flush");
+      yield* (yield* ThreadManagementService.ThreadManagementService).dispatch(command);
+    }),
+  ),
+  ...Story.turnStarts(bot, /Pre-compaction memory flush/),
 ];
 
 export const backgroundWorkReports = (

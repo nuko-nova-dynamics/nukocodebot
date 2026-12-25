@@ -959,6 +959,8 @@ export interface ProjectionStoreV2Shape {
   readonly listGroupedWorkerIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
+  /** nuko: Threads with a run that is preparing, starting or running. */
+  readonly listWorkingThreadIds: () => Effect.Effect<ReadonlySet<ThreadId>, ProjectionStoreV2Error>;
   /** Live, unarchived Bots: threads with a Bot config. Scans thread rows; only Bots use it. */
   readonly listBots: () => Effect.Effect<
     ReadonlyArray<{ readonly threadId: ThreadId; readonly title: string }>,
@@ -10428,9 +10430,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       sql<{ readonly threadId: string }>`SELECT thread_id AS "threadId"
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL
+          AND json_valid(payload_json) -- nuko: selects nuko_projection_threads_group_idx
           AND json_extract(payload_json, '$.groupedUnderThreadId') = ${threadId}`.pipe(
         Effect.map((rows) => rows.map((row) => ThreadId.make(row.threadId))),
         Effect.mapError(controlReadError(threadId)),
+      ),
+    );
+    // nuko: SQLite uses the runs_recovery_idx index only when the first list matches its own exactly.
+    const listWorkingThreadIds: ProjectionStoreV2Shape["listWorkingThreadIds"] = Effect.fn(
+      "ProjectionStore.listWorkingThreadIds",
+    )(() =>
+      sql<{ readonly threadId: string }>`SELECT DISTINCT thread_id AS "threadId"
+        FROM orchestration_v2_projection_runs
+        WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          AND status IN ('preparing', 'starting', 'running')`.pipe(
+        Effect.map((rows) => new Set(rows.map((row) => ThreadId.make(row.threadId)))),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       ),
     );
     // nuko: No stand-ins take a place in this machine’s bot roster.
@@ -15570,6 +15585,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getTranscriptByteFloor: readOnReader(getTranscriptByteFloor),
       getSubagentCount: readOnReader(getSubagentCount),
       listGroupedWorkerIds: readOnReader(listGroupedWorkerIds),
+      listWorkingThreadIds: readOnReader(listWorkingThreadIds), // nuko:
       listBots: readOnReader(listBots),
       listApprovalQuestions: readOnReader(listApprovalQuestions), // nuko:
       // Read on the writer connection so a reminder inserted right before the lock is always visible.
