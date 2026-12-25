@@ -23,6 +23,7 @@ import {
   ownerJoins,
   ownerStarts,
   routineStarts,
+  savesMemoryOf,
 } from "./ownerChat.testkit.ts";
 
 const guide = Thread.ref("bot-guide");
@@ -135,6 +136,47 @@ const listsFinding = (text: string) =>
   );
 const ends = Story.emit(Provider.turnCompleted(guide));
 const later = Story.advance("1 second");
+
+// Regression for #496
+it.effect.each([
+  { ends: "a labelled FLUSHED", saved: writes("final_answer", "saved", "FLUSHED") },
+  { ends: "a bare FLUSHED", saved: Story.emit(Provider.assistantMessage(guide, "FLUSHED")) },
+])("#496 a result that joins a memory save never alerts with $ends", ({ ends: name, saved }) => {
+  const printer = Thread.ref("guest-list-printer");
+  const resultJoins = [
+    createsBots(guide),
+    ownerStarts(guide, "Print the guest list"),
+    Story.when(Thread.delegate(guide, "Print it", { as: printer, completionWake: "always" })),
+    Story.turnStarts(printer),
+    answers(guide, "It is printing."),
+    assertPhoneAlerts(guide, ["It is printing."]),
+    savesMemoryOf(guide),
+    answers(printer, "LIST_PRINTED"),
+    Story.call(Provider.steerTurn, { threadId: guide, text: /LIST_PRINTED/ }),
+    Story.succeed(Provider.steerTurn),
+    Story.emit(Provider.steerUpdated(guide, { status: "completed" })),
+    writes("commentary", "saving", "Saving what I know."),
+    marksWorkReported,
+  ];
+  return Effect.gen(function* () {
+    yield* story(
+      `memory-save-${name.replaceAll(" ", "-")}`,
+      resultJoins,
+      saved,
+      ends,
+      assertPhoneAlerts(guide, []),
+    );
+    yield* story(
+      `memory-save-answer-${name.replaceAll(" ", "-")}`,
+      resultJoins,
+      writes("final_answer", "answer", "The list is printed."),
+      saved,
+      ends,
+      assertPhoneAlerts(guide, ["The list is printed."]),
+      assertPreview(guide, "The list is printed."),
+    );
+  });
+});
 
 // Regression for fe2699fd0b
 it.effect.each([

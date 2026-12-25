@@ -1,4 +1,4 @@
-import { nukoIsBot } from "@t3tools/contracts";
+import { isBotTextWithoutContent, nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   nukoBotMessagePreview,
@@ -88,7 +88,7 @@ export const makeNukoBotProgress = (
     if (event.type === "message.updated") {
       const message = event.payload;
       if (message.role !== "assistant" || message.streaming || message.runId === null) return;
-      if (quotesHoldSecretValue(message.text)) return;
+      if (isBotTextWithoutContent(message.text) || quotesHoldSecretValue(message.text)) return;
       const text = nukoProgressLine(message.text);
       if (text === null) return;
       yield* writeProgress({

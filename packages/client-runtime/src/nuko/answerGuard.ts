@@ -86,14 +86,14 @@ export function whenGuardEnds(open: () => void): void {
 export function tapRequest(request: string): boolean {
   if (sending.has(request)) return false;
   if (!requestSleeps(request)) return true;
-  if (!waking.has(request))
-    waking.set(
-      request,
-      setTimeout(() => {
-        waking.delete(request);
-        if (awake !== null) change(new Set([...awake, request]));
-      }, ANSWER_WAKE_MS),
-    );
+  clearTimeout(waking.get(request));
+  waking.set(
+    request,
+    setTimeout(() => {
+      waking.delete(request);
+      if (awake !== null) change(new Set([...awake, request]));
+    }, ANSWER_WAKE_MS),
+  );
   return false;
 }
 

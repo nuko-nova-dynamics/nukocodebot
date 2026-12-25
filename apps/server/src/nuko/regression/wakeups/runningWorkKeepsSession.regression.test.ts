@@ -313,3 +313,53 @@ it.effect("#329 a server stop tells each thread once, also after another restart
     }),
   ),
 );
+
+// Regression for 38f926eafc
+it.effect.each(["idling", "auto-settle", "a person settling"] as const)(
+  "38f926eafc a command that just ended is not told as stopped when the session closes: by %s",
+  (closedBy) =>
+    withDatabase((dbPath) =>
+      withWorkServer({ dbPath, restarted: false }, (server) =>
+        Effect.gen(function* () {
+          const { workerId, isOpen } = yield* workerLeavesRunning(server, ["sleep 300"]);
+          yield* server.endBeforeItIsReported(workerId);
+          assert.deepStrictEqual(yield* server.listed(workerId), ["sleep 300"]);
+
+          if (closedBy === "idling") yield* server.idleUntilClosed(workerId);
+          else if (closedBy === "auto-settle")
+            assert.strictEqual(yield* server.autoSettle(workerId), "settled");
+          else
+            yield* server.dispatch({
+              type: "thread.settle",
+              commandId: server.commandId(),
+              threadId: workerId,
+            });
+          yield* server.drain;
+
+          assert.isFalse(yield* isOpen);
+          assert.deepStrictEqual(yield* server.listed(workerId), []);
+          for (const threadId of [workerId, leadId])
+            assert.deepStrictEqual(yield* server.told(threadId), [], threadId);
+        }),
+      ),
+    ),
+);
+
+// Regression for 38f926eafc
+it.effect("38f926eafc a force stop still tells of a command that ended because it was killed", () =>
+  withDatabase((dbPath) =>
+    withWorkServer({ dbPath, restarted: false }, (server) =>
+      Effect.gen(function* () {
+        const { workerId, isOpen } = yield* workerLeavesRunning(server, ["count votes"]);
+        yield* server.endBeforeItIsReported(workerId);
+        yield* server.releaseAsForceStopDoes(workerId);
+        assert.isFalse(yield* isOpen);
+        for (const threadId of [workerId, leadId]) {
+          const told = yield* server.told(threadId);
+          assert.strictEqual(told.length, 1, threadId);
+          assert.include(told[0], "count votes");
+        }
+      }),
+    ),
+  ),
+);

@@ -2,6 +2,7 @@ import {
   isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
+  isBotTextWithoutContent,
   botReplyNotificationOwner,
   type NukoShows,
   type OrchestrationV2TurnItem,
@@ -92,9 +93,6 @@ export const nukoIsOwnersInput = (item: OrchestrationV2TurnItem): boolean =>
 export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
   const items = nukoByOrdinal(turn.items);
   const { opening } = turn;
-  const labelled = items.some(
-    (item) => item.type === "assistant_message" && item.phase !== undefined,
-  );
   const opensAt =
     opening.kind === "item" ? items.findIndex((item) => item.id === opening.itemId) : -1;
   const decided = new Map<TurnItemId, NukoShows>();
@@ -107,6 +105,8 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
   let onlyFinalAnswer = opening.kind !== "start" && opening.kind !== "setup";
   let asker: Asker = "nobody";
   let settled: Text | undefined;
+  let newest: Text | undefined;
+  let thenSaved: Text | undefined;
   let final: Text | undefined;
   let last: Text | undefined;
   let lastAnswer: Text | undefined;
@@ -125,11 +125,14 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
   };
   const answerSoFar = () => final ?? settled;
   const showSettled = () => {
-    if (open) {
+    if (asker === "bot" && (!open || onlyFinalAnswer)) {
+      if (open && final !== settled) show(final);
+      decide(open ? settled : answerSoFar(), "bot");
+    } else if (open) {
       show(final);
       show(settled);
       if (latest !== undefined && latest.fuller.length > 0) show(latest.text);
-    } else if (asker === "bot") decide(answerSoFar(), "bot");
+    }
   };
 
   for (const [index, item] of items.entries()) {
@@ -152,10 +155,15 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
         onlyFinalAnswer = false;
         asker = "owner";
         if (nukoIsFromOwner(item, isBotChatMessage)) sent.clear();
-      } else if (asker !== "owner")
+      } else if (asker !== "owner") {
         asker = !isFromBot(item) ? "nobody" : opening.kind === "start" ? "owner" : "bot";
+        if (asker === "owner") {
+          latest = undefined;
+          noted = false;
+        }
+      }
       if (fromOwner || !open) final = undefined;
-      settled = undefined;
+      settled = newest = thenSaved = undefined;
       wrote = true;
       continue;
     }
@@ -165,35 +173,42 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
         const message = sentBy(item);
         if (message !== undefined) sent.add(message);
         settled = undefined;
-        if (nukoIsBookkeeping(item)) noted = true;
-        else latest = undefined;
+        if (nukoIsBookkeeping(item)) {
+          noted = true;
+          thenSaved = newest;
+        } else latest = newest = thenSaved = undefined;
         if (sent.size > 0 && last?.phase === "commentary") last = lastAnswer;
       }
       continue;
     }
-    if (item.text.trim() === "" || !isFinished(item) || sent.has(item.text.trim())) continue;
+    newest = thenSaved = undefined;
+    if (isBotTextWithoutContent(item.text)) continue;
+    if (!isFinished(item) || sent.has(item.text.trim())) continue;
     if (opensAt !== -1 && index < opensAt) above.push(item);
     const isAnswer = item.phase === undefined || item.phase === "final_answer";
     settled = isAnswer ? item : undefined;
+    newest = item;
     if (final !== undefined && item.phase !== "final_answer") continue;
     if (item.phase === "final_answer") final = item;
     const before = noted ? latest : undefined;
     latest = {
       text: item,
       fuller:
-        asker !== "nobody" && before !== undefined && before.text.text.length > item.text.length
+        !onlyFinalAnswer &&
+        asker !== "nobody" &&
+        before !== undefined &&
+        before.text.text.length > item.text.length
           ? [...before.fuller, before.text]
           : [],
       wroteSince: wrote,
     };
     noted = wrote = false;
     last = item;
-    if (isAnswer) lastAnswer = item;
   }
 
   if (turn.end === "running") return { decided, closing: undefined };
-  const finished = answerSoFar() ?? (labelled ? lastAnswer : undefined);
-  const answer = onlyFinalAnswer ? (finished ?? latest?.text) : last;
+  const finished = answerSoFar() ?? (asker === "bot" ? undefined : thenSaved);
+  const answer = onlyFinalAnswer ? finished : last;
   if (!open) {
     if (asker === "bot") decide(finished, "bot");
     return { decided, closing: undefined };

@@ -3,6 +3,7 @@ import {
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
+  isBotTextWithoutContent,
   nukoBotMessagePlainText,
   nukoBotMessagePreview,
   type NukoShows,
@@ -99,7 +100,7 @@ export function nukoShownText(input: {
   readonly sent: ReadonlyArray<ShownText>;
 }): string | undefined {
   const reply = input.chatTurn
-    ? input.replies.findLast((message) => message.text.trim() !== "")
+    ? input.replies.findLast((message) => !isBotTextWithoutContent(message.text))
     : undefined;
   const sent = input.sent.reduce<ShownText | undefined>(
     (latest, next) => (latest === undefined || next.at >= latest.at ? next : latest),
@@ -334,7 +335,10 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       messageRoles: ["assistant"],
     });
     return messages
-      .filter((message) => (shows || items.some(nukoIsOwnersInput)) && message.text.trim() !== "")
+      .filter(
+        (message) =>
+          (shows || items.some(nukoIsOwnersInput)) && !isBotTextWithoutContent(message.text),
+      )
       .map(({ id, text, createdAt }) => ({ id, text, at: DateTime.toEpochMillis(createdAt) }))
       .toSorted((left, right) => left.at - right.at)
       .slice(-1);
@@ -350,7 +354,7 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       }).decided;
   let answer: string | undefined;
   return items.flatMap((item): ReadonlyArray<ShownText> => {
-    if (nukoIsOwnersInput(item)) answer = undefined;
+    if (item.type === "user_message" || nukoIsOwnersInput(item)) answer = undefined;
     if (item.type !== "assistant_message") return [];
     const value = item.nukoShows ?? decided.get(item.id);
     if (value === "answer") answer = item.text;
