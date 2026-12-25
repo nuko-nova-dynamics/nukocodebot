@@ -37,7 +37,6 @@ import {
   type CardRow,
   decodeMerged,
   ensureOrderWorkers,
-  fileOlderWorkers,
   openOrders,
   orderOfTurn,
   rowsOfOrders,
@@ -225,11 +224,11 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
     botThreadId: ThreadId,
     activeRunId: RunId | null,
     before: ReadonlyArray<NukoJob>,
+    open: ReadonlyArray<string>,
     now: number,
   ) {
     const known = new Map(before.map((job) => [job.id, job]));
-    yield* fileOlderWorkers(sql, projections, botThreadId);
-    const orders = new Set([...known.keys(), ...(yield* openOrders(sql, botThreadId))]);
+    const orders = new Set([...known.keys(), ...open]);
     if (orders.size === 0) return [];
     const inTurn = yield* orderNow(botThreadId, activeRunId);
     const all = yield* rowsOfOrders(sql, botThreadId, [...orders]);
@@ -300,10 +299,16 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
       WHERE bot_thread_id = ${botThreadId}
     `;
     const isOn = yield* deps.isOn;
-    if (!isOn && saved === undefined) return;
+    const open = isOn ? yield* openOrders(sql, botThreadId) : [];
+    const emptyText = isOn ? "No open work right now." : "The status card is switched off.";
+    const showsNothing =
+      saved === undefined || (saved.jobs_json === "[]" && saved.text === emptyText);
+    if (showsNothing && open.length === 0) return;
     const before = saved === undefined ? [] : yield* decodeJobs(saved.jobs_json);
     const bot = yield* projections.getThreadShell(botThreadId);
-    const jobs = isOn ? yield* jobsNow(botThreadId, bot?.activeRunId ?? null, before, now) : [];
+    const jobs = isOn
+      ? yield* jobsNow(botThreadId, bot?.activeRunId ?? null, before, open, now)
+      : [];
     if (saved === undefined && jobs.length === 0) return;
     const lineAt = bot?.botConfig?.chatLine?.at;
     const moves =
@@ -313,9 +318,7 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
       Date.parse(lineAt) > Date.parse(saved.anchored_at);
     const jobsJson = yield* encodeJobs(jobs);
     const status = shownStatus(jobs);
-    const text =
-      nukoJobStatusText(status, bot?.title ?? "the Bot") ||
-      (isOn ? "No open work right now." : "The status card is switched off.");
+    const text = nukoJobStatusText(status, bot?.title ?? "the Bot") || emptyText;
     if (saved !== undefined && !moves && saved.jobs_json === jobsJson && saved.text === text)
       return;
 

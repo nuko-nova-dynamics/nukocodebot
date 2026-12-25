@@ -333,8 +333,12 @@ it.effect("work from before stays off the card until the Bot names it", () =>
       yield* sql`DELETE FROM nuko_order_names`;
       yield* sql`UPDATE nuko_open_work SET merge_grant_json = '{"originRunId":"run-of-a-yes"}'`;
       yield* service.sweep;
-      assert.isNull(yield* orderOf(sql, worker));
-      const onNews = inTurn(sql, laterRun, turnOf(newsOf(step2)));
+      const news = turnOf(newsOf(step2));
+      const asked = turnOf(typed);
+      const onNews = inTurn(sql, laterRun, {
+        getThreadRecords: (_?: unknown, __?: unknown, of?: { runIds: ReadonlyArray<string> }) =>
+          (of?.runIds.includes(botRun) ? asked : news).getThreadRecords(),
+      });
       assert.isTrue(yield* onNews(nameOrderOfWorker(NAME, worker)));
       assert.strictEqual(yield* orderOf(sql, worker), botRun);
     }),

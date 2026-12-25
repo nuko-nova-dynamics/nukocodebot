@@ -10,6 +10,7 @@ import {
   ensureOrderWorkers,
   filedWorker,
   fileLaunched,
+  fileOlderWorkers,
   fileWorker,
   mayBeANewOrder,
   newOrder,
@@ -132,6 +133,7 @@ export const nameOrderOfWorker = Effect.fn("Nuko.nameOrderOfWorker")(function* (
   const name = usableOrderName(asked);
   if (turn === undefined || name === undefined) return false;
   const { sql, threads, botThreadId, runId } = turn;
+  yield* fileOlderWorkers(sql, threads, botThreadId);
   const [place] = yield* sql<{
     readonly environment_id: string;
     readonly order_id: string | null;
