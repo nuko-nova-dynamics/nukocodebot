@@ -89,6 +89,22 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("a new assignment brings its own origin; a follow-up keeps the one there", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureOpenWorkTable(sql);
+    const store = makeOpenWorkStore(sql);
+    const cameFrom = Effect.map(store.byKey("bot", "", "worker"), (row) => row!.came_from_json);
+    yield* store.open({ ...launch("run-1", 0), cameFromJson: "first" }, "assignment");
+    yield* store.open({ ...launch("run-2", 1), cameFromJson: "other" }, "followUp");
+    assert.strictEqual(yield* cameFrom, "first");
+    yield* store.open({ ...launch("run-3", 2), cameFromJson: "second" }, "assignment");
+    assert.strictEqual(yield* cameFrom, "second");
+    yield* store.open(launch("run-4", 3), "assignment");
+    assert.isNull(yield* cameFrom);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a follow-up keeps who asked for the work; only a new assignment resets it", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

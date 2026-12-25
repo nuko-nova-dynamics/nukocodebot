@@ -4656,7 +4656,7 @@ Check the login screen.
 {
   "name": "t3_bot_merge_check",
   "title": "Check a pull request before merging",
-  "description": "Before a worker's pull request merges: whether Alex's standing approval covers it. It may merge without him only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, money or giving, DNS, database schema or production config. In work Alex asked for, those merge too, except what ownerOnlyEffects names, key files, CI workflows, Nuko's safety files, .github/nuko-merge.json and a convex/schema.ts change that does more than add. Test files and TLA+ models never count as auth or money. Work Alex did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while his bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask Alex about it. Otherwise it waits for Alex's Yes / No.",
+  "description": "Before a worker's pull request merges: whether Alex's standing approval covers it. It may merge without him only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, money or giving, DNS, database schema or production config. In work Alex asked for, those merge too, except what ownerOnlyEffects names, key files, CI workflows, Nuko's safety files, .github/nuko-merge.json and a convex/schema.ts change that does more than add. Test files and TLA+ models never count as auth or money. Work Alex did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while his bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask Alex about it. Otherwise it waits for Alex's Yes / No. ownerSaid lists what Alex wrote since the job: answer for each in ownerMeant.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -4802,6 +4802,44 @@ Check the login screen.
         "maxItems": 7,
         "description": "What merging or releasing it does that only Alex decides, or [\"none\"]. Needed for all work Alex asked for. Go by the worker's report, and read the diff only when the report leaves it open. A destructive database change deletes data. Code that handles payments, or a sign-in change that leaves who has access as it is, is none of these."
       },
+      "ownerMeant": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "messageId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "means": {
+              "type": "string",
+              "enum": [
+                "holds",
+                "allows",
+                "otherJob",
+                "unclear",
+                "nothing"
+              ]
+            },
+            "job": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "seemsAbout": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "messageId",
+            "means"
+          ]
+        },
+        "description": "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), otherJob (it is about another job: give that worker's threadId or pull request URL as job), unclear (it asks to wait, and you cannot tell for which job: say in seemsAbout, in a few words, what it seems to be about; it holds until Alex answers) or nothing (not about merging). A yes on a card ends a wait only for the pull requests the card names. Unsure in any other way: holds."
+      },
       "bugFix": {
         "type": "object",
         "properties": {
@@ -4869,6 +4907,26 @@ Check the login screen.
         "type": "array"
       },
       "toFix": {
+        "anyOf": [
+          {
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "ownerSaid": {
+        "anyOf": [
+          {
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "setAside": {
         "anyOf": [
           {
             "type": "array"
