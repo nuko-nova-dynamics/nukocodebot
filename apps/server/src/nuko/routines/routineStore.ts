@@ -1015,9 +1015,7 @@ export const settleOccurrence = (
         result.dream === true ? `${DREAM_WAKE_ID_PREFIX}${occurrence.occurrenceId}` : null;
       const explicitWakeId =
         dreamWakeId ??
-        (listOnly
-          ? `${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}`
-          : null);
+        (listOnly ? `${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}` : null);
       const replacedWakeId =
         dreamWakeId !== null
           ? `${dreamWakeId}:${result.runOrdinal}`
