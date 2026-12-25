@@ -61,6 +61,8 @@ const showByCardOnly = (
   return showing.length > 0 && showing.every((source) => source.byCardOnly);
 };
 
+const LATEST_RUNS = 100;
+
 const ENDED: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "completed",
   "failed",
@@ -311,6 +313,23 @@ export const makeNukoRunVisibility = (
       } satisfies Held;
     });
 
+    const waitedIn = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      message: OrchestrationV2ConversationMessage,
+    ) {
+      if (message.notification === undefined || message.delegatedCompletion !== undefined)
+        return undefined;
+      const { runs: latest } = yield* projections.getThreadRecords(threadId, ["runs"], {
+        latestRunLimit: LATEST_RUNS,
+      });
+      return latest.findLast(
+        ({ userMessageId, startedAt, backgroundContinuationOfRunId }) =>
+          userMessageId === message.id &&
+          startedAt === null &&
+          backgroundContinuationOfRunId !== undefined,
+      );
+    });
+
     const decide = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
       const { threadId, userMessageId } = run;
       const starter =
@@ -325,20 +344,22 @@ export const makeNukoRunVisibility = (
         (onlyReportsStoppedWork ? undefined : run.restartContinuationOfRunId) ??
         run.usageLimitContinuationOfRunId ??
         run.manualContinuationOfRunId;
+      const waited =
+        starter === undefined || run.backgroundContinuationOfRunId !== undefined
+          ? undefined
+          : yield* waitedIn(threadId, starter);
+      const mixedOrigin = [run, waited].some((from) => from?.nukoMixedOriginWake === true);
       const sources = [
         ...(resumed === undefined ? [] : yield* storedOn(threadId, resumed)),
-        ...(starter === undefined ? [] : [yield* broughtBy(threadId, starter, run)]),
+        ...(starter === undefined ? [] : [yield* broughtBy(threadId, starter, waited ?? run)]),
       ];
       const visibility = highest(sources.map((source) => source.visibility));
       return {
-        visibility:
-          visibility === "owner" && run.nukoMixedOriginWake === true
-            ? "owner_final_only"
-            : visibility,
+        visibility: visibility === "owner" && mixedOrigin ? "owner_final_only" : visibility,
         ownerWaits: sources.some((source) => source.ownerWaits),
         byCardOnly: showByCardOnly(sources),
         askingRuns: sources.flatMap((source) => source.askingRuns),
-        mixedWork: run.nukoMixedOriginWake === true || sources.some((source) => source.mixedWork),
+        mixedWork: mixedOrigin || sources.some((source) => source.mixedWork),
         ownerSeesFinalOnly: sources.some((source) => source.ownerSeesFinalOnly),
       } satisfies Held;
     });
@@ -440,7 +461,14 @@ export const makeNukoRunVisibility = (
           return undefined;
         if (message.id.startsWith(NUKO_CARD_ANSWERED_PREFIX)) return undefined;
         if (nukoAnswersThisTurn(threadId, message, yield* turnOf(threadId, run))) return undefined;
-        brought = yield* broughtBy(threadId, message, undefined, run.nukoAskingRuns);
+        const waited = yield* waitedIn(threadId, message);
+        brought = yield* broughtBy(threadId, message, waited, run.nukoAskingRuns);
+        if (waited !== undefined && brought.visibility === "owner")
+          brought = {
+            ...brought,
+            visibility: "owner_final_only",
+            mixedWork: brought.mixedWork || waited.nukoMixedOriginWake === true,
+          };
       }
       const askingRuns = nukoUniqueAskingRuns([
         ...(run.nukoAskingRuns ?? []),

@@ -486,17 +486,22 @@ export const workflowEnds = (bot: ThreadId, launchedBy: string, name: string): S
     ),
   );
 
+const searchNeedsProjects = Effect.flatMap(
+  SqlClient.SqlClient,
+  (sql) => sql`
+    INSERT OR IGNORE INTO projection_projects
+      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+    SELECT project_id, project_id, '/unused', '[]', created_at, created_at
+    FROM orchestration_v2_projection_threads
+  `,
+);
+
 const placesOf = Effect.fn("OwnerChat.placesOf")(function* (bot: ThreadId, reply: string) {
   const { projection, run } = yield* runOfReply(bot, reply);
   const starter = projection.messages.find((message) => message.id === run.userMessageId);
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`
-    INSERT OR IGNORE INTO projection_projects
-      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
-    SELECT project_id, project_id, '/unused', '[]', created_at, created_at
-    FROM orchestration_v2_projection_threads
-  `;
+  yield* searchNeedsProjects;
   const messaged = yield* nukoMessaged(store, bot, run.id, starter);
   let preview: string | null = null;
   yield* makeNukoBotChatLine(
@@ -560,9 +565,10 @@ export const assertStaysPrivate = (bot: ThreadId, reply: string): Steps =>
 export const assertSearchMisses = (bot: ThreadId, text: string): Steps =>
   Story.perform(
     `search does not find "${text}"`,
-    Effect.flatMap(ProjectionStore.ProjectionStoreV2, (store) =>
-      store.searchThread({ threadId: bot, query: text }),
-    ).pipe(Effect.map(({ totalMatches }) => assert.strictEqual(totalMatches, 0))),
+    Effect.andThen(searchNeedsProjects, ProjectionStore.ProjectionStoreV2).pipe(
+      Effect.flatMap((store) => store.searchThread({ threadId: bot, query: text })),
+      Effect.map(({ totalMatches }) => assert.strictEqual(totalMatches, 0)),
+    ),
   );
 
 export const savedBeforeTheUpdate = (bot: ThreadId): Steps =>
