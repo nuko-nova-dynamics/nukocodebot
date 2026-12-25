@@ -93,7 +93,11 @@ function spawnCommand(
 
 const instaboxEnv = () => ({ ...process.env, INSTABOX_NO_UPDATE_CHECK: "1" });
 const instabox = (args: readonly string[], timeoutMs = 15 * 60_000, input?: string) =>
-  spawnCommand("instabox", args, { env: instaboxEnv(), timeoutMs, input });
+  spawnCommand(process.env.NUKO_TEST_SHARDS_CLI || "instabox", args, {
+    env: instaboxEnv(),
+    timeoutMs,
+    input,
+  });
 /**
  * An idempotent call (a small exec or file copy). Under load instabox can hold calls past their
  * limit, so each try gets five minutes and a failed one is tried twice more.
@@ -319,7 +323,7 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
 const credentialCheck = `set -uo pipefail
 cd /data/home
 found=$(ls -d .git-credentials .netrc .npmrc .yarnrc.yml .config/gh/hosts.yml .docker/config.json \\
-  .config/instabox .ssh/id_* .aws .config/gcloud 2>/dev/null)
+  .config/instabox/credentials.json .ssh/id_* .aws .config/gcloud 2>/dev/null)
 tokens=$(grep -rIlE --exclude-dir=nuko --exclude-dir=ms-playwright --exclude-dir=pnpm \\
   --exclude-dir=vite-plus --exclude-dir=node_modules \\
   '(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|ibk_[A-Za-z0-9]{16,}|sk-(ant-)?[A-Za-z0-9_-]{20,}|xox[bpa]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})' \\
@@ -560,8 +564,18 @@ async function sweepRun(runId: string, log: Log) {
   return refused.reduce((sum: number, one) => sum + one, 0);
 }
 
-/** Deletes boxes left by earlier runs from this host whose process is gone. */
+/** Deletes boxes left by earlier runs from this host whose process is gone, and old seed copies. */
 async function sweepDead(log: Log) {
+  const listed = await instabox(["snapshot", "ls", "--json"], 60_000);
+  const copies =
+    listed.code === 0
+      ? (JSON.parse(listed.stdout) as Array<{ name: string; createdAt: string }>)
+      : [];
+  for (const { name, createdAt } of copies)
+    if (/^n(?:ra|ts)-.*-seed-copy$/.test(name) && Date.now() - Date.parse(createdAt) > 86_400_000) {
+      log(`deleting snapshot ${name} left by an interrupted run`);
+      await instabox(["snapshot", "rm", "--yes", name], 120_000);
+    }
   const boxes = await listTagged(
     "nuko-test-shards=1",
     `nuko-test-host=${NodeOS.hostname().toLowerCase()}`,

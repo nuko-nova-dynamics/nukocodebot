@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { failures } from "./remote-verify.ts";
 import {
@@ -18,6 +18,7 @@ import {
   mergeReports,
   planShards,
   snapshotKey,
+  sweepDead,
   timedOutFiles,
   withRetry,
   type Report,
@@ -390,11 +391,21 @@ describe("shard-tests", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-copy-"));
     const log = NodePath.join(dir, "calls.log");
     NodeFS.writeFileSync(
-      NodePath.join(dir, "instabox"),
+      NodePath.join(dir, "second-account"),
       `#!/usr/bin/env node
 const args = process.argv.slice(2);
 const flag = (name) => args[args.indexOf(name) + 1];
-const name = flag("--name");
+if (args[0] === "snapshot" && args[1] === "ls") {
+  const day = 86_400_000;
+  const copy = (name, age) => ({ name, createdAt: new Date(Date.now() - age * day).toISOString() });
+  process.stdout.write(JSON.stringify([copy("nra-old-seed-copy", 2), copy("nra-new-seed-copy", 0.1), copy("nuko-test-base-x", 9)]));
+  process.exit(0);
+}
+if (args[0] === "ls") {
+  process.stdout.write("[]");
+  process.exit(0);
+}
+const name = args[1] === "rm" ? "rm " + args.at(-1) : flag("--name");
 const from = args.includes("--snapshot") ? " from " + flag("--snapshot") : "";
 const org = args.includes("--org") ? " in " + flag("--org") : "";
 const failFast = args.includes("--fail-fast") ? " fail-fast" : "";
@@ -407,12 +418,11 @@ process.stdout.write(JSON.stringify({ id: name + "-id", name }));
 `,
       { mode: 0o755 },
     );
-    const path = process.env.PATH;
-    process.env.PATH = `${dir}${NodePath.delimiter}${path ?? ""}`;
+    vi.stubEnv("NUKO_TEST_SHARDS_CLI", NodePath.join(dir, "second-account"));
     try {
       await body(() => NodeFS.readFileSync(log, "utf8").trim().split("\n").sort());
     } finally {
-      process.env.PATH = path;
+      vi.unstubAllEnvs();
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   };
@@ -457,6 +467,13 @@ process.stdout.write(JSON.stringify({ id: name + "-id", name }));
       const made = await copy(new Boxes("run", (line) => lines.push(line)), 3);
       expect(made.map((box) => box.name)).toEqual(["run-1", "run-3"]);
       expect(lines.join("\n")).toContain("no_capacity");
+    });
+  });
+
+  it("deletes only the old seed copies a stopped run left", async () => {
+    await withFakeInstabox([], async (calls) => {
+      await sweepDead(() => {});
+      expect(calls()).toEqual(["snapshot rm nra-old-seed-copy"]);
     });
   });
 
