@@ -96,6 +96,19 @@ const reports = (child: ThreadId, to: ThreadId, result: string): ReadonlyArray<S
   Story.turnStarts(to, new RegExp(result)),
 ];
 
+const joinsAnOrdinaryTurn = (child: ThreadId, bot: ThreadId): ReadonlyArray<Steps> => [
+  Story.advance("61 minutes"),
+  Story.when(Thread.send(bot, "Who is coming on Friday?")),
+  Story.call(Provider.startTurn, { threadId: bot, text: /Friday/ }),
+  ...answers(child, "DISK_READ"),
+  Story.advance("2 seconds"),
+  Story.succeed(Provider.startTurn),
+  Story.emit(Provider.turnRunning(bot)),
+  Story.advance("1 second"),
+  Story.call(Provider.steerTurn, { threadId: bot, text: /DISK_READ/ }),
+  Story.succeed(Provider.steerTurn),
+];
+
 const outcomeOf = Effect.fnUntraced(function* (
   bot: ThreadId,
   name: string,
@@ -222,6 +235,44 @@ describe("work the owner asked for off the record and the Bot delegated", () => 
         ...reports(child, bot, "DISK_READ"),
       );
       assert.deepEqual(outcome, { sent: EVERY_WAY, inChat: [FINDING], found: 1 });
+    }),
+  );
+
+  // Regression for #475
+  it.effect(
+    "#475 stays private when it joins an ordinary turn of the owner, whose answer shows",
+    () =>
+      Effect.gen(function* () {
+        const bot = Thread.ref("bot-private-joins");
+        const child = Thread.ref("joins-child");
+        const outcome = yield* outcomeOf(
+          bot,
+          "delegated-private-joins",
+          ...ownerStarts(bot, OFF_RECORD),
+          ...delegates(bot, child, "Read the disk"),
+          ...joinsAnOrdinaryTurn(child, bot),
+        );
+        assert.deepEqual(outcome, onlyInTheChat);
+      }),
+  );
+
+  // Regression for #475
+  it.effect("#475 lets new work from an ordinary turn alert, though private work joined it", () =>
+    Effect.gen(function* () {
+      const bot = Thread.ref("bot-new-work");
+      const child = Thread.ref("private-before");
+      const next = Thread.ref("new-work");
+      const outcome = yield* outcomeOf(
+        bot,
+        "delegated-new-work",
+        ...ownerStarts(bot, OFF_RECORD),
+        ...delegates(bot, child, "Read the disk"),
+        ...joinsAnOrdinaryTurn(child, bot),
+        ...delegates(bot, next, "Read the guest list"),
+        ...reports(next, bot, "GUESTS_READ"),
+      );
+      assert.deepEqual(outcome.sent, ["alert", "urgent"]);
+      assert.deepEqual(outcome.inChat, [FINDING]);
     }),
   );
 

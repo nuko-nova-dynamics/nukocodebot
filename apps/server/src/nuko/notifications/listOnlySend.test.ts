@@ -1,5 +1,11 @@
 import { assert, it } from "@effect/vitest";
-import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import {
+  MessageId,
+  type OrchestrationV2Run,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -94,6 +100,63 @@ it.effect("sends nothing once work delegated off the record reports into a routi
     for (const listOnly of [true, false]) {
       assert.isTrue(yield* sendsFromRoutineItJoined("Is the disk full?", listOnly));
       assert.isFalse(yield* sendsFromRoutineItJoined("Off the record: is it full?", listOnly));
+    }
+  }),
+);
+
+const alertsAfter = (continues: Partial<OrchestrationV2Run>, ownerWritesAgain: boolean) =>
+  Effect.gen(function* () {
+    const question = makeMessage(
+      MessageId.make("msg:ask"),
+      asking,
+      "user",
+      "Off the record: is the disk full?",
+      0,
+    );
+    const starter = makeMessage(MessageId.make("msg:next"), wake, "user", "Continue.", 1_000, {
+      createdBy: "agent",
+      creationSource: "server",
+    });
+    const again = makeMessage(MessageId.make("msg:again"), wake, "user", "And the fan?", 2_000);
+    yield* seedProjectionTables(yield* SqlClient.SqlClient, {
+      runs: [
+        makeRun(asking, 1, question.id, { status: "interrupted" }),
+        makeRun(wake, 2, starter.id, { status: "running", ...continues }),
+      ],
+      messages: [question, starter, ...(ownerWritesAgain ? [again] : [])],
+    });
+    return yield* nukoGuardPrivateSend("The backup disk is 81% full.", false).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        thread: { threadId, bot: true },
+        nukoCallerRun: { id: wake, enteredAt: 0 },
+      } as never),
+    );
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+    Effect.provide(SqlitePersistence.layerMemory),
+  );
+
+it.effect("still shows the owner a message in their own private turn after a restart", () =>
+  Effect.gen(function* () {
+    for (const ownerWritesAgain of [true, false]) {
+      for (const continues of [
+        { restartContinuationOfRunId: asking },
+        { usageLimitContinuationOfRunId: asking },
+        { manualContinuationOfRunId: asking },
+      ]) {
+        assert.isTrue(yield* alertsAfter(continues, ownerWritesAgain), Object.keys(continues)[0]);
+      }
+      assert.isFalse(
+        yield* alertsAfter({ backgroundContinuationOfRunId: asking }, ownerWritesAgain),
+      );
+      assert.isFalse(
+        yield* alertsAfter(
+          { restartContinuationOfRunId: asking, restartBackgroundWorkOnly: true },
+          ownerWritesAgain,
+        ),
+      );
     }
   }),
 );

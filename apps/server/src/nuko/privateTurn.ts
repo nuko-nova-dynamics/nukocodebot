@@ -14,37 +14,58 @@ import {
 export const turnRuns = (
   sql: SqlClient.SqlClient,
   start: ReturnType<SqlClient.SqlClient["literal"]>,
+  goesOn = sql`1 = 1`,
 ) => {
-  const continued = sql`COALESCE(
+  const resumed = sql`COALESCE(
     json_extract(r.payload_json, '$.restartContinuationOfRunId'),
     json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-    json_extract(r.payload_json, '$.manualContinuationOfRunId'),
-    json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
+    json_extract(r.payload_json, '$.manualContinuationOfRunId')
+  )`;
+  const continued = sql`COALESCE(
+    ${resumed}, json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
+  )`;
+  const goesOnWithItsTurn = sql`(
+    ${resumed} IS NOT NULL
+    AND json_extract(r.payload_json, '$.restartBackgroundWorkOnly') IS NOT 1
   )`;
   const delegatedBy = sql`json_extract(report.payload_json, '$.delegatedCompletion.parentRunId')`;
-  return sql`WITH RECURSIVE turn(run_id) AS (
-      SELECT ${start}
+  return sql`WITH RECURSIVE turn(run_id, is_this_turn) AS (
+      SELECT ${start}, 1
       UNION
-      SELECT ${continued} FROM orchestration_v2_projection_runs r
+      SELECT ${continued}, turn.is_this_turn AND ${goesOnWithItsTurn}
+      FROM orchestration_v2_projection_runs r
       JOIN turn ON r.run_id = turn.run_id WHERE ${continued} IS NOT NULL
       UNION
-      SELECT ${delegatedBy} FROM orchestration_v2_projection_messages report
+      SELECT ${delegatedBy}, 0 FROM orchestration_v2_projection_messages report
       JOIN turn ON report.run_id = turn.run_id
-      WHERE report.role = 'user' AND ${delegatedBy} IS NOT NULL
+      WHERE report.role = 'user' AND ${delegatedBy} IS NOT NULL AND ${goesOn}
     )`;
 };
 
 interface Asked {
   readonly id: string;
-  readonly runId: string;
+  readonly inThisTurn: number;
   readonly text: string | null;
   readonly createdBy: string | null;
   readonly sentAt: string;
 }
 
-const askedInTurn = (sql: SqlClient.SqlClient, runId: RunId) => sql<Asked>`
-  ${turnRuns(sql, sql`${runId}`)}
-  SELECT a.message_id AS id, a.run_id AS "runId", json_extract(a.payload_json, '$.text') AS text,
+const upToTheOwnersLastTurn = (sql: SqlClient.SqlClient) => sql`(
+  turn.is_this_turn = 1 OR NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_messages own
+    WHERE own.run_id = turn.run_id AND own.role = 'user'
+      AND json_extract(own.payload_json, '$.createdBy') = 'user'
+  )
+)`;
+
+const askedInTurn = (
+  sql: SqlClient.SqlClient,
+  runId: RunId,
+  goesOn?: ReturnType<typeof upToTheOwnersLastTurn>,
+) => sql<Asked>`
+  ${turnRuns(sql, sql`${runId}`, goesOn)}
+  SELECT a.message_id AS id, json_extract(a.payload_json, '$.text') AS text,
+    a.run_id IN (SELECT run_id FROM turn WHERE is_this_turn = 1) AS "inThisTurn",
     json_extract(a.payload_json, '$.createdBy') AS "createdBy", a.created_at AS "sentAt"
   FROM orchestration_v2_projection_messages a
   WHERE a.role = 'user' AND a.run_id IN (SELECT run_id FROM turn)`;
@@ -76,9 +97,10 @@ export const nukoReportsPrivateWork = Effect.fn("Nuko.reportsPrivateWork")(funct
   rules: ReadonlyArray<MemoryControlRule>,
   nowMs: number,
 ) {
-  const byOwner = (yield* askedInTurn(sql, runId)).filter(({ createdBy }) => createdBy === "user");
-  const ownerIsInThisTurn = byOwner.some((asked) => asked.runId === runId);
-  return !ownerIsInThisTurn && byOwner.some(isPrivate(threadId, rules, nowMs));
+  const askedEarlier = (yield* askedInTurn(sql, runId, upToTheOwnersLastTurn(sql))).filter(
+    (asked) => asked.createdBy === "user" && asked.inThisTurn === 0,
+  );
+  return askedEarlier.some(isPrivate(threadId, rules, nowMs));
 });
 
 export const nukoWithholdPrivateWake = Effect.fn("Nuko.withholdPrivateWake")(
