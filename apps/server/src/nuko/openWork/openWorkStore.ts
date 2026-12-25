@@ -487,7 +487,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       /** Null keeps the item's origin, as a follow-up does. */
       readonly byOwner: OpenWorkOrigin | null;
       readonly jobByOwner?: OpenWorkOrigin | null | undefined;
-      readonly startsJob: boolean;
+      readonly startsJob?: boolean | undefined;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
@@ -505,7 +505,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         origin_since = CASE
           WHEN COALESCE(${input.jobByOwner ?? null}, ${input.byOwner}, by_owner)
               <> COALESCE(job_by_owner, by_owner)
-            OR (origin_since IS NULL AND ${input.startsJob ? 1 : 0} = 1)
+            OR (origin_since IS NULL AND ${input.startsJob === true ? 1 : 0} = 1)
           THEN ${input.at} ELSE origin_since END,
         job_by_owner = ${input.jobByOwner ?? null},
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
