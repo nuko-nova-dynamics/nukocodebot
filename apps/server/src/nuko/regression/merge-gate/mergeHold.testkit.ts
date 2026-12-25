@@ -13,6 +13,7 @@ import { nukoBotTurn } from "../../botTurnNote.ts";
 import type { HandedJob } from "../../constitution/handedOrder.ts";
 import { evaluateSingleOwnerMessage } from "../../constitution/lineage.ts";
 import {
+  nukoNotePassedOn,
   nukoPropagateRuleBundleAroundLaunch,
   nukoReconcileLocalWorkerTaskGrant,
 } from "../../constitution/propagate.ts";
@@ -231,6 +232,34 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     } as unknown as OrchestrationV2DomainEvent);
   }, asBot(harbor));
 
+  const box = EnvironmentId.make("env-box");
+  const messagesLinked = Effect.fn("HoldWorld.messagesLinked")(function* (
+    worker: ThreadId,
+    title: string,
+    atMs: number,
+    kind: "assignment" | "followUp",
+    job: HandedJob = { text: title },
+    whileItRuns = false,
+  ) {
+    yield* TestClock.setTime(atMs);
+    const service = yield* OpenWork;
+    const { activeRunId } = shells.get(harbor)!;
+    if (kind === "followUp") yield* nukoNotePassedOn(harbor, worker, job);
+    const runId = (whileItRuns && workerRun.get(worker)) || RunId.make(`run-${worker}-${atMs}`);
+    workerRun.set(worker, runId);
+    yield* service.linkedOpened({
+      botThreadId: harbor,
+      environmentId: box,
+      threadId: worker,
+      runId,
+      title,
+      machine: undefined,
+      kind,
+      callerRun: activeRunId === null ? null : { id: activeRunId, enteredAt: atMs },
+      job,
+    });
+  }, asBot(harbor));
+
   const tapped = new Map<string, number>();
   const subjects = new Map<string, string>();
   const cards = {
@@ -268,9 +297,11 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     worker: ThreadId | undefined,
     ownerMeant?: ReadonlyArray<OwnerAnswer>,
     path = "apps/web/src/components/Footer.tsx",
+    isLinked = false,
   ) =>
     nukoBotMergeCheckAction({
       ...input,
+      ...(isLinked ? { environmentId: box } : {}),
       ...(worker === undefined ? {} : { workerThreadId: worker }),
       ...(ownerMeant === undefined ? {} : { ownerMeant }),
     }).pipe(
@@ -342,6 +373,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     says,
     taps,
     messages,
+    messagesLinked,
     check,
     checkWith,
     endTurn,

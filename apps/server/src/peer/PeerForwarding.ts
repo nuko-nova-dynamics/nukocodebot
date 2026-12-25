@@ -276,8 +276,9 @@ const make = Effect.gen(function* () {
     // nuko: this server read it into the sender's turn; the other server reads only that.
     delete args.includeOwnerMessage;
     const passes = nukoPassesWords(caller, toolName); // nuko:
+    const asked = { threads, callerRun: scope.nukoCallerRun }; // nuko:
     if (passes && typeof args.threadId === "string")
-      yield* nukoNotePassedOn(caller.id, ThreadId.make(args.threadId), handedJobOf(args)); // nuko:
+      yield* nukoNotePassedOn(caller.id, ThreadId.make(args.threadId), handedJobOf(args), asked); // nuko:
     const result = yield* peers.call({
       environmentId,
       tool: toolName,
@@ -291,7 +292,7 @@ const make = Effect.gen(function* () {
     });
     const launched = (result as { readonly threadId?: unknown } | null)?.threadId; // nuko:
     if (passes && args.threadId === undefined && typeof launched === "string")
-      yield* nukoNotePassedOn(caller.id, ThreadId.make(launched), handedJobOf(args)); // nuko:
+      yield* nukoNotePassedOn(caller.id, ThreadId.make(launched), handedJobOf(args), asked); // nuko:
     return result;
   });
 

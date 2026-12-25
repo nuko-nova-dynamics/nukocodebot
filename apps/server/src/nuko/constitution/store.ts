@@ -1146,7 +1146,7 @@ function makeInternalConstitutionStore(
     savePassedOn: (botThreadId, workerThreadId, messageIds) =>
       sql === undefined
         ? Effect.void
-        : savePassedOn(sql, botThreadId, workerThreadId, messageIds).pipe(Effect.asVoid),
+        : savePassedOn(sql, botThreadId, workerThreadId, messageIds),
     privateMessages: (botThreadId) =>
       sql === undefined ? Effect.succeed(() => true) : privateMessagesOf(sql, botThreadId),
     reconcileLocalTaskGrant,

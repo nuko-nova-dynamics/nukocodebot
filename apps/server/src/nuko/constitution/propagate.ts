@@ -181,8 +181,6 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
   Effect.catchCause(() => Effect.undefined),
 );
 
-type GrantOptions = Parameters<typeof nukoDeriveBotTurnTaskGrant>[1];
-
 export const nukoHandedOverGrant = Effect.fn("NukoConstitution.handedOverGrant")(
   function* (
     botThreadId: ThreadId,
@@ -209,6 +207,8 @@ export const nukoHandedOverGrant = Effect.fn("NukoConstitution.handedOverGrant")
   Effect.catchCause(() => Effect.undefined),
 );
 
+type GrantOptions = Parameters<typeof nukoDeriveBotTurnTaskGrant>[1];
+
 const PASSES_WORDS = new Set([
   "t3_thread_launch",
   "delegate_task",
@@ -227,12 +227,16 @@ export const nukoNotePassedOn = Effect.fn("NukoConstitution.nukoNotePassedOn")(f
   botThreadId: ThreadId,
   workerThreadId: ThreadId,
   job: HandedJob,
+  options?: GrantOptions,
 ) {
-  const threads = Option.getOrUndefined(
-    yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
-  );
-  if (threads === undefined) return;
-  const run = yield* nukoCallerRunFor(threads, botThreadId);
+  const threads =
+    options?.threads ??
+    Option.getOrUndefined(
+      yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+    );
+  const run =
+    options?.callerRun ??
+    (threads === undefined ? null : yield* nukoCallerRunFor(threads, botThreadId));
   yield* notePassedOn(threads, botThreadId, workerThreadId, run, job).pipe(
     Effect.mapError(
       orchestrationError("Could not record the owner's words in this message. Nothing was sent."),

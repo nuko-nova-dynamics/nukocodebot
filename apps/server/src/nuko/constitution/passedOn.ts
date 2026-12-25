@@ -1,4 +1,5 @@
 import type { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -83,14 +84,16 @@ export const savePassedOn = (
   botThreadId: ThreadId,
   workerThreadId: ThreadId,
   messageIds: ReadonlyArray<MessageId>,
-) =>
-  sql`INSERT OR IGNORE INTO nuko_passed_on_words ${sql.insert(
-    messageIds.map((messageId): Record<string, string> => ({
-      bot_thread_id: botThreadId,
-      worker_thread_id: workerThreadId,
-      message_id: messageId,
-    })),
-  )}`;
+) => {
+  const rows = messageIds.map((messageId): Record<string, unknown> => ({
+    bot_thread_id: botThreadId,
+    worker_thread_id: workerThreadId,
+    message_id: messageId,
+  }));
+  return Arr.isReadonlyArrayNonEmpty(rows)
+    ? sql`INSERT OR IGNORE INTO nuko_passed_on_words ${sql.insert(rows)}`.pipe(Effect.asVoid)
+    : Effect.void;
+};
 
 export const readPassedOn = (
   sql: SqlClient.SqlClient,
@@ -106,10 +109,12 @@ export const readPassedOn = (
       `.pipe(Effect.map((rows) => rows.map((row) => row.message_id)));
 
 export const notePassedOn = Effect.fn("NukoConstitution.notePassedOn")(function* (
-  threads: Pick<
-    ThreadManagementService.ThreadManagementServiceShape,
-    "getThreadShell" | "getThreadRecords"
-  >,
+  threads:
+    | Pick<
+        ThreadManagementService.ThreadManagementServiceShape,
+        "getThreadShell" | "getThreadRecords"
+      >
+    | undefined,
   botThreadId: ThreadId,
   workerThreadId: ThreadId,
   run: { readonly id: RunId; readonly enteredAt: number } | null,
@@ -121,7 +126,8 @@ export const notePassedOn = Effect.fn("NukoConstitution.notePassedOn")(function*
   const enteredAt = run?.enteredAt ?? (yield* Clock.currentTimeMillis);
   const owners = yield* store.ownerTexts(botThreadId, enteredAt);
   const turn =
-    isPassing && run !== null ? yield* nukoAttestedTurn(threads, botThreadId, run) : undefined;
+    isPassing && run !== null && threads !== undefined
+      ? yield* nukoAttestedTurn(threads, botThreadId, run) : undefined;
   const newest = owners.toSorted((left, right) => right.sentAtMs - left.sentAtMs)[0];
   const messageIds = new Set([
     ...ownerTextsPassedOn(text, owners).map(({ id }) => id),
@@ -130,6 +136,5 @@ export const notePassedOn = Effect.fn("NukoConstitution.notePassedOn")(function*
       .filter(nukoIsOwnerMessage)
       .map(({ id }) => id),
   ]);
-  if (messageIds.size > 0)
-    yield* store.savePassedOn(botThreadId, workerThreadId, [...messageIds]);
+  yield* store.savePassedOn(botThreadId, workerThreadId, [...messageIds]);
 });

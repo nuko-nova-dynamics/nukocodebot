@@ -9,6 +9,7 @@ import {
   resetConstitutionStoreForTest,
   setConstitutionStoreForTest,
 } from "../../constitution/store.ts";
+import type { HandedJob } from "../../constitution/handedOrder.ts";
 import { OpenWork } from "../../openWork/OpenWorkService.ts";
 import { provideSql } from "../../openWork/OpenWorkService.testkit.ts";
 import { swapNukoOwner } from "../../owner.ts";
@@ -59,7 +60,9 @@ const randomFrom = (seed: number) => {
 const caseOf = (seed: number) => {
   const pick = randomFrom(seed);
   const quotes = 1 + pick(12);
+  const isLinked = pick(2) === 0;
   return {
+    isLinked,
     starts: STARTS[seed % STARTS.length]!,
     worker: WORKERS[Math.floor(seed / STARTS.length) % WORKERS.length]!,
     mark: MARKS[pick(MARKS.length)]!,
@@ -91,7 +94,18 @@ const settles = Effect.gen(function* () {
 const missingIn = (seed: number) =>
   play((world) =>
     Effect.gen(function* () {
-      const { starts, worker, mark, said } = caseOf(seed);
+      const { starts, worker, mark, said, isLinked } = caseOf(seed);
+      const hands = (to: ThreadId, title: string, atMs: number, isNew: boolean, job?: HandedJob) =>
+        isLinked
+          ? world.messagesLinked(
+              to,
+              title,
+              atMs,
+              isNew ? "assignment" : "followUp",
+              job,
+              worker === "same run",
+            )
+          : world.messages(to, title, atMs, worker === "same run", job);
       const speak = Effect.fnUntraced(function* (hour: number) {
         for (const [n, one] of said.entries()) {
           if (one.hour !== hour) continue;
@@ -103,7 +117,7 @@ const missingIn = (seed: number) =>
       if (worker !== "new") {
         const by = worker === "ordered" ? "owner" : "report";
         yield* world.says(by, harbor, "turn-3", "Tidy the docs.", pm(3));
-        yield* world.messages(checkout, "Docs", pm(3, 1));
+        yield* hands(checkout, "Docs", pm(3, 1), true);
         yield* world.endTurn;
         if (worker === "settled") yield* settles;
       }
@@ -116,18 +130,16 @@ const missingIn = (seed: number) =>
       const passes = mark === "passed along" && starts.startsWith("owner");
       const text = said.map(({ words }) => marked(words, mark)).join("\n");
       const target: ThreadId = worker === "new" ? menu : checkout;
-      yield* world.messages(target, "Till", pm(7, 2), worker === "same run", {
-        text,
-        includeOwnerMessage: passes,
-      });
+      const job = { text, includeOwnerMessage: passes };
+      yield* hands(target, "Till", pm(7, 2), worker === "new", job);
       yield* world.endTurn;
-      const { ownerSaid = [] } = yield* world.checkWith(target);
+      const { ownerSaid = [] } = yield* world.checkWith(target, undefined, undefined, isLinked);
       const listed = new Set(ownerSaid.map((one) => one.text));
       const expected = [...said.map(({ words }) => words), ...(passes ? [now] : [])];
       const missing = expected.filter((words) => !listed.has(words));
       return missing.length === 0
         ? []
-        : [`${seed}: ${starts}, ${worker}, ${mark}, ${said.length}: ${missing.join(" | ")}`];
+        : [`${seed}: ${isLinked ? "linked" : "local"}, ${starts}, ${worker}, ${mark}, ${said.length}: ${missing.join(" | ")}`];
     }),
   );
 
