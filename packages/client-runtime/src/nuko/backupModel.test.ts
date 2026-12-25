@@ -192,4 +192,31 @@ describe("deriveNukoBackupNotice", () => {
       }),
     ).toEqual({ kind: "onBackup", backup: codex, main: claude, reason: "signed_out" });
   });
+
+  it("short-circuits non-Bot threads before mapping providers", () => {
+    let mapCalls = 0;
+    const trackedProviders = new Proxy(signedOut, {
+      get(target, prop, receiver) {
+        if (prop === "map") {
+          mapCalls += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(
+      deriveNukoBackupNotice({
+        thread: {
+          botConfig: null,
+          lineage: { parentThreadId: null },
+          modelSelection: claude,
+          projectId: ProjectId.make("project:acme"),
+        },
+        runs: [run("failed")],
+        turnItems: [failureItem("provider_error")],
+        providers: trackedProviders,
+        settings: DEFAULT_SERVER_SETTINGS,
+      }),
+    ).toBeNull();
+    expect(mapCalls).toBe(0);
+  });
 });

@@ -76,14 +76,15 @@ export function useNukoSidebarLayout(): {
   readonly canEdit: boolean;
 } {
   const key = useAtomValue(layoutEnvironmentsKeyAtom);
-  const editable = useAtomValue(editableAtom(key)).some(Boolean);
+  const permitted = useAtomValue(editableAtom(key));
+  const editable = permitted.some(Boolean);
   const ready = useAtomValue(readyAtom(key));
   const copies = useAtomValue(copiesAtom(key));
-  const permitted = useAtomValue(editableAtom(key));
   // A server that was away while the owner rearranged gets the newest layout when it is back. Each
   // copy a server sends is checked again, so a failed repair is retried on its next copy.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- copies the newest layout to servers that missed an edit while away
   useEffect(() => {
+    if (key === "") return;
     const layouts = copies.map((copy) => AsyncResult.getOrElse(copy, () => null));
     const newest = nukoNewestSidebarLayout(layouts);
     if (newest === null) return;

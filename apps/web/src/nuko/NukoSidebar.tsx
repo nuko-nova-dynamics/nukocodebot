@@ -126,7 +126,7 @@ const questionsWaitingAtom = environmentAtomList("web-nuko-questions-needs-you",
 );
 
 /** Each Bot's question cards that wait on the user, as the server counts them, on every machine. */
-export function useNukoQuestionsWaiting(
+function useNukoQuestionsWaiting(
   botGroups: BotGroups<EnvironmentThreadShell>,
 ): ReadonlyArray<NukoBotQuestionsWaiting> {
   const environmentIds = [

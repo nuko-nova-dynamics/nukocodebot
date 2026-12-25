@@ -363,6 +363,7 @@ import { NUKO_FOLLOW_ASKS } from "../nuko/chat/followAsks"; // nuko:
 import { NukoBotBubble } from "../nuko/chat/NukoBotBubble"; // nuko:
 import { useNukoLayout } from "../nuko/layout/nukoLayout"; // nuko:
 import { nukoRowViewAmount, useNukoFeed } from "../nuko/chat/NukoMessageSeen"; // nuko:
+import { nukoIsSentMessage } from "../nuko/chat/sentMessageId"; // nuko:
 import { NukoChatBarBackdrop } from "../nuko/chat/NukoChatBarBackdrop"; // nuko:
 import {
   NukoBotFeedRow,
@@ -1357,19 +1358,20 @@ function ThreadFeedScrollView(props: ComponentPropsWithRef<typeof Animated.Scrol
 
 function ThreadMediaVisibility(props: {
   readonly rowId: string;
-  readonly nukoFeed: string; // nuko:
+  readonly nukoFeed: string; // nuko: sighting feed id
+  readonly nukoSeen: boolean; // nuko: only send_to_user rows report sightings
   readonly setRetainedRowId: Dispatch<SetStateAction<string | null>>;
   readonly children: ReactNode;
 }) {
-  const { rowId, nukoFeed, setRetainedRowId } = props; // nuko: nukoFeed
+  const { rowId, nukoFeed, nukoSeen, setRetainedRowId } = props; // nuko: nukoFeed, nukoSeen
   const [visible, setVisible] = useState(false);
   useViewabilityAmount<ThreadFeedEntry>(
     useCallback(
       (token) => {
         setVisible(token.sizeVisible > 0);
-        nukoRowViewAmount(nukoFeed, rowId, token); // nuko: a Bot's sent message reports when it is seen
+        if (nukoSeen) nukoRowViewAmount(nukoFeed, rowId, token); // nuko: a Bot's sent message reports when it is seen
       },
-      [rowId, nukoFeed], // nuko: nukoFeed
+      [rowId, nukoFeed, nukoSeen], // nuko: nukoFeed, nukoSeen
     ),
   );
   const retain = useCallback(
@@ -4754,7 +4756,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
-  const nukoFeed = useNukoFeed(!settling); // nuko: no sighting while the feed is still hidden
+  const nukoFeed = useNukoFeed(bot !== null && !settling); // nuko: no sighting while the feed is still hidden
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
@@ -5618,7 +5620,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       >
         <ThreadMediaVisibility
           rowId={info.item.id}
-          nukoFeed={nukoFeed} // nuko:
+          nukoFeed={nukoFeed} // nuko: sighting feed id
+          nukoSeen={info.item.type === "message" && nukoIsSentMessage(info.item.message)} // nuko: only send_to_user rows report sightings
           setRetainedRowId={setRetainedMediaRowId}
         >
           {gapControls(info.item.id)}

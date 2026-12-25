@@ -1294,8 +1294,8 @@ export default function ChatView(props: ChatViewProps) {
     return labels;
   })();
   const activeThreadRef = useActiveThreadRef(activeThread);
-  const nukoDeskCount = useNukoChatDeskCount(activeThreadRef); // nuko: a worker's question or a routine's approval
-  const nukoLapseCount = useNukoApprovalLapseCount(activeThreadRef); // nuko:
+  const nukoDeskCount = useNukoChatDeskCount(isBotThread ? activeThreadRef : null); // nuko: a worker's question or a routine's approval
+  const nukoLapseCount = useNukoApprovalLapseCount(isBotThread ? activeThreadRef : null); // nuko:
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
   const botWorkerRequests = useAtomValue(
     botWorkerRequestsAtom(isBotThread ? activeThreadRef : null),
@@ -4135,8 +4135,8 @@ export default function ChatView(props: ChatViewProps) {
           />
         ) : null}
         <BotWorkerRequests requests={botWorkerRequests} />
-        <NukoApprovalLapses threadRef={activeThreadRef} /> {/* nuko: */}
-        <NukoChatDesk chat={activeThreadRef} /> {/* nuko: */}
+        <NukoApprovalLapses threadRef={isBotThread ? activeThreadRef : null} /> {/* nuko: */}
+        <NukoChatDesk chat={isBotThread ? activeThreadRef : null} /> {/* nuko: */}
         {hasQueuedTurns ? queuedRunsControl : null}
         {missingWorkspace !== null && activeThreadRef !== null ? (
           <MissingWorkspaceWarning

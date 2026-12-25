@@ -1,10 +1,12 @@
 import {
   AuthOrchestrationOperateScope,
+  nukoIsBot,
   type ProviderApprovalOption,
   type RuntimeRequestId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   NUKO_APPROVAL_DELIVERY_WAIT_MS,
@@ -21,7 +23,7 @@ import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useQuietThreadShell } from "~/state/entities";
+import { useQuietThreadShell, useQuietThreadShellSelector } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
 import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -214,17 +216,27 @@ export function NukoAutoApprovedLine(props: {
   );
 }
 
+const selectApprovalLapseCount = (shell: EnvironmentThreadShell | null): number =>
+  nukoIsBot(shell) ? (shell.botConfig.approvalLapses?.length ?? 0) : 0;
+
 /** How many lapse notices a thread shows: none unless it is a Bot with some. */
 export function useNukoApprovalLapseCount(threadRef: ScopedThreadRef | null): number {
-  return useNukoApprovalRules(threadRef).lapses.length;
+  return useQuietThreadShellSelector(threadRef, selectApprovalLapseCount);
 }
 
 /** Approvals that lapsed with nobody answering, in the Bot's chat until the owner clears them. */
 export function NukoApprovalLapses(props: { threadRef: ScopedThreadRef | null }) {
+  const lapseCount = useNukoApprovalLapseCount(props.threadRef);
+  return props.threadRef === null || lapseCount === 0 ? null : (
+    <NukoApprovalLapsesList threadRef={props.threadRef} />
+  );
+}
+
+function NukoApprovalLapsesList(props: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const editor = useNukoApprovalRules(props.threadRef);
   const canDismiss = useEnvironmentScope(
-    props.threadRef?.environmentId ?? null,
+    editor.isBot && editor.lapses.length > 0 ? props.threadRef.environmentId : null,
     AuthOrchestrationOperateScope,
   );
   if (!editor.isBot || editor.lapses.length === 0) return null;

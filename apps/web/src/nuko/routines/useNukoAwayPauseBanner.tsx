@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { routineAwayPauseWelcomeBack } from "@t3tools/client-runtime/nuko/routines";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { PauseCircleIcon, PlayIcon } from "lucide-react";
 import { useState } from "react";
@@ -10,6 +11,9 @@ import { Button } from "~/components/ui/button";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { routineEnvironment } from "./state";
+
+const EMPTY_BANNERS: ReadonlyArray<ComposerBannerStackItem> = [];
+const FALSE_PERMISSION_ATOM = Atom.make(false);
 
 /**
  * Welcome-back composer banner shown in Bot chats when Nuko paused recurring routines while
@@ -25,16 +29,18 @@ export function useNukoAwayPauseBanner(
     enabled ? routineEnvironment.live({ environmentId, input: {} }) : null,
     m,
   );
+  const awayPause = enabled ? routineAwayPauseWelcomeBack(query.data) : null;
   const resolveAwayPause = useAtomCommand(routineEnvironment.resolveAwayPause, {
     label: "routine away pause resolve",
   });
   const canOperate = useAtomValue(
-    routineEnvironment.resolveAwayPause.permissionAtom(environmentId),
+    enabled && awayPause !== null
+      ? routineEnvironment.resolveAwayPause.permissionAtom(environmentId)
+      : FALSE_PERMISSION_ATOM,
   );
   const [busy, setBusy] = useState(false);
 
-  const awayPause = routineAwayPauseWelcomeBack(query.data);
-  if (!enabled || awayPause === null) return [];
+  if (!enabled || awayPause === null) return EMPTY_BANNERS;
 
   const handleAction = async (action: "resume" | "keep_paused") => {
     setBusy(true);
