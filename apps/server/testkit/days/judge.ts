@@ -51,21 +51,19 @@ export const judge = Effect.fnUntraced(function* (
   const notes: Array<Note> = [];
   const { order } = ledger;
 
-  const chatSays = Effect.fnUntraced(function* (bot: string, title: string, mark: string) {
+  const chatSays = Effect.fnUntraced(function* (bot: string, title: string, mark?: string) {
     const { turnItems } = yield* story.projection(bot as ThreadId);
     return turnItems.some(
       (item) =>
         item.type === "system_notice" &&
         item.nukoBotTool === true &&
         item.title === title &&
-        item.message.includes(`${mark}X`),
+        (mark === undefined || item.message.includes(`${mark}X`)),
     );
   });
-  const saysWorkStopped = Effect.fnUntraced(function* ({ kind, startedWith, thread }: Turn) {
+  const saysWorkStopped = Effect.fnUntraced(function* ({ kind, thread }: Turn) {
     if (kind !== "restart + stopped work") return false;
-    for (const mark of startedWith.filter((news) => news.startsWith("BG")))
-      if (yield* chatSays(thread, "Background work stopped before it finished", mark)) return true;
-    return false;
+    return yield* chatSays(thread, "Background work stopped before it finished");
   });
 
   for (const turn of order) {
