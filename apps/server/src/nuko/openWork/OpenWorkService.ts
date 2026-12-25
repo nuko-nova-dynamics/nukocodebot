@@ -63,9 +63,10 @@ import {
   privateMessagesOf,
   type ShownHold,
 } from "../constitution/mergeHold.ts";
-import { ownerMessagesSince } from "../constitution/ownerMessages.ts";
+import { ownerMessagesSince, refusalsOf } from "../constitution/ownerMessages.ts";
 import type { HandedJob } from "../constitution/handedOrder.ts";
-import { ensurePassedOnTable, notePassedOn, readPassedOn } from "../constitution/passedOn.ts";
+import { notePassedOn } from "../constitution/passedOn.ts";
+import { ensurePassedOnTable, readPassedOn } from "../constitution/passedOnTable.ts";
 import {
   grantOfOwnerWords,
   nukoDeriveBotTurnTaskGrant,
@@ -233,6 +234,7 @@ export class OpenWork extends Context.Service<
       readonly orderedAtMs?: number | undefined;
       readonly openedAtMs?: number | undefined;
       readonly includeAllBots: boolean;
+      readonly restsOnPassedWords?: boolean;
     }) => Effect.Effect<OwnerMessagesOfJob | null>;
     readonly explainHolds?: (
       holds: ReadonlyArray<LineageHold>,
@@ -2032,6 +2034,7 @@ const make = Effect.gen(function* () {
             threadId,
             hasTheJob ? startMs : undefined,
             passed,
+            hasTheJob && input.restsOnPassedWords ? yield* refusalsOf(threadId) : undefined,
           );
           const said =
             hasTheJob || input.includeAllBots

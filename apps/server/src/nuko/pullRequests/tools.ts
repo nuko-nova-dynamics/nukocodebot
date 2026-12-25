@@ -584,6 +584,9 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   return undefined;
 });
 
+const isByPassedWords = (grant: MergeTaskGrant | undefined) =>
+  grant?.kind === "owner" && grant.mustBeNamed === true;
+
 const grantStatusOf = (
   grant: MergeTaskGrant | undefined,
 ):
@@ -730,6 +733,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   });
   let taskGrant = yield* grantOnRecord(isNeverSettled);
 
+  const restsOnPassedWords =
+    isByPassedWords(taskGrant) ||
+    (taskGrant?.kind === "withheld" && isByPassedWords(yield* grantOnRecord(() => true)));
   const openWork = Option.getOrUndefined(yield* Effect.serviceOption(OpenWork));
   const local =
     input.workerThreadId === undefined || input.environmentId !== undefined
@@ -749,6 +755,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           orderedAtMs: local?.orderedAtMs,
           openedAtMs,
           includeAllBots: callerIsChief,
+          restsOnPassedWords,
         });
   if (ofJob === null) {
     return yield* new OrchestratorMcpFailure({
@@ -772,8 +779,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           ? (taskGrant.holds ?? []).filter((hold) => !isAnswered(hold))
           : [],
     };
-  const isByWords =
-    taskGrant?.kind === "owner" && taskGrant.mustBeNamed === true && said.allows === undefined;
+  const isByWords = isByPassedWords(taskGrant) && said.allows === undefined;
   const named = !isByWords
     ? []
     : ofJob.messages.filter(

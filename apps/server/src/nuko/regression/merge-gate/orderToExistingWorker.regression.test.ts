@@ -1,5 +1,5 @@
 import { assert, beforeEach, describe, it } from "@effect/vitest";
-import { EventId, ProjectId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -11,6 +11,8 @@ import {
   resetConstitutionStoreForTest,
   setConstitutionStoreForTest,
 } from "../../constitution/store.ts";
+import type { HandedJob } from "../../constitution/handedOrder.ts";
+import type { OwnerAnswer } from "../../pullRequests/ownerAnswers.ts";
 import { OpenWork } from "../../openWork/OpenWorkService.ts";
 import { provideSql } from "../../openWork/OpenWorkService.testkit.ts";
 import {
@@ -118,6 +120,97 @@ const joinsARunningTurn = Effect.fnUntraced(function* (world: World, words = ORD
 });
 
 const withItsWords = { text: "Redesign the menu page.", includeOwnerMessage: true };
+
+const REFUSALS = [
+  ["Finish the checkout changes, but don't merge.", "don't merge"],
+  ["For checkout, do not merge until Friday. I want to review it.", "do not merge until Friday"],
+  ["Do not merge anything before I have seen it.", "Do not merge anything"],
+] as const;
+const wrapped = (words: string) => words.replace(" merge", "\nmerge");
+const PASSED_ON = [
+  ["in short quotes", (part: string) => `The owner said "${part}".`],
+  ["in quotes over two lines", (part: string) => `The owner said "${wrapped(part)}".`],
+  ["in single quotes", (part: string) => `The owner said '${part}'.`],
+  ["in single quotes over two lines", (part: string) => `The owner said ‘${wrapped(part)}’ to me.`],
+  ["in guillemets", (part: string) => `The owner said «${part}».`],
+  ["as code", (part: string) => `The owner said \`${part}\`.`],
+  ["as a quoted line", (part: string) => `The owner said:\n> ${part}`],
+  ["in other words", () => "The owner would like to see it first."],
+  ["not at all", () => ""],
+] as const;
+const LIFT = "I have seen it. Merge it now.";
+
+const orderAfterRefusal = (one: {
+  readonly passedOn: string;
+  readonly refusal?: string;
+  readonly isLifted?: boolean;
+  readonly isJoined: boolean;
+  readonly worker: ThreadId;
+  readonly isLinked: boolean;
+  readonly inItsOwnMessage?: boolean;
+  readonly means: Omit<OwnerAnswer, "messageId">;
+}) =>
+  play((world) =>
+    Effect.gen(function* () {
+      const other = ThreadId.make("worker-other");
+      const { isLinked, worker, refusal } = one;
+      if (refusal !== undefined) {
+        yield* world.says("owner", harbor, "turn-1", refusal, pm(1));
+        yield* world.messages(other, "Checkout", pm(1, 1));
+        yield* world.endTurn;
+      }
+      const sends = (atMs: number, isNew: boolean, job: HandedJob) =>
+        isLinked
+          ? world.messagesLinked(worker, "Menu", atMs, isNew ? "assignment" : "followUp", job)
+          : world.messages(worker, "Menu", atMs, false, job);
+      if (worker === checkout) {
+        yield* world.says("report", harbor, "turn-2", "Time for the daily look.", pm(2));
+        yield* sends(pm(2, 1), true, { text: "Tidy the docs" });
+        yield* world.endTurn;
+        yield* settles;
+      }
+      if (one.isLifted === true) {
+        yield* world.says("owner", harbor, "turn-lift", LIFT, pm(2, 30));
+        yield* world.endTurn;
+      }
+      if (one.isJoined) yield* joinsARunningTurn(world);
+      else {
+        yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+      }
+      const order = one.isJoined ? withItsWords : { text: HANDED };
+      const isApart = one.inItsOwnMessage === true;
+      const text = isApart ? order.text : `${order.text} ${one.passedOn}`;
+      yield* sends(pm(4, 2), worker !== checkout, { ...order, text });
+      yield* world.endTurn;
+      if (isApart) {
+        yield* world.says("report", harbor, "turn-5", "Still running.", pm(5));
+        yield* sends(pm(5, 1), false, { text: `Go on. ${one.passedOn}` });
+        yield* world.endTurn;
+      }
+      const openedAtMs = pm(5, 2);
+      if (!isLinked) yield* opens(openedAtMs, pm(isApart ? 5 : 4, isApart ? 1 : 2));
+      const first = yield* world.checkWith(worker, undefined, undefined, isLinked, openedAtMs);
+      const ownerMeant = (first.ownerSaid ?? []).map(({ messageId, text: said }) => ({
+        messageId,
+        ...(said === refusal
+          ? one.means
+          : ({ means: said === ORDER ? "orders" : said === LIFT ? "allows" : "nothing" } as const)),
+      }));
+      const last = yield* world.checkWith(worker, ownerMeant, undefined, isLinked, openedAtMs);
+      return {
+        verdict: verdict(last),
+        said: (first.ownerSaid ?? []).map(({ text: said }) => said),
+      };
+    }),
+  );
+
+const WAYS = [false, true].flatMap((isJoined) =>
+  [menu, checkout].flatMap((worker) =>
+    [false, true].map((isLinked) => ({ isJoined, worker, isLinked })),
+  ),
+);
 
 describe("an order handed to a worker the Bot already has", () => {
   // Regression for #521
@@ -693,5 +786,63 @@ describe("an order handed to a worker the Bot already has", () => {
         assert.isFalse(checked.autoMerge);
       }),
     ),
+  );
+
+  // Regression for #521
+  it.effect("#521 lists every message that holds the words the Bot quotes", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const said = ["Checkout: show me the tiles first.", "Menu: show me the tiles first."];
+        for (const [minute, words] of said.entries()) {
+          yield* world.says("owner", harbor, `turn-1-${minute}`, words, pm(1, minute));
+          yield* world.endTurn;
+        }
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        const text = 'The owner said "show me the tiles first".';
+        yield* world.messages(menu, "Menu", pm(4, 1), false, { text });
+        yield* world.endTurn;
+        assert.includeMembers(yield* listed(world, menu), said);
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect.each(PASSED_ON)(
+    "#521 never merges past an older no that the Bot passes on %s",
+    ([, marked]) =>
+      Effect.gen(function* () {
+        const cases = WAYS.map((way, n) => {
+          const [refusal, part] = REFUSALS[n % REFUSALS.length]!;
+          return { ...way, refusal, passedOn: marked(part), inItsOwnMessage: n % 4 > 1 };
+        });
+        const merged = yield* Effect.filter(cases, (one) =>
+          Effect.map(orderAfterRefusal({ ...one, means: { means: "holds" } }), (done) =>
+            done.verdict.startsWith("merges"),
+          ),
+        );
+        assert.deepStrictEqual(merged, []);
+      }),
+  );
+
+  // Regression for #521
+  it.effect.each(WAYS)(
+    "#521 merges when an older no was about another job, or was lifted (%j)",
+    (way) =>
+      Effect.gen(function* () {
+        const [refusal] = REFUSALS[1];
+        const holds = { means: "holds" } as const;
+        const open = { ...way, passedOn: "", refusal, means: holds };
+        const held = yield* orderAfterRefusal(open);
+        assert.strictEqual(held.verdict, "waits: withheld");
+        assert.include(held.said, refusal);
+        const otherJob = { means: "otherJob", job: "worker-other" } as const;
+        assert.strictEqual(
+          (yield* orderAfterRefusal({ ...open, means: otherJob })).verdict,
+          MERGES,
+        );
+        assert.strictEqual((yield* orderAfterRefusal({ ...open, isLifted: true })).verdict, MERGES);
+        const never = { ...way, passedOn: "", means: holds };
+        assert.strictEqual((yield* orderAfterRefusal(never)).verdict, MERGES);
+      }),
   );
 });

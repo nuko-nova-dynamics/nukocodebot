@@ -33,7 +33,7 @@ import { world } from "../../openWork/OpenWorkService.testkit.ts";
 import { OpenWork } from "../../openWork/OpenWorkService.ts";
 import type { OwnerAnswer } from "../../pullRequests/ownerAnswers.ts";
 import { nukoBotMergeCheckAction } from "../../pullRequests/tools.ts";
-import { answers, input, withGh } from "../../pullRequests/tools.testkit.ts";
+import { answers, facts, input, withGh } from "../../pullRequests/tools.testkit.ts";
 
 export const harbor = ThreadId.make("bot-harbor");
 export const quay = ThreadId.make("bot-quay");
@@ -41,6 +41,18 @@ export const checkout = ThreadId.make("worker-checkout");
 export const menu = ThreadId.make("worker-menu");
 
 export const pm = (hour: number, minute = 0) => Date.UTC(2026, 11, 23, hour + 17, minute);
+
+const openedAt =
+  (gh: ReturnType<typeof answers>, atMs: number | undefined): ReturnType<typeof answers> =>
+  (args) => {
+    const answer = gh(args);
+    return atMs === undefined || answer !== facts
+      ? answer
+      : facts.replace(
+          '"state":"OPEN"',
+          `"state":"OPEN","createdAt":"${DateTime.formatIso(DateTime.makeUnsafe(atMs))}"`,
+        );
+  };
 
 export type Reading = (text: string) => Omit<OwnerAnswer, "messageId">;
 
@@ -368,6 +380,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     ownerMeant?: ReadonlyArray<OwnerAnswer>,
     path = "apps/web/src/components/Footer.tsx",
     isLinked = false,
+    openedAtMs?: number,
   ) =>
     nukoBotMergeCheckAction({
       ...input,
@@ -375,7 +388,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       ...(worker === undefined ? {} : { workerThreadId: worker }),
       ...(ownerMeant === undefined ? {} : { ownerMeant }),
     }).pipe(
-      withGh(answers(path)).provide,
+      withGh(openedAt(answers(path), openedAtMs)).provide,
       asBot(harbor),
       Effect.provideService(NukoBotChat, cards),
     );

@@ -20,7 +20,7 @@ import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { orderBehindMessages } from "./carriedOrder.ts";
 import type { OwnerText } from "./handedOrder.ts";
-import { ensurePassedOnTable, savePassedOn } from "./passedOn.ts";
+import { ensurePassedOnTable, savePassedOn } from "./passedOnTable.ts";
 import { privateMessagesOf } from "./mergeHold.ts";
 import {
   type AttestationSource,
