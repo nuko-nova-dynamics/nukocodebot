@@ -13,6 +13,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
@@ -653,5 +654,164 @@ describe("Nuko push outbox and prune schedulers", () => {
       yield* settle;
       expect(pruneRuns).toBe(2);
     }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "delivers a pending outbox row within the 2-minute safety net when its wake event is dropped and recovers immediately on restart",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(baseMs);
+        const sql = yield* SqlClient.SqlClient;
+        yield* setupPushStore(sql);
+        yield* ensureUserDeliveryOutboxTable(sql);
+
+        const sent: Array<{ readonly at: number; readonly deliveryId: string | undefined }> = [];
+        const deliverer = makeNukoPushOutboxDeliverer({
+          sql,
+          environmentId: envId,
+          projections: makeProjections(),
+          chat: makeQuestionChat(),
+          buildDelivery: buildNukoPushDelivery,
+          listTargets: () => Effect.succeed([{ token: "tok-1", registeredAt: baseMs }]),
+          sendToTarget: (_target, delivery) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.tap((at) =>
+                Effect.sync(() => {
+                  sent.push({
+                    at,
+                    deliveryId: delivery.kind === "alert" ? delivery.collapseId : undefined,
+                  });
+                }),
+              ),
+              Effect.as({ status: "sent" } satisfies PushOutboxSendResult),
+            ),
+        });
+
+        let flushRuns = 0;
+        const outboxWake = makePushWakeSignal();
+        const firstRun = yield* runNukoPushOutboxScheduler({
+          sql,
+          flush: () =>
+            Effect.sync(() => {
+              flushRuns += 1;
+            }).pipe(Effect.andThen(deliverer.flush())),
+          wake: outboxWake,
+        }).pipe(Effect.forkScoped);
+
+        yield* settle;
+        expect(flushRuns).toBe(1);
+        expect(sent).toHaveLength(0);
+
+        yield* TestClock.adjust("30 seconds");
+        const droppedMs = yield* Clock.currentTimeMillis;
+        const droppedIso = DateTime.formatIso(DateTime.makeUnsafe(droppedMs));
+        yield* insertOutboxRow(sql, {
+          deliveryId: `question:${botThreadId}:q-dropped-wake`,
+          sourceId: "q-dropped-wake",
+          occurredAt: droppedIso,
+          threadDeliveredAt: droppedIso,
+        });
+
+        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("29 seconds");
+        yield* settle;
+        expect(sent).toHaveLength(0);
+
+        yield* TestClock.adjust("1 second");
+        yield* settle;
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?.at).toBe(baseMs + 2 * 60_000);
+        expect(flushRuns).toBe(2);
+
+        yield* Fiber.interrupt(firstRun);
+
+        const crashMs = yield* Clock.currentTimeMillis;
+        const crashIso = DateTime.formatIso(DateTime.makeUnsafe(crashMs));
+        yield* insertOutboxRow(sql, {
+          deliveryId: `question:${botThreadId}:q-crash-before-wake`,
+          sourceId: "q-crash-before-wake",
+          occurredAt: crashIso,
+          threadDeliveredAt: crashIso,
+        });
+
+        const restartedWake = makePushWakeSignal();
+        yield* runNukoPushOutboxScheduler({
+          sql,
+          flush: () =>
+            Effect.sync(() => {
+              flushRuns += 1;
+            }).pipe(Effect.andThen(deliverer.flush())),
+          wake: restartedWake,
+        }).pipe(Effect.forkScoped);
+
+        yield* settle;
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.at).toBe(crashMs);
+      }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "prunes a revoked registration within the 30-minute safety net even if revocation wake is missed",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(baseMs);
+        const sql = yield* SqlClient.SqlClient;
+        yield* setupPushStore(sql);
+        yield* ensureUserDeliveryOutboxTable(sql);
+
+        const store = createPushStore(sql);
+        const sessionId = AuthSessionId.make("phone-missed-revoke");
+        const farExpiryIso = DateTime.formatIso(
+          DateTime.makeUnsafe(baseMs + 30 * 24 * 60 * 60_000),
+        );
+        yield* insertSession(sql, sessionId, farExpiryIso);
+        yield* store.register({
+          sessionId,
+          token: "cafe",
+          bundleId: "com.nukonova.nuko",
+          environment: "production",
+          now: baseMs,
+        });
+
+        let pruneRuns = 0;
+        const pruneWake = makePushWakeSignal();
+        yield* runNukoPushPruneScheduler({
+          sql,
+          includeRegistrations: true,
+          prune: (now) =>
+            Effect.sync(() => {
+              pruneRuns += 1;
+            }).pipe(
+              Effect.andThen(store.prune(now)),
+              Effect.andThen(pruneConfirmedUserDeliveries(sql, now)),
+            ),
+          wake: pruneWake,
+        }).pipe(Effect.forkScoped);
+
+        yield* settle;
+        expect(pruneRuns).toBe(1);
+
+        yield* TestClock.adjust("5 minutes");
+        const revokedIso = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
+        yield* sql`
+          UPDATE auth_sessions
+          SET revoked_at = ${revokedIso}
+          WHERE session_id = ${sessionId}
+        `;
+
+        yield* TestClock.adjust("24 minutes");
+        yield* settle;
+        expect(pruneRuns).toBe(1);
+        expect((yield* store.statuses("com.nukonova.nuko", "production")).has(sessionId)).toBe(
+          true,
+        );
+
+        yield* TestClock.adjust("1 minute");
+        yield* settle;
+        expect(pruneRuns).toBe(2);
+        expect((yield* store.statuses("com.nukonova.nuko", "production")).has(sessionId)).toBe(
+          false,
+        );
+      }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

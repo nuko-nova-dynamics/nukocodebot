@@ -131,9 +131,10 @@ const OUTBOX_CONFIRMED_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const INITIAL_THREAD_CONFIRM_WAIT_MS = 250;
 const MAX_THREAD_CONFIRM_WAIT_MS = 5_000;
 const OUTBOX_ERROR_BACKOFF_MS = 5_000;
+const OUTBOX_IDLE_SAFETY_NET_MS = 2 * 60_000;
 const OVERDUE_STAGED_RECHECK_MS = 60_000;
 const PRUNE_ERROR_BACKOFF_MS = 60_000;
-const MAX_TIMER_MS = 2_000_000_000;
+const PRUNE_IDLE_SAFETY_NET_MS = 30 * 60_000;
 
 export interface PushWakeSignal {
   readonly trigger: () => void;
@@ -270,20 +271,39 @@ export const runNukoPushOutboxScheduler = Effect.fn("NukoPush.runOutboxScheduler
   }) {
     let previousReadyPushCount: number | null = null;
     let threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+    let probeOnly = false;
     while (true) {
       const before = deps.wake.current();
-      yield* deps.flush().pipe(Effect.ignoreCause);
-      deps.onFlushed?.();
-      const now = yield* Clock.currentTimeMillis;
-      const stateResult = yield* readOutboxPushDeadlineState(deps.sql, now).pipe(Effect.option);
+      let now = yield* Clock.currentTimeMillis;
+      let stateResult: Option.Option<OutboxPushDeadlineState>;
+      if (probeOnly) {
+        stateResult = yield* readOutboxPushDeadlineState(deps.sql, now).pipe(Effect.option);
+        if (
+          Option.isSome(stateResult) &&
+          stateResult.value.pushRetryAt !== null &&
+          stateResult.value.pushRetryAt <= now
+        ) {
+          yield* deps.flush().pipe(Effect.ignoreCause);
+          deps.onFlushed?.();
+          now = yield* Clock.currentTimeMillis;
+          stateResult = yield* readOutboxPushDeadlineState(deps.sql, now).pipe(Effect.option);
+        }
+      } else {
+        yield* deps.flush().pipe(Effect.ignoreCause);
+        deps.onFlushed?.();
+        now = yield* Clock.currentTimeMillis;
+        stateResult = yield* readOutboxPushDeadlineState(deps.sql, now).pipe(Effect.option);
+      }
       if (deps.wake.current() !== before) {
         previousReadyPushCount = null;
         threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+        probeOnly = false;
         continue;
       }
       if (Option.isNone(stateResult)) {
         previousReadyPushCount = null;
         threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
+        probeOnly = false;
         yield* Deferred.await(before).pipe(
           Effect.timeoutOption(Duration.millis(OUTBOX_ERROR_BACKOFF_MS)),
         );
@@ -293,7 +313,10 @@ export const runNukoPushOutboxScheduler = Effect.fn("NukoPush.runOutboxScheduler
       if (state.pushRetryAt === null && state.threadRetryAt === null) {
         previousReadyPushCount = null;
         threadWaitMs = INITIAL_THREAD_CONFIRM_WAIT_MS;
-        yield* Deferred.await(before);
+        yield* Deferred.await(before).pipe(
+          Effect.timeoutOption(Duration.millis(OUTBOX_IDLE_SAFETY_NET_MS)),
+        );
+        probeOnly = deps.wake.current() === before;
         continue;
       }
       if (state.pushRetryAt !== null && state.pushRetryAt <= now) {
@@ -301,6 +324,7 @@ export const runNukoPushOutboxScheduler = Effect.fn("NukoPush.runOutboxScheduler
         const progressing =
           previousReadyPushCount === null || state.readyPushCount < previousReadyPushCount;
         previousReadyPushCount = state.readyPushCount;
+        probeOnly = false;
         if (progressing) continue;
         yield* Deferred.await(before).pipe(
           Effect.timeoutOption(Duration.millis(OUTBOX_ERROR_BACKOFF_MS)),
@@ -322,11 +346,16 @@ export const runNukoPushOutboxScheduler = Effect.fn("NukoPush.runOutboxScheduler
       }
       const nextDeadlineMs = earliestDeadline([state.pushRetryAt, threadDeadlineMs]);
       if (nextDeadlineMs === null) {
-        yield* Deferred.await(before);
+        yield* Deferred.await(before).pipe(
+          Effect.timeoutOption(Duration.millis(OUTBOX_IDLE_SAFETY_NET_MS)),
+        );
+        probeOnly = deps.wake.current() === before;
         continue;
       }
-      const sleepMs = Math.min(Math.max(1, nextDeadlineMs - now), MAX_TIMER_MS);
+      const remaining = Math.max(1, nextDeadlineMs - now);
+      const sleepMs = Math.min(remaining, OUTBOX_IDLE_SAFETY_NET_MS);
       yield* Deferred.await(before).pipe(Effect.timeoutOption(Duration.millis(sleepMs)));
+      probeOnly = deps.wake.current() === before && sleepMs < remaining;
     }
   },
 );
@@ -365,7 +394,9 @@ export const runNukoPushPruneScheduler = Effect.fn("NukoPush.runPruneScheduler")
     const deadline = deadlineResult.value;
     if (deadline === null) {
       runPrune = false;
-      yield* Deferred.await(before);
+      yield* Deferred.await(before).pipe(
+        Effect.timeoutOption(Duration.millis(PRUNE_IDLE_SAFETY_NET_MS)),
+      );
       continue;
     }
     if (deadline <= now) {
@@ -380,7 +411,7 @@ export const runNukoPushPruneScheduler = Effect.fn("NukoPush.runPruneScheduler")
       continue;
     }
     const remaining = deadline - now;
-    const sleepMs = Math.min(remaining, MAX_TIMER_MS);
+    const sleepMs = Math.min(remaining, PRUNE_IDLE_SAFETY_NET_MS);
     yield* Deferred.await(before).pipe(Effect.timeoutOption(Duration.millis(sleepMs)));
     runPrune = deps.wake.current() === before && sleepMs === remaining;
   }

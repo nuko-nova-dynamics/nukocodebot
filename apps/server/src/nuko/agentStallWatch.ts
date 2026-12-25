@@ -4,12 +4,14 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as ProcessRunner from "../processRunner.ts";
 
 const AGENT_SLICE = "app-t3code-agents.slice";
 const CHECK_INTERVAL = "2 seconds";
+const IDLE_SAFETY_NET_INTERVAL = "2 minutes";
 const LAUNCH_GRACE_MS = 10_000;
 const COOLDOWN_MS = 15_000;
 const MEMORY_SHARE = 0.1;
@@ -255,7 +257,19 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
         overSince.clear();
         const next = wake;
         if (!active) {
-          yield* Deferred.await(next);
+          const woke = yield* Deferred.await(next).pipe(
+            Effect.timeoutOption(IDLE_SAFETY_NET_INTERVAL),
+          );
+          if (Option.isNone(woke) && !active) {
+            const before = wake;
+            const observed = yield* check;
+            if (observed.size > 0) {
+              active = true;
+              if (wake === before) {
+                yield* Deferred.await(before).pipe(Effect.timeoutOption(CHECK_INTERVAL));
+              }
+            }
+          }
         }
         continue;
       }
@@ -289,7 +303,6 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       const previous = unitByThread.get(threadId);
       if (previous !== undefined) pendingUnits.delete(previous);
       if (unitByThread.delete(threadId) && unitByThread.size === 0 && active) {
-        active = false;
         pendingUnits.clear();
         signal();
       }

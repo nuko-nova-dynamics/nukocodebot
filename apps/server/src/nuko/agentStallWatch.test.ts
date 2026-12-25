@@ -32,6 +32,7 @@ const withWatch = <A, E>(
 ) =>
   Effect.gen(function* () {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-stall-watch-"));
+    NodeFS.mkdirSync(NodePath.join(root, "agents", OWNED), { recursive: true });
     const fake = (path: string) => path.replace("/sys/fs/cgroup", root);
     const stats = {
       cgroupDirectoryReads: 0,
@@ -178,19 +179,25 @@ describe("agent stall watch", () => {
   );
 
   it.effect(
-    "performs zero cgroup scans while idle, stops when cleared, and resumes on next launch",
+    "scans only on the 2-minute safety net while idle, drops back after clear, and resumes on next launch",
     () =>
       withWatch(UBUNTU_UNIT, ({ watch, scope, stats }) =>
         Effect.gen(function* () {
-          yield* TestClock.adjust("1 hour");
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("59 seconds");
           expect(stats.cgroupDirectoryReads).toBe(0);
           expect(stats.controlGroupQueries).toBe(0);
+
+          yield* TestClock.adjust("58 minutes");
+          yield* TestClock.adjust("1 second");
+          expect(stats.cgroupDirectoryReads).toBe(60);
+          expect(stats.controlGroupQueries).toBe(1);
 
           const first = scope("t3code-opencode-11111111.scope", 84.58, 7.9e9);
           const healthy = scope(`${OWNED}/t3code-claude-00000000.scope`, 0, 100e6);
           watch.launched("a", "t3code-opencode-11111111.scope");
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
-          expect(stats.cgroupDirectoryReads).toBeGreaterThan(0);
+          expect(stats.cgroupDirectoryReads).toBeGreaterThan(60);
           yield* TestClock.adjust("8 seconds");
           expect(killed(first)).toBe(false);
           yield* TestClock.adjust("2 seconds");
@@ -198,10 +205,12 @@ describe("agent stall watch", () => {
           expect(killed(healthy)).toBe(false);
 
           NodeFS.rmSync(first, { recursive: true, force: true });
+          NodeFS.rmSync(healthy, { recursive: true, force: true });
           watch.cleared("a");
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
           const readsAfterClear = stats.cgroupDirectoryReads;
-          yield* TestClock.adjust("1 hour");
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("59 seconds");
           expect(stats.cgroupDirectoryReads).toBe(readsAfterClear);
 
           const second = scope("t3code-opencode-22222222.scope", 84.58, 7.9e9);
@@ -217,7 +226,7 @@ describe("agent stall watch", () => {
   );
 
   it.effect(
-    "stops polling after the last process scope exits without cleared and keeps kill attribution",
+    "drops to the 2-minute safety net after the last process scope exits without cleared and keeps kill attribution",
     () =>
       withWatch(UBUNTU_UNIT, ({ watch, scope, stats }) =>
         Effect.gen(function* () {
@@ -233,8 +242,12 @@ describe("agent stall watch", () => {
           yield* TestClock.adjust("2 seconds");
           const readsAfterExit = stats.cgroupDirectoryReads;
 
-          yield* TestClock.adjust("1 hour");
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("59 seconds");
           expect(stats.cgroupDirectoryReads).toBe(readsAfterExit);
+          yield* TestClock.adjust("58 minutes");
+          yield* TestClock.adjust("1 second");
+          expect(stats.cgroupDirectoryReads - readsAfterExit).toBe(60);
           expect(yield* watch.reason("a", Effect.succeed(false))).toBe(
             "Killed: this agent stalled the host on memory at 7.9 GB, so Nuko stopped it " +
               "before the host's out-of-memory killer could stop other sessions.",
@@ -302,8 +315,59 @@ describe("agent stall watch", () => {
           NodeFS.rmSync(delayed, { recursive: true, force: true });
           yield* TestClock.adjust("2 seconds");
           const readsAfterExit = stats.cgroupDirectoryReads;
-          yield* TestClock.adjust("1 hour");
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("59 seconds");
           expect(stats.cgroupDirectoryReads).toBe(readsAfterExit);
+        }),
+      ),
+  );
+
+  it.effect(
+    "catches and kills a stalled scope within the 2-minute safety net even if launched was dropped",
+    () =>
+      withWatch(UBUNTU_UNIT, ({ scope, stats }) =>
+        Effect.gen(function* () {
+          const stalled = scope("t3code-opencode-cccccccc.scope", 84.58, 7.9e9);
+          scope(`${OWNED}/t3code-claude-dddddddd.scope`, 0, 100e6);
+
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("59 seconds");
+          expect(stats.cgroupDirectoryReads).toBe(0);
+          expect(killed(stalled)).toBe(false);
+
+          yield* TestClock.adjust("1 second");
+          expect(stats.cgroupDirectoryReads).toBe(2);
+          expect(killed(stalled)).toBe(false);
+
+          yield* TestClock.adjust("8 seconds");
+          expect(killed(stalled)).toBe(false);
+          yield* TestClock.adjust("2 seconds");
+          expect(killed(stalled)).toBe(true);
+        }),
+      ),
+  );
+
+  it.effect(
+    "stays active and keeps overSince when the last registered thread clears while a dropped-launch scope is still stalling",
+    () =>
+      withWatch(UBUNTU_UNIT, ({ watch, scope }) =>
+        Effect.gen(function* () {
+          const registered = scope(`${OWNED}/t3code-claude-eeeeeeee.scope`, 0, 100e6);
+          const dropped = scope("t3code-opencode-ffffffff.scope", 84.58, 7.9e9);
+          watch.launched("a", "t3code-claude-eeeeeeee.scope");
+          for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
+
+          yield* TestClock.adjust("6 seconds");
+          expect(killed(dropped)).toBe(false);
+
+          NodeFS.rmSync(registered, { recursive: true, force: true });
+          watch.cleared("a");
+          for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
+
+          yield* TestClock.adjust("2 seconds");
+          expect(killed(dropped)).toBe(false);
+          yield* TestClock.adjust("2 seconds");
+          expect(killed(dropped)).toBe(true);
         }),
       ),
   );
