@@ -7,6 +7,7 @@ import { NukoBotChat } from "../../botChat/BotChatService.ts";
 import { deleteForgottenRecallCases } from "../../rsi/store.ts";
 import { parseMemoryCorrection } from "../corrections.ts";
 import { invalidateTurnRecallCache } from "../engines.ts";
+import { turnRecallQuery } from "../turnMemory.ts";
 import { learners } from "./learners.ts";
 import { ownerCorrectionSaveId } from "./learnTurn.ts";
 import { runsThatAnswer } from "./turnRuns.ts";
@@ -17,6 +18,8 @@ interface Said {
   readonly runId: string | null;
 }
 
+const words = (text: string) => text.replace(/\s+/gu, " ").trim();
+
 const answersTo = (sql: SqlClient.SqlClient, messages: ReadonlyArray<Said>) => {
   const runIds = messages.flatMap(({ runId }) => runId ?? []);
   return runIds.length === 0
@@ -26,8 +29,6 @@ const answersTo = (sql: SqlClient.SqlClient, messages: ReadonlyArray<Said>) => {
         WHERE run_id IN ${runsThatAnswer(sql, runIds)} AND role = 'assistant'
       `.pipe(Effect.map((rows) => rows.map(({ id }) => id)));
 };
-
-const words = (text: string) => text.replace(/\s+/gu, " ").trim();
 
 export const takeOutOfMemory = Effect.fn("Nuko.takeOutOfMemory")(function* (
   sql: SqlClient.SqlClient,
@@ -59,10 +60,13 @@ export const takeOutOfMemory = Effect.fn("Nuko.takeOutOfMemory")(function* (
             Effect.orElseSucceed(() => []),
           ),
   );
+  const searchedFor = new Set(messages.map(({ text }) => turnRecallQuery(text).trim()));
   const said = messages.map(({ text }) => words(text)).filter((text) => text !== "");
   yield* deleteForgottenRecallCases(sql, threadId, (stored) => {
-    const query = words(stored);
-    return query !== "" && said.some((text) => text.startsWith(query));
+    const quoted = words(stored);
+    return (
+      quoted !== "" && (searchedFor.has(stored) || said.some((text) => text.startsWith(quoted)))
+    );
   }).pipe(Effect.ignore);
   invalidateTurnRecallCache(threadId, "own");
   return [...kept, ...corrections].flat();

@@ -29,12 +29,16 @@ import {
   listActiveControlRules,
   resetMemoryControlStoreForTest,
 } from "../controlRules.ts";
+import { LIVE_RECALL_QUERY_CHARS, sanitizeLiveEvalText } from "../../rsi/liveReplay.ts";
+import { ensureRsiTables, upsertLiveEvalCase } from "../../rsi/store.ts";
 import { graphitiFixture } from "../graphiti.testkit.ts";
 import { honchoEngine } from "../honcho.ts";
+import { turnRecallQuery } from "../turnMemory.ts";
 import { holdUntilDecided } from "./held.ts";
 import { learners, swapLearners } from "./learners.ts";
 import { nukoLearnTurn, ownerCorrectionSaveId } from "./learnTurn.ts";
 import { botDecidesOffTheRecord } from "./switch.ts";
+import { takeOutOfMemory } from "./takeOut.ts";
 import { offTheRecordForPeer } from "./toldToPeers.ts";
 import {
   couldDecideOffTheRecord,
@@ -223,6 +227,38 @@ it.effect("a recall test case that quotes a private message is never recorded", 
     holdUntilDecided(asked, record);
     yield* nukoLearnTurn(sql, botId, run);
     assert.equal(recorded, 1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a recall test case goes with its message, also when its search was shortened", () =>
+  Effect.gen(function* () {
+    const text = `Compare [the cabin papers](https://example.com/cabin) with ${"the offer and ".repeat(20)}the map.`;
+    const sql = yield* chat(text);
+    yield* ensureRsiTables(sql);
+    const record = (id: string, query: string) =>
+      upsertLiveEvalCase(sql, {
+        id,
+        botThreadId: botId,
+        domain: "memory",
+        source: "recall_miss",
+        fingerprint: id,
+        summary: id,
+        payload: {
+          kind: "memory_recall",
+          query: sanitizeLiveEvalText(query, LIVE_RECALL_QUERY_CHARS)!,
+          candidates: [
+            { id: "m-0", text: "The workshop opens at nine.", engine: "hindsight", memory: "own" },
+          ],
+          expectedIncludedIds: ["m-0"],
+          expectedExcludedIds: [],
+          maxAllowedChars: 1_600,
+        },
+        nowIso: "2027-01-10T17:00:00.000Z",
+      });
+    yield* record("private", turnRecallQuery(text));
+    yield* record("other", turnRecallQuery("When does the workshop open?"));
+    yield* takeOutOfMemory(sql, botId, [{ id: asked, text, runId: run }]);
+    assert.deepEqual(yield* sql`SELECT id FROM nuko_rsi_live_eval_cases`, [{ id: "other" }]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

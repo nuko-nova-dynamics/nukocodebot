@@ -33,9 +33,14 @@ import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import { clipMemoryText } from "./hygiene.ts";
-import { detectIncognitoDirective, isOffTheRecord } from "./controlRules.ts";
+import {
+  asksInWordsWhereNoBotDecides,
+  detectIncognitoDirective,
+  isOffTheRecord,
+} from "./controlRules.ts";
 import { botDecidesOffTheRecord } from "./offTheRecord/switch.ts";
 import { keepsItsAnswerOut, runsOfTheTurn } from "./offTheRecord/turnRuns.ts";
+import { wasNotRead } from "./offTheRecord/unread.ts";
 import { stripInjectedMemoryBlocks } from "./provenance.ts";
 import { formatMemoryWithScope } from "./scope.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
@@ -622,6 +627,7 @@ const readLocalTurnMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, run
       AND streaming = 0
       AND json_valid(payload_json)
       AND role IN ('user', 'assistant')
+      AND NOT ${sql.literal(wasNotRead("orchestration_v2_projection_messages"))}
     ORDER BY created_at ASC, rowid ASC
   `.pipe(
     Effect.map((rows): ReadonlyArray<LocalRunMessage> | null => rows),
@@ -997,7 +1003,10 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
             .filter((m) => m.role === "user" && m.text.trim() !== "")
             .map((m) => m.text),
           offTheRecord: turn.some(
-            ({ id, keeps_answer_out }) => keeps_answer_out === 1 || isOffTheRecord(id),
+            ({ id, role, text, keeps_answer_out }) =>
+              keeps_answer_out === 1 ||
+              isOffTheRecord(id) ||
+              (localParents.length === 0 && role === "user" && asksInWordsWhereNoBotDecides(text)),
           ),
           finalAssistantMessage: finalAssistant,
         });

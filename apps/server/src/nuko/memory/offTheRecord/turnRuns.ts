@@ -3,6 +3,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { continuesRunOf, ENDED_EARLY, messageIsDecided } from "./decided.ts";
 import { botDecidesOffTheRecord } from "./switch.ts";
 import { answeringTurnNeverSaw } from "./undecided.ts";
+import { wasNotRead } from "./unread.ts";
 
 type Fragment = ReturnType<SqlClient.SqlClient["literal"]>;
 
@@ -68,12 +69,14 @@ export const keepsItsAnswerOut = (sql: SqlClient.SqlClient, message: string) =>
   botDecidesOffTheRecord()
     ? sql`(
   NOT ${messageIsDecided(sql, message)} AND NOT ${sql.literal(answeringTurnNeverSaw(message))}
+  AND NOT ${sql.literal(wasNotRead(message))}
 )`
     : sql.literal("0");
 
 export const theTurnThatAnswered = (sql: SqlClient.SqlClient, own: string, message: string) =>
   botDecidesOffTheRecord()
     ? sql.literal(`${own}.status IN ${ENDED_EARLY} AND NOT ${answeringTurnNeverSaw(message)}
+        AND NOT ${wasNotRead(message)}
         AND answering.run_id = (
           SELECT done.run_id FROM orchestration_v2_projection_runs done
           WHERE done.thread_id = ${own}.thread_id AND done.ordinal > ${own}.ordinal

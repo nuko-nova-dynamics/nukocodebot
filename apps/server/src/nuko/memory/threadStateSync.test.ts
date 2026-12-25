@@ -916,6 +916,76 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
+  it.effect("a project's thread without a Bot keeps out what was asked for in words", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* TestClock.setTime(Date.parse("2027-01-10T18:00:00.000Z"));
+      const projectId = ProjectId.make("proj-workshop");
+      const botConfig: ThreadBotConfig = {
+        enabled: true,
+        muteChildren: false,
+        projects: [{ environmentId: homeEnvId, projectId }],
+      };
+      const says = Effect.fnUntraced(function* (name: string, asked: string, answer: string) {
+        const at = "2027-01-10T17:30:00.000Z";
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads
+            (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+          VALUES (${name}, ${projectId}, ${name}, 'claude', 'full-access', 'default', ${at}, ${at}, ${JSON.stringify({ lineage: {} })})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+          VALUES (${name}, ${name}, 1, 'claude', 'completed', ${at}, ${at}, '{}')
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES
+            (${`${name}-asked`}, ${name}, ${name}, 'user', 0, ${at}, ${at}, ${JSON.stringify({ text: asked, createdBy: "user" })}),
+            (${`${name}-answer`}, ${name}, ${name}, 'assistant', 0, ${at}, ${at}, ${JSON.stringify({ text: answer })})
+        `;
+      });
+      yield* says(
+        "open",
+        "Turn on the shop page.",
+        "Cloudflare hosting for the shop at shop.example.org is live.",
+      );
+      yield* says(
+        "private",
+        "Off the record: turn on the cabin page.",
+        "Cloudflare hosting for the cabin at cabin.example.org is live.",
+      );
+      const saved: Array<string> = [];
+      yield* syncBotThreadStatesPass({
+        sql,
+        projections: {
+          listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
+          findThread: (id) =>
+            Effect.succeed(
+              id === churchBotId
+                ? ({
+                    id,
+                    title: "Acme",
+                    providerInstanceId: ProviderInstanceId.make("claude_sec"),
+                    deletedAt: null,
+                    archivedAt: null,
+                    lineage: { parentThreadId: null, rootThreadId: id, relationshipToParent: null },
+                    botConfig,
+                  } as never)
+                : null,
+            ),
+        },
+        environmentId: Effect.succeed(homeEnvId),
+        remember: ({ text }) =>
+          Effect.sync(() => {
+            saved.push(text);
+            return true;
+          }),
+      });
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toContain("shop.example.org");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
   it.effect(
     "local sync processes intermediate completed runs in ordinal order without crowding from unowned threads",
     () =>

@@ -2511,9 +2511,9 @@ export const ServerSettingsPatch = Schema.Struct({
   nukoBoxMaxLive: Schema.optionalKey(NukoBoxMaxLive),
   nukoBoxDailySpendStopUsd: Schema.optionalKey(NukoBoxDailySpendStopUsd),
   nukoSight: Schema.optionalKey(Schema.Boolean),
-  nukoBotDecidesOffTheRecord: Schema.optionalKey(Schema.Boolean),
   nukoUrgentSidetoneSecret: Schema.optionalKey(TrimmedString),
   nukoCoreDecidesBotTurns: Schema.optionalKey(Schema.Boolean),
+  nukoBotDecidesOffTheRecord: Schema.optionalKey(Schema.Boolean),
   nukoBugFixAutoMerge: Schema.optionalKey(Schema.Boolean), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),

@@ -103,6 +103,10 @@ const starts = (text: string): Steps => [
   ...Story.turnStarts(bot),
 ];
 const joins = (text: string): Steps => [Story.when(Thread.steer(bot, text)), ...steerTaken(bot)];
+const joinsTooLate = (text: string): Steps => [
+  Story.when(Thread.send(bot, text, { deliveryIntent: "auto" })),
+  Story.call(Provider.steerTurn, { threadId: bot }),
+];
 const answers = (text: string): Steps => [
   Story.emit(Provider.assistantMessage(bot, text, { phase: "final_answer" })),
   Story.emit(Provider.turnCompleted(bot)),
@@ -248,6 +252,75 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
             "bot: The small one, and Monday.",
           ]),
         ),
+      ),
+    );
+
+    it.effect("a message its turn never read is learned once, with the turn that reads it", () =>
+      story("unread")(
+        ...createsBot,
+        starts(ORDINARY),
+        joinsTooLate(TUNER),
+        answers("The small one."),
+        does(
+          "only what was read and answered",
+          Effect.gen(function* () {
+            assert.deepEqual(learned, [`owner: ${ORDINARY}`, "bot: The small one."]);
+            assert.deepEqual(yield* nightReads, [ORDINARY]);
+            assert.deepEqual(yield* nightReadsAnswers, ["The small one."]);
+            assert.equal(yield* searchFinds("piano tuner"), 0);
+            assert.equal(yield* searchFinds("small one"), 1);
+          }),
+        ),
+        Story.succeed(Provider.steerTurn),
+        Story.advance("5 seconds"),
+        ...Story.turnStarts(bot, /piano tuner/),
+        answers("Monday."),
+        checks("then the other, once", () =>
+          assert.deepEqual(learned.slice(2), [`owner: ${TUNER}`, "bot: Monday."]),
+        ),
+        does(
+          "the night reads both",
+          Effect.map(nightReads, (said) => assert.deepEqual(said, [ORDINARY, TUNER])),
+        ),
+      ),
+    );
+
+    it.effect("a message its turn never read can be kept out by the turn that reads it", () =>
+      story("unread-then-marked")(
+        ...createsBot,
+        starts(ORDINARY),
+        joinsTooLate(CABIN),
+        answers("The small one."),
+        checks("nothing of it yet", () => assert.lengthOf(learned, 2)),
+        Story.succeed(Provider.steerTurn),
+        Story.advance("5 seconds"),
+        ...Story.turnStarts(bot, /selling the cabin/),
+        decides("message", ["Off the record: I'm"], ({ keptOut }) => assert.lengthOf(keptOut, 1)),
+        answers("Start with the papers."),
+        does(
+          "nothing of it stays, and the first answer does",
+          Effect.gen(function* () {
+            assert.deepEqual(learned, [`owner: ${ORDINARY}`, "bot: The small one."]);
+            assert.deepEqual(yield* nightReads, [ORDINARY]);
+            assert.deepEqual(yield* nightReadsAnswers, ["The small one."]);
+            assert.equal(yield* searchFinds("selling the cabin"), 0);
+            assert.equal(yield* searchFinds("start with the papers"), 0);
+          }),
+        ),
+      ),
+    );
+
+    it.effect("a message whose receipt comes after the turn has ended is learned then", () =>
+      story("read-late")(
+        ...createsBot,
+        Story.when(Thread.send(bot, ORDINARY, { modelSelection: onClaude })),
+        ...Story.turnStarts(bot),
+        Story.when(Thread.send(bot, TUNER, { deliveryIntent: "auto" })),
+        Story.call(claude.steerTurn, { threadId: bot }),
+        answers("The small one, and Monday."),
+        checks("not yet", () => assert.notInclude(learned, `owner: ${TUNER}`)),
+        Story.succeed(claude.steerTurn),
+        checks("now", () => assert.include(learned, `owner: ${TUNER}`)),
       ),
     );
 

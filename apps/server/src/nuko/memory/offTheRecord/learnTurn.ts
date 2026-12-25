@@ -27,6 +27,7 @@ import { takeHeld } from "./held.ts";
 import { learners } from "./learners.ts";
 import { keepsItsAnswerOut, runsOfTheTurn } from "./turnRuns.ts";
 import { wasLeftUndecided } from "./undecided.ts";
+import { wasNotRead } from "./unread.ts";
 
 const decodeMessage = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
@@ -44,7 +45,10 @@ const messagesOfTheTurn = (sql: SqlClient.SqlClient, runId: RunId) => sql<{
     WHERE run_id IN ${runsOfTheTurn(sql, sql`${runId}`)}
   )
   SELECT payload_json FROM turn
-  WHERE (role = 'user' AND NOT ${sql.literal(wasLeftUndecided("turn"))}) OR message_id = (
+  WHERE (
+    role = 'user' AND NOT ${sql.literal(wasLeftUndecided("turn"))}
+    AND NOT ${sql.literal(wasNotRead("turn"))}
+  ) OR message_id = (
     SELECT message_id FROM turn WHERE role = 'assistant' AND streaming = 0
     ORDER BY created_at DESC, message_id DESC LIMIT 1
   )

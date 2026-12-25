@@ -26,6 +26,7 @@ import {
   keepOffTheRecord,
   OFF_THE_RECORD,
 } from "../controlRules.ts";
+import { aTurnCompleted } from "./decided.ts";
 import { firstWords, namedMessages } from "./namedMessages.ts";
 import { mayDecideOffTheRecord, noteOffTheRecordOffered } from "./offered.ts";
 import { takeOutOfMemory } from "./takeOut.ts";
@@ -56,16 +57,19 @@ const failed = () =>
 const sentAt = ({ createdAt }: Message) => DateTime.toEpochMillis(createdAt);
 
 const ownerMessagesNewestFirst = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
-  sql<{ readonly payload_json: string }>`
-    SELECT payload_json FROM orchestration_v2_projection_messages
+  sql<{ readonly payload_json: string; readonly may_be_learned: number }>`
+    SELECT payload_json, ${sql.literal(aTurnCompleted("m"))} AS may_be_learned
+    FROM orchestration_v2_projection_messages m
     WHERE thread_id = ${threadId} AND role = 'user'
       AND json_extract(payload_json, '$.createdBy') = 'user'
     ORDER BY created_at DESC, message_id DESC LIMIT ${MESSAGES_LOOKED_THROUGH}
   `.pipe(
     Effect.map((rows) =>
-      rows
-        .flatMap(({ payload_json }) => Option.toArray(decodeMessage(payload_json)))
-        .filter(nukoIsOwnerMessage),
+      rows.flatMap(({ payload_json, may_be_learned }) =>
+        Option.toArray(decodeMessage(payload_json))
+          .filter(nukoIsOwnerMessage)
+          .map((message) => ({ message, mayBeLearned: may_be_learned === 1 })),
+      ),
     ),
   );
 
@@ -148,7 +152,9 @@ export const nukoDecideOffTheRecord = Effect.fn("Nuko.decideOffTheRecord")(funct
   const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const callerRun = yield* nukoCallerRunFor(threads, threadId);
-  const newestFirst = yield* ownerMessagesNewestFirst(sql, threadId);
+  const read = yield* ownerMessagesNewestFirst(sql, threadId);
+  const newestFirst = read.map(({ message }) => message);
+  const mayBeLearned = new Set(read.flatMap((one) => (one.mayBeLearned ? [one.message.id] : [])));
   const turnRunIds = new Set(
     callerRun === null
       ? []
@@ -208,7 +214,7 @@ export const nukoDecideOffTheRecord = Effect.fn("Nuko.decideOffTheRecord")(funct
   const stillKnown = yield* takeOutOfMemory(
     sql,
     threadId,
-    keptOut.filter((message) => !inThisTurn(message)),
+    keptOut.filter(({ id }) => mayBeLearned.has(id)),
   );
   const savedThisTurn = turnItems.flatMap((item) =>
     item.type === "dynamic_tool" &&
