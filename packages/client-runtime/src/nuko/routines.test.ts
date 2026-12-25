@@ -73,6 +73,17 @@ describe("routineRunStatus", () => {
       },
     ],
     [
+      "a heartbeat the server found news for, with no marker",
+      {
+        resultKind: "attention" as const,
+        text: "The backup ran.",
+        handled: false,
+        needsOwnerNow: true,
+      },
+      undefined,
+      { status: "needsYou", needsYou: "result", summary: "The backup ran." },
+    ],
+    [
       "another owner's NEEDS ALEX NOW, as the server decided",
       {
         resultKind: "attention" as const,

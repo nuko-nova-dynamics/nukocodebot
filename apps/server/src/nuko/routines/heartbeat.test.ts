@@ -8,10 +8,12 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 import * as BotService from "../../bots/BotService.ts";
@@ -33,8 +35,16 @@ import {
   heartbeatSnapshotFingerprint,
   type HeartbeatSnapshot,
 } from "./heartbeat.ts";
+import { ensureBotChatTables } from "../botChat/store.ts";
+import {
+  ensureOpenWorkTable,
+  makeOpenWorkStore,
+  OPEN_WORK_BY_OWNER,
+  OPEN_WORK_NOT_OWNER,
+} from "../openWork/openWorkStore.ts";
 import { type ProjectOpenPullRequest } from "../pullRequests/github.ts";
 import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
+import { insertOccurrence } from "./routineStore.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { RoutineToolkit, routineToolHandlers, routineMemoryCheck } from "./mcp.ts";
 import { botId, makeRoutineWorld, model } from "./RoutineTestkit.ts";
@@ -349,7 +359,7 @@ it.effect(
   },
 );
 
-it.effect("a heartbeat's finding waits on Alex's list unless it says he is needed now", () => {
+it.effect("a heartbeat's finding waits on Alex's list, whatever the model says about it", () => {
   const world = makeRoutineWorld();
   return run(
     world,
@@ -359,49 +369,20 @@ it.effect("a heartbeat's finding waits on Alex's list unless it says he is neede
         { botThreadId: botId, kind: "heartbeat" },
         { kind: "bot" },
       );
-      yield* runOnce(world, heartbeat.task.id, "Line 5: PR #3 waits for a review.");
+      yield* runOnce(world, heartbeat.task.id, "NEEDS ALEX NOW\nLine 5: PR #3 waits for a review.");
       const quiet = world.sent.at(-1)!;
       assert.isTrue(quiet.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+      assert.include(quiet.text, "Line 5: PR #3 waits for a review.");
       assert.include(quiet.text, "goes on his list without a notification");
+      assert.notInclude(quiet.text, "NEEDS ALEX NOW");
+      const [listed] = (yield* routines.list()).routines;
+      assert.isFalse(listed!.recentRuns?.[0]?.needsOwnerNow);
 
-      yield* runOnce(
-        world,
-        heartbeat.task.id,
-        "NEEDS ALEX NOW\nLine 1: the deploy Alex asked for failed.",
-      );
-      const urgent = world.sent.at(-1)!;
-      assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
-      assert.include(urgent.text, "Alex needs to hear this now");
-
-      // Another owner: the same wakes name them, with their pronouns.
       const restore = swapNukoOwner({ name: "Sam", pronouns: "they" });
       yield* runOnce(world, heartbeat.task.id, "Line 5: PR #4 waits for a review.");
       assert.include(
         world.sent.at(-1)!.text,
         "What you send Sam from this turn goes on their list without a notification. Act on what is yours to do; tell them only what they would want to know.",
-      );
-      // A result saved with the legacy marker or the owner's own one wakes them now.
-      const latestRun = routines
-        .list()
-        .pipe(
-          Effect.map(
-            ({ routines: listed }) =>
-              listed.find((routine) => routine.task.id === heartbeat.task.id)!.recentRuns?.[0],
-          ),
-        );
-      yield* runOnce(world, heartbeat.task.id, "NEEDS SAM NOW\nLine 1: the deploy failed.");
-      assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
-      assert.isTrue((yield* latestRun)?.needsOwnerNow);
-      yield* runOnce(world, heartbeat.task.id, "NEEDS OWNER NOW\nLine 1: the deploy failed.");
-      assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
-      // Any other NEEDS ... NOW first line is an ordinary finding: it only goes on the list.
-      yield* runOnce(world, heartbeat.task.id, "NEEDS REVIEW NOW\nLine 5: PR #5 waits.");
-      assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
-      assert.isFalse((yield* latestRun)?.needsOwnerNow);
-      yield* runOnce(world, heartbeat.task.id, "NEEDS SAM NOW\nLine 1: the deploy failed.");
-      assert.include(
-        world.sent.at(-1)!.text,
-        "Sam needs to hear this now if it is a failure, a decision that is theirs, or a result they asked for. Check that before you tell them.",
       );
       const snapshot = heartbeatRunText({
         at: "2026-12-04T01:00:00.000Z",
@@ -415,13 +396,9 @@ it.effect("a heartbeat's finding waits on Alex's list unless it says he is neede
         nuko: null,
       });
       restore();
-      assert.include(
-        snapshot,
-        "What you report goes on Sam's list without a notification. Only when a finding is a failure, a decision that is Sam's, or a result they asked for",
-      );
-      assert.include(snapshot, "make the first line of your reply exactly NEEDS SAM NOW, alone.");
+      assert.include(snapshot, "What you report goes on Sam's list without a notification.");
+      assert.notInclude(snapshot, "NEEDS");
       assert.notInclude(snapshot, "Alex");
-      assert.notInclude(snapshot, "ALEX");
 
       const other = yield* routines.save(
         { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },
@@ -433,6 +410,252 @@ it.effect("a heartbeat's finding waits on Alex's list unless it says he is neede
     }),
   );
 });
+
+const FINDING = "Line 2: a worker waits.";
+
+const waitingBot = Effect.fnUntraced(function* (
+  world: ReturnType<typeof makeRoutineWorld>,
+  sql: SqlClient.SqlClient,
+  at: string,
+) {
+  yield* ensureOpenWorkTable(sql);
+  yield* ensureBotChatTables(sql);
+  world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
+  const ana = ThreadId.make("thread:ana");
+  world.addThread(ana, { title: "Ana", botConfig: { enabled: true, muteChildren: false } });
+  yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+    (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+    VALUES ('request-1', ${ana}, 'node', 'user_input', 'pending', ${at}, '{}')`;
+});
+
+it.effect("a heartbeat needs Alex now once for a Bot that waits on him with no open card", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
+      yield* TestClock.adjust("2 minutes");
+      const launch = yield* runOnce(
+        world,
+        heartbeat.task.id,
+        "The model is not available.",
+        "failed",
+      );
+      const urgent = world.sent.at(-1)!;
+      assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
+      assert.include(urgent.text, "Alex needs to hear this now");
+      assert.include(urgent.text, '"Ana" waits for his answer, and no open card shows it.');
+      const [listed] = (yield* routines.list()).routines;
+      assert.isTrue(listed!.recentRuns?.[0]?.needsOwnerNow);
+
+      const threadId = launch.threadId!;
+      const told = world.sent.length;
+      const report = world.startReportRun(threadId, "delegated");
+      world.finishRun(threadId, "completed", "NOTHING TO REPORT");
+      yield* TestClock.adjust("2 minutes");
+      yield* routines.handleRunSettled({ threadId, runId: report.id, outcome: "completed" });
+      assert.lengthOf(world.sent, told);
+
+      yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
+      yield* TestClock.adjust("1 second");
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* Effect.forEach(Array.from({ length: 100 }), (_, tick) =>
+        insertOccurrence(sql, {
+          occurrenceId: `skipped-${tick}`,
+          taskId: heartbeat.task.id,
+          threadId: null,
+          messageId: null,
+          state: "skipped",
+          startedAt,
+        }),
+      );
+      yield* runOnce(world, heartbeat.task.id, FINDING);
+      assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+    }),
+  );
+});
+
+it.effect("a heartbeat's undelivered news for Alex stays in every later report of that run", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
+      yield* TestClock.adjust("2 minutes");
+      const threadId = (yield* runOnce(world, heartbeat.task.id, FINDING)).threadId!;
+      yield* TestClock.adjust("2 minutes");
+      yield* runOnce(world, heartbeat.task.id, FINDING);
+      for (const reply of ["NOTHING TO REPORT", "The backup ran."]) {
+        yield* sql`UPDATE nuko_routine_runs SET wake_state = 'pending' WHERE thread_id = ${threadId}`;
+        const report = world.startReportRun(threadId, "delegated");
+        world.finishRun(threadId, "completed", reply);
+        yield* routines.handleRunSettled({ threadId, runId: report.id, outcome: "completed" });
+        const wake = world.sent.at(-1)!;
+        assert.isTrue(wake.commandId.startsWith("routine-wake:"));
+        assert.include(wake.text, '"Ana" waits for his answer');
+      }
+      assert.include(world.sent.at(-1)!.text, "The backup ran.");
+    }),
+  );
+});
+
+it.effect("a heartbeat whose record check failed leaves the news for the next one", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
+      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust("1 second");
+      const { scheduled } = yield* services;
+      yield* scheduled.runNow({ id: heartbeat.task.id });
+      const threadId = world.launched.at(-1)!.threadId!;
+      const settled = world.finishRun(threadId, "completed", FINDING);
+      world.failNextBotProjectionRead();
+      yield* routines.handleRunSettled({ threadId, runId: settled.id, outcome: "completed" });
+      assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+
+      yield* runOnce(world, heartbeat.task.id, FINDING);
+      assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
+    }),
+  );
+});
+
+it.effect("a heartbeat leaves Alex alone about a question an open card already shows him", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      const at = DateTime.formatIso(yield* DateTime.now);
+      yield* waitingBot(world, sql, at);
+      yield* TestClock.adjust("2 minutes");
+      yield* sql`INSERT INTO nuko_bot_questions
+        (question_id, bot_thread_id, created_at, question, options_json, status, source_json)
+        VALUES ('card-1', ${botId}, ${at}, 'Which plan?', '[]', 'open',
+          ${JSON.stringify({ threadId: "thread:ana", requestId: "request-1" })})`;
+      yield* runOnce(world, heartbeat.task.id, FINDING);
+      assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+
+      const writtenLate = DateTime.formatIso(
+        DateTime.subtract(yield* DateTime.now, { seconds: 5 }),
+      );
+      yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+        (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+        VALUES ('request-2', 'thread:ana', 'node', 'user_input', 'pending', ${writtenLate}, '{}')`;
+      yield* TestClock.adjust("2 minutes");
+      yield* runOnce(world, heartbeat.task.id, FINDING);
+      assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
+    }),
+  );
+});
+
+it.effect("a heartbeat needs Alex now for work he asked for that failed", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      yield* ensureOpenWorkTable(sql);
+      yield* ensureBotChatTables(sql);
+      const earlier = yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
+      const store = makeOpenWorkStore(sql);
+      const at = DateTime.formatIso(yield* DateTime.now);
+      for (const [id, byOwner] of [
+        ["deploy", OPEN_WORK_BY_OWNER],
+        ["tidy-up", OPEN_WORK_NOT_OWNER],
+      ] as const) {
+        const runId = RunId.make(`run:${id}`);
+        const work = { id, botThreadId: botId, environmentId: "", threadId: id, runId, title: id };
+        yield* store.open({ ...work, machine: null, byOwner, at }, "assignment");
+        yield* store.transition(id, { states: ["running"], round: 1, runId }, "ended", at, {
+          outcome: "failed",
+        });
+      }
+      yield* TestClock.adjust("2 minutes");
+      yield* runOnce(world, heartbeat.task.id, "The backup ran.\nNOTHING TO REPORT");
+      const urgent = world.sent.at(-1)!;
+      assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
+      assert.include(urgent.text, '"deploy", which he asked for, failed.');
+      assert.include(urgent.text, "The backup ran.");
+      assert.notInclude(urgent.text, "tidy-up");
+
+      const threadId = earlier.threadId!;
+      const report = world.startReportRun(threadId, "delegated");
+      world.finishRun(threadId, "completed", "NOTHING TO REPORT");
+      yield* TestClock.adjust("2 minutes");
+      yield* routines.handleRunSettled({ threadId, runId: report.id, outcome: "completed" });
+      assert.strictEqual(world.sent.at(-1), urgent);
+    }),
+  );
+});
+
+it.effect.each([
+  { first: OPEN_WORK_BY_OWNER, second: OPEN_WORK_NOT_OWNER, raised: false },
+  { first: OPEN_WORK_NOT_OWNER, second: OPEN_WORK_BY_OWNER, raised: true },
+] as const)(
+  "a worker's failed second job needs Alex now only if he asked for that one: $raised",
+  ({ first, second, raised }) => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const heartbeat = yield* routines.save(
+          { botThreadId: botId, kind: "heartbeat" },
+          { kind: "bot" },
+        );
+        yield* ensureOpenWorkTable(sql);
+        yield* ensureBotChatTables(sql);
+        const store = makeOpenWorkStore(sql);
+        const at = DateTime.formatIso(yield* DateTime.now);
+        const work = { id: "deploy", botThreadId: botId, environmentId: "", threadId: "deploy" };
+        const job = { ...work, title: "deploy", machine: null, at };
+        const [one, two] = [RunId.make("run:1"), RunId.make("run:2")];
+        yield* store.open({ ...job, runId: one, byOwner: first }, "assignment");
+        const expect = { states: ["running"], round: 1, runId: one } as const;
+        yield* store.transition("deploy", expect, "ended", at, { outcome: "completed" });
+        yield* store.transition("deploy", { ...expect, states: ["ended"] }, "reported", at);
+        yield* store.open({ ...job, runId: two, byOwner: second }, "followUp");
+        const later = { states: ["running"], round: 2, runId: two } as const;
+        assert.isTrue(yield* store.transition("deploy", later, "ended", at, { outcome: "failed" }));
+        yield* TestClock.adjust("2 minutes");
+        yield* runOnce(world, heartbeat.task.id, FINDING);
+        const { text } = world.sent.at(-1)!;
+        assert.strictEqual(text.includes('"deploy", which he asked for, failed.'), raised);
+      }),
+    );
+  },
+);
 
 it.effect("the chief gets a heartbeat once, and one Alex deleted stays deleted", () => {
   const world = makeRoutineWorld();
@@ -509,7 +732,7 @@ it.effect("a failing heartbeat interrupts Alex once, then waits on his list", ()
         "NEEDS ALEX NOW\nLine 4: last night's update failed.",
         "failed",
       );
-      assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
+      assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
     }),
   );
 });

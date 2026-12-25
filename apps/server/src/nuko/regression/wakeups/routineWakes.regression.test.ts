@@ -270,7 +270,7 @@ it.effect.each(["read failed", "missing Bot", "archived Bot"] as const)(
         yield* scheduled.runNow({ id: heartbeat.task.id });
         const worker = world.launched.at(-1)!.threadId!;
         const settled = world.finishRun(worker, "failed", "The synthetic model is unavailable.");
-        if (owner === "read failed") world.failNextBotProjectionRead();
+        if (owner === "read failed") world.failNextBotProjectionRead(2);
         if (owner === "missing Bot") world.threads.delete(botId);
         if (owner === "archived Bot") world.bot.archivedAt = "2026-12-05T00:00:00.000Z";
 

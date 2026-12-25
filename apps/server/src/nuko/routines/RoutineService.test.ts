@@ -1196,7 +1196,11 @@ it.effect(
         );
         yield* scheduled.runNow({ id: routine.task.id });
         const worker = world.launched[0]!.threadId!;
-        const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+        const first = world.finishRun(
+          worker,
+          "completed",
+          "NEEDS OWNER NOW\nVerify is running in the background.",
+        );
         yield* routines.handleRunSettled({
           threadId: worker,
           runId: first.id,
@@ -1229,6 +1233,8 @@ it.effect(
         const result = (yield* routineOf(routine.task.id)).lastResult;
         assert.strictEqual(result?.kind, "nothing");
         assert.strictEqual(result?.text, "Merged and verified.");
+        const [run] = (yield* routineOf(routine.task.id)).recentRuns ?? [];
+        assert.isFalse(run?.needsOwnerNow);
         assert.lengthOf(world.sent, 1);
       }),
     );

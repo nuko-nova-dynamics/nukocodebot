@@ -36,6 +36,7 @@ import {
   recordBriefMailExtractionsFromRun,
   recordPendingBriefMailThreads,
 } from "../morningBrief.ts";
+import { ensureBotChatTables } from "../botChat/store.ts";
 import { ensureOpenWorkTable, makeOpenWorkStore } from "../openWork/openWorkStore.ts";
 import { loadBriefMailExtractionCache, type SentMailThread } from "../promises/sentMail.ts";
 import { nukoWorkerHandlesPullRequestNews } from "../workerPullRequestNews.ts";
@@ -252,6 +253,8 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         const routines = yield* RoutineService.RoutineService;
         const launches = yield* ThreadLaunchService.ThreadLaunchService;
         const sql = yield* SqlClient.SqlClient;
+        yield* ensureOpenWorkTable(sql);
+        yield* ensureBotChatTables(sql);
         const hb = yield* routines.save({ botThreadId: botId, kind: "heartbeat" }, { kind: "bot" });
 
         const fireScheduled = (tick: number) =>
@@ -371,6 +374,66 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         yield* TestClock.adjust("1 hour");
         yield* fireScheduled(12);
         assert.strictEqual(world.launched.length, 3);
+      }).pipe(
+        Effect.provide(routineLaunches.pipe(Layer.provideMerge(world.layer))),
+        Effect.provideService(ServerActivation, Effect.never),
+        Effect.provide(SqlitePersistence.layerMemory),
+      );
+    },
+  );
+
+  it.effect(
+    "runs an unchanged scheduled heartbeat when its Bot waits for the owner's answer",
+    () => {
+      const world = makeRoutineWorld();
+      world.bot.botConfig = { enabled: true, muteChildren: false };
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-08T12:00:00.000Z"));
+        const routines = yield* RoutineService.RoutineService;
+        const launches = yield* ThreadLaunchService.ThreadLaunchService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureOpenWorkTable(sql);
+        yield* ensureBotChatTables(sql);
+        const hb = yield* routines.save({ botThreadId: botId, kind: "heartbeat" }, { kind: "bot" });
+        const fire = (tick: number) =>
+          launches.launch({
+            commandId: commandFor(hb.task.id, `${tick}:scheduled`),
+            projectId: scratch,
+            title: "Heartbeat",
+            modelSelection: model,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId: MessageId.make(`hb-msg:${tick}`),
+              scheduledTaskId: hb.task.id,
+              text: NUKO_HEARTBEAT_CHECKLIST,
+              attachments: [],
+            },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+        const settle = Effect.fnUntraced(function* () {
+          const threadId = world.launched.at(-1)!.threadId!;
+          const settled = world.finishRun(threadId, "completed", "NOTHING TO REPORT");
+          yield* routines.handleRunSettled({ threadId, runId: settled.id, outcome: "completed" });
+        });
+        yield* fire(1);
+        yield* settle();
+        yield* TestClock.adjust("1 hour");
+        assert.include(
+          String((yield* Effect.flip(fire(2))).cause),
+          HEARTBEAT_UNCHANGED_SKIP_REASON,
+        );
+
+        yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+        (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+        VALUES ('request-1', ${botId}, 'node', 'user_input', 'pending',
+          ${DateTime.formatIso(yield* DateTime.now)}, '{}')`;
+        yield* TestClock.adjust("1 hour");
+        yield* fire(3);
+        yield* settle();
+        assert.include(world.sent.at(-1)!.text, "answer, and no open card shows it.");
       }).pipe(
         Effect.provide(routineLaunches.pipe(Layer.provideMerge(world.layer))),
         Effect.provideService(ServerActivation, Effect.never),
@@ -878,6 +941,8 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         const routines = yield* RoutineService.RoutineService;
         const launches = yield* ThreadLaunchService.ThreadLaunchService;
         const sql = yield* SqlClient.SqlClient;
+        yield* ensureOpenWorkTable(sql);
+        yield* ensureBotChatTables(sql);
         const hb = yield* routines.save({ botThreadId: botId, kind: "heartbeat" }, { kind: "bot" });
 
         // Insert a local worker grouped under the Bot to verify both pre-injection and updated_at scrubbing.

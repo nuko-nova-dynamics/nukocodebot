@@ -110,6 +110,7 @@ import {
   stripWebhookData,
 } from "./checklist.ts";
 import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
+import { heartbeatNeedsOwner, type OwnerNews } from "./heartbeatNeedsOwner.ts";
 import {
   isDreamFallbackStatus,
   nukoDreamFallbackDispatch,
@@ -332,6 +333,7 @@ const wakeText = (input: {
   readonly outcome: SettledResult;
   readonly event: string | null;
   readonly heartbeat?: "listOnly" | "now" | undefined;
+  readonly ownerNews?: ReadonlyArray<string> | null | undefined;
   readonly autoPaused?: boolean | undefined;
 }) =>
   [
@@ -365,7 +367,13 @@ const wakeText = (input: {
         ? [
             "",
             renderOwnerText(
-              "This is your heartbeat, and {{owner}} needs to hear this now if it is a failure, a decision that is {{theirs}}, or a result {{they}} asked for. Check that before you tell {{them}}.",
+              [
+                "This is your heartbeat, and {{owner}} needs to hear this now if {{they}} did not hear it yet:",
+                ...(input.ownerNews?.length
+                  ? input.ownerNews
+                  : ["The heartbeat itself failed."]
+                ).map((news) => `- ${news}`),
+              ].join("\n"),
             ),
           ]
         : []),
@@ -1510,7 +1518,26 @@ const make = Effect.gen(function* () {
         );
       }
     }
-    const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
+    const ownerName = nukoOwner().name;
+    const marked = routineNeedsOwnerNow(result.text, ownerName);
+    const settledAt = DateTime.formatIso(yield* DateTime.now);
+    let ownerNews: OwnerNews | null = owner === null ? null : { reasons: [], keys: [] };
+    if (owner?.kind === "heartbeat") {
+      if (marked)
+        result = { ...result, text: result.text.trim().split("\n").slice(1).join("\n").trim() };
+      ownerNews = yield* heartbeatNeedsOwner(sql, projections, {
+        botThreadId: owner.botThreadId,
+        taskId: occurrence.taskId,
+        checkedAt: settledAt,
+      });
+      if (ownerNews !== null && ownerNews.reasons.length > 0 && result.kind === "nothing")
+        result = {
+          kind: "attention",
+          text: result.text || "The heartbeat itself found nothing new.",
+        };
+    }
+    const needsOwnerNow =
+      owner?.kind === "heartbeat" ? (ownerNews?.reasons.length ?? 0) > 0 : marked;
     const launchPrompt = routinePromptFromRunText(runPromptText);
     const sight =
       !isBuiltIn && result.kind !== "failed"
@@ -1570,6 +1597,7 @@ const make = Effect.gen(function* () {
               outcome: result,
               event: occurrence.eventText,
               heartbeat,
+              ownerNews: ownerNews?.reasons,
             });
     const unclippedAttention = (finalReply ?? "").trim();
     const dedupAttentionSig =
@@ -1578,7 +1606,6 @@ const make = Effect.gen(function* () {
             [result.text, unclippedAttention, occurrence.eventSig ?? []].flat().join("\n---\n"),
           )
         : null;
-    const settledAt = DateTime.formatIso(yield* DateTime.now);
     const settlement = yield* saveLock.withPermit(
       Effect.gen(function* () {
         const outcomeRow = yield* settleOccurrence(sql, occurrence, {
@@ -1596,7 +1623,8 @@ const make = Effect.gen(function* () {
                   ? `Routine ${title} failed`
                   : `Routine ${title} needs attention`,
           listOnly: text !== null && (heartbeat === "listOnly" || owner?.kind === "dream"),
-          needsOwnerNow,
+          needsOwnerNow: ownerNews === null ? null : needsOwnerNow,
+          ownerNews: ownerNews?.keys,
           mailSeen: sight === null ? null : mailSeenJson(sight, launchPrompt),
           dream: owner?.kind === "dream",
           failureSig,
