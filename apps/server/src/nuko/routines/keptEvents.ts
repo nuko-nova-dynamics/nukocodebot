@@ -7,7 +7,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { neverStarted } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { CREDENTIAL_NAME } from "../../scheduledTasks/webhookTemplate.ts";
+import { NUKO_WITHHELD_NAME } from "../../scheduledTasks/webhookTemplate.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { contentHash, webhookDataIn } from "./checklist.ts";
@@ -39,9 +39,7 @@ const EVENT_NAME_MAX_CHARS = 300;
 const EVENT_QUERY_MAX_CHARS = 100;
 const usesCredential = (template: string) =>
   [...template.matchAll(/\{\{([^{}]*)\}\}/gu)].some(([, expression = ""]) =>
-    expression
-      .split(".")
-      .some((name) => CREDENTIAL_NAME.test(name.trim()) || /pass|pwd|cookie/iu.test(name)),
+    expression.split(".").some((name) => NUKO_WITHHELD_NAME.test(name.trim())),
   );
 const EVENTS_KEPT_PER_ROUTINE = 200;
 const EVENTS_TEXT_MAX_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2;
