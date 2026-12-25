@@ -30,6 +30,9 @@ interface Result {
 
 const MARK = /\b(OW|RT|QU|RE|BG|WA|DE|WK|CB|RU|PR|BU|AN|TK)(\d+)X\b/g;
 
+const STOPPED_WORK_NOTE =
+  /^Note: .*background work was cancelled before it finished.*(?:\n- .*)*/;
+
 const NEWS: Readonly<Record<string, string>> = {
   OW: "owner",
   CA: "owner's card answer",
@@ -158,7 +161,10 @@ export const makeLedger = () => {
   };
 
   const receives = (turn: Turn, received: string, how: "startedWith" | "joinedBy") => {
-    const text = received.split("\n\n[Earlier in this chat,")[0]!;
+    const said = received.split("\n\n[Earlier in this chat,")[0]!;
+    const text = said.includes("Continue where you left off")
+      ? said
+      : said.replace(STOPPED_WORK_NOTE, "");
     turn.mustAnswerItself.push(...askersToAnswer(text));
     const news = [
       ...cardMarksIn(text),
@@ -179,6 +185,7 @@ export const makeLedger = () => {
         text,
       )?.[1];
     if (about === undefined) return;
+    heardByWorkers.add(`${turn.thread} ${about}`);
     const open = openQuestions(turn.thread, about);
     const mark = `NO${nextId()}`;
     results.set(mark, {

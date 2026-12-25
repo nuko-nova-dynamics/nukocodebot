@@ -34,6 +34,7 @@ export interface Day {
     readonly worker: ThreadId;
     readonly bot: ThreadId;
   }>;
+  readonly toSendAgain: Set<string>;
   disturbed: boolean;
 }
 
@@ -62,6 +63,7 @@ const launcherOfLinked = (worker: string): ThreadId | undefined => BOTS[Number(w
 
 const CHIEF_REVIEWS = ["answer", "answer", "pass it on", "leave it"];
 const MOST_TURNS_AT_THE_END = 240;
+const COMPACTION = /^(compaction|owner's command)$/;
 const QUIET_WAITS = ["2 seconds", "2 minutes", "15 minutes", "16 minutes"] as const;
 
 const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => {
@@ -336,7 +338,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
     yield* sendsMissingAnswers(turn);
     if (thread === CHIEF) yield* chiefReviews(turn);
     working.delete(thread);
-    if (/^(compaction|owner's command)$/.test(turn.kind) && turn.joinedBy.length === 0) {
+    if (COMPACTION.test(turn.kind) && turn.joinedBy.length === 0) {
       note(`${thread} ends its compaction`);
       return yield* play(Story.emit(Provider.turnCompleted(thread)));
     }
@@ -446,6 +448,8 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
   });
 
   const workingBots = () => BOTS.filter((bot) => working.has(bot));
+  const actingBots = () =>
+    workingBots().filter((bot) => !COMPACTION.test(working.get(bot)!.kind));
   const idleBots = () => BOTS.filter((bot) => !working.has(bot));
   const turnOf = (thread: ThreadId | undefined) =>
     thread === undefined ? undefined : working.get(thread);
@@ -477,7 +481,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
     },
     ask: (who, whom, when) =>
       Effect.gen(function* () {
-        const from = pickBot(workingBots(), who);
+        const from = pickBot(actingBots(), who);
         const turn = turnOf(from);
         if (from === undefined || turn === undefined) return;
         const to = pickBot(
@@ -495,14 +499,14 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       return turn === undefined ? Effect.void : turnEnds(turn);
     },
     delegate: (who) => {
-      const turn = turnOf(pickBot(workingBots(), who));
+      const turn = turnOf(pickBot(actingBots(), who));
       if (turn === undefined) return Effect.void;
       const id = ledger.nextId();
       note(`${turn.thread} delegates DE${id}`);
       return accepted("delegate", Story.when(delegates(turn, id)));
     },
     bgLaunch: (who, listedDie) => {
-      const bot = pickBot(workingBots(), who);
+      const bot = pickBot(actingBots(), who);
       const turn = turnOf(bot);
       if (bot === undefined || turn === undefined) return Effect.void;
       const listed = listedDie < 0.5;
@@ -541,7 +545,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
     },
     cardAsk: (who, whom) =>
       Effect.gen(function* () {
-        const bot = pickBot(workingBots(), who);
+        const bot = pickBot(actingBots(), who);
         const turn = turnOf(bot);
         if (bot === undefined || turn === undefined) return;
         const id = ledger.nextId();
@@ -587,17 +591,17 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
         const mark = `WK${ledger.nextId()}`;
         const text = `Report ${mark}X: ${asks ? "which branch do you want?" : "part one is done."}`;
         note(`${worker} writes to ${bot} (${mode}): ${mark}${asks ? "?" : ""}`);
-        const sent =
-          (yield* accepted("worker writes", ...Server.sends(sender, bot, text, mode))) ||
-          (mode === "steer" &&
-            (yield* accepted("worker writes again", ...Server.sends(sender, bot, text, "auto"))));
+        const needsAnswer = asks ? true : undefined;
+        const writes = (how: "steer" | "queue" | "auto") =>
+          accepted("worker writes", ...Server.sends(sender, bot, text, how, needsAnswer));
+        const sent = (yield* writes(mode)) || (mode === "steer" && (yield* writes("auto")));
         if (!sent) return;
         arrivals.set(mark, bot);
         const launchedBy = here ? BOTS[1] : launcherOfLinked(worker);
         if (asks && launchedBy !== bot) day.workerQuestions.push({ mark, worker, bot });
       }),
     workerTask: (who) => {
-      const bot = pickBot(workingBots(), who);
+      const bot = pickBot(actingBots(), who);
       if (bot === undefined) return Effect.void;
       return arrives(
         "TK",
@@ -681,7 +685,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
         const bot = pickBot(workingBots(), who);
         const turn = turnOf(bot);
         const by = pickBot(
-          workingBots().filter((other) => other !== bot),
+          actingBots().filter((other) => other !== bot),
           whose,
         );
         if (bot === undefined || turn === undefined || by === undefined) return;
@@ -703,8 +707,20 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       }),
   };
 
+  const cardsToSendAgain = Server.withCards("which cards say Send again", (chat) =>
+    Effect.gen(function* () {
+      for (const [id, { questionId }] of cards) {
+        const answeredBy = ledger.cards.get(id)?.answeredBy;
+        const card = yield* chat.delivery.find(questionId);
+        if (answeredBy !== undefined && card?.delivery === "failed")
+          day.toSendAgain.add(`${answeredBy}${id}`);
+      }
+    }),
+  );
+
   const dayEnds = Effect.gen(function* () {
     note("the day ends; everything open is finished");
+    yield* play(Story.advance("1 second"));
     for (const bot of heldQueues)
       yield* accepted("the owner lets the queue go on", Story.when(Thread.resumeQueue(bot)));
     let quiet = 0;
@@ -749,24 +765,21 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       const logged = log.length;
       choices = [];
       choicesBefore = before;
+      yield* play(Story.advance("1 second"));
+      yield* agentsAnswer;
       yield* happens[kind](...dice);
       day.steps.push({ kind, dice, choices, did: log[logged] ?? `${kind}: nothing to do` });
       yield* agentsAnswer;
       yield* lookAtCards;
       yield* agentsAnswer;
     }
-    return (yield* dayEnds)
-      ? yield* judge(story, day, isBot)
-      : {
-          found: [
-            {
-              check: "NEVER ENDS",
-              way: "Bots keep starting turns in each other",
-              detail: `${ledger.order.length} turns`,
-            } as const,
-          ],
-          notes: [],
-        };
+    if (!(yield* dayEnds)) {
+      const detail = `${ledger.order.length} turns`;
+      const way = "Bots keep starting turns in each other";
+      return { found: [{ check: "NEVER ENDS", way, detail } as const], notes: [] };
+    }
+    if (cards.size > 0) yield* play(cardsToSendAgain);
+    return yield* judge(story, day, isBot);
   });
 };
 
@@ -779,6 +792,7 @@ export const playDay = (name: string, steps: ReadonlyArray<DayStep>, withStops: 
     arrivals: new Map(),
     commands: [],
     workerQuestions: [],
+    toSendAgain: new Set(),
     disturbed: false,
   };
   let judged: Verdict = { found: [], notes: [] };

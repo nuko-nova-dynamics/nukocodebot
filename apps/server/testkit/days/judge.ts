@@ -23,7 +23,7 @@ export interface Failure {
 }
 
 export interface Note {
-  readonly about: "PARTLY SHOWN" | "SHOWN, NOT OWED";
+  readonly about: "PARTLY SHOWN" | "SHOWN, NOT OWED" | "TOLD";
   readonly way: string;
   readonly detail: string;
 }
@@ -44,7 +44,7 @@ const withoutStack = (error: string) =>
 
 export const judge = Effect.fnUntraced(function* (
   story: LiveStory,
-  { arrivals, commands, disturbed, ledger, workerQuestions }: Day,
+  { arrivals, commands, disturbed, ledger, toSendAgain, workerQuestions }: Day,
   isBot: (thread: string) => boolean,
 ) {
   const found: Array<Failure> = [];
@@ -85,7 +85,9 @@ export const judge = Effect.fnUntraced(function* (
   const cameTwice = (mark: string) => !disturbed && ledger.turnsReachedBy(mark).length > 1;
   for (const [mark, thread] of arrivals) {
     const way = ledger.kindOfNews(mark);
-    if (ledger.turnsReachedBy(mark).length === 0)
+    if (ledger.turnsReachedBy(mark).length === 0 && toSendAgain.has(mark))
+      notes.push({ about: "TOLD", way: "the card says Send again", detail: `${mark} to ${thread}` });
+    else if (ledger.turnsReachedBy(mark).length === 0)
       found.push({ check: "NOT ARRIVED", way, detail: `${mark} to ${thread}` });
     else if (cameTwice(mark)) found.push({ check: "TWICE", way, detail: `${mark} to ${thread}` });
   }
@@ -106,6 +108,16 @@ export const judge = Effect.fnUntraced(function* (
     turn,
     ...order.filter(({ continues }) => continues === turn.id).flatMap(carriedOnBy),
   ];
+  const saysNotAnswered = Effect.fnUntraced(function* (mark: string, bot: string) {
+    const { turnItems } = yield* story.projection(bot as ThreadId);
+    const quoted = new RegExp(`\\b${mark.replace("CA", "CQ")}X\\b`);
+    return turnItems.some(
+      (item) =>
+        item.type === "system_notice" &&
+        item.title === "Not answered yet" &&
+        quoted.test(item.message),
+    );
+  });
   for (const [mark, thread] of ledger.ownerWrote) {
     const detail = `${mark} to ${thread}`;
     const reached = ledger.turnsReachedBy(mark).flatMap(carriedOnBy);
@@ -114,6 +126,11 @@ export const judge = Effect.fnUntraced(function* (
     if (reached.some(({ reply }) => reply !== undefined)) continue;
     const stoppedBy = reached.map((turn) => turn.stoppedBy).filter((by) => by !== undefined);
     if (stoppedBy.includes("owner")) continue;
+    if (toSendAgain.has(mark) || (yield* saysNotAnswered(mark, thread))) {
+      const way = toSendAgain.has(mark) ? "the card says Send again" : "the chat says so";
+      notes.push({ about: "TOLD", way, detail });
+      continue;
+    }
     found.push({
       check: "LOST",
       way:

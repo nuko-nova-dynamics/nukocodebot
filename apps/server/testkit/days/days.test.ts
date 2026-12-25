@@ -45,6 +45,19 @@ describe("what the owner is owed", () => {
     assert.isTrue(ledger.isOwed(ledger.starts("run-2", BOT, "Continue where you left off.").id));
     assert.isFalse(ledger.isOwed(ledger.starts("run-3", OTHER, "Continue where you left off.").id));
   });
+
+  it("owes him nothing for a note that only lists the work a restart stopped", () => {
+    const ledger = makeLedger();
+    ledger.ownerWrote.set("OW1", BOT);
+    const work = ledger.launches(ledger.starts("run-1", BOT, "Owner asks OW1X"));
+    const lost = `Note: this background work was cancelled before it finished.\n- BG${work}X job`;
+    const resumed = `${lost}\n\nContinue where you left off.`;
+    assert.isFalse(ledger.isOwed(ledger.starts("run-2", BOT, lost).id));
+    assert.isTrue(ledger.isOwed(ledger.starts("run-3", BOT, resumed).id));
+    ledger.ownerWrote.set("OW9", OTHER);
+    const before = ledger.starts("run-4", OTHER, `${lost}\n\nUser message:\nOwner asks OW9X`);
+    assert.deepStrictEqual(before.startedWith, ["OW9"]);
+  });
 });
 
 it.effect("shortens a failing day to the steps the failure needs", () =>
