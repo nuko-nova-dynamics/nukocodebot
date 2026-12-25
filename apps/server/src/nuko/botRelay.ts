@@ -38,7 +38,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { nukoClosingTextFields } from "./botTurnNote.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
-import { NukoPeerIdleProbe } from "./peerRouteCache.ts";
+import { NukoPeerCoalescedProbe, NukoPeerIdleProbe } from "./peerDownGate.ts";
 import { nukoTellRelayLost } from "./undeliveredAnswer.ts";
 import { NUKO_RELAYED } from "./usageLimitSend.ts";
 
@@ -1679,6 +1679,7 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
           ...(rejections.length === 0 ? {} : { rejections }),
         })
         .pipe(
+          Effect.provideService(NukoPeerCoalescedProbe, true),
           idleCheck ? Effect.provideService(NukoPeerIdleProbe, true) : (effect) => effect,
           Effect.timeoutOrElse({
             duration: RELAY_CALL_TIMEOUT,

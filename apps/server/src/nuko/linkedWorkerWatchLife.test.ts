@@ -32,7 +32,7 @@ import * as LinkedWorkers from "./linkedWorkerWatches.ts";
 import { botThreadId, run, target, worker } from "./linkedWorkerWatches.testkit.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { swapNukoOwner } from "./owner.ts";
-import { makeNukoPeerRouteCache } from "./peerRouteCache.ts";
+import { makeNukoDownPeerGate, NukoPeerCoalescedProbe } from "./peerDownGate.ts";
 import { TEST_OWNER } from "./testOwner.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
@@ -89,7 +89,7 @@ const world = (options?: {
     probes: 0,
     probeTimes: [] as Array<number>,
   };
-  const routeCache = options?.useRouteCache ? makeNukoPeerRouteCache() : undefined;
+  const routeCache = options?.useRouteCache ? makeNukoDownPeerGate() : undefined;
   let preProbeIndex = 0;
   let preProbeIndexB = 0;
   const link: PeerLink = {
@@ -189,9 +189,10 @@ const world = (options?: {
             yield* Effect.sleep(`${delayMs} millis`);
           }
         }
-        yield* routeCache
-          .resolve(routeLinks, envId)
-          .pipe(Effect.mapError((err) => PeerMcpClient.transportFailure.unreachable(err.message)));
+        yield* routeCache.resolve(routeLinks, envId).pipe(
+          Effect.provideService(NukoPeerCoalescedProbe, true),
+          Effect.mapError((err) => PeerMcpClient.transportFailure.unreachable(err.message)),
+        );
       }
       if (activePeer.wire === "asleep")
         return yield* PeerMcpClient.transportFailure.unreachable("No answer.");

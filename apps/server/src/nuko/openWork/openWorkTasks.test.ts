@@ -1721,6 +1721,7 @@ it.live(
                       generation: "gen-s14",
                       capabilities: s14WorkerDesc.capabilities,
                     }),
+                  generation: () => Effect.succeedSome("gen-s14"),
                   recordOutcome: () => Effect.void,
                 }),
               ),

@@ -48,8 +48,9 @@ import { makeNukoAskSourcePort } from "./askSourcePort.ts";
 import {
   clearNukoPeerWaiting,
   getNukoPeerRetryAtMs,
+  NukoPeerCoalescedProbe,
   setNukoPeerWaiting,
-} from "./peerRouteCache.ts";
+} from "./peerDownGate.ts";
 import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { awaitedWorkActivityAt, OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
@@ -1257,7 +1258,9 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                           candidate.threadId === watch.threadId,
                       );
                     if (current === undefined || !due(current)) return;
-                    yield* runWatchFor(current);
+                    yield* runWatchFor(current).pipe(
+                      Effect.provideService(NukoPeerCoalescedProbe, true),
+                    );
                   });
                   if (lockMode.kind === "retry") {
                     if (lockKey !== lockMode.lockKey) return Effect.void;
@@ -1272,7 +1275,11 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                   if (lockMode.kind === "wait") {
                     return lock.withPermits(1)(runLatestWatch);
                   }
-                  return lock.withPermitsIfAvailable(1)(runWatchFor(watch)).pipe(Effect.asVoid);
+                  return lock
+                    .withPermitsIfAvailable(1)(
+                      runWatchFor(watch).pipe(Effect.provideService(NukoPeerCoalescedProbe, true)),
+                    )
+                    .pipe(Effect.asVoid);
                 },
                 { concurrency: 4, discard: true },
               );

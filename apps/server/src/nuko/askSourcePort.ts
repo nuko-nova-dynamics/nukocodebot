@@ -26,7 +26,8 @@ import {
   getNukoPeerResetSeq,
   noteNukoPeerReset,
   setNukoPeerWaiting,
-} from "./peerRouteCache.ts";
+  NukoPeerCoalescedProbe,
+} from "./peerDownGate.ts";
 import { nukoIsPluginUserInput, nukoIsPluginUserInputItemId } from "./pluginUserInput.ts";
 import { AnswerSender, nukoAnswerAllowsText } from "./questionAnswerPrompt.ts";
 
@@ -316,6 +317,7 @@ export const makeNukoAskSourcePort = (deps: {
     params: NukoPeerSharedAskParameters,
   ) =>
     forwarding.call(scope, NukoPeerSharedAsk, environmentId, params).pipe(
+      Effect.provideService(NukoPeerCoalescedProbe, true),
       Effect.mapError(() => "unreachable" as const),
       Effect.timeoutOrElse({ duration: SUBJECT_CALL_TIMEOUT, orElse: timedOut }),
     );
