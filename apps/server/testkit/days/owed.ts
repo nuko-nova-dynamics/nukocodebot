@@ -207,21 +207,21 @@ export const makeLedger = () => {
       hears(turn.thread, mark);
       if (mark.startsWith("RE")) workerHears(turn.thread, results.get(mark)!.from);
     }
-    const about =
-      /(thread:bot-\d) (?:finished the turn your message|has not answered your message)/.exec(
-        text,
-      )?.[1];
-    if (about === undefined) return;
-    workerHears(turn.thread, about);
-    const open = openOf(readQuestions(turn.thread, about));
-    const mark = `NO${nextId()}`;
-    results.set(mark, {
-      from: about,
-      launchedBy: launchersIfAllOwed(open),
-      answers: [],
-    });
-    turn[how].push(mark);
-    for (const question of open) question.heard = true;
+    const silentBots = new Set(
+      [
+        ...text.matchAll(
+          /(thread:bot-\d) (?:finished the turn your message|has not answered your message)/g,
+        ),
+      ].map(([, bot]) => bot!),
+    );
+    for (const about of silentBots) {
+      workerHears(turn.thread, about);
+      const open = openOf(readQuestions(turn.thread, about));
+      const mark = `NO${nextId()}`;
+      results.set(mark, { from: about, launchedBy: launchersIfAllOwed(open), answers: [] });
+      turn[how].push(mark);
+      for (const question of open) question.heard = true;
+    }
   };
 
   const newsKind = (turn: Turn) =>

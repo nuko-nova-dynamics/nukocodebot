@@ -50,7 +50,10 @@ export const compareDays = (before: ReadonlyArray<SavedDay>, after: ReadonlyArra
     return earlier === undefined || now.unplayed !== undefined ? [] : [{ now, earlier }];
   });
   const onlyIn = (day: SavedDay, other: SavedDay) =>
-    day.found.filter(({ check }) => !other.found.some((failure) => failure.check === check));
+    day.found.filter(
+      ({ check, way }) =>
+        !other.found.some((failure) => failure.check === check && failure.way === way),
+    );
   const compared = new Set(both.map(({ now }) => now.seed));
   const seeds = new Set([...before, ...after].map(({ seed }) => seed));
   return {

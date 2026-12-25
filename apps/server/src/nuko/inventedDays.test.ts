@@ -77,6 +77,21 @@ describe("what reaches a turn", () => {
     settledBy(() => `${OTHER} has not answered your message.`);
   });
 
+  it("settles the questions to each Bot that a turn is told has not answered", () => {
+    const ledger = makeLedger();
+    const third = "thread:bot-3";
+    const asking = ledger.starts("run-1", BOT, "Routine RT1X");
+    const asked = [OTHER, third].map((to) => ledger.asks(asking, to));
+    ledger.starts("run-2", OTHER, `Question QU${asked[0]}X?`);
+    ledger.starts("run-3", third, `Question QU${asked[1]}X?`);
+    const notices = [OTHER, third].map((bot) => `${bot} has not answered your message.`);
+    ledger.starts("run-4", BOT, notices.join("\n\n"));
+    assert.deepStrictEqual(
+      asked.map((question) => ledger.questions.get(question)!.heard),
+      [true, true],
+    );
+  });
+
   it("counts a message that comes again after its answer, not one a restart sends again", () => {
     const ledger = makeLedger();
     ledger.ownerWrote.set("OW1", BOT).set("OW2", BOT);
@@ -140,6 +155,16 @@ it.effect("shortens a failing day to the steps the failure needs", () =>
     assert.deepStrictEqual(shortest, [3, 17, 30]);
   }),
 );
+
+it("finds a new fault of a kind the day already had", () => {
+  const card = { check: "LOST", way: "a card" } as const;
+  const message = { check: "LOST", way: "never reached a turn" } as const;
+  const day = { seed: 1, stops: false };
+  assert.deepStrictEqual(
+    compareDays([{ ...day, found: [card] }], [{ ...day, found: [card, message] }]).newlyFailing,
+    [{ seed: 1, found: [message] }],
+  );
+});
 
 it("finds the days that fail now and did not before, and those it cannot compare", () => {
   const hidden = { check: "HIDDEN", way: "a card" } as const;
