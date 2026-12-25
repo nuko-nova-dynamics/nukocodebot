@@ -1,23 +1,20 @@
+import { type EnvironmentId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_STANDBY_WS_METHODS, StandbyError } from "@t3tools/contracts/nuko/standby";
 import {
-  type EnvironmentId,
-  MessageId,
   NUKO_STANDBY_CHAT_WS_METHODS,
-  NUKO_STANDBY_WS_METHODS,
-  StandbyError,
   type StandbyBotRef,
   type StandbyChatCopy,
   type StandbyChatSendResult,
   type StandbyChatView,
   type StandbyExchange,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/standbyChat";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Atom } from "effect/reactivity";
-import { SocketErrorReason } from "effect/socket/Socket";
+import * as Atom from "effect/reactivity/Atom";
+import * as Socket from "effect/socket/Socket";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -66,7 +63,7 @@ export function classifyHomeProbeFailure(error: unknown): HomeProbe {
   return "unknown";
 }
 
-const isSocketErrorReason = Schema.is(SocketErrorReason);
+const isSocketErrorReason = Schema.is(Socket.SocketErrorReason);
 
 function hasInconclusiveFailure(state: SupervisorConnectionState): boolean {
   const failure = state.lastFailure;

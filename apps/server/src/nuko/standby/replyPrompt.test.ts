@@ -1,6 +1,9 @@
 import { assert, expect, it } from "@effect/vitest";
-import { EnvironmentId, Routine, ThreadId } from "@t3tools/contracts";
-import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { Routine } from "@t3tools/contracts/nuko/routines";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Schema from "effect/Schema";
 
 import { copyRoutine } from "./copyRoutine.ts";

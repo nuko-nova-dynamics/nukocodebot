@@ -1,19 +1,8 @@
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  EventId,
-  MessageId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type NukoShows,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  ScheduledTaskId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { CommandId, EventId, MessageId, ProjectId, type RunId, ScheduledTaskId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
+import type { OrchestrationV2Run, OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -1,4 +1,4 @@
-import type { NukoApprovalQuestion } from "@t3tools/contracts";
+import type { NukoApprovalQuestion } from "@t3tools/contracts/nuko";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 

@@ -5,7 +5,8 @@ import {
   nukoWorkerOutcome,
 } from "@t3tools/client-runtime/nuko/worker-outcome";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { nukoWorkerToolsBatches, type ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoWorkerToolsBatches } from "@t3tools/contracts/nuko/botTools";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";

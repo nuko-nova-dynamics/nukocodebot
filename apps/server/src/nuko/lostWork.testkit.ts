@@ -3,17 +3,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   MessageId,
-  type OrchestrationV2Command,
-  type OrchestrationV2ProviderCapabilities,
-  type OrchestrationV2ProviderSession,
-  type OrchestrationV2ProviderThread,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ProviderCapabilities,
+  OrchestrationV2ProviderSession,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { AgentScope, type MovedCommand } from "@t3tools/shared/AgentScope";
 import * as DateTime from "effect/DateTime";
@@ -517,7 +518,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
       Effect.sync(() => {
         hooks.whenAskedForWork = sessions
           .open({ ...hooks.opened!, threadId })
-          .pipe(Effect.asVoid, Effect.orDie);
+          .pipe(Effect.scoped, Effect.asVoid, Effect.orDie);
       }),
     stillRuns: (threadId: ThreadId) => Effect.sync(() => running.get(threadId) ?? []),
     listed,

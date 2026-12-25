@@ -1,12 +1,6 @@
-import {
-  isBotChatMessage,
-  isBotChatReplyInput,
-  isBotPeerMessage,
-  isBotTextWithoutContent,
-  nukoPrivateUntilJoined,
-  type OrchestrationV2LinkedSender,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotChatMessage, isBotChatReplyInput, isBotPeerMessage, isBotTextWithoutContent, nukoPrivateUntilJoined } from "@t3tools/contracts/bots";
+import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
 
 export type OldChatEntry =
   | {

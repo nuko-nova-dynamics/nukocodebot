@@ -1,6 +1,6 @@
 import "../../index.css";
 
-import type { DesktopWindowMaterial } from "@t3tools/contracts";
+import type { DesktopWindowMaterial } from "@t3tools/contracts/ipc";
 import { describe, expect, it } from "vite-plus/test";
 import { cdp } from "vite-plus/test/browser";
 

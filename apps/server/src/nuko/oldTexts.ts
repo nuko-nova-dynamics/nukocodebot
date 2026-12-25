@@ -1,13 +1,7 @@
-import {
-  botChatRunIds,
-  botFinalAnswerOnlyRunIds,
-  type NukoShows,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { botChatRunIds, botFinalAnswerOnlyRunIds } from "@t3tools/contracts/bots";
+import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
+import type { OrchestrationV2ConversationMessage, OrchestrationV2Run, OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
 import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";

@@ -1,4 +1,4 @@
-import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
 import * as DateTime from "effect/DateTime";
 
 /**

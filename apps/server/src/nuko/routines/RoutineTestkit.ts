@@ -3,21 +3,23 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2CreationSource,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Notification,
-  type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2RestartCancelledBackgroundWork,
-  type OrchestrationV2TurnItem,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ScheduledTaskId,
-  type ThreadBotConfig,
-  type ThreadPullRequestLink,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2CreationSource,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Notification,
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2RestartCancelledBackgroundWork,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

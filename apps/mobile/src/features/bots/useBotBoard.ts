@@ -16,7 +16,7 @@ import {
   type BotWorkersBoard,
 } from "@t3tools/client-runtime/state/thread-grouping";
 import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { environmentThreadShells } from "../../state/threads";
 

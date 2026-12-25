@@ -37,7 +37,8 @@ import {
 } from "@t3tools/client-runtime/nuko/bot-teams";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { AuthOrchestrationOperateScope, NUKO_SIDEBAR_SECTION_NAME_MAX } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { NUKO_SIDEBAR_SECTION_NAME_MAX } from "@t3tools/contracts/nuko/botChat";
 import { T, useGT } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";

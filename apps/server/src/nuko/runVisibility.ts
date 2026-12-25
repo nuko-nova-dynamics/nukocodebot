@@ -1,21 +1,20 @@
+import { EventId, type MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EventId,
   isBotChatReplyInput,
   isBotRestartBackgroundWorkNoticeMessage,
-  type MessageId,
-  type NukoAskingRun,
-  nukoIsBot,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoAskingRun } from "@t3tools/contracts/nuko/botTurnNote";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { askedOffTheRecord } from "./botChat/heldCards.ts";
@@ -112,7 +111,7 @@ const withVisibility = (
 };
 
 export const makeNukoRunVisibility = (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   projections: Pick<
     ProjectionStore.ProjectionStoreV2["Service"],
     "getThreadRecords" | "findThread"

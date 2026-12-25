@@ -1,13 +1,12 @@
 import {
   EnvironmentId,
   MessageId,
-  type NukoBotGroupMeta,
   ProjectId,
   RunId,
   ThreadId,
   TurnItemId,
-  nukoBotGroupMemberKey,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { type NukoBotGroupMeta, nukoBotGroupMemberKey } from "@t3tools/contracts/nuko/botGroupChat";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

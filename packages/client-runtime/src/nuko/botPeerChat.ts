@@ -1,20 +1,23 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type BotAvatarChoice,
-  type EnvironmentId,
   isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotTextWithoutContent,
+  nukoLinkedBotIdentity,
+  nukoPrivateUntilJoined,
+} from "@t3tools/contracts/bots";
+import {
   type NukoBotGroupMember,
   type NukoBotGroupMeta,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
-  nukoLinkedBotIdentity,
-  nukoPrivateUntilJoined,
-  type OrchestrationV2LinkedSender,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botGroupChat";
+import type {
+  OrchestrationV2LinkedSender,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 /** Identifies the other Bot, thread, or named Bot group chat in the peer lane. */

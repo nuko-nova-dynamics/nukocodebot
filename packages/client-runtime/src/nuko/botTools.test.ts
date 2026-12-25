@@ -1,4 +1,4 @@
-import type { NukoBotToolCheck, NukoBotTools } from "@t3tools/contracts";
+import type { NukoBotToolCheck, NukoBotTools } from "@t3tools/contracts/nuko/botTools";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -1,9 +1,9 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { NukoOntoBackup } from "@t3tools/contracts/nuko/backupModel";
 import type {
-  ModelSelection,
-  NukoOntoBackup,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 

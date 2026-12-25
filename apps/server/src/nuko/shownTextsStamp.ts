@@ -1,16 +1,8 @@
-import {
-  EventId,
-  isBotSetupPromptCandidate,
-  nukoIsBot,
-  type NukoShows,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
+import { EventId, type RunId, type ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { isBotSetupPromptCandidate } from "@t3tools/contracts/bots";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
+import type { OrchestrationV2ConversationMessage, OrchestrationV2DomainEvent, OrchestrationV2Run, OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { BotWorkerRequest } from "@t3tools/client-runtime/state/thread-requests";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";

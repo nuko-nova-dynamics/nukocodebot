@@ -2,7 +2,7 @@ import {
   NUKO_APPROVAL_RULES_MAX,
   type NukoApprovalRule,
   type NukoApprovalRuleKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/approvalRules";
 
 /**
  * A rule stays on one line, as the server keeps it. The phone's rule field wraps, so a pasted

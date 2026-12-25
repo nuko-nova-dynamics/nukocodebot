@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 const DEFAULT_AMORTIZATION_HORIZON_DAYS = 14;
 const DEFAULT_RECIPE_BUILD_COST_USD = 0.25;
