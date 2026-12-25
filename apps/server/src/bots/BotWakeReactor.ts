@@ -266,6 +266,7 @@ const make = Effect.gen(function* () {
     yield* forkParked(bots.recoverWorkerEnds(applyWorkerEnd));
     if (Option.isSome(workflows))
       yield* forkParked(nukoRecoverWorkflowNews(bots, projections, workflows.value));
+    yield* forkParked(bots.runWakeBatchTimer());
     yield* forkParked(
       Effect.forever(
         Effect.sleep("5 seconds").pipe(
