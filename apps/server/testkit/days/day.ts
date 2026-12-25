@@ -58,6 +58,7 @@ interface LinkedJob {
   readonly thread: ThreadId;
   readonly bot: ThreadId;
   asks: string | undefined;
+  lastEnd: string | undefined;
 }
 
 /** A Bot asked for one update when all of these jobs are done. */
@@ -340,26 +341,25 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     linked.send = ({ botThreadId, threadId }) =>
       Effect.sync(() => answersLinked(botThreadId, threadId));
   });
-  const looksAtTheOtherMachine = Effect.gen(function* () {
+  const looksAtTheOtherMachine = Effect.fnUntraced(function* (start: number) {
     if (linkedJobs.size === 0) return;
-    const start = yield* Clock.currentTimeMillis;
     yield* play(machine.look, Server.updatesGoOut).pipe(Effect.ensuring(linksTheMachine));
     if (machine.isAway()) return;
-    const now = yield* Clock.currentTimeMillis;
     for (const [mark, from] of unreadLinkedNews) {
       if (from > start) continue;
       unreadLinkedNews.delete(mark);
-      mayArriveFrom.set(mark, now);
+      mayArriveFrom.set(mark, start);
     }
   });
 
   const timers = Effect.gen(function* () {
-    looks.push(yield* Clock.currentTimeMillis);
+    const start = yield* Clock.currentTimeMillis;
+    looks.push(start);
     yield* play(
       ...Server.timersRun,
       ...(jobs.size === 0 ? [] : [Server.botsHearOfWorkers("stale"), Server.openWorkReminds]),
     );
-    yield* looksAtTheOtherMachine;
+    yield* looksAtTheOtherMachine(start);
     yield* lookAtCards;
   });
 
@@ -687,14 +687,20 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     const choice = choose(pick(fitting, die)?.thread ?? "none");
     return fitting.find(({ thread }) => thread === choice);
   };
+  /** The end of its last run stops being news only if nobody here had read it yet. */
+  const linkedGoesOn = Effect.fnUntraced(function* ({ lastEnd, thread }: LinkedJob) {
+    if (lastEnd !== undefined && unreadLinkedNews.has(lastEnd)) ledger.quietEnds.add(lastEnd);
+    return machine.starts(thread, yield* Clock.currentTimeMillis);
+  });
   const linkedStarts = Effect.fnUntraced(function* (
     thread: ThreadId,
     turn: Turn,
     title: string,
     kind: "assignment" | "followUp",
   ) {
-    const runId = machine.starts(thread, yield* Clock.currentTimeMillis);
-    const { bot } = linkedJobs.get(thread)!;
+    const job = linkedJobs.get(thread)!;
+    const { bot } = job;
+    const runId = yield* linkedGoesOn(job);
     yield* play(
       machine.jobIsSaved(
         { bot, worker: thread, runId, title, givenIn: turn.id as RunId, kind },
@@ -720,7 +726,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     job.asks = how === "asks" ? mark : undefined;
     if (how === "asks") machine.asks(job.thread, `question:${mark}`);
     else machine.ends(job.thread, how as "completed" | "failed" | "interrupted", now);
-    if (how === "completed" || how === "interrupted") ledger.quietEnds.add(mark);
+    job.lastEnd = how === "completed" || how === "interrupted" ? mark : undefined;
     if (toldAlready) return;
     arrivals.set(mark, job.bot);
     unreadLinkedNews.set(mark, now + (how === "interrupted" ? LINKED_STOP_PAUSE_MS : 0));
@@ -1023,7 +1029,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
         const id = ledger.nextId();
         const thread = ThreadId.make(`mcp:linked:${id}`);
         note(`${bot} launches worker ${thread} on the other machine`);
-        linkedJobs.set(thread, { thread, bot, asks: undefined });
+        linkedJobs.set(thread, { thread, bot, asks: undefined, lastEnd: undefined });
         yield* linkedStarts(thread, turn, `Job ${id}`, "assignment");
       }),
     linkedAgain: (which, how) =>
@@ -1038,7 +1044,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
           return yield* linkedStarts(job.thread, turn, `Job ${id}`, "followUp");
         }
         note(`${job.thread} goes on by itself`);
-        machine.starts(job.thread, yield* Clock.currentTimeMillis);
+        yield* linkedGoesOn(job);
       }),
     linkedEnds: (which, how, before) =>
       Effect.gen(function* () {
@@ -1254,7 +1260,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
   const dayEnds = Effect.gen(function* () {
     note("the day ends; everything open is finished");
     machine.goesAway(undefined);
-    yield* looksAtTheOtherMachine;
+    if (linkedJobs.size > 0) yield* timers;
     for (const job of linkedJobs.values())
       if (linkedWorks(job)) yield* linkedEnds(job, "completed");
     yield* play(Story.advance("1 second"));
