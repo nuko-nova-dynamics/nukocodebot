@@ -548,7 +548,12 @@ describe("agent stall watch", () => {
           yield* TestClock.adjust("4 seconds");
           expect([killed(bot), killed(worker)]).toEqual([false, false]);
           host(57);
+          yield* TestClock.adjust("2 seconds");
+          host(49, 57);
           yield* TestClock.adjust("4 seconds");
+          expect([killed(bot), killed(worker)]).toEqual([false, false]);
+          host(57);
+          yield* TestClock.adjust("10 seconds");
           expect([killed(bot), killed(worker)]).toEqual([false, true]);
         }),
       { "slow bot": "bot", worker: "worker" },

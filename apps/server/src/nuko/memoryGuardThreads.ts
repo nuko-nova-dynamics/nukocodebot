@@ -29,7 +29,7 @@ export const makeMemoryGuardThreads = (
       return shell !== null && !nukoIsBot(shell) ? ("worker" as const) : ("bot" as const);
     },
     Effect.timeout("2 seconds"),
-    Effect.orElseSucceed(() => "bot" as const),
+    Effect.orElseSucceed(() => "owner" as const),
   ),
   waitsOnBackgroundWork: Effect.fn("MemoryGuard.waitsOnBackgroundWork")(
     function* (threadId) {

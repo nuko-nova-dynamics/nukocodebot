@@ -240,7 +240,10 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
     }
     return stallOf(pressure);
   });
-  const hostStillShort = Effect.map(sampleHost, () => hostStallNow >= watch.limit);
+  const hostStillShort = Effect.map(sampleHost, (hostStall) => {
+    if (hostStall < watch.limit) hostOverSince = undefined;
+    return hostStall >= watch.limit && hostStallNow >= watch.limit;
+  });
   const check = Effect.gen(function* () {
     sliceControlGroup ??=
       /^ControlGroup=(.+)$/m.exec(
