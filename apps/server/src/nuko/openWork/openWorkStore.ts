@@ -265,8 +265,26 @@ export interface PullRequestJob {
 export const jobOrigin = (row: Pick<OpenWorkRow, "by_owner" | "job_by_owner">): OpenWorkOrigin =>
   row.job_by_owner ?? row.by_owner;
 
+type OrderedRow = Pick<
+  OpenWorkRow,
+  | "by_owner"
+  | "merge_grant_json"
+  | "job_by_owner"
+  | "job_grant_json"
+  | "origin_since"
+  | "started_at"
+>;
+
+interface JobOfBot
+  extends
+    OrderedRow,
+    PullRequestJob,
+    Pick<OpenWorkRow, "id" | "bot_thread_id" | "thread_id" | "came_from_json" | "ordered_run_id"> {
+  readonly url: string | null;
+}
+
 export const pullRequestOrder = (
-  row: OpenWorkRow,
+  row: OrderedRow,
   recorded: PullRequestJob | undefined,
 ): {
   readonly job: "first" | "later" | "unknown";
@@ -851,8 +869,10 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         LIMIT 20
       `,
     jobsOfBots: (botThreadIds: ReadonlyArray<string>) =>
-      sql<OpenWorkRow & PullRequestJob & { readonly url: string | null }>`
-        SELECT w.*, pr.later_job_by_owner, pr.later_job_grant_json,
+      sql<JobOfBot>`
+        SELECT w.id, w.bot_thread_id, w.thread_id, w.started_at, w.by_owner, w.merge_grant_json,
+          w.came_from_json, w.ordered_run_id, w.job_by_owner, w.job_grant_json, w.origin_since,
+          pr.later_job_by_owner, pr.later_job_grant_json,
           lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) AS url
         FROM nuko_open_work w
         LEFT JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id
