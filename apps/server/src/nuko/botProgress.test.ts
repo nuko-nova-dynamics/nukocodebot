@@ -116,6 +116,7 @@ it.effect(
       yield* progress.onEvent(assistantSays(botId, "Checking the build"));
       // A line that looks like a secret never reaches the config every client receives.
       yield* progress.onEvent(assistantSays(botId, "Using token ghp_abcdefghijklmnopqrstuvwx"));
+      yield* progress.onEvent(assistantSays(botId, "FLUSHED"));
       yield* progress.onRunSettled({ type: "thread.run_settled", threadId: botId, runId });
       yield* progress.onRunSettled({ type: "thread.run_settled", threadId: botId, runId });
       assert.deepStrictEqual(
