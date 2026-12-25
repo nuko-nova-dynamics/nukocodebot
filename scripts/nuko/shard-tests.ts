@@ -320,43 +320,17 @@ node apps/web/node_modules/playwright/cli.js install --only-shell chromium >/tmp
 node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium >>/tmp/nuko-chromium.log 2>&1
 `;
 
-const shQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-
-export const makeSnapshotCleanupScript = (home = "/data/home") => {
-  const target = shQuote(`${home}/.config/instabox`);
-  return `set -euo pipefail
-if [ -d ${target} ] && [ ! -L ${target} ]; then
-  chmod -R u+w ${target} 2>/dev/null || true
-fi
-rm -rf -- ${target}
-`;
-};
-
-const snapshotCleanupScript = makeSnapshotCleanupScript();
-
-export const makeCredentialCheck = (
-  home = "/data/home",
-  repo = boxRepo,
-  tmp = "/tmp",
-) => `set -uo pipefail
-cd ${shQuote(home)}
+const credentialCheck = `set -uo pipefail
+cd /data/home
 found=$(ls -d .git-credentials .netrc .npmrc .yarnrc.yml .config/gh/hosts.yml .docker/config.json \\
   .config/instabox/credentials.json .ssh/id_* .aws .config/gcloud 2>/dev/null)
 tokens=$(grep -rIlE --exclude-dir=nuko --exclude-dir=ms-playwright --exclude-dir=pnpm \\
   --exclude-dir=vite-plus --exclude-dir=node_modules \\
   '(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|ibk_[A-Za-z0-9]{16,}|sk-(ant-)?[A-Za-z0-9_-]{20,}|xox[bpa]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})' \\
-  . ${shQuote(tmp)} 2>/dev/null)
-git -C ${shQuote(repo)} config --get-regexp '^(credential|http\\..*extraheader)' && found="$found git-credential-config"
+  . /tmp 2>/dev/null)
+git -C ${boxRepo} config --get-regexp '^(credential|http\\..*extraheader)' && found="$found git-credential-config"
 if [ -n "$found$tokens" ]; then echo "credentials on disk: $found $tokens"; exit 1; fi
 `;
-
-const credentialCheck = makeCredentialCheck();
-
-async function prepareSeedForSnapshot(box: Box, timeoutMs: number) {
-  const cleaned = await boxScript(box, snapshotCleanupScript, timeoutMs);
-  if (cleaned.code !== 0) return cleaned;
-  return boxScript(box, credentialCheck, timeoutMs);
-}
 
 const shardRunner = `import * as fs from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -1273,7 +1247,7 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
 
     let saving: Promise<boolean> | undefined;
     if (!snapshots.exact && saveFrom) {
-      const check = await prepareSeedForSnapshot(saveFrom, 120_000);
+      const check = await boxScript(saveFrom, credentialCheck, 120_000);
       if (check.code !== 0) log(`not saving a snapshot: ${lastLine(check)}`);
       else
         saving = instabox(
@@ -1362,6 +1336,7 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
 
 export {
   boxRepo,
+  boxScript,
   Boxes,
   cleanupLater,
   type Box,
@@ -1383,9 +1358,7 @@ export {
   unavailable,
   vpBin,
   prepareBox,
-  prepareSeedForSnapshot,
   credentialCheck,
-  snapshotCleanupScript,
   type Log,
   type Shard,
 };
