@@ -167,6 +167,8 @@ it.effect("#413 a card's yes ends a wait only for the pull requests it names", (
       [[card("Merge acme/web#87 and #88?", yes)], "owner_task"],
       [[card("Merge acme/web#87, but don't merge acme/web#88?", yes)], "withheld"],
       [[card("Merge acme/web#87 and hold #88?", yes)], "withheld"],
+      [[card("Merge acme/web#87, but don't merge #88 and #89?", yes)], "withheld"],
+      [[card("Merge acme/web#87 after the tests of #86 and #88?", yes)], "withheld"],
       [[card("Merge acme/api#87 and #88?", yes)], "withheld"],
       [[card("Merge these?", "A. Yes, merge #87 and #88")], "withheld"],
       [[card(`Merge the totals? They need ${url} first.`, yes)], "withheld"],
@@ -319,6 +321,8 @@ it.effect("#413 an answer that also holds this pull request holds it without an 
       ["Merge it, but merge only after the client signs off.", "withheld"],
       ["It is not merged until I say so. Merge it on Friday.", "withheld"],
       ["Merge it. Use squash merge only.", "owner_task"],
+      ["Yes, merge it. Squash merge only after the client signs off.", "withheld"],
+      ["Yes, merge it. Squash merge only, once the client signs off.", "withheld"],
     ] as const;
     const results = yield* Effect.forEach(cases, ([said]) => checkAfter([[said, allows]]));
     assert.deepStrictEqual<ReadonlyArray<string | undefined>>(
