@@ -1029,7 +1029,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const askedIn = messages.find(({ id }) => id === question)?.runId;
       const turnThatRead = chain.find(({ id }) => id === askedIn) ?? run;
       const turnsSince = yield* nukoTurnsAfter(threads, turnThatRead);
-      if (turnsSince.some((later) => nukoContinues(later) === run.id)) return;
+      const goesOnIn = turnsSince.find((later) => nukoContinues(later) === run.id);
+      if (goesOnIn !== undefined && goesOnIn.completedAt !== null) return;
       const otherTurns = turnsSince.flatMap(({ id }) => (inChain.has(id) ? [] : [id]));
       if (otherTurns.length > 0) {
         const { turnItems: sentSince } = yield* threads.getThreadRecords(bot.id, ["turnItems"], {
@@ -1039,7 +1040,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         if (sendsIn(sentSince)(asker).length > 0) return;
       }
       const isLaterLook = late || look?.isFirst === false;
-      const goesOn = unfinished || isLaterLook ? backgroundGoesOn : stillWorking;
+      const goesOn =
+        goesOnIn !== undefined || (unfinished || isLaterLook ? backgroundGoesOn : stillWorking);
       if (goesOn || (isLaterLook && bot.activeRunId !== null)) {
         const toldAtTheLatest = nukoWorkerIsToldBy(turnThatRead);
         if (DateTime.isLessThan(yield* DateTime.now, toldAtTheLatest)) {

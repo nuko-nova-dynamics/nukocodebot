@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -261,6 +262,32 @@ describe("a Bot's own worker that asked its Bot", () => {
       looksToCome(0),
       hours(30),
       heard(doors, none),
+    ),
+  );
+
+  it.effect("hears it once after 24 hours when the turn after that work hangs", () =>
+    story(
+      "own-worker-and-hanging-wake",
+      {},
+      asks,
+      Story.emit(
+        Provider.backgroundTasks(bot, [{ taskId: "catalog", kind: "command", awaited: true }]),
+      ),
+      answers(bot, "I search the catalog."),
+      Story.emit(Provider.backgroundTasks(bot, [])),
+      backgroundWorkEnds(bot, derive.run({ threadId: bot, ordinal: 1 }), "The search is done"),
+      Story.turnStarts(bot, /The search is done/),
+      hours(23),
+      heard(doors),
+      looksToCome(1),
+      hours(2),
+      heard(doors, none),
+      looksToCome(0),
+      answers(bot, "Noted."),
+      later,
+      later,
+      heard(doors, none),
+      looksToCome(0),
     ),
   );
 
