@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { CommandId, MessageId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
@@ -19,11 +20,14 @@ import {
   crashes,
   done,
   fails,
+  joinIsRefused,
+  joins,
   joinsUnread,
   later,
   MORE_THAN_THE_CORE_CAN_READ,
   type Nested,
   other,
+  ownerAnswersACard,
   ownerStops,
   ownerWorks,
   ownerWrites,
@@ -38,6 +42,7 @@ const DEPLOY = "Check the deploy";
 const POSTER = "And the poster?";
 const MENU = "And the menu?";
 const poster = /And the poster/;
+const card = /Merge it/;
 const lostAnswer = /Your answer may not have arrived/;
 
 type Turns = (coreDecides: boolean) => Steps;
@@ -215,6 +220,43 @@ describe("the core's setting turned off", () => {
       Story.advance("1 minute"),
       reaches(/And the menu/),
       assertAllRead(DEPLOY, MENU),
+    ]),
+  );
+});
+
+const answerIsFromAnOlderServer = Story.perform(
+  "the answer was stored with a copied model, and not that nobody picked it",
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql`
+      UPDATE orchestration_v2_projection_messages
+      SET payload_json = json_remove(payload_json, '$.nukoPickedAt', '$.followsThreadSelection')
+    `.pipe(
+      Effect.andThen(sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(payload_json, '$.modelSelection.model', 'an-older-model')
+        WHERE status = 'queued'
+      `),
+    ),
+  ),
+);
+
+// Regression for c596b6fa5e3
+describe("a card answer that waits in line when the core starts to decide", () => {
+  it.effect("c596b6fa5e3 does not hold back what the owner writes next: both join, in order", () =>
+    whileItRuns("card-in-line", false, (turns) => [
+      ownerWorks,
+      ownerAnswersACard,
+      joinIsRefused(card),
+      later,
+      assertWaits("Merge it"),
+      answerIsFromAnOlderServer,
+      turns(true),
+      ownerWrites(POSTER),
+      joins(card),
+      joins(poster),
+      done,
+      assertWaits(),
+      assertAllRead(DEPLOY, POSTER),
     ]),
   );
 });

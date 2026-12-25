@@ -223,6 +223,122 @@ describe("the replay of recorded events through the core", () => {
     ),
   );
 
+  it.effect("takes a turn as over once its files are saved, as the server does", () =>
+    story(
+      "saving",
+      ownerSends("Check the deploy"),
+      starts(/Check the deploy/),
+      later,
+      Story.when(Thread.queue(bot, `ONE ${MARKER}`)),
+      later,
+      answers(bot, `Deployed ${MARKER}`),
+      starts(/ONE/),
+      later,
+      botSends("TWO"),
+      later,
+      botSends("THREE"),
+      later,
+      inTheRows("saving the first turn's files took until after the two messages", (sql) =>
+        Effect.gen(function* () {
+          const saved = sql`
+            SELECT MIN(sequence) FROM orchestration_events
+            WHERE command_id LIKE 'command:effect:checkpoint.capture:%'
+              AND stream_id = (
+                SELECT stream_id FROM orchestration_events
+                WHERE json_extract(payload_json, '$.text') LIKE 'TWO%' LIMIT 1
+              )
+          `;
+          yield* sql`
+            UPDATE orchestration_events SET sequence = sequence + 1000000
+            WHERE sequence >= (${saved}) AND (command_id IS NULL OR command_id NOT IN (
+              SELECT command_id FROM orchestration_events
+              WHERE event_type = 'message.updated' AND command_id IS NOT NULL
+                AND (json_extract(payload_json, '$.text') LIKE 'TWO%'
+                  OR json_extract(payload_json, '$.text') LIKE 'THREE%')
+            ))
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_metadata
+              (projection_name, schema_version, last_sequence, updated_at)
+            SELECT 'event-log-run:next', 1, MAX(sequence), MAX(occurred_at)
+            FROM orchestration_events WHERE sequence < 1000000
+          `;
+        }),
+      ),
+      replayed((report) => {
+        const found = exact(report);
+        assert.deepEqual(found.differences, []);
+        assert.deepEqual(found.byEvent["Arrives Other"], { compared: 3, equal: 3 });
+        assert.deepEqual(found.byEvent["Ended Completed"], { compared: 1, equal: 1 });
+        assert.deepEqual(found.byEvent.Restarted, { compared: 1, equal: 1 });
+      }),
+    ),
+  );
+
+  it.effect("takes several messages in one turn as started together", () =>
+    storyOf(
+      { name: "together", nukoCoreDecidesBotTurns: false },
+      ownerSends("Check the deploy"),
+      starts(/Check the deploy/),
+      later,
+      botSends("ONE"),
+      later,
+      botSends("TWO"),
+      later,
+      answers(bot, `Deployed ${MARKER}`),
+      starts(/ONE[^]*TWO/),
+      later,
+      replayed((report) => {
+        const found = exact(report);
+        assert.deepEqual(found.differences, []);
+        assert.deepEqual(found.byEvent["Ended Completed"], { compared: 1, equal: 1 });
+      }),
+    ),
+  );
+
+  it.effect("knows the turn that ended, however many newer messages wait", () =>
+    story(
+      "long-line",
+      ownerSends("Check the deploy"),
+      starts(/Check the deploy/),
+      Array.from({ length: 30 }, (_, index) => botSends(`WAITS ${index}.`)),
+      answers(bot, `Deployed ${MARKER}`),
+      starts(/WAITS 0\./),
+      later,
+      replayed((report) => {
+        const found = exact(report);
+        assert.deepEqual(found.differences, []);
+        assert.deepEqual(found.byEvent["Ended Completed"], { compared: 1, equal: 1 });
+      }),
+    ),
+  );
+
+  it.effect("reads an answer parked for a starting turn as one that asked to join", () =>
+    storyOf(
+      { name: "parked", nukoCoreDecidesBotTurns: false },
+      ownerSends("Check the deploy"),
+      messagesBot(other, bot, `ONE ${MARKER}`, "steer"),
+      starts(/Check the deploy/),
+      joins(/ONE/),
+      later,
+      inTheRows(
+        "an older server stored it as queued on purpose, without what it waits for",
+        (sql) => sql`
+          UPDATE orchestration_events
+          SET payload_json = json_set(json_remove(payload_json, '$.nukoWaitsFor'),
+            '$.explicitQueue', json('true'))
+          WHERE event_type LIKE 'run.%'
+            AND json_extract(payload_json, '$.steerWhenReadyRunId') IS NOT NULL
+        `,
+      ),
+      replayed((report) => {
+        const found = exact(report);
+        assert.deepEqual(found.differences, []);
+        assert.deepEqual(found.byEvent.Runs, { compared: 2, equal: 2 });
+      }),
+    ),
+  );
+
   it.effect("judges the days whose events are pruned from the rows, and says so", () =>
     story(
       "older",
@@ -312,8 +428,8 @@ describe("the replay of recorded events through the core", () => {
           ]),
           [
             ["Arrives Other", "join it", "wait it", "look"],
-            ["Arrives Other", "join it", "wait it", "intended"],
-            ["Arrives Card", "join it", "join it", "intended"],
+            ["Arrives Other", "join it", "wait it", "server's fault"],
+            ["Arrives Card", "join it", "join it", "server's fault"],
           ],
         );
         assert.include(found[0]?.decidedBy, {
@@ -419,7 +535,9 @@ describe("the replay of recorded events through the core", () => {
               ["A turn with news ends", "told again", "done"],
             ],
           );
-          assert.isTrue(found!.differences.every(({ judge }) => judge.startsWith("server: ")));
+          assert.isTrue(
+            found!.differences.every(({ judge }) => judge.startsWith("server's fault: ")),
+          );
           assert.notInclude(said(report), MARKER);
         }, "wakes"),
       ),
@@ -464,6 +582,51 @@ describe("the replay of recorded events through the core", () => {
       ),
   );
 
+  whenBuilt("core_answers")(
+    "counts a reminded turn as reminded, also when a closing text went to the asker later",
+    () =>
+      story(
+        "reminded",
+        createsBots(third),
+        linkedTurnEnds(third, "THIRD_DONE"),
+        Story.turnStarts(third, /THIRD_DONE/),
+        messagesBot(third, bot, `Which day? ${MARKER}`, QUEUE, true),
+        starts(/Which day/),
+        ownerSends("And the poster?"),
+        joins(/And the poster/),
+        answers(bot, `Monday ${MARKER}`),
+        starts(/was not sent/),
+        later,
+        inTheRows(
+          "the closing text reached the asker as well",
+          (sql) => sql`
+            INSERT INTO orchestration_v2_projection_messages
+            SELECT 'nuko-bot-reply:' || run_id || ':' || ${third}, ${third}, run_id, node_id, role,
+              streaming, created_at, updated_at, payload_json, search_text, cjk_bigrams
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${bot} AND json_extract(payload_json, '$.text') LIKE 'Which day%'
+          `,
+        ),
+        replayed((report) => {
+          const [found] = partsOf(report, "answers");
+          assert.deepEqual(found!.differences, []);
+          assert.isAtLeast(found!.equal, 2);
+        }, "answers"),
+        inTheRows(
+          "only the turn itself still says that the owner took part",
+          (sql) => sql`
+            DELETE FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${bot} AND json_extract(payload_json, '$.text') LIKE 'And the poster%'
+          `,
+        ),
+        replayed((report) => {
+          const [found] = partsOf(report, "answers");
+          assert.deepEqual(found!.differences, []);
+          assert.isAtLeast(found!.equal, 1);
+        }, "answers"),
+      ),
+  );
+
   whenBuilt("core_answers")("counts an asker that never hears of a turn that failed", () =>
     story(
       "answers",
@@ -475,12 +638,18 @@ describe("the replay of recorded events through the core", () => {
       later,
       Story.emit(Provider.turnFailed(other, { message: MARKER, class: "provider_error" })),
       later,
+      inTheRows(
+        "an older server told the asker nothing",
+        (sql) => sql`
+          DELETE FROM orchestration_v2_projection_messages WHERE message_id LIKE 'nuko-bot-reply:%'
+        `,
+      ),
       replayed((report) => {
         const [found] = partsOf(report, "answers");
         const silent = found!.differences.find(({ event }) => event === "A turn ends, Failed");
         assert.include(silent, { expected: "no answer, Failed", recorded: "nothing", count: 1 });
         assert.include(silent?.decidedBy, { asker: "Bot", shared: false });
-        assert.match(silent?.judge ?? "", /^server: /u);
+        assert.match(silent?.judge ?? "", /^server's fault: /u);
         assert.notInclude(said(report), MARKER);
       }, "answers"),
     ),

@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- The real send and interrupt tools also need git, secrets, launch and schedule services that no story reaches.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -25,8 +26,11 @@ import {
   Thread,
 } from "../../../../testkit/story/Story.ts";
 import { projectionOf } from "../../../../testkit/story/ThreadCommands.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -37,6 +41,9 @@ import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskServ
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as NukoBotChat from "../../botChat/BotChatService.ts";
+import { makeNukoQuestionDelivery } from "../../botChat/questions.ts";
+import { nukoStopRequestedSince } from "../../botChat/stopHeld.ts";
 import { nukoRunLive } from "../../botCallsInFlight.ts";
 import {
   createsBots,
@@ -286,3 +293,30 @@ export const assertToldInChat = (times: number) =>
       times,
     ),
   );
+
+const layerCards = Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "nuko-core-owner-" })),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+export const ownerAnswersACard = Story.perform(
+  "the owner answers a card",
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const { questionId } = yield* chat.ask({
+      botThreadId: bot,
+      question: "Merge it?",
+      options: [{ label: "Yes" }, { label: "No" }],
+      runId: null,
+    });
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const delivery = yield* makeNukoQuestionDelivery({
+      chat,
+      projections: yield* ProjectionStore.ProjectionStoreV2,
+      dispatch: orchestrator.dispatch,
+      continuationPending: () => Effect.succeed(false),
+      stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
+    });
+    yield* delivery.answer({ threadId: bot, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+  }).pipe(Effect.provide(layerCards), Effect.scoped),
+);

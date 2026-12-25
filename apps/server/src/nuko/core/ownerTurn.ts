@@ -395,7 +395,11 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
   const decidesFor = (threadId: ThreadId) =>
     neverBots.has(threadId)
       ? Effect.succeed(false)
-      : projectionStore.findThread(threadId).pipe(Effect.flatMap(decides));
+      : Effect.flatMap(settingsNow, (settings) =>
+          settings?.nukoCoreDecidesBotTurns === true
+            ? projectionStore.findThread(threadId).pipe(Effect.flatMap(decides))
+            : Effect.succeed(false),
+        );
 
   const readRuns = Effect.fnUntraced(function* (threadId: ThreadId, keep: ReadonlyArray<RunId>) {
     const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {

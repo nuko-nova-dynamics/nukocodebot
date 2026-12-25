@@ -16186,7 +16186,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
         })
         .pipe(mapDispatchError(command));
-      if (item === null || !nukoIsUnread(item)) return;
+      if (item === null || !nukoIsUnread(item)) return; // nuko:
       const now = yield* DateTime.now;
       yield* emit(
         events,
@@ -16840,7 +16840,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Queued messages cannot be reordered ahead of automatic completion delivery.",
       });
     }
-    const reorderableRuns = queuedRuns.filter((run) => !automaticRuns.includes(run));
+    const reorderableRuns = queuedRuns.filter((run) => !automaticRuns.includes(run)); // nuko:
     const withoutMoving = reorderableRuns.filter((run) => run.id !== command.runId);
     const beforeIndex =
       command.beforeRunId === null
@@ -21903,7 +21903,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           });
         }
-        if (released.length === 0 && nukoFreed.length === 0) {
+        const nukoSavedNothing = released.length === 0 && nukoFreed.length === 0; // nuko:
+        if (nukoSavedNothing) {
           yield* emit(
             events,
             command,
@@ -23508,7 +23509,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 shell?.projectId,
               );
               if (
-                !(yield* nukoOwnerTurn.decides(shell)) &&
+                !(yield* nukoOwnerTurn.decides(shell)) && // nuko: the core starts what waits instead
                 nukoShouldHoldQueuedBotRunOnRestart(shell, continueAfterRestart, false, false)
               ) {
                 const held = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
@@ -23843,7 +23844,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* requeueUnreadSteers(threadId);
         yield* startNextQueuedRun(threadId, {
           latestRunEnded: true,
-          nukoNotContinuedRunId: failedRunId,
+          nukoNotContinuedRunId: failedRunId, // nuko:
         });
       },
       (effect, threadId) =>

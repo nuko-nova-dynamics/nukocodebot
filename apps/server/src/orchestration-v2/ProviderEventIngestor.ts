@@ -884,6 +884,7 @@ export const layer: Layer.Layer<
               const status =
                 input.event.status === "cancelled" &&
                 item.type === "user_message" &&
+                // nuko: on a Bot the core decides for, it always comes back
                 ((yield* nukoComesBackUnread(
                   yield* projections.findThread(input.event.threadId),
                   item,

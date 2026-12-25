@@ -15,6 +15,7 @@ import {
   joins,
   later,
   other,
+  ownerAnswersACard,
   othersTurnRuns,
   ownerStops,
   ownerStory,
@@ -236,5 +237,24 @@ describe("an agent's 'stop and send'", () => {
         joins(/Do this instead/),
         waiting > 0 ? [] : [done, assertAllRead(DEPLOY)],
       ),
+  );
+});
+
+// Regression for c596b6fa5e3
+describe("a card answer during a running turn, and what the owner writes next", () => {
+  it.effect("c596b6fa5e3 both join that turn at once, in their order", () =>
+    story(
+      "card-then-message",
+      {},
+      othersTurnRuns,
+      ownerAnswersACard,
+      joins(/Merge it/),
+      later,
+      ownerWrites(POSTER),
+      joins(poster),
+      done,
+      assertWaits(),
+      assertAllRead(POSTER),
+    ),
   );
 });

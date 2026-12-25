@@ -4,15 +4,20 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
+import { messagesBot, QUEUE } from "../bot-messaging/ownerChat.testkit.ts";
 import {
   assertWaits,
   bot,
   done,
   joins,
+  later,
+  other,
+  othersTurnRuns,
   ownerStory,
   ownerWorks,
   ownerWrites,
   starts,
+  story,
 } from "./coreOwner.testkit.ts";
 
 const workspaceIs = (state: "busy" | "free") =>
@@ -77,6 +82,42 @@ describe("what the owner writes while nothing can start", () => {
       Story.turnStarts(bot, /And the menu/, { model: "other" }),
       joins(/And the poster/),
       done,
+    ),
+  );
+});
+
+const savingFilesTakesAMinute = Story.perform(
+  "saving a turn's files takes a minute",
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      CREATE TRIGGER saving_takes_a_minute AFTER INSERT ON orchestration_v2_effect_outbox
+      WHEN NEW.effect_type = 'checkpoint.capture'
+      BEGIN
+        UPDATE orchestration_v2_effect_outbox
+        SET available_at = strftime('%Y-%m-%dT%H:%M:%fZ', NEW.available_at, '+60 seconds')
+        WHERE effect_id = NEW.effect_id;
+      END
+    `,
+  ),
+);
+
+// Regression for c596b6fa5e3
+describe("a line behind a turn that ended and whose files are still being saved", () => {
+  it.effect("c596b6fa5e3 goes on by itself once they are saved, the owner's message first", () =>
+    story(
+      "files-are-saved",
+      {},
+      othersTurnRuns,
+      messagesBot(other, bot, "TWO", QUEUE, false),
+      savingFilesTakesAMinute,
+      done,
+      later,
+      assertWaits("TWO"),
+      ownerWrites("And the poster?"),
+      assertWaits("TWO", "And the poster?"),
+      Story.advance("1 minute"),
+      starts(/And the poster/),
     ),
   );
 });

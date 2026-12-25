@@ -1,6 +1,6 @@
 import type * as NodeSqlite from "node:sqlite";
 
-import type { ModelSelection } from "@t3tools/contracts";
+import { type ModelSelection, RUN_STOPPED_BY_USER_REASON, type RunId } from "@t3tools/contracts";
 import {
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
@@ -9,6 +9,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
+import type { SqlClient } from "effect/sql/SqlClient";
 
 import {
   type OwnerAction,
@@ -17,9 +18,18 @@ import {
   type OwnerStep,
   stepOwner,
 } from "../../apps/server/src/nuko/core/owner.ts";
-import { ownerFacts, type OwnerRows } from "../../apps/server/src/nuko/core/ownerFacts.ts";
+import {
+  ownerFacts,
+  type OwnerKnown,
+  type OwnerRows,
+} from "../../apps/server/src/nuko/core/ownerFacts.ts";
 import { nukoIsQuestionAnswerMessage } from "../../apps/server/src/nuko/botChat/answerMessage.ts";
+import { nukoHeldElsewhere } from "../../apps/server/src/nuko/heldReports.ts";
+import { isPrivateText } from "../../apps/server/src/nuko/memory/privateText.ts";
+import { nukoTurnGroups } from "../../apps/server/src/nuko/messagesTogether.ts";
+import { nukoFollowsModel } from "../../apps/server/src/nuko/modelPick.ts";
 import { nukoIsOwnerMessage } from "../../apps/server/src/nuko/ownerMessage.ts";
+import { NUKO_FORCE_STOP_REASON } from "../../apps/server/src/nuko/ownerRunsNext.ts";
 import { isActiveRun } from "../../apps/server/src/orchestration-v2/CommandPolicy.ts";
 import { derive } from "../../packages/provider-core/src/server/IdAllocator.ts";
 import { isLaunchCompletion } from "../../apps/server/src/orchestration-v2/NotificationMailbox.ts";
@@ -52,6 +62,12 @@ const RUN = [
   "modelSelection",
   "queuePosition",
   "queueHeld",
+  "nukoHeldBy",
+  "nukoInLine",
+  "nukoGoesAlone",
+  "nukoOwnTurnFrom",
+  "checkpointId",
+  "restartBackgroundWorkOnly",
   "nukoWaitsFor",
   "nukoTries",
   "steerWhenReadyRunId",
@@ -65,6 +81,7 @@ const RUN = [
   "manualContinuationOfRunId",
   "backgroundContinuationOfRunId",
   "nukoHolder.providerThreadId",
+  "nukoHolder.modelSelection",
   "nukoWorkspaceHeld",
   "requestedAt",
   "startedAt",
@@ -92,6 +109,7 @@ const MESSAGE = [
   "nukoPickedAt",
   "askingProviderThreadId",
   "idleCompaction",
+  "nukoReminderOwnerBotId",
   "createdAt",
 ] as const;
 const TURN = ["id", "runAttemptId", "ordinal", "status", "startedAt", "completedAt"] as const;
@@ -166,14 +184,22 @@ const picked = (paths: ReadonlyArray<string>) =>
   `json_extract(payload_json, ${paths.map((path) => quote(`$.${path}`)).join(", ")})`;
 const SPACE = "char(9, 10, 11, 12, 13, 32)";
 const START = `ltrim(json_extract(payload_json, '$.text'), ${SPACE})`;
+const turnWithoutWords = (path: string) =>
+  `json_remove(json_extract(payload_json, '$.${path}'), '$.bot', '$.unattested', '$.ownerMessage')`;
 const MESSAGE_FACTS_WITHOUT_TEXT = `json_array(
   coalesce(json_array_length(payload_json, '$.attachments'), 0),
   CASE WHEN substr(${START}, 1, 1) = '/' THEN rtrim(substr(${START}, 1, 60), ${SPACE}) ELSE '' END,
   json_type(payload_json, '$.nukoPickedAt'),
   json_type(payload_json, '$.context.guest') IS NOT NULL,
-  json_type(payload_json, '$.nukoBotTurn') IS NOT NULL
+  ${turnWithoutWords("nukoBotTurn")},
+  ${turnWithoutWords("linkedSender.nukoBotTurn")},
+  json_type(payload_json, '$.linkedSender.nukoBot') IS NOT NULL,
+  coalesce(length(json_extract(payload_json, '$.text')), 0),
+  CASE WHEN json_extract(payload_json, '$.creationSource') = 'mcp'
+    THEN nuko_is_private(json_extract(payload_json, '$.text')) ELSE 0 END
 )`;
 const STOPPED_FOR_A_MESSAGE = ["Stopped to send a new message", "Stopped to apply /goal"];
+const STOP_REASONS = [...STOPPED_FOR_A_MESSAGE, RUN_STOPPED_BY_USER_REASON, NUKO_FORCE_STOP_REASON];
 
 const parsed = (paths: ReadonlyArray<string>, json: string): Fields => {
   const values = JSON.parse(json) as ReadonlyArray<unknown>;
@@ -191,20 +217,35 @@ const parsed = (paths: ReadonlyArray<string>, json: string): Fields => {
   return row;
 };
 const messageOf = (fields: string, extra: string): Fields => {
-  const [attachments, text, pickedType, guest, botTurn] = JSON.parse(extra) as [
-    number,
-    string,
-    string | null,
-    number,
-    number,
-  ];
+  const [attachments, text, pickedType, guest, turn, linkedTurn, linkedBot, characters, isPrivate] =
+    JSON.parse(extra) as [
+      number,
+      string,
+      string | null,
+      number,
+      Fields | string | null,
+      Fields | string | null,
+      number,
+      number,
+      number,
+    ];
+  const objectOf = (json: Fields | string | null) =>
+    typeof json === "string" ? (JSON.parse(json) as Fields) : json;
   const row = parsed(MESSAGE, fields);
   if (pickedType === "null") row.nukoPickedAt = null;
   const source = (row.notification as { source: Fields } | undefined)?.source;
   if (source?.kind === "background_command") source.kind = "command";
   if (guest === 1) row.context = { guest: {} };
-  if (botTurn === 1) row.nukoBotTurn = {};
-  return { ...row, text, attachments: Array.from({ length: attachments }, () => ({})) };
+  if (turn !== null) row.nukoBotTurn = objectOf(turn);
+  if (linkedTurn !== null) (row.linkedSender as Fields).nukoBotTurn = objectOf(linkedTurn);
+  if (linkedBot === 1) (row.linkedSender as Fields).nukoBot = {};
+  return {
+    ...row,
+    characters,
+    isPrivate: isPrivate === 1,
+    text,
+    attachments: Array.from({ length: attachments }, () => ({})),
+  };
 };
 const threadOf = (fields: string, isBot: number): Fields => {
   const row = parsed(THREAD, fields);
@@ -239,6 +280,17 @@ interface LogEvent {
   readonly row: Fields;
 }
 type Group = ReadonlyArray<LogEvent>;
+const OPENING = new Set<unknown>(["preparing", "starting", "running"]);
+const openedIn = (group: Group, known: State) =>
+  new Set(
+    group.flatMap(({ kind, row }) =>
+      kind === "run" &&
+      known.runs.get(row.id as string)?.status === "queued" &&
+      OPENING.has(row.status)
+        ? [row.id]
+        : [],
+    ),
+  );
 
 const KINDS = {
   run: RUN,
@@ -285,7 +337,8 @@ const READ_LOG = `
   WHERE stream_id = ? AND aggregate_kind = 'thread' AND application_event_version = 2
     AND sequence > ? AND sequence <= ?
     AND event_type IN (${Object.keys(KIND_OF).map(quote).join(", ")})
-    AND (event_type <> 'message.updated' OR command_id IS NOT NULL)
+    AND (event_type <> 'message.updated' OR command_id IS NOT NULL
+      OR json_extract(payload_json, '$.role') = 'user')
   ORDER BY sequence LIMIT 2000`;
 
 const STOPS = new Set(["run.interrupt", "thread.stop"]);
@@ -299,6 +352,7 @@ const QUEUE_COMMANDS = new Set([
 ]);
 
 interface Input {
+  readonly ordinal: number;
   readonly run: unknown;
   readonly status: unknown;
   readonly read: number | undefined;
@@ -310,7 +364,68 @@ interface Items {
   readonly errors: ReadonlyArray<Fields>;
 }
 
+const CAPTURE = "effect:checkpoint.capture:";
+const isSaving = (run: Fields | undefined) => run?.endedAt !== undefined;
+
+interface Capture {
+  readonly status: string;
+  readonly to: string | null;
+}
+
+const whileFilesAreSaved = (
+  events: ReadonlyArray<LogEvent>,
+  captures: ReadonlyMap<string, Capture>,
+): ReadonlyArray<LogEvent> => {
+  const out = [...events];
+  const gaveUp: Array<{ readonly place: number; readonly event: LogEvent }> = [];
+  const updates = Map.groupBy(
+    events.flatMap((event, place) => (event.kind === "run" ? [{ event, place }] : [])),
+    ({ event }) => event.row.id as string,
+  );
+  for (const [id, all] of updates) {
+    const from = all.findIndex(({ event }) => event.row.status === "completed");
+    const end = all[from]?.event;
+    if (end === undefined || end.row.checkpointId != null) continue;
+    const after = all.slice(from);
+    const saved = after.findIndex(
+      ({ event: { row } }) => row.status !== "completed" || row.checkpointId != null,
+    );
+    const capture = captures.get(id);
+    const isUnsettled = capture?.status === "pending" || capture?.status === "running";
+    const gaveUpAt = saved < 0 && capture?.status === "failed" ? Date.parse(capture.to ?? "") : NaN;
+    if (saved < 0 && !isUnsettled && Number.isNaN(gaveUpAt)) continue;
+    const waiting = after.filter(({ event }, index) =>
+      saved >= 0 ? index < saved : Number.isNaN(gaveUpAt) || event.at <= gaveUpAt,
+    );
+    for (const { event, place } of waiting)
+      out[place] = {
+        ...event,
+        row: { ...event.row, status: "waiting", completedAt: null, endedAt: end.row.completedAt },
+      };
+    const isOver = after[saved];
+    if (isOver !== undefined) out[isOver.place] = { ...isOver.event, eventId: end.eventId };
+    if (Number.isNaN(gaveUpAt)) continue;
+    const last = waiting.at(-1)!;
+    const next = events.findIndex((event, place) => place > last.place && event.at > gaveUpAt);
+    const place = next < 0 ? events.length : next;
+    gaveUp.push({
+      place,
+      event: {
+        ...last.event,
+        sequence: events[place - 1]!.sequence,
+        eventId: end.eventId,
+        at: gaveUpAt,
+        command: null,
+      },
+    });
+  }
+  for (const { place, event } of gaveUp.toSorted((left, right) => right.place - left.place))
+    out.splice(place, 0, event);
+  return out;
+};
+
 interface ThreadLog {
+  readonly sql: SqlClient;
   readonly groups: ReadonlyArray<Group>;
   readonly baseline: State;
   readonly knownFrom: number;
@@ -329,6 +444,7 @@ interface State {
   readonly sessions: Map<string, Fields>;
   readonly providers: Map<string, Fields>;
   readonly pressed: Set<unknown>;
+  readonly along: Set<string>;
 }
 
 const mapOf = (state: State, kind: Exclude<LogEvent["kind"], "thread" | "command">) =>
@@ -349,6 +465,7 @@ const copyOf = (state: State): State => ({
   sessions: new Map(state.sessions),
   providers: new Map(state.providers),
   pressed: new Set(state.pressed),
+  along: new Set(state.along),
 });
 const apply = (state: State, event: LogEvent) => {
   if (event.kind === "command") return;
@@ -403,13 +520,28 @@ const RECENT_RUNS = 30;
 const isDone = (run: Fields) =>
   !["queued", "preparing", "starting", "running", "waiting"].includes(run.status as string);
 
-const ownerRows = (state: State, items: Items, at: number, arriving?: Fields): OwnerRows => {
+const withItsWaitReason = (run: Fields): Fields =>
+  run.steerWhenReadyRunId !== undefined && run.nukoWaitsFor === undefined
+    ? { ...run, nukoWaitsFor: "starting" }
+    : run;
+
+const ownerRows = (
+  state: State,
+  items: Items,
+  at: number,
+  arriving?: Fields,
+  ended?: Fields,
+): OwnerRows => {
   const all = [...state.runs.values()].toSorted(
     (left, right) => (left.ordinal as number) - (right.ordinal as number),
   );
   const earlier = earlierTurns(state, arriving);
   const runs = all.filter(
-    (run, index) => index >= all.length - RECENT_RUNS || !isDone(run) || earlier.has(run.id),
+    (run, index) =>
+      index >= all.length - RECENT_RUNS ||
+      !isDone(run) ||
+      earlier.has(run.id) ||
+      run.id === ended?.id,
   );
   const runIds = new Set(runs.map((run) => run.id));
   const openers = new Set(runs.map((run) => run.userMessageId));
@@ -419,27 +551,46 @@ const ownerRows = (state: State, items: Items, at: number, arriving?: Fields): O
   );
   const joined = messages.flatMap((message) => {
     const item = inputOf(items, message);
-    if (message.runId === null || openers.has(message.id) || item?.isDelegatedResult === true)
-      return [];
+    const opensItsTurn = state.runs.get(message.runId as string)?.userMessageId === message.id;
+    if (message.runId === null || opensItsTurn || item?.isDelegatedResult === true) return [];
     const unread = item?.read === undefined || item.read > at || item.run !== message.runId;
     return unread
       ? [
           {
             id: derive.userTurnItem({ messageId: message.id as never }),
             type: "user_message",
-            inputIntent: "steer",
+            ...(state.along.has(`${message.id as string} ${message.runId as string}`)
+              ? { inputIntent: "promoted_queued_to_steer", providerTurnId: null }
+              : { inputIntent: "steer" }),
             status: "pending",
-            ordinal: timeOf(message.createdAt) ?? 0,
+            ordinal: item?.ordinal ?? 0,
             runId: message.runId,
             messageId: message.id,
           },
         ]
       : [];
   });
+  const unreadIds = new Set(joined.map(({ messageId }) => messageId));
+  const placesInTheChat = messages.flatMap((message) => {
+    const item = inputOf(items, message);
+    return item === undefined || unreadIds.has(message.id)
+      ? []
+      : [
+          {
+            id: derive.userTurnItem({ messageId: message.id as never }),
+            type: "user_message",
+            inputIntent: "turn_start",
+            status: "completed",
+            ordinal: item.ordinal,
+            runId: message.runId,
+            messageId: message.id,
+          },
+        ];
+  });
   const past = (item: Fields) => (timeOf(item.startedAt) ?? timeOf(item.updatedAt) ?? 0) < at;
   return {
     thread: state.thread,
-    runs,
+    runs: runs.map(withItsWaitReason),
     messages,
     providerTurns: [...state.turns.values()].filter((turn) => attempts.has(turn.runAttemptId)),
     providerThreads: [...state.providers.values()],
@@ -447,11 +598,16 @@ const ownerRows = (state: State, items: Items, at: number, arriving?: Fields): O
     runtimeRequests: [...state.requests.values()],
     turnItems: [
       ...joined,
+      ...placesInTheChat,
       ...items.stops.filter((item) => past(item) || state.pressed.has(item.id)),
       ...items.errors.filter((item) => (timeOf(item.updatedAt) ?? 0) <= at),
     ],
   } as unknown as OwnerRows;
 };
+
+const sqlOf = (db: NodeSqlite.DatabaseSync) =>
+  ((parts: TemplateStringsArray, ...values: ReadonlyArray<string>) =>
+    Effect.sync(() => db.prepare(parts.join("?")).all(...values))) as unknown as SqlClient;
 
 export const readThread = (
   db: NodeSqlite.DatabaseSync,
@@ -462,6 +618,7 @@ export const readThread = (
 ): ThreadLog => {
   const all = <Row>(sql: string, ...values: ReadonlyArray<string | number>) =>
     db.prepare(sql).all(...values) as unknown as ReadonlyArray<Row>;
+  db.function("nuko_is_private", (text) => (isPrivateText(String(text)) ? 1 : 0));
   db.exec("BEGIN");
   try {
     const events: Array<LogEvent> = [];
@@ -533,11 +690,12 @@ export const readThread = (
       sessions: read("provider_sessions", SESSION),
       providers: read("provider_threads", PROVIDER_THREAD),
       pressed: new Set(),
+      along: new Set(),
     };
     const items = all<{ fields: string; reason: string | null }>(
       `SELECT ${picked(ITEM)} AS fields,
         CASE WHEN type = 'run_interrupt_request' AND json_extract(payload_json, '$.message')
-          IN (${STOPPED_FOR_A_MESSAGE.map(quote).join(", ")})
+          IN (${STOP_REASONS.map(quote).join(", ")})
           THEN json_extract(payload_json, '$.message') END AS reason
        FROM ${table("turn_items")}
        WHERE thread_id = ? AND type IN ('user_message', 'notification', 'run_interrupt_request', 'error')`,
@@ -552,15 +710,32 @@ export const readThread = (
       to: to === null ? Number.POSITIVE_INFINITY : Date.parse(to),
     }));
 
+    const captures = new Map(
+      all<Capture & { readonly run: string }>(
+        `SELECT substr(effect_id, ${CAPTURE.length + 1}) AS run, status,
+           coalesce(completed_at, updated_at) AS "to"
+         FROM orchestration_v2_effect_outbox
+         WHERE thread_id = ? AND effect_type = 'checkpoint.capture'`,
+        thread,
+      ).map(({ run, ...capture }) => [run, capture] as const),
+    );
+
     const receipts = all<{ id: string; type: string; sequence: number; at: string }>(
       `SELECT command_id AS id, command_type AS type, result_sequence AS sequence, accepted_at AS at
          FROM orchestration_command_receipts
          WHERE aggregate_kind = 'thread' AND aggregate_id = ? AND status = 'accepted'
-           AND command_type IN (${[...STOPS, ...QUEUE_COMMANDS].map(quote).join(", ")})`,
+           AND command_type IN (${["message.dispatch", ...STOPS, ...QUEUE_COMMANDS].map(quote).join(", ")})`,
       thread,
     );
-    const commands = new Map(receipts.map(({ id, type }) => [id, type] as const));
     const written = new Set(events.map(({ command }) => command));
+    const inTheLine = new Set(
+      events.flatMap(({ kind, command }) => (kind === "run" || kind === "message" ? command : [])),
+    );
+    const commands = new Map(
+      receipts
+        .filter(({ id, type }) => type !== "message.dispatch" || !inTheLine.has(id))
+        .map(({ id, type }) => [id, type] as const),
+    );
     for (const { id, sequence, at } of receipts)
       if (sequence > prunedThrough && sequence <= head && !written.has(id))
         events.push({
@@ -606,9 +781,17 @@ export const readThread = (
       }
     }
     const groups: Array<Array<LogEvent>> = [];
-    for (const event of events) {
+    for (const event of whileFilesAreSaved(events, captures)) {
       const last = groups.at(-1)?.[0];
-      if (event.command !== null && last?.command === event.command) groups.at(-1)!.push(event);
+      const sharesTheStart =
+        event.command === null &&
+        last?.command === null &&
+        last.at === event.at &&
+        last.kind === "run" &&
+        OPENING.has(last.row.status) &&
+        (event.kind === "run" || event.kind === "message");
+      if (sharesTheStart || (event.command !== null && last?.command === event.command))
+        groups.at(-1)!.push(event);
       else groups.push([event]);
     }
     const inputs = new Map(
@@ -617,6 +800,7 @@ export const readThread = (
         .map((item) => [
           item.id as string,
           {
+            ordinal: Number(item.ordinal ?? 0),
             run: item.runId,
             status: item.status,
             read: item.status === "completed" ? timeOf(item.completedAt) : undefined,
@@ -625,6 +809,7 @@ export const readThread = (
         ]),
     );
     return {
+      sql: sqlOf(db),
       groups,
       baseline,
       knownFrom,
@@ -657,6 +842,7 @@ interface Decision {
   readonly guessedWant: boolean;
   readonly withdrawn: ReadonlySet<string>;
   readonly cutAfterMs: number;
+  readonly nextThing: string;
   readonly moment: Moment;
 }
 interface Moment {
@@ -665,13 +851,22 @@ interface Moment {
   readonly rows: State;
   readonly sinceServerStart: number | undefined;
   readonly rules?: string;
+  readonly later?: (message: string) => Later;
+  readonly resumes?: ThreadLog["resumes"];
+  readonly errors?: Items["errors"];
   readonly arriving?: { readonly message: Fields; readonly run: Fields | undefined };
+}
+
+interface Later {
+  readonly did: string;
+  readonly at: number | undefined;
 }
 
 const whatItIs = (message: Fields, run: Fields | undefined) => {
   const id = message.id as string;
   if (nukoIsOwnerMessage(message as never))
     return nukoIsQuestionAnswerMessage(id) ? "the owner's card answer" : "the owner's message";
+  if (nukoIsQuestionAnswerMessage(id)) return "another Bot's card answer";
   const source = (message.notification as { source: Fields } | undefined)?.source;
   if (message.delegatedCompletion !== undefined || source?.kind === "delegated_task")
     return "a delegated result";
@@ -705,20 +900,49 @@ const messageIn = ({ moment: { rows, arriving } }: Decision, id: string) => {
     ? undefined
     : { is: whatItIs(message, run), waitsFor: whyItWaits(run), written: timeOf(message.createdAt) };
 };
+const lastTurn = ({ rows, errors }: Moment) => {
+  const last = [...rows.runs.values()].findLast((run) => isDone(run) && run.startedAt !== null);
+  const failure = errors?.findLast((item) => item.runId === last?.id)?.failure as
+    | Fields
+    | undefined;
+  const isLimited = last?.status === "failed" && failure?.class === "usage_limit";
+  return { last, isLimited, resetAt: isLimited ? failure?.resetAt : undefined };
+};
 const secondsBetween = (from: number | undefined, to: number) =>
-  from === undefined || !Number.isFinite(to) ? "none" : Math.round((to - from) / 100) / 10;
+  from === undefined || !Number.isFinite(to) || !Number.isFinite(from)
+    ? "none"
+    : Math.round((to - from) / 100) / 10;
 
 const explain = (decision: Decision, step: OwnerStep) => {
   const { state, event, messageIds, moment, recorded, cutAfterMs } = decision;
   const { at, now, rows, sinceServerStart } = moment;
   const active = [...rows.runs.values()].findLast((run) => isActiveRun(run as never));
-  const last = [...rows.runs.values()].findLast((run) => isDone(run) && run.startedAt !== null);
+  const { last, isLimited, resetAt } = lastTurn(moment);
+  const saving = [...rows.runs.values()].findLast(isSaving);
+  const queued = [...rows.runs.values()].filter((run) => run.status === "queued");
   const opener = rows.messages.get(active?.userMessageId as string);
   return {
     "hours before the end of the log": Math.round((now - at) / 360_000) / 10,
     "seconds since the server started": secondsBetween(sinceServerStart, at),
     "seconds since the last turn ended": secondsBetween(timeOf(last?.completedAt), at),
     "how the last turn ended": last?.status ?? "none",
+    "what else holds a line": {
+      "seconds since a turn ended whose files are still being saved":
+        saving === undefined ? "no such turn" : secondsBetween(timeOf(saving.endedAt), at),
+      "the last turn hit a usage limit": !isLimited
+        ? "no"
+        : typeof resetAt === "string"
+          ? `yes, resets in ${secondsBetween(at, Date.parse(resetAt))} seconds`
+          : "yes, without a known reset",
+      "a cut turn is planned to go on":
+        moment.resumes?.some(({ from, to }) => from < at && at <= to) ?? "not known",
+      "the thread moves, is archived or a stand-in": state.closed,
+      "messages that wait for a workspace": queued.filter((run) => run.nukoWorkspaceHeld === true)
+        .length,
+      "reports that another session holds": queued.filter((run) => run.nukoHolder !== undefined)
+        .length,
+      "messages on hold": queued.filter((run) => run.queueHeld === true).length,
+    },
     turn:
       active === undefined
         ? "none"
@@ -731,19 +955,32 @@ const explain = (decision: Decision, step: OwnerStep) => {
           },
     messages: messageIds.map((id, index) => {
       const about = messageIn(decision, id);
+      const later = moment.later?.(id);
       return {
         id: index + 1,
         is: about?.is ?? "unknown",
         "waits for": about?.waitsFor ?? "unknown",
         "seconds since it was written": secondsBetween(about?.written, at),
+        ...(later === undefined
+          ? {}
+          : {
+              "what became of it": later.did,
+              "seconds until then": secondsBetween(at, later.at ?? Number.POSITIVE_INFINITY),
+            }),
       };
     }),
     server: recorded.map((deed) => ({
       did: deed.verb,
       id: deed.message === undefined ? 0 : messageIds.indexOf(deed.message) + 1,
+      ...(deed.message === undefined || messageIds.includes(deed.message)
+        ? {}
+        : {
+            "a message that was not in line": messageIn(decision, deed.message)?.is ?? "a new one",
+          }),
       ...(deed.at === undefined ? {} : { "after seconds": secondsBetween(at, deed.at) }),
     })),
     "seconds until something else happened": secondsBetween(0, cutAfterMs),
+    "what happened then": decision.nextThing,
     state,
     event,
     actions: step.actions,
@@ -752,11 +989,15 @@ const explain = (decision: Decision, step: OwnerStep) => {
 
 interface Named {
   readonly verb: string;
+  readonly group: number;
+  readonly stuck: OwnerState["msgs"][number]["stuck"] | undefined;
   readonly from: OwnerState["msgs"][number]["from"] | undefined;
   readonly is: string | undefined;
   readonly isIt: boolean;
 }
 
+const SAME_RULE = "planned, and today's server has the same rule by now:";
+const NEW_RULE = "planned, new with the core:";
 const JOINS_NOW = new Set([
   "a finished command",
   "a launch result",
@@ -774,16 +1015,35 @@ const KNOWN: ReadonlyArray<{
     readonly state: OwnerState;
     readonly onlyCore: ReadonlyArray<Named>;
     readonly onlyServer: ReadonlyArray<Named>;
+    readonly hasNoKnownReset: boolean;
+    readonly sharesAStart: boolean;
   }) => boolean;
 }> = [
   {
-    judge: "server: a turn that failed holds the owner's words (a proven bad state)",
+    judge: `${SAME_RULE} waiting messages of agents share one turn (#426)`,
+    fits: ({ onlyCore, onlyServer, sharesAStart }) =>
+      sharesAStart &&
+      onlyServer.length === 0 &&
+      onlyCore.length > 0 &&
+      onlyCore.every(({ verb, group }) => verb === "start" && group > 0),
+  },
+  {
+    judge: `${SAME_RULE} nobody else joins a turn of the owner's that holds a card answer (#335, #404)`,
+    fits: ({ state, onlyCore, onlyServer }) =>
+      (state.approval ||
+        (state.mine && onlyCore.some(({ verb, from }) => verb === "join" && from === "Card"))) &&
+      onlyServer.length > 0 &&
+      onlyServer.every(({ verb, from }) => verb === "join" && from === "Other") &&
+      onlyCore.every((deed) => (deed.verb === "wait" && deed.isIt) || isOwners(deed)),
+  },
+  {
+    judge: "server's fault: a turn that failed holds the owner's words (a proven bad state)",
     fits: ({ name, recorded, state }) =>
       state.bot && name.startsWith("Ended Failed") && /hold (?:Owner|Card)/u.test(recorded),
   },
   {
     judge:
-      "server: a Stop that was not the owner's drops or holds the owner's words (a proven bad state)",
+      "server's fault: a Stop that was not the owner's drops or holds the owner's words (a proven bad state)",
     fits: ({ name, recorded, state }) =>
       state.bot &&
       state.stop !== "Owner" &&
@@ -791,12 +1051,12 @@ const KNOWN: ReadonlyArray<{
       /(?:drop|hold) (?:Owner|Card)/u.test(recorded),
   },
   {
-    judge: "server: a restart drops what a Bot was about to read (a proven bad state)",
+    judge: "server's fault: a restart drops what a Bot was about to read (a proven bad state)",
     fits: ({ name, recorded, expected, state }) =>
       state.bot && name === "Restarted" && recorded === "nothing" && expected.startsWith("start "),
   },
   {
-    judge: "intended: a failed turn holds nothing on a Bot, the core looks again later",
+    judge: `${NEW_RULE} a failed turn holds nothing on a Bot, the core looks again later`,
     fits: ({ name, recorded, expected, state }) =>
       state.bot &&
       name === "Ended Failed" &&
@@ -804,7 +1064,7 @@ const KNOWN: ReadonlyArray<{
       expected === "nothing, look later",
   },
   {
-    judge: "intended: nobody joins a turn that the owner's words wait for",
+    judge: `${NEW_RULE} nobody joins a turn that the owner's words wait for`,
     fits: ({ name, recorded, expected, state }) =>
       name === "Arrives Other" &&
       recorded === "join it" &&
@@ -814,19 +1074,29 @@ const KNOWN: ReadonlyArray<{
       ),
   },
   {
-    judge: "intended: the owner's Stop keeps an unread message in line, today's server drops it",
+    judge: `${NEW_RULE} the owner's Stop keeps an unread message in line, today's server drops it`,
     fits: ({ recorded, expected }) =>
       /drop (?:Owner|Card)/u.test(recorded) && /hold (?:Owner|Card)/u.test(expected),
   },
   {
-    judge: "intended: a card answer joins a running turn like a typed message",
+    judge: `${SAME_RULE} a card answer joins a running turn like a typed message (#404)`,
     fits: ({ onlyCore, onlyServer }) =>
       onlyCore.some(({ verb, from }) => verb === "join" && from === "Card") &&
       onlyCore.every(({ verb }) => verb === "join") &&
-      onlyServer.every(({ verb, from }) => verb === "wait" && from === "Card"),
+      onlyServer.every(({ verb, isIt }) => verb === "wait" && isIt),
   },
   {
-    judge: "intended: news of the Bot's own work joins the running turn",
+    judge: `${SAME_RULE} another Bot's card answer joins a running turn (#404)`,
+    fits: ({ onlyCore, onlyServer }) =>
+      onlyCore.some(({ verb, is }) => verb === "join" && is === "another Bot's card answer") &&
+      onlyCore.every(
+        (deed) =>
+          joinsLater(deed) || (deed.verb === "join" && deed.is === "another Bot's card answer"),
+      ) &&
+      onlyServer.every(({ verb, is }) => verb === "wait" && is === "another Bot's card answer"),
+  },
+  {
+    judge: "server's fault: news of the Bot's own work waits outside the running turn",
     fits: ({ onlyCore, onlyServer }) =>
       onlyCore.some(({ is }) => is !== undefined && JOINS_NOW.has(is)) &&
       onlyCore.every(
@@ -837,19 +1107,34 @@ const KNOWN: ReadonlyArray<{
       onlyServer.every(({ verb }) => verb === "wait"),
   },
   {
-    judge:
-      "intended: a waiting message that asked to join is offered again whenever a turn could take it, today's server offers it once",
+    judge: `${NEW_RULE} a waiting message that asked to join is offered again whenever a turn could take it, today's server offers it once`,
     fits: ({ onlyCore, onlyServer }) =>
       onlyCore.length > 0 && onlyCore.every(joinsLater) && onlyServer.length === 0,
   },
   {
-    judge: "intended: the owner's messages start in the order they were written",
+    judge: `${NEW_RULE} at a known usage limit an automatic message waits for the reset too`,
+    fits: ({ onlyCore, onlyServer }) =>
+      onlyCore.every(({ verb, stuck }) => verb === "wait" && stuck === "Limit") &&
+      onlyServer.length > 0 &&
+      onlyServer.every(
+        ({ verb, from, stuck }) => verb === "start" && from === "Other" && stuck === "Limit",
+      ),
+  },
+  {
+    judge: `${NEW_RULE} a usage limit without a known reset holds nobody back`,
+    fits: ({ hasNoKnownReset, onlyCore, onlyServer }) =>
+      hasNoKnownReset &&
+      onlyCore.some(({ verb }) => verb === "start") &&
+      onlyServer.every(({ verb }) => verb === "wait"),
+  },
+  {
+    judge: `${NEW_RULE} the owner's messages start in the order they were written`,
     fits: ({ onlyCore, onlyServer }) =>
       onlyCore.some((deed) => deed.verb === "start" && !deed.isIt && isOwners(deed)) &&
       onlyServer.some((deed) => deed.verb === "start" && deed.isIt && isOwners(deed)),
   },
   {
-    judge: "intended: what the owner wrote goes before what others wrote",
+    judge: `${SAME_RULE} what the owner wrote goes before what others wrote (#335, #402)`,
     fits: ({ onlyCore, onlyServer }) =>
       onlyCore.some((deed) => deed.verb === "start" && isOwners(deed)) &&
       onlyServer.some((deed) => deed.verb === "start" && !isOwners(deed)),
@@ -1019,13 +1304,16 @@ const compare = (tally: Tally, core: OwnerCore, asked: Decision) => {
   const named = ({ verb, message }: Deed): Named => {
     const id = message === undefined ? 0 : decision.messageIds.indexOf(message) + 1;
     const isIt = message !== undefined && message === arriving;
+    const msg =
+      isIt && decision.event.kind === "Arrives"
+        ? decision.event.msg
+        : decision.state.msgs.find((candidate) => candidate.id === id);
     return {
       verb,
       isIt,
-      from:
-        isIt && decision.event.kind === "Arrives"
-          ? decision.event.msg.from
-          : decision.state.msgs.find((candidate) => candidate.id === id)?.from,
+      group: msg?.group ?? 0,
+      stuck: msg?.stuck,
+      from: msg?.from,
       is: message === undefined ? undefined : messageIn(decision, message)?.is,
     };
   };
@@ -1039,8 +1327,23 @@ const compare = (tally: Tally, core: OwnerCore, asked: Decision) => {
     recorded: nameDeeds(decision.recorded, decision),
   };
   if (decision.guessedWant) tally.guessedWant += 1;
-  if (!isEqual && names.expected === names.recorded) names.recorded += " (not the same one)";
-  const about = { name: decision.name, state: decision.state, ...names, onlyCore, onlyServer };
+  if (!isEqual && names.expected === names.recorded)
+    names.recorded += onlyServer.length === 0 ? " (only one of them)" : " (not the same one)";
+  const about = {
+    name: decision.name,
+    state: decision.state,
+    ...names,
+    onlyCore,
+    onlyServer,
+    hasNoKnownReset:
+      lastTurn(decision.moment).isLimited && lastTurn(decision.moment).resetAt === undefined,
+    sharesAStart: expected.some(
+      (deed) =>
+        deed.verb === "start" &&
+        named(deed).group > 0 &&
+        decision.recorded.some((other) => keyOf([other]) === keyOf([deed])),
+    ),
+  };
   const subject = extra.find(({ message }) => message !== arriving)?.message ?? arriving;
   tally.judged({
     ...names,
@@ -1067,13 +1370,6 @@ export interface Machine {
   readonly core: OwnerCore;
 }
 
-const withHoldsOfTodaysServer = (state: OwnerState): OwnerState => ({
-  ...state,
-  msgs: state.msgs.map((msg) =>
-    msg.held === "Owner" && msg.from === "Other" ? { ...msg, held: "Other" } : msg,
-  ),
-});
-
 const ownerDecisionAt = (
   state: State,
   log: ThreadLog,
@@ -1081,8 +1377,10 @@ const ownerDecisionAt = (
   machine: Machine,
   arriving?: Fields,
   message?: Fields,
+  ended?: Fields,
+  isAnOlderDay = false,
 ): { readonly facts: ReturnType<typeof ownerFacts>; readonly otherModel: () => boolean } => {
-  const rows = ownerRows(state, log.items, at, message);
+  const rows = ownerRows(state, log.items, at, message, ended);
   const { runs, turnItems, thread } = rows;
   const active = runs.findLast(isActiveRun);
   const provider = state.providers.get(active?.providerThreadId ?? "");
@@ -1110,14 +1408,48 @@ const ownerDecisionAt = (
       message?.id === messageId
         ? arriving
         : runs.find((candidate) => candidate.userMessageId === messageId);
+    const holder = run?.nukoHolder as OwnerRows["runs"][number]["nukoHolder"];
+    if (holder !== undefined) return (nukoHeldElsewhere(thread, holder) ?? thread).modelSelection;
     const followsTheThread =
-      stored?.followsThreadSelection === true || stored?.delegatedCompletion !== undefined;
+      stored?.followsThreadSelection === true ||
+      stored?.delegatedCompletion !== undefined ||
+      nukoFollowsModel(thread, stored as never);
     return followsTheThread || run === undefined
       ? thread.modelSelection
       : (run.modelSelection as ModelSelection);
   };
+  const position = (run: OwnerRows["runs"][number]) => run.queuePosition ?? run.ordinal;
+  const comesBack = new Set(
+    turnItems.flatMap((item) =>
+      ended !== undefined &&
+      item.type === "user_message" &&
+      item.status === "pending" &&
+      item.runId === ended.id
+        ? [item.messageId]
+        : [],
+    ),
+  );
+  const line = runs
+    .filter(
+      (run) =>
+        (run.status === "queued" || comesBack.has(run.userMessageId)) && run.nukoGoesAlone !== true,
+    )
+    .toSorted((left, right) => position(left) - position(right))
+    .flatMap((run) => {
+      const stored = state.messages.get(run.userMessageId);
+      const text = String(stored?.text ?? "").padEnd(Number(stored?.characters ?? 0), "x");
+      return stored === undefined || stored.isPrivate === true
+        ? []
+        : [{ run, message: { ...stored, text } as never }];
+    });
+  const groups =
+    active === undefined && line.length > 1
+      ? Effect.runSync(
+          nukoTurnGroups(log.sql, thread.id, line, ({ userMessageId }) => modelOf(userMessageId)),
+        )
+      : new Map<string, number>();
   let otherModel = false;
-  const read = ownerFacts(rows, {
+  const known = {
     resumes: machine.resumes,
     resuming: log.resumes.some(({ from, to }) => from < at && at <= to),
     stuck: (messageId) =>
@@ -1133,8 +1465,11 @@ const ownerDecisionAt = (
       otherModel = true;
       return false;
     },
-  });
-  const facts = { ...read, state: withHoldsOfTodaysServer(read.state) };
+    oneLine: true,
+    waitingKeepsItsModel: !isAnOlderDay,
+    groups,
+  } satisfies OwnerKnown;
+  const facts = ownerFacts(rows, known, ended === undefined ? {} : { ended: ended.id as RunId });
   return { facts, otherModel: () => otherModel };
 };
 
@@ -1158,6 +1493,15 @@ const isGuess = (message: Fields, run: Fields | undefined) =>
   message.notification === undefined &&
   message.delegatedCompletion === undefined;
 
+const isOfAMemorySave = (state: State, last: Fields | undefined) => {
+  for (let run = last; run !== undefined;) {
+    if (String(run.userMessageId).startsWith("pre-compact-flush:")) return true;
+    const earlier = CONTINUES.map((name) => run?.[name]).find((id) => id !== undefined);
+    run = state.runs.get(earlier as string);
+  }
+  return false;
+};
+
 const ENDINGS = new Set(["completed", "failed", "interrupted", "cancelled"]);
 
 export const replayOwner = (
@@ -1172,13 +1516,12 @@ export const replayOwner = (
   const isArrival = (group: Group) =>
     group[0]!.command !== null &&
     !/^command:(?:unread-steer|deferred-steer|system:|runtime-reconcile)/u.test(group[0]!.command);
+  const goesOn = (group: Group, names: ReadonlyArray<string>) =>
+    group.some(({ created, row }) => created && names.some((name) => row[name] !== undefined));
+  const resumes = (group: Group) =>
+    goesOn(group, ["restartContinuationOfRunId", "usageLimitContinuationOfRunId"]);
   const continues = (group: Group) =>
-    group.some(
-      ({ created, row }) =>
-        created &&
-        (row.restartContinuationOfRunId !== undefined ||
-          row.usageLimitContinuationOfRunId !== undefined),
-    );
+    resumes(group) || goesOn(group, ["manualContinuationOfRunId"]);
   const newMessage = (group: Group, known: State) =>
     isArrival(group) && !continues(group)
       ? group.find(({ kind, row }) => kind === "message" && !known.messages.has(row.id as string))
@@ -1201,38 +1544,73 @@ export const replayOwner = (
       ? items.stops.find((stop) => timeOf(stop.startedAt) === group[0]!.at)
       : undefined;
 
-  const momentAt = (at: number, rows: State): Moment => ({
+  const laterFrom =
+    (index: number) =>
+    (message: string): Later => {
+      let isWaiting = false;
+      for (const event of groups.slice(index).flat()) {
+        const { kind, row, at } = event;
+        if (kind === "message" && row.id === message && row.runId !== null) {
+          const opened = [...log.rows.runs.values()].some(
+            (run) => run.id === row.runId && run.userMessageId === message,
+          );
+          if (!opened) return { did: "it joined a turn", at };
+        }
+        if (kind !== "run" || row.userMessageId !== message) continue;
+        if (row.status === "queued") isWaiting = true;
+        else if (["preparing", "starting", "running"].includes(row.status as string))
+          return { did: "its own turn started", at };
+        else if (isWaiting && ENDINGS.has(row.status as string))
+          return { did: "it was taken back", at };
+      }
+      return { did: "nothing in the log", at: undefined };
+    };
+  const momentAt = (at: number, rows: State, index: number): Moment => ({
     at,
     now: machine.now,
     rows,
     sinceServerStart: restarts.findLast((restart) => restart.at <= at)?.at,
     rules: machine.rulesAt(at),
+    later: laterFrom(index),
+    resumes: log.resumes,
+    errors: items.errors,
   });
 
-  const serverDidAfter = (index: number, before: State, restart: number) => {
+  const latest: Array<number> = [];
+  for (const group of groups) latest.push(Math.max(latest.at(-1) ?? 0, group[0]!.at));
+
+  const serverDidAfter = (index: number, before: State, restart: number, isRestart = false) => {
     const known = copyOf(before);
     const deeds: Array<Deed> = [];
     const withdrawn = new Set<string>();
     let cutAfterMs = Number.POSITIVE_INFINITY;
-    const from = groups[index]?.[0]?.at ?? restart;
+    let nextThing = "nothing in the log";
+    const from = Math.max(groups[index]?.[0]?.at ?? restart, restart, latest[index - 1] ?? 0);
     for (let next = index; next < groups.length; next++) {
       const group = groups[next]!;
       const first = group[0]!;
-      if (next > index) {
-        const cut =
-          restarts.some(
-            ({ sequence }) =>
-              sequence >= groups[next - 1]![0]!.sequence && sequence < first.sequence,
-          ) ||
-          newMessage(group, known) !== undefined ||
-          (endOf(group, known) !== undefined &&
-            !(first.command ?? "").startsWith("command:runtime-reconcile")) ||
-          typeOf(group) !== undefined;
-        if (cut) {
+      if (next > index || isRestart) {
+        const isUnknownMessage = group.some(
+          ({ kind, row }) => kind === "message" && !known.messages.has(row.id as string),
+        );
+        const cut = restarts.some(
+          ({ sequence }) =>
+            next > index && sequence >= groups[next - 1]![0]!.sequence && sequence < first.sequence,
+        )
+          ? "the server started again"
+          : newMessage(group, known) !== undefined || (isUnknownMessage && !resumes(group))
+            ? "another message came"
+            : endOf(group, known) !== undefined &&
+                !(first.command ?? "").startsWith("command:runtime-reconcile")
+              ? "a turn ended"
+              : typeOf(group);
+        if (cut !== undefined) {
+          nextThing = cut;
           cutAfterMs = first.at - from;
           break;
         }
       }
+      const opened = openedIn(group, known);
       for (const event of group) {
         const { row, kind } = event;
         if (kind === "run") {
@@ -1268,14 +1646,22 @@ export const replayOwner = (
             old.runId !== row.runId &&
             target !== undefined &&
             target.userMessageId !== row.id
-          )
-            deeds.push({ verb: "join", message: row.id as string, at: event.at });
+          ) {
+            const message = row.id as string;
+            deeds.push({
+              verb: opened.has(row.runId) ? "start" : "join",
+              message,
+              at: event.at,
+            });
+          }
         }
         apply(known, event);
       }
       if (deeds.some(({ verb }) => verb === "start" || verb === "resume")) break;
     }
-    return { deeds, withdrawn, cutAfterMs };
+    for (const { verb, message } of deeds)
+      if (message !== undefined && (verb === "start" || verb === "join")) withdrawn.delete(message);
+    return { deeds, withdrawn, cutAfterMs, nextThing };
   };
 
   const decide = (
@@ -1285,12 +1671,35 @@ export const replayOwner = (
     at: number,
     eventId: string,
     event: (facts: ReturnType<typeof ownerFacts>) => OwnerEvent,
-    dropped: ReadonlyArray<Deed> = [],
+    {
+      dropped = [],
+      ended,
+    }: { readonly dropped?: ReadonlyArray<Deed>; readonly ended?: Fields } = {},
   ) => {
-    const { facts, otherModel } = ownerDecisionAt(before, log, at, machine);
+    const over = copyOf(before);
+    if (ended !== undefined) {
+      for (const change of groups[index]!) apply(over, change);
+      for (const stop of items.stops)
+        if (stop.runId === ended.id && (timeOf(stop.startedAt) ?? 0) <= at)
+          over.pressed.add(stop.id);
+    }
+    const { facts, otherModel } = ownerDecisionAt(
+      over,
+      log,
+      at,
+      machine,
+      undefined,
+      undefined,
+      ended,
+    );
     if (facts.state.msgs.length === 0 && name !== "Restarted") return;
     if (otherModel()) return tally.skip("a message names another model");
-    const { deeds, withdrawn, cutAfterMs } = serverDidAfter(index, before, at);
+    const { deeds, withdrawn, cutAfterMs, nextThing } = serverDidAfter(
+      index,
+      before,
+      at,
+      name === "Restarted",
+    );
     compare(tally, machine.core, {
       name,
       eventId,
@@ -1301,7 +1710,8 @@ export const replayOwner = (
       guessedWant: false,
       withdrawn,
       cutAfterMs,
-      moment: momentAt(at, before),
+      nextThing,
+      moment: momentAt(at, before, index),
     });
   };
 
@@ -1322,7 +1732,9 @@ export const replayOwner = (
     if (joins && state.runs.get(message.row.runId as string) === undefined)
       return tally.skip("a message without a turn");
     const stop = items.stops.find(
-      (item) => item.message !== "" && timeOf(item.startedAt) === message.at,
+      (item) =>
+        STOPPED_FOR_A_MESSAGE.includes(item.message as string) &&
+        timeOf(item.startedAt) === message.at,
     );
     const target = joins
       ? group.find(({ kind, row }) => kind === "run" && row.id === message.row.runId)?.row
@@ -1344,7 +1756,12 @@ export const replayOwner = (
     const next =
       facts.state.turn === "Idle"
         ? serverDidAfter(index, state, message.at)
-        : { deeds: [], withdrawn: new Set<string>(), cutAfterMs: Number.POSITIVE_INFINITY };
+        : {
+            deeds: [],
+            withdrawn: new Set<string>(),
+            cutAfterMs: Number.POSITIVE_INFINITY,
+            nextThing: "not looked at, a turn was there",
+          };
     const started = next.deeds.filter((deed) => deed.verb === "start");
     const startsNow = run !== undefined && run.status !== "queued";
     const verb =
@@ -1368,8 +1785,9 @@ export const replayOwner = (
       guessedWant: !cutsTurn && want === "Own" && isGuess(message.row, run),
       withdrawn: next.withdrawn,
       cutAfterMs: next.cutAfterMs,
+      nextThing: next.nextThing,
       moment: {
-        ...momentAt(message.at, state),
+        ...momentAt(message.at, state, index),
         arriving: { message: message.row, run },
       },
     });
@@ -1386,9 +1804,19 @@ export const replayOwner = (
     previous = first.sequence;
     const restart = starts.at(-1);
     if (counts && restart !== undefined && restart.at >= since) {
-      if (isKnown)
+      const lastRun = [...state.runs.values()]
+        .filter((run) => run.startedAt != null)
+        .reduce<Fields | undefined>(
+          (last, run) => (Number(run.ordinal) > Number(last?.ordinal ?? -1) ? run : last),
+          undefined,
+        );
+      if (isOfAMemorySave(state, lastRun))
+        tally.skip("the server alone decides whether a memory save goes on after a restart");
+      else if (isKnown)
         decide("Restarted", index, state, restart.at, `${first.eventId} restart`, () => ({
-          kind: "Restarted",
+          kind: [...state.runs.values()].some((run) => isSaving(run) && isActiveRun(run as never))
+            ? "Look"
+            : "Restarted",
         }));
       else tally.skip("the log starts later");
     }
@@ -1443,7 +1871,7 @@ export const replayOwner = (
           end.at,
           end.eventId,
           () => ({ kind: "Ended", run: run.ordinal as number, how }),
-          dropped,
+          { dropped, ended: run },
         );
       } else if (stop !== undefined) {
         const run = state.runs.get(stop.runId as string);
@@ -1469,7 +1897,13 @@ export const replayOwner = (
         }));
       }
     }
-    for (const event of group) apply(state, event);
+    const opened = openedIn(group, state);
+    for (const event of group) {
+      const { kind, row } = event;
+      if (kind === "message" && opened.has(row.runId))
+        state.along.add(`${row.id as string} ${row.runId as string}`);
+      apply(state, event);
+    }
     if (stop !== undefined) state.pressed.add(stop.id);
   }
 };
@@ -1539,6 +1973,8 @@ export const replayOldOwnerMessages = (
       machine,
       opens ? run : undefined,
       message,
+      undefined,
+      true,
     );
     const { turn, msgs } = facts.state;
     if (turn === "Opening" || turn === "Closing") {
@@ -1574,6 +2010,7 @@ export const replayOldOwnerMessages = (
       guessedWant: want === "Own" && isGuess(message, run),
       withdrawn: new Set(),
       cutAfterMs: Number.POSITIVE_INFINITY,
+      nextThing: "not looked at, an older day",
       moment: {
         at,
         now: machine.now,

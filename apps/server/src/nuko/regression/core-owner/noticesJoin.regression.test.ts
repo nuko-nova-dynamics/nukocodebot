@@ -1,56 +1,22 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
 import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as SqlClient from "effect/sql/SqlClient";
 
 import { Provider, Story } from "../../../../testkit/story/Story.ts";
-import * as ServerConfig from "../../../config.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import { deliverLaunchNotice } from "../../autoSettle/launchClaims.ts";
-import * as NukoBotChat from "../../botChat/BotChatService.ts";
-import { makeNukoQuestionDelivery } from "../../botChat/questions.ts";
-import { nukoStopRequestedSince } from "../../botChat/stopHeld.ts";
 import {
   assertWaits,
   bot,
   joins,
   later,
+  ownerAnswersACard,
   ownerStory,
   ownerWrites,
   story,
   threadSend,
 } from "./coreOwner.testkit.ts";
 
-const layerCards = Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "nuko-notices-join-" })),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
-const ownerAnswersACard = Story.perform(
-  "the owner answers a card",
-  Effect.gen(function* () {
-    const chat = yield* NukoBotChat.NukoBotChat;
-    const { questionId } = yield* chat.ask({
-      botThreadId: bot,
-      question: "Merge it?",
-      options: [{ label: "Yes" }, { label: "No" }],
-      runId: null,
-    });
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const delivery = yield* makeNukoQuestionDelivery({
-      chat,
-      projections: yield* ProjectionStore.ProjectionStoreV2,
-      dispatch: orchestrator.dispatch,
-      continuationPending: () => Effect.succeed(false),
-      stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
-    });
-    yield* delivery.answer({ threadId: bot, questionId, answer: { option: 0 }, client: "web" });
-    yield* delivery.reconcile;
-  }).pipe(Effect.provide(layerCards), Effect.scoped),
-);
 const card = /Merge it/;
 const opening = [
   ownerWrites("Check the deploy"),

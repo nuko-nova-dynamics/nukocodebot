@@ -296,7 +296,9 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
             active.id,
           );
   const runsOnAnotherModel = (message: Message, run: OrchestrationV2Run) => {
-    const joinsOnTheTurnsModel = isNotice(message) && run.nukoHolder === undefined;
+    const joinsOnTheTurnsModel =
+      nukoIsQuestionAnswerMessage(message.id) ||
+      (isNotice(message) && run.nukoHolder === undefined);
     if (active === undefined || joinsOnTheTurnsModel) return false;
     const followsTheThread =
       message.followsThreadSelection === true || nukoFollowsModel(thread, message);
@@ -318,6 +320,7 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
       message.followsThreadSelection !== true &&
       message.delegatedCompletion === undefined &&
       message.notification === undefined &&
+      !nukoIsQuestionAnswerMessage(message.id) &&
       !nukoFollowsModel(thread, message);
     const fits =
       active === undefined ||

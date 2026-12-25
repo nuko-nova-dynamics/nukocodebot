@@ -147,7 +147,7 @@ export const replayWakes = (
       facts: { what, asks },
       judge: isKept
         ? undefined
-        : "server: a failure or a Stop hidden because the worker had just written (a proven bad state)",
+        : "server's fault: a failure or a Stop hidden because the worker had just written (a proven bad state)",
     });
   }
 
@@ -183,7 +183,7 @@ export const replayWakes = (
       expected: answer.actions.some(({ kind }) => kind === "Ask") ? "told again" : "done",
       recorded: "done",
       facts: { turn: run.status, "something in it needs the Bot": needs },
-      judge: "server: news is lost with the turn that carried it (a proven bad state)",
+      judge: "server's fault: news is lost with the turn that carried it (a proven bad state)",
     });
   }
 };
@@ -209,16 +209,17 @@ const HOW: Record<string, string> = {
 const SHARED_TURN_NOTICES = `message_id >= 'nuko-list-only:shared-turn'
   AND message_id < 'nuko-list-only:shared-turo'`;
 const BEFORE_REMINDERS =
-  "intended: in a shared turn the asker's answer has to be sent on purpose; this server did not ask for that yet";
+  "planned, and today's server has the same rule by now: in a shared turn the asker's answer has to be sent on purpose";
 const ANSWER_JUDGE = (asker: string, how: string, recorded: string, expected: string) => {
   if (recorded !== "nothing") return undefined;
-  if (asker === "OwnWorker") return "intended: a Bot's own worker hears like any other asker";
+  if (asker === "OwnWorker")
+    return "planned, and today's server has the same rule by now: a Bot's own worker hears like any other asker (#452)";
   if (asker === "Owner" && how === "Completed" && expected === "remind")
-    return "intended: a turn of the owner's that says nothing gets one reminder";
+    return "planned, new with the core: a turn of the owner's that says nothing gets one reminder";
   if (how !== "Completed" && expected.startsWith("no answer"))
     return asker === "Owner"
-      ? "intended: the owner is told that nothing follows; today the chat only shows the ended turn"
-      : "server: an asker never hears of a turn that failed or was stopped (a proven bad state)";
+      ? "planned, and today's server has the same rule by now: the owner is told that nothing follows (#387, #431)"
+      : "server's fault: an asker never hears of a turn that failed or was stopped (a proven bad state)";
   return undefined;
 };
 
@@ -249,6 +250,9 @@ export const replayAnswers = (
     prompt: string;
     earlier: string | null;
     background: string | null;
+    mixed: number;
+    askedBy: string | null;
+    answeredLive: number;
     text: number;
     toOwner: number;
   }>(`
@@ -257,6 +261,11 @@ export const replayAnswers = (
       ${CARRIED_ON} AS next, ${field("run", "userMessageId")} AS prompt,
       coalesce(${["restart", "usageLimit", "manual", "background"].map((name) => field("run", `${name}ContinuationOfRunId`)).join(", ")}) AS earlier,
       ${field("run", "backgroundContinuationOfRunId")} AS background,
+      coalesce(${field("run", "nukoMixedWork")}, ${field("run", "nukoMixedOriginWake")}, 0) AS mixed,
+      ${field("run", "nukoAskingRuns")} AS askedBy,
+      EXISTS (SELECT 1 FROM ${ITEMS} AS item WHERE item.run_id = run.run_id
+        AND +item.type = 'user_input_request'
+        AND ${field("item", "questionAnswer")} IS NOT NULL) AS answeredLive,
       EXISTS (SELECT 1 FROM ${ITEMS} AS item WHERE item.run_id = run.run_id
         AND +item.type = 'assistant_message' AND item.status = 'completed'
         AND coalesce(${field("item", "phase")}, 'final_answer') = 'final_answer'
@@ -299,7 +308,7 @@ export const replayAnswers = (
       AND ${field("m", "senderThreadId")} IS NOT NULL
   `);
   const replyOf = query<{ silent: number }>(`
-    SELECT ${field("m", "text")} LIKE '% has not answered your message.%' AS silent
+    SELECT ${field("m", "text")} LIKE '% has not answered your message%' AS silent
     FROM ${MESSAGES} AS m WHERE m.message_id IN (?, ?)
   `);
   const noticesOf = query<{ id: string; at: string }>(`
@@ -358,6 +367,8 @@ export const replayAnswers = (
       const isTheNext = (when: string) =>
         when >= run.completed! &&
         !runs.some(({ completed }) => completed! > run.completed! && completed! <= when);
+      const wasReminded = (asker: string) =>
+        notices.some(({ id, at }) => id.endsWith(`:${asker}`) && isTheNext(at));
       const isDuring = ({ at }: { readonly at: string }) =>
         run.started !== null && at >= run.started && at <= run.completed!;
       const askers = [
@@ -379,7 +390,15 @@ export const replayAnswers = (
         count.skip("somebody on another machine asked in the turn too");
         continue;
       }
+      const waitingBots = (
+        JSON.parse(run.askedBy ?? "[]") as ReadonlyArray<{ readonly botThreadId: string }>
+      ).filter(({ botThreadId }) => botThreadId !== bot && !askers.includes(botThreadId)).length;
+      const isSeenByTheOwner = run.visibility !== null && run.visibility !== "private";
+      const isMoreThanTheirs =
+        !askers.includes("owner") &&
+        (isSeenByTheOwner || run.mixed === 1 || run.answeredLive === 1 || waitingBots > 0);
       const isShared =
+        isMoreThanTheirs ||
         askers.length > 1 ||
         messages.some(
           (message) =>
@@ -468,15 +487,15 @@ export const replayAnswers = (
                 ? "answer"
                 : "nothing"
               : "nothing"
-            : wroteTo(asker)
-              ? "answer"
-              : reply !== undefined
-                ? reply.silent === 1
-                  ? "no answer"
-                  : "answer"
-                : notices.some(({ id, at: when }) => id.endsWith(`:${asker}`) && isTheNext(when))
-                  ? "remind"
-                  : "nothing";
+            : wasReminded(asker)
+              ? "remind"
+              : wroteTo(asker)
+                ? "answer"
+                : reply === undefined
+                  ? "nothing"
+                  : reply.silent === 1
+                    ? "no answer"
+                    : "answer";
         if (asker === "owner" && run.visibility === null && how === "Completed") {
           count.skip("the turn is from before the server stored who may see it");
           continue;
@@ -510,15 +529,17 @@ export const replayAnswers = (
               (message) =>
                 message.owners !== 1 && message.handOff !== 1 && !answersThisTurn(message),
             ).length,
+            "the owner can see the turn": isSeenByTheOwner,
+            "the owner answered a question while it ran": run.answeredLive === 1,
+            "work of several origins": run.mixed === 1,
+            "other Bots that wait on it": waitingBots,
             "messages it never read": (inputs.get(run.run) ?? []).filter(
               ({ unread }) => unread === 1,
             ).length,
             "it goes on with an earlier turn": run.earlier !== null,
             "the Bot sent this asker a message": wroteTo(asker),
             "a closing text went to this asker": reply !== undefined && reply.silent !== 1,
-            "a reminder followed": notices.some(
-              ({ id, at: when }) => id.endsWith(`:${asker}`) && isTheNext(when),
-            ),
+            "a reminder followed": wasReminded(asker),
           }),
           judge:
             expected === "remind" &&
@@ -527,7 +548,7 @@ export const replayAnswers = (
             (first?.at == null || run.completed! < first.at)
               ? BEFORE_REMINDERS
               : expected === "so far" && recorded === "answer"
-                ? "intended: an interim text is told as interim, not as the answer"
+                ? "planned, new with the core: an interim text is told as interim, not as the answer"
                 : ANSWER_JUDGE(kind, how, recorded, expected),
         });
       }
