@@ -2,7 +2,7 @@ import {
   DEFAULT_RSI_MEMORY_POLICY,
   type RsiMemoryPolicy,
   type RsiTelemetrySummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 
 import { clipMemoryText, factWords, isStatusLine, nearDuplicate } from "../memory/hygiene.ts";
 import { evaluateMemoryScope } from "../memory/scope.ts";

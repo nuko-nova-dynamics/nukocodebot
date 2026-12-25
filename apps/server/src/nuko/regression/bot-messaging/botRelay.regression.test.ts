@@ -2,12 +2,11 @@
  * Protected regression tests: t3_bot_message reaches a Bot across a one-way linked machine as the sender.
  */
 import { assert, it } from "@effect/vitest";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type OrchestrationV2LinkedSender,
-  RunId,
-  ThreadId,
   withMessageSenderNote,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import { liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";

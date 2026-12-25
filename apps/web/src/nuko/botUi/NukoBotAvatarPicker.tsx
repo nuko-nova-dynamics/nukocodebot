@@ -7,7 +7,8 @@ import {
   type AvatarState,
   botAvatarFor,
 } from "@t3tools/client-runtime/state/bot-avatar";
-import type { BotAvatarChoice, BotAvatarShape, ScopedThreadRef } from "@t3tools/contracts";
+import type { BotAvatarChoice, BotAvatarShape } from "@t3tools/contracts/bots";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 

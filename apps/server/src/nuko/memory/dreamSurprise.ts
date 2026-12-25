@@ -1,4 +1,4 @@
-import { DEFAULT_RSI_DREAM_POLICY } from "@t3tools/contracts";
+import { DEFAULT_RSI_DREAM_POLICY } from "@t3tools/contracts/nuko/rsi";
 
 import { ownerWords } from "../owner.ts";
 import { detectClaimRelationship, tokenizeForMatching } from "../rsi/knowledge.ts";

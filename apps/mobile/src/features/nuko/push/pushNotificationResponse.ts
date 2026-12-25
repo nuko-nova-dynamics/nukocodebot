@@ -3,8 +3,8 @@ import {
   RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import type { NotificationResponse } from "expo-notifications";
 import type * as DateTime from "effect/DateTime";
 

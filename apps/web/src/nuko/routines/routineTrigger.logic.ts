@@ -1,4 +1,7 @@
-import type { ScheduledTaskSchedule, ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
+import type {
+  ScheduledTaskSchedule,
+  ScheduledTaskUpsertSchedule,
+} from "@t3tools/contracts/scheduledTask";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg, mSource, part, plural } from "gt-react";
 

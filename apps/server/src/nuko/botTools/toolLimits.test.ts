@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import type { Tool } from "effect/ai";
+import type * as Tool from "effect/ai/Tool";
 import { describe, expect, it } from "vite-plus/test";
 
 import { advertisedJsonSchema } from "../../mcp/advertisedJsonSchema.ts";

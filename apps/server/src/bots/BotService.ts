@@ -7,7 +7,7 @@ import {
 import { makeRestartContinuationEnd } from "../nuko/restartContinuation.ts"; // nuko:
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts"; // nuko:
 import { isUndeliveredMailboxSteer } from "../orchestration-v2/NotificationMailbox.ts";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import {
   makeWorkerReplyStore,
   workerReplyKey,
@@ -40,7 +40,13 @@ import {
   nukoWorkerPluginMaybeSecretsWake,
   type NukoPluginWakePromptKind,
 } from "../nuko/pluginSecretsApproval.ts";
-import { nukoIsBot } from "@t3tools/contracts";
+import {
+  CommandId,
+  type EnvironmentId,
+  MessageId,
+  type RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   BOT_FILE_MAX_CHARS,
   BOT_NOTE_MAX_COUNT,
@@ -57,16 +63,13 @@ import {
   type BotWatchTarget,
   botWatchKey,
   BotWatch as BotWatchSchema,
-  CommandId,
-  type EnvironmentId,
-  MessageId,
-  MilestoneId,
-  type MilestoneEvent,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Notification,
-  type RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import { MilestoneId, type MilestoneEvent } from "@t3tools/contracts/milestones";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Notification,
+} from "@t3tools/contracts/orchestrationV2";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
@@ -454,7 +457,7 @@ const make = Effect.gen(function* () {
   const botsDir = path.resolve(config.baseDir, "bots");
   const watchesPath = path.join(botsDir, "watches.json");
   const replies = yield* makeWorkerReplyStore(botsDir);
-  const sql = yield* SqlClient;
+  const sql = yield* SqlClient.SqlClient;
   yield* ensureWorkerHeldEnds(sql).pipe(Effect.orDie);
   const heldEnds = makeWorkerHeldEnds(sql);
   yield* ensureBotWakeBatch(sql).pipe(Effect.orDie); // nuko:
@@ -1993,10 +1996,10 @@ const make = Effect.gen(function* () {
     const items =
       lastRun === undefined
         ? []
-        : yield* readForkHistoryItems(projectionStore, source, lastRun, {
+        : (yield* readForkHistoryItems(projectionStore, lastRun, {
             ...thread,
             lineage: { ...thread.lineage, sideChat: true },
-          }).pipe(Effect.mapError(ioError(threadId)));
+          }).pipe(Effect.mapError(ioError(threadId)))).items;
     const environmentId = yield* environment.getEnvironmentId;
     const id = yield* newId;
     const botThreadId = ThreadId.make(id);
@@ -2010,6 +2013,7 @@ const make = Effect.gen(function* () {
         runs: source.runs,
         items,
         budget: START_HANDOFF_TOKEN_BUDGET,
+        attachmentsDir: config.attachmentsDir,
         recipientThreadId: botThreadId,
       }),
     ].join("\n");

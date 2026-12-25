@@ -1,11 +1,10 @@
+import { AuthOrchestrationOperateScope, type AuthClientSession } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
   NUKO_PUSH_WS_METHODS,
   NukoPushError,
-  type AuthClientSession,
   type NukoDesktopPresenceInput,
   type NukoPushRegistration,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/push";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

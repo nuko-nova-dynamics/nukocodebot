@@ -1,14 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import {
-  botChatRunIds,
-  MessageId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Notification,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  RunId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { MessageId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { botChatRunIds } from "@t3tools/contracts/bots";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Notification,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";

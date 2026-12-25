@@ -2,7 +2,7 @@ import type {
   RsiBehaviorPolicy,
   RsiBehaviorStrategy,
   RsiBehaviorStrategyDeltaOp,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 
 import { tokenizeForMatching } from "./knowledge.ts";
 import { ruleContradictsOwnerCorrection } from "./liveReplay.ts";

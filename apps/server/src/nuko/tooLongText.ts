@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { McpSchema, type McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import type * as McpServer from "effect/ai/McpServer";
 
 type ToolRegistration = Parameters<McpServer.McpServer["Service"]["addTool"]>[0];
 

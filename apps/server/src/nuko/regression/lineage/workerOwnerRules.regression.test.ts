@@ -2,7 +2,7 @@
  * Protected regression tests for worker rule bundles: a worker inherits the owner's shared rules,
  * never the launching Bot's own preference lines (its role and jobs).
  */
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { expect } from "vite-plus/test";

@@ -1,4 +1,5 @@
-import type { OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoIsChiefQuestionWake } from "./answerMessage.ts";

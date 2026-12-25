@@ -1,4 +1,4 @@
-import { nukoBotTurnMarkers } from "@t3tools/contracts";
+import { nukoBotTurnMarkers } from "@t3tools/contracts/nuko/botTurnNote";
 
 /** The owner's words this guidance needs: "the owner's" and "his", or "Alex's" and "their". */
 export interface NukoOwnerWords {

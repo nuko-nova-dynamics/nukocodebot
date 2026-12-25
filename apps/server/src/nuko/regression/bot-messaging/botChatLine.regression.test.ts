@@ -2,13 +2,8 @@
  * Protected regression tests: the owner's reply stays visible in a Bot's chat when a worker or peer steers into the run.
  */
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  MessageId,
-  type OrchestrationV2TurnItem,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import {

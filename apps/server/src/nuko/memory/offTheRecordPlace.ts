@@ -1,13 +1,9 @@
-import {
-  EventId,
-  type MessageId,
-  type OrchestrationV2DomainEvent,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { EventId, type MessageId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import type { EventSinkV2Shape } from "../../orchestration-v2/EventSink.ts";
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
@@ -24,7 +20,7 @@ interface Moves {
 }
 
 export const makeNukoOffTheRecordPlace = (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   projections: Pick<ProjectionStoreV2Shape, "getTurnItem">,
 ) => ({
   withLines: Effect.fn("Nuko.withOffTheRecordLines")(function* (
@@ -53,7 +49,7 @@ export const makeNukoOffTheRecordPlace = (
   movesOf: Effect.fnUntraced(function* (
     event: OrchestrationV2DomainEvent,
     given: Moves,
-  ): Effect.fn.Return<Moves & { readonly event: OrchestrationV2DomainEvent }, SqlError> {
+  ): Effect.fn.Return<Moves & { readonly event: OrchestrationV2DomainEvent }, SqlError.SqlError> {
     if (event.type !== "turn-item.updated" || !event.payload.id.startsWith(LINE))
       return { event, ...given };
     const item = event.payload;
