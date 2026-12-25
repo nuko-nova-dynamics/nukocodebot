@@ -91,7 +91,7 @@ import { effectiveSwitch, readSelf, readSwitch, switchStore, writeSwitch } from 
 import { ensureUsageTables, OBSERVE_EVERY_MS } from "./usage.ts";
 import { BoxReaderCall } from "./wake.ts";
 import { boxSpendWatcherEnabled, observeLedger, observeOrg } from "./watcher.ts";
-import { markOwnWork } from "../jobStatus/cardOrders.ts";
+import { fileLaunched } from "../jobStatus/cardOrders.ts";
 import { ownerWords } from "../owner.ts";
 import { workerLaunchClaims } from "../openWork/openWorkStore.ts";
 
@@ -554,7 +554,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         ...services,
         wake,
         recorded: (requestId, childThreadId, taskId) =>
-          markOwnWork(sql, request.input, {
+          fileLaunched(sql, request.input, {
             botThreadId: request.callerThreadId,
             environmentId: place.environmentId,
             threadId: ThreadId.make(childThreadId),

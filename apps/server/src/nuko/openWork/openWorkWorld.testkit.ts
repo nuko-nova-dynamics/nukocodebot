@@ -172,6 +172,7 @@ const makeStore = (w: WorldState, lead: ThreadId) => {
         ...(shell.botConfig === null
           ? {}
           : { botConfig: { muteChildren: false, ...shell.botConfig } }),
+        ...(shell.pullRequests === undefined ? {} : { pullRequests: shell.pullRequests }),
       } as Partial<OrchestrationV2AppThread>);
       const isNew = !seen.has(`thread:${shell.id}`);
       add(`thread:${shell.id}`, (id) => ({

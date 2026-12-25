@@ -3,7 +3,7 @@ import { NukoChatOutputFields, NukoMessageSeenFields } from "./nuko/botChat.ts";
 import { nukoWorkerActivityFields } from "./nuko/workerActivity.ts"; // nuko:
 import { nukoWorkerReplyFields, nukoWorkerReplyReadFields } from "./nuko/workerReplies.ts"; // nuko:
 import { NukoBotWorkerToolNames } from "./nuko/botTools.ts"; // nuko:
-import { NukoOwnWork } from "./nuko/jobStatus.ts"; // nuko:
+import { NukoOrderName, NukoOwnWork } from "./nuko/jobStatus.ts"; // nuko:
 import { NukoBoxOption } from "./nuko/boxOption.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -236,6 +236,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
   botTools: Schema.optional(NukoBotWorkerToolNames), // nuko: a Bot's child gets only what it hands
+  orderName: NukoOrderName, // nuko:
   ownWork: Schema.optional(NukoOwnWork), // nuko:
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
@@ -758,6 +759,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  orderUnnamed: Schema.optional(Schema.String), // nuko:
   happened: Schema.optional(Schema.String), // nuko: what became of the message, in words
   ...NukoChatOutputFields, // nuko: a hand-off line in the sending Bot's chat
   /** With `steered`: whether the provider has read the message yet. */

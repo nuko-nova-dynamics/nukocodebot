@@ -2788,7 +2788,7 @@ Check the login screen.
 {
   "name": "t3_bot_order_name",
   "title": "Name an order",
-  "description": "Name the order of Alex you are handling, once, for his status card: what he asked for, in his words, at most 45 characters, nothing technical.",
+  "description": "Say which order of Alex a worker is part of, for his status card. name: what he asked for, in plain words, at most 45 characters, nothing technical; the same name for every worker of one order. A new name needs Alex's own message behind it.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -2796,12 +2796,12 @@ Check the login screen.
         "type": "string"
       },
       "worker": {
-        "type": "string",
-        "description": "Only if a launch's `filedUnder` is the wrong order: that worker's threadId. Moves it to what Alex wrote in this turn, and `name` names that."
+        "type": "string"
       }
     },
     "required": [
-      "name"
+      "name",
+      "worker"
     ]
   },
   "outputSchema": {
@@ -6577,6 +6577,16 @@ Check the login screen.
           "queued",
           "steered",
           "restarted"
+        ]
+      },
+      "orderUnnamed": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
         ]
       },
       "happened": {

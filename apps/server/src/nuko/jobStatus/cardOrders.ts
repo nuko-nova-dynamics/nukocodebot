@@ -1,15 +1,27 @@
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { nukoCardOfMessage } from "../botChat/answerMessage.ts";
 import { trustedContinuationSourceRunId } from "../botTurnNote.ts";
 import { workersBehindMessages } from "../constitution/carriedOrder.ts";
-import { OPEN_WORK_BY_OWNER } from "../openWork/openWorkStore.ts";
+import type { OpenWorkRow } from "../openWork/openWorkStore.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import { ensureOrderNames, nameOrder, namedOrder, orderNamed } from "./orderName.ts";
+
+export interface CardRow extends OpenWorkRow {
+  readonly order_id: string;
+  readonly filed_at: string;
+  readonly waits_on_checks: number;
+  readonly merged_json: string | null;
+  readonly last_turn_ended_at: string | null;
+}
 
 interface TurnRecords<E> {
   readonly getThreadRecords: (
@@ -29,33 +41,32 @@ interface TurnRecords<E> {
   >;
 }
 
-export const ensureCardOrders = Effect.fn("NukoCardOrders.ensure")(function* (
-  sql: SqlClient.SqlClient,
-) {
-  yield* sql`
-    CREATE TABLE IF NOT EXISTS nuko_card_orders (
-      bot_thread_id TEXT NOT NULL,
-      environment_id TEXT NOT NULL,
-      thread_id TEXT NOT NULL,
-      order_id TEXT,
-      ordered_at TEXT,
-      next_order_id TEXT,
-      own_work INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (bot_thread_id, environment_id, thread_id)
-    )
-  `;
-  yield* sql`
-    INSERT OR IGNORE INTO nuko_card_orders (bot_thread_id, environment_id, thread_id, order_id)
-    SELECT bot_thread_id, environment_id, thread_id, COALESCE(
-      ordered_run_id,
-      CASE WHEN json_valid(merge_grant_json) THEN json_extract(merge_grant_json, '$.originRunId') END,
-      id
-    )
-    FROM nuko_open_work
-    WHERE COALESCE(job_by_owner, by_owner) = ${OPEN_WORK_BY_OWNER}
-      AND task_body IS NULL
-  `;
-});
+export interface Worker {
+  readonly botThreadId: ThreadId;
+  readonly environmentId: string;
+  readonly threadId: ThreadId;
+}
+
+export const ensureOrderWorkers = (sql: SqlClient.SqlClient) => sql`
+  CREATE TABLE IF NOT EXISTS nuko_order_workers (
+    bot_thread_id TEXT NOT NULL,
+    environment_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    order_id TEXT,
+    given_run TEXT,
+    own_work INTEGER NOT NULL DEFAULT 0,
+    filed_at TEXT NOT NULL,
+    waits_on_checks INTEGER NOT NULL DEFAULT 0,
+    merged_json TEXT,
+    last_turn_ended_at TEXT,
+    PRIMARY KEY (bot_thread_id, environment_id, thread_id)
+  )
+`;
+
+const OPEN = ["running", "needsInput", "ended"];
+const PART = "#";
+
+export const runOfOrder = (order: string): RunId => RunId.make(order.split(PART)[0]!);
 
 const turnStart = Effect.fnUntraced(function* <E>(
   records: TurnRecords<E>,
@@ -63,7 +74,7 @@ const turnStart = Effect.fnUntraced(function* <E>(
   latest: RunId,
 ) {
   let runId = latest;
-  let ownerJoined = false;
+  const said: Array<OrchestrationV2ConversationMessage> = [];
   while (true) {
     const { runs, messages } = yield* records.getThreadRecords(botThreadId, ["runs", "messages"], {
       runIds: [runId],
@@ -72,9 +83,10 @@ const turnStart = Effect.fnUntraced(function* <E>(
     });
     const [run] = runs;
     const starter = messages.find(({ id }) => id === run?.userMessageId);
-    ownerJoined ||= messages.some(nukoIsOwnerMessage);
+    said.push(...messages);
     const continued = run && trustedContinuationSourceRunId(run, starter);
-    if (continued === undefined) return { runId, starter, ownerJoined };
+    if (continued === undefined)
+      return { runId, starter, messages: said, ownerJoined: said.some(nukoIsOwnerMessage) };
     runId = continued;
   }
 });
@@ -94,126 +106,249 @@ const workersBehind = Effect.fnUntraced(function* (
   return children.flatMap(({ id }) => id ?? []);
 });
 
-const orderBehind = Effect.fn("NukoCardOrders.orderBehind")(function* (
+const orderBehind = Effect.fn("NukoOrders.orderBehind")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   starter: OrchestrationV2ConversationMessage,
 ) {
   const workers = yield* workersBehind(sql, botThreadId, starter);
   if (workers.length === 0) return null;
-  const [found] = yield* sql<{ readonly order_id: string }>`
-    SELECT COALESCE(next_order_id, order_id) AS order_id FROM nuko_card_orders
+  const orders = yield* sql<{ readonly order_id: string }>`
+    SELECT DISTINCT order_id FROM nuko_order_workers
     WHERE bot_thread_id = ${botThreadId} AND ${sql.in("thread_id", workers)}
       AND order_id IS NOT NULL
-    ORDER BY ordered_at DESC LIMIT 1
   `;
-  return found?.order_id ?? null;
+  return orders.length === 1 ? orders[0]!.order_id : null;
 });
 
-export const orderOfTurn = Effect.fn("NukoCardOrders.orderOfTurn")(function* <E>(
+export const orderOfTurn = Effect.fn("NukoOrders.orderOfTurn")(function* <E>(
   sql: SqlClient.SqlClient,
   records: TurnRecords<E>,
   botThreadId: ThreadId,
   latest: RunId,
 ) {
   const { runId, starter, ownerJoined } = yield* turnStart(records, botThreadId, latest);
-  if (starter?.scheduledTaskId !== undefined) return null;
-  const order =
-    starter === undefined || nukoIsOwnerMessage(starter)
-      ? null
-      : yield* orderBehind(sql, botThreadId, starter);
-  if (order !== null) return { order, byOwner: false };
-  return ownerJoined ? { order: runId as string, byOwner: true } : null;
+  if (starter === undefined || starter.scheduledTaskId !== undefined)
+    return { behind: null, given: null };
+  const behind = nukoIsOwnerMessage(starter) ? null : yield* orderBehind(sql, botThreadId, starter);
+  return { behind, given: ownerJoined ? (runId as string) : null };
 });
 
-export const ownerOrderInTurn = Effect.fn("NukoCardOrders.ownerOrderInTurn")(function* <E>(
+export const newOrder = Effect.fn("NukoOrders.newOrder")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  run: string,
+  name: string,
+) {
+  const isTaken = (yield* namedOrder(sql, botThreadId, run)) !== undefined;
+  const order = isTaken ? `${run}${PART}${name}` : run;
+  yield* nameOrder(sql, botThreadId, order, name);
+  return order;
+});
+
+export const orderForLaunch = Effect.fn("NukoOrders.orderForLaunch")(function* <E>(
+  sql: SqlClient.SqlClient,
   records: TurnRecords<E>,
   botThreadId: ThreadId,
   latest: RunId,
+  name: string | undefined,
 ) {
-  const { runId, starter, ownerJoined } = yield* turnStart(records, botThreadId, latest);
-  return ownerJoined && starter?.scheduledTaskId === undefined ? (runId as string) : null;
+  const known = name === undefined ? undefined : yield* orderNamed(sql, botThreadId, name);
+  const { behind, given } = yield* orderOfTurn(sql, records, botThreadId, latest);
+  if (known !== undefined) return { order: known, given };
+  if (given === null) return { order: name === undefined ? behind : null, given };
+  return {
+    order: name === undefined ? null : yield* newOrder(sql, botThreadId, given, name),
+    given,
+  };
 });
 
-export const fileUnderOrder = (
-  sql: SqlClient.SqlClient,
-  botThreadId: ThreadId,
-  threadId: string,
-  order: string,
-) =>
-  sql`
-    UPDATE nuko_card_orders SET order_id = ${order}, next_order_id = NULL, own_work = 0
-    WHERE bot_thread_id = ${botThreadId} AND thread_id = ${threadId} AND ordered_at IS NOT NULL
-    RETURNING thread_id
-  `.pipe(Effect.map((moved) => moved.length > 0));
-
-interface Worker {
-  readonly botThreadId: ThreadId;
-  readonly environmentId: string;
-  readonly threadId: ThreadId;
-}
-
-export const recordCardOrder = Effect.fn("NukoCardOrders.record")(function* (
-  sql: SqlClient.SqlClient,
-  worker: Worker,
-  from: { readonly order: string; readonly byOwner: boolean } | null,
-  startsJob: boolean,
-  at: string,
-) {
-  const { botThreadId, environmentId, threadId } = worker;
-  if (startsJob)
-    return yield* sql`
-      INSERT INTO nuko_card_orders (bot_thread_id, environment_id, thread_id, order_id, ordered_at)
-      VALUES (${botThreadId}, ${environmentId}, ${threadId}, ${from?.order ?? null}, ${at})
-      ON CONFLICT (bot_thread_id, environment_id, thread_id) DO UPDATE SET
-        order_id = CASE WHEN own_work = 1 AND ordered_at IS NULL THEN NULL ELSE excluded.order_id END,
-        own_work = CASE WHEN ordered_at IS NULL THEN own_work ELSE 0 END,
-        next_order_id = NULL,
-        ordered_at = excluded.ordered_at
-    `;
-  if (from?.byOwner !== true) return;
-  yield* sql`
-    UPDATE nuko_card_orders SET
-      next_order_id = CASE WHEN order_id IS NULL THEN NULL ELSE ${from.order} END,
-      ordered_at = CASE WHEN order_id IS NULL THEN ${at} ELSE ordered_at END,
-      order_id = COALESCE(order_id, ${from.order})
-    WHERE bot_thread_id = ${botThreadId} AND environment_id = ${environmentId}
-      AND thread_id = ${threadId} AND own_work = 0 AND order_id IS NOT ${from.order}
-  `;
-});
-
-export const recordLaunch = Effect.fn("NukoCardOrders.recordLaunch")(function* (
+export const fileWorker = Effect.fn("NukoOrders.fileWorker")(function* (
   sql: SqlClient.SqlClient,
   { botThreadId, environmentId, threadId }: Worker,
-  order: string,
-  at: string,
+  {
+    order,
+    given = null,
+    ownWork = false,
+  }: { readonly order: string | null; readonly given?: string | null; readonly ownWork?: boolean },
 ) {
+  const at = DateTime.formatIso(yield* DateTime.now);
   yield* sql`
-    INSERT OR IGNORE INTO nuko_card_orders (
-      bot_thread_id, environment_id, thread_id, order_id, ordered_at
-    ) VALUES (${botThreadId}, ${environmentId}, ${threadId}, ${order}, ${at})
+    INSERT INTO nuko_order_workers
+      (bot_thread_id, environment_id, thread_id, order_id, given_run, own_work, filed_at)
+    VALUES (
+      ${botThreadId}, ${environmentId}, ${threadId}, ${order}, ${given}, ${ownWork ? 1 : 0}, ${at}
+    )
+    ON CONFLICT (bot_thread_id, environment_id, thread_id) DO UPDATE SET
+      order_id = excluded.order_id, own_work = excluded.own_work, filed_at = excluded.filed_at,
+      given_run = COALESCE(given_run, excluded.given_run)
   `;
-  const [kept] = yield* sql<{ readonly order_id: string | null }>`
-    SELECT order_id FROM nuko_card_orders WHERE bot_thread_id = ${botThreadId}
-      AND environment_id = ${environmentId} AND thread_id = ${threadId}
-  `;
-  return kept?.order_id ?? null;
 });
 
-export const markOwnWork = Effect.fn("NukoCardOrders.markOwnWork")(
+export const filedWorker = (
+  sql: SqlClient.SqlClient,
+  { botThreadId, environmentId, threadId }: Worker,
+) =>
+  sql<{ readonly order_id: string | null; readonly own_work: number }>`
+    SELECT order_id, own_work FROM nuko_order_workers WHERE bot_thread_id = ${botThreadId}
+      AND environment_id = ${environmentId} AND thread_id = ${threadId}
+  `.pipe(Effect.map(([row]) => row));
+
+export const fileLaunched = Effect.fn("NukoOrders.fileLaunched")(
   function* (
     sql: SqlClient.SqlClient,
-    input: { readonly ownWork?: boolean | undefined },
-    { botThreadId, environmentId, threadId }: Worker,
+    input: { readonly ownWork?: boolean | undefined; readonly orderName?: string | undefined },
+    worker: Worker,
   ) {
-    if (input.ownWork !== true) return;
-    yield* ensureCardOrders(sql);
-    yield* sql`
-      INSERT INTO nuko_card_orders (bot_thread_id, environment_id, thread_id, own_work)
-      VALUES (${botThreadId}, ${environmentId}, ${threadId}, 1)
-      ON CONFLICT (bot_thread_id, environment_id, thread_id) DO UPDATE SET
-        own_work = 1, order_id = NULL, next_order_id = NULL
-    `;
+    yield* ensureOrderWorkers(sql);
+    yield* ensureOrderNames(sql);
+    if (input.ownWork === true)
+      return yield* fileWorker(sql, worker, { order: null, ownWork: true });
+    if (input.orderName === undefined) return;
+    const order = yield* orderNamed(sql, worker.botThreadId, input.orderName);
+    if (order !== undefined) yield* fileWorker(sql, worker, { order });
   },
   Effect.ignoreCause({ log: true }),
 );
+
+const runAt = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  at: string,
+) {
+  const runs = yield* sql<{ readonly run_id: RunId; readonly ended: string | null }>`
+    SELECT run_id, completed_at AS ended FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${botThreadId} AND requested_at <= ${at}
+      AND json_extract(payload_json, '$.startedAt') <= ${at}
+    ORDER BY ordinal DESC LIMIT 1
+  `;
+  const [run] = runs;
+  return run === undefined || (run.ended !== null && run.ended < at) ? undefined : run.run_id;
+});
+
+const typedByOwner = Effect.fnUntraced(function* <E>(
+  records: TurnRecords<E>,
+  botThreadId: ThreadId,
+  runId: RunId,
+) {
+  const { starter } = yield* turnStart(records, botThreadId, runId);
+  return (
+    starter !== undefined && nukoIsOwnerMessage(starter) && nukoCardOfMessage(starter.id) === null
+  );
+});
+
+export const fileOlderWorkers = Effect.fn("NukoOrders.fileOlderWorkers")(function* <E>(
+  sql: SqlClient.SqlClient,
+  records: TurnRecords<E>,
+  botThreadId: ThreadId,
+) {
+  const rows = yield* sql<OpenWorkRow>`
+    SELECT work.* FROM nuko_open_work AS work
+    LEFT JOIN nuko_order_workers AS filed USING (bot_thread_id, environment_id, thread_id)
+    WHERE work.bot_thread_id = ${botThreadId} AND filed.thread_id IS NULL
+      AND ${sql.in("state", OPEN)} AND task_body IS NULL
+  `;
+  for (const row of rows) {
+    const launched = yield* runAt(sql, botThreadId, row.started_at);
+    const { given } =
+      launched === undefined
+        ? { given: null }
+        : yield* orderOfTurn(sql, records, botThreadId, launched);
+    const worker = {
+      botThreadId,
+      environmentId: row.environment_id,
+      threadId: ThreadId.make(row.thread_id),
+    };
+    yield* fileWorker(sql, worker, { order: null, given });
+  }
+});
+
+const SETTLED = ["reported", "closed"];
+
+export const mayBeANewOrder = Effect.fn("NukoOrders.mayBeANewOrder")(function* <E>(
+  sql: SqlClient.SqlClient,
+  records: TurnRecords<E>,
+  { botThreadId, environmentId, threadId }: Worker,
+  runId: RunId,
+) {
+  const settled = yield* sql`
+    SELECT 1 FROM nuko_open_work WHERE bot_thread_id = ${botThreadId}
+      AND environment_id = ${environmentId} AND thread_id = ${threadId}
+      AND ${sql.in("state", SETTLED)}
+  `;
+  return settled.length > 0 && (yield* typedByOwner(records, botThreadId, runId));
+});
+
+export const recordWork = Effect.fn("NukoOrders.recordWork")(function* <E>(
+  sql: SqlClient.SqlClient,
+  records: TurnRecords<E>,
+  worker: Worker,
+  runId: RunId | undefined,
+  launched: boolean,
+) {
+  if ((yield* filedWorker(sql, worker)) !== undefined) return;
+  if (!launched) return yield* fileOlderWorkers(sql, records, worker.botThreadId);
+  if (runId === undefined) return yield* fileWorker(sql, worker, { order: null });
+  yield* fileWorker(
+    sql,
+    worker,
+    yield* orderForLaunch(sql, records, worker.botThreadId, runId, undefined),
+  );
+});
+
+const Merged = Schema.fromJsonString(
+  Schema.Array(Schema.Struct({ url: Schema.String, linkedAt: Schema.String })),
+);
+const encodeMerged = Schema.encodeEffect(Merged);
+export const decodeMerged = Schema.decodeUnknownEffect(Merged);
+
+export const recordLinkedParts = Effect.fn("NukoOrders.recordLinkedParts")(function* (
+  sql: SqlClient.SqlClient,
+  { botThreadId, environmentId, threadId }: Worker,
+  read: {
+    readonly waits: boolean;
+    readonly merged: typeof Merged.Type | undefined;
+    readonly lastTurnEndedAt: string | undefined;
+  },
+) {
+  const json = read.merged === undefined ? null : yield* encodeMerged(read.merged);
+  const waits = read.waits ? 1 : 0;
+  const endedAt = read.lastTurnEndedAt ?? null;
+  const changed = yield* sql`
+    UPDATE nuko_order_workers
+    SET waits_on_checks = ${waits}, merged_json = COALESCE(${json}, merged_json),
+      last_turn_ended_at = COALESCE(${endedAt}, last_turn_ended_at)
+    WHERE bot_thread_id = ${botThreadId} AND environment_id = ${environmentId}
+      AND thread_id = ${threadId}
+      AND (waits_on_checks <> ${waits} OR merged_json IS NOT COALESCE(${json}, merged_json)
+        OR last_turn_ended_at IS NOT COALESCE(${endedAt}, last_turn_ended_at))
+    RETURNING thread_id
+  `;
+  return changed.length > 0;
+});
+
+export const openOrders = (sql: SqlClient.SqlClient, botThreadId: ThreadId) =>
+  sql<{ readonly order_id: string }>`
+    SELECT DISTINCT filed.order_id FROM nuko_open_work AS work
+    JOIN nuko_order_workers AS filed USING (bot_thread_id, environment_id, thread_id)
+    JOIN nuko_order_names AS names USING (bot_thread_id, order_id)
+    WHERE bot_thread_id = ${botThreadId}
+      AND ${sql.in("state", OPEN)} AND task_body IS NULL
+  `.pipe(Effect.map((rows) => rows.map((row) => row.order_id)));
+
+export const rowsOfOrders = (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  orders: ReadonlyArray<string>,
+) =>
+  orders.length === 0
+    ? Effect.succeed([])
+    : sql<CardRow>`
+        SELECT work.*, filed.order_id, filed.filed_at, filed.waits_on_checks, filed.merged_json,
+          filed.last_turn_ended_at
+        FROM nuko_open_work AS work
+        JOIN nuko_order_workers AS filed USING (bot_thread_id, environment_id, thread_id)
+        WHERE bot_thread_id = ${botThreadId} AND ${sql.in("order_id", orders)}
+          AND task_body IS NULL
+        ORDER BY started_at
+      `;

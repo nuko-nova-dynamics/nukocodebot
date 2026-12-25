@@ -36,6 +36,9 @@ const formatInZone = (iso: string, zone: string): string => {
  */
 export const formatMiamiTime = (iso: string): string => formatInZone(iso, "America/New_York");
 
+export const formatOwnerClockAndZone = (iso: string): string =>
+  `${formatOwnerClock(Date.parse(iso))} ${zoneLabel(nukoOwnerTimeZone())}`;
+
 /** "Dec 10, 8:40 AM PT" in the configured owner's time zone; the input unchanged when not a time. */
 export const formatOwnerTime = (iso: string): string => formatInZone(iso, nukoOwnerTimeZone());
 

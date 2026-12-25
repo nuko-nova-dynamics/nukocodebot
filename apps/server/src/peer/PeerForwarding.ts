@@ -277,6 +277,7 @@ const make = Effect.gen(function* () {
     const handed = handedJobOf(args);
     delete args.includeOwnerMessage;
     delete args.ownWork;
+    delete args.orderName;
     const passes = nukoPassesWords(caller, toolName); // nuko:
     const asked = { threads, callerRun: scope.nukoCallerRun }; // nuko:
     if (passes && typeof args.threadId === "string")

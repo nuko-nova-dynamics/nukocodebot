@@ -15,6 +15,9 @@ const scale = (() => {
 const scaled = (ms: number) => Math.max(1_000, Math.round(ms / scale));
 
 export const OPEN_WORK_THRESHOLDS = {
+  jobStatusAfterMs: scaled(5 * MINUTE),
+  jobStatusLeavesAfterMs: scaled(30 * MINUTE),
+  jobStatusWorkingForMs: scaled(5 * MINUTE),
   /** An item that ended and was not reported wakes its Bot once, naming it. */
   unreportedWakeMs: scaled(10 * MINUTE),
   /** Still unreported this long after it ended: its report is overdue; it stays in the Bot's open work. */

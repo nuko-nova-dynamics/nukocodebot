@@ -17,6 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { BotService } from "../bots/BotService.ts";
 import { botLayer, makeOrchestration } from "../bots/BotTestkit.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ServerConfig from "../config.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -134,6 +135,7 @@ const world = () => {
         NodeServices.layer,
         NodeCrypto.layer,
         SqlitePersistence.layerMemory,
+        Layer.succeed(EventSink.EventSinkV2, {} as never),
         Layer.succeed(FileSystem.FileSystem, diskTheTestClockWaitsFor()),
       ),
     ),
