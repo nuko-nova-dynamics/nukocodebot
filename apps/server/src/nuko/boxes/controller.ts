@@ -18,6 +18,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 import type * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -34,7 +35,8 @@ import { type BoxLimits, boxSpec, limitRefusal, liveBoxCount } from "./limits.ts
 import { managedBoxes } from "./registry.ts";
 import { boxesIn, type BoxKind, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
 import { type BoxLifetimeRow, ensureLifetimeTables } from "./lifetimeStore.ts";
-import { makeBoxSettle } from "./boxThreads.ts";
+import { launchedThread, makeBoxSettle } from "./boxThreads.ts";
+import type { BoxThreadState } from "./lifetime.ts";
 import { formatLaunchedAs } from "../constitution/preAction.ts";
 import { ensureUsageTables, recordObservation, todaySpendUsd } from "./usage.ts";
 
@@ -169,7 +171,14 @@ export interface BoxControllerDeps {
     readonly threadId: ThreadId;
     readonly key: string;
     readonly text: string;
-    readonly outcome: "completed" | "failed";
+    readonly outcome: "completed" | "failed" | "unknown";
+  }) => Effect.Effect<void>;
+  readonly followEnd: (input: {
+    readonly callerThreadId: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly threadId: string;
+    readonly runId: string;
+    readonly title: string;
   }) => Effect.Effect<void>;
   /** Runs provisioning past the call that started it. */
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<void>;
@@ -186,8 +195,14 @@ export interface BoxControllerDeps {
     environmentId: EnvironmentId,
     self: { readonly box: string; readonly depth: number; readonly switchSize: number | null },
   ) => Effect.Effect<void, OrchestratorMcpFailure>;
-  /** True when the task was recorded on the parent; false when the parent was told to start it there. */
-  readonly deliver: (request: BoxDelegateRequest, place: BoxPlace) => Effect.Effect<boolean>;
+  /**
+   * True when the task was recorded on the parent; false when it did not start and the parent was
+   * told to start it there. Fails when the box never said whether it started.
+   */
+  readonly deliver: (
+    request: BoxDelegateRequest,
+    place: BoxPlace,
+  ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
   /**
    * Hands a parent box a new child box (`t3_peer_box_attach`), with the pairing code in request
    * metadata only; with `failed`, tells it the box could not be made.
@@ -208,7 +223,27 @@ const failAt = (step: string, detail: string) => Effect.fail(new BoxStepFailed({
 
 const isStepFailed = Schema.is(BoxStepFailed);
 
+const UNKNOWN_START = "unknown: ";
+const asksBoxToStart = (row: Pick<BoxRow, "step" | "kind">) =>
+  row.kind !== "nested" && (row.step === "launch" || row.step === "delegate");
 const WORK_STEPS = new Set(["launch", "delegate", "attach", "attached", "running"]);
+
+export const askBoxToStart = <A, R>(ask: Effect.Effect<A, OrchestratorMcpFailure, R>) =>
+  ask.pipe(
+    Effect.retry({
+      while: (error) => error.code === "orchestration_error",
+      times: 4,
+      schedule: Schedule.exponential("5 seconds"),
+    }),
+    Effect.mapError((error) =>
+      error.code === "orchestration_error"
+        ? new OrchestratorMcpFailure({
+            code: error.code,
+            message: `the box did not confirm the start in 5 tries (${error.message.split(". ")[0]})`,
+          })
+        : error,
+    ),
+  );
 
 interface BoxLocation {
   readonly boxId: string | null;
@@ -414,6 +449,9 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     return { problems, close };
   });
 
+  const unknownStart = (row: BoxRow) =>
+    `Nuko does not know yet whether the thread on box ${row.box_name} started: the box has not confirmed it. The box is kept, Nuko looks again every half hour, and this thread is woken with the thread's link or the failure. Do not start the work again. Request ${row.id}.`;
+
   const failureOf = (row: BoxRow) =>
     `Box ${row.kind === "launch" ? "launch" : "task"} failed at step "${row.step}": ${row.last_error ?? "no detail"}`;
 
@@ -451,10 +489,46 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
 
   const settle = makeBoxSettle(instabox);
 
-  const cleanUpUnlessUnsaved = Effect.fn("Nuko.boxCleanUpUnlessUnsaved")(function* (
+  const keepStarted = Effect.fn("Nuko.boxKeepStarted")(function* (
     row: BoxRow,
+    thread: BoxThreadState,
+  ) {
+    const recorded = row.thread_id !== null;
+    if (
+      !recorded &&
+      row.kind === "delegate" &&
+      row.environment_id !== null &&
+      thread.firstRunId !== undefined
+    )
+      yield* deps.followEnd({
+        callerThreadId: row.caller_thread_id as ThreadId,
+        environmentId: row.environment_id as EnvironmentId,
+        threadId: thread.threadId,
+        runId: thread.firstRunId,
+        title: row.box_name,
+      });
+    const started = {
+      state: "ready",
+      step: recorded ? "running" : "launch",
+      thread_id: row.thread_id ?? thread.threadId,
+      last_error: null,
+      ready_at: iso(yield* Clock.currentTimeMillis),
+      ...(recorded ? {} : { kind: "launch" as const, parent_thread_id: null }),
+    } as const;
+    yield* updateBox(sql, row.id, started);
+    if (row.environment_id !== null && row.box_url !== null)
+      managedBoxes.set(row.environment_id, row.box_url);
+    if (!recorded) yield* tellReady({ ...row, ...started });
+  });
+
+  const cleanUpUnlessUnsaved = Effect.fn("Nuko.boxCleanUpUnlessUnsaved")(function* (
+    stored: BoxRow,
     retry: boolean,
   ) {
+    const unknown = stored.last_error?.startsWith(UNKNOWN_START) === true;
+    const row = unknown
+      ? { ...stored, last_error: stored.last_error!.slice(UNKNOWN_START.length) }
+      : stored;
     const told = row.last_error?.startsWith("kept: ") === true;
     const readerRetells = retry && row.kind === "nested";
     const located = yield* locate(row);
@@ -462,6 +536,12 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     const settled =
       boxId === null || !WORK_STEPS.has(row.step) ? null : yield* settle(row.id, boxId, false);
     if (settled?._tag === "later") return;
+    const asked = asksBoxToStart(row);
+    const startedThread = asked ? launchedThread(settled?.threads ?? []) : undefined;
+    if (startedThread !== undefined) {
+      if (settled?._tag === "remove") yield* settled.reopen;
+      return yield* keepStarted(row, startedThread);
+    }
     if (boxId !== null && settled?._tag === "keep") {
       const gone =
         !settled.lost &&
@@ -469,6 +549,16 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
           Effect.map((box) => box === null),
           Effect.orElseSucceed(() => false),
         ));
+      if (!gone && asked && settled.threads === null) {
+        if (!retry)
+          yield* deps.wake({
+            threadId: row.caller_thread_id as ThreadId,
+            key: `nuko-box:${row.id}:unknown`,
+            outcome: "unknown",
+            text: unknownStart(row),
+          });
+        return;
+      }
       if (!gone) {
         if (!told)
           yield* deps.wake({
@@ -484,6 +574,7 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
         return;
       }
     }
+    if (unknown) yield* updateBox(sql, row.id, { last_error: row.last_error });
     const { problems, close } = yield* cleanUp(row, located);
     if (settled?._tag === "remove" && problems.length > 0) yield* settled.reopen;
     if (!told && !readerRetells) yield* wakeFailure(row, problems);
@@ -495,7 +586,12 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     step: string,
     detail: string,
   ) {
-    const failed = { state: "failed", step, last_error: detail } as const;
+    const undecided = asksBoxToStart({ step, kind: row.kind });
+    const failed = {
+      state: "failed",
+      step,
+      last_error: undecided ? `${UNKNOWN_START}${detail}` : detail,
+    } as const;
     yield* updateBox(sql, row.id, failed);
     yield* cleanUpUnlessUnsaved({ ...row, ...failed }, false);
   });
@@ -801,16 +897,16 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     }
 
     yield* setStep(id, "launch");
-    const launched = yield* deps
-      .forward(request.scope, ProjectToolkit.tools.t3_thread_launch, target, {
+    const launched = yield* askBoxToStart(
+      deps.forward(request.scope, ProjectToolkit.tools.t3_thread_launch, target, {
         ...request.params,
         ...place,
         ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
         clientRequestId: `nuko-box:${id}`,
-      })
-      .pipe(
-        Effect.mapError((error) => new BoxStepFailed({ step: "launch", detail: error.message })),
-      );
+      }),
+    ).pipe(
+      Effect.mapError((error) => new BoxStepFailed({ step: "launch", detail: error.message })),
+    );
     if (!("threadId" in launched))
       return yield* failAt("launch", "the box answered with a box of its own");
 
@@ -939,7 +1035,9 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
           : `Making box ${row.box_name}. This thread is woken with the new thread's link, or the error, when it is ready (about 1 to 3 minutes). Do not launch it again.`
         : row.state === "ready"
           ? `Box ${row.box_name} is ready on environment ${row.environment_id}.`
-          : `Box ${row.box_name} ${row.state}: ${row.last_error ?? "no detail"}.`,
+          : row.last_error?.startsWith(UNKNOWN_START) === true
+            ? unknownStart(row)
+            : `Box ${row.box_name} ${row.state}: ${row.last_error ?? "no detail"}.`,
   });
 
   const admit = Effect.fn("Nuko.boxAdmit")(function* (input: {
