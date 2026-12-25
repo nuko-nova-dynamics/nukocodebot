@@ -196,7 +196,8 @@ export const checkLine = (
   const isIn = (at: number) => at >= from && at <= until;
   const commands = new Map(
     all<{ id: string; type: string }>(
-      `SELECT command_id AS id, command_type AS type FROM orchestration_v2_command_receipts`,
+      `SELECT command_id AS id, command_type AS type FROM orchestration_command_receipts
+       WHERE aggregate_kind = 'thread' AND status = 'accepted'`,
     ).map(({ id, type }) => [id, type]),
   );
   const bots = all<{ id: string; isOver: number }>(
@@ -307,7 +308,14 @@ export const checkLine = (
           continue;
         }
         report("another message went before one of the owner's", passed.id, row.at, {
-          "it came": mover !== undefined && mover.at > passed.at ? "later" : "earlier",
+          "it came":
+            mover === undefined
+              ? "before the log begins"
+              : mover.at === passed.at
+                ? "at the same moment"
+                : mover.at > passed.at
+                  ? "later"
+                  : "earlier",
           "it is": message.startsWith(CHIEF_CARD)
             ? "a card for the chief"
             : mover?.isOwners === true

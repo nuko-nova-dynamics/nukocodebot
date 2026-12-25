@@ -81,7 +81,7 @@ const check = (
   db.exec(`
     CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, aggregate_kind TEXT, stream_id TEXT,
       event_type TEXT, occurred_at TEXT, command_id TEXT, payload_json TEXT, application_event_version INTEGER);
-    CREATE TABLE orchestration_v2_command_receipts (command_id TEXT, command_type TEXT);
+    CREATE TABLE orchestration_command_receipts (command_id TEXT, aggregate_kind TEXT, status TEXT, command_type TEXT);
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_metadata (projection_name TEXT, last_sequence INTEGER, updated_at TEXT);
     INSERT INTO orchestration_v2_projection_threads VALUES ('bot', NULL, NULL, '{"botConfig":{"enabled":true}}');
@@ -92,7 +92,9 @@ const check = (
   for (const [second, type, payload, command] of log)
     insert.run(type, iso(second), command ?? null, JSON.stringify(payload));
   for (const [id, type] of Object.entries(commands))
-    db.prepare("INSERT INTO orchestration_v2_command_receipts VALUES (?, ?)").run(id, type);
+    db.prepare(
+      "INSERT INTO orchestration_command_receipts VALUES (?, 'thread', 'accepted', ?)",
+    ).run(id, type);
   const report = checkLine(db, { hours: 24, until: START + end * 1000, explain });
   db.close();
   return report;
