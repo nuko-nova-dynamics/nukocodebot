@@ -65,6 +65,7 @@ import {
 } from "../constitution/mergeHold.ts";
 import { ownerMessagesSince } from "../constitution/ownerMessages.ts";
 import type { HandedJob } from "../constitution/handedOrder.ts";
+import { notePassedOn, readPassedOn } from "../constitution/passedOn.ts";
 import {
   grantOfOwnerWords,
   nukoDeriveBotTurnTaskGrant,
@@ -839,6 +840,8 @@ const make = Effect.gen(function* () {
         isHandedOver = derivedGrant !== undefined;
       }
     }
+    if (input.job !== undefined && isLaunch)
+      yield* notePassedOn(threads, input.botThreadId, input.threadId, callerRun, input.job);
     const isOnlyAHold =
       derivedGrant?.mergeWithheld === true && derivedGrant.originRunId === callerRun?.id;
     const behindJson =
@@ -885,7 +888,7 @@ const make = Effect.gen(function* () {
         cameFromJson,
         onlyPassesOnAHold: derivedGrant?.mergeWithheld === true,
         isHandedOver,
-        wordsSinceMs: derivedGrant?.wordsSinceMs,
+        isByWords: derivedGrant?.wordsSinceMs !== undefined,
         orderedRunId: derivedGrant?.originRunId,
         ...(reconcileGrant === undefined ? {} : { reconcileGrant }),
         ...(derivedGrant === undefined
@@ -1968,8 +1971,15 @@ const make = Effect.gen(function* () {
       const starts = [
         ...ours.map((job) => ms(job.started_at)),
         ...origins.map(({ startedAtMs }) => startedAtMs),
-        ...ours.flatMap((job) => job.words_since_ms ?? []),
       ];
+      if (starts.length > 0)
+        starts.push(
+          ...(yield* readPassedOn(
+            sql,
+            [...bots],
+            [...new Set([...workers, ...ours.map((job) => job.thread_id)])],
+          )),
+        );
       if (starts.length === 0 && input.orderedAtMs !== undefined) starts.push(input.orderedAtMs);
       const startMs = Math.min(...starts);
       const chats = yield* Effect.forEach(starts.length === 0 ? [] : bots, (bot) =>

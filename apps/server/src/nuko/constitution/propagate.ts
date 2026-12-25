@@ -34,6 +34,7 @@ import {
   verifyPeerTaskGrantHeader,
 } from "./lineage.ts";
 import { nukoTakesBack } from "../takesBack.ts";
+import { notePassedOn } from "./passedOn.ts";
 import { type HandedJob, mayHoldAnOrder, ownerWordsHandedOver } from "./handedOrder.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 
@@ -87,24 +88,14 @@ export const grantOfOwnerWords = (
         ...grant,
         grantedAtMs: DateTime.toEpochMillis(order.createdAt),
         wordsSinceMs: Math.min(...sentAtMs),
-        earlierHolds: messages
-          .filter((message) => message !== order && holdsMerge(message))
-          .flatMap(({ runId, createdAt }) =>
-            runId === null
-              ? []
-              : {
-                  originBotThreadId: botThreadId,
-                  originRunId: runId,
-                  grantedAtMs: DateTime.toEpochMillis(createdAt),
-                },
-          ),
       };
 };
 
 export const handedJobOf = (args: Readonly<Record<string, unknown>>): HandedJob => {
-  const text = args.message ?? args.task;
+  const { message = args.task, answers = {} } = args;
+  const answered = typeof answers === "object" && answers !== null ? Object.values(answers) : [];
   return {
-    text: typeof text === "string" ? text : "",
+    text: [message, ...answered.flat()].filter((part) => typeof part === "string").join("\n"),
     includeOwnerMessage: args.includeOwnerMessage === true,
   };
 };
@@ -218,6 +209,46 @@ export const nukoHandedOverGrant = Effect.fn("NukoConstitution.handedOverGrant")
   Effect.catchCause(() => Effect.undefined),
 );
 
+const PASSES_WORDS = new Set([
+  "t3_thread_launch",
+  "delegate_task",
+  "t3_thread_send",
+  "t3_thread_send_attachments",
+  "t3_pending_request",
+]);
+
+export const nukoPassesWords = (
+  caller: LaunchCaller,
+  toolName: string,
+): caller is NonNullable<LaunchCaller> =>
+  caller !== undefined && nukoIsBot(caller, true) && PASSES_WORDS.has(toolName);
+
+export const nukoNotePassedOn = Effect.fn("NukoConstitution.nukoNotePassedOn")(function* (
+  botThreadId: ThreadId,
+  workerThreadId: ThreadId,
+  job: HandedJob,
+) {
+  const threads = Option.getOrUndefined(
+    yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+  );
+  if (threads === undefined) return;
+  const run = yield* nukoCallerRunFor(threads, botThreadId);
+  yield* notePassedOn(threads, botThreadId, workerThreadId, run, job).pipe(
+    Effect.mapError(
+      orchestrationError("Could not record the owner's words in this message. Nothing was sent."),
+    ),
+  );
+});
+
+export const nukoBotPassesOn = Effect.fn("NukoConstitution.botPassesOn")(function* (
+  workerThreadId: ThreadId,
+  args: Readonly<Record<string, unknown>>,
+) {
+  const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  if (Option.isSome(scope) && scope.value.thread?.bot === true)
+    yield* nukoNotePassedOn(scope.value.thread.threadId, workerThreadId, handedJobOf(args));
+});
+
 export const nukoLaunchTaskGrant = Effect.fn("NukoConstitution.launchTaskGrant")(
   function* (
     botThreadId: ThreadId,
@@ -285,6 +316,8 @@ export const nukoPropagateRuleBundleAroundLaunch =
   ): Effect.Effect<A, E | E2 | OrchestratorMcpFailure, R | R2> =>
     Effect.gen(function* () {
       const store = options?.store ?? activeConstitutionStore();
+      if (caller !== undefined && nukoIsBot(caller, true) && options?.job !== undefined)
+        yield* nukoNotePassedOn(caller.id, workerThreadId, options.job);
       const alreadyAccepted = replaying || (yield* acceptedMeanwhile);
       if (alreadyAccepted && store.getVerifiedThreadBundle(workerThreadId) !== null) {
         return yield* launch;
@@ -382,6 +415,7 @@ export const nukoReconcileLocalWorkerTaskGrant = Effect.fn(
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   if (Option.isNone(scope) || scope.value.thread?.bot !== true) return;
   const botThreadId = scope.value.thread.threadId;
+  if (job !== undefined) yield* nukoNotePassedOn(botThreadId, workerThreadId, job);
   const grant =
     (yield* nukoDeriveBotTurnTaskGrant(botThreadId))?.grant ??
     (yield* nukoHandedOverGrant(botThreadId, job));

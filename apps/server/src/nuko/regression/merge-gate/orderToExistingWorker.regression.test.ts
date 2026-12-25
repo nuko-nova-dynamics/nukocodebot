@@ -1,5 +1,5 @@
 import { assert, beforeEach, describe, it } from "@effect/vitest";
-import { EventId, ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
+import { EventId, ProjectId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -67,6 +67,11 @@ const settles = Effect.gen(function* () {
     yield* service.close({ botThreadId: harbor, id: row!.id, reason: "Done.", by: "bot" }),
   );
 });
+
+const listed = (world: World, worker: ThreadId) =>
+  Effect.map(world.checkWith(worker), ({ ownerSaid = [] }) =>
+    ownerSaid.map(({ text }) => text ?? ""),
+  );
 
 const ownWork = Effect.fnUntraced(function* (world: World, isDone = true) {
   yield* world.says("report", harbor, "turn-3", "Time for the daily look.", pm(3));
@@ -600,6 +605,75 @@ describe("an order handed to a worker the Bot already has", () => {
             : { means: said === mine ? "holds" : "nothing" },
         );
         assert.strictEqual(verdict(checked), "waits: withheld");
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 lists an older limit in any words that the Bot quotes to a running worker", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const limit = "Keep the menu changes out of main.";
+        yield* world.says("owner", harbor, "turn-1", limit, pm(1));
+        yield* world.endTurn;
+        yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+        yield* world.messages(checkout, "Menu", pm(3, 1));
+        yield* opens(pm(3, 2), pm(3, 1));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        const text = `The owner wrote before: "${limit}"`;
+        yield* world.messages(checkout, "Menu", pm(4, 1), true, { text });
+        yield* world.endTurn;
+        assert.include(yield* listed(world, checkout), limit);
+        const checked = yield* world.check(checkout, undefined, (said) => ({
+          means: said === limit ? "holds" : "nothing",
+        }));
+        assert.strictEqual(verdict(checked), "waits: withheld");
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 lists an older hold quoted to a worker started from an ordered one's report", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const hold = "Don't merge the menu changes.";
+        yield* world.says("owner", harbor, "turn-1", hold, pm(1));
+        yield* world.endTurn;
+        yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+        yield* world.messages(checkout, "Menu", pm(3, 1));
+        yield* world.endTurn;
+        yield* world.says("bot", harbor, "turn-4", "The list is ready.", pm(4), {
+          senderThreadId: checkout,
+        });
+        const text = `The owner wrote before: "${hold}"`;
+        yield* world.messages(menu, "Menu", pm(4, 1), false, { text });
+        yield* world.endTurn;
+        assert.include(yield* listed(world, menu), hold);
+        assert.strictEqual(verdict(yield* world.check(menu)), "waits: withheld");
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 lists every message the Bot quotes, however many", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const said = [
+          "Don't merge the menu changes.",
+          ...Array.from({ length: 10 }, (_, n) => `Remark ${n} about the paint colors.`),
+          ORDER,
+        ];
+        for (const [minute, words] of said.entries()) {
+          yield* world.says("owner", harbor, `turn-1-${minute}`, words, pm(1, minute));
+          yield* world.endTurn;
+        }
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        const text = said.map((words) => `The owner wrote: "${words}"`).join("\n");
+        yield* world.messages(menu, "Menu", pm(4, 1), false, { text });
+        yield* world.endTurn;
+        assert.includeMembers(yield* listed(world, menu), said);
+        assert.isFalse((yield* world.check(menu)).autoMerge);
       }),
     ),
   );

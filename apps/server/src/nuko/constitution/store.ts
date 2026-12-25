@@ -20,6 +20,7 @@ import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { orderBehindMessages } from "./carriedOrder.ts";
 import type { OwnerText } from "./handedOrder.ts";
+import { ensurePassedOnTable, savePassedOn } from "./passedOn.ts";
 import { privateMessagesOf } from "./mergeHold.ts";
 import {
   type AttestationSource,
@@ -159,7 +160,12 @@ export interface ConstitutionStore {
   readonly ownerTexts: (
     botThreadId: ThreadId,
     before: number,
-  ) => Effect.Effect<ReadonlyArray<OwnerText>>;
+  ) => Effect.Effect<ReadonlyArray<OwnerText>, SqlError.SqlError>;
+  readonly savePassedOn: (
+    botThreadId: ThreadId,
+    workerThreadId: ThreadId,
+    sinceMs: number,
+  ) => Effect.Effect<void, SqlError.SqlError>;
   readonly privateMessages: (
     botThreadId: ThreadId,
   ) => Effect.Effect<(message: Pick<OrchestrationV2ConversationMessage, "id" | "text">) => boolean>;
@@ -195,12 +201,12 @@ const readOwnerTexts = (sql: SqlClient.SqlClient, botThreadId: ThreadId, before:
     Effect.map((rows) =>
       rows.map(({ id, text, created_at }) => ({ id, text, sentAtMs: Date.parse(created_at) })),
     ),
-    Effect.orElseSucceed(() => []),
   );
 
 const ensureTables = Effect.fn("NukoConstitution.ensureTables")(function* (
   sql: SqlClient.SqlClient,
 ) {
+  yield* ensurePassedOnTable(sql);
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_attested_rules (
       rule_id TEXT PRIMARY KEY,
@@ -1137,6 +1143,10 @@ function makeInternalConstitutionStore(
           ),
     ownerTexts: (botThreadId, before) =>
       sql === undefined ? Effect.succeed([]) : readOwnerTexts(sql, botThreadId, before),
+    savePassedOn: (botThreadId, workerThreadId, sinceMs) =>
+      sql === undefined
+        ? Effect.void
+        : savePassedOn(sql, botThreadId, workerThreadId, sinceMs).pipe(Effect.asVoid),
     privateMessages: (botThreadId) =>
       sql === undefined ? Effect.succeed(() => true) : privateMessagesOf(sql, botThreadId),
     reconcileLocalTaskGrant,

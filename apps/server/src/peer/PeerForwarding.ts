@@ -8,8 +8,10 @@ import {
   nukoEnsureForwardedRequestId,
   handedJobOf,
   nukoForwardRuleBundlePayload,
+  nukoNotePassedOn,
+  nukoPassesWords,
 } from "../nuko/constitution/propagate.ts"; // nuko:
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadInterruptInput,
@@ -273,7 +275,10 @@ const make = Effect.gen(function* () {
           };
     // nuko: this server read it into the sender's turn; the other server reads only that.
     delete args.includeOwnerMessage;
-    return yield* peers.call({
+    const passes = nukoPassesWords(caller, toolName); // nuko:
+    if (passes && typeof args.threadId === "string")
+      yield* nukoNotePassedOn(caller.id, ThreadId.make(args.threadId), handedJobOf(args)); // nuko:
+    const result = yield* peers.call({
       environmentId,
       tool: toolName,
       questionCursor,
@@ -284,6 +289,10 @@ const make = Effect.gen(function* () {
       ...(scope.origin === undefined ? {} : { requestOrigin: scope.origin }), // nuko:
       success: success as Schema.Decoder<A>,
     });
+    const launched = (result as { readonly threadId?: unknown } | null)?.threadId; // nuko:
+    if (passes && args.threadId === undefined && typeof launched === "string")
+      yield* nukoNotePassedOn(caller.id, ThreadId.make(launched), handedJobOf(args)); // nuko:
+    return result;
   });
 
   const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>

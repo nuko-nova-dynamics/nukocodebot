@@ -18,12 +18,11 @@ type Message = OrchestrationV2ConversationMessage;
 
 const REPORT_SCAN_LIMIT = 512;
 const MIN_QUOTED_WORDS = 4;
-const MAX_MESSAGES = 8;
 const QUOTED = /"([^"\n]+)"|«([^»\n]+)»/gu;
 const CITATION = /\[[^\]\n]*\]\(t3-citation:[^)\s]*\)/gu;
 const PICK = /^[A-F](?:\s*,\s*[A-F])*(?:\r?\n|$)/u;
 
-const onlyWords = (text: string) =>
+export const onlyWords = (text: string) =>
   ` ${text
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
@@ -31,7 +30,7 @@ const onlyWords = (text: string) =>
 
 const WORDS_BEFORE_A_QUOTE = 1;
 
-const isLongEnough = (quoted: string) => {
+export const isLongEnough = (quoted: string) => {
   const words = quoted.trim().split(" ");
   return words.length >= MIN_QUOTED_WORDS && words.filter((word) => word.length > 1).length > 1;
 };
@@ -67,7 +66,7 @@ export interface OwnerText {
   readonly sentAtMs: number;
 }
 
-const typedWords = ({ id, text: written }: Pick<OwnerText, "id" | "text">) => {
+export const typedWords = ({ id, text: written }: Pick<OwnerText, "id" | "text">) => {
   const text = written.replace(CITATION, " ");
   return onlyWords(
     nukoIsQuestionAnswerMessage(id) ? splitCardAnswer(text).replyText.replace(PICK, "") : text,
@@ -138,6 +137,5 @@ export const ownerWordsHandedOver = Effect.fn("NukoConstitution.ownerWordsHanded
   const isPrivate = yield* store.privateMessages(botThreadId);
   return words
     .filter((message) => !isPrivate(message))
-    .toSorted((left, right) => sentAt(left) - sentAt(right))
-    .slice(-MAX_MESSAGES);
+    .toSorted((left, right) => sentAt(left) - sentAt(right));
 });
