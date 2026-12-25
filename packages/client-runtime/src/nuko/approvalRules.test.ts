@@ -1,9 +1,10 @@
+import { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import {
   NUKO_APPROVAL_RULES_MAX,
   type NukoApprovalRule,
-  RuntimeRequestId,
-} from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/nuko/approvalRules";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {

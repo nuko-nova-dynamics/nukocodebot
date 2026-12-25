@@ -1,9 +1,5 @@
-import {
-  type EnvironmentId,
-  type NukoBotIdentity,
-  nukoLinkedBotIdentity,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type NukoBotIdentity, nukoLinkedBotIdentity } from "@t3tools/contracts/bots";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";

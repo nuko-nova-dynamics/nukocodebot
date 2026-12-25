@@ -1,22 +1,11 @@
 import { nukoBotRoster } from "../botRoster.ts";
-import {
-  BotError,
-  BotNote,
-  BotWatch,
-  EnvironmentId,
-  IsoDateTime,
-  ProviderDriverKind,
-  ProviderOptionSelections,
-  RunId,
-  StandbyError,
-  ThreadBotConfig,
-  ThreadId,
-  isLiveSubagentShell,
-  nukoChief,
-  nukoIsBot,
-  nukoDirectReports,
-  nukoReportsTo,
-} from "@t3tools/contracts";
+import { EnvironmentId, IsoDateTime, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BotError, BotNote, BotWatch, ThreadBotConfig } from "@t3tools/contracts/bots";
+import { ProviderOptionSelections } from "@t3tools/contracts/model";
+import { nukoChief, nukoIsBot, nukoDirectReports, nukoReportsTo } from "@t3tools/contracts/nuko";
+import { StandbyError } from "@t3tools/contracts/nuko/standby";
+import { isLiveSubagentShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

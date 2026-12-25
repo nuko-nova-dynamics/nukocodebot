@@ -1,12 +1,14 @@
 import {
   CommandId,
   type MessageId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadProjection,
   type RunId,
   type ThreadId,
   type TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -246,6 +248,8 @@ export const layer = Layer.effectDiscard(
           if (nukoNextTurnStarts(next, yield* DateTime.now)) {
             return yield* requests.offer({ ...request, delayMs: NUKO_JOIN_CHECK_MS });
           }
+          const nukoSources = [{ runId: completion.parentRunId }]; // nuko:
+          yield* nukoWithholdPrivateWake(sql, projection.thread, delivery.messageId, nukoSources); // nuko:
           const commandId = yield* ids.allocate.command({
             fixtureName: "delegated-completion",
             commandName: "dispatch",

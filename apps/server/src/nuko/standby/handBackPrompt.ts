@@ -1,4 +1,4 @@
-import type { StandbyExchange, StandbyHandBack } from "@t3tools/contracts";
+import type { StandbyExchange, StandbyHandBack } from "@t3tools/contracts/nuko/standbyChat";
 
 function promptId(id: string) {
   return id.length <= 128 ? id : id.slice(0, 127) + "…";

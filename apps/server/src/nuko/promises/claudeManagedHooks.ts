@@ -1,5 +1,5 @@
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 

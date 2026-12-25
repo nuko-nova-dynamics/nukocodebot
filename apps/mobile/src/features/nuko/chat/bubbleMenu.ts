@@ -1,4 +1,7 @@
-import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
+import {
+  ASSISTANT_CITATION_MAX_TEXT_LENGTH,
+  type AssistantCitation,
+} from "@t3tools/contracts/assistantCitations";
 import { createAssistantTextSelector } from "@t3tools/shared/assistantCitations";
 import { type M, mSource } from "gt-react-native";
 

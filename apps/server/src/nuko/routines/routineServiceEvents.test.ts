@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ROUTINE_AWAY_THRESHOLD_MS, type ScheduledTaskId } from "@t3tools/contracts";
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { ROUTINE_AWAY_THRESHOLD_MS } from "@t3tools/contracts/nuko/routines";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

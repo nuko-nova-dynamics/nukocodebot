@@ -1,4 +1,4 @@
-import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 
 /** A Bot's default worker read: the last message, cut here, with `nextTextOffset` to read on. */

@@ -1,12 +1,8 @@
 import { buildUsageReviewChatMessage, formatRsiPercent } from "@t3tools/client-runtime/nuko/rsi";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  MessageId,
-  type RsiFleetUsageReview,
-  type RsiTelemetryTriggerKind,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { type EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { RsiFleetUsageReview, RsiTelemetryTriggerKind } from "@t3tools/contracts/nuko/rsi";
 import { nukoUsageBotUnnamed } from "@t3tools/shared/nuko/usageReview";
 import { formatCount, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import * as Haptics from "expo-haptics";

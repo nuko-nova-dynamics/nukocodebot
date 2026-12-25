@@ -1,4 +1,4 @@
-import { nukoIsBot } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import { withVisibleThreadGroups, withVisibleBotGroups } from "../nuko/standbyGrouping.ts"; // nuko:
 import type { EnvironmentThreadShell } from "./models.ts";
 import { threadRuntimeIsActive } from "./models.ts";
