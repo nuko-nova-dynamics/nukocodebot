@@ -1064,6 +1064,15 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     const ended =
       endedId === undefined ? latestExecutedRun(runs) : runs.find(({ id }) => id === endedId);
     const isNews = ended != null && ended.status !== "queued" && !runs.some(isActiveRun);
+    if (isNews && ended.status === "completed" && !runs.some(({ status }) => status === "queued")) {
+      const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+        turnItemRunIds: [ended.id],
+        turnItemTypes: ["user_message", "notification"],
+        turnItemStatuses: ["pending"],
+      });
+      const nothingIsLeftToDo = turnItems.length === 0;
+      if (nothingIsLeftToDo) return;
+    }
     const plan = backupPlans.get(threadId);
     const declined = options?.nukoNotContinuedRunId;
     const isNotContinued = plan !== undefined && !plan.isOver && plan.runId === declined;
