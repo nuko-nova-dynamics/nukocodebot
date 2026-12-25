@@ -5,6 +5,7 @@ import {
   isBotPeerMessage,
   isBotSetupPromptCandidate,
   isBotSystemMessage,
+  botShownTextIds, // nuko:
 } from "@t3tools/contracts/bots";
 import {
   OrchestrationV2TurnItemJson,
@@ -715,6 +716,11 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         };
         if (data.isBot && data.rendered === undefined) {
           let seenFirstUserMessage = false;
+          // nuko:
+          const joinedTexts: Array<{
+            readonly item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>;
+            readonly position: number;
+          }> = [];
           for (const payload of payloads) {
             if (payload.type === "user_input_request") {
               if (payload.runId !== null) {
@@ -771,8 +777,25 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               if (isHiddenRun(payload.runId, payload.position))
                 // nuko:
                 excludedPositions.add(payload.position);
+              // nuko: a turn the owner joined shows only the texts its chat shows.
+              else if ((shownFrom.get(payload.runId) ?? 0) > 0) {
+                const { item } = yield* decode(payload);
+                if (item.type === "assistant_message")
+                  joinedTexts.push({ item, position: payload.position });
+              }
             }
           }
+          // nuko:
+          const shownTexts = botShownTextIds(
+            joinedTexts.map(({ item }) => item),
+            { activeRunId: null, chatRunIds: new Set(shownFrom.keys()) },
+          );
+          for (const { item, position } of joinedTexts)
+            if (
+              !shownTexts.has(item.id) &&
+              (!includeSystem || ownerByRun.get(item.runId ?? "") === "peer")
+            )
+              excludedPositions.add(position);
         }
         const uncached: Array<FindPayload | RenderedDocument> = payloads.filter((row) => {
           if (excludedPositions.has(row.position)) return false; // nuko:
