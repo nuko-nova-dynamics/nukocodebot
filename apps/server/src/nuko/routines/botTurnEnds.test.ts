@@ -268,7 +268,6 @@ it.effect(
   "news for the owner is raised again when the Bot's turn on it failed, and only that",
   () => {
     const world = makeRoutineWorld();
-    world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
     const ana = ThreadId.make("thread:ana");
     world.addThread(ana, { title: "Ana", botConfig: { enabled: true, muteChildren: false } });
     return run(
@@ -280,6 +279,7 @@ it.effect(
           { botThreadId: botId, kind: "heartbeat" },
           { kind: "user" },
         );
+        world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
         const heartbeat = Effect.gen(function* () {
           yield* scheduled.runNow({ id: task.id });
           yield* endRoutineRun(world, FINDING);
