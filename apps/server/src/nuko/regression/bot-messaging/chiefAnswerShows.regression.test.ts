@@ -121,6 +121,13 @@ const laterJobFor = (byOwner: OpenWorkOrigin): Nested => [
   ),
   worksFor(byOwner, painter, undefined, "followUp"),
 ];
+const startNotRecorded = Story.perform(
+  "an older server did not record since when the job is his",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE nuko_open_work SET origin_since = NULL`;
+  }),
+);
 const becameHisBeforeTheUpgrade = Story.perform(
   "an older server made the work his",
   Effect.gen(function* () {
@@ -184,6 +191,17 @@ describe("the chief answers a card for the owner", () => {
     ],
     ["work he ordered led to the card", [worksFor(OPEN_WORK_BY_OWNER), painterEnds, asksAndEnds]],
     ["of two workers the one he ordered asked", bothEndAndOneAsks(painter)],
+    [
+      "a third job he ordered led to the card, after two an older server recorded",
+      [
+        worksFor(OPEN_WORK_BY_OWNER),
+        laterJobFor(OPEN_WORK_BY_OWNER),
+        startNotRecorded,
+        laterJobFor(OPEN_WORK_BY_OWNER),
+        painterEnds,
+        asksAndEnds,
+      ],
+    ],
     [
       "a later job he ordered led to the card",
       [worksFor(OPEN_WORK_NOT_OWNER), laterJobFor(OPEN_WORK_BY_OWNER), painterEnds, asksAndEnds],
