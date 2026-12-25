@@ -21,13 +21,7 @@ import {
   type NukoSubjectOffer,
 } from "./botChat/askSource.ts";
 import { NukoPeerSharedAsk, type NukoPeerSharedAskParameters } from "./botChat/sharedAskPeer.ts";
-import {
-  clearNukoPeerWaiting,
-  getNukoPeerResetSeq,
-  noteNukoPeerReset,
-  setNukoPeerWaiting,
-  NukoPeerCoalescedProbe,
-} from "./peerDownGate.ts";
+import { getNukoPeerResetSeq, noteNukoPeerReset } from "./peerResetSeq.ts";
 import { nukoIsPluginUserInput, nukoIsPluginUserInputItemId } from "./pluginUserInput.ts";
 import { AnswerSender, nukoAnswerAllowsText } from "./questionAnswerPrompt.ts";
 
@@ -317,7 +311,6 @@ export const makeNukoAskSourcePort = (deps: {
     params: NukoPeerSharedAskParameters,
   ) =>
     forwarding.call(scope, NukoPeerSharedAsk, environmentId, params).pipe(
-      Effect.provideService(NukoPeerCoalescedProbe, true),
       Effect.mapError(() => "unreachable" as const),
       Effect.timeoutOrElse({ duration: SUBJECT_CALL_TIMEOUT, orElse: timedOut }),
     );
@@ -551,7 +544,6 @@ export const makeNukoAskSourcePort = (deps: {
       if (now - newest >= SUBJECT_ACK_PRUNE_GRACE_MS) offeredAcks.delete(questionId);
     }
     if (offers.length === 0 || forwarding.links === undefined) {
-      clearNukoPeerWaiting("askSource");
       return new Map();
     }
     const invalidatedBeforeList =
@@ -590,7 +582,6 @@ export const makeNukoAskSourcePort = (deps: {
           ),
         );
         if (!anyPending) {
-          clearNukoPeerWaiting("askSource");
           return new Map();
         }
       }
@@ -605,14 +596,7 @@ export const makeNukoAskSourcePort = (deps: {
     }
     if (linkScope === undefined) return new Map();
     const links = yield* reachableLinksOf(linkScope);
-    const waitingPeers = new Set<string>();
-    for (const link of lastListedLinks ?? []) {
-      if (link.status === "unreachable") waitingPeers.add(link.environmentId);
-    }
-    if (links === undefined || links.length === 0) {
-      setNukoPeerWaiting("askSource", waitingPeers);
-      return new Map();
-    }
+    if (links === undefined || links.length === 0) return new Map();
     const entries = yield* Effect.forEach(
       offers,
       Effect.fnUntraced(function* (offer) {
@@ -625,15 +609,6 @@ export const makeNukoAskSourcePort = (deps: {
       }),
       { concurrency: 4 },
     );
-    const afterNow = yield* Clock.currentTimeMillis;
-    for (const link of links) {
-      if (
-        offers.some((offer) => isOfferPendingForLink(link, offer.subjectKey, offer.card, afterNow))
-      ) {
-        waitingPeers.add(link.environmentId);
-      }
-    }
-    setNukoPeerWaiting("askSource", waitingPeers);
     const standingById = new Map<string, ReadonlyArray<NukoSubjectCardThere>>();
     for (const entry of entries) {
       if (entry !== undefined) standingById.set(entry[0], entry[1]);

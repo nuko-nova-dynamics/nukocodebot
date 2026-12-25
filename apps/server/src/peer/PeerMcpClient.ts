@@ -1,7 +1,7 @@
 import { nukoPeerToolParams } from "../nuko/linkedCommandSecrets.ts"; // nuko:
 import { nukoPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMarkBoxCallSent, nukoWithBoxWake } from "../nuko/boxes/wake.ts"; // nuko:
-import { makeNukoDownPeerGate, noteNukoPeerReset } from "../nuko/peerDownGate.ts"; // nuko:
+import { noteNukoPeerReset } from "../nuko/peerResetSeq.ts"; // nuko:
 import {
   OpenWorkTaskReturnExecutor,
   createOpenWorkTaskBridgePump,
@@ -193,7 +193,6 @@ const make = Effect.gen(function* () {
   // One MCP session per peer and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
-  const downPeerGate = makeNukoDownPeerGate(); // nuko:
 
   const post = (url: string, token: string, body: unknown, headers: Record<string, string>) =>
     httpClient
@@ -288,7 +287,7 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       // nuko: box wake handled by nukoWithBoxWake below
-      const resolved = yield* downPeerGate.resolve(links, input.environmentId); // nuko:
+      const resolved = yield* links.resolve(input.environmentId);
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -486,6 +485,7 @@ const make = Effect.gen(function* () {
             : links.recordOutcome(input.environmentId, { error: error.message }),
         ),
         Effect.tapError((error) =>
+          (error._tag === "PeerLinkError" && error.reason === "unreachable") ||
           error._tag === "PeerSessionNotStarted" ||
           error._tag === "PeerGatewayError" ||
           error._tag === "HttpClientError"
