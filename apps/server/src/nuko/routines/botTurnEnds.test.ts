@@ -1,10 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import { MessageId, RunId, type ThreadId } from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ensureBotChatTables } from "../botChat/store.ts";
+import { ensureOpenWorkTable } from "../openWork/openWorkStore.ts";
 import { ensureRsiTables } from "../rsi/store.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { routineOf, run, services } from "./RoutineService.testkit.ts";
@@ -47,6 +49,16 @@ const goOnAfterRestart = (world: World, cut: { readonly id: RunId }) => {
   next.restartContinuationOfRunId = cut.id;
   return next;
 };
+
+const waitsForOwner = (sql: SqlClient.SqlClient, threadId: string) =>
+  Effect.gen(function* () {
+    yield* ensureOpenWorkTable(sql);
+    yield* ensureBotChatTables(sql);
+    const at = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+      (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+      VALUES (${`request:${threadId}`}, ${threadId}, 'node', 'user_input', 'pending', ${at}, '{}')`;
+  });
 
 const told = (world: World) => world.sent.filter(({ text }) => text.includes(FINDING)).length;
 
@@ -233,9 +245,11 @@ it.effect("a failed turn on an older finding makes only that one count as untold
       yield* endRoutineRun(world, FINDING);
       startTurnOnWake(world);
       yield* endBotTurn(world, "failed");
-      yield* TestClock.adjust("1 minute");
+      yield* waitsForOwner(sql, botId);
+      yield* TestClock.adjust("90 seconds");
       yield* scheduled.runNow({ id: task.id });
-      yield* endRoutineRun(world, "NEEDS OWNER NOW\nThe release is broken.");
+      yield* endRoutineRun(world, "The release is broken.");
+      assert.include(world.sent.at(-1)!.text, "no open card shows it");
       yield* TestClock.adjust("3 minutes");
       const [routine] = yield* sql<{
         last_heartbeat_hash: string | null;
@@ -245,6 +259,51 @@ it.effect("a failed turn on an older finding makes only that one count as untold
         WHERE task_id = ${task.id}`;
       assert.isNotNull(routine!.last_heartbeat_hash);
       assert.isNull(routine!.last_attention_sig);
+    }),
+    Effect.void,
+  );
+});
+
+it.effect("news for the owner is raised again when the Bot's turn on it failed, and only that", () => {
+  const world = makeRoutineWorld();
+  world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
+  const ana = ThreadId.make("thread:ana");
+  world.addThread(ana, { title: "Ana", botConfig: { enabled: true, muteChildren: false } });
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const { task } = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "user" },
+      );
+      const heartbeat = Effect.gen(function* () {
+        yield* scheduled.runNow({ id: task.id });
+        yield* endRoutineRun(world, FINDING);
+        const { text } = world.sent.at(-1)!;
+        return [`"${world.bot.title}" waits`, '"Ana" waits'].map((news) => text.includes(news));
+      });
+      const botTurn = (end: End) => {
+        startTurnOnWake(world);
+        return endBotTurn(world, end);
+      };
+      yield* waitsForOwner(sql, botId);
+      yield* TestClock.adjust("2 minutes");
+      assert.deepStrictEqual(yield* heartbeat, [true, false]);
+      yield* botTurn("failed");
+      yield* waitsForOwner(sql, ana);
+      yield* TestClock.adjust("90 seconds");
+      assert.deepStrictEqual(yield* heartbeat, [false, true]);
+      yield* botTurn("completed");
+      yield* TestClock.adjust("3 minutes");
+      assert.deepStrictEqual(yield* heartbeat, [true, false]);
+      yield* botTurn("failed");
+      yield* TestClock.adjust("3 minutes");
+      assert.deepStrictEqual(yield* heartbeat, [true, false]);
+      yield* botTurn("completed");
+      yield* TestClock.adjust("3 minutes");
+      assert.deepStrictEqual(yield* heartbeat, [false, false]);
     }),
     Effect.void,
   );

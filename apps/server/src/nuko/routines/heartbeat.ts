@@ -1324,7 +1324,7 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
     taskId: input.taskId,
     checkedAt: now,
   });
-  const nothingForOwner = ownerNews?.length === 0;
+  const nothingForOwner = ownerNews?.reasons.length === 0;
   if (
     nothingForOwner &&
     canSkipUnchangedHeartbeat({

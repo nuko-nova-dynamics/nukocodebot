@@ -44,9 +44,16 @@ const newsIn = Effect.fn("Heartbeat.ownerNewsIn")(function* (
   const area = roster.filter(
     (other) => other.id === bot.id || owedHere.has(other.id) || directReports.includes(other),
   );
-  const waiting = yield* sql<{ readonly threadId: string }>`
-    SELECT DISTINCT thread_id AS threadId FROM orchestration_v2_projection_runtime_requests
-    WHERE status = 'pending' AND created_at > ${since} AND created_at <= ${until}
+  const untold = sql`(
+    SELECT news.value FROM nuko_routine_runs AS runs, json_each(runs.owner_news) AS news
+    WHERE runs.task_id = ${taskId}
+    GROUP BY news.value HAVING MIN(runs.wake_state = 'dropped') = 1
+  )`;
+  const waiting = yield* sql<{ readonly threadId: string; readonly key: string }>`
+    SELECT thread_id AS threadId, runtime_request_id AS key
+    FROM orchestration_v2_projection_runtime_requests
+    WHERE status = 'pending' AND created_at <= ${until}
+      AND (created_at > ${since} OR runtime_request_id IN ${untold})
       AND ${sql.in(
         "thread_id",
         area.map((other) => other.id),
@@ -57,19 +64,28 @@ const newsIn = Effect.fn("Heartbeat.ownerNewsIn")(function* (
           AND json_extract(card.source_json, '$.requestId') = runtime_request_id
       )
   `;
-  const failed = yield* sql<{ readonly title: string }>`
-    SELECT title FROM nuko_open_work
+  const failed = yield* sql<{ readonly title: string; readonly key: string }>`
+    SELECT title, id || ' ' || ended_at AS key FROM nuko_open_work
     WHERE bot_thread_id = ${bot.id} AND by_owner = ${OPEN_WORK_BY_OWNER}
       AND state = 'ended' AND outcome = 'failed'
-      AND ended_at > ${since} AND ended_at <= ${until}
+      AND ended_at <= ${until}
+      AND (ended_at > ${since} OR id || ' ' || ended_at IN ${untold})
   `;
-  return [
-    ...area
-      .filter((other) => waiting.some(({ threadId }) => threadId === other.id))
-      .map(({ title }) => `"${title}" waits for {{their}} answer, and no open card shows it.`),
-    ...failed.map(({ title }) => `"${title}", which {{they}} asked for, failed.`),
-  ];
+  return {
+    reasons: [
+      ...area
+        .filter((other) => waiting.some(({ threadId }) => threadId === other.id))
+        .map(({ title }) => `"${title}" waits for {{their}} answer, and no open card shows it.`),
+      ...failed.map(({ title }) => `"${title}", which {{they}} asked for, failed.`),
+    ],
+    keys: [...waiting, ...failed].map(({ key }) => key),
+  };
 });
+
+export interface OwnerNews {
+  readonly reasons: ReadonlyArray<string>;
+  readonly keys: ReadonlyArray<string>;
+}
 
 export const heartbeatNeedsOwner = (
   sql: SqlClient.SqlClient,
@@ -79,7 +95,7 @@ export const heartbeatNeedsOwner = (
     readonly taskId: ScheduledTaskId;
     readonly checkedAt: string;
   },
-): Effect.Effect<ReadonlyArray<string> | null> =>
+): Effect.Effect<OwnerNews | null> =>
   nukoBotRoster(projections).pipe(
     Effect.flatMap((roster) => {
       const bot = roster.find((candidate) => candidate.id === heartbeat.botThreadId);

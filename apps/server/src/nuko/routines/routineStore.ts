@@ -69,6 +69,7 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_epoch", "INTEGER"],
   ["heartbeat_hash", "TEXT"],
   ["needs_owner_now", "INTEGER"],
+  ["owner_news", "TEXT"],
   ["mail_seen", "TEXT"],
   ["event_sig", "TEXT"],
   ["event_text", "TEXT"],
@@ -942,6 +943,7 @@ export const settleOccurrence = (
     readonly dream?: boolean;
     /** The result's first line is a needs-now marker for the owner; shown as "Needs you". */
     readonly needsOwnerNow?: boolean | null;
+    readonly ownerNews?: ReadonlyArray<string> | undefined;
     /** Normalized failure signature for countable failures; null for non-failures/interruptions. */
     readonly failureSig?: string | null;
     /** Auto-pause threshold for custom routines; null/undefined for built-in routines. */
@@ -1026,6 +1028,12 @@ export const settleOccurrence = (
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
             failure_sig = ${failureSig}, mail_seen = ${result.mailSeen ?? null},
+            owner_news = (
+              SELECT NULLIF(json_group_array(DISTINCT news.value), '[]') FROM (
+                SELECT value FROM json_each(owner_news)
+                UNION ALL SELECT value FROM json_each(${JSON.stringify(result.ownerNews ?? [])})
+              ) AS news
+            ),
             needs_owner_now = CASE
               WHEN ${result.needsOwnerNow === null ? 1 : 0} = 1 THEN NULL
               WHEN state = 'settled' AND needs_owner_now = 1 AND EXISTS (

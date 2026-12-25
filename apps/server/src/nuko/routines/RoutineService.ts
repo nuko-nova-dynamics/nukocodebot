@@ -110,7 +110,7 @@ import {
   stripWebhookData,
 } from "./checklist.ts";
 import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
-import { heartbeatNeedsOwner } from "./heartbeatNeedsOwner.ts";
+import { heartbeatNeedsOwner, type OwnerNews } from "./heartbeatNeedsOwner.ts";
 import {
   isDreamFallbackStatus,
   nukoDreamFallbackDispatch,
@@ -1521,7 +1521,7 @@ const make = Effect.gen(function* () {
     const ownerName = nukoOwner().name;
     const marked = routineNeedsOwnerNow(result.text, ownerName);
     const settledAt = DateTime.formatIso(yield* DateTime.now);
-    let ownerNews: ReadonlyArray<string> | null = owner === null ? null : [];
+    let ownerNews: OwnerNews | null = owner === null ? null : { reasons: [], keys: [] };
     if (owner?.kind === "heartbeat") {
       if (marked)
         result = { ...result, text: result.text.trim().split("\n").slice(1).join("\n").trim() };
@@ -1530,13 +1530,13 @@ const make = Effect.gen(function* () {
         taskId: occurrence.taskId,
         checkedAt: settledAt,
       });
-      if (ownerNews !== null && ownerNews.length > 0 && result.kind === "nothing")
+      if (ownerNews !== null && ownerNews.reasons.length > 0 && result.kind === "nothing")
         result = {
           kind: "attention",
           text: result.text || "The heartbeat itself found nothing new.",
         };
     }
-    const needsOwnerNow = owner?.kind === "heartbeat" ? (ownerNews?.length ?? 0) > 0 : marked;
+    const needsOwnerNow = owner?.kind === "heartbeat" ? (ownerNews?.reasons.length ?? 0) > 0 : marked;
     const launchPrompt = routinePromptFromRunText(runPromptText);
     const sight =
       !isBuiltIn && result.kind !== "failed"
@@ -1596,7 +1596,7 @@ const make = Effect.gen(function* () {
               outcome: result,
               event: occurrence.eventText,
               heartbeat,
-              ownerNews,
+              ownerNews: ownerNews?.reasons,
             });
     const unclippedAttention = (finalReply ?? "").trim();
     const dedupAttentionSig =
@@ -1623,6 +1623,7 @@ const make = Effect.gen(function* () {
                   : `Routine ${title} needs attention`,
           listOnly: text !== null && (heartbeat === "listOnly" || owner?.kind === "dream"),
           needsOwnerNow: ownerNews === null ? null : needsOwnerNow,
+          ownerNews: ownerNews?.keys,
           mailSeen: sight === null ? null : mailSeenJson(sight, launchPrompt),
           dream: owner?.kind === "dream",
           failureSig,
