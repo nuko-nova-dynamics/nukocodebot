@@ -205,7 +205,7 @@ const senderOf = ({
   nukoOwnWorker: _ownWorker,
   nukoNeedsAnswer: _needsAnswer,
   ...message
-}: Message) => withMessageSenderNote(message, "").replace(/\s+/gu, " ").trim();
+}: Message) => withMessageSenderNote(message, "").trim();
 
 const listedForTheAgent = (messages: ReadonlyArray<Message>, shownOfEach: number) =>
   messages

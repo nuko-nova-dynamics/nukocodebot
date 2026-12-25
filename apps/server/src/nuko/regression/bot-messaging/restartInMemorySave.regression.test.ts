@@ -1,4 +1,4 @@
-import { botChatRunIds, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { botChatRunIds, type OrchestrationV2ThreadProjection, RunId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -238,6 +238,11 @@ describe("a restart that cuts a turn that saves memory", () => {
           createdBy: "agent",
           creationSource: "mcp",
           senderThreadId: Thread.ref("worker"),
+          nukoBotTurn: {
+            bot: "Studio",
+            personRunId: RunId.make("run-owner"),
+            ownerMessage: "Turn a  b into a b",
+          },
         }),
       ),
       Story.call(Provider.steerTurn, { threadId: bot, text: /The change is green/ }),
@@ -245,7 +250,7 @@ describe("a restart that cuts a turn that saves memory", () => {
       ...restarts,
       ...Story.turnStarts(
         bot,
-        /^(?!.*Only finish what).*memory save is over.*Which plan is cheaper\?.*The change is green/su,
+        /^(?!.*Only finish what).*memory save is over.*Which plan is cheaper\?.*"Turn a {2}b into a b".*The change is green/su,
       ),
       ...answers(bot, ANSWER),
       assertOwnerSees(bot, ANSWER),
