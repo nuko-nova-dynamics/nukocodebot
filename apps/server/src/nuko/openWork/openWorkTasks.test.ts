@@ -40,6 +40,7 @@ import * as ServerHttp from "../../http.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
@@ -213,6 +214,7 @@ const makeHarness = (peerLayer?: Layer.Layer<PeerForwarding.PeerForwarding>) => 
     projections,
     bots,
     env,
+    Layer.mock(EventSink.EventSinkV2)({}),
     NodeCrypto.layer,
   );
   const openWorkLayer = OpenWork.layer.pipe(Layer.provide(baseDeps));
@@ -880,6 +882,7 @@ it.live(
           Layer.mock(BotService.BotService)({
             isBot: () => Effect.succeed(true),
           }),
+          Layer.mock(EventSink.EventSinkV2)({}),
         ).pipe(
           Layer.provideMerge(ServerSecretStore.layer),
           Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-ow-cb-lead-" })),
@@ -1340,6 +1343,7 @@ it.live(
           Layer.mock(BotService.BotService)({
             isBot: () => Effect.succeed(true),
           }),
+          Layer.mock(EventSink.EventSinkV2)({}),
         ).pipe(
           Layer.provideMerge(ServerSecretStore.layer),
           Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-ow-s10-lead-" })),

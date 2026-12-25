@@ -312,7 +312,10 @@ it.effect(
 
     return Effect.gen(function* () {
       yield* TestClock.setTime(START_MS);
-      const runtime = OpenWork.layer.pipe(Layer.provideMerge(botLayer(orchestration)));
+      const runtime = OpenWork.layer.pipe(
+        Layer.provide(Layer.mock(EventSink.EventSinkV2)({})),
+        Layer.provideMerge(botLayer(orchestration)),
+      );
       yield* Effect.scoped(
         Effect.gen(function* () {
           const openWork = yield* OpenWork.OpenWork;

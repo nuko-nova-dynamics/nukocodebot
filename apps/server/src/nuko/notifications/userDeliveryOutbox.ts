@@ -22,6 +22,7 @@ import type {
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { nukoJobStatusFromToolItem } from "@t3tools/shared/nuko/chatEvent";
 import {
   sentListOnlyFromToolItem,
   sentMessageFromToolItem,
@@ -184,6 +185,7 @@ export const nukoStageUserDeliveries = Effect.fnUntraced(function* (
       event.type === "turn-item.updated" &&
       event.payload.type === "dynamic_tool" &&
       event.payload.status === "completed" &&
+      nukoJobStatusFromToolItem(event.payload) === undefined &&
       sentMessageFromToolItem({
         toolName: event.payload.toolName,
         output: event.payload.output,

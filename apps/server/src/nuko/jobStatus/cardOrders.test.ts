@@ -24,9 +24,11 @@ import {
 } from "../openWork/OpenWorkService.testkit.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
-import { markOwnWork, orderOfTurn } from "./cardOrders.ts";
-import { nameOrderOfTurn, nukoCardAfterLaunch } from "./launchCard.ts";
-import { namedOrder } from "./orderName.ts";
+import { fileLaunched, fileWorker, orderOfTurn } from "./cardOrders.ts";
+import { nameOrderOfWorker, nukoCardAfterLaunch, nukoCardOnSend } from "./launchCard.ts";
+import { nameOrder } from "./orderName.ts";
+
+const NAME = "Login keeps failing";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
@@ -35,12 +37,48 @@ const step2 = ThreadId.make("thread-step-2");
 const step2Run = RunId.make("run-step-2");
 
 const orderOf = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, threadId: ThreadId) {
-  const [row] = yield* sql<{ readonly order: string | null; readonly next: string | null }>`
-    SELECT order_id AS "order", next_order_id AS next FROM nuko_card_orders
+  const [row] = yield* sql<{ readonly order: string | null }>`
+    SELECT order_id AS "order" FROM nuko_order_workers
     WHERE bot_thread_id = ${bot} AND thread_id = ${threadId}
   `;
-  return row;
+  return row?.order;
 });
+
+const turnOf = (opener: object, ...joined: ReadonlyArray<object>) => {
+  const messages = [{ id: "message-opener", ...opener }, ...joined];
+  return {
+    getThreadRecords: () =>
+      Effect.succeed({ runs: [{ userMessageId: "message-opener" }], messages }),
+  };
+};
+
+const typed = {
+  createdBy: "user",
+  creationSource: "web",
+  createdAt: DateTime.makeUnsafe(START),
+};
+const newsOf = (senderThreadId: ThreadId) => ({
+  createdBy: "agent",
+  creationSource: "mcp",
+  senderThreadId,
+  createdAt: DateTime.makeUnsafe(START),
+});
+
+const inTurn =
+  (sql: SqlClient.SqlClient, run: RunId, records: ReturnType<typeof turnOf>) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...linkedScope,
+        thread: { threadId: bot, bot: true },
+        nukoCallerRun: { id: run, enteredAt: START + MINUTE },
+      } as unknown as McpInvocationContext.McpInvocationScope),
+      Effect.provideService(
+        ThreadManagementService.ThreadManagementService,
+        records as unknown as ThreadManagementService.ThreadManagementService["Service"],
+      ),
+    );
 
 type World = ReturnType<typeof world>;
 
@@ -53,6 +91,9 @@ const ordered = Effect.fnUntraced(function* <E>(
   yield* w.start((service) =>
     Effect.gen(function* () {
       yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+      const place = { botThreadId: bot, environmentId: "", threadId: worker };
+      yield* nameOrder(sql, bot, botRun, NAME);
+      yield* fileWorker(sql, place, { order: botRun });
       yield* TestClock.adjust(MINUTE);
       yield* use(sql, w, service);
     }),
@@ -102,25 +143,23 @@ const launchStep2 = (w: World, service: OpenWork["Service"]) => {
   return service.onDomainEvent(sendMessage(bot, step2, step2Run, "message-step-2"));
 };
 
-it.effect(
-  "a worker started on news of an order's worker belongs to that order, with no approval",
-  () =>
-    ordered((sql, w, service) =>
-      Effect.gen(function* () {
-        assert.strictEqual((yield* orderOf(sql, worker))?.order, botRun);
-        yield* firstWorkerIsOver(w, service);
-        yield* sql`DELETE FROM nuko_open_work WHERE thread_id = ${worker}`;
-        nextTurn(w, "news");
-        yield* launchStep2(w, service);
+it.effect("a worker started on news of an order's worker belongs to that order, unapproved", () =>
+  ordered((sql, w, service) =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* orderOf(sql, worker), botRun);
+      yield* firstWorkerIsOver(w, service);
+      yield* sql`DELETE FROM nuko_open_work WHERE thread_id = ${worker}`;
+      nextTurn(w, "news");
+      yield* launchStep2(w, service);
 
-        assert.strictEqual((yield* orderOf(sql, step2))?.order, botRun);
-        const [row] = yield* sql<{ readonly byOwner: number; readonly grant: string | null }>`
+      assert.strictEqual(yield* orderOf(sql, step2), botRun);
+      const [row] = yield* sql<{ readonly byOwner: number; readonly grant: string | null }>`
         SELECT by_owner AS "byOwner", merge_grant_json AS "grant" FROM nuko_open_work
         WHERE thread_id = ${step2}
       `;
-        assert.deepStrictEqual({ ...row! }, { byOwner: 0, grant: null });
-      }),
-    ).pipe(provideSql),
+      assert.deepStrictEqual({ ...row! }, { byOwner: 0, grant: null });
+    }),
+  ).pipe(provideSql),
 );
 
 it.effect("work the Bot calls its own belongs to no order", () =>
@@ -128,65 +167,45 @@ it.effect("work the Bot calls its own belongs to no order", () =>
     Effect.gen(function* () {
       nextTurn(w, "news");
       const step = { botThreadId: bot, environmentId: "", threadId: step2 };
-      yield* markOwnWork(sql, { ownWork: true }, step);
+      yield* fileLaunched(sql, { ownWork: true }, step);
       yield* launchStep2(w, service);
-      assert.isNull((yield* orderOf(sql, step2))!.order);
       yield* service.onDomainEvent(sendMessage(bot, step2, step2Run, "message-steer"));
-      assert.isNull((yield* orderOf(sql, step2))!.order);
+      assert.isNull(yield* orderOf(sql, step2));
     }),
   ).pipe(provideSql),
 );
 
-it.effect("news the owner writes into, or that a restart interrupts, keeps its order", () =>
-  ordered((sql, w, service) =>
-    Effect.gen(function* () {
-      nextTurn(w, "news");
-      w.runUserMessages.get(`${bot}:${laterRun}`)!.push({
-        id: MessageId.make("message-owner"),
-        role: "user",
-        text: "How is it going?",
-        createdBy: "user",
-        creationSource: "web",
-        at: START + MINUTE,
-      });
-      const restarted = RunId.make("run-bot-3");
-      w.runs.set(`${bot}:${laterRun}`, { ordinal: 2, status: "interrupted" });
-      w.runs.set(`${bot}:${restarted}`, {
-        ordinal: 3,
-        status: "running",
-        restartContinuationOfRunId: laterRun,
-      });
-      w.continuations.set(laterRun, restarted);
-      w.shells.get(bot)!.activeRunId = restarted;
-      yield* launchStep2(w, service);
-      assert.strictEqual((yield* orderOf(sql, step2))?.order, botRun);
-    }),
-  ).pipe(provideSql),
-);
-
-it.effect("a later turn that messages a worker in its first run leaves its order", () =>
-  ordered((sql, w, service) =>
-    Effect.gen(function* () {
-      nextTurn(w, "owner");
-      yield* service.onDomainEvent(sendMessage(bot, worker, workerRun, "message-steer"));
-      assert.strictEqual((yield* orderOf(sql, worker))?.order, botRun);
-    }),
-  ).pipe(provideSql),
+it.effect.each(["running", "settled"] as const)(
+  "the owner's next message, passed to a %s worker, leaves it under its order",
+  (state) =>
+    ordered((sql, w, service) =>
+      Effect.gen(function* () {
+        if (state === "settled") yield* firstWorkerIsOver(w, service);
+        else w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "interrupted" });
+        nextTurn(w, "owner");
+        const send = Effect.succeed({ status: "running" }).pipe(nukoCardOnSend(worker, ""));
+        const sent = yield* inTurn(sql, laterRun, turnOf(typed))(send);
+        assert.strictEqual("orderUnnamed" in sent, state === "settled");
+        const nextRun = RunId.make("run-worker-2");
+        w.runs.set(`${worker}:${nextRun}`, { ordinal: 2, status: "running" });
+        w.shells.get(worker)!.activeRunId = nextRun;
+        yield* service.onDomainEvent(sendMessage(bot, worker, nextRun, "message-next"));
+        assert.strictEqual(yield* orderOf(sql, worker), botRun);
+      }),
+    ).pipe(provideSql),
 );
 
 it.effect("a scheduled turn has no order, also when the owner writes into it", () =>
   ordered((sql) =>
     Effect.gen(function* () {
-      const said = { createdBy: "user", creationSource: "web" };
-      const messages = [
-        { ...said, id: "message-routine", scheduledTaskId: "task-routine" },
-        { ...said, id: "message-owner" },
-      ];
-      const records = {
-        getThreadRecords: () =>
-          Effect.succeed({ runs: [{ userMessageId: "message-routine" }], messages }),
-      } as unknown as Parameters<typeof orderOfTurn<never>>[1];
-      assert.isNull(yield* orderOfTurn(sql, records, bot, laterRun));
+      const records = turnOf(
+        { ...typed, scheduledTaskId: "task-routine" },
+        { ...typed, id: "message-owner" },
+      ) as unknown as Parameters<typeof orderOfTurn<never>>[1];
+      assert.deepStrictEqual(yield* orderOfTurn(sql, records, bot, laterRun), {
+        behind: null,
+        given: null,
+      });
     }),
   ).pipe(provideSql),
 );
@@ -201,94 +220,90 @@ it.effect("the end of a delegate on a linked machine leads back to its order", (
         UPDATE orchestration_v2_projection_subagents SET child_thread_id = NULL,
           payload_json = json_set(payload_json, '$.remoteChild', json_object('threadId', ${worker}))
       `;
-      const news = {
-        id: "message-end",
+      const records = turnOf({
         createdBy: "agent",
         creationSource: "server",
         delegatedCompletion: { taskIds: [NodeId.make("task-1")] },
+      }) as unknown as Parameters<typeof orderOfTurn<never>>[1];
+      assert.strictEqual((yield* orderOfTurn(sql, records, bot, laterRun)).behind, botRun);
+    }),
+  ).pipe(provideSql),
+);
+
+it.effect("work without a name starts at once, and only that worker gets the name later", () =>
+  ordered((sql) =>
+    Effect.gen(function* () {
+      const typing = inTurn(sql, laterRun, turnOf(typed));
+      const launch = (id: ThreadId) =>
+        typing(nukoCardAfterLaunch({}, { environmentId: "remote", threadId: id }));
+      const other = ThreadId.make("thread-other");
+      const orderName = "Use sk-abcdefghijklmnopqrstuvwx1234";
+      const place = { environmentId: "remote", threadId: ThreadId.make("thread-secret") };
+      const secret = yield* typing(nukoCardAfterLaunch({ orderName }, place));
+      assert.isDefined(secret.orderUnnamed);
+      assert.include((yield* launch(step2)).orderUnnamed, "t3_bot_order_name");
+      yield* launch(other);
+      assert.isNull(yield* orderOf(sql, step2));
+
+      const later = inTurn(sql, RunId.make("run-bot-3"), turnOf(newsOf(worker)));
+      assert.isTrue(yield* later(nameOrderOfWorker("Add a dark mode", step2)));
+      assert.strictEqual(yield* orderOf(sql, step2), laterRun);
+      assert.isNull(yield* orderOf(sql, other));
+      assert.isTrue(yield* later(nameOrderOfWorker("Find a phone", other)));
+      assert.notStrictEqual(yield* orderOf(sql, other), laterRun);
+    }),
+  ).pipe(provideSql),
+);
+
+it.effect("two orders in one message stay two, and a later worker joins one by name", () =>
+  ordered((sql) =>
+    Effect.gen(function* () {
+      const asks = inTurn(sql, laterRun, turnOf(typed));
+      const launch = (orderName: string, id: string) => {
+        const place = { environmentId: "", threadId: ThreadId.make(id) };
+        return asks(nukoCardAfterLaunch({ orderName }, place));
       };
-      const records = {
-        getThreadRecords: () =>
-          Effect.succeed({ runs: [{ userMessageId: news.id }], messages: [news] }),
-      } as unknown as Parameters<typeof orderOfTurn<never>>[1];
-      assert.deepStrictEqual(yield* orderOfTurn(sql, records, bot, laterRun), {
-        order: botRun,
-        byOwner: false,
-      });
+      yield* launch("Find a phone", "thread-phone");
+      yield* launch("Faster checks", "thread-checks");
+      const phone = yield* orderOf(sql, ThreadId.make("thread-phone"));
+      const checks = yield* orderOf(sql, ThreadId.make("thread-checks"));
+      assert.notStrictEqual(phone, checks);
+
+      const later = inTurn(sql, RunId.make("run-bot-3"), turnOf(newsOf(worker)));
+      const place = { environmentId: "", threadId: step2 };
+      yield* later(nukoCardAfterLaunch({ orderName: "find a phone" }, place));
+      assert.strictEqual(yield* orderOf(sql, step2), phone);
     }),
   ).pipe(provideSql),
 );
 
-it.effect.each([
-  ["settled", { order: laterRun, next: null }],
-  ["open", { order: botRun, next: laterRun }],
-] as const)("a later message to a worker whose order is %s", ([state, expected]) =>
-  ordered((sql, w, service) =>
+it.effect("a name the owner's words do not back puts nothing on the card", () =>
+  ordered((sql) =>
     Effect.gen(function* () {
-      if (state === "settled") yield* firstWorkerIsOver(w, service);
-      else w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "interrupted" });
-      nextTurn(w, "owner");
-      const nextRun = RunId.make("run-worker-2");
-      w.runs.set(`${worker}:${nextRun}`, { ordinal: 2, status: "running" });
-      w.shells.get(worker)!.activeRunId = nextRun;
-      yield* service.onDomainEvent(sendMessage(bot, worker, nextRun, "message-next"));
-      assert.deepStrictEqual({ ...(yield* orderOf(sql, worker))! }, expected);
+      const news = turnOf(newsOf(ThreadId.make("thread-unknown")));
+      const onNews = inTurn(sql, laterRun, news);
+      const place = { environmentId: "", threadId: step2 };
+      const answer = yield* onNews(nukoCardAfterLaunch({ orderName: "New idea" }, place));
+      assert.isDefined(answer.orderUnnamed);
+      assert.isNull(yield* orderOf(sql, step2));
+      assert.isFalse(yield* onNews(nameOrderOfWorker("New idea", step2)));
+      assert.isTrue(yield* onNews(nameOrderOfWorker(NAME, step2)));
+      assert.strictEqual(yield* orderOf(sql, step2), botRun);
     }),
   ).pipe(provideSql),
 );
 
-it.effect("a launch tells its order and asks for a name, and a wrong order can be corrected", () =>
-  ordered((sql, w, service) =>
+it.effect("work from before stays off the card until the Bot names it", () =>
+  ordered((sql, _, service) =>
     Effect.gen(function* () {
-      yield* firstWorkerIsOver(w, service);
-      nextTurn(w, "news");
-      yield* launchStep2(w, service);
-      const typed = { createdBy: "user", creationSource: "web" };
-      const ordering = { ...typed, id: "message-order", text: "Fix the login test" };
-      const news: Array<object> = [
-        {
-          id: "message-news",
-          createdBy: "agent",
-          creationSource: "mcp",
-          senderThreadId: worker,
-          createdAt: DateTime.makeUnsafe(START),
-        },
-      ];
-      const inTurn = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        effect.pipe(
-          Effect.provideService(SqlClient.SqlClient, sql),
-          Effect.provideService(McpInvocationContext.McpInvocationContext, {
-            ...linkedScope,
-            thread: { threadId: bot, bot: true },
-            nukoCallerRun: { id: laterRun, enteredAt: START + MINUTE },
-          } as unknown as McpInvocationContext.McpInvocationScope),
-          Effect.provideService(ThreadManagementService.ThreadManagementService, {
-            getThreadRecords: (_: ThreadId, __: unknown, of: { messageRunIds: Array<RunId> }) =>
-              Effect.succeed({
-                runs: [{ userMessageId: "message-news" }],
-                messages: of.messageRunIds[0] === botRun ? [ordering] : news,
-              }),
-          } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
-        );
-      const launched = inTurn(nukoCardAfterLaunch({}, { environmentId: "", threadId: step2 }));
-
-      const first = yield* launched;
-      assert.strictEqual(first.filedUnder, "Fix the login test");
-      assert.isDefined(first.orderUnnamed);
-      assert.isTrue(yield* inTurn(nameOrderOfTurn("Login keeps failing")));
-      assert.strictEqual(yield* namedOrder(sql, bot, botRun), "Login keeps failing");
-      assert.deepStrictEqual(yield* launched, { filedUnder: "Login keeps failing" });
-
-      const linked = ThreadId.make("thread-linked");
-      yield* inTurn(nukoCardAfterLaunch({}, { environmentId: "remote", threadId: linked }));
-      assert.strictEqual((yield* orderOf(sql, linked))?.order, botRun);
-
-      assert.isFalse(yield* inTurn(nameOrderOfTurn("Add a dark mode", step2)));
-      news.push({ ...typed, id: "message-owner", text: "Add a dark mode too" });
-      assert.isTrue(yield* inTurn(nameOrderOfTurn("Add a dark mode", step2)));
-      assert.strictEqual((yield* orderOf(sql, step2))?.order, laterRun);
-      assert.deepStrictEqual(yield* launched, { filedUnder: "Add a dark mode" });
-      assert.strictEqual((yield* orderOf(sql, worker))?.order, botRun);
+      yield* sql`DELETE FROM nuko_order_workers`;
+      yield* sql`DELETE FROM nuko_order_names`;
+      yield* sql`UPDATE nuko_open_work SET merge_grant_json = '{"originRunId":"run-of-a-yes"}'`;
+      yield* service.sweep;
+      assert.isNull(yield* orderOf(sql, worker));
+      const onNews = inTurn(sql, laterRun, turnOf(newsOf(step2)));
+      assert.isTrue(yield* onNews(nameOrderOfWorker(NAME, worker)));
+      assert.strictEqual(yield* orderOf(sql, worker), botRun);
     }),
   ).pipe(provideSql),
 );

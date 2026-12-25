@@ -21,7 +21,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { nameOrderOfTurn } from "../jobStatus/launchCard.ts";
+import { nameOrderOfWorker } from "../jobStatus/launchCard.ts";
 import { enabledForThreadOrLinked } from "../mcpHelpers.ts";
 import * as OpenWork from "./OpenWorkService.ts";
 import {
@@ -106,13 +106,10 @@ export const NukoBotOrderName = Tool.make("t3_bot_order_name", {
     ThreadManagementService.ThreadManagementService,
   ],
   description:
-    "Name the order of {{owner}} you are handling, once, for {{their}} status card: what {{they}} asked for, in {{their}} words, at most 45 characters, nothing technical.",
+    "Say which order of {{owner}} a worker is part of, for {{their}} status card. name: what {{they}} asked for, in plain words, at most 45 characters, nothing technical; the same name for every worker of one order. A new name needs {{owner}}'s own message behind it.",
   parameters: Schema.Struct({
     name: TrimmedNonEmptyString.check(Schema.isMaxLength(60)),
-    worker: Schema.optional(TrimmedNonEmptyString).annotate({
-      description:
-        "Only if a launch's `filedUnder` is the wrong order: that worker's threadId. Moves it to what {{owner}} wrote in this turn, and `name` names that.",
-    }),
+    worker: TrimmedNonEmptyString.annotate({ description: "Its threadId." }),
   }),
   success: Schema.Struct({ named: Schema.Boolean }),
 })
@@ -124,8 +121,8 @@ export const NukoBotOrderName = Tool.make("t3_bot_order_name", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
 export const nukoBotOrderNameHandler = McpToolAccess.actsAsCaller(
-  ({ name, worker }: { readonly name: string; readonly worker?: string | undefined }) =>
-    nameOrderOfTurn(name, worker).pipe(
+  ({ name, worker }: { readonly name: string; readonly worker: string }) =>
+    nameOrderOfWorker(name, worker).pipe(
       Effect.map((named) => ({ named })),
       Effect.tapError((cause) => Effect.logWarning("Could not name an order.", { cause })),
       Effect.mapError(

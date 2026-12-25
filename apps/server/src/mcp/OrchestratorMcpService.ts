@@ -4,6 +4,7 @@ import { nukoIsBot } from "@t3tools/contracts/nuko"; // nuko:
 import { nukoAgentText } from "@t3tools/contracts/nuko/botTurnNote"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
 import { nukoToOwnWorker } from "../nuko/botChat/ownWorkerLine.ts"; // nuko:
+import { nukoWatchedWorker } from "../nuko/jobStatus/mergedParts.ts"; // nuko:
 import { NUKO_AGENT_FORCE_STOP_REASON } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
@@ -4553,7 +4554,11 @@ const make = Effect.gen(function* () {
               activeRun: target.runs.find((candidate) => candidate.id === baseThread.activeRunId),
               ...(input.nukoWatchAfter === undefined ? {} : { includeRecentToolOutcomes: true }),
             }); // nuko:
-      const thread = { ...baseThread, ...nukoActivity }; // nuko:
+      const thread = {
+        ...baseThread,
+        ...nukoActivity,
+        ...nukoWatchedWorker(input, shell, target.runs), // nuko:
+      };
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
         effectiveRunLimit === 0

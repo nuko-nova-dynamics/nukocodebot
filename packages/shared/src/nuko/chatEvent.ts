@@ -1,10 +1,12 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { NUKO_CHAT_OUTPUT_KEY, NukoBotChatEvent } from "@t3tools/contracts/nuko/botChat";
+import { NUKO_JOB_STATUS_OUTPUT_KEY, NukoJobStatus } from "@t3tools/contracts/nuko/jobStatus";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const decodeEvent = Schema.decodeUnknownOption(NukoBotChatEvent);
+const decodeJobStatus = Schema.decodeUnknownOption(NukoJobStatus);
 
 /**
  * Keeps a Bot tool's chat event through the compaction every stored tool result goes through.
@@ -16,6 +18,9 @@ export function nukoCompactChatOutput(
 ): void {
   const event = Option.getOrUndefined(decodeEvent(data[NUKO_CHAT_OUTPUT_KEY]));
   if (event !== undefined) (output as { nukoChat?: NukoBotChatEvent }).nukoChat = event;
+  const jobStatus = Option.getOrUndefined(decodeJobStatus(data[NUKO_JOB_STATUS_OUTPUT_KEY]));
+  if (jobStatus !== undefined)
+    (output as { nukoJobStatus?: NukoJobStatus }).nukoJobStatus = jobStatus;
 }
 
 /** The tools whose results may carry a chat event. */
@@ -31,6 +36,8 @@ const NUKO_CHAT_TOOLS: ReadonlySet<string> = new Set([
   "t3_bot_group_message",
   "t3_bot_approval",
 ]);
+
+const NUKO_SEND_TOOLS: ReadonlySet<string> = new Set(["send_to_user"]);
 
 // The spellings providers give T3 tools: `mcp__t3-code__x`, `t3-code.x`, or the bare name.
 const T3_TOOL_NAME =
@@ -70,6 +77,17 @@ export function nukoChatEventFromToolItem(item: {
   const fields = output as { readonly [key: string]: unknown };
   if (fields.isError === true) return undefined;
   return Option.getOrUndefined(decodeEvent(fields[NUKO_CHAT_OUTPUT_KEY]));
+}
+
+export function nukoJobStatusFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): NukoJobStatus | undefined {
+  if (!isT3ToolIn(NUKO_SEND_TOOLS, item.toolName)) return undefined;
+  const { output } = item;
+  if (typeof output !== "object" || output === null || !(NUKO_JOB_STATUS_OUTPUT_KEY in output))
+    return undefined;
+  return Option.getOrUndefined(decodeJobStatus(output[NUKO_JOB_STATUS_OUTPUT_KEY]));
 }
 
 /** Something a Bot did that its chat shows as one line: a tool's chat event, or a worker it started. */
