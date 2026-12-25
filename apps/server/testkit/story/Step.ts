@@ -10,14 +10,16 @@ import * as Cause from "effect/Cause"; // nuko:
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect"; // nuko:
 import * as Exit from "effect/Exit";
+import type * as Scope from "effect/Scope"; // nuko:
 import type * as SqlClient from "effect/sql/SqlClient"; // nuko:
 
+import type * as EffectOutbox from "../../src/orchestration-v2/EffectOutbox.ts"; // nuko:
 import type * as EventSink from "../../src/orchestration-v2/EventSink.ts"; // nuko:
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts"; // nuko:
 import type * as ProviderSessionManager from "../../src/orchestration-v2/ProviderSessionManager.ts"; // nuko:
 import type * as ThreadManagementService from "../../src/orchestration-v2/ThreadManagementService.ts";
-import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
+import type { CallMatcher, CallOutcome, Calls, PendingCall } from "./Calls.ts"; // nuko: PendingCall
 import { summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
 import { StepFailed } from "./Report.ts"; // nuko:
@@ -37,6 +39,7 @@ export type RejectionTag = Orchestrator.OrchestratorV2Error["_tag"];
 
 /** The story's own server, for a step that calls it the way a tool or a service does. */
 export type StoryServices = // nuko:
+  | EffectOutbox.EffectOutboxV2 // nuko:
   | EventSink.EventSinkV2
   | Orchestrator.OrchestratorV2
   | ProjectionStore.ProjectionStoreV2
@@ -44,7 +47,24 @@ export type StoryServices = // nuko:
   | SqlClient.SqlClient
   | ThreadManagementService.ThreadManagementService;
 
+/** The running story, for a step that picks each next step from what the server just did. */
+export interface LiveStory {
+  // nuko:
+  /** Plays steps in order; a command the server refuses fails here instead of ending the story. */
+  readonly play: (...steps: ReadonlyArray<Steps>) => Effect.Effect<void, StepFailed, Scope.Scope>;
+  readonly pending: () => ReadonlyArray<PendingCall>;
+  readonly projection: (
+    threadId: ThreadId,
+  ) => Effect.Effect<OrchestrationV2ThreadProjection, StepFailed>;
+}
+
 export type Step =
+  | {
+      // nuko:
+      readonly _tag: "Drive";
+      readonly label: string;
+      readonly drive: (story: LiveStory) => Effect.Effect<void, StepFailed, Scope.Scope>;
+    }
   | {
       // nuko:
       readonly _tag: "Perform";
@@ -121,6 +141,12 @@ export const perform = <A, E>(label: string, effect: Effect.Effect<A, E, StorySe
     Effect.catchCause((cause) => Effect.fail(new StepFailed({ message: Cause.pretty(cause) }))),
   ),
 });
+
+/** Hands the running story to `drive`. */
+export const drive = (
+  label: string,
+  drive: (story: LiveStory) => Effect.Effect<void, StepFailed, Scope.Scope>,
+): Step => ({ _tag: "Drive", label, drive }); // nuko:
 
 /** Emits `event` after `command` commits and before any effect it queued, such as a turn start, runs. */
 export const whenBeforeEffects = (command: CommandBuilder, event: ProviderEventBuilder): Step => ({
