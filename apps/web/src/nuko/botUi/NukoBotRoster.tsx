@@ -52,6 +52,7 @@ import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
+import { botKeyOf } from "~/nuko/layout/useNeedsYou";
 import { readLocalApi } from "~/localApi";
 import { readEnvironmentScope } from "~/state/session";
 import { nukoMoveBotThenUnpin } from "./botMenu";
@@ -130,10 +131,17 @@ function SortableBot(props: {
 }
 
 /** A hidden Bot row: drags out as chat context without participating in roster sorting. */
-function DraggableBot(props: { id: string; children: ReactNode }) {
+function DraggableBot(props: { id: string; className?: string; children: ReactNode }) {
   const { setNodeRef, attributes, listeners } = useDraggable({ id: props.id });
   return (
-    <li ref={setNodeRef} {...attributes} tabIndex={-1} role={undefined} {...listeners}>
+    <li
+      ref={setNodeRef}
+      className={props.className}
+      {...attributes}
+      tabIndex={-1}
+      role={undefined}
+      {...listeners}
+    >
       {props.children}
     </li>
   );
@@ -288,13 +296,13 @@ export function NukoBotRoster(props: {
   render: NukoRosterRender;
   /** Rows after the list (standby copies, New Bot). */
   footer: ReactNode;
-  /** A still tile ahead of the pinned Bots that never takes part in pin reordering. */
-  pinnedLead?: ReactNode;
+  /** The Bots ahead of the pinned ones, which never take part in pin reordering. */
+  leading?: ReadonlyArray<Bot>;
   teams?: Teams | undefined;
   speaking?: ReadonlySet<string>;
 }) {
   const gt = useGT();
-  const { roster, whole = roster, canEdit, teams, speaking = NOBODY } = props;
+  const { roster, whole = roster, canEdit, leading = [], teams, speaking = NOBODY } = props;
   const tiles = teams === undefined;
   const asking = (entries: ReadonlyArray<Entry>) =>
     entries.filter((entry) => speaking.has(entry.key));
@@ -319,8 +327,10 @@ export function NukoBotRoster(props: {
   for (const [container, entries] of containers) {
     for (const entry of entries) containerOf.set(entry.key, container);
   }
+  const ahead = leading.map((bot) => ({ bot, key: botKeyOf(bot), depth: 0 }));
+  for (const { key } of ahead) containerOf.delete(key);
   const entryOf = (key: string) =>
-    [...containers.values(), whole.hidden].flat().find((entry) => entry.key === key);
+    [...containers.values(), whole.hidden, ahead].flat().find((entry) => entry.key === key);
   const teamEntries: ReadonlyArray<NukoTeamEntry<Bot>> =
     teams === undefined
       ? []
@@ -740,16 +750,18 @@ export function NukoBotRoster(props: {
         onDragOver={onDragOver}
         onDragEnd={onDragEnd}
       >
-        {roster.pinned.length > 0 ||
-        props.pinnedLead !== undefined ||
-        (activeKey !== null && !contextDrag) ? (
+        {roster.pinned.length > 0 || leading.length > 0 || (activeKey !== null && !contextDrag) ? (
           <DropList
             container={PINNED}
             tile={tiles}
             label={gt`Pinned Bots`}
             highlight={crossDrop(PINNED)}
           >
-            {props.pinnedLead}
+            {ahead.map((entry) => (
+              <DraggableBot key={entry.key} id={entry.key} className="w-full">
+                {props.render.bot(entry, false)}
+              </DraggableBot>
+            ))}
             {roster.pinned.length > 0 ? (
               teams === undefined ? (
                 list(PINNED, roster.pinned, tiles)
@@ -761,7 +773,7 @@ export function NukoBotRoster(props: {
                 className={cn(
                   "w-full rounded-lg border border-dashed border-sidebar-border px-2 py-3 text-center text-2xs text-sidebar-muted-foreground",
                   !tiles &&
-                    props.pinnedLead !== undefined &&
+                    leading.length > 0 &&
                     "absolute inset-0 z-1 flex items-center justify-center bg-popover text-popover-foreground",
                 )}
               >
