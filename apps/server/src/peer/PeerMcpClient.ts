@@ -288,6 +288,7 @@ const make = Effect.gen(function* () {
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
+      // nuko: box wake handled by nukoWithBoxWake below
       const resolved = yield* links.resolve(input.environmentId);
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
