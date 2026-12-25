@@ -1,7 +1,18 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Standalone maintenance tooling.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { commandError, commandLog, git, gitFetch, json, refspec, run } from "./maintenance.ts";
+import {
+  atomicJson,
+  commandError,
+  commandLog,
+  git,
+  gitFetch,
+  json,
+  recordFailure,
+  refspec,
+  run,
+} from "./maintenance.ts";
 import { ancestor } from "./merge.ts";
 
 export const firstAccepted = {
@@ -289,13 +300,17 @@ type Contexts = ReadonlyArray<{
   readonly createdAt?: string;
 }>;
 
-export function checkState(contexts: Contexts, required: string): CheckState {
+function latest(contexts: Contexts, name: string) {
   const runs = contexts
-    .filter((entry) => (entry.name ?? entry.context) === required)
+    .filter((entry) => (entry.name ?? entry.context) === name)
     .toSorted((a, b) =>
       (a.startedAt ?? a.createdAt ?? "").localeCompare(b.startedAt ?? b.createdAt ?? ""),
     );
-  const outcome = runs.at(-1)?.conclusion ?? runs.at(-1)?.state;
+  return runs.at(-1)?.conclusion ?? runs.at(-1)?.state;
+}
+
+export function checkState(contexts: Contexts, required: string): CheckState {
+  const outcome = latest(contexts, required);
   if (outcome === "SUCCESS") return "passed";
   return outcome === undefined || outcome === "PENDING" || outcome === "EXPECTED"
     ? "waiting"
@@ -328,6 +343,54 @@ export function readChecks(repo: string, commits: ReadonlyArray<string>) {
   );
 }
 
+const requiredChecks = (repo: string) =>
+  (
+    JSON.parse(git(repo, "show", "origin/main:.github/nuko-merge.json")) as {
+      requiredStatuses?: unknown;
+    }
+  ).requiredStatuses;
+
+const redConclusions = ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"];
+
+export function reportRedCatchUp(
+  root: string,
+  repo: string,
+  { at, logPath }: { at: string; logPath: string },
+  read = readChecks,
+) {
+  const folder = NodePath.join(root, "catch-up");
+  const published = NodePath.join(folder, "accepted.json");
+  const reported = NodePath.join(folder, "github-result.json");
+  if (!NodeFS.existsSync(published)) return;
+  const { commit, night, upstream } = json<{
+    commit: string;
+    night: string;
+    upstream: { main: string };
+  }>(published);
+  if (NodeFS.existsSync(reported) && json<{ commit: string }>(reported).commit === commit) return;
+  const required = requiredChecks(repo);
+  if (!Array.isArray(required)) return;
+  const [checks = []] = read(repo, [commit]);
+  const states = required.map((name) => checkState(checks, String(name)));
+  if (states.includes("waiting")) return;
+  if (states.includes("failed")) {
+    const names = new Set(checks.flatMap((entry) => entry.name ?? entry.context ?? []));
+    const red = [...names].filter((name) => redConclusions.includes(latest(checks, name) ?? ""));
+    recordFailure(root, "github-checks", {
+      id: NodeCrypto.randomUUID(),
+      night,
+      at,
+      status: "failed",
+      step: null,
+      reason: red.join(", "),
+      logPath,
+      commit,
+      upstream: { main: upstream.main },
+    });
+  }
+  atomicJson(reported, { commit });
+}
+
 export function newestPassed(repo: string, installed: string | undefined, read = readChecks) {
   const list = (...args: Array<string>) =>
     git(repo, "rev-list", ...args, installed ? `${installed}..origin/main` : "origin/main")
@@ -341,11 +404,7 @@ export function newestPassed(repo: string, installed: string | undefined, read =
   let required: unknown;
   let checks: ReadonlyArray<Contexts>;
   try {
-    required = (
-      JSON.parse(git(repo, "show", "origin/main:.github/nuko-merge.json")) as {
-        requiredStatuses?: unknown;
-      }
-    ).requiredStatuses;
+    required = requiredChecks(repo);
     checks = read(repo, commits);
   } catch {
     return { reason: "GitHub's check results could not be read, so this waits for the next run." };

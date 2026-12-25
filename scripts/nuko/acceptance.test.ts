@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { checkState, newestPassed } from "./acceptance.ts";
+import { checkState, newestPassed, reportRedCatchUp } from "./acceptance.ts";
 import { git } from "./maintenance.ts";
 
 const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-newest-passed-"));
@@ -73,5 +73,54 @@ describe("the newest Nuko main whose checks passed", () => {
     const second = { name: "Check", conclusion: "SUCCESS", startedAt: "2026-12-24T21:30:00Z" };
     expect(checkState([second, first], "Check")).toBe("passed");
     expect(checkState([first, { ...second, conclusion: null }], "Check")).toBe("waiting");
+  });
+});
+
+describe("GitHub's result for the published catch-up", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-red-catch-up-"));
+  afterAll(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+  const queue = NodePath.join(root, "maintenance-failures");
+  const publish = (sha: string) => {
+    const upstream = { main: "c".repeat(40) };
+    const record = { commit: sha, night: "2026-12-25", upstream };
+    NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(root, "catch-up", "accepted.json"), JSON.stringify(record));
+  };
+  const reasons = () =>
+    NodeFS.existsSync(queue)
+      ? NodeFS.readdirSync(queue).map(
+          (file) =>
+            (
+              JSON.parse(NodeFS.readFileSync(NodePath.join(queue, file), "utf8")) as {
+                reason: string;
+              }
+            ).reason,
+        )
+      : [];
+  const report = (check: string | null) =>
+    reportRedCatchUp(root, repo, { at: "2026-12-25T06:40:00Z", logPath: "update.log" }, () => [
+      [
+        ...checks(check, "SUCCESS"),
+        { name: "Test Web 2", conclusion: check, startedAt: "2026-12-25T06:30:00Z" },
+        { name: "Rust", conclusion: "SKIPPED", startedAt: "2026-12-25T06:30:00Z" },
+      ],
+    ]);
+
+  it("waits for the result, then names the failed jobs once", () => {
+    report("FAILURE");
+    expect(reasons()).toEqual([]);
+    publish(green);
+    report(null);
+    expect(reasons()).toEqual([]);
+    report("FAILURE");
+    report("FAILURE");
+    expect(reasons()).toEqual(["Check, Test Web 2"]);
+  });
+
+  it("stays silent when the checks passed", () => {
+    publish(running);
+    report("SUCCESS");
+    report("FAILURE");
+    expect(reasons()).toHaveLength(1);
   });
 });
