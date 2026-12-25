@@ -85,6 +85,8 @@ import {
   type OpenWorkTaskResult,
   type OpenWorkTaskState,
   type OpenWorkTaskView,
+  type PullRequestJob,
+  pullRequestOrder,
 } from "./openWorkStore.ts";
 import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
@@ -694,25 +696,27 @@ const make = Effect.gen(function* () {
 
   const grantFromRow = (
     row: OpenWorkRow,
+    job: PullRequestJob | undefined,
     isSettled: (hold: LineageHold) => boolean = () => false,
   ): MergeTaskGrant | null => {
     const stored = parseStoredGrant(row.merge_grant_json);
-    if (stored !== undefined && !(stored.mergeWithheld && holdsOfGrant(stored).every(isSettled))) {
-      return stored.mergeWithheld
-        ? { kind: "withheld", grantedAtMs: stored.grantedAtMs, holds: holdsOfGrant(stored) }
+    if (stored?.mergeWithheld === true && !holdsOfGrant(stored).every(isSettled))
+      return { kind: "withheld", grantedAtMs: stored.grantedAtMs, holds: holdsOfGrant(stored) };
+    const { origin } = pullRequestOrder(row, job);
+    if (origin === OPEN_WORK_BY_OWNER)
+      return stored === undefined || stored.mergeWithheld
+        ? { kind: "owner", allowedBaseBranches: [] }
         : {
             kind: "owner",
             allowedBaseBranches: stored.allowedBaseBranches,
             grantedAtMs: stored.grantedAtMs,
           };
-    }
-    if (row.by_owner === OPEN_WORK_BY_OWNER) return { kind: "owner", allowedBaseBranches: [] };
-    if (row.by_owner === OPEN_WORK_NOT_OWNER) {
+    if (origin === OPEN_WORK_NOT_OWNER) {
       return row.task_body === null
         ? { kind: "unrequested", botStarted: true }
         : { kind: "unrequested" };
     }
-    return null;
+    return row.job_by_owner === null ? null : { kind: "unrequested" };
   };
 
   const openItem = Effect.fn("OpenWork.openItem")(function* (
@@ -831,8 +835,13 @@ const make = Effect.gen(function* () {
       },
       kind,
     );
-    if (!opened) return;
     const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
+    const isSettledAndPruned = row === undefined;
+    const isNextJob = kind === "followUp" && (isSettledAndPruned || row.job_by_owner !== null);
+    const nextJobBy = isSettledAndPruned ? byOwner : jobOrigin(row);
+    if (isNextJob && input.environmentId === HOME && nextJobBy !== OPEN_WORK_BY_OWNER)
+      yield* activeConstitutionStore().endTaskApproval(input.threadId, input.botThreadId);
+    if (!opened) return;
     if (row !== undefined) yield* reconcileLocal(row);
     yield* changed([input.botThreadId]);
   });
@@ -1683,7 +1692,9 @@ const make = Effect.gen(function* () {
     "OpenWork.resolveMergeGrant",
   )(
     function* (input) {
-      const grantOf = (row: OpenWorkRow) => grantFromRow(row, input.isSettled);
+      const grantOf = (row: OpenWorkRow) => grantFromRow(row, undefined, input.isSettled);
+      const boundGrantOf = (row: OpenWorkRow & PullRequestJob) =>
+        grantFromRow(row, row, input.isSettled);
       const normalizedEnv =
         input.environmentId === undefined
           ? undefined
@@ -1741,7 +1752,7 @@ const make = Effect.gen(function* () {
             ),
           ];
           const grants = currentRows
-            .map(grantOf)
+            .map(boundGrantOf)
             .filter((grant): grant is MergeTaskGrant => grant !== null);
           const withheldGrants = grants.filter(
             (grant): grant is Extract<MergeTaskGrant, { readonly kind: "withheld" }> =>
@@ -1761,7 +1772,7 @@ const make = Effect.gen(function* () {
           }
           const ownOwner = currentRows
             .filter((row) => row.bot_thread_id === input.botThreadId)
-            .map(grantOf)
+            .map(boundGrantOf)
             .filter(
               (grant): grant is Extract<MergeTaskGrant, { readonly kind: "owner" }> =>
                 grant !== null && grant.kind === "owner",
@@ -1923,19 +1934,24 @@ const make = Effect.gen(function* () {
       const messages = chats.flat().toSorted((left, right) => left.sentAtMs - right.sentAtMs);
       const startOf = (job: (typeof jobs)[number]) =>
         cameFrom(job.came_from_json)?.startedAtMs ?? ms(job.started_at);
+      const isBound = (job: (typeof jobs)[number]) => job.url !== null && urls.has(job.url);
+      const boundIds = new Set(ours.filter(isBound).map(({ id }) => id));
       const orderedJobs = ours
-        .filter((job) => job.by_owner === OPEN_WORK_BY_OWNER)
-        .toSorted((left, right) => startOf(left) - startOf(right));
-      const orderedInTurn = (job: (typeof jobs)[number]) => {
+        .filter((job) => isBound(job) || !boundIds.has(job.id))
+        .map((job) => ({ job, order: pullRequestOrder(job, isBound(job) ? job : undefined) }))
+        .filter(({ order }) => order.origin === OPEN_WORK_BY_OWNER)
+        .toSorted((left, right) => startOf(left.job) - startOf(right.job));
+      const orderedInTurn = ({ job, order }: (typeof orderedJobs)[number]) => {
         const inChat = messages.filter(({ threadId }) => threadId === job.bot_thread_id);
-        const first =
-          inChat.find(({ turnRunIds }) => turnRunIds.some((id) => id === job.ordered_run_id)) ??
-          inChat.find(({ sentAtMs }) => sentAtMs <= startOf(job));
-        return first === undefined
-          ? []
-          : inChat.filter(({ turnRunIds }) =>
-              turnRunIds.some((id) => first.turnRunIds.includes(id)),
-            );
+        const named = inChat.filter(({ turnRunIds }) =>
+          turnRunIds.some((id) => order.runIds.includes(id)),
+        );
+        const found =
+          named.length > 0 || !order.isFirstJob
+            ? named
+            : inChat.filter(({ sentAtMs }) => sentAtMs <= startOf(job)).slice(0, 1);
+        const turn = new Set(found.flatMap(({ turnRunIds }) => turnRunIds));
+        return inChat.filter(({ turnRunIds }) => turnRunIds.some((id) => turn.has(id)));
       };
       return {
         messages,

@@ -1,3 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- One test reads the server's own source files.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import { EventId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -15,6 +19,7 @@ import {
   makeOpenWorkStore,
   OPEN_WORK_BY_OWNER,
   OPEN_WORK_NOT_OWNER,
+  pullRequestOrder,
   OPEN_WORK_ORIGIN_UNKNOWN,
   type OpenWorkOrigin,
 } from "./openWorkStore.ts";
@@ -342,12 +347,18 @@ it.effect.each(["the owner", "nobody"] as const)(
           ? [OPEN_WORK_BY_OWNER, approval, 1]
           : [OPEN_WORK_NOT_OWNER, null, 1];
       assert.deepStrictEqual(yield* boundTo(1), [first]);
-      assert.deepStrictEqual(yield* boundTo(2), []);
+      const orderedBy = (number: number) =>
+        store
+          .byBotAndPullRequestUrl("bot", pullRequest(number).url)
+          .pipe(Effect.map((rows) => rows.map((row) => pullRequestOrder(row, row).origin)));
+      assert.deepStrictEqual(yield* orderedBy(2), [OPEN_WORK_NOT_OWNER]);
 
       yield* store.open({ ...launch("run-3", 5), byOwner: OPEN_WORK_BY_OWNER }, "followUp");
       assert.deepStrictEqual(yield* boundTo(1), [first]);
       yield* creates(sql, "run-3", 1, 2, 3);
-      assert.deepStrictEqual([yield* boundTo(2), yield* boundTo(3)], [[], []]);
+      assert.deepStrictEqual(yield* orderedBy(1), [first[0]]);
+      assert.deepStrictEqual(yield* orderedBy(2), [OPEN_WORK_NOT_OWNER]);
+      assert.deepStrictEqual(yield* orderedBy(3), [OPEN_WORK_BY_OWNER]);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -938,3 +949,19 @@ it.effect(
       assert.strictEqual((yield* store.getTask("dep-a", T0 + 6_000))!.state, "failed");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it("leaves by_owner to openWorkStore.ts, because it says nothing about a worker's later jobs", () => {
+  const currentJob = "COALESCE(job_by_owner, by_owner)";
+  const source = NodePath.resolve(import.meta.dirname, "../..");
+  const readers = NodeFS.readdirSync(source, { recursive: true, encoding: "utf8" })
+    .filter((file) => /(?<!\.(?:test|testkit))\.ts$/u.test(file))
+    .filter((file) => {
+      const text = NodeFS.readFileSync(NodePath.join(source, file), "utf8");
+      return /(?<!\w)by_owner\b/u.test(text.replaceAll(currentJob, ""));
+    });
+  assert.deepStrictEqual(
+    readers,
+    [NodePath.join("nuko", "openWork", "openWorkStore.ts")],
+    `Read jobOrigin, pullRequestOrder or ${currentJob} instead.`,
+  );
+});

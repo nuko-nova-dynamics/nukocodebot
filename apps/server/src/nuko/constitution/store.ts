@@ -157,6 +157,10 @@ export interface ConstitutionStore {
     originBotThreadId: ThreadId,
     incomingGrant: LineageTaskGrant,
   ) => Effect.Effect<SignedLineageBundle | null, SqlError.SqlError>;
+  readonly endTaskApproval: (
+    threadId: ThreadId,
+    originBotThreadId: ThreadId,
+  ) => Effect.Effect<void, SqlError.SqlError>;
   /** Claims a peer bundle signature for one worker, durably, so a replay cannot reuse it. */
   readonly claimPeerBundleSignature: (
     signature: string,
@@ -917,6 +921,17 @@ function makeInternalConstitutionStore(
     return getVerifiedThreadBundle(threadId);
   }, bundleLock.withPermits(1));
 
+  const endTaskApproval: ConstitutionStore["endTaskApproval"] = Effect.fn(
+    "NukoConstitution.endTaskApproval",
+  )(function* (threadId, originBotThreadId) {
+    const current = verifiedPayload(threadId);
+    const stored = bundles.get(threadId);
+    if (stored === undefined || current?.parentThreadId !== originBotThreadId) return;
+    const { taskGrant, ...kept } = current;
+    if (taskGrant === undefined || taskGrant.mergeWithheld) return;
+    yield* saveBundles([[threadId, { ...stored, bundle: signLineageBundle(kept, key) }]]);
+  }, bundleLock.withPermits(1));
+
   const reconcileLocalTaskGrant: ConstitutionStore["reconcileLocalTaskGrant"] = Effect.fn(
     "NukoConstitution.reconcileLocalTaskGrant",
   )(function* (threadId, originBotThreadId, incomingGrant) {
@@ -1094,6 +1109,7 @@ function makeInternalConstitutionStore(
             Effect.catchCause(() => Effect.undefined),
           ),
     reconcileLocalTaskGrant,
+    endTaskApproval,
     claimPeerBundleSignature,
     getVerifiedThreadBundle,
     deleteThreadBundle,

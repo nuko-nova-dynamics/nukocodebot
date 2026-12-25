@@ -1,4 +1,5 @@
 import type { OrchestrationV2ConversationMessage, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -96,7 +97,9 @@ export const orderBehindMessages = Effect.fn("NukoConstitution.orderBehindMessag
     for (const worker of workers) {
       const rows = yield* sql<{ readonly merge_grant_json: string | null }>`
         SELECT merge_grant_json FROM nuko_open_work
-        WHERE bot_thread_id = ${botThreadId} AND thread_id = ${worker} AND by_owner = 1
+        WHERE bot_thread_id = ${botThreadId} AND thread_id = ${worker}
+          AND COALESCE(job_by_owner, by_owner) = 1
+          AND (job_by_owner IS NULL OR origin_since <= ${DateTime.formatIso(message.createdAt)})
       `;
       const grant = grantIn(rows[0]?.merge_grant_json);
       if (rows.length !== 1 || grant === undefined) return undefined;
