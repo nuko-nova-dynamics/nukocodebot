@@ -355,8 +355,9 @@ describe("Nuko peer route cache, retry rules, and shared down-peer probes", () =
 
           assert.isTrue(nukoIsIdempotentPeerRead("t3_pending_request", { action: "read" }));
           assert.isFalse(nukoIsIdempotentPeerRead("t3_pending_request", { action: "respond" }));
-          assert.isTrue(nukoIsIdempotentPeerRead("nuko_shared_ask", { action: "find" }));
-          assert.isFalse(nukoIsIdempotentPeerRead("nuko_shared_ask", { action: "offer" }));
+          assert.isTrue(nukoIsIdempotentPeerRead("t3_bot_linked_shared_ask", { action: "read" }));
+          assert.isFalse(nukoIsIdempotentPeerRead("t3_bot_linked_shared_ask", { action: "find" }));
+          assert.isFalse(nukoIsIdempotentPeerRead("t3_bot_linked_shared_ask", { action: "offer" }));
           assert.isFalse(nukoIsIdempotentPeerRead("nuko_bot_relay", {}));
         }),
       ),
@@ -787,5 +788,180 @@ describe("Nuko peer route cache, retry rules, and shared down-peer probes", () =
           assert.isAtMost(reofferedAt - restartAt, 5_000);
         }),
       ).pipe(Effect.ensuring(Effect.sync(() => clearNukoPeerWaiting("askSource")))),
+  );
+
+  it.effect(
+    "drops stale acks on single-card offerSubject after peer reset, on findSubject unreachable, and on peer rename",
+    () =>
+      Effect.gen(function* () {
+        const homeEnv = EnvironmentId.make("env-home");
+        const peerA = EnvironmentId.make("env-s236-a");
+        const botId = ThreadId.make("bot-1");
+        let listCalls = 0;
+        let offerCalls = 0;
+        let peerLabel = "PeerA";
+        let peerStatus: "reachable" | "unreachable" = "reachable";
+        const scope = { environmentId: homeEnv } as McpInvocationScope;
+        const port = makeNukoAskSourcePort({
+          environmentId: homeEnv,
+          threads: {
+            getThreadShell: () => Effect.succeed(null),
+            getThreadRecords: () => Effect.die("unused"),
+            dispatch: () => Effect.die("unused"),
+          },
+          forwarding: {
+            call: (() => {
+              offerCalls += 1;
+              return Effect.succeed({});
+            }) as never,
+            readThread: () => Effect.die("unused"),
+            links: () =>
+              Effect.sync(() => {
+                listCalls += 1;
+                return { links: [makeLinkSummary(peerA, peerLabel, peerStatus)] } as never;
+              }),
+          },
+          scopeFor: () => Effect.succeed(scope),
+          linkNames: () => Effect.sync(() => [{ environmentId: peerA, label: peerLabel }]),
+          linkGeneration: () => Effect.succeedSome("gen-s236"),
+        });
+
+        const offer1 = makeSubjectOffer(botId, { questionId: "q-1" });
+        const offer2 = makeSubjectOffer(botId, { questionId: "q-2" });
+        yield* port.offerSubjects!([offer1]);
+        assert.strictEqual(listCalls, 1);
+        assert.strictEqual(offerCalls, 1);
+
+        noteNukoPeerReset(peerA);
+        yield* port.offerSubject!(botId, offer2.subjectKey, offer2.card);
+        assert.strictEqual(listCalls, 2);
+        assert.strictEqual(offerCalls, 2);
+
+        yield* port.offerSubjects!([offer1, offer2]);
+        assert.strictEqual(listCalls, 3);
+        assert.strictEqual(offerCalls, 3);
+
+        peerStatus = "unreachable";
+        yield* port.findSubject!(botId, offer1.subjectKey);
+        peerStatus = "reachable";
+        yield* port.offerSubjects!([offer1]);
+        assert.strictEqual(listCalls, 5);
+        assert.strictEqual(offerCalls, 4);
+
+        peerLabel = "PeerA-Renamed";
+        yield* port.offerSubjects!([offer1]);
+        assert.strictEqual(listCalls, 6);
+      }).pipe(Effect.ensuring(Effect.sync(() => clearNukoPeerWaiting("askSource")))),
+  );
+
+  it.effect("cleans up cached route and session when a fresh retry fails or on HTTP 403/429", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env-s4-cleanup");
+        let resolveCount = 0;
+        let initCount = 0;
+        let statusToReturn = 200;
+
+        const http = HttpClient.make((request) =>
+          Effect.suspend(() => {
+            const body =
+              request.body._tag === "Uint8Array"
+                ? (JSON.parse(new TextDecoder().decode(request.body.body)) as {
+                    readonly method: string;
+                  })
+                : { method: "" };
+            if (body.method === "initialize") {
+              initCount += 1;
+              return Effect.succeed(
+                jsonResponse(request, 200, "{}", { "mcp-session-id": `sess-${initCount}` }),
+              );
+            }
+            if (body.method === "notifications/initialized") {
+              return Effect.succeed(jsonResponse(request, 200, "{}"));
+            }
+            return Effect.succeed(
+              jsonResponse(request, statusToReturn, statusToReturn === 200 ? okToolBody : "{}"),
+            );
+          }),
+        );
+
+        const linksLayer = peerLinksLayer(
+          () => Effect.succeedSome("gen-s4"),
+          () =>
+            Effect.sync(() => {
+              resolveCount += 1;
+              return resolvedFor(envId, "https://s4.example", "tok-s4", "gen-s4");
+            }),
+        );
+
+        const context = yield* Layer.build(
+          PeerMcpClient.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(Layer.succeed(HttpClient.HttpClient, http), layerHere, linksLayer),
+            ),
+          ),
+        );
+        const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+        const limits = {
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+        };
+
+        yield* client.call({
+          environmentId: envId,
+          tool: "t3_thread_read",
+          arguments: { threadId: "t-1" },
+          limits,
+          success: ResultSchema,
+        });
+        assert.strictEqual(resolveCount, 1);
+        assert.strictEqual(initCount, 1);
+
+        statusToReturn = 502;
+        yield* Effect.flip(
+          client.call({
+            environmentId: envId,
+            tool: "t3_thread_read",
+            arguments: { threadId: "t-1" },
+            limits,
+            success: ResultSchema,
+          }),
+        );
+        assert.strictEqual(resolveCount, 2);
+        assert.strictEqual(initCount, 2);
+
+        statusToReturn = 200;
+        yield* client.call({
+          environmentId: envId,
+          tool: "t3_thread_read",
+          arguments: { threadId: "t-1" },
+          limits,
+          success: ResultSchema,
+        });
+        assert.strictEqual(resolveCount, 3);
+        assert.strictEqual(initCount, 3);
+
+        statusToReturn = 429;
+        yield* Effect.flip(
+          client.call({
+            environmentId: envId,
+            tool: "t3_thread_send",
+            arguments: { threadId: "t-1", message: "hi" },
+            limits,
+            success: ResultSchema,
+          }),
+        );
+        statusToReturn = 200;
+        yield* client.call({
+          environmentId: envId,
+          tool: "t3_thread_read",
+          arguments: { threadId: "t-1" },
+          limits,
+          success: ResultSchema,
+        });
+        assert.strictEqual(resolveCount, 4);
+        assert.strictEqual(initCount, 4);
+      }),
+    ),
   );
 });

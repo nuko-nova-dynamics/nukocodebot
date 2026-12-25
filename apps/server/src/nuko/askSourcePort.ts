@@ -328,6 +328,13 @@ export const makeNukoAskSourcePort = (deps: {
     if (scope === undefined || forwarding.links === undefined) return none;
     const listed = yield* forwarding.links(scope).pipe(Effect.option);
     if (listed._tag === "None") return none;
+    for (const link of listed.value.links) {
+      if (link.status !== "reachable") {
+        noteNukoPeerReset(link.environmentId);
+        dropPeerAcks(link.environmentId);
+        lastListedAt = -Infinity;
+      }
+    }
     const links = listed.value.links.filter(
       (link) =>
         link.status === "reachable" && (only === undefined || only.includes(link.environmentId)),
@@ -395,7 +402,9 @@ export const makeNukoAskSourcePort = (deps: {
     for (const peerId of peerIds) {
       const seq = getNukoPeerResetSeq(peerId);
       const prevSeq = lastAckedResetSeq.get(peerId);
-      if (prevSeq !== undefined && prevSeq !== seq) {
+      if (prevSeq === undefined) {
+        lastAckedResetSeq.set(peerId, seq);
+      } else if (prevSeq !== seq) {
         dropPeerAcks(peerId);
         lastAckedResetSeq.set(peerId, seq);
         invalidated = true;
@@ -447,8 +456,9 @@ export const makeNukoAskSourcePort = (deps: {
     for (const link of listed.value.links) {
       if (link.status !== "reachable") {
         noteNukoPeerReset(link.environmentId);
+        dropPeerAcks(link.environmentId);
+        lastAckedResetSeq.set(link.environmentId, getNukoPeerResetSeq(link.environmentId));
       }
-      lastAckedResetSeq.set(link.environmentId, getNukoPeerResetSeq(link.environmentId));
     }
     for (const [questionId, peerAcks] of offeredAcks) {
       for (const peerId of peerAcks.keys()) {
@@ -560,9 +570,11 @@ export const makeNukoAskSourcePort = (deps: {
         if (currentNames.length !== lastListedLinks.length) {
           peerSetMatches = false;
         } else {
-          const knownIds = new Set(lastListedLinks.map((link) => link.environmentId));
+          const knownLabels = new Map(
+            lastListedLinks.map((link) => [link.environmentId, link.label] as const),
+          );
           for (const entry of currentNames) {
-            if (!knownIds.has(entry.environmentId)) {
+            if (knownLabels.get(entry.environmentId) !== entry.label) {
               peerSetMatches = false;
               break;
             }

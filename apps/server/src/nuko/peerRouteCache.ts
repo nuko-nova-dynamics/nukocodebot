@@ -70,7 +70,7 @@ const IDEMPOTENT_READ_TOOLS = new Set<string>([
 export const nukoIsIdempotentPeerRead = (tool: string, args: Record<string, unknown>): boolean => {
   if (IDEMPOTENT_READ_TOOLS.has(tool)) return true;
   if (tool === "t3_pending_request") return args.action === "read";
-  if (tool === "nuko_shared_ask") return args.action === "find" || args.action === "read";
+  if (tool === "t3_bot_linked_shared_ask") return args.action === "read";
   return false;
 };
 

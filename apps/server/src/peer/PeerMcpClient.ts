@@ -468,30 +468,37 @@ const make = Effect.gen(function* () {
           ),
         );
       }); // nuko:
+      const runAttemptWithCleanup = (resolved: PeerLinks.ResolvedPeerLink) =>
+        runWithResolved(resolved).pipe(
+          Effect.tapError((error) => {
+            routeCache.invalidate(input.environmentId);
+            if (
+              error._tag === "PeerUnauthorizedError" ||
+              error._tag === "PeerSessionNotStarted" ||
+              error._tag === "PeerGatewayError" ||
+              error._tag === "HttpClientError"
+            ) {
+              noteNukoPeerReset(input.environmentId);
+            }
+            return Ref.update(sessions, (current) => {
+              if (!current.has(`${input.environmentId} ${resolved.url}`)) return current;
+              const next = new Map(current);
+              next.delete(`${input.environmentId} ${resolved.url}`);
+              return next;
+            });
+          }),
+        ); // nuko:
       const { resolved, fromCache } = yield* routeCache.resolve(links, input.environmentId); // nuko:
-      return yield* runWithResolved(resolved).pipe(
+      return yield* runAttemptWithCleanup(resolved).pipe(
         Effect.catch((error) => {
-          routeCache.invalidate(input.environmentId);
-          const clearSession =
-            error._tag === "PeerUnauthorizedError" ||
-            error._tag === "PeerSessionNotStarted" ||
-            error._tag === "PeerGatewayError" ||
-            error._tag === "HttpClientError"
-              ? Ref.update(sessions, (current) => {
-                  const next = new Map(current);
-                  next.delete(`${input.environmentId} ${resolved.url}`);
-                  return next;
-                })
-              : Effect.void;
           const retryFresh =
             fromCache &&
             (error._tag === "PeerUnauthorizedError" ||
               nukoIsIdempotentPeerRead(input.tool, input.arguments));
-          if (!retryFresh) return clearSession.pipe(Effect.andThen(Effect.fail(error)));
-          return clearSession.pipe(
-            Effect.andThen(routeCache.resolve(links, input.environmentId, { bypassCache: true })),
-            Effect.flatMap(({ resolved: fresh }) => runWithResolved(fresh)),
-          );
+          if (!retryFresh) return Effect.fail(error);
+          return routeCache
+            .resolve(links, input.environmentId, { bypassCache: true })
+            .pipe(Effect.flatMap(({ resolved: fresh }) => runAttemptWithCleanup(fresh)));
         }),
       ); // nuko:
     },

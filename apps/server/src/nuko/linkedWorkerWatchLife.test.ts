@@ -456,3 +456,24 @@ it.effect(
     }).pipe(Effect.provide(w.machine), Effect.scoped);
   },
 );
+
+it.effect(
+  "delivers a waiting worker result within 5 s when a peer returns after 10 minutes offline",
+  () => {
+    const w = world();
+    return Effect.gen(function* () {
+      yield* w.start;
+      yield* w.server(
+        Effect.gen(function* () {
+          yield* w.launched;
+          w.peer.wire = "asleep";
+          yield* TestClock.adjust("10 minutes");
+          w.peer.runs = ["completed"];
+          w.peer.wire = "up";
+          yield* TestClock.adjust("5 seconds");
+          expect(w.heard()).toEqual([ENDED]);
+        }),
+      );
+    }).pipe(Effect.provide(w.machine), Effect.scoped);
+  },
+);

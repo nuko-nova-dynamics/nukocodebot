@@ -1082,13 +1082,22 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                                     ? undefined
                                     : { since: watch.unreachableSince, delay: 2500 }),
                               );
+                              const delay =
+                                failure.code !== "invalid_request" &&
+                                failure.code !== "capability_denied"
+                                  ? Math.min(next.delay, 5_000)
+                                  : next.delay;
                               if (watch.unreachableSince === undefined) {
                                 yield* bots.changeLinkedWatch(botThreadId, watch, (current) => ({
                                   ...current,
                                   unreachableSince: next.since,
                                 }));
                               }
-                              retries.set(retryKey, { ...next, next: now + next.delay });
+                              retries.set(retryKey, {
+                                since: next.since,
+                                delay,
+                                next: now + delay,
+                              });
                               return;
                             }
                             // The Bot has this worker's end already.
