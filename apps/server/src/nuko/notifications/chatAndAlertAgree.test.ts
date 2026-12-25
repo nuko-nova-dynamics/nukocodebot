@@ -42,6 +42,8 @@ type Step =
   | "cut"
   | "peer"
   | "group"
+  | "saved"
+  | "final saved"
   | "repeat"
   | "plain repeat"
   | "respaced"
@@ -189,6 +191,10 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
         return input(ordinal, { ...byBot, nukoBotGroup: GROUP });
       case "cut":
         return { ...text(ordinal, `cut text ${ordinal}`), status: "interrupted" as const };
+      case "saved":
+        return text(ordinal, "FLUSHED");
+      case "final saved":
+        return text(ordinal, "FLUSHED", "final_answer");
       case "plain repeat":
         return text(ordinal, lastSent);
       case "tool":
@@ -340,6 +346,14 @@ const EXPECTED: ReadonlyArray<readonly [Start, ReadonlyArray<Step>, ReadonlyArra
   ["final only", ["comment", "peer", "plain", "owner"], []],
   ["final only", ["peer", "final", "cut", "owner"], [3]],
   ["private", ["comment", "tool", "plain"], []],
+  ["result joined", ["saved"], []],
+  ["result joined", ["comment", "note", "saved"], []],
+  ["result joined", ["comment", "note", "final saved"], []],
+  ["result joined", ["comment", "plain", "saved"], [3]],
+  ["result joined", ["final", "note", "final saved"], [2]],
+  ["final only", ["comment", "note", "saved"], []],
+  ["private", ["comment", "note", "owner", "plain", "saved"], [5]],
+  ["private", ["owner", "final", "note", "final saved"], [3]],
   ["private", ["comment", "tool", "plain", "owner"], []],
 ];
 

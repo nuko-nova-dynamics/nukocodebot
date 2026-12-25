@@ -4,6 +4,7 @@ import {
   isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
+  isBotTextWithoutContent,
   type NukoBotGroupMember,
   type NukoBotGroupMeta,
   nukoBotGroupKey,
@@ -328,7 +329,8 @@ export function nukoProgressLine(
 ): string | undefined {
   const latest = entries.findLast(
     (entry) =>
-      (entry.kind === "user" || (entry.kind === "assistant" && entry.text.trim() !== "")) &&
+      (entry.kind === "user" ||
+        (entry.kind === "assistant" && !isBotTextWithoutContent(entry.text))) &&
       entry.runId === runId,
   );
   if (latest?.kind !== "assistant") return undefined;
@@ -696,7 +698,7 @@ export function nukoExtractPeerChat(
     } else if (entry.kind === "work") {
       noteWork(entry.runId, entry.bookkeeping);
     } else if (entry.kind === "assistant") {
-      if (entry.text.trim() === "" || entry.runId === null) continue;
+      if (isBotTextWithoutContent(entry.text) || entry.runId === null) continue;
       const runId = entry.runId;
       const owner = getOwner(runId);
       const eligible = isEligibleAnswer(entry);

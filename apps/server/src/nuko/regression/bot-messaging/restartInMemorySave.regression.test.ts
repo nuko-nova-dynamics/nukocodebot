@@ -1,18 +1,14 @@
 import { botChatRunIds, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
-import * as Clock from "effect/Clock";
-import * as Effect from "effect/Effect";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
-import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import { nukoCompactionCommand } from "../../botCompaction.ts";
 import {
   answers,
   assertOwnerSees,
   createsBots,
   ownerJoins,
   ownerStarts,
+  savesMemoryOf,
   usageLimitSweep,
 } from "./ownerChat.testkit.ts";
 
@@ -27,26 +23,7 @@ const savesMemory = [
   ...createsBots(bot),
   ...ownerStarts(bot, "When does the garden open?"),
   ...answers(bot, EARLIER),
-  Story.perform(
-    "the server saves the Bot's memory before a compaction",
-    Effect.gen(function* () {
-      const { thread, runs, messages } =
-        yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(bot);
-      const latest = runs.at(-1)!;
-      const nowMs = yield* Clock.currentTimeMillis;
-      const { kind, command } = nukoCompactionCommand({
-        thread,
-        runId: latest.id,
-        latestUserMessage: messages.find(({ id }) => id === latest.userMessageId),
-        windowEndMs: nowMs + 115_000,
-        nowMs,
-        alreadyFlushed: false,
-      });
-      assert.strictEqual(kind, "flush");
-      yield* (yield* ThreadManagementService.ThreadManagementService).dispatch(command);
-    }),
-  ),
-  ...Story.turnStarts(bot, /Pre-compaction memory flush/),
+  ...savesMemoryOf(bot),
 ];
 const restarts = [
   Story.reconcile("startup", { abortInFlightCalls: true }),

@@ -4,6 +4,7 @@ import {
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
+  isBotTextWithoutContent,
   nukoBotMessagePlainText,
   nukoBotMessagePreview,
   type OrchestrationV2ConversationMessage,
@@ -290,7 +291,7 @@ function nukoRunHumanRepliesFromTurnItems(
       item.textOmitted === true
         ? (options.messageTextById?.get(item.messageId) ?? item.text)
         : item.text;
-    if (text.trim() === "") continue;
+    if (isBotTextWithoutContent(text)) continue;
     closingText = undefined;
     if (!isFinishedText(item)) peerAnswer = undefined;
     if (!isFinishedText(item) || sentSinceHeWrote.has(text.trim())) continue;
@@ -539,7 +540,7 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
     messageRoles: ["assistant"],
   });
   return messages
-    .filter((message) => message.text.trim() !== "")
+    .filter((message) => !isBotTextWithoutContent(message.text))
     .map((message) => ({
       id: message.id,
       text: message.text,
