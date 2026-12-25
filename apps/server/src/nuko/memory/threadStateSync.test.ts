@@ -1964,7 +1964,7 @@ describe("event-driven thread state sync", () => {
     });
 
   it.effect(
-    "recovers offline completions on startup catch-up then performs zero scans, RPCs, or peer reads over an idle hour",
+    "recovers offline completions on startup catch-up then runs only slow 15m local safety checks with zero RPCs or peer reads over an idle hour",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -2045,7 +2045,7 @@ describe("event-driven thread state sync", () => {
         expect(linkedReadCalls).toBe(0);
 
         yield* TestClock.adjust("60 minutes");
-        expect(rosterScans).toBe(1);
+        expect(rosterScans).toBe(5);
         expect(peerNameReads).toBe(0);
         expect(linkedListCalls).toBe(0);
         expect(linkedReadCalls).toBe(0);
@@ -2159,7 +2159,7 @@ describe("event-driven thread state sync", () => {
         expect(saved[1]?.text).toContain("billing.example.org was deployed");
 
         yield* TestClock.adjust("30 minutes");
-        expect(rosterScans).toBe(3);
+        expect(rosterScans).toBe(5);
       }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
   );
 
@@ -2781,7 +2781,7 @@ describe("event-driven thread state sync", () => {
 
               const callsAfterStartup = rosterCalls;
               yield* TestClock.adjust("30 minutes");
-              expect(rosterCalls).toBe(callsAfterStartup);
+              expect(rosterCalls).toBe(callsAfterStartup + 2);
               expect(peerReads).toBe(0);
             }),
           );
@@ -2956,6 +2956,171 @@ describe("event-driven thread state sync", () => {
             }),
           );
         }).pipe(Effect.ensuring(Effect.sync(() => managedBoxes.delete(boxEnvId))));
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "recovers dropped lifecycle events within the 15m local safety net and recovers crash-between-write-and-wake on restart",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* TestClock.setTime(Date.parse("2026-12-08T02:00:00.000Z"));
+
+        const localProjectId = ProjectId.make("proj-local-safety");
+        const localBotConfig: ThreadBotConfig = {
+          enabled: true,
+          muteChildren: false,
+          projects: [{ environmentId: homeEnvId, projectId: localProjectId }],
+        };
+        const threadDropped = ThreadId.make("local-dropped-event");
+        const threadCrash = ThreadId.make("local-crash-window");
+        yield* insertLocalThread(
+          sql,
+          threadDropped,
+          localProjectId,
+          "Dropped event deploy",
+          "2026-12-08T02:00:00.000Z",
+        );
+        yield* insertLocalThread(
+          sql,
+          threadCrash,
+          localProjectId,
+          "Crash window deploy",
+          "2026-12-08T02:00:00.000Z",
+        );
+
+        const saved: Array<SyncRememberInput> = [];
+        const makeDeps = () => ({
+          sql,
+          projections: makeLocalBotProjections(churchBotId, localBotConfig),
+          environmentId: Effect.succeed(homeEnvId),
+          remember: (input: SyncRememberInput) =>
+            Effect.sync(() => {
+              saved.push(input);
+              return true;
+            }),
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+            yield* startThreadStateSyncLoop(makeDeps(), makeThreadStateSyncState(), {
+              domainEvents: Stream.fromQueue(events),
+            });
+
+            yield* TestClock.adjust("50 millis");
+            expect(saved).toHaveLength(0);
+
+            yield* insertLocalCompletedRun(
+              sql,
+              threadDropped,
+              "run-dropped-1",
+              1,
+              "2026-12-08T02:01:00.000Z",
+              "Database read replica on replica.example.org is live.",
+            );
+
+            yield* TestClock.adjust("10 minutes");
+            expect(saved).toHaveLength(0);
+
+            yield* TestClock.adjust("5 minutes");
+            expect(saved).toHaveLength(1);
+            expect(saved[0]?.text).toContain("replica.example.org is live");
+
+            yield* insertLocalCompletedRun(
+              sql,
+              threadCrash,
+              "run-crash-1",
+              1,
+              "2026-12-08T02:16:00.000Z",
+              "Payment webhook worker on webhook.example.org was deployed.",
+            );
+          }),
+        );
+
+        expect(saved).toHaveLength(1);
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const eventsAfterRestart = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+            yield* startThreadStateSyncLoop(makeDeps(), makeThreadStateSyncState(), {
+              domainEvents: Stream.fromQueue(eventsAfterRestart),
+            });
+
+            yield* TestClock.adjust("50 millis");
+            expect(saved).toHaveLength(2);
+            expect(saved[1]?.text).toContain("webhook.example.org was deployed");
+          }),
+        );
+
+        const threadSlow = ThreadId.make("local-slow-save");
+        const threadMidPass = ThreadId.make("local-midpass-dropped");
+        yield* insertLocalThread(
+          sql,
+          threadSlow,
+          localProjectId,
+          "Slow save deploy",
+          "2026-12-08T02:20:00.000Z",
+        );
+        yield* insertLocalThread(
+          sql,
+          threadMidPass,
+          localProjectId,
+          "Mid-pass dropped deploy",
+          "2026-12-08T02:20:00.000Z",
+        );
+        yield* insertLocalCompletedRun(
+          sql,
+          threadSlow,
+          "run-slow-1",
+          1,
+          "2026-12-08T02:20:00.000Z",
+          "Worker queue on queue.example.org was deployed.",
+        );
+
+        const slowSaveGate = Deferred.makeUnsafe<void>();
+        const slowSaved: Array<SyncRememberInput> = [];
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const slowEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+            yield* startThreadStateSyncLoop(
+              {
+                sql,
+                projections: makeLocalBotProjections(churchBotId, localBotConfig),
+                environmentId: Effect.succeed(homeEnvId),
+                remember: (input) =>
+                  Effect.gen(function* () {
+                    if (input.text.includes("queue.example.org")) {
+                      yield* Deferred.await(slowSaveGate);
+                    }
+                    slowSaved.push(input);
+                    return true;
+                  }),
+              },
+              makeThreadStateSyncState(),
+              { domainEvents: Stream.fromQueue(slowEvents) },
+            );
+
+            yield* TestClock.adjust("2 minutes");
+            yield* insertLocalCompletedRun(
+              sql,
+              threadMidPass,
+              "run-midpass-1",
+              1,
+              "2026-12-08T02:21:00.000Z",
+              "Image proxy on media.example.org is live.",
+            );
+            yield* Deferred.succeed(slowSaveGate, undefined);
+            yield* TestClock.adjust("50 millis");
+            expect(slowSaved.some((s) => s.text.includes("queue.example.org was deployed"))).toBe(
+              true,
+            );
+            expect(slowSaved.some((s) => s.text.includes("media.example.org is live"))).toBe(false);
+
+            yield* TestClock.adjust("13 minutes");
+            expect(slowSaved.some((s) => s.text.includes("media.example.org is live"))).toBe(true);
+          }),
+        );
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

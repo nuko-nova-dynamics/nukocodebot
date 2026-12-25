@@ -42,8 +42,9 @@ import { formatMemoryWithScope } from "./scope.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
 import { hasDomainSubject } from "./stateTransition.ts";
 
-/** Fallback interval when domain events are unavailable; linked peers use a slower safety cadence. */
+/** Fallback interval when domain events are unavailable; local and linked lanes use slower safety cadences. */
 const THREAD_STATE_SYNC_INTERVAL = "60 seconds";
+const LOCAL_SYNC_SAFETY_INTERVAL = "15 minutes";
 const LINKED_SYNC_SAFETY_INTERVAL = "5 minutes";
 const EVENT_COALESCE_DELAY = "1 second";
 const CONTINUATION_RETRY_DELAY = "5 seconds";
@@ -379,6 +380,7 @@ export interface ThreadStateSyncLoopOptions {
     | Stream.Stream<OrchestrationV2DomainEvent, Orchestrator.OrchestratorV2Error>
     | undefined;
   readonly coalesceDelay?: Duration.Input | undefined;
+  readonly localSafetyInterval?: Duration.Input | undefined;
   readonly linkedSafetyInterval?: Duration.Input | undefined;
   readonly fallbackPollInterval?: Duration.Input | undefined;
   readonly retryDelay?: Duration.Input | undefined;
@@ -1609,6 +1611,9 @@ export const startThreadStateSyncLoop = Effect.fn("ThreadStateSync.loop")(functi
   const coalesceDelayMs = Duration.toMillis(
     Duration.fromInputUnsafe(options?.coalesceDelay ?? EVENT_COALESCE_DELAY),
   );
+  const localSafetyIntervalMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options?.localSafetyInterval ?? LOCAL_SYNC_SAFETY_INTERVAL),
+  );
   const linkedSafetyIntervalMs = Duration.toMillis(
     Duration.fromInputUnsafe(options?.linkedSafetyInterval ?? LINKED_SYNC_SAFETY_INTERVAL),
   );
@@ -1702,7 +1707,7 @@ export const startThreadStateSyncLoop = Effect.fn("ThreadStateSync.loop")(functi
           yield* config.onResult(result);
 
           const nextSafety = config.getSafetyIntervalMs();
-          nextSafetyAtMs = nextSafety === null ? null : afterMs + nextSafety;
+          nextSafetyAtMs = nextSafety === null ? null : nowMs + nextSafety;
 
           if (config.hasMore(result)) {
             const delayMs = Math.min(retryDelayMs * 2 ** Math.min(retryStreak, 6), maxRetryDelayMs);
@@ -1760,7 +1765,7 @@ export const startThreadStateSyncLoop = Effect.fn("ThreadStateSync.loop")(functi
   const localLane = makeLane({
     scope: "local",
     getSafetyIntervalMs: () =>
-      options?.domainEvents === undefined ? fallbackPollIntervalMs : null,
+      options?.domainEvents === undefined ? fallbackPollIntervalMs : localSafetyIntervalMs,
     hasMore: (result) => result.hasMoreLocal,
     onResult: (result) =>
       Effect.suspend(() => {
