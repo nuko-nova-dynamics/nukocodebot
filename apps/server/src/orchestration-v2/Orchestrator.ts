@@ -24259,7 +24259,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     resumeQueuedRuns,
     nukoTellWhoWaits: Effect.fn("OrchestratorV2.nukoTellWhoWaits")(
       function* (threadId, endedRunId) {
-        // The reaction to the turn's end does this first; after a crash only this look is left.
+        // nuko: the reaction to the turn's end does this first; after a crash only this look is left.
         if (endedRunId !== undefined)
           yield* threadDispatch.withLock(threadId, requeueUnreadSteers(threadId, [endedRunId]));
         if (!(yield* nukoDecidesFor(threadId))) return false;
