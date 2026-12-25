@@ -94,16 +94,31 @@ export const nukoReaderEnded = Effect.fn("Nuko.readerEnded")(function* (
   sql: SqlClient.SqlClient,
   reader: RunId,
 ) {
-  const [run] = yield* sql<{ readonly failed: number; readonly over: number }>`
-    SELECT status IN ${toldNothing(sql)} AS failed,
-      status IN ('completed', 'rolled_back') AS over
-    FROM orchestration_v2_projection_runs WHERE run_id = ${reader}
+  const turn = yield* sql<{ readonly runId: RunId; readonly how: string }>`
+    WITH RECURSIVE turn(run_id, thread_id, ordinal, status) AS (
+      SELECT run_id, thread_id, ordinal, status
+      FROM orchestration_v2_projection_runs WHERE run_id = ${reader}
+      UNION
+      SELECT later.run_id, later.thread_id, later.ordinal, later.status
+      FROM turn
+      JOIN orchestration_v2_projection_runs AS later
+        ON later.thread_id = turn.thread_id AND later.ordinal > turn.ordinal
+          AND turn.run_id IN (
+            json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+            json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+            json_extract(later.payload_json, '$.manualContinuationOfRunId')
+          )
+    )
+    SELECT run_id AS runId, CASE
+      WHEN status IN ('completed', 'rolled_back') THEN 'over'
+      WHEN status IN ${toldNothing(sql)} THEN 'failed'
+      ELSE 'live' END AS how
+    FROM turn ORDER BY ordinal DESC
   `;
-  if (run === undefined || run.over === 1) return "having read it";
-  if (run.failed === 0) return "not yet";
-  const carried = yield* nukoCarriedOn(sql, reader);
-  if (carried === "soon") return "not yet";
-  return carried === "by a turn" ? "having read it" : "without use";
+  const last = turn[0];
+  if (last === undefined || turn.some(({ how }) => how === "over")) return "having read it";
+  if (last.how === "live" || (yield* nukoResumeIsDue(sql, last.runId))) return "not yet";
+  return "without use";
 });
 
 export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (

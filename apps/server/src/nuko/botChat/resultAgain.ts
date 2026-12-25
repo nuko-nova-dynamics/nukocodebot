@@ -1,7 +1,8 @@
-import type { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
+  OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
@@ -35,26 +36,34 @@ export const nukoTellResultsAgain = Effect.fn("Nuko.tellResultsAgain")(function*
   const carried = resultsIn(turn.messages);
   if (carried.length === 0 || run.completedAt === null || threads.nukoResultAgain === undefined)
     return;
+  const sendsSomething = (item: OrchestrationV2TurnItem) =>
+    item.type === "dynamic_tool" &&
+    item.status === "completed" &&
+    (sentMessageFromToolItem(item) !== undefined ||
+      (turn.sendsToThreads.has(resolveT3McpToolId(item.toolName) ?? "") &&
+        compactDynamicToolOutput(item.output)?.isError !== true));
   const { turnItems } = yield* threads.getThreadRecords(botThreadId, ["turnItems"], {
     turnItemRunIds: turn.runIds,
     turnItemTypes: ["notification", "user_message", "dynamic_tool"],
   });
-  const passedOnAfter = (messageId: MessageId) => {
-    const itemId = IdAllocator.derive.userTurnItem({ messageId });
-    const cameIn = turnItems.find(({ id }) => id === itemId)?.ordinal;
-    return (
-      cameIn !== undefined &&
-      turnItems.some(
-        (item) =>
-          item.type === "dynamic_tool" &&
-          item.status === "completed" &&
-          item.ordinal > cameIn &&
-          (sentMessageFromToolItem(item) !== undefined ||
-            (turn.sendsToThreads.has(resolveT3McpToolId(item.toolName) ?? "") &&
-              compactDynamicToolOutput(item.output)?.isError !== true)),
-      )
-    );
-  };
+  const cameInAt = new Map(turnItems.map(({ id, ordinal }) => [id, ordinal]));
+  const passedOn = new Set<string>();
+  const open = new Set<string>();
+  const happened = [
+    ...carried.flatMap(({ id, result }) => {
+      const at = cameInAt.get(IdAllocator.derive.userTurnItem({ messageId: id }));
+      return at === undefined ? [] : [{ at, brings: result.taskIds }];
+    }),
+    ...turnItems.flatMap((item) =>
+      sendsSomething(item) ? [{ at: item.ordinal, brings: [] }] : [],
+    ),
+  ].toSorted((left, right) => left.at - right.at);
+  for (const { brings } of happened) {
+    for (const taskId of brings) open.add(taskId);
+    if (brings.length > 0 || open.size !== 1) continue;
+    for (const taskId of open) passedOn.add(taskId);
+    open.clear();
+  }
   const everCarried = resultsIn(
     (yield* threads.getThreadRecords(botThreadId, ["messages"], {
       messageRoles: ["user"],
@@ -70,24 +79,24 @@ export const nukoTellResultsAgain = Effect.fn("Nuko.tellResultsAgain")(function*
   const now = yield* DateTime.now;
   const wasStopped = run.status === "interrupted";
   const waits: Array<DateTime.Utc> = [];
+  const again = new Map<RunId, ReadonlyArray<NodeId>>();
   for (const { id, result } of carried) {
-    if (passedOnAfter(id)) continue;
     const lastCarrierOf = (taskId: string) =>
       everCarried.findLast((later) => later.result.taskIds.some((other) => other === taskId))?.id;
-    const taskIds = result.taskIds.filter((taskId) => lastCarrierOf(taskId) === id);
+    const taskIds = result.taskIds.filter(
+      (taskId) => !passedOn.has(taskId) && lastCarrierOf(taskId) === id,
+    );
     if (taskIds.length === 0) continue;
     const due = DateTime.addDuration(run.completedAt, {
       milliseconds: tellAgainPauseMs(triesOf(result) - 1, wasStopped),
     });
     if (DateTime.isGreaterThan(due, now)) waits.push(due);
-    else if (
-      yield* threads.nukoResultAgain(botThreadId, {
-        parentRunId: result.parentRunId,
-        taskIds,
-        inRunIds: turn.runIds,
-      })
+    else again.set(result.parentRunId, [...(again.get(result.parentRunId) ?? []), ...taskIds]);
+  }
+  for (const [parentRunId, taskIds] of again)
+    if (
+      yield* threads.nukoResultAgain(botThreadId, { parentRunId, taskIds, inRunIds: turn.runIds })
     )
       waits.push(DateTime.addDuration(now, BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE));
-  }
   if (waits.length > 0) yield* look.at(waits.reduce(DateTime.min));
 });

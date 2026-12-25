@@ -12,6 +12,7 @@ import { answers, createsBots, home, layerMcpService } from "./ownerChat.testkit
 
 const bot = Thread.ref("bot-guide");
 const child = Thread.ref("review");
+const secondChild = Thread.ref("docs-review");
 const other = Thread.ref("bot-mail");
 
 const asBot: McpInvocationContext.McpInvocationScope = {
@@ -153,6 +154,33 @@ describe("a delegated result in a Bot turn that did not complete", () => {
       turnFails,
       Story.advance("10 hours"),
       assertResultCame(1),
+    ),
+  );
+
+  it.effect("177bcbd6a3 comes again with another when nobody knows which one was passed on", () =>
+    story(
+      "one-message-for-two",
+      {},
+      botDelegates,
+      Story.when(
+        Thread.delegate(bot, "Review the docs", { as: secondChild, completionWake: "always" }),
+      ),
+      Story.turnStarts(secondChild, /Review the docs/),
+      reviewEnds,
+      answers(secondChild, "DOCS_FINE"),
+      Story.call(Provider.steerTurn, { threadId: bot, text: /DOCS_FINE/ }),
+      Story.succeed(Provider.steerTurn),
+      botSends(
+        "send_to_user",
+        { message: "The review says APPROVED." },
+        { sentMessage: "The review says APPROVED." },
+      ),
+      turnFails,
+      Story.advance("2 minutes"),
+      Story.turnStarts(bot, /APPROVED.*DOCS_FINE|DOCS_FINE.*APPROVED/su),
+      answers(bot, "Read."),
+      Story.advance("10 hours"),
+      assertResultCame(3),
     ),
   );
 
