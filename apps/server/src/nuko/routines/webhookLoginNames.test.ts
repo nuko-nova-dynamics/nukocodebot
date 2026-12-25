@@ -27,6 +27,13 @@ describe("a login value in a webhook's query or headers", () => {
     },
   );
 
+  it("leaves a link in the body as it came", () => {
+    const bodyText = "Join: https://meet.example.com/j/1?pwd=meeting-code\nPasscode: 123456";
+    const request = { method: "POST", path: "/hook", query: "", headers: {}, bodyText };
+    assert.include(renderWebhookPrompt("{{request}}", request, "id").prompt, bodyText);
+    assert.include(renderWebhookPrompt("{{body}}", request, "id").prompt, bodyText);
+  });
+
   it("still reaches a prompt that asks for it by name", () => {
     const request = {
       method: "POST",
