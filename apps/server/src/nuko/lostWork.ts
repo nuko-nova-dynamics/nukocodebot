@@ -91,7 +91,9 @@ const ownerSees = ({ nukoVisibility }: Shown) =>
 const ownerWaitsFor = (run: Shown) => ownerSees(run) || run.nukoOwnerWaits === true;
 
 const startedIn = (work: ReadonlyArray<Work>) => [
-  ...new Set(work.flatMap(({ runId }) => (runId === undefined ? [] : [runId]))),
+  ...new Set(
+    work.flatMap(({ id, runId }) => (id?.startsWith(NUKO_LEFTOVER) ? [] : [runId ?? null])),
+  ),
 ];
 
 export const nukoStoppedWorkOf = (work: ReadonlyArray<Work>) =>
@@ -220,7 +222,7 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
     readonly message: string;
     readonly continues: boolean;
     readonly tellsThread?: true | undefined;
-    readonly stoppedWorkOf?: ReadonlyArray<RunId> | undefined;
+    readonly stoppedWorkOf?: ReadonlyArray<RunId | null> | undefined;
   },
 ) {
   if (request.tellsThread === true) {

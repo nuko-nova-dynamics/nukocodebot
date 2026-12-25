@@ -270,8 +270,9 @@ export const makeNukoRunVisibility = (
       const handedOn = (yield* Effect.forEach(sources, (source) =>
         handedOnBy(threadId, source),
       )).flat();
-      const stoppedWork = (yield* Effect.forEach(message.nukoStoppedWorkOf ?? [], (startedIn) =>
-        handedOnBy(threadId, startedIn),
+      const stoppedWorkOf = message.nukoStoppedWorkOf ?? [];
+      const stoppedWork = (yield* Effect.forEach(stoppedWorkOf, (startedIn) =>
+        startedIn === null ? Effect.succeed([]) : handedOnBy(threadId, startedIn),
       )).flat();
       const ownersWorkStopped = stoppedWork.some((source) => source.visibility !== "private");
       const written = isBotChatReplyInput(message);
@@ -297,7 +298,9 @@ export const makeNukoRunVisibility = (
         visibility: closingTextGoesToSender ? "private" : visibility,
         ownerWaits: (closingTextGoesToSender && visibility !== "private") || ownersWorkStopped,
         ownerSeesFinalOnly:
-          ownersWorkStopped && stoppedWork.some((source) => source.visibility !== "owner"),
+          ownersWorkStopped &&
+          (stoppedWorkOf.includes(null) ||
+            stoppedWork.some((source) => source.visibility !== "owner")),
         byCardOnly:
           !written &&
           visibility !== "private" &&
