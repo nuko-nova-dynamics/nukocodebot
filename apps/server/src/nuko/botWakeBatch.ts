@@ -91,6 +91,18 @@ export const ensureBotWakeBatch = (sql: SqlClient.SqlClient) =>
     Effect.andThen(
       sql`CREATE INDEX IF NOT EXISTS nuko_bot_wakes_batch ON nuko_bot_wakes (batch_id)`,
     ),
+    Effect.andThen(
+      sql`CREATE INDEX IF NOT EXISTS nuko_bot_wakes_unsent ON nuko_bot_wakes (bot_thread_id, queued_at) WHERE sent_at IS NULL AND hold_group IS NULL`,
+    ),
+    Effect.andThen(
+      sql`CREATE INDEX IF NOT EXISTS nuko_bot_wakes_held ON nuko_bot_wakes (hold_group, queued_at) WHERE hold_group IS NOT NULL`,
+    ),
+    Effect.andThen(
+      sql`CREATE INDEX IF NOT EXISTS nuko_bot_wakes_sent_text ON nuko_bot_wakes (bot_thread_id, batch_id) WHERE sent_at IS NOT NULL AND text <> ''`,
+    ),
+    Effect.andThen(
+      sql`CREATE INDEX IF NOT EXISTS nuko_bot_wakes_join_to ON nuko_bot_wakes (join_to, bot_thread_id) WHERE join_to IS NOT NULL`,
+    ),
   );
 
 const NotificationJson = Schema.fromJsonString(Schema.Unknown);
