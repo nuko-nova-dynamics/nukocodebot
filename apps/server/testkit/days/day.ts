@@ -2,6 +2,7 @@ import * as NodeOS from "node:os";
 
 import { type RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
 import type * as Scope from "effect/Scope";
@@ -14,8 +15,8 @@ import { STALLED, StepFailed } from "../story/Report.ts";
 import { type LiveStory, Provider, type Steps, Story, Thread } from "../story/Story.ts";
 import type { CommandBuilder } from "../story/ThreadCommands.ts";
 import { type Failure, judge, type Note, type Verdict } from "./judge.ts";
-import { type Ledger, makeLedger, marksIn, marksOf, type Turn } from "./owed.ts";
-import { type DayStep, type Dice, pick, type StepKind } from "./plan.ts";
+import { isFromTheOwner, type Ledger, makeLedger, marksIn, marksOf, type Turn } from "./owed.ts";
+import { type DayKind, type DayStep, type Dice, pick, type StepKind } from "./plan.ts";
 import * as Server from "./server.ts";
 
 export interface PlayedStep extends DayStep {
@@ -30,6 +31,8 @@ export interface Day {
   readonly commands: Array<ThreadId>;
   readonly toSendAgain: Set<string>;
   readonly lostCards: Array<string>;
+  readonly unlistedJobs: Array<string>;
+  readonly lateNews: Array<string>;
 }
 
 export interface PlayedDay {
@@ -41,6 +44,19 @@ export interface PlayedDay {
   readonly refused: ReadonlyArray<string>;
   readonly steps: ReadonlyArray<PlayedStep>;
   readonly log: ReadonlyArray<string>;
+}
+
+interface Job {
+  readonly thread: ThreadId;
+  readonly bot: ThreadId;
+  readonly how: "launched" | "delegated";
+}
+
+/** A Bot asked for one update when all of these jobs are done. */
+interface SharedWait {
+  readonly bot: ThreadId;
+  readonly open: Set<ThreadId>;
+  readonly held: Array<string>;
 }
 
 interface Work {
@@ -57,6 +73,10 @@ const launcherOfLinked = (worker: string): ThreadId | undefined => BOTS[Number(w
 
 const CHIEF_REVIEWS = ["answer", "answer", "pass it on", "leave it"];
 const MOST_TURNS_AT_THE_END = 240;
+const TOLD_BY_ITS_MESSAGE_MS = 31_000;
+const LATE_MS = 5 * 60_000;
+const HELD_AT_MOST_MS = 9 * 60_000;
+const toldAgainAfter = (tries: number) => Math.min(2 * 2 ** tries, 240) * 60_000;
 const REJECTIONS = [
   "CommandRejected",
   "CommandPreviouslyRejected",
@@ -69,7 +89,7 @@ const REJECTIONS = [
 const COMPACTION = /^(compaction|owner's command)$/;
 const QUIET_WAITS = ["2 seconds", "2 minutes", "15 minutes", "16 minutes"] as const;
 
-const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => {
+const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, days: DayKind) => {
   const { ledger, log, refused } = day;
   const { arrivals } = ledger;
   const working = new Map<string, Turn>();
@@ -79,6 +99,14 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
   >();
   const backgroundWork: Array<Work> = [];
   const heldQueues = new Set<ThreadId>();
+  const jobs = new Map<string, Job>();
+  const wroteIn = new Map<string, { readonly run: string; readonly at: number }>();
+  const lastTook = new Map<string, { readonly run: string; readonly at: number }>();
+  const looks: Array<number> = [];
+  const failedTries = new Map<string, number>();
+  const sharedWaits: Array<SharedWait> = [];
+  const mayArriveFrom = new Map<string, number>();
+  const idleSince = new Map<string, number>();
   let received = 0;
 
   const note = (line: string) => void log.push(line);
@@ -127,6 +155,31 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       }),
     );
 
+  const stopsWorking = (thread: string) =>
+    Effect.map(Clock.currentTimeMillis, (now) => {
+      working.delete(thread);
+      idleSince.set(thread, now);
+    });
+
+  const takesMessages = Effect.fnUntraced(function* (thread: string, text: string) {
+    const now = yield* Clock.currentTimeMillis;
+    for (const mark of marksIn(text)) {
+      const from = mayArriveFrom.get(mark);
+      if (from === undefined || arrivals.get(mark) !== thread) continue;
+      mayArriveFrom.delete(mark);
+      const free = Math.max(from, idleSince.get(thread) ?? 0);
+      const waited = now - (looks.find((at) => at >= free) ?? now);
+      if (waited > LATE_MS)
+        day.lateNews.push(`${mark} to ${thread}, ${Math.round(waited / 60_000)} minutes late`);
+    }
+    for (const mark of marksIn(text)) {
+      const writer = ledger.writers.get(mark);
+      const wrote = wroteIn.get(mark);
+      if (writer === undefined || wrote === undefined) continue;
+      if (wrote.at >= (lastTook.get(writer)?.at ?? 0)) lastTook.set(writer, wrote);
+    }
+  });
+
   const kindOf = Effect.fnUntraced(function* (
     turn: Turn,
     call: Extract<PendingCall, { op: "startTurn" | "compactThread" }>,
@@ -138,6 +191,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
     if (/background work was cancelled before it finished/.test(text))
       return "restart + stopped work";
     if (turn.continues !== undefined) return "restart";
+    if (turn.remindedOf.length > 0 && turn.startedWith.length === 0) return "open work";
     if (message?.text.startsWith("[Pre-compaction memory flush")) return "memory flush";
     if (message?.text.trim() === "/compact")
       return message.createdBy === "user" ? "owner's command" : "compaction";
@@ -159,6 +213,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
     const { threadId, runId, text } = call.view;
     const turn = ledger.starts(runId, threadId, text);
     received += 1;
+    yield* takesMessages(threadId, text);
     turn.kind = yield* kindOf(turn, call);
     turn.askedToDealWithIt = /in one sentence with send_to_user what stopped/.test(text);
     working.set(threadId, turn);
@@ -174,27 +229,30 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
         );
   });
 
-  const messageJoins = (call: Extract<PendingCall, { op: "steerTurn" }>) => {
+  const messageJoins = Effect.fnUntraced(function* (
+    call: Extract<PendingCall, { op: "steerTurn" }>,
+  ) {
     const { threadId, text } = call.view;
     const turn = working.get(threadId);
     if (turn === undefined) {
       note(`    ${threadId}: the turn ended before it read ${marksIn(text).join(" ")}`);
-      return play(
+      return yield* play(
         Story.call(Provider.steerTurn, { threadId }),
         Story.fail(Provider.steerTurn, Provider.steerDeclined()),
       );
     }
     ledger.joins(turn, text);
     received += 1;
+    yield* takesMessages(threadId, text);
     note(`    ${threadId} takes ${marksIn(text).join(" ") || "a message"} into its running turn`);
-    return play(
+    return yield* play(
       Story.call(Provider.steerTurn, { threadId }),
       Story.succeed(Provider.steerTurn),
       Story.emit(
         Provider.steerUpdated(threadId, { status: "completed", messageId: call.view.messageId }),
       ),
     );
-  };
+  });
 
   const turnIsInterrupted = Effect.fnUntraced(function* (threadId: ThreadId) {
     const unread = callsOf().flatMap((call) =>
@@ -215,7 +273,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       ),
       Story.emit(Provider.turnInterrupted(threadId)),
     );
-    working.delete(threadId);
+    yield* stopsWorking(threadId);
   });
 
   const agentsAnswer = Effect.gen(function* () {
@@ -237,18 +295,29 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       ? Effect.void
       : play(Server.withCards("the server looks at the cards", () => Effect.void)),
   );
-  const timers = Effect.andThen(play(...Server.timersRun), lookAtCards);
+  const timers = Effect.gen(function* () {
+    looks.push(yield* Clock.currentTimeMillis);
+    yield* play(
+      ...Server.timersRun,
+      ...(jobs.size === 0 ? [] : [Server.botsHearOfWorkers("stale"), Server.openWorkReminds]),
+    );
+    yield* lookAtCards;
+  });
 
   const sendsMissingAnswers = Effect.fnUntraced(function* (turn: Turn) {
     const from = { at: "here", thread: ThreadId.make(turn.thread), bot: true } as const;
-    for (const { thread, environmentId } of turn.mustAnswerItself.splice(0)) {
+    for (const { thread, environmentId, toldAsItJoined } of turn.mustAnswerItself.splice(0)) {
+      if (toldAsItJoined === true && forgetsToAnswer(thread)) {
+        note(`${turn.thread} forgets to answer ${thread}`);
+        continue;
+      }
       const id = ledger.answersItself(turn, thread);
       const to = ThreadId.make(thread);
       const message = `Own answer AN${id}X.`;
       note(`${turn.thread} sends the missing answer itself to ${thread}: AN${id}`);
       if (environmentId !== undefined) ledger.workerHears(thread, turn.thread);
       else if (yield* accepted("own answer", ...Server.sends(from, to, message, "queue", false))) {
-        if (to === WORKER) ledger.workerHears(thread, turn.thread);
+        if (!isBot(to)) ledger.workerHears(thread, turn.thread);
         arrivals.set(`AN${id}`, to);
       }
       yield* play(
@@ -340,19 +409,61 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
   const compact = (bot: ThreadId) =>
     play(Server.compacts(bot, (kind) => note(`${bot}: the server starts a ${kind}`)));
 
+  const letsGo = (wait: SharedWait, now: number, atOnce: boolean) => {
+    if (!atOnce && wait.open.size > 0) return;
+    for (const mark of wait.held.splice(0))
+      if (mayArriveFrom.has(mark)) mayArriveFrom.set(mark, now);
+  };
+
+  const botHears = Effect.fnUntraced(function* (
+    { id: run, ...turn }: Turn,
+    reply: number,
+    end: "completed" | "asks" | "failed" | "stopped",
+  ) {
+    const thread = ThreadId.make(turn.thread);
+    const job = jobs.get(thread);
+    if (job === undefined) return;
+    const mark = `RE${reply}`;
+    const now = yield* Clock.currentTimeMillis;
+    const took = lastTook.get(thread);
+    const justWrote = took?.run === run && now - took.at < TOLD_BY_ITS_MESSAGE_MS;
+    const toldAlready = end === "completed" && job.how === "launched" && justWrote;
+    if (!toldAlready) {
+      arrivals.set(mark, job.bot);
+      mayArriveFrom.set(mark, now);
+      if (end === "completed") ledger.quietEnds.add(mark);
+    }
+    if (end === "asks" && job.how === "launched")
+      for (const wait of sharedWaits) if (wait.bot === job.bot) letsGo(wait, now, true);
+    const wait = sharedWaits.find(({ open }) => open.has(thread));
+    if (wait === undefined) return;
+    wait.open.delete(thread);
+    if (!toldAlready) {
+      wait.held.push(mark);
+      if (wait.open.size > 0) mayArriveFrom.set(mark, now + HELD_AT_MOST_MS);
+    }
+    letsGo(wait, now, end !== "completed");
+  });
+
   const turnEnds = Effect.fnUntraced(function* (turn: Turn) {
     const thread = ThreadId.make(turn.thread);
     turn.ended = true;
     yield* sendsMissingAnswers(turn);
     if (thread === CHIEF) yield* chiefReviews(turn);
-    working.delete(thread);
+    yield* stopsWorking(thread);
     if (COMPACTION.test(turn.kind) && turn.joinedBy.length === 0) {
       note(`${thread} ends its compaction`);
       return yield* play(Story.emit(Provider.turnCompleted(thread)));
     }
-    const text = `Closing words RE${ledger.closes(turn)}X.`;
+    const reply = ledger.closes(turn);
+    const text = `Closing words RE${reply}X.`;
     note(`${thread} ends its turn: "${text}"`);
+    yield* botHears(turn, reply, "completed");
+    const launchedBefore = listedWork(thread).some((work) => work.turn !== turn);
+    if (launchedBefore) yield* listsBackgroundWork(thread, listedWork(thread));
     yield* play(...OwnerChat.answers(thread, text));
+    if (jobs.size > 0 && jobs.get(thread)?.how !== "delegated")
+      yield* play(Server.seesTurnEnd(thread));
     yield* agentsAnswer;
     if (turn.kind === "memory flush" && !working.has(thread)) yield* compact(thread);
   });
@@ -387,11 +498,15 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
 
   const serverRestarts = Effect.suspend(() => {
     note("the server restarts");
-    working.clear();
     backgroundWork.splice(0);
-    return play(
-      Story.reconcile("startup", { abortInFlightCalls: true }),
-      Story.advance("5 seconds"),
+    return Effect.forEach([...working.keys()], stopsWorking).pipe(
+      Effect.andThen(
+        play(
+          Story.reconcile("startup", { abortInFlightCalls: true }),
+          Story.advance("5 seconds"),
+          ...(jobs.size === 0 ? [] : [Server.botsHearOfWorkers("all")]),
+        ),
+      ),
     );
   });
 
@@ -418,7 +533,9 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
     const id = ledger.nextId();
     const mark = `${prefix}${id}`;
     note(told(mark));
-    if (yield* accepted(prefix, ...step(mark, id))) arrivals.set(mark, to);
+    const arrived = yield* accepted(prefix, ...step(mark, id));
+    if (arrived) arrivals.set(mark, to);
+    return arrived;
   });
 
   const delegates = (turn: Turn, id: number): CommandBuilder => ({
@@ -449,10 +566,58 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       for (const { event } of stored) {
         if (event.type !== "subagent.updated" || event.payload.childThreadId === null) continue;
         ledger.delegates(turn, event.payload.childThreadId);
+        if (days === "workers")
+          jobs.set(event.payload.childThreadId, {
+            thread: event.payload.childThreadId,
+            bot: ThreadId.make(turn.thread),
+            how: "delegated",
+          });
         return { alias: Thread.ref(`child-${id}`), threadId: event.payload.childThreadId };
       }
       return undefined;
     },
+  });
+
+  const unlisted = (job: string, thread: ThreadId) =>
+    void day.unlistedJobs.push(`${job} of ${thread}`);
+  const forgetsToAnswer = (thread: string) =>
+    jobs.has(thread) && Number(thread.slice(-1)) % 2 === 0;
+  const pickJob = (fits: (job: Job) => boolean, die: number) => {
+    const fitting = [...jobs.values()].filter(fits);
+    const choice = choose(pick(fitting, die)?.thread ?? "none");
+    return fitting.find(({ thread }) => thread === choice);
+  };
+  const jobWrites = Effect.fnUntraced(function* (
+    { bot, thread }: Job,
+    asks: boolean,
+    mode: "steer" | "queue",
+  ) {
+    const mark = `WK${ledger.nextId()}`;
+    const text = `Report ${mark}X: ${asks ? "which branch do you want?" : "part one is done."}`;
+    note(`${thread} writes to its Bot ${bot}: ${mark}${asks ? "?" : ""}`);
+    const sender = { at: "here", thread, bot: false } as const;
+    const needsAnswer = asks ? true : undefined;
+    const writes = (how: "steer" | "queue" | "auto") =>
+      accepted("worker writes", ...Server.sends(sender, bot, text, how, needsAnswer));
+    const run = working.get(thread)?.id;
+    if (run !== undefined) wroteIn.set(mark, { run, at: yield* Clock.currentTimeMillis });
+    if (!((yield* writes(mode)) || (mode === "steer" && (yield* writes("auto"))))) return;
+    arrivals.set(mark, bot);
+    ledger.writers.set(mark, thread);
+    if (asks) ledger.workerAsks(mark, thread, bot);
+  });
+
+  const hires = Effect.fnUntraced(function* (bot: ThreadId) {
+    const id = ledger.nextId();
+    const thread = ThreadId.make(`thread:hired-${id}`);
+    note(`${bot} launches worker ${thread}`);
+    const launched = yield* accepted("launch", ...Server.launchesWorker(bot, thread, id));
+    if (!launched) return;
+    jobs.set(thread, { thread, bot, how: "launched" });
+    yield* play(
+      Server.jobGoesOnTheList(bot, thread, `Job ${id},`, () => unlisted(`Job ${id}`, thread)),
+    );
+    yield* agentsAnswer;
   });
 
   const workingBots = () => BOTS.filter((bot) => working.has(bot));
@@ -500,6 +665,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
         note(`${from} asks ${to} (${when < 0.5 ? "send now" : "queue"}): ${mark}`);
         if (yield* accepted("ask", ...OwnerChat.messagesBot(from, to, `Question ${mark}X?`, mode)))
           arrivals.set(mark, to);
+        ledger.writers.set(mark, from);
       }),
     finish: (who) => {
       const turn = turnOf(pickBot(workingBots(), who));
@@ -510,7 +676,16 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       if (turn === undefined) return Effect.void;
       const id = ledger.nextId();
       note(`${turn.thread} delegates DE${id}`);
-      return accepted("delegate", Story.when(delegates(turn, id)));
+      return Effect.gen(function* () {
+        if (!(yield* accepted("delegate", Story.when(delegates(turn, id))))) return;
+        const child = [...jobs.values()].at(-1);
+        if (days === "workers" && child !== undefined)
+          yield* play(
+            Server.jobGoesOnTheList(child.bot, child.thread, `DE${id}X`, () =>
+              unlisted(`DE${id}`, child.thread),
+            ),
+          );
+      });
     },
     bgLaunch: (who, listedDie) => {
       const bot = pickBot(actingBots(), who);
@@ -701,6 +876,192 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
         note(`${by} stops ${bot} before it reads that`);
         yield* accepted("a Bot stops", Server.stops(by, bot));
       }),
+    hire: (who) => {
+      const bot = pickBot(actingBots(), who);
+      return bot === undefined ? Effect.void : hires(bot);
+    },
+    waitForAll: (who) =>
+      Effect.gen(function* () {
+        const jobsOf = (bot: ThreadId) =>
+          [...jobs.values()].filter(
+            (job) =>
+              job.bot === bot &&
+              job.how === "launched" &&
+              working.has(job.thread) &&
+              !sharedWaits.some(({ held }) =>
+                held.some((mark) => ledger.writerOfResult(mark) === job.thread),
+              ),
+          );
+        const bot = pickBot(actingBots(), who);
+        if (bot === undefined) return;
+        while (jobsOf(bot).length < 2) yield* hires(bot);
+        const workers = jobsOf(bot)
+          .slice(-2)
+          .map(({ thread }) => thread);
+        note(`${bot} wants one update when ${workers.join(" and ")} are done`);
+        yield* play(Server.waitsForAll(bot, workers));
+        const now = yield* Clock.currentTimeMillis;
+        for (const wait of sharedWaits) {
+          if (wait.bot !== bot) continue;
+          for (const worker of workers) wait.open.delete(worker);
+          letsGo(wait, now, false);
+        }
+        sharedWaits.push({ bot, open: new Set(workers), held: [] });
+      }),
+    jobTells: (which, asks, how) => {
+      const job = pickJob((one) => one.how === "launched" && working.has(one.thread), which);
+      return job === undefined
+        ? Effect.void
+        : jobWrites(job, asks < 0.5, how < 0.6 ? "steer" : "queue");
+    },
+    jobEnds: (which, how, before) =>
+      Effect.gen(function* () {
+        const job = pickJob((one) => working.has(one.thread), which);
+        const turn = turnOf(job?.thread);
+        if (job === undefined || turn === undefined) return;
+        if (job.how === "launched" && before < 0.35) {
+          yield* jobWrites(job, false, "steer");
+          yield* agentsAnswer;
+        }
+        const end = choose(
+          how < 0.45 ? "completes" : how < 0.6 ? "asks" : how < 0.8 ? "fails" : "is stopped",
+        );
+        if (end === "completes") return yield* turnEnds(turn);
+        const reply = ledger.closes(turn);
+        const text = `Closing words RE${reply}X${end === "asks" ? ", which one?" : "."}`;
+        turn.ended = true;
+        note(`${job.thread} ${end}: "${text}"`);
+        yield* botHears(
+          turn,
+          reply,
+          end === "asks" ? "asks" : end === "fails" ? "failed" : "stopped",
+        );
+        if (end === "asks") {
+          yield* stopsWorking(job.thread);
+          yield* play(...OwnerChat.answers(job.thread, text));
+        } else {
+          yield* play(Story.emit(Provider.assistantMessage(job.thread, text)));
+          if (end === "fails") {
+            yield* stopsWorking(job.thread);
+            yield* play(
+              Story.emit(Provider.turnFailed(job.thread, { message: "the provider broke" })),
+            );
+          } else {
+            heldQueues.add(job.thread);
+            ledger.stoppedWorkers.add(job.thread);
+            yield* accepted("the owner stops a worker", Story.when(Thread.stop(job.thread)));
+          }
+        }
+        yield* agentsAnswer;
+        if (job.how === "launched") yield* play(Server.seesTurnEnd(job.thread));
+      }),
+    jobAgain: (which) =>
+      Effect.gen(function* () {
+        const job = pickJob(
+          (one) =>
+            !working.has(one.thread) &&
+            !heldQueues.has(one.thread) &&
+            actingBots().includes(one.bot),
+          which,
+        );
+        const turn = turnOf(job?.bot);
+        if (job === undefined || turn === undefined) return;
+        if (job.how === "delegated") ledger.delegates(turn, job.thread);
+        let mark = "";
+        const given = yield* arrives(
+          "TK",
+          job.thread,
+          (given) => {
+            mark = given;
+            return `${job.bot} gives ${job.thread} another job: ${mark}`;
+          },
+          (mark) => [
+            Story.when(
+              Thread.send(job.thread, `Task ${mark}X, please.`, {
+                createdBy: "agent",
+                creationSource: "mcp",
+                senderThreadId: job.bot,
+              }),
+            ),
+          ],
+        );
+        if (given)
+          yield* play(
+            Server.jobGoesOnTheList(job.bot, job.thread, `${mark}X`, () =>
+              unlisted(mark, job.thread),
+            ),
+          );
+      }),
+    turnFails: (who) =>
+      Effect.gen(function* () {
+        const bot = pickBot(
+          actingBots().filter((one) => {
+            const marks = marksOf(working.get(one)!);
+            return marks.some((mark) => /^(RE|QU|WK)/.test(mark)) && !marks.some(isFromTheOwner);
+          }),
+          who,
+        );
+        const turn = turnOf(bot);
+        if (bot === undefined || turn === undefined) return;
+        turn.failed = true;
+        const now = yield* Clock.currentTimeMillis;
+        for (const mark of marksOf(turn)) {
+          if (!mark.startsWith("RE") || arrivals.get(mark) !== bot) continue;
+          const tries = failedTries.get(mark) ?? 0;
+          failedTries.set(mark, tries + 1);
+          mayArriveFrom.set(mark, now + toldAgainAfter(tries));
+        }
+        note(`the turn of ${bot} fails`);
+        yield* stopsWorking(bot);
+        yield* play(Story.emit(Provider.turnFailed(bot, { message: "the provider broke" })));
+        if (jobs.size > 0) yield* play(Server.seesTurnEnd(bot));
+      }),
+    slowStart: (who, which) =>
+      Effect.gen(function* () {
+        const bot = pickBot(
+          idleBots().filter((one) =>
+            [...jobs.values()].some((job) => job.bot === one && working.has(job.thread)),
+          ),
+          who,
+        );
+        if (bot === undefined) return;
+        const job = pickJob((one) => one.bot === bot && working.has(one.thread), which);
+        if (job === undefined || !(yield* ownerWrites(bot, "send"))) return;
+        const start = callsOf().find(
+          (call) => call.op === "startTurn" && call.view.threadId === bot,
+        );
+        if (start?.op !== "startTurn") return;
+        note(`${bot} takes long to start that turn`);
+        yield* play(Story.call(Provider.startTurn, { threadId: bot }));
+        const turn = ledger.starts(start.view.runId, bot, start.view.text);
+        turn.kind = yield* kindOf(turn, start);
+        received += 1;
+        const its = working.get(job.thread)!;
+        const reply = ledger.closes(its);
+        const text = `Closing words RE${reply}X.`;
+        note(`${job.thread} ends its turn meanwhile: "${text}"`);
+        yield* botHears(its, reply, "completed");
+        yield* stopsWorking(job.thread);
+        yield* play(...OwnerChat.answers(job.thread, text));
+        if (job.how === "launched") yield* play(Server.seesTurnEnd(job.thread));
+        yield* play(Story.advance("10 seconds"));
+        working.set(bot, turn);
+        yield* play(
+          Story.succeed(Provider.startTurn),
+          Story.emit(Provider.turnRunning(bot)),
+          Story.advance("1 second"),
+        );
+      }),
+    bgReportBusy: (which, then) =>
+      Effect.gen(function* () {
+        const busy = backgroundWork.filter(
+          ({ turn }) => working.has(turn.thread) && working.get(turn.thread) !== turn,
+        );
+        const work = pick(busy, which);
+        if (work === undefined) return;
+        yield* backgroundWorkEnds(work);
+        if (then < 0.5) yield* serverRestarts;
+      }),
     openRestart: (who) =>
       Effect.gen(function* () {
         const bot = pickBot(idleBots(), who);
@@ -798,7 +1159,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
   });
 };
 
-export const playDay = (name: string, steps: ReadonlyArray<DayStep>, withStops: boolean) => {
+export const playDay = (name: string, steps: ReadonlyArray<DayStep>, days: DayKind) => {
   const day: Day = {
     ledger: makeLedger(),
     log: [],
@@ -807,6 +1168,8 @@ export const playDay = (name: string, steps: ReadonlyArray<DayStep>, withStops: 
     commands: [],
     toSendAgain: new Set(),
     lostCards: [],
+    unlistedJobs: [],
+    lateNews: [],
   };
   let judged: Verdict = { found: [], notes: [] };
   const story = Story.make({
@@ -815,7 +1178,7 @@ export const playDay = (name: string, steps: ReadonlyArray<DayStep>, withStops: 
     cwd: NodeOS.tmpdir(),
     continueThreadsAfterServerUpdate: true,
     providers: {
-      codex: { driver: "codex", ...(withStops ? { reportsSteerAcceptance: true } : {}) },
+      codex: { driver: "codex", ...(days === "stops" ? { reportsSteerAcceptance: true } : {}) },
     },
   });
   const played = (unplayed?: string): PlayedDay => ({
@@ -847,7 +1210,7 @@ export const playDay = (name: string, steps: ReadonlyArray<DayStep>, withStops: 
         }),
     }),
     Story.drive("a day", (live) =>
-      Effect.map(playsOut(live, day, steps), (verdict) => {
+      Effect.map(playsOut(live, day, steps, days), (verdict) => {
         judged = verdict;
       }),
     ),

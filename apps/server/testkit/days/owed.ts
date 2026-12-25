@@ -1,6 +1,7 @@
 export interface Recipient {
   readonly thread: string;
   readonly environmentId?: string;
+  readonly toldAsItJoined?: true;
 }
 
 export interface Turn {
@@ -10,9 +11,12 @@ export interface Turn {
   readonly startedWith: Array<string>;
   readonly joinedBy: Array<string>;
   readonly mustAnswerItself: Array<Recipient>;
+  /** Workers whose ended job the open work list named to it. */
+  readonly remindedOf: Array<string>;
   kind: string;
   reply?: number;
   ended?: true;
+  failed?: true;
   stoppedBy?: string;
   /** Its note about stopped work asks the Bot to start it again or tell the owner. */
   askedToDealWithIt?: boolean;
@@ -42,6 +46,8 @@ const MARK = /\b(OW|RT|QU|RE|BG|WA|DE|WK|CB|RU|PR|BU|AN|TK)(\d+)X\b/g;
 
 const NOTE = /(?<=^|\n\n)Note: .*(?:\n- .*)*/g;
 
+const REMINDER = /Open work update\..*(?:\n.+)*/g;
+
 const NEWS: Readonly<Record<string, string>> = {
   OW: "owner",
   CA: "owner's card answer",
@@ -63,7 +69,7 @@ const NEWS: Readonly<Record<string, string>> = {
   WK: "worker's message",
 };
 
-const fromTheOwner = (mark: string) => mark.startsWith("OW") || mark.startsWith("CA");
+export const isFromTheOwner = (mark: string) => mark.startsWith("OW") || mark.startsWith("CA");
 const numberOf = (mark: string) => Number(mark.slice(2));
 
 export const marksIn = (text: string) => [
@@ -78,12 +84,18 @@ export const makeLedger = () => {
   const ownerWrote = new Map<string, string>();
   const arrivals = new Map<string, string>();
   const namedInNotes = new Set<string>();
+  const writers = new Map<string, string>();
+  const toldThatTheyWait = new Set<string>();
   const questions = new Map<number, Question>();
   const cards = new Map<number, { readonly askedIn: string; answeredBy?: "CA" | "CC" }>();
   const results = new Map<string, Result>();
   const tasks = new Map<string, string>();
   const reached = new Map<string, Array<string>>();
   const workerQuestions: Array<WorkerQuestion> = [];
+  const quietEnds = new Set<string>();
+  const lastToldNoAnswer = new Set<string>();
+  const stoppedWorkers = new Set<string>();
+  const repliesPointedTo = new Set<string>();
 
   const nextId = () => (lastId += 1);
   const turnsReachedBy = (mark: string) =>
@@ -116,19 +128,19 @@ export const makeLedger = () => {
   };
 
   const isOwed = (turnId: string) =>
-    withTurnsBefore(turnId).some((turn) => marksOf(turn).some(fromTheOwner));
+    withTurnsBefore(turnId).some((turn) => marksOf(turn).some(isFromTheOwner));
 
   /** Whether the owner is owed this turn for more than the stopped work its note names. */
   const isOwedForMore = (turn: Turn) =>
-    marksOf(turn).some(fromTheOwner) ||
+    marksOf(turn).some(isFromTheOwner) ||
     (turn.continues !== undefined && isOwed(turn.continues)) ||
     [...turn.startedWith.filter((mark) => !mark.startsWith("BG")), ...turn.joinedBy]
       .flatMap((mark) => results.get(mark)?.launchedBy ?? [])
       .some((launcher) => turns.get(launcher)?.thread === turn.thread && isOwed(launcher));
 
   const whyOwed = (turn: Turn): string => {
-    if (turn.startedWith.some(fromTheOwner)) return "he wrote the first message";
-    if (turn.joinedBy.some(fromTheOwner)) return "he joined it";
+    if (turn.startedWith.some(isFromTheOwner)) return "he wrote the first message";
+    if (turn.joinedBy.some(isFromTheOwner)) return "he joined it";
     const cut = turn.continues === undefined ? undefined : turns.get(turn.continues);
     if (cut !== undefined && isOwed(cut.id)) {
       return `the cut turn: ${whyOwed(cut).replace("the cut turn: ", "")}`;
@@ -136,9 +148,9 @@ export const makeLedger = () => {
     const launcher = launchersOf(turn).find(isOwed);
     if (launcher === undefined) return "none";
     const { startedWith, joinedBy } = turns.get(launcher)!;
-    return startedWith.some(fromTheOwner)
+    return startedWith.some(isFromTheOwner)
       ? "he started the turn that launched it"
-      : joinedBy.some(fromTheOwner)
+      : joinedBy.some(isFromTheOwner)
         ? "he joined the turn that launched it"
         : "the launching turn was itself inherited";
   };
@@ -186,7 +198,9 @@ export const makeLedger = () => {
         /(will not go to this thread\. Answer it with|does not reach this worker\.[^\]]*?send it with) t3_thread_send \(threadId "([^"]+)"(?:, environmentId "([^"]+)")?[^\]]*\]\s*(.*)/g,
       ),
     ].flatMap(([, how, thread, environmentId, message]) =>
-      how!.startsWith("will") || message!.includes("?") ? [recipient(thread!, environmentId)] : [],
+      how!.startsWith("will") || message!.includes("?")
+        ? [{ ...recipient(thread!, environmentId), toldAsItJoined: true as const }]
+        : [],
     );
     return [...unsent, ...joined];
   };
@@ -199,8 +213,18 @@ export const makeLedger = () => {
       (note) => !(goesOn && note.includes("background work was cancelled before it finished")),
     );
     for (const mark of notes.flatMap(marksIn)) namedInNotes.add(`${mark} ${turn.thread}`);
-    const text = notes.reduce((left, note) => left.replace(note, ""), said);
+    const withoutNotes = notes.reduce((left, note) => left.replace(note, ""), said);
+    for (const [reminder] of withoutNotes.matchAll(REMINDER))
+      for (const [, worker] of reminder.matchAll(/\(item [^,]+, threadId ([^,)\s]+)/g))
+        turn.remindedOf.push(worker!);
+    const text = withoutNotes.replace(REMINDER, "");
     turn.mustAnswerItself.push(...askersToAnswer(text));
+    for (const [, job] of text.matchAll(/\bJob (\d+) replied and is still working/g))
+      for (const [mark, { from }] of results)
+        if (from === `thread:hired-${job}` && arrivals.get(mark) === turn.thread)
+          repliesPointedTo.add(mark);
+    for (const [, held] of text.matchAll(/Your message to "([^"]+)" is waiting/g))
+      toldThatTheyWait.add(`${turn.thread} ${held}`);
     const news = [
       ...cardMarksIn(text),
       ...marksIn(text).filter((mark) => {
@@ -224,6 +248,8 @@ export const makeLedger = () => {
         ),
       ].map(([, bot]) => bot!),
     );
+    if (silentBots.size > 0 && news.length === 0) lastToldNoAnswer.add(turn.thread);
+    else lastToldNoAnswer.delete(turn.thread);
     for (const about of silentBots) {
       workerHears(turn.thread, about);
       const open = openOf(readQuestions(turn.thread, about));
@@ -252,6 +278,36 @@ export const makeLedger = () => {
     ownerWrote,
     arrivals,
     namedInNote: (mark: string, thread: string) => namedInNotes.has(`${mark} ${thread}`),
+    writers,
+    writerKnowsItWaits: (mark: string, thread: string) =>
+      toldThatTheyWait.has(`${writers.get(mark)} ${thread}`),
+    quietEnds,
+    stoppedWorkers,
+    /** The Bot was told that the worker replied, and where to read it. */
+    pointedTo: (mark: string) => repliesPointedTo.has(mark),
+    /** The worker went on after an end without a question, and the Bot heard a later end. */
+    laterEndArrived: (mark: string, thread: string) =>
+      quietEnds.has(mark) &&
+      [...arrivals].some(
+        ([later, to]) =>
+          to === thread &&
+          later.startsWith("RE") &&
+          numberOf(later) > numberOf(mark) &&
+          results.get(later)?.from === results.get(mark)?.from &&
+          reached.has(later),
+      ),
+    writerOfResult: (mark: string) => results.get(mark)?.from,
+    remindedLater: (mark: string, thread: string) => {
+      const last = Math.max(-1, ...turnsReachedBy(mark).map((turn) => order.indexOf(turn)));
+      return order
+        .slice(last + 1)
+        .some(
+          (turn) =>
+            turn.thread === thread &&
+            turn.failed !== true &&
+            turn.remindedOf.includes(results.get(mark)?.from ?? ""),
+        );
+    },
     questions,
     cards,
     tasks,
@@ -274,6 +330,7 @@ export const makeLedger = () => {
         startedWith: [],
         joinedBy: [],
         mustAnswerItself: [],
+        remindedOf: [],
         kind: "",
         ...(before?.stoppedBy === undefined ? {} : { stoppedBy: before.stoppedBy }),
       };
@@ -337,11 +394,13 @@ export const makeLedger = () => {
     workerHears,
     workerAsks: (mark: string, worker: string, bot: string) =>
       workerQuestions.push({ mark, worker, bot, heard: false }),
+    /** The server tells a worker only once in a row that no answer came, or the two would loop. */
+    lastToldNoAnswer: (worker: string) => lastToldNoAnswer.has(worker),
     unheardWorkers: () => workerQuestions.filter(({ heard, mark }) => !heard && reached.has(mark)),
     cameAgainAfterItsAnswer,
     answersGivenTwice: () =>
       [...reached.keys()]
-        .filter((mark) => mark.startsWith("RE"))
+        .filter((mark) => mark.startsWith("RE") && !arrivals.has(mark))
         .flatMap((mark) =>
           [...new Set(turnsReachedBy(mark).map(({ thread }) => thread))]
             .filter((thread) => cameAgainAfterItsAnswer(mark, thread))

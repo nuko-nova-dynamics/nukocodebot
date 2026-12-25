@@ -8,10 +8,12 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -21,6 +23,7 @@ import * as Stream from "effect/Stream";
 
 import * as BotService from "../../src/bots/BotService.ts";
 import * as ServerConfig from "../../src/config.ts";
+import * as ServerEnvironment from "../../src/environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../src/mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../src/mcp/OrchestratorMcpService.ts";
 import { nukoRunLive } from "../../src/nuko/botCallsInFlight.ts";
@@ -33,6 +36,7 @@ import { nukoStopRequestedSince } from "../../src/nuko/botChat/stopHeld.ts";
 import { nukoCompactionCommand } from "../../src/nuko/botCompaction.ts";
 import * as CheckBackService from "../../src/nuko/checkBacks/CheckBackService.ts";
 import { CheckBackProbes } from "../../src/nuko/checkBacks/until.ts";
+import * as OpenWork from "../../src/nuko/openWork/OpenWorkService.ts";
 import * as OwnerChat from "../../src/nuko/regression/bot-messaging/ownerChat.testkit.ts";
 import { nukoRetryFailedReplies } from "../../src/nuko/undeliveredAnswer.ts";
 import * as EffectOutbox from "../../src/orchestration-v2/EffectOutbox.ts";
@@ -41,7 +45,7 @@ import * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts"
 import { pullRequestWatchMessage } from "../../src/orchestration-v2/pullRequestWatch.ts";
 import * as ThreadManagementService from "../../src/orchestration-v2/ThreadManagementService.ts";
 import { StepFailed } from "../story/Report.ts";
-import { Story } from "../story/Story.ts";
+import { Story, Thread } from "../story/Story.ts";
 
 const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "nuko-days-" }).pipe(
   Layer.provide(NodeServices.layer),
@@ -50,6 +54,18 @@ const layerCards = Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).p
   Layer.provide(Layer.mergeAll(layerConfig, NodeServices.layer, NodeCrypto.layer)),
 );
 const layerCheckBacks = CheckBackService.layer.pipe(Layer.provide(Layer.mock(CheckBackProbes)({})));
+
+const layerOpenWork = OpenWork.layer.pipe(
+  Layer.provideMerge(OwnerChat.layerBots),
+  Layer.provide(
+    Layer.mergeAll(
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(OwnerChat.home),
+      }),
+      NodeCrypto.layer,
+    ),
+  ),
+);
 
 const isToolFailure = Schema.is(OrchestratorMcpFailure);
 /** Starts the message of a tool call that the server answers with no. */
@@ -139,6 +155,29 @@ export const sends = (
   ),
 ];
 
+export const launchesWorker = (bot: ThreadId, worker: ThreadId, id: number) => [
+  Story.when(Thread.create(worker, { title: `Job ${id}` })),
+  Story.when({
+    _tag: "CommandBuilder",
+    label: "the worker belongs to its Bot",
+    threadId: worker,
+    build: (ctx, threadId) =>
+      Effect.succeed({
+        type: "thread.metadata.update" as const,
+        commandId: ctx.nextCommandId("group"),
+        threadId,
+        groupedUnderThreadId: bot,
+      }),
+  }),
+  Story.when(
+    Thread.send(worker, `Job ${id}, please.`, {
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: bot,
+    }),
+  ),
+];
+
 export const stops = (by: ThreadId, bot: ThreadId) =>
   Story.perform(
     `${by} stops ${bot}`,
@@ -192,6 +231,92 @@ export const setsCheckBack = (bot: ThreadId, note: string, inDuration: string) =
   withCheckBacks("a check-back is set", (checkBacks) =>
     checkBacks.schedule({ botThreadId: bot, note, inDuration, setBy: "bot" }),
   );
+
+const SETTLED = ["completed", "failed", "interrupted", "cancelled"];
+
+/** What the server does right after a turn of a Bot or of a worker it launched. */
+export const seesTurnEnd = (thread: ThreadId) =>
+  Story.perform(
+    `the server looks at the turn ${thread} ended`,
+    Effect.gen(function* () {
+      const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(thread);
+      const ended = projection.runs
+        .filter(({ startedAt, status }) => startedAt !== null && SETTLED.includes(status))
+        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      if (ended?.completedAt == null) return;
+      const settled: MilestoneEvent = {
+        id: MilestoneId.make(`thread.run_settled:${ended.id}`),
+        type: "thread.run_settled",
+        projectId: projection.thread.projectId,
+        threadId: thread,
+        parentThreadId: null,
+        isSubagentChild: false,
+        actor: { type: "agent", id: ended.providerInstanceId },
+        occurredAt: DateTime.formatIso(ended.completedAt),
+        runId: ended.id,
+        outcome: ended.status as "completed",
+      };
+      yield* (yield* BotService.BotService).handleMilestone(settled);
+      yield* (yield* OpenWork.OpenWork).onMilestone(settled);
+    }).pipe(Effect.provide(layerOpenWork), Effect.scoped),
+  );
+
+/** The server looks for ends it has not told yet: all of them when it starts, later the old ones. */
+export const botsHearOfWorkers = (mode: "all" | "stale") =>
+  Story.perform(
+    "Bots hear how their workers' turns ended",
+    Effect.flatMap(BotService.BotService, (bots) =>
+      bots.recoverWorkerEnds((end) => bots.handleMilestone(end, true), mode),
+    ).pipe(Effect.provide(OwnerChat.layerBots), Effect.scoped),
+  );
+
+/** The server puts a job that a Bot gave on the list of its open work. */
+export const jobGoesOnTheList = (
+  bot: ThreadId,
+  worker: ThreadId,
+  job: string,
+  onMissing: () => void,
+) =>
+  Story.perform(
+    `the job of ${worker} goes on the list of open work`,
+    Effect.gen(function* () {
+      const openWork = yield* OpenWork.OpenWork;
+      const { messages } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(worker);
+      const message = messages.findLast(({ role, text }) => role === "user" && text.includes(job));
+      if (message === undefined) return yield* Effect.die(`${worker} never got "${job}"`);
+      yield* openWork.onDomainEvent({
+        type: "message.updated",
+        threadId: worker,
+        payload: message,
+      } as never);
+      const sql = yield* SqlClient.SqlClient;
+      const listed = yield* sql`
+        SELECT 1 FROM nuko_open_work
+        WHERE bot_thread_id = ${bot} AND thread_id = ${worker} AND run_id = ${message.runId}
+          AND state IN ('running', 'needsInput')
+      `;
+      if (listed.length === 0) onMissing();
+    }).pipe(Effect.provide(layerOpenWork), Effect.scoped),
+  );
+
+export const waitsForAll = (bot: ThreadId, workers: ReadonlyArray<ThreadId>) =>
+  Story.perform(
+    `${bot} wants one update when all of them are done`,
+    Effect.flatMap(BotService.BotService, (bots) =>
+      bots.watchBatch(
+        bot,
+        workers.map((threadId) => ({ environmentId: OwnerChat.home, threadId })),
+      ),
+    ).pipe(Effect.provide(OwnerChat.layerBots), Effect.scoped),
+  );
+
+export const openWorkReminds = Story.perform(
+  "the server looks at the open work",
+  Effect.flatMap(OpenWork.OpenWork, ({ sweep }) => sweep).pipe(
+    Effect.provide(layerOpenWork),
+    Effect.scoped,
+  ),
+);
 
 export const timersRun = [
   withCheckBacks("check-backs that are due", (checkBacks) => checkBacks.pollDue()),
