@@ -13,6 +13,7 @@ import {
   createsBots,
   ownerJoins,
   ownerStarts,
+  usageLimitSweep,
 } from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
@@ -50,6 +51,19 @@ const savesMemory = [
 const restarts = [
   Story.reconcile("startup", { abortInFlightCalls: true }),
   Story.advance("5 seconds"),
+];
+const resumesAfterAUsageLimit = [
+  Story.emit(
+    Provider.turnFailed(bot, {
+      message: "You've hit your usage limit.",
+      class: "usage_limit",
+      resetInMs: 60_000,
+    }),
+  ),
+  usageLimitSweep(bot),
+  Story.advance("2 minutes"),
+  usageLimitSweep(bot),
+  ...Story.turnStarts(bot),
 ];
 const sentButNotTaken = (text: string) => [
   Story.when(Thread.steer(bot, text)),
@@ -123,6 +137,48 @@ describe("a restart that cuts a turn that saves memory", () => {
         assertOwnerSees(bot, ANSWER),
         ...ended(ANSWER),
       ),
+  );
+
+  it.effect(
+    "714d9dde32 still answers him when the Bot had only said that its memory is saved",
+    () =>
+      story("save-flushed")(
+        ...savesMemory,
+        ...ownerJoins(bot, QUESTION),
+        Story.emit(Provider.assistantMessage(bot, "FLUSHED", { phase: "final_answer" })),
+        ...restarts,
+        ...resumesForTheOwner,
+        ...answers(bot, ANSWER),
+        assertOwnerSees(bot, ANSWER),
+        ...ended("FLUSHED", ANSWER),
+      ),
+  );
+
+  it.effect(
+    "714d9dde32 answers him when a usage limit had stopped the turn before the restart",
+    () =>
+      story("save-limit-joined")(
+        ...savesMemory,
+        ...ownerJoins(bot, QUESTION),
+        ...resumesAfterAUsageLimit,
+        ...restarts,
+        ...resumesForTheOwner,
+        ...answers(bot, ANSWER),
+        assertOwnerSees(bot, ANSWER),
+      ),
+  );
+
+  it.effect("714d9dde32 drops it after a usage limit too when he had no part in it", () =>
+    story("save-limit-alone")(
+      ...savesMemory,
+      ...resumesAfterAUsageLimit,
+      ...restarts,
+      Story.advance("1 minute"),
+      Story.projection(bot, (projection) => {
+        assert.deepEqual(textsIn(projection), [EARLIER]);
+        assert.isTrue(projection.runs.every(({ status }) => !/running|queued/.test(status)));
+      }),
+    ),
   );
 
   it.effect("714d9dde32 tells the Bot when it stopped work he had asked for in it", () =>
