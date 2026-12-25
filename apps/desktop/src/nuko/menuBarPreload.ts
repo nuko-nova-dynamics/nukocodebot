@@ -1,4 +1,4 @@
-import type { NukoMenuBarBridge } from "@t3tools/contracts";
+import type { NukoMenuBarBridge } from "@t3tools/contracts/nuko/menuBar";
 import type { IpcRenderer } from "electron";
 
 import { NUKO_MENU_BAR_BOTS_CHANNEL, nukoMenuBarEnabled } from "./menuBarShared.ts";

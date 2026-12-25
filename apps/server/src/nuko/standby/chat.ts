@@ -1,5 +1,5 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   maxStandbyFailureReasonLength,
   type StandbyBotRef,
   type StandbyChatCopy,
@@ -10,8 +10,7 @@ import {
   type StandbyEnrollmentDecision,
   type StandbyExchange,
   type StandbyHandBack,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/standbyChat";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -20,7 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import { forkParked } from "../../serverActivation.ts";
@@ -82,9 +81,9 @@ const activitySummary = (exchanges: readonly StandbyExchange[]) => {
 };
 
 export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   local: EnvironmentId,
-  requireLinks: Effect.Effect<void, import("@t3tools/contracts").StandbyError>,
+  requireLinks: Effect.Effect<void, import("@t3tools/contracts/nuko/standby").StandbyError>,
 ) {
   yield* ensureChatTables(sql).pipe(Effect.mapError(storageError));
   yield* ensureHandBackTables(sql).pipe(Effect.mapError(storageError));
@@ -360,7 +359,7 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
 
   const get = Effect.fn("StandbyChat.get")(function* (
     input: StandbyChatGetInput,
-  ): Effect.fn.Return<StandbyChatView, import("@t3tools/contracts").StandbyError> {
+  ): Effect.fn.Return<StandbyChatView, import("@t3tools/contracts/nuko/standby").StandbyError> {
     if (input.homeEnvironmentId === local) {
       const exchanges = yield* readHandBackHistory(sql, input.botThreadId).pipe(
         Effect.mapError(storageError),
@@ -570,7 +569,10 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
 
   const send = Effect.fn("StandbyChat.send")(function* (
     input: StandbyChatSendInput,
-  ): Effect.fn.Return<StandbyChatSendResult, import("@t3tools/contracts").StandbyError> {
+  ): Effect.fn.Return<
+    StandbyChatSendResult,
+    import("@t3tools/contracts/nuko/standby").StandbyError
+  > {
     yield* requireLinks;
     if (input.text.trim() === "") return yield* standbyError("Write a message first.");
     const current = yield* selectCopy(input);

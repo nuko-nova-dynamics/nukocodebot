@@ -1,10 +1,5 @@
-import {
-  CommandId,
-  MessageId,
-  OrchestrationV2PendingBackgroundTask,
-  ProviderThreadId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Context from "effect/Context";

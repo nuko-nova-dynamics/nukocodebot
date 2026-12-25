@@ -1,4 +1,7 @@
-import { NUKO_APPROVAL_RULES_MAX, type NukoApprovalRule } from "@t3tools/contracts";
+import {
+  NUKO_APPROVAL_RULES_MAX,
+  type NukoApprovalRule,
+} from "@t3tools/contracts/nuko/approvalRules";
 import { describe, expect, it } from "vite-plus/test";
 
 import { approvalRuleAddition, approvalRuleChange, approvalRuleOneLine } from "./approvalRuleForm";

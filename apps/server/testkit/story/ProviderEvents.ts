@@ -1,23 +1,25 @@
 import {
   MessageId,
-  type ModelSelection,
   NodeId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2ProviderFailure,
-  type OrchestrationV2ProviderRetry,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2TurnItem,
   PlanId,
   ProviderThreadId,
   ProviderTurnId,
   RuntimeRequestId,
-  type ProviderInstanceId,
-  type ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2ProviderFailure,
+  OrchestrationV2ProviderRetry,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2Subagent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { nukoRunsNextHoweverTheTurnEnds } from "../../src/nuko/ownerRunsNext.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -339,7 +341,10 @@ export const ProviderEvents = {
       }),
     ),
 
-  turnInterrupted: (threadId: ThreadId, options: { readonly promptDropped?: true } = {}) =>
+  turnInterrupted: (
+    threadId: ThreadId,
+    options: { readonly promptDropped?: true; readonly childTurnsContinue?: true } = {},
+  ) =>
     builder(
       threadId,
       "turn interrupted",
@@ -1125,6 +1130,7 @@ export const ProviderEvents = {
     input: {
       readonly status: "pending" | "completed" | "cancelled";
       readonly atPromptStart?: true;
+      readonly messageId?: MessageId; // nuko: this one instead of the latest
     },
   ) =>
     builder(
@@ -1138,12 +1144,15 @@ export const ProviderEvents = {
         const run = runs.find((candidate) => candidate.id === turn.runId);
         const steer = turnItems.findLast(
           (item) =>
-            (item.type === "user_message" &&
+            // nuko:
+            (input.messageId === undefined ||
+              item.id === IdAllocator.derive.userTurnItem({ messageId: input.messageId })) &&
+            ((item.type === "user_message" &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")) ||
-            (item.type === "notification" &&
-              item.runId === turn.runId &&
-              (run === undefined ||
-                item.id !== IdAllocator.derive.userTurnItem({ messageId: run.userMessageId }))),
+              (item.type === "notification" &&
+                item.runId === turn.runId &&
+                (run === undefined ||
+                  item.id !== IdAllocator.derive.userTurnItem({ messageId: run.userMessageId })))),
         );
         const messageId = messages.find(
           (message) => IdAllocator.derive.userTurnItem({ messageId: message.id }) === steer?.id,

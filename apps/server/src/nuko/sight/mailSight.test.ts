@@ -1,10 +1,12 @@
 import { assert, beforeEach, it } from "@effect/vitest";
-import type { ScheduledTaskId, ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTaskUpsertSchedule } from "@t3tools/contracts/scheduledTask";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { TestClock } from "effect/testing";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as TestClock from "effect/testing/TestClock";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { ServerActivation } from "../../serverActivation.ts";

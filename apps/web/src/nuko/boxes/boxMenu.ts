@@ -3,16 +3,12 @@ import {
   createBoxSwitchEnvironmentAtoms,
 } from "@t3tools/client-runtime/nuko/box-switches";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type {
-  ContextMenuItem,
-  EnvironmentId,
-  NukoBoxSwitch,
-  NukoBoxSwitchScope,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { NukoBoxSwitch, NukoBoxSwitchScope } from "@t3tools/contracts/nuko/boxes";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-react";
-
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { readEnvironmentScope } from "~/state/session";

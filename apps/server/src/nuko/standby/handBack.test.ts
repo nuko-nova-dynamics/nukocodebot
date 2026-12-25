@@ -1,12 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  MessageId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  TextGenerationError,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { fromRunner } from "@t3tools/provider-core/server/textGenerationOperations";
 import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
@@ -17,7 +12,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -80,7 +75,7 @@ const transport = vi.hoisted(() => ({
       >)
     | undefined,
   checkReadiness: undefined as
-    | (() => Effect.Effect<void, import("@t3tools/contracts").StandbyError>)
+    | (() => Effect.Effect<void, import("@t3tools/contracts/nuko/standby").StandbyError>)
     | undefined,
   verifyLink: undefined as (() => Effect.Effect<boolean>) | undefined,
   replyText: undefined as string | undefined,
@@ -121,7 +116,7 @@ vi.mock("./standbyReply.ts", async (importOriginal) => {
         : Effect.succeed(ThreadId.make(`standby-${pair.enrollmentId}`)),
     generateStandbyReply: (
       copy: StandbySnapshot,
-      past: readonly import("@t3tools/contracts").StandbyExchange[],
+      past: readonly import("@t3tools/contracts/nuko/standbyChat").StandbyExchange[],
       text: string,
     ) =>
       transport.replyEffect !== undefined

@@ -2,8 +2,8 @@ import {
   NUKO_BOT_QUESTION_MAX_CHARS,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
-  type RsiImprovement,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
+import type { RsiImprovement } from "@t3tools/contracts/nuko/rsi";
 
 import { nukoClip } from "../botChat/clip.ts";
 

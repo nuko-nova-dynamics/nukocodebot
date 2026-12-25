@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { build, type Rolldown } from "vite-plus"; // nuko:
 import { launchOrReuseRemoteServer, type RemoteT3RunnerOptions } from "./tunnel.ts";
 
@@ -30,7 +30,7 @@ const helperBuild = (await build({
           ? `
 import * as Effect from "effect/Effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import { sshHelperCommand } from ${JSON.stringify(NodeURL.fileURLToPath(new URL("../../../apps/server/src/cli/sshHelper.ts", import.meta.url)))};
 await Effect.runPromise(Command.runWith(sshHelperCommand, { version: "1.2.3" })(process.argv.slice(2)).pipe(Effect.provide(NodeServices.layer)));
 `

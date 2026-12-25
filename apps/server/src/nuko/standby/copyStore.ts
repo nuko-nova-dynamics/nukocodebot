@@ -1,7 +1,9 @@
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
-export const ensureCopyTables = Effect.fn("StandbyCopy.ensureTables")(function* (sql: SqlClient) {
+export const ensureCopyTables = Effect.fn("StandbyCopy.ensureTables")(function* (
+  sql: SqlClient.SqlClient,
+) {
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_standby_home (
       bot TEXT PRIMARY KEY,

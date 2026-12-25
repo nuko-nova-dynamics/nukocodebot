@@ -497,13 +497,7 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
     );
     if (!macPassed(status)) {
       for (const item of status.steps.filter((entry) => entry.status === "failed"))
-        log(
-          `${item.name} failed on the Mac:\n${maskSecrets(item.detail ?? "")
-            .trimEnd()
-            .split("\n")
-            .slice(-30)
-            .join("\n")}`,
-        );
+        log(`${item.name} failed on the Mac:\n${maskSecrets(item.detail ?? "").trimEnd()}`);
       const failed = status.steps.filter((entry) => entry.status === "failed");
       return {
         ...skip("a check failed there; instabox decides on the fleet's platform"),

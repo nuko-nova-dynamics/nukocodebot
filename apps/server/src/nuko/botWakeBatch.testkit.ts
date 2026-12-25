@@ -1,5 +1,5 @@
 /** Shared fixtures for botWakeBatch.test.ts and its moved regression tests. */
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 export const bot = ThreadId.make("bot");
 

@@ -4,20 +4,16 @@ import { nukoNewBotOfferedTools } from "@t3tools/client-runtime/nuko/bot-tools";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  AuthSettingsWriteScope,
-  nukoHomeProjectOptions,
-  resolveEnvironmentMachineKind,
-  type EnvironmentId,
-  type ModelSelection,
-  type ProjectId,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoHomeProjectOptions } from "@t3tools/contracts/nuko/botProjects";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useState, type FormEvent } from "react";
 
 import { useEnvironmentSettings } from "~/hooks/useSettings";

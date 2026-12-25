@@ -7,12 +7,10 @@ import {
 } from "@t3tools/client-runtime/nuko/routines";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
-import {
-  AuthOrchestrationOperateScope,
-  type ProjectId,
-  type Routine,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { Routine } from "@t3tools/contracts/nuko/routines";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Platform, Pressable, TextInput as RNTextInput, View } from "react-native";

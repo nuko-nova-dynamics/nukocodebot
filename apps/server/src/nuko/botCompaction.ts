@@ -1,16 +1,13 @@
+import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  CommandId,
   IDLE_COMPACTION_TEXT,
   isListedThreadLineage,
-  MessageId,
-  nukoIsBot,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
-  OrchestratorMcpFailure,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -335,6 +332,7 @@ interface CompactionWindow {
   readonly runId: RunId;
   readonly startMs: number;
   readonly endMs: number;
+  readonly hasNativeBackgroundWork: boolean;
 }
 
 interface ThreadCompactionState {
@@ -776,6 +774,7 @@ function makeNukoCompactionState(
           runId: flushRun.id,
           startMs: state.deadlineMs ?? nowMs,
           endMs: state.lastKnownEndMs,
+          hasNativeBackgroundWork: false,
         };
       });
     },

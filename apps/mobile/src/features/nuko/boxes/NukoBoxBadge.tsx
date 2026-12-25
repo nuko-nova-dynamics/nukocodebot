@@ -1,5 +1,6 @@
 import { useIsFocused } from "@react-navigation/native";
-import type { EnvironmentId, NukoBoxSummary } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBoxSummary } from "@t3tools/contracts/nuko/boxes";
 import { nukoBoxMemoryGib, nukoBoxUsd } from "@t3tools/shared/nuko/boxBadge";
 import { T, useGT, useMessages } from "gt-react-native";
 import { type ReactNode, useState } from "react";

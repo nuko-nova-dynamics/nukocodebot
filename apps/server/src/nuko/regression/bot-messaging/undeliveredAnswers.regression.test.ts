@@ -1,17 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  CommandId,
-  EnvironmentId,
-  MessageId,
-  OrchestratorMcpFailure,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
@@ -49,8 +44,10 @@ const assertHears = (...expected: ReadonlyArray<RegExp>) =>
     expected.forEach((text, at) => assert.match(told[at]!.text, text));
   });
 
-const sql = (what: string, run: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, SqlError>) =>
-  Story.perform(what, Effect.flatMap(SqlClient.SqlClient, run));
+const sql = (
+  what: string,
+  run: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, SqlError.SqlError>,
+) => Story.perform(what, Effect.flatMap(SqlClient.SqlClient, run));
 const takesNoMessage = (prefix: string) =>
   sql(
     `the database takes no ${prefix} message`,

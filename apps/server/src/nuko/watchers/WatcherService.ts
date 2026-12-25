@@ -2,13 +2,9 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 
-import {
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  type ScheduledTask,
-  type ScheduledTaskId,
-  type ScheduledTaskWebhookFilter,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import type { ScheduledTask, ScheduledTaskWebhookFilter } from "@t3tools/contracts/scheduledTask";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,7 +15,9 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerConfig from "../../config.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
