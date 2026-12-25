@@ -48,7 +48,7 @@ export function stopLateClicks(page: Document): () => void {
   let answer: Answer | null = null;
   let stopped: { readonly request: string; readonly at: number } | null = null;
   let checking: number | undefined;
-  let key: { readonly code: string; readonly held: boolean } | null = null;
+  let key: { readonly code: string; readonly held: boolean; made: number } | null = null;
 
   const forget = () => {
     view.clearInterval(checking);
@@ -75,9 +75,8 @@ export function stopLateClicks(page: Document): () => void {
       ? made - answer.at < LIMIT_MS || hasLeft(answer.request)
       : made - answer.goneAt < LATE_MS);
 
-  const check = (event: Event, card: Element, press: Press): boolean => {
+  const check = (event: Event, card: Element, press: Press, made = madeAt(event)): boolean => {
     const request = card.getAttribute("data-nuko-request")!;
-    const made = madeAt(event);
     const held = press.kind === "key" && press.held;
     const again = stopped?.request === request;
     const resting = stopped !== null && made - stopped.at < WAKE_MS;
@@ -104,12 +103,13 @@ export function stopLateClicks(page: Document): () => void {
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (MODIFIERS.has(event.key)) return;
-    key = { code: event.code, held: event.repeat };
+    key = { code: event.code, held: event.repeat, made: madeAt(event) };
     if (answer?.press.kind === "key" && answer.press.code !== event.code) forget();
   };
   const onKeyUp = (event: KeyboardEvent) => {
     const released = key;
     if (released?.code !== event.code) return;
+    released.made = madeAt(event);
     view.setTimeout(() => {
       if (key === released) key = null;
     });
@@ -124,7 +124,7 @@ export function stopLateClicks(page: Document): () => void {
       return;
     }
     if (key === null) return;
-    check(event, card, { kind: "key", code: key.code, held: key.held });
+    check(event, card, { kind: "key", code: key.code, held: key.held }, key.made);
   };
   guards.set(page, check);
   page.addEventListener("pointermove", onMove, { capture: true, passive: true });
