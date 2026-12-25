@@ -1,10 +1,10 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   NUKO_APPROVAL_RULE_TEXT_MAX_CHARS,
   NUKO_APPROVAL_RULES_MAX,
   type NukoApprovalRule,
   type NukoApprovalRuleKind,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/approvalRules";
 import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";
 import { useRef, useState } from "react";

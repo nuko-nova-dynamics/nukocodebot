@@ -1,4 +1,4 @@
-import { nukoIsBot } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import * as Effect from "effect/Effect";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";

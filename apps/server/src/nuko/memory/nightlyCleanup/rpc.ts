@@ -2,7 +2,7 @@ import {
   NukoRsiError,
   type NukoRsiMemoryCleanupLog,
   type NukoRsiUndoMemoryCleanupResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import { botOfRecentCleanupKey } from "@t3tools/shared/nuko/memoryCleanup";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

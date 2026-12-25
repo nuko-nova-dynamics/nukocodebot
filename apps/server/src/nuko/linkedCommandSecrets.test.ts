@@ -1,14 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { it } from "@effect/vitest";
-import {
-  EventId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  TurnItemId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { EventId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,7 +14,9 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
-import { McpSchema, McpServer, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as SqlClient from "effect/sql/SqlClient";
 import { expect, vi } from "vite-plus/test";
 

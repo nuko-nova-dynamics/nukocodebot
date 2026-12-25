@@ -1,23 +1,24 @@
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  nukoIsBot,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-  type ModelSelection,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { queuedRunsInDeliveryOrder } from "../orchestration-v2/QueuedRunOrder.ts";
@@ -86,7 +87,7 @@ const authorityKey = (message: Message, order: LineageTaskGrant | undefined) => 
   ]);
 };
 
-const authorityOf = (sql: SqlClient, threadId: ThreadId, message: Message) =>
+const authorityOf = (sql: SqlClient.SqlClient, threadId: ThreadId, message: Message) =>
   orderBehindMessages(sql, threadId, [message]).pipe(
     Effect.map((order) => authorityKey(message, order)),
     Effect.catchCause((cause) =>
@@ -103,7 +104,7 @@ interface NukoAlong {
 }
 
 export const nukoMessagesAlong = Effect.fn("Nuko.messagesAlong")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   queue: Queue,
   starting: { readonly run: Run; readonly message: Message },
   modelOf: (run: Run) => ModelSelection,

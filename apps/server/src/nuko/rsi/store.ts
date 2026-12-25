@@ -1,12 +1,12 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for canonical pre-check parameter hashing.
 import * as NodeCrypto from "node:crypto";
 
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_BUDGET_VALUES,
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
-  ProjectId,
   type RsiAvoidedWorkKind,
   type RsiAvoidedWorkKindSummary,
   type RsiAvoidedWorkSummary,
@@ -41,8 +41,7 @@ import {
   type RsiWeakness,
   type RsiWeaknessSource,
   type RsiWeaknessStatus,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

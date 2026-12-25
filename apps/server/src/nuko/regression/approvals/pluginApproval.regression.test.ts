@@ -2,9 +2,10 @@
 /**
  * Protected regression tests: an agent cannot answer a Claude plugin approval card for Alex.
  */
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
-import { ProviderDriverKind, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

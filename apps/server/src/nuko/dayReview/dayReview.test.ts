@@ -7,18 +7,14 @@ import * as NodePath from "node:path";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  TextGenerationError,
-  ThreadId,
-  TurnItemId,
-  type ModelSelection,
-  type OrchestratorMcpThreadListItem,
-  type OrchestratorMcpThreadReadResult,
-} from "@t3tools/contracts";
+import { ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestratorMcpThreadListItem,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { makeLazyProviderTextGeneration } from "@t3tools/provider-core/server/lazyAdapter";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";

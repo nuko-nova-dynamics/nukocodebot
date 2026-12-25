@@ -1,10 +1,9 @@
+import type { ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
-  ProviderThreadId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 export interface KeptCommand {
   readonly unit: string;

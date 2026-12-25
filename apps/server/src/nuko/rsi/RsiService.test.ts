@@ -6,13 +6,8 @@ import * as NodeOS from "node:os";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolves temp sealed corpus paths.
 import * as NodePath from "node:path";
 
-import {
-  DEFAULT_RSI_DREAM_POLICY,
-  DEFAULT_RSI_MEMORY_POLICY,
-  ProjectId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_RSI_DREAM_POLICY, DEFAULT_RSI_MEMORY_POLICY } from "@t3tools/contracts/nuko/rsi";
 import { assert, describe, it } from "@effect/vitest";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";

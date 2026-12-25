@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "@effect/vitest";
-import { ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
 import * as Effect from "effect/Effect";
 
 import * as BotMemory from "./BotMemory.ts";

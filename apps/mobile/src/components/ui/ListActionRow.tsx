@@ -19,7 +19,7 @@ export function ListActionRow(
     <RowPressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
-      accessibilityHint={props.accessibilityHint ?? props.description} // nuko:
+      accessibilityHint={props.accessibilityHint ?? props.problem ?? props.description} // nuko:
       accessibilityState={{ disabled, busy: Boolean(props.loading) }}
       disabled={disabled}
       onPress={props.onPress}

@@ -1,15 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, beforeEach, it } from "@effect/vitest";
-import {
-  CommandId,
-  type MilestoneEvent,
-  MilestoneId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

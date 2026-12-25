@@ -1,4 +1,5 @@
-import type { EnvironmentId, NukoBotQuestion, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotQuestion } from "@t3tools/contracts/nuko/botChat";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   nukoAnswerReading,

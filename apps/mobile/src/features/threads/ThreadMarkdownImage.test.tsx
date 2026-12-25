@@ -103,7 +103,7 @@ vi.mock("../../state/assets", () => ({
   useImageAssetUrlState: vi.fn(),
   useRefreshAssetUrl: () => async () => null, // nuko:
 }));
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { parse, type JsxAST, type XmlAST } from "react-native-svg";
 import "react-native-svg/css"; // nuko: the app loads it on demand, which can outlast waitFor
 

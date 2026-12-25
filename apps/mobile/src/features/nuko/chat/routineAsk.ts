@@ -1,5 +1,5 @@
 import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
-import type { ScheduledTaskId } from "@t3tools/contracts";
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 
 export interface RoutineAsk {
   readonly routineId: ScheduledTaskId;

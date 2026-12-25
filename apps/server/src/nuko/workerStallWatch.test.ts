@@ -2,20 +2,22 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { assert, expect, it } from "@effect/vitest";
@@ -406,7 +408,7 @@ it.effect(
 
     return Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-12-05T05:46:00.000Z"));
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       const commandOutput = yield* CommandOutputHub.make.pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -548,7 +550,7 @@ it.effect(
 
     return Effect.gen(function* () {
       yield* TestClock.setTime(START_MS);
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       yield* nukoStageWorkerEnds(sql, [
         {
           sequence: 1,
@@ -802,7 +804,7 @@ it.effect(
     const runId = RunId.make("run:sql-livelock");
 
     return Effect.gen(function* () {
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       yield* sql`
         INSERT INTO orchestration_v2_projection_runs (
           run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, payload_json
@@ -869,7 +871,7 @@ it.effect(
     const runId = RunId.make("run:canonical-parity");
 
     return Effect.gen(function* () {
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       yield* sql`
         INSERT INTO orchestration_v2_projection_runs (
           run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, payload_json
@@ -1386,7 +1388,7 @@ it.effect(
 
       // Direction (b2): mid-run unbroken streak after a successful edit whose boundary rolls past
       // the 24-row SQLite window keeps the EXACT SAME streakId across restarts.
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       yield* sql`
         INSERT INTO orchestration_v2_projection_runs (
           run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, payload_json
@@ -1531,7 +1533,7 @@ it.effect(
       assert.notStrictEqual(midOutcomes[1]!.normalizedArgsHash, midOutcomes[2]!.normalizedArgsHash);
       assert.isUndefined(detectActiveRetryLivelock(midOutcomes));
 
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       yield* sql`
         INSERT INTO orchestration_v2_projection_runs (
           run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, payload_json

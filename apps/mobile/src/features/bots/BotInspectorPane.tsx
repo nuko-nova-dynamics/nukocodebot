@@ -24,10 +24,10 @@ import {
   type BotFilesReadResult,
   type BotNote,
   type BotNoteSummary,
-  nukoIsBot,
-  nukoWorkerToolsBatches,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import { nukoWorkerToolsBatches } from "@t3tools/contracts/nuko/botTools";
 import { type M, msg, T, useGT, useMessages } from "gt-react-native";
 import { type Ref, useEffect, useState, type ReactNode } from "react";
 import { type ScrollViewInstance, View } from "react-native";

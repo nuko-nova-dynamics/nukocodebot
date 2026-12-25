@@ -2,20 +2,22 @@ import { nukoAnswerCountsNext } from "../answersOwnTurn.ts";
 import { nukoHadSafetyStop } from "../safetyStop.ts";
 import { makePostToOwner } from "../botChat/postToOwner.ts";
 import * as ReadOutcome from "../readOutcome.ts";
-import { nukoChief, nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2Notification,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
+  type ProjectId,
+  type RunId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoChief, nukoIsBot } from "@t3tools/contracts/nuko";
+import {
   NUKO_DREAM_CHECKLIST,
   NUKO_DREAM_TIME,
   NUKO_DREAM_TITLE,
   NUKO_HEARTBEAT_CHECKLIST,
   NUKO_HEARTBEAT_TITLE,
-  type ProjectId,
   type Routine,
   RoutineError,
   type RoutineApproval,
@@ -30,13 +32,17 @@ import {
   ROUTINE_RECENT_RUNS,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   routineNeedsOwnerNow,
-  type RunId,
-  ScheduledTaskId,
-  type ScheduledTask,
-  type ScheduledTaskError,
-  type ScheduledTaskUpsertSchedule,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
+import type {
+  OrchestrationV2Notification,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  ScheduledTask,
+  ScheduledTaskError,
+  ScheduledTaskUpsertSchedule,
+} from "@t3tools/contracts/scheduledTask";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";

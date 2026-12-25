@@ -1,4 +1,4 @@
-import type { NukoPushStatus } from "@t3tools/contracts";
+import type { NukoPushStatus } from "@t3tools/contracts/nuko/pushStatus";
 import { useGT } from "gt-react";
 
 export function NukoPushSessionStatus({ status }: { status: NukoPushStatus | undefined }) {

@@ -1,10 +1,9 @@
-import type {
-  EnvironmentId,
-  NukoBotDraftAttachment,
-  NukoBotDraftMail,
-  ThreadId,
-} from "@t3tools/contracts";
-import { NUKO_BOT_DRAFT_ATTACHMENT_MAX_BYTES } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type NukoBotDraftAttachment,
+  type NukoBotDraftMail,
+  NUKO_BOT_DRAFT_ATTACHMENT_MAX_BYTES,
+} from "@t3tools/contracts/nuko/botChat";
 import {
   nukoDraftAddressKey,
   nukoDraftAddressLabel,

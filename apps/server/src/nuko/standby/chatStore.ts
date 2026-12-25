@@ -1,14 +1,17 @@
-import { StandbyExchange, type MessageId } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import { StandbyExchange } from "@t3tools/contracts/nuko/standbyChat";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 import type { Enrollment } from "./peerCopy.ts";
 
 const ExchangeJson = Schema.fromJsonString(StandbyExchange);
 const decode = Schema.decodeEffect(ExchangeJson);
 const encode = Schema.encodeEffect(ExchangeJson);
 
-export const ensureChatTables = Effect.fn("StandbyChat.ensureTables")(function* (sql: SqlClient) {
+export const ensureChatTables = Effect.fn("StandbyChat.ensureTables")(function* (
+  sql: SqlClient.SqlClient,
+) {
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_standby_chat (
       enrollment_id TEXT NOT NULL,
@@ -47,7 +50,11 @@ export const ensureChatTables = Effect.fn("StandbyChat.ensureTables")(function* 
     FROM nuko_standby_chat_returned AS returned JOIN nuko_standby_copy AS copy USING (enrollment_id)`;
 });
 
-export const saveChatSupport = (sql: SqlClient, enrollmentId: string, supported: boolean) =>
+export const saveChatSupport = (
+  sql: SqlClient.SqlClient,
+  enrollmentId: string,
+  supported: boolean,
+) =>
   supported
     ? sql`INSERT OR IGNORE INTO nuko_standby_chat_protocol (enrollment_id) VALUES (${enrollmentId})`
     : sql`DELETE FROM nuko_standby_chat_protocol WHERE enrollment_id = ${enrollmentId}`;
@@ -61,7 +68,7 @@ interface JournalRow {
 }
 
 export const readJournal = Effect.fn("StandbyChat.readJournal")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   enrollmentId: string,
 ) {
   const rows = yield* sql<JournalRow>`
@@ -82,7 +89,7 @@ export const readJournal = Effect.fn("StandbyChat.readJournal")(function* (
 });
 
 export const wasReturned = Effect.fn("StandbyChat.wasReturned")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   pair: Enrollment,
   messageId: MessageId,
 ) {
@@ -96,7 +103,7 @@ export const wasReturned = Effect.fn("StandbyChat.wasReturned")(function* (
 });
 
 export const addExchange = Effect.fn("StandbyChat.addExchange")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   enrollmentId: string,
   handBackId: string,
   homeRevision: number,
@@ -113,7 +120,7 @@ export const addExchange = Effect.fn("StandbyChat.addExchange")(function* (
 });
 
 export const finishExchange = Effect.fn("StandbyChat.finishExchange")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   enrollmentId: string,
   exchange: StandbyExchange,
 ) {
@@ -126,7 +133,7 @@ export const finishExchange = Effect.fn("StandbyChat.finishExchange")(function* 
 });
 
 export const interruptPendingExchanges = Effect.fn("StandbyChat.interruptPending")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
 ) {
   yield* sql`
     UPDATE nuko_standby_chat
@@ -135,11 +142,11 @@ export const interruptPendingExchanges = Effect.fn("StandbyChat.interruptPending
   `;
 });
 
-export const sealOpenJournal = (sql: SqlClient, enrollmentId: string) =>
+export const sealOpenJournal = (sql: SqlClient.SqlClient, enrollmentId: string) =>
   sql`UPDATE nuko_standby_chat SET sealed = 1 WHERE enrollment_id = ${enrollmentId} AND sealed = 0`;
 
 export const clearReturnedJournal = Effect.fn("StandbyChat.clearReturned")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   pair: Enrollment,
   handBackId: string,
 ) {
