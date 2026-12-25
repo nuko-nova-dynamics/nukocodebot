@@ -5,8 +5,10 @@ import {
   nukoPrivateUntilJoined,
   isBotChatMessage,
   isBotPeerMessage,
+  botShownTextIds,
 } from "@t3tools/contracts/bots";
 import { nukoBotGroupKey, nukoBotGroupMemberKey } from "@t3tools/contracts/nuko/botGroupChat";
+import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -88,6 +90,37 @@ describe("nukoStripBotAnswerPrefix & nukoOutboundHandoffText", () => {
   });
 });
 
+describe("botShownTextIds", () => {
+  const turns = { activeRunId: null, chatRunIds: new Set(["open"]) };
+  const text = (id: string, nukoShows?: NukoShows, runId = "open", words = id) => ({
+    id,
+    runId,
+    text: words,
+    nukoShows,
+  });
+  const shown = (texts: ReadonlyArray<ReturnType<typeof text>>, active: string | null = null) => [
+    ...botShownTextIds(texts, { ...turns, activeRunId: active }),
+  ];
+
+  it("shows what the server decided to show, and nothing it kept or wrote for another Bot", () => {
+    expect(
+      shown([text("note"), text("hall", "answer"), text("half", "also"), text("own", "kept")]),
+    ).toEqual(["hall", "half"]);
+    expect(shown([text("for a Bot", "bot", "private")])).toEqual([]);
+  });
+
+  it("shows an undecided turn's last text once it ended, as an older server leaves it", () => {
+    expect(shown([text("note"), text("hall")])).toEqual(["hall"]);
+    expect(shown([text("note"), text("hall")], "open")).toEqual([]);
+    expect(shown([text("hall"), text("done", undefined, "open", "FLUSHED")])).toEqual(["hall"]);
+    expect(shown([text("note", undefined, "private")])).toEqual([]);
+  });
+
+  it("keeps showing an answer of a turn that still runs, and waits for the next one", () => {
+    expect(shown([text("hall", "answer"), text("price")], "open")).toEqual(["hall"]);
+  });
+});
+
 describe("nukoExtractPeerChat", () => {
   it("keeps the peer input private and shows the requesting Bot's final relay in the owner's chat", () => {
     const incoming = {
@@ -108,14 +141,16 @@ describe("nukoExtractPeerChat", () => {
       text: "Use a fresh task.",
       createdAt: at(2),
     } as const;
-    const relay = nukoExtractPeerChat([incoming, final], { activeRunId: null });
+    const relay = nukoExtractPeerChat([incoming, { ...final, nukoShows: "answer" }], {
+      activeRunId: null,
+    });
     expect([...relay.entryPeerMessage.keys()]).toEqual(["peer"]);
-    expect([...relay.humanFinalReplyIds]).toEqual(["answer"]);
-    const ordinary = nukoExtractPeerChat(
-      [{ ...incoming, messageId: "nuko-bot-reply:3681:studio" }, final],
-      { activeRunId: null },
-    );
-    expect([...ordinary.humanFinalReplyIds]).toEqual([]);
+    expect([...relay.shownReplyIds]).toEqual(["answer"]);
+    const ordinary = nukoExtractPeerChat([incoming, { ...final, nukoShows: "bot" }], {
+      activeRunId: null,
+    });
+    expect([...ordinary.entryPeerMessage.keys()]).toEqual(["peer", "answer"]);
+    expect([...ordinary.shownReplyIds]).toEqual([]);
   });
 
   it("routes incoming Bot messages, outbound handoffs, and peer-turn replies into peer conversations", () => {
@@ -163,6 +198,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-peer-1",
+        nukoShows: "bot",
         runId: rPeer,
         text: "I sent you the findings and draft reply.",
         createdAt: at(7),
@@ -181,6 +217,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-peer-2",
+        nukoShows: "bot",
         runId: rReplyBack,
         text: "Noted, preparing card for Alex.",
         createdAt: at(10),
@@ -259,6 +296,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-for-nico",
+        nukoShows: "bot",
         runId: rMixed,
         text: "Deploy is green.",
         createdAt: at(2),
@@ -276,6 +314,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-for-owner",
+        nukoShows: "answer",
         runId: rMixed,
         text: "Staging is green too.",
         createdAt: at(4),
@@ -360,6 +399,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-peer",
+        nukoShows: "bot",
         runId: rMixed,
         text: "Logs are clean.",
         createdAt: at(2),
@@ -377,6 +417,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-owner-1",
+        nukoShows: "answer",
         runId: rMixed,
         text: "Metrics are normal.",
         createdAt: at(4),
@@ -394,6 +435,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-owner-2",
+        nukoShows: "answer",
         runId: rMixed,
         text: "Zero alerts.",
         createdAt: at(6),
@@ -405,8 +447,8 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.entryPeerMessage.has("a-peer")).toBe(true);
     expect(extracted.entryPeerMessage.has("a-owner-1")).toBe(false);
     expect(extracted.entryPeerMessage.has("a-owner-2")).toBe(false);
-    expect(extracted.humanAnsweredReplyIds.has("a-owner-1")).toBe(true);
-    expect(extracted.humanFinalReplyIds.has("a-owner-2")).toBe(true);
+    expect(extracted.shownReplyIds.has("a-owner-1")).toBe(true);
+    expect(extracted.shownReplyIds.has("a-owner-2")).toBe(true);
   });
 
   it("shows the final reply of a live restart-continued human chat run the server marked as shown, without pre-seeded nukoChatRunIds", () => {
@@ -450,6 +492,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-resumed-final",
+        nukoShows: "answer",
         runId: rResumed,
         text: "Proxy is back up.",
         createdAt: at(2),
@@ -460,7 +503,7 @@ describe("nukoExtractPeerChat", () => {
       activeRunId: null,
       knownHumanChatRunIds: liveChatRunIds,
     });
-    expect(extracted.humanFinalReplyIds.has("a-resumed-final")).toBe(true);
+    expect(extracted.shownReplyIds.has("a-resumed-final")).toBe(true);
     expect(extracted.entryPeerMessage.has("a-resumed-final")).toBe(false);
   });
 
@@ -493,377 +536,6 @@ describe("nukoExtractPeerChat", () => {
     ]);
   });
 
-  describe("a wake that reports the owner's work together with a private turn's", () => {
-    const rOwner = RunId.make("run-owner-eval");
-    const rWake = RunId.make("run-mixed-wake");
-    const rRetry = RunId.make("run-mixed-wake-retry");
-    const projection = {
-      messages: [
-        { id: "owner-ask", role: "user", runId: rOwner, createdBy: "user" },
-        {
-          id: "wake",
-          role: "user",
-          runId: rWake,
-          createdBy: "agent",
-          creationSource: "server",
-        },
-        { id: "retry-start", role: "user", runId: rRetry, createdBy: "agent" },
-      ],
-      runs: [
-        { id: rOwner, nukoVisibility: "owner" as const },
-        { id: rWake, nukoVisibility: "owner_final_only" as const },
-        { id: rRetry, nukoVisibility: "owner_final_only" as const },
-      ],
-    };
-    const chatRuns = botChatRunIds(projection);
-    const finalAnswerOnlyRuns = botFinalAnswerOnlyRunIds(projection);
-    const wakeStart: NukoPeerScanEntry = {
-      kind: "user",
-      id: "wake",
-      messageId: "wake",
-      runId: rWake,
-      text: "Commands finished",
-      createdAt: at(1),
-      createdBy: "agent",
-      creationSource: "server",
-    };
-    const reply = (
-      id: string,
-      minute: number,
-      text: string,
-      phase?: "commentary" | "final_answer",
-      runId: string = rWake,
-    ): NukoPeerScanEntry => ({
-      kind: "assistant",
-      id,
-      runId,
-      text,
-      createdAt: at(minute),
-      ...(phase === undefined ? {} : { phase }),
-    });
-    const shown = (entries: NukoPeerScanEntry[]) =>
-      nukoExtractPeerChat([wakeStart, ...entries], {
-        activeRunId: null,
-        knownHumanChatRunIds: chatRuns,
-        finalAnswerOnlyRunIds: finalAnswerOnlyRuns,
-      }).humanFinalReplyIds;
-
-    it("#178 shows only its final answer, never the progress text around it", () => {
-      expect(chatRuns.has(rWake)).toBe(true);
-      expect(
-        shown([
-          reply("checking", 2, "Checking the mail routine's inbox first.", "commentary"),
-          { kind: "work", runId: rWake },
-          reply("answer", 3, "Stay on Opus 5.5.", "final_answer"),
-          reply("noting", 4, "Saving a note about the mail.", "commentary"),
-        ]),
-      ).toEqual(new Set(["answer"]));
-      expect(
-        shown([
-          reply("checking", 2, "Checking the mail routine's inbox first."),
-          { kind: "work", runId: rWake },
-          reply("answer", 3, "Stay on Opus 5.5."),
-        ]),
-      ).toEqual(new Set(["answer"]));
-    });
-
-    it("#178 keeps the chat run set to real run ids and hands the restricted runs over apart", () => {
-      expect([...chatRuns].toSorted()).toEqual([rOwner, rWake, rRetry].toSorted());
-      expect([...finalAnswerOnlyRuns].toSorted()).toEqual([rWake, rRetry].toSorted());
-    });
-
-    it("#178 a usage-limit retry of the wake still shows only its final answer", () => {
-      const retryStart: NukoPeerScanEntry = {
-        kind: "user",
-        id: "retry-start",
-        messageId: "retry-start",
-        runId: rRetry,
-        text: "Continue.",
-        createdAt: at(5),
-        createdBy: "agent",
-      };
-      expect(
-        shown([
-          retryStart,
-          reply("retry-answer", 6, "Stay on Opus 5.5.", "final_answer", rRetry),
-          reply("retry-noting", 7, "Saving a note about the mail.", "commentary", rRetry),
-        ]),
-      ).toEqual(new Set(["retry-answer"]));
-      expect(
-        shown([
-          retryStart,
-          reply("retry-checking", 6, "Reading the mail routine's notes.", undefined, rRetry),
-          { kind: "work", runId: rRetry },
-        ]),
-      ).toEqual(new Set());
-    });
-
-    it("#184 keeps the final answer when the owner joins after it and nothing replaces it", () => {
-      const join = (id: string, minute: number): NukoPeerScanEntry => ({
-        kind: "user",
-        id,
-        messageId: id,
-        runId: rWake,
-        text: "Also compare the fees",
-        createdAt: at(minute),
-        createdBy: "user",
-      });
-      for (const phase of ["commentary", undefined] as const) {
-        const before = [
-          reply("checking", 2, "Checking the mail routine's inbox first.", phase),
-          { kind: "work", runId: rWake } as const,
-          reply("answer", 3, "Stay on Opus 5.5.", phase && "final_answer"),
-        ];
-        expect(shown([...before, join("owner-join", 4)])).toEqual(new Set(["answer"]));
-        expect(
-          shown([
-            ...before,
-            join("owner-join", 4),
-            reply("fees", 5, "The fees match.", phase && "final_answer"),
-          ]),
-        ).toEqual(new Set(["fees"]));
-        expect(
-          shown([
-            ...before,
-            join("owner-join", 4),
-            reply("fees", 5, "The fees match.", phase && "final_answer"),
-            join("owner-join-2", 6),
-          ]),
-        ).toEqual(new Set(["fees"]));
-        const peer: NukoPeerScanEntry = {
-          kind: "user",
-          id: "peer",
-          messageId: "peer",
-          runId: rWake,
-          text: "Ana took this over",
-          createdAt: at(4),
-          createdBy: "agent",
-          creationSource: "mcp",
-          senderThreadId: studioId,
-        };
-        expect(shown([...before, peer, join("owner-join", 5)])).toEqual(new Set(["answer"]));
-        expect(
-          shown([
-            ...before,
-            join("owner-join", 4),
-            { ...peer, createdAt: at(5) },
-            join("owner-join-2", 6),
-          ]),
-        ).toEqual(new Set(["answer"]));
-      }
-    });
-
-    it("#55 hides all a private turn wrote before the owner joined it, also its last text", () => {
-      const recorded = {
-        messages: [],
-        runs: [{ id: rWake, nukoVisibility: "owner" as const, nukoOwnerJoinedItemId: "join" }],
-      };
-      const onlyInItsMessages = {
-        messages: [{ id: "join", role: "user", runId: rWake, createdBy: "user" }],
-        runs: [{ id: rWake, nukoVisibility: "private" as const }],
-      };
-      const fromStudio: NukoPeerScanEntry = {
-        ...wakeStart,
-        creationSource: "mcp",
-        senderThreadId: studioId,
-      };
-      const shownIn = (
-        joined: Parameters<typeof botChatRunIds>[0],
-        start: NukoPeerScanEntry,
-        entries: NukoPeerScanEntry[],
-      ) => {
-        const peer = nukoExtractPeerChat([start, ...entries], {
-          activeRunId: null,
-          knownHumanChatRunIds: botChatRunIds(joined),
-          finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds(joined),
-        });
-        return new Set([...peer.humanFinalReplyIds, ...peer.humanAnsweredReplyIds]);
-      };
-      const ownerJoin: NukoPeerScanEntry = {
-        kind: "user",
-        id: "join",
-        messageId: "join",
-        runId: rWake,
-        text: "Any news?",
-        createdAt: at(4),
-        createdBy: "user",
-      };
-      for (const phase of ["final_answer", undefined] as const) {
-        const before = reply("private", 3, "The card was declined again.", phase);
-        const after = reply("after", 5, "All is paid.", phase);
-        for (const joined of [recorded, onlyInItsMessages])
-          for (const start of [wakeStart, fromStudio]) {
-            expect(shownIn(joined, start, [before, ownerJoin])).toEqual(new Set());
-            expect(shownIn(joined, start, [before, ownerJoin, after])).toEqual(new Set(["after"]));
-          }
-      }
-    });
-
-    it("keeps the answer it gave before the owner joined when only a note and a sent message follow", () => {
-      expect(
-        shown([
-          reply("answer", 2, "Stay on Opus 5.5.", "final_answer"),
-          {
-            kind: "user",
-            id: "join",
-            messageId: "join",
-            runId: rWake,
-            text: "And the fees?",
-            createdAt: at(3),
-            createdBy: "user",
-          },
-          reply("note", 4, "Checking the fees.", "commentary"),
-          { kind: "sent-to-user", runId: rWake, text: "The fees match.", listOnly: false },
-        ]),
-      ).toEqual(new Set(["answer"]));
-    });
-
-    it("#178 shows nothing when it ends without a final answer", () => {
-      expect(
-        shown([
-          reply("checking", 2, "Checking the mail routine's inbox first.", "commentary"),
-          { kind: "work", runId: rWake },
-          reply("still", 3, "Still waiting on the mail check.", "commentary"),
-        ]),
-      ).toEqual(new Set());
-      expect(
-        shown([
-          reply("checking", 2, "Checking the mail routine's inbox first."),
-          { kind: "work", runId: rWake },
-        ]),
-      ).toEqual(new Set());
-    });
-  });
-
-  describe("which text of the owner's turn is the reply", () => {
-    const run = RunId.make("run-owner-asked");
-    const ask: NukoPeerScanEntry = {
-      kind: "user",
-      id: "ask",
-      messageId: "ask",
-      runId: run,
-      text: "What did the landlord say?",
-      createdAt: at(1),
-      createdBy: "user",
-    };
-    const says = (
-      id: string,
-      phase?: "commentary" | "final_answer",
-      text = id,
-    ): NukoPeerScanEntry => ({
-      kind: "assistant",
-      id,
-      runId: run,
-      text,
-      createdAt: at(2),
-      ...(phase === undefined ? {} : { phase }),
-    });
-    const tool: NukoPeerScanEntry = { kind: "work", runId: run };
-    const sent = (text: string, listOnly = false): NukoPeerScanEntry => ({
-      kind: "sent-to-user",
-      runId: run,
-      text,
-      listOnly,
-    });
-    const steer: NukoPeerScanEntry = { ...ask, id: "steer", messageId: "steer" };
-    const shown = (...entries: NukoPeerScanEntry[]) => {
-      const peer = nukoExtractPeerChat([ask, ...entries], { activeRunId: null });
-      return [...peer.humanAnsweredReplyIds, ...peer.humanFinalReplyIds];
-    };
-
-    it("keeps the final answer when a progress note follows it", () => {
-      expect(shown(says("answer", "final_answer"), says("note", "commentary"), tool)).toEqual([
-        "answer",
-      ]);
-    });
-
-    it("shows what follows the owner's next message, also a note", () => {
-      const note = says("progress", "commentary");
-      expect(shown(says("answer", "final_answer"), note, tool, steer, says("next"))).toEqual([
-        "answer",
-        "next",
-      ]);
-      expect(shown(says("answer", "final_answer"), steer, says("note", "commentary"))).toEqual([
-        "answer",
-        "note",
-      ]);
-    });
-
-    it("leaves out a closing text that repeats a sent message, and the note before it", () => {
-      const result = "He accepts 1,200 a month.";
-      expect(
-        shown(
-          says("note", "commentary"),
-          sent(result),
-          says("closing", "final_answer", `${result}\n`),
-        ),
-      ).toEqual([]);
-      expect(shown(sent(result), says("more", "final_answer", "I noted the date too."))).toEqual([
-        "more",
-      ]);
-      const corrected = says("corrected", "final_answer", "for x in y:\n  a()\nb()");
-      expect(shown(sent("for x in y:\n  a()\n  b()"), corrected)).toEqual(["corrected"]);
-    });
-
-    it("does not hold a message sent before the owner's next question against its answer", () => {
-      expect(shown(sent("Yes."), steer, says("answer", "final_answer", "Yes."))).toEqual([
-        "answer",
-      ]);
-      expect(shown(sent("Yes."), steer, says("last"), tool)).toEqual(["last"]);
-    });
-
-    it("shows a sent message once and keeps the answer after another Bot's relayed reply", () => {
-      const relay: NukoPeerScanEntry = {
-        ...ask,
-        id: "relay",
-        messageId: "nuko-bot-reply:owner:1:studio",
-        createdBy: "agent",
-        creationSource: "server",
-        senderThreadId: nicoId,
-      };
-      const closing = says("closing", "final_answer", "Yes.");
-      expect(shown(sent("Yes."), relay, closing)).toEqual([]);
-      expect(shown(sent("Yes."), relay, says("note", "commentary"), tool, closing)).toEqual([]);
-      expect(shown(sent("Yes."), relay, says("answer"), tool, closing)).toEqual(["answer"]);
-    });
-
-    it("shows the full answer too when only a note was saved before a shorter closing line", () => {
-      const note: NukoPeerScanEntry = { ...tool, bookkeeping: true };
-      const answer = says("answer", "commentary", "The plumber comes on Tuesday at 9.");
-      const closing = says("closing", "final_answer", "Saved that.");
-      const longer = says(
-        "longer",
-        "final_answer",
-        "The plumber comes on Tuesday at 9, for the sink.",
-      );
-      expect(shown(answer, note, closing)).toEqual(["answer", "closing"]);
-      expect(shown(answer, note, tool, closing)).toEqual(["closing"]);
-      expect(shown(answer, note, says("next"), tool, closing)).toEqual(["closing"]);
-      expect(shown(answer, note, closing, steer, says("later"))).toEqual([
-        "closing",
-        "answer",
-        "later",
-      ]);
-      const first = says("first", "final_answer");
-      expect(shown(first, answer, note, says("done"))).toEqual(["first"]);
-      expect(shown(answer, note, longer)).toEqual(["longer"]);
-    });
-
-    it("does not count a finding it only listed as sent", () => {
-      const finding = sent("The disk is 81% full.", true);
-      const answer = says("answer", "commentary", "The plumber comes on Tuesday at 9.");
-      expect(shown(answer, finding)).toEqual(["answer"]);
-      expect(shown(answer, finding, says("closing", "final_answer", "Listed that."))).toEqual([
-        "answer",
-        "closing",
-      ]);
-    });
-
-    it("shows a turn's last text when it gave no final answer and sent nothing", () => {
-      expect(shown(says("only", "commentary"), tool)).toEqual(["only"]);
-    });
-  });
-
   it("does not label peer-run commentary or tool-followed narration as a sent peer reply", () => {
     const rLabelled = RunId.make("run-commentary-labelled");
     const rUnlabelled = RunId.make("run-commentary-unlabelled");
@@ -884,9 +556,7 @@ describe("nukoExtractPeerChat", () => {
         runId: rLabelled,
         text: "Checking the ledger now...",
         createdAt: at(2),
-        phase: "commentary",
       },
-      { kind: "work", runId: rLabelled },
       {
         kind: "user",
         id: "p-unlabelled",
@@ -904,7 +574,6 @@ describe("nukoExtractPeerChat", () => {
         text: "Opening the invoice table...",
         createdAt: at(4),
       },
-      { kind: "work", runId: rUnlabelled },
     ];
 
     const extracted = nukoExtractPeerChat(entries, { activeRunId: null });
@@ -922,6 +591,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-clipped-peer",
+        nukoShows: "kept",
         runId: rClipped,
         text: "Replied to peer before window.",
         createdAt: at(1),
@@ -939,6 +609,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-for-owner",
+        nukoShows: "answer",
         runId: rClipped,
         text: "Staging is green.",
         createdAt: at(3),
@@ -949,9 +620,8 @@ describe("nukoExtractPeerChat", () => {
       activeRunId: null,
       knownHumanChatRunIds: new Set([rClipped]),
     });
-    expect(extracted.humanAnsweredReplyIds.has("a-clipped-peer")).toBe(false);
-    expect(extracted.humanFinalReplyIds.has("a-clipped-peer")).toBe(false);
-    expect(extracted.humanFinalReplyIds.has("a-for-owner")).toBe(true);
+    expect(extracted.shownReplyIds.has("a-clipped-peer")).toBe(false);
+    expect(extracted.shownReplyIds.has("a-for-owner")).toBe(true);
   });
 
   it("extracts named multi-Bot group chats (woken, outbound, and passive) into one group conversation and keeps wrap-up out of main chat", () => {
@@ -998,6 +668,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-group-wrap",
+        nukoShows: "kept",
         runId: rGroupWake,
         text: "Posted my reply in Life chat.",
         createdAt: at(3),
@@ -1038,7 +709,7 @@ describe("nukoExtractPeerChat", () => {
 
     expect(extracted.peerOnlyRunIds.has(rGroupWake)).toBe(true);
     expect(extracted.entryPeerMessage.has("a-group-wrap")).toBe(false);
-    expect(extracted.humanFinalReplyIds.has("a-group-wrap")).toBe(false);
+    expect(extracted.shownReplyIds.has("a-group-wrap")).toBe(false);
     expect(extracted.conversations).toHaveLength(1);
 
     const groupConv = extracted.conversations[0]!;
@@ -1086,7 +757,6 @@ describe("nukoExtractPeerChat", () => {
         createdBy: "user",
         creationSource: "mobile",
       },
-      { kind: "work", runId: rHuman },
       {
         kind: "user",
         id: "w-reply",
@@ -1105,6 +775,7 @@ describe("nukoExtractPeerChat", () => {
       {
         kind: "assistant",
         id: "a-owner-final",
+        nukoShows: "answer",
         runId: rHuman,
         text: "It's Google Play reviewing the new Android build.",
         createdAt: at(3),
@@ -1117,7 +788,7 @@ describe("nukoExtractPeerChat", () => {
     });
     expect(extracted.peerMessageIds.has("w-reply")).toBe(true);
     expect(extracted.entryPeerMessage.has("a-owner-final")).toBe(false);
-    expect(extracted.humanFinalReplyIds.has("a-owner-final")).toBe(true);
+    expect(extracted.shownReplyIds.has("a-owner-final")).toBe(true);
 
     const rSentThenWorker = RunId.make("run-sent-then-worker");
     const afterSent = nukoExtractPeerChat(
@@ -1131,7 +802,6 @@ describe("nukoExtractPeerChat", () => {
           createdAt: at(1),
           createdBy: "user",
         },
-        { kind: "sent-to-user", runId: rSentThenWorker, text: "Sent.", listOnly: false },
         {
           kind: "user",
           id: "w-2",
@@ -1150,6 +820,7 @@ describe("nukoExtractPeerChat", () => {
         {
           kind: "assistant",
           id: "a-worker-2",
+          nukoShows: "answer",
           runId: rSentThenWorker,
           text: "Logged reader 13 internally.",
           createdAt: at(3),
@@ -1158,7 +829,7 @@ describe("nukoExtractPeerChat", () => {
       { activeRunId: null, homeEnvironmentId: homeEnv },
     );
     expect(afterSent.entryPeerMessage.has("a-worker-2")).toBe(false);
-    expect(afterSent.humanFinalReplyIds.has("a-worker-2")).toBe(true);
+    expect(afterSent.shownReplyIds.has("a-worker-2")).toBe(true);
 
     const rPeerTakeover = RunId.make("run-peer-takeover");
     const peerTakeover = nukoExtractPeerChat(
@@ -1195,7 +866,7 @@ describe("nukoExtractPeerChat", () => {
     );
     expect(peerTakeover.entryPeerMessage.has("p-takeover")).toBe(true);
     expect(peerTakeover.entryPeerMessage.has("a-peer-takeover")).toBe(false);
-    expect(peerTakeover.humanFinalReplyIds.has("a-peer-takeover")).toBe(true);
+    expect(peerTakeover.shownReplyIds.has("a-peer-takeover")).toBe(true);
 
     const rPeerThenWorker = RunId.make("run-peer-then-worker");
     const peerThenWorker = nukoExtractPeerChat(
@@ -1245,92 +916,6 @@ describe("nukoExtractPeerChat", () => {
       ],
       { activeRunId: null, homeEnvironmentId: homeEnv },
     );
-    expect(peerThenWorker.humanFinalReplyIds.has("a-ptw")).toBe(true);
-
-    const rFinalThenWork = RunId.make("run-final-then-work");
-    const afterFinal = nukoExtractPeerChat(
-      [
-        {
-          kind: "user",
-          id: "u-3",
-          messageId: "u-3",
-          runId: rFinalThenWork,
-          text: "Status?",
-          createdAt: at(1),
-          createdBy: "user",
-        },
-        {
-          kind: "assistant",
-          id: "a-final",
-          runId: rFinalThenWork,
-          text: "All green.",
-          createdAt: at(2),
-          phase: "final_answer",
-        },
-        { kind: "work", runId: rFinalThenWork },
-        {
-          kind: "user",
-          id: "w-3",
-          messageId: "w-3",
-          runId: rFinalThenWork,
-          text: "Worker ping",
-          createdAt: at(3),
-          createdBy: "agent",
-          creationSource: "mcp",
-          linkedSender: {
-            environmentId: remoteEnv,
-            threadId: workerId,
-            title: "Acme facts audit",
-          },
-        },
-        {
-          kind: "assistant",
-          id: "a-peer-3",
-          runId: rFinalThenWork,
-          text: "Reader 13 is in too.",
-          createdAt: at(4),
-          phase: "final_answer",
-        },
-      ],
-      { activeRunId: null, homeEnvironmentId: homeEnv },
-    );
-    expect(afterFinal.humanAnsweredReplyIds.has("a-final")).toBe(true);
-    expect(afterFinal.humanFinalReplyIds.has("a-peer-3")).toBe(true);
-
-    // Without a peer steer, a pre-hook final_answer followed by work stays suppressed when a later reply finishes the run.
-    const rStopHook = RunId.make("run-stop-hook");
-    const stopHook = nukoExtractPeerChat(
-      [
-        {
-          kind: "user",
-          id: "u-hook",
-          messageId: "u-hook",
-          runId: rStopHook,
-          text: "Check status",
-          createdAt: at(1),
-          createdBy: "user",
-        },
-        {
-          kind: "assistant",
-          id: "a-pre-hook",
-          runId: rStopHook,
-          text: "Initial check.",
-          createdAt: at(2),
-          phase: "final_answer",
-        },
-        { kind: "work", runId: rStopHook },
-        {
-          kind: "assistant",
-          id: "a-post-hook",
-          runId: rStopHook,
-          text: "Final verified answer.",
-          createdAt: at(3),
-          phase: "final_answer",
-        },
-      ],
-      { activeRunId: null, homeEnvironmentId: homeEnv },
-    );
-    expect(stopHook.humanAnsweredReplyIds.has("a-pre-hook")).toBe(false);
-    expect(stopHook.humanFinalReplyIds.has("a-post-hook")).toBe(true);
+    expect(peerThenWorker.shownReplyIds.has("a-ptw")).toBe(true);
   });
 });

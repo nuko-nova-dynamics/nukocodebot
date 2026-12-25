@@ -42,11 +42,7 @@ import {
   nukoMarkFoldedCardAnswerMessage,
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards";
-import {
-  nukoBotActionOf,
-  nukoIsBookkeeping,
-  type NukoBotAction,
-} from "@t3tools/shared/nuko/chatEvent";
+import { nukoBotActionOf, type NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
 import { mSource, type M } from "gt-react-native";
 
 import {
@@ -323,18 +319,13 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           runId: message.runId ?? null,
           text: message.text,
           createdAt: entry.createdAt,
-          streaming: message.streaming,
-          status: item?.status,
-          phase: reply?.phase,
-          delivery: reply?.delivery,
+          nukoShows: reply?.nukoShows,
         });
       }
       continue;
     }
     if (entry.type === "thinking") continue;
     if (entry.type === "activity-group") {
-      let sawWork = false;
-      let bookkeeping = true;
       for (const activity of entry.activities) {
         const item = activity.projectedItem.item;
         answers.release(result, activity.createdAt);
@@ -384,26 +375,9 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
             text: nukoOutboundHandoffText(item, action.text),
             createdAt: activity.createdAt,
           });
-        } else if (item.type !== "reasoning") {
-          sawWork = true;
-          bookkeeping &&= nukoIsBookkeeping(item);
         }
       }
-      if (sawWork) result.push({ kind: "work", runId: entry.runId ?? null, bookkeeping });
-      continue;
     }
-    if (entry.type === "sent-message") {
-      result.push({
-        kind: "sent-to-user",
-        runId: entry.runId ?? null,
-        text: entry.text,
-        listOnly: entry.listOnly === true,
-      });
-      continue;
-    }
-    const workRunId =
-      entry.type === "html-render" || entry.type === "mcp-app" ? (entry.runId ?? null) : null;
-    result.push({ kind: "work", runId: workRunId });
   }
   answers.release(result);
   return result;
@@ -701,7 +675,6 @@ export function createBotFeedDeriver() {
     const scanEntries = toPeerScanEntries(feed);
     const peer = nukoExtractPeerChat(scanEntries, {
       activeRunId,
-      finalAnswerOnlyRunIds: input.finalAnswerOnlyRunIds,
       homeEnvironmentId: input.homeEnvironmentId,
       knownHumanChatRunIds: input.chatRunIds,
       setupPromptId,
@@ -804,16 +777,8 @@ export function createBotFeedDeriver() {
             continue;
           }
         }
-        const isHumanChatRun = Boolean(message.runId && chatRunIds.has(message.runId));
         const isHumanTurnReply = Boolean(message.runId && humanJoinedRuns.has(message.runId));
-        if (
-          message.role === "assistant" &&
-          (!isHumanChatRun ||
-            !(
-              peer.humanAnsweredReplyIds.has(message.id) ||
-              (peer.humanFinalReplyIds.has(message.id) && message.runId !== activeRunId)
-            ))
-        ) {
+        if (message.role === "assistant" && !peer.shownReplyIds.has(entry.id)) {
           // Never label an in-flight or intermediate reply to a human prompt as background activity,
           // while still surfacing background replies emitted before a human steer joined the run.
           const isLiveReply = isHumanTurnReply && !isBotTextWithoutContent(message.text);

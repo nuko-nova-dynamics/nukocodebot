@@ -5,7 +5,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import { nukoPrivateUntilJoined } from "@t3tools/contracts/bots";
+import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -93,7 +93,7 @@ describe("nukoBotLibrarySources", () => {
       ...(scheduled ? { scheduledTaskId: ScheduledTaskId.make("routine") } : {}),
     },
   });
-  const reply = (id: string, runId: string, text: string) => ({
+  const reply = (id: string, runId: string, text: string, nukoShows?: NukoShows) => ({
     item: {
       ...base,
       id: TurnItemId.make(`item-${id}`),
@@ -102,118 +102,25 @@ describe("nukoBotLibrarySources", () => {
       messageId: MessageId.make(id),
       text,
       streaming: false,
+      nukoShows,
     },
   });
 
-  it("takes links only from replies shown in chat, also from the one before a card answer", () => {
+  it("takes links only from the texts the chat shows", () => {
     const shown = nukoBotLibrarySources(
       [
         user("ask", "chat-run", "user"),
         reply("thinking", "chat-run", "Checking [draft](https://a.example/draft)."),
-        reply("answer", "chat-run", "Here is [the plan](https://a.example/plan)."),
+        reply("answer", "chat-run", "Here is [the plan](https://a.example/plan).", "answer"),
+        user("next", "chat-run", "user"),
+        reply("reply", "chat-run", "And [the notes](https://a.example/notes).", "answer"),
+        reply("own", "chat-run", "Private [list](https://a.example/list).", "kept"),
         user("routine", "routine-run", "system", true),
         reply("private", "routine-run", "Private [notes](https://a.example/private)."),
       ] as never,
       true,
       null,
     );
-    expect(nukoBotLibraryItems(shown).map((e) => e.label)).toEqual(["the plan"]);
-
-    const card = {
-      item: {
-        ...base,
-        id: TurnItemId.make("item-card"),
-        runId: RunId.make("chat-run"),
-        type: "user_input_request" as const,
-        questionAnswer: { requestId: "req-1" },
-      },
-    };
-    const folded = nukoBotLibrarySources(
-      [
-        user("ask", "chat-run", "user"),
-        card,
-        reply("answer", "chat-run", "Here is [the plan](https://a.example/plan)."),
-        user("async-answer:req-1", "chat-run", "user"),
-        reply("reply", "chat-run", "And [the notes](https://a.example/notes)."),
-      ] as never,
-      true,
-      null,
-    );
-    expect(nukoBotLibraryItems(folded).map((e) => e.label)).toEqual(["the plan", "the notes"]);
-  });
-
-  it.each(["message", undefined] as const)(
-    "#55 keeps a private turn's links from before a card answer out (%s)",
-    (responseMode) => {
-      const card = {
-        item: {
-          ...base,
-          id: TurnItemId.make("item-card"),
-          runId: RunId.make("wake-run"),
-          type: "user_input_request" as const,
-          responseMode,
-          questionAnswer: { requestId: "req-1" },
-        },
-      };
-      const final = (id: string, text: string) => ({
-        item: { ...reply(id, "wake-run", text).item, phase: "final_answer" as const },
-      });
-      const note = final("note", "Private [bill](https://a.example/bill).");
-      const labels = (...after: ReadonlyArray<unknown>) =>
-        nukoBotLibraryItems(
-          nukoBotLibrarySources(
-            [
-              user("wake", "wake-run", "system"),
-              ...(responseMode === "message"
-                ? [card, note, user("async-answer:req-1", "wake-run", "user")]
-                : [note, card]),
-              ...after,
-            ] as never,
-            true,
-            null,
-            new Set(["wake-run"]),
-            new Set(["wake-run", nukoPrivateUntilJoined("wake-run")]),
-          ),
-        ).map((entry) => entry.label);
-      expect(labels()).toEqual([]);
-      expect(labels(final("after", "All in [the plan](https://a.example/plan)."))).toEqual([
-        "the plan",
-      ]);
-    },
-  );
-
-  it("#178 keeps a mixed-origin wake's final answer after another turn's work", () => {
-    const command = (id: string, runId: string) => ({
-      item: {
-        ...base,
-        id: TurnItemId.make(`item-${id}`),
-        runId: RunId.make(runId),
-        type: "command_execution" as const,
-        input: "mail check",
-      },
-    });
-    const sources = (afterAnswer: ReadonlyArray<unknown>) =>
-      nukoBotLibrarySources(
-        [
-          user("wake", "wake-run", "system"),
-          reply("checking", "wake-run", "Checking [the inbox](https://a.example/inbox)."),
-          command("wake-check", "wake-run"),
-          reply("answer", "wake-run", "Stay with [the fund](https://a.example/fund)."),
-          ...afterAnswer,
-        ] as never,
-        true,
-        null,
-        new Set(["wake-run"]),
-        new Set(["wake-run"]),
-      );
-    expect(nukoBotLibraryItems(sources([])).map((e) => e.label)).toEqual(["the fund"]);
-    expect(
-      nukoBotLibraryItems(
-        sources([user("routine", "routine-run", "system", true), command("check", "routine-run")]),
-      ).map((e) => e.label),
-    ).toEqual(["the fund"]);
-    expect(
-      nukoBotLibraryItems(sources([command("wake-note", "wake-run")])).map((e) => e.label),
-    ).toEqual([]);
+    expect(nukoBotLibraryItems(shown).map((e) => e.label)).toEqual(["the plan", "the notes"]);
   });
 });

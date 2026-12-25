@@ -2,10 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { botAvatarReaction } from "../state/botAvatar.ts";
 import {
-  type NukoBotReplyLine,
   nukoBotPresence,
   nukoBotPresenceActivity,
-  nukoBotReplies,
   nukoBotStepOf,
   nukoPresenceWaitingOnBots,
   nukoSameBotPresence,
@@ -155,64 +153,6 @@ describe("nukoBotPresence", () => {
         nukoBotPresenceActivity(failed),
       ),
     ).toBe("blocked");
-  });
-});
-
-describe("nukoBotReplies", () => {
-  const user = (id: string, runId: string, inputIntent?: string): NukoBotReplyLine => ({
-    role: "user",
-    id,
-    runId,
-    text: id,
-    inputIntent,
-  });
-  const bot = (id: string, runId: string, fields: Partial<NukoBotReplyLine> = {}) =>
-    ({ role: "assistant", id, runId, text: id, ...fields }) as NukoBotReplyLine;
-  const work: NukoBotReplyLine = { role: "work" };
-  const chat = new Set(["ask", "steer", "join"]);
-  const replies = (lines: ReadonlyArray<NukoBotReplyLine>) => {
-    const { last, answered } = nukoBotReplies(lines, chat);
-    return { last: [...last], answered: [...answered] };
-  };
-
-  it("keeps an answer the user's next message joined the turn after (#308)", () => {
-    expect(
-      replies([
-        user("ask", "chat"),
-        bot("narration", "chat"),
-        work,
-        user("steer", "chat"),
-        bot("answer", "chat"),
-        user("join", "chat"),
-        work,
-        bot("reply", "chat"),
-      ]),
-    ).toEqual({ last: ["reply"], answered: ["answer"] });
-  });
-
-  it("keeps text out that streams, a steer cut off, or the provider calls commentary or async", () => {
-    for (const fields of [
-      { streaming: true },
-      { status: "interrupted" },
-      { phase: "commentary" },
-      { phase: "final_answer", delivery: "async" },
-    ]) {
-      expect(
-        replies([user("ask", "chat"), bot("draft", "chat", fields), user("steer", "chat")])
-          .answered,
-      ).toEqual([]);
-    }
-  });
-
-  it("finds answers only in a turn that a loaded chat message started (#318)", () => {
-    const steer = user("steer", "chat", "steer");
-    // A wake turn the user joined, and turns whose start is above the loaded lines.
-    expect(
-      replies([work, bot("note", "wake"), user("join", "wake"), bot("wake-reply", "wake")])
-        .answered,
-    ).toEqual([]);
-    expect(replies([bot("answer", "chat"), steer, bot("reply", "chat")]).answered).toEqual([]);
-    expect(replies([steer, bot("answer", "chat"), user("join", "chat")]).answered).toEqual([]);
   });
 });
 

@@ -1,13 +1,10 @@
 import { assert, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
-import {
-  botChatRunIds,
-  botFinalAnswerOnlyRunIds,
-  NUKO_OWNER_RELAY_PREFIX,
-} from "@t3tools/contracts/bots";
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
-import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
-import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { botChatRunIds, NUKO_OWNER_RELAY_PREFIX } from "@t3tools/contracts/bots";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -22,6 +19,8 @@ import {
   makeMessage,
   makeRun,
 } from "./durableBotReplies.testkit.ts";
+import { nukoDecideTexts, type NukoOpening } from "../shownTexts.ts";
+import { nukoOpeningOf } from "../shownTextsStamp.ts";
 import { nukoLoadRunHumanReplies } from "./messagedKind.ts";
 
 type TurnItemOf<T extends OrchestrationV2TurnItem["type"]> = Extract<
@@ -303,63 +302,73 @@ const recordsOf = (start: Start, steps: ReadonlyArray<Step>) => {
   return { turnItems, messages, run };
 };
 
-const chatEntryOf = (item: Shown): NukoPeerScanEntry => {
+const chatEntryOf = (item: Shown): ReadonlyArray<NukoPeerScanEntry> => {
   const createdAt = DateTime.formatIso(item.updatedAt);
   if (item.type === "user_message")
-    return {
-      kind: "user",
-      id: item.messageId,
-      messageId: item.messageId,
-      runId,
-      text: item.text,
-      createdAt,
-      createdBy: item.createdBy ?? "user",
-      creationSource: item.creationSource,
-      ...(item.senderThreadId === undefined ? {} : { senderThreadId: item.senderThreadId }),
-      nukoBotGroup: item.nukoBotGroup,
-    };
-  if (item.type === "assistant_message")
-    return {
-      kind: "assistant",
-      id: item.messageId,
-      runId,
-      text: item.text,
-      createdAt,
-      status: item.status,
-      ...(item.phase === undefined ? {} : { phase: item.phase }),
-    };
-  if (item.type === "notification") return { kind: "work", runId };
-  if (item.type === "user_input_request") {
-    const id = `async-answer:${item.requestId}`;
-    return { kind: "user", id, messageId: id, runId, text: "", createdAt, createdBy: "user" };
+    return [
+      {
+        kind: "user",
+        id: item.messageId,
+        messageId: item.messageId,
+        runId,
+        text: item.text,
+        createdAt,
+        createdBy: item.createdBy ?? "user",
+        creationSource: item.creationSource,
+        ...(item.senderThreadId === undefined ? {} : { senderThreadId: item.senderThreadId }),
+        nukoBotGroup: item.nukoBotGroup,
+      },
+    ];
+  if (item.type !== "assistant_message") return [];
+  const { messageId: id, text, nukoShows } = item;
+  return [{ kind: "assistant", id, runId, text, createdAt, nukoShows }];
+};
+
+const asTheServerStoresThem = (
+  run: OrchestrationV2Run,
+  turnItems: ReadonlyArray<Shown>,
+): ReadonlyArray<Shown> => {
+  let stored: ReadonlyArray<Shown> = [];
+  const decide = (end: "running" | "completed") => {
+    const joined = run.nukoOwnerJoinedItemId;
+    const opened = joined === undefined || stored.some((item) => item.id === joined);
+    const opening = opened
+      ? nukoOpeningOf(run, stored, false)
+      : { kind: run.nukoVisibility === "owner_final_only" ? "final answer" : "private" };
+    const decided = nukoDecideTexts({ items: stored, opening: opening as NukoOpening, end });
+    stored = stored.map((item) => {
+      const nukoShows = decided.get(item.id);
+      return nukoShows === undefined ? item : ({ ...item, nukoShows } as Shown);
+    });
+  };
+  for (const item of turnItems) {
+    stored = [...stored, item];
+    decide("running");
   }
-  const text = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
-  return text === undefined
-    ? { kind: "work", runId, bookkeeping: nukoIsBookkeeping(item) }
-    : { kind: "sent-to-user", runId, text, listOnly: sentListOnlyFromToolItem(item) };
+  decide("completed");
+  return stored;
 };
 
 const repliesOf = Effect.fnUntraced(function* (start: Start, steps: ReadonlyArray<Step>) {
   const { turnItems, messages, run } = recordsOf(start, steps);
+  const stored = asTheServerStoresThem(run, turnItems);
   const store = makeMemoryProjectionStore({
     runs: [run],
     messages,
-    turnItems: [...turnItems],
+    turnItems: [...stored],
     botConfig: {},
   });
   const alert = (yield* nukoLoadRunHumanReplies(store as never, botId, runId, messages[0])).map(
     (reply) => reply.id,
   );
-  const projection = { messages, runs: [run] } as never;
-  const chat = nukoExtractPeerChat(turnItems.map(chatEntryOf), {
+  const chat = nukoExtractPeerChat(stored.flatMap(chatEntryOf), {
     activeRunId: null,
-    knownHumanChatRunIds: botChatRunIds(projection),
-    finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds(projection),
+    knownHumanChatRunIds: botChatRunIds({ messages, runs: [run] } as never),
   });
-  const shown = [
-    ...new Set([...chat.humanAnsweredReplyIds, ...chat.humanFinalReplyIds]),
-  ].toSorted();
-  return { alert, shown };
+  const quotable = stored.flatMap((item) =>
+    item.type === "assistant_message" && item.nukoShows === "answer" ? [item.messageId] : [],
+  );
+  return { alert, quotable, shown: [...chat.shownReplyIds].toSorted() };
 });
 
 const EXPECTED: ReadonlyArray<readonly [Start, ReadonlyArray<Step>, ReadonlyArray<number>]> = [
@@ -403,20 +412,15 @@ it.effect("shows the answer of a turn that labels only its progress notes", () =
   }),
 );
 
-const LOSES_ANSWERS: ReadonlySet<Start> = new Set<Start>([
-  "continuation",
-  "final only",
-  "result joined",
-]);
-
-it.effect("the alert picks what the apps' older rule shows, and also the answers it loses", () =>
+it.effect("the alert quotes only what the chat shows, and misses no answer, in every turn", () =>
   Effect.gen(function* () {
     const differences: string[] = [];
     for (const start of STARTS)
       for (const steps of TURNS) {
-        const { alert, shown } = yield* repliesOf(start, steps);
-        const lost = LOSES_ANSWERS.has(start) && shown.every((id) => alert.includes(id));
-        if (alert.toSorted().join() !== shown.join() && !lost)
+        const { alert, quotable, shown } = yield* repliesOf(start, steps);
+        const agrees =
+          alert.every((id) => shown.includes(id!)) && quotable.every((id) => alert.includes(id));
+        if (!agrees)
           differences.push(`${start}: ${steps.join(", ")} -> alert ${alert}, chat ${shown}`);
       }
     assert.deepStrictEqual(differences, []);

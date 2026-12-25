@@ -17,8 +17,7 @@ import {
   nukoMarkFoldedCardAnswerMessage,
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards"; // nuko:
-import { nukoBotActionOf, nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent"; // nuko:
-import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput"; // nuko:
+import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import {
   createPeerGapBuffer,
   nukoAnsweredCard,
@@ -164,10 +163,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           runId: message.runId ?? null,
           text: message.text,
           createdAt: entry.createdAt,
-          streaming: message.streaming,
-          status: item?.status,
-          phase: reply?.phase,
-          delivery: reply?.delivery,
+          nukoShows: reply?.nukoShows,
         });
       }
       continue;
@@ -227,13 +223,6 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         });
         continue;
       }
-      const quiet = entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list";
-      if (!quiet)
-        result.push({
-          kind: "work",
-          runId: entry.entry.runId ?? item?.runId ?? null,
-          bookkeeping: nukoIsBookkeeping(item),
-        });
       continue;
     }
     if (entry.kind === "event") {
@@ -283,24 +272,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         });
         continue;
       }
-      result.push({
-        kind: "work",
-        runId: item.runId ?? null,
-        bookkeeping: nukoIsBookkeeping(item),
-      });
-      continue;
     }
-    if (entry.kind === "sent-message") {
-      result.push({
-        kind: "sent-to-user",
-        runId: entry.runId,
-        text: entry.text,
-        listOnly: entry.listOnly === true,
-      });
-      continue;
-    }
-    const workRunId = entry.kind === "html-render" || entry.kind === "mcp-app" ? entry.runId : null;
-    result.push({ kind: "work", runId: workRunId });
   }
   answers.release(result);
   return result;
@@ -318,6 +290,16 @@ export function deriveBotPeerConversationsFromItems(
     readonly knownChatRunIds?: ReadonlySet<string> | undefined;
   },
 ): ReadonlyArray<NukoPeerConversation> {
+  return nukoExtractPeerChat(peerScanEntriesOfItems(items), {
+    activeRunId: options.activeRunId,
+    homeEnvironmentId: options.homeEnvironmentId,
+    knownHumanChatRunIds: options.knownChatRunIds,
+  }).conversations;
+}
+
+export function peerScanEntriesOfItems(
+  items: ReadonlyArray<Pick<OrchestrationV2ProjectedTurnItem, "item">>,
+): NukoPeerScanEntry[] {
   const entries: NukoPeerScanEntry[] = [];
   for (const { item } of items) {
     if (turnItemIsWithdrawnReply(item)) continue;
@@ -354,10 +336,7 @@ export function deriveBotPeerConversationsFromItems(
         runId: item.runId,
         text: item.text,
         createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
-        streaming: item.streaming,
-        status: item.status,
-        phase: item.phase,
-        delivery: item.delivery,
+        nukoShows: item.nukoShows,
       });
     } else {
       if (item.type === "notification" && item.source?.kind === "nuko_bot_group") {
@@ -374,10 +353,6 @@ export function deriveBotPeerConversationsFromItems(
         continue;
       }
       const action = nukoBotActionOf(item);
-      const sentText =
-        item.type === "dynamic_tool" && item.status === "completed"
-          ? sentMessageFromToolItem({ toolName: item.toolName, output: item.output })
-          : undefined;
       if (action?.kind === "handoff") {
         entries.push({
           kind: "handoff",
@@ -400,27 +375,10 @@ export function deriveBotPeerConversationsFromItems(
           text: nukoOutboundHandoffText(item, action.text),
           createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
         });
-      } else if (sentText !== undefined) {
-        entries.push({
-          kind: "sent-to-user",
-          runId: item.runId,
-          text: sentText,
-          listOnly: item.type === "dynamic_tool" && sentListOnlyFromToolItem(item),
-        });
-      } else if (
-        item.type !== "reasoning" &&
-        item.type !== "todo_list" &&
-        item.type !== "checkpoint"
-      ) {
-        entries.push({ kind: "work", runId: item.runId });
       }
     }
   }
-  return nukoExtractPeerChat(entries, {
-    activeRunId: options.activeRunId,
-    homeEnvironmentId: options.homeEnvironmentId,
-    knownHumanChatRunIds: options.knownChatRunIds,
-  }).conversations;
+  return entries;
 }
 
 /**
@@ -471,75 +429,19 @@ export function deriveBotTimelineRows(
     ? deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null)
     : null;
   const ownAnswerMessageIds = nukoAnswerMessageIds(input.timelineEntries);
-  const rules = botChatRules(
-    input.timelineEntries.flatMap((entry): BotChatEntry[] => {
-      if (entry.kind === "message") {
-        const item = entry.projectedItem?.item;
-        const reply = item?.type === "assistant_message" ? item : undefined;
-        return [
-          {
-            ...chatSender(entry.message),
-            status: item?.status,
-            phase: reply?.phase,
-            delivery: reply?.delivery,
-          },
-        ];
-      }
-      const item =
-        entry.kind === "work"
-          ? entry.entry.projectedItem?.item
-          : entry.kind === "event"
-            ? entry.projectedItem.item
-            : undefined;
-      if (
-        item?.type === "user_input_request" &&
-        item.questionAnswer !== undefined &&
-        nukoCardAnswerJoinsRun(
-          {
-            requestId: item.questionAnswer.requestId,
-            responseMode: item.responseMode,
-            answerQueued: entry.kind === "work" ? entry.entry.nukoAnswerQueued : undefined,
-          },
-          ownAnswerMessageIds,
-        )
-      ) {
-        return [
-          {
-            id: `async-answer:${item.questionAnswer.requestId}`,
-            role: "user",
-            runId: (entry.kind === "work" ? entry.entry.runId : undefined) ?? item.runId ?? null,
-            text: "",
-            createdBy: "user",
-          },
-        ];
-      }
-      if (entry.kind === "sent-message") {
-        const { runId, text, listOnly = false } = entry;
-        return [{ role: "sent-to-user", runId, text, listOnly }];
-      }
-      const quiet =
-        entry.kind === "work" &&
-        (entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list");
-      return quiet ? [] : [{ role: "work" }];
-    }),
+  const scanEntries = toPeerScanEntries(input.timelineEntries);
+  const { setupPromptId, chatRunIds } = botChatTurns(
+    scanEntries,
     greeting !== null,
     knownChatRunIds,
-    finalAnswerOnlyRunIds,
   );
-  const { setupPromptId, chatRunIds } = rules;
-  const scanEntries = toPeerScanEntries(input.timelineEntries);
   const peer = nukoExtractPeerChat(scanEntries, {
     activeRunId,
-    finalAnswerOnlyRunIds,
     homeEnvironmentId,
     knownHumanChatRunIds: knownChatRunIds,
     setupPromptId,
   });
-  const effectiveRules = {
-    ...rules,
-    answeredReplyIds: peer.humanAnsweredReplyIds,
-    finalReplyIds: peer.humanFinalReplyIds,
-  };
+  const { shownReplyIds } = peer;
   // nuko: a drawn card (in-window or earlier) already displays its answer, so the delivery message
   // folds. Bots first draws an answered question at its answer, so nothing folds there.
   const drawnQuestionIds = new Set<string>(foldTurns ? [] : knownFoldedQuestionIds);
@@ -581,8 +483,7 @@ export function deriveBotTimelineRows(
       if (!developerView) continue;
       const row = botRow(
         entry,
-        effectiveRules,
-        activeRunId,
+        shownReplyIds,
         input.pendingApprovalRequestIds,
         true,
         humanJoinedRuns,
@@ -607,8 +508,7 @@ export function deriveBotTimelineRows(
         if (developerView) {
           const row = botRow(
             entry,
-            effectiveRules,
-            activeRunId,
+            shownReplyIds,
             input.pendingApprovalRequestIds,
             true,
             humanJoinedRuns,
@@ -641,8 +541,7 @@ export function deriveBotTimelineRows(
         if (!developerView) continue;
         const row = botRow(
           entry,
-          effectiveRules,
-          activeRunId,
+          shownReplyIds,
           input.pendingApprovalRequestIds,
           true,
           humanJoinedRuns,
@@ -667,8 +566,7 @@ export function deriveBotTimelineRows(
         if (!hasDivider) continue;
         const row = botRow(
           entry,
-          effectiveRules,
-          activeRunId,
+          shownReplyIds,
           input.pendingApprovalRequestIds,
           developerView,
           humanJoinedRuns,
@@ -728,14 +626,7 @@ export function deriveBotTimelineRows(
     const row =
       // nuko: Conversations leaves an answered approval or question as one line saying how.
       (foldTurns ? nukoBotReceiptRow(entry, input.pendingApprovalRequestIds) : null) ??
-      botRow(
-        entry,
-        effectiveRules,
-        activeRunId,
-        input.pendingApprovalRequestIds,
-        developerView,
-        humanJoinedRuns,
-      );
+      botRow(entry, shownReplyIds, input.pendingApprovalRequestIds, developerView, humanJoinedRuns);
     if (row !== null) {
       flushPeerMarkers();
       rows.push(
@@ -833,125 +724,25 @@ function botMessageRow(
   };
 }
 
-/** A message of a Bot's thread, as far as the chat's rules need it. */
-export interface BotChatLine {
-  readonly id: string;
-  readonly role: "user" | "assistant" | "system";
-  readonly runId: string | null;
-  readonly text: string;
-  readonly createdBy: string;
-  readonly creationSource?: string | undefined;
-  readonly idleCompaction?: string | undefined;
-  readonly scheduledTaskId?: string | undefined;
-  readonly senderThreadId?: string | undefined;
-  readonly linkedSender?: unknown;
-  readonly inputIntent?: string | undefined;
-  readonly streaming?: boolean;
-  readonly status?: string | undefined;
-  readonly phase?: string | undefined;
-  readonly delivery?: string | undefined;
-}
-
-/** A message, or anything else the Bot did except thinking and plan updates. */
-export type BotChatEntry =
-  | BotChatLine
-  | {
-      readonly role: "sent-to-user";
-      readonly runId: string | null;
-      readonly text: string;
-      readonly listOnly: boolean;
-    }
-  | {
-      readonly role: "work";
-      readonly runId?: string | null | undefined;
-      readonly bookkeeping?: boolean;
-    };
-
-/**
- * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another
- * agent started or joined (and the setup prompt's); a turn's last reply waits for it to end. The
- * Library uses the same rules. `knownChatRunIds` adds chat runs of messages above the loaded lines.
- */
-export function botChatRules(
-  lines: ReadonlyArray<BotChatEntry>,
+export function botChatTurns(
+  entries: ReadonlyArray<NukoPeerScanEntry>,
   greets: boolean,
   knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
-  finalAnswerOnlyRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
 ) {
-  const first = lines.find((line): line is BotChatLine => line.role === "user");
+  const inputs = entries.flatMap((entry) =>
+    entry.kind === "user" ? [{ ...entry, id: entry.messageId }] : [],
+  );
+  const first = inputs[0];
   const setupPromptId =
     !greets && first && !isBotPeerMessage(first) && nukoMaybeSetupPrompt(first)
       ? first.id
       : undefined;
   const chatRunIds = new Set<string>(knownChatRunIds);
-  for (const line of lines) {
-    if (line.role !== "user") continue;
-    if (line.runId !== null && (line.id === setupPromptId || isBotChatReplyInput(line))) {
-      chatRunIds.add(line.runId);
-    }
+  for (const input of inputs) {
+    if (input.runId !== null && (input.id === setupPromptId || isBotChatReplyInput(input)))
+      chatRunIds.add(input.runId);
   }
-  const classified = nukoExtractPeerChat(
-    lines.map((line): NukoPeerScanEntry => {
-      if (line.role === "sent-to-user") return { ...line, kind: "sent-to-user" };
-      if (line.role === "work") return { ...line, kind: "work" };
-      if (line.role === "user") {
-        return {
-          kind: "user",
-          id: line.id,
-          messageId: line.id,
-          runId: line.runId,
-          text: line.text,
-          createdAt: "",
-          createdBy: line.createdBy,
-          creationSource: line.creationSource,
-          idleCompaction: line.idleCompaction,
-          scheduledTaskId: line.scheduledTaskId,
-          senderThreadId: line.senderThreadId as never,
-          linkedSender: line.linkedSender as never,
-          inputIntent: line.inputIntent,
-        };
-      }
-      if (line.role === "assistant") {
-        return {
-          kind: "assistant",
-          id: line.id,
-          runId: line.runId,
-          text: line.text,
-          createdAt: "",
-          streaming: line.streaming,
-          status: line.status,
-          phase: line.phase,
-          delivery: line.delivery,
-        };
-      }
-      return { kind: "work" };
-    }),
-    {
-      activeRunId: null,
-      finalAnswerOnlyRunIds,
-      knownHumanChatRunIds: knownChatRunIds,
-      setupPromptId,
-    },
-  );
-  return {
-    setupPromptId,
-    finalReplyIds: classified.humanFinalReplyIds,
-    answeredReplyIds: classified.humanAnsweredReplyIds,
-    chatRunIds,
-  };
-}
-
-/** Whether the chat shows this assistant message as the Bot's reply. */
-export function botChatShowsReply(
-  line: Pick<BotChatLine, "id" | "runId">,
-  rules: ReturnType<typeof botChatRules>,
-  activeRunId: string | null,
-): boolean {
-  if (line.runId === null || !rules.chatRunIds.has(line.runId)) return false;
-  return (
-    rules.answeredReplyIds.has(line.id) ||
-    (rules.finalReplyIds.has(line.id) && line.runId !== activeRunId)
-  );
+  return { setupPromptId, chatRunIds };
 }
 
 /** Messages from before `createdBy` was recorded were the user's own. */
@@ -977,21 +768,17 @@ function isQuietBackgroundAction(entry: TimelineEntry, chatRunIds: ReadonlySet<s
 
 function botRow(
   entry: TimelineEntry,
-  rules: ReturnType<typeof botChatRules>,
-  activeRunId: string | null,
+  shownReplyIds: ReadonlySet<string>,
   pendingApprovalRequestIds: MessagesTimelineRowsInput["pendingApprovalRequestIds"],
   developerView = false,
-  humanJoinedRuns: ReadonlySet<string> = rules.chatRunIds,
+  humanJoinedRuns: ReadonlySet<string> = EMPTY_RUN_IDS,
 ): MessagesTimelineRow | null {
   switch (entry.kind) {
     case "message": {
       const { message } = entry;
       const reply = message.role === "assistant";
-      // The rules key replies by timeline entry id, as toPeerScanEntries recorded them.
       const isHumanTurnReply = message.runId !== null && humanJoinedRuns.has(message.runId);
-      const showsInChat =
-        !reply ||
-        botChatShowsReply({ id: entry.id, runId: message.runId ?? null }, rules, activeRunId);
+      const showsInChat = !reply || shownReplyIds.has(entry.id);
       if (!showsInChat) {
         // Never label an in-flight or intermediate reply to a human prompt as background activity,
         // while still surfacing background replies emitted before a human steer joined the run.
