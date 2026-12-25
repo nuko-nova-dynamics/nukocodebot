@@ -289,9 +289,9 @@ export const checkLine = (
               : mover?.isMaintenance === true
                 ? "the Bot tidied up its memory first"
                 : isNamed
-                  ? "somebody sent the later one now"
+                  ? "somebody sent the other one now"
                   : movedAhead.has(`${message} ${passed.id}`)
-                    ? "somebody moved the later one ahead"
+                    ? "somebody moved the other one ahead"
                     : other.waitsFor === "limit"
                       ? "the earlier one waits for a usage limit"
                       : other.workspaceHeld
@@ -306,8 +306,9 @@ export const checkLine = (
           add(wentBefore, reason);
           continue;
         }
-        report("a later message went before one of the owner's", passed.id, row.at, {
-          "the later one": message.startsWith(CHIEF_CARD)
+        report("another message went before one of the owner's", passed.id, row.at, {
+          "it came": mover !== undefined && mover.at > passed.at ? "later" : "earlier",
+          "it is": message.startsWith(CHIEF_CARD)
             ? "a card for the chief"
             : mover?.isOwners === true
               ? "the owner's too"
@@ -596,7 +597,7 @@ export const printed = (report: LineReport) =>
       : `THE CORE WAS ON for the last ${report.coreHours} of these hours. Since then it placed ${report.placedByTheCore} messages, and ${report.notPlacedByTheCore} came past it.`,
     "What became of them:",
     ...listed(report.becameOfThem),
-    "A later message went first, with a reason:",
+    "Another message went before one of the owner's, with a reason:",
     ...(Object.keys(report.wentBefore).length === 0 ? ["  never"] : listed(report.wentBefore)),
     ...findingsOf(
       "UNEXPLAINED with the core",

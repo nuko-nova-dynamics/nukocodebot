@@ -132,7 +132,22 @@ describe("the check of a Bot's line from its log", () => {
       run(90, 3, "later", "completed"),
       ...reads(91, 2, "owners"),
     ];
-    expect(found(log)).toEqual(["a later message went before one of the owner's"]);
+    expect(found(log)).toEqual(["another message went before one of the owner's"]);
+  });
+
+  it("finds an agent's earlier message that starts a turn before the owner's", () => {
+    const log = [
+      ...agentsTurnRuns,
+      writes(5, "earlier", "agent"),
+      run(5, 3, "earlier", "queued"),
+      writes(10, "owners"),
+      run(10, 2, "owners", "queued"),
+      agentsTurnEnds,
+      ...reads(61, 3, "earlier"),
+      run(90, 3, "earlier", "completed"),
+      ...reads(91, 2, "owners"),
+    ];
+    expect(check(log).unexplained).toMatchObject([{ facts: { "it came": "earlier" } }]);
   });
 
   it("finds a later message that joins a turn before the owner's", () => {
@@ -143,7 +158,7 @@ describe("the check of a Bot's line from its log", () => {
       agentsTurnEnds,
       ...reads(61, 2, "owners"),
     ];
-    expect(found(log)).toEqual(["a later message went before one of the owner's"]);
+    expect(found(log)).toEqual(["another message went before one of the owner's"]);
   });
 
   it("accepts a later one that the owner sent now, and not one the core let in", () => {
@@ -168,7 +183,7 @@ describe("the check of a Bot's line from its log", () => {
     const promote = "queued-message.promote-to-steer";
     expect(check(joins("tap"), { tap: promote })).toMatchObject({
       unexplained: [],
-      wentBefore: { "somebody sent the later one now": 1 },
+      wentBefore: { "somebody sent the other one now": 1 },
     });
     expect(found(joins("command:core-join:3"), { "command:core-join:3": promote })).toHaveLength(1);
   });
@@ -225,7 +240,7 @@ describe("the check of a Bot's line from its log", () => {
     ];
     expect(check(log, { move: "queued-run.reorder" })).toMatchObject({
       unexplained: [],
-      wentBefore: { "somebody moved the later one ahead": 1 },
+      wentBefore: { "somebody moved the other one ahead": 1 },
     });
     const movedBack = [
       ...log.slice(0, -8),
