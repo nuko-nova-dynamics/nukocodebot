@@ -446,7 +446,7 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
             legacy.notification?.summary.startsWith(`Nuko ${result.kind} failed at `) === true);
         if (!alreadyDelivered) {
           const summary = onGithub
-            ? "GitHub's checks failed on the last published catch-up."
+            ? `GitHub's checks failed on published catch-up ${result.commit?.slice(0, 10)}.`
             : failed
               ? `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`
               : "Nuko catch-up kept ownership of Bot paths changed by upstream.";

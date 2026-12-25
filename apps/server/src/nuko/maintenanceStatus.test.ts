@@ -246,7 +246,7 @@ it.effect("tells the chief once per commit which GitHub jobs failed on a publish
     yield* deliverMaintenanceFailures(queue, files, chief, send, new Map());
     expect(texts).toHaveLength(3);
     expect(texts[0]).toContain(`Failed: Check, Test Web 2. Commit ${"a".repeat(40)}.`);
-    expect(texts[1]).toContain(`Commit ${"b".repeat(40)}.`);
+    expect(texts[1]).toContain(`failed on published catch-up ${"b".repeat(10)}.`);
   }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
 );
 

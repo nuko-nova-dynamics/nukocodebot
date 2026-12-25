@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { checkState, newestPassed, reportRedCatchUp } from "./acceptance.ts";
 import { git } from "./maintenance.ts";
@@ -86,18 +86,21 @@ describe("GitHub's result for the published catch-up", () => {
     NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(root, "catch-up", "accepted.json"), JSON.stringify(record));
   };
-  const reasons = () =>
+  const notices = () =>
     NodeFS.existsSync(queue)
-      ? NodeFS.readdirSync(queue).map(
-          (file) =>
-            (
-              JSON.parse(NodeFS.readFileSync(NodePath.join(queue, file), "utf8")) as {
-                reason: string;
-              }
-            ).reason,
-        )
+      ? NodeFS.readdirSync(queue).map((file) => {
+          const notice = JSON.parse(NodeFS.readFileSync(NodePath.join(queue, file), "utf8")) as {
+            commit: string;
+            reason: string;
+          };
+          return [notice.commit, notice.reason];
+        })
       : [];
   const results = new Map<string, string | null>();
+  beforeEach(() => {
+    results.clear();
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  });
   const report = () =>
     reportRedCatchUp(
       root,
@@ -116,14 +119,14 @@ describe("GitHub's result for the published catch-up", () => {
 
   it("waits for the result, then names the failed jobs once", () => {
     report();
-    expect(reasons()).toEqual([]);
+    expect(notices()).toEqual([]);
     publish(green);
     report();
-    expect(reasons()).toEqual([]);
+    expect(notices()).toEqual([]);
     results.set(green, "FAILURE");
     report();
     report();
-    expect(reasons()).toEqual(["Check, Test Web 2"]);
+    expect(notices()).toEqual([[green, "Check, Test Web 2"]]);
   });
 
   it("still reports a commit whose result comes after the next one was published", () => {
@@ -132,10 +135,10 @@ describe("GitHub's result for the published catch-up", () => {
     publish(running);
     results.set(running, "SUCCESS");
     report();
-    expect(reasons()).toHaveLength(1);
+    expect(notices()).toEqual([]);
     results.set(red, "FAILURE");
     report();
     report();
-    expect(reasons()).toHaveLength(2);
+    expect(notices()).toEqual([[red, "Check, Test Web 2"]]);
   });
 });
