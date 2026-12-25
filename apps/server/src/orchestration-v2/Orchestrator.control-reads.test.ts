@@ -2032,7 +2032,7 @@ it.effect.each([
         (run) => run.id === queued.id,
       );
       assert.isUndefined(after?.nukoWorkspaceHeld);
-      if (bot && continueAfterRestart) {
+      if (bot) {
         assert.notEqual(after?.status, "queued");
         assert.isNotTrue(after?.queueHeld);
       } else {
@@ -2814,7 +2814,7 @@ it.effect(
       );
       assert.equal(held?.status, "queued");
       assert.isTrue(held?.queueHeld);
-      assert.isUndefined(held?.nukoWorkspaceHeld);
+      assert.isTrue(held?.nukoWorkspaceHeld);
       yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
       yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
       yield* Effect.yieldNow;

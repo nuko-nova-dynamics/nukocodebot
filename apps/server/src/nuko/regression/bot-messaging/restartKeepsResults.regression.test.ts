@@ -21,8 +21,11 @@ describe("what a Bot still had to hear when the server restarted", () => {
       backgroundWorkReports(bot, "Build the site", "The build has 3 errors"),
       ...crashes,
       ...Story.turnStarts(bot, /Continue where you left off/),
-      Story.emit(Provider.turnCompleted(bot)),
-      ...Story.turnStarts(bot, /server restarted before you read the result.*3 errors/su),
+      Story.call(Provider.steerTurn, {
+        threadId: bot,
+        text: /server restarted before you read the result.*3 errors/su,
+      }),
+      Story.succeed(Provider.steerTurn),
       Story.emit(Provider.turnCompleted(bot)),
       Story.projection(bot, ({ runs }) => assert.equal(runs.at(-1)?.status, "completed")),
     ),
@@ -34,7 +37,7 @@ describe("what a Bot still had to hear when the server restarted", () => {
       story("four")(
         ...createsBots(bot),
         Story.when(Thread.send(bot, "Call the hotel")),
-        ...[1, 2, 3, 4].flatMap(() => [
+        ...[1, 2, 3].flatMap(() => [
           Story.call(Provider.startTurn, { threadId: bot, text: /Call the hotel/ }),
           ...crashes,
         ]),
@@ -44,11 +47,13 @@ describe("what a Bot still had to hear when the server restarted", () => {
             turnItems.flatMap((item) =>
               item.type === "system_notice" && item.nukoBotTool === true ? [item.title] : [],
             ),
-            ["A message is waiting"],
+            ["Not sent yet"],
           ),
         ),
         Story.when(Thread.send(bot, "Are you there?")),
         Story.turnReached(bot, /Call the hotel/),
+        Story.call(Provider.steerTurn, { threadId: bot, text: /Are you there/ }),
+        Story.succeed(Provider.steerTurn),
       ),
   );
 });
