@@ -57,6 +57,7 @@ import {
   nukoUnsentAnswerNotice,
   nukoWithoutOwnerPart,
 } from "./sharedTurn.ts";
+import { nukoTellResultsAgain } from "./resultAgain.ts";
 import {
   nukoBotReplyEffect,
   nukoEndedUnfinished,
@@ -172,7 +173,7 @@ export const nukoRunAnswerText = (
 
 type Threads = Pick<
   ThreadManagementService.ThreadManagementService["Service"],
-  "getThreadShell" | "getThreadRecords" | "sendToThread"
+  "getThreadShell" | "getThreadRecords" | "sendToThread" | "nukoResultAgain"
 >;
 
 export class NukoBotReplyNotDeliveredError extends Schema.TaggedError<NukoBotReplyNotDeliveredError>()(
@@ -390,6 +391,7 @@ const endedRuns = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
 // Reads the projection before this batch applies, so a run that already ended is not new.
 const owedReplies = (sql: SqlClient.SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) => {
   const stopped = runs.filter(({ status }) => status === "interrupted").map(({ id }) => id);
+  const unfinished = runs.filter(({ status }) => status !== "completed").map(({ id }) => id);
   return sql<{ readonly runId: RunId; readonly threadId: ThreadId }>`
     SELECT run.run_id AS runId, run.thread_id AS threadId
     FROM orchestration_v2_projection_runs AS run
@@ -405,6 +407,11 @@ const owedReplies = (sql: SqlClient.SqlClient, runs: ReadonlyArray<Orchestration
         OR json_extract(run.payload_json, '$.backgroundContinuationOfRunId') IS NOT NULL
         OR json_type(run.payload_json, '$.nukoAskingRuns') IS NOT NULL
         OR run.run_id IN (SELECT value FROM json_each(${JSON.stringify(stopped)}))
+        OR run.run_id IN (SELECT value FROM json_each(${JSON.stringify(unfinished)})) AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages AS result
+          WHERE result.run_id = run.run_id
+            AND json_type(result.payload_json, '$.delegatedCompletion') IS NOT NULL
+        )
         OR EXISTS (
           SELECT 1 FROM orchestration_v2_projection_messages AS message
           WHERE message.run_id = run.run_id
@@ -593,11 +600,32 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         message.nukoOwedTo !== undefined &&
         chain.some(({ userMessageId }) => userMessageId === message.id),
     );
-    if (senders.length === 0 && owedNote === undefined && waiting.size === 0) return;
+    const lostResults = unfinished
+      ? records.messages.filter(({ delegatedCompletion }) => delegatedCompletion !== undefined)
+      : [];
+    if (
+      senders.length === 0 &&
+      owedNote === undefined &&
+      waiting.size === 0 &&
+      lostResults.length === 0
+    )
+      return;
     const why = unfinished
       ? yield* nukoWhyUnanswered(threads, bot, run, turnItems, look)
       : undefined;
     if (unfinished && why === undefined) return;
+    if (look !== undefined)
+      yield* nukoTellResultsAgain(
+        threads,
+        {
+          botThreadId: bot.id,
+          run,
+          runIds,
+          messages: lostResults,
+          sendsToThreads: WRITES_TO_A_THREAD,
+        },
+        look,
+      );
     const noAnswer =
       why === undefined
         ? `${bot.title} has not answered your message.`

@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { NUKO_UPDATE_PREFIX } from "./waitingUpdate.ts";
-import { LATER_NOTICE_WAIT_MS, toldNothing } from "./wakeNews.ts";
+import { tellAgainPauseMs, toldNothing } from "./wakeNews.ts";
 import { FOLDED_WORKER_REPLY_LINE } from "./workerReplies.ts";
 
 /**
@@ -26,8 +26,6 @@ export const BATCH_WATCH_HOLD_MS = 9 * 60_000;
 // Well under the 120,000 characters a dispatched message may carry.
 const BATCH_MAX_CHARS = 100_000;
 
-const TELL_AGAIN_FIRST_MS = 2 * 60_000;
-const TELL_AGAIN_MAX_MS = 4 * 60 * 60_000;
 
 export const JOIN_COMMAND_PREFIX = "bot-wake-join:";
 export const WITHDRAW_COMMAND_PREFIX = "bot-wake-withdraw:";
@@ -627,10 +625,8 @@ export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
       GROUP BY untold.batch_id, wake.failed_tries
     `;
     return wakes.filter(({ tries, endedAt, stopped, resumesAt }) => {
-      const pause = Math.min(TELL_AGAIN_FIRST_MS * 2 ** tries, TELL_AGAIN_MAX_MS);
-      const pauseAfterStop = Math.max(pause, LATER_NOTICE_WAIT_MS);
       const since = Math.max(Date.parse(endedAt), resumesAt === null ? 0 : Date.parse(resumesAt));
-      return now >= since + (stopped === 1 ? pauseAfterStop : pause);
+      return now >= since + tellAgainPauseMs(tries, stopped === 1);
     });
   }),
   tellAgain: (batchId: string, tries: number) =>

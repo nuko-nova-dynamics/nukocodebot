@@ -699,6 +699,10 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
   /** nuko: starts the queue as the end of `failedRunId` does, once a Bot's backup left that turn. */
   readonly nukoStartQueue: (threadId: ThreadId, failedRunId: RunId) => Effect.Effect<void>;
+  readonly nukoResultAgain: (
+    threadId: ThreadId,
+    result: { readonly parentRunId: RunId; readonly taskIds: ReadonlyArray<NodeId> },
+  ) => Effect.Effect<void, OrchestratorProjectionError>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -23763,6 +23767,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
       (effect, threadId) =>
         threadDispatch.withLock(threadId, effect).pipe(Effect.ignoreCause({ log: true })),
+    ),
+    nukoResultAgain: Effect.fn("OrchestratorV2.nukoResultAgain")(
+      function* (threadId, { parentRunId, taskIds }) {
+        const projection = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["runs", "subagents"],
+          { runIds: [parentRunId], subagentRunIds: [parentRunId] },
+        );
+        const parentRun = projection.runs.find((run) => run.id === parentRunId);
+        const cohort = parentRun?.delegatedCompletion;
+        if (parentRun === undefined || cohort?.disposition !== "open") return;
+        const again = projection.subagents.filter(
+          (task) =>
+            task.origin === "app_owned" &&
+            taskIds.includes(task.id) &&
+            task.completionDelivery?.state === "delivered",
+        );
+        if (again.length === 0) return;
+        yield* settleDelegatedCompletionTasks({
+          projection,
+          parentRun,
+          cohort,
+          nextTaskStates: new Map(
+            again.map((task) => [task.id, { state: "pending" as const, observedByRunId: null }]),
+          ),
+          now: yield* DateTime.now,
+        });
+      },
+      (effect, threadId) =>
+        threadDispatch
+          .withLock(threadId, effect)
+          .pipe(
+            Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+          ),
     ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(

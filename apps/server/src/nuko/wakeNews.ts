@@ -16,6 +16,13 @@ export const noticeFate = (notice: {
 
 export const LATER_NOTICE_WAIT_MS = 30 * 60_000;
 const NOTICES_TOLD_AT_ONCE = 20;
+const TELL_AGAIN_FIRST_MS = 2 * 60_000;
+const TELL_AGAIN_MAX_MS = 4 * 60 * 60_000;
+
+export const tellAgainPauseMs = (tries: number, stopped: boolean) => {
+  const pause = Math.min(TELL_AGAIN_FIRST_MS * 2 ** tries, TELL_AGAIN_MAX_MS);
+  return stopped ? Math.max(pause, LATER_NOTICE_WAIT_MS) : pause;
+};
 const KEEP_TOLD_MS = 24 * 60 * 60_000;
 
 export const DISMISSED_CARD_NOTICE = "nuko-card-dismissed:";
