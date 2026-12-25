@@ -28,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { nukoTakesBack } from "./takesBack.ts";
+import { ownerWordsHandedOver } from "./constitution/handedOrder.ts";
 import { ownerMessageWithholdsMerge } from "./constitution/lineage.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { nukoImageResult } from "./fileRead/imageResult.ts";
@@ -83,6 +84,7 @@ export const nukoUnattestedBotTurn = (bot: string): NukoBotTurn => ({
 export interface NukoOwnerQuoteChoice {
   readonly includeOwnerMessage?: boolean | undefined;
   readonly inGroup?: boolean;
+  readonly handedText?: string | undefined;
   readonly needsAnswer?: boolean | undefined;
 }
 
@@ -262,6 +264,13 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
       ? yield* carriedOwnerQuote(threads, caller.id, captured)
       : undefined;
   if (quoting && !turn.byOwner) yield* nukoOpenAnswersOwnTurn(threads, caller.id, captured);
+  const order =
+    attested && worker && choice?.handedText !== undefined && choice.inGroup !== true
+      ? yield* ownerWordsHandedOver(threads, caller.id, turn, captured.enteredAt, {
+          text: choice.handedText,
+          includeOwnerMessage: choice.includeOwnerMessage,
+        }).pipe(Effect.orElseSucceed(() => []))
+      : [];
   // The quote is read across turns, so the call must still be in the run it arrived in.
   const stillAttested =
     carriedWords === undefined || (yield* activeRun(threads, caller.id)) === captured?.id;
@@ -278,6 +287,7 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
       ...(carriedWords === undefined || !stillAttested
         ? {}
         : { ...ownerFields(carriedWords), ownerCarried: true as const }),
+      ...(order.length === 0 ? {} : { orderMessageIds: order.map(({ id }) => id) }),
     },
   };
 });

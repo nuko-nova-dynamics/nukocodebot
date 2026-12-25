@@ -264,7 +264,10 @@ const handlers = {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           yield* nukoReconcileLinkedWorkerBundle(input.threadId, input.clientRequestId); // nuko:
-          yield* nukoReconcileLocalWorkerTaskGrant(input.threadId); // nuko:
+          yield* nukoReconcileLocalWorkerTaskGrant(input.threadId, {
+            text: input.message,
+            includeOwnerMessage: input.includeOwnerMessage,
+          }); // nuko:
           return yield* service
             .sendToThread(scope, input)
             .pipe(Effect.flatMap((sent) => nukoMarkHandoff(input, sent))); // nuko:

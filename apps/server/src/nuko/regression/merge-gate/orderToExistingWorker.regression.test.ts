@@ -1,9 +1,11 @@
 import { assert, beforeEach, describe, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { EventId, ProjectId, RunId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { threadPullRequestKeyOf } from "../../../sourceControl/threadPullRequests.ts";
 import {
   createHydratedConstitutionStore,
   resetConstitutionStoreForTest,
@@ -11,9 +13,13 @@ import {
 } from "../../constitution/store.ts";
 import { OpenWork } from "../../openWork/OpenWorkService.ts";
 import { provideSql } from "../../openWork/OpenWorkService.testkit.ts";
+import {
+  stageReportedPullRequest,
+  WorkerCreatedPullRequest,
+} from "../../openWork/reportedPullRequests.ts";
 import { swapNukoOwner } from "../../owner.ts";
 import { TEST_OWNER } from "../../testOwner.ts";
-import { checkout, harbor, makeHoldWorld, menu, pm } from "./mergeHold.testkit.ts";
+import { checkout, harbor, makeHoldWorld, menu, pm, type Reading } from "./mergeHold.testkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
@@ -40,16 +46,24 @@ const verdict = ({
   grantStatus,
 }: {
   readonly autoMerge: boolean;
-  readonly grantStatus: string;
+  readonly grantStatus?: string | undefined;
 }) => `${autoMerge ? "merges" : "waits"}: ${grantStatus}`;
+const MERGES = "merges: owner_task";
+const ASKS = "waits: unrequested";
 
-const startsOnItsOwn = Effect.fnUntraced(function* (world: World, worker: ThreadId) {
+const ORDER = "The menu page still has the old look.";
+const HANDED = `New work. The owner wrote: "${ORDER}" Redesign the menu page.`;
+const nothing: Reading = () => ({ means: "nothing" });
+const orders: Reading = (text) => ({ means: text === ORDER ? "orders" : "nothing" });
+
+const ownWork = Effect.fnUntraced(function* (world: World, isDone = true) {
   yield* world.says("report", harbor, "turn-3", "Time for the daily look.", pm(3));
-  yield* world.messages(worker, "Tidy the docs", pm(3, 1));
+  yield* world.messages(checkout, "Tidy the docs", pm(3, 1));
   yield* world.endTurn;
+  if (!isDone) return;
   const sql = yield* SqlClient.SqlClient;
   const [row] = yield* sql<{ readonly id: string }>`
-    SELECT id FROM nuko_open_work WHERE bot_thread_id = ${harbor} AND thread_id = ${worker}
+    SELECT id FROM nuko_open_work WHERE bot_thread_id = ${harbor} AND thread_id = ${checkout}
   `;
   const service = yield* OpenWork;
   assert.isTrue(
@@ -57,33 +71,313 @@ const startsOnItsOwn = Effect.fnUntraced(function* (world: World, worker: Thread
   );
 });
 
-describe("an order that goes to a worker the Bot already has", () => {
-  it.effect("counts when the owner's message joined a turn a report had opened", () =>
+const opens = Effect.fnUntraced(function* (atMs: number, runAtMs: number) {
+  const sql = yield* SqlClient.SqlClient;
+  const link = {
+    host: "github.com",
+    repository: "acme/web",
+    number: 88,
+    url: "https://github.com/acme/web/pull/88",
+    linkedAt: DateTime.formatIso(DateTime.makeUnsafe(atMs)),
+    source: "created" as const,
+    snapshot: null,
+  };
+  yield* stageReportedPullRequest(sql, { findThread: () => Effect.succeed(null) }, {
+    id: EventId.make(`opened-${atMs}`),
+    type: "thread.pull-request-synced",
+    threadId: checkout,
+    occurredAt: DateTime.makeUnsafe(atMs),
+    payload: {
+      projectId: ProjectId.make("web"),
+      archivedAt: null,
+      deletedAt: null,
+      pullRequests: [link],
+    },
+  } as never).pipe(
+    Effect.provideService(WorkerCreatedPullRequest, {
+      threadId: checkout,
+      runId: RunId.make(`run-${checkout}-${runAtMs}`),
+      prKey: threadPullRequestKeyOf(link),
+    }),
+  );
+});
+
+const joinsARunningTurn = Effect.fnUntraced(function* (world: World, words = ORDER) {
+  yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+  yield* world.says("owner", harbor, "turn-4", words, pm(4, 1));
+});
+
+const withItsWords = { text: "Redesign the menu page.", includeOwnerMessage: true };
+
+describe("an order handed to a worker the Bot already has", () => {
+  // Regression for #521
+  it.effect("#521 counts when the owner's message joined a running turn", () =>
     play((world) =>
       Effect.gen(function* () {
-        yield* startsOnItsOwn(world, checkout);
-        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
-        yield* world.says("owner", harbor, "turn-4", "Redesign the till page.", pm(4, 1));
-        yield* world.messages(checkout, "Redesign the till page", pm(4, 2));
+        yield* ownWork(world);
+        yield* joinsARunningTurn(world);
+        yield* world.messages(checkout, "Menu", pm(4, 2), false, withItsWords);
         yield* world.endTurn;
-        assert.strictEqual(verdict(yield* world.check(checkout)), "merges: owner_task");
+        const unknown = yield* world.check(checkout, undefined, orders);
+        assert.strictEqual(verdict(unknown), ASKS, "nothing tells which job opened it");
+        yield* opens(pm(4, 3), pm(4, 2));
+        const checked = yield* world.check(checkout, undefined, orders);
+        assert.strictEqual(verdict(checked), MERGES);
+        assert.include(checked.next, ORDER);
       }),
     ),
   );
 
-  it.effect("counts when the Bot hands it on in a later turn a worker opened", () =>
+  // Regression for #521
+  it.effect("#521 counts when a later turn quotes the owner word for word", () =>
     play((world) =>
       Effect.gen(function* () {
-        yield* startsOnItsOwn(world, checkout);
-        yield* world.says("owner", harbor, "turn-4", "Redesign every page.", pm(4));
-        yield* world.messages(menu, "List every page", pm(4, 1));
+        yield* ownWork(world);
+        yield* world.says("owner", harbor, "turn-4", ORDER, pm(4));
         yield* world.endTurn;
-        yield* world.says("bot", harbor, "turn-5", "Here is the list.", pm(5), {
-          senderThreadId: menu,
+        yield* world.says("report", harbor, "turn-5", "The build passed.", pm(29));
+        yield* world.messages(checkout, "Menu", pm(29, 1), false, { text: HANDED });
+        yield* opens(pm(29, 2), pm(29, 1));
+        yield* world.endTurn;
+        const checked = yield* world.check(checkout, undefined, orders);
+        assert.strictEqual(verdict(checked), MERGES);
+        assert.include(checked.next, ORDER);
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 counts for a new worker, whoever else wrote in the turn", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* ownWork(world);
+        yield* world.says("owner", harbor, "turn-4", ORDER, pm(4));
+        yield* world.endTurn;
+        yield* world.says("bot", harbor, "turn-5", "The docs are tidy.", pm(5), {
+          senderThreadId: checkout,
         });
-        yield* world.messages(checkout, "Redesign the till page", pm(5, 1));
+        yield* world.messages(menu, "Menu", pm(5, 1), false, { text: HANDED });
         yield* world.endTurn;
-        assert.strictEqual(verdict(yield* world.check(checkout)), "merges: owner_task");
+        const checked = yield* world.check(menu, undefined, orders);
+        assert.strictEqual(verdict(checked), MERGES);
+        assert.include(checked.next, ORDER);
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 does not count without the owner's words, or before they wrote them", () =>
+    Effect.forEach(
+      [
+        ["sent before", withItsWords, pm(4, 0) + 30_000],
+        ["no words sent along", { text: "Redesign the menu page." }, pm(4, 2)],
+        ["a paraphrase", { text: 'The owner wants "a new look for the menu".' }, pm(4, 2)],
+        ["too short a quote", { text: 'The owner said "the old look".' }, pm(4, 2)],
+      ] as const,
+      ([name, handed, atMs]) =>
+        play((world) =>
+          Effect.gen(function* () {
+            yield* ownWork(world);
+            yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+            if (atMs > pm(4, 1)) yield* world.says("owner", harbor, "turn-4", ORDER, pm(4, 1));
+            yield* world.messages(checkout, "Menu", atMs, false, handed);
+            yield* opens(atMs + 1, atMs);
+            if (atMs < pm(4, 1)) yield* world.says("owner", harbor, "turn-4", ORDER, pm(4, 1));
+            yield* world.endTurn;
+            assert.strictEqual(
+              verdict(yield* world.check(checkout, undefined, orders)),
+              ASKS,
+              name,
+            );
+          }),
+        ),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 does not count a quote that is forwarded or off the record", () =>
+    Effect.forEach(["forwarded", "quoted lines", "off the record"] as const, (how) =>
+      play((world) =>
+        Effect.gen(function* () {
+          yield* ownWork(world);
+          const words = how === "off the record" ? `Off the record: ${ORDER}` : ORDER;
+          yield* world.says("owner", harbor, "turn-4", words, pm(4));
+          yield* world.endTurn;
+          const report = `My kickoff says "${ORDER}" and I am on it.`;
+          yield* world.says("bot", harbor, "turn-5", report, pm(5), { senderThreadId: menu });
+          const text =
+            how === "forwarded"
+              ? `Please read this from the menu worker.\n${report}`
+              : how === "quoted lines"
+                ? `Please read this.\n> "${ORDER}"`
+                : HANDED;
+          yield* world.messages(checkout, "Menu", pm(5, 1), false, { text });
+          yield* opens(pm(5, 2), pm(5, 1));
+          yield* world.endTurn;
+          assert.strictEqual(verdict(yield* world.check(checkout, undefined, orders)), ASKS, how);
+        }),
+      ),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 leaves an earlier pull request of the same worker unordered", () =>
+    Effect.forEach(["a new run", "the same run"] as const, (run) =>
+      play((world) =>
+        Effect.gen(function* () {
+          yield* ownWork(world, false);
+          yield* opens(pm(3, 2), pm(3, 1));
+          yield* joinsARunningTurn(world);
+          yield* world.messages(checkout, "Menu", pm(4, 2), run === "the same run", withItsWords);
+          yield* world.endTurn;
+          assert.strictEqual(verdict(yield* world.check(checkout, undefined, orders)), ASKS, run);
+        }),
+      ),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 asks whether the owner's words were about this pull request", () =>
+    Effect.forEach(["a new run", "the same run"] as const, (run) =>
+      play((world) =>
+        Effect.gen(function* () {
+          yield* ownWork(world, false);
+          yield* joinsARunningTurn(world);
+          const isSame = run === "the same run";
+          yield* world.messages(checkout, "Menu", pm(4, 2), isSame, withItsWords);
+          yield* opens(pm(4, 3), isSame ? pm(3, 1) : pm(4, 2));
+          yield* world.endTurn;
+          const unnamed = yield* world.check(checkout, undefined, nothing);
+          assert.strictEqual(verdict(unnamed), ASKS, run);
+          assert.include(unnamed.next, "answer orders");
+          assert.deepStrictEqual(
+            unnamed.ownerSaid?.map(({ text }) => text),
+            [ORDER],
+          );
+          const named = yield* world.check(checkout, undefined, orders);
+          assert.strictEqual(verdict(named), MERGES, run);
+          assert.include(named.next, ORDER);
+          const elsewhere = yield* world.check(checkout, undefined, () => ({
+            means: "otherJob",
+            job: "https://github.com/acme/web/pull/87",
+          }));
+          assert.isFalse(elsewhere.autoMerge, run);
+        }),
+      ),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 links the newest message when the same words are in several", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* ownWork(world);
+        yield* world.says("owner", harbor, "turn-4", `${ORDER} And the footer.`, pm(4));
+        yield* world.endTurn;
+        yield* world.says("owner", harbor, "turn-5", `${ORDER} And the prices.`, pm(5));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-6", "The build passed.", pm(6));
+        yield* world.messages(checkout, "Menu", pm(6, 1), false, { text: HANDED });
+        yield* opens(pm(6, 2), pm(6, 1));
+        yield* world.endTurn;
+        const checked = yield* world.check(checkout, undefined, nothing);
+        assert.deepStrictEqual(
+          checked.ownerSaid?.map(({ text }) => text),
+          [`${ORDER} And the prices.`],
+        );
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 still waits when the owner says no later, or said so in the order", () =>
+    Effect.gen(function* () {
+      const later = play((world) =>
+        Effect.gen(function* () {
+          yield* ownWork(world);
+          yield* joinsARunningTurn(world);
+          yield* world.messages(checkout, "Menu", pm(4, 2), false, withItsWords);
+          yield* opens(pm(4, 3), pm(4, 2));
+          yield* world.endTurn;
+          yield* world.says("owner", harbor, "turn-6", "Stop, don't merge the menu.", pm(6));
+          yield* world.endTurn;
+          return yield* world.check(checkout);
+        }),
+      );
+      assert.strictEqual(verdict(yield* later), "waits: withheld");
+      const quoted = play((world) =>
+        Effect.gen(function* () {
+          const words = "Redesign the menu page but don't merge it.";
+          yield* ownWork(world);
+          yield* world.says("owner", harbor, "turn-4", words, pm(4));
+          yield* world.endTurn;
+          yield* world.says("report", harbor, "turn-5", "The build passed.", pm(5));
+          const text = `The owner wrote: "${words}"`;
+          yield* world.messages(checkout, "Menu", pm(5, 1), false, { text });
+          yield* opens(pm(5, 2), pm(5, 1));
+          yield* world.endTurn;
+          return yield* world.check(checkout, undefined, orders);
+        }),
+      );
+      assert.isFalse((yield* quoted).autoMerge);
+    }),
+  );
+
+  // Regression for #521
+  it.effect("#521 rests on the message that asked for it, when the Bot names another one", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* ownWork(world);
+        yield* world.says("owner", harbor, "turn-4", ORDER, pm(4));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-5", "The build passed.", pm(5));
+        yield* world.says("owner", harbor, "turn-5", "The till page too, please.", pm(5, 1));
+        yield* world.messages(checkout, "Till", pm(5, 2), false, withItsWords);
+        yield* opens(pm(5, 3), pm(5, 2));
+        yield* world.endTurn;
+        const checked = yield* world.check(checkout, undefined, (text) => ({
+          means: text === ORDER ? "orders" : "otherJob",
+        }));
+        assert.strictEqual(verdict(checked), MERGES);
+        assert.include(checked.next, ORDER);
+        assert.notInclude(checked.next, "The till page too");
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 is not stopped by an earlier no on a card about something else", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* ownWork(world);
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        const card = "> Send the supplier a reminder?\n>\n> C. Leave it\n\nC";
+        yield* world.taps("card-supplier", "turn-4", card, pm(4), pm(4));
+        yield* world.says("owner", harbor, "turn-4", ORDER, pm(4, 1));
+        yield* world.messages(checkout, "Menu", pm(4, 2), false, {
+          text: `The owner wrote: "${ORDER}"`,
+        });
+        yield* opens(pm(4, 3), pm(4, 2));
+        yield* world.endTurn;
+        const checked = yield* world.check(checkout, undefined, (text) => ({
+          means: text === ORDER ? "orders" : "otherJob",
+        }));
+        assert.strictEqual(verdict(checked), MERGES);
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 still asks the owner for what only they decide", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* ownWork(world);
+        yield* joinsARunningTurn(world);
+        yield* world.messages(checkout, "Menu", pm(4, 2), false, withItsWords);
+        yield* opens(pm(4, 3), pm(4, 2));
+        yield* world.endTurn;
+        const checked = yield* world.check(checkout, ".github/workflows/deploy.yml", orders);
+        assert.isFalse(checked.autoMerge);
       }),
     ),
   );

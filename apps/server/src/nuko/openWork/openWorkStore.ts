@@ -254,6 +254,7 @@ export interface OpenWorkRow {
    */
   readonly job_by_owner: OpenWorkOrigin | null;
   readonly job_grant_json: string | null;
+  readonly job_since: string | null;
   readonly origin_since: string | null;
 }
 
@@ -268,15 +269,28 @@ export const jobOrigin = (row: Pick<OpenWorkRow, "by_owner" | "job_by_owner">): 
 export const pullRequestOrder = (
   row: OpenWorkRow,
   recorded: PullRequestJob | undefined,
+  openedAtMs?: number,
 ): {
   readonly job: "first" | "later" | "unknown";
   readonly origin: OpenWorkOrigin;
   readonly grantJson: string | null;
+  readonly isGuess?: boolean;
 } => {
   if (row.job_by_owner === null || recorded?.later_job_by_owner === null)
     return { job: "first", origin: row.by_owner, grantJson: row.merge_grant_json };
   if (recorded === undefined) {
     const allJobsHaveOneOrigin = row.origin_since === row.started_at;
+    const isOpenedInThisJob =
+      openedAtMs !== undefined &&
+      row.job_since !== null &&
+      openedAtMs >= DateTime.toEpochMillis(DateTime.makeUnsafe(row.job_since));
+    if (!allJobsHaveOneOrigin && isOpenedInThisJob && jobOrigin(row) === OPEN_WORK_BY_OWNER)
+      return {
+        job: "later",
+        origin: OPEN_WORK_BY_OWNER,
+        grantJson: row.job_grant_json,
+        isGuess: true,
+      };
     return {
       job: "unknown",
       origin: allJobsHaveOneOrigin ? jobOrigin(row) : OPEN_WORK_ORIGIN_UNKNOWN,
@@ -634,6 +648,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly machine: string | null;
       readonly byOwner: OpenWorkOrigin;
       readonly onlyPassesOnAHold?: boolean | undefined;
+      readonly isHandedOver?: boolean | undefined;
       readonly orderedRunId?: string | undefined;
       readonly mergeGrantJson?: string | null | undefined;
       readonly cameFromJson?: string | null | undefined;
@@ -671,13 +686,19 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (rows.length > 0) return true;
         continue;
       }
+      const startsBesideAnother =
+        kind === "followUp" &&
+        makesItTheOwners &&
+        input.isHandedOver === true &&
+        OPEN.includes(existing.state) &&
+        jobOrigin(existing) !== OPEN_WORK_BY_OWNER;
       // Same run again (e.g. a follow-up steering the running worker, including during its first
       // run): keep the round as-is, but still reconcile any newer the owner merge grant or hold.
-      if (input.runId !== null && existing.run_id === input.runId) {
+      if (input.runId !== null && existing.run_id === input.runId && !startsBesideAnother) {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byOwner = makesItTheOwners ? input.byOwner : null;
+            const byOwner = makesItTheOwners && input.isHandedOver !== true ? input.byOwner : null;
             const nextJobGrant = makesItTheOwners
               ? (input.reconcileJobGrant?.(existing.job_grant_json) ?? null)
               : existing.job_grant_json;
@@ -697,7 +718,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         }
         return false;
       }
-      const startsNextJob = kind === "followUp" && !OPEN.includes(existing.state);
+      const startsNextJob =
+        startsBesideAnother || (kind === "followUp" && !OPEN.includes(existing.state));
       const isLaterJob = kind === "followUp" && (startsNextJob || existing.job_by_owner !== null);
       const mergeGrantJson =
         kind === "assignment"
@@ -711,7 +733,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         mergeGrantJson !== undefined && mergeGrantJson !== existing.merge_grant_json;
       // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
       const byOwner =
-        kind === "assignment" || (makesItTheOwners && (changesGrant || !isLaterJob))
+        kind === "assignment" ||
+        (makesItTheOwners && input.isHandedOver !== true && (changesGrant || !isLaterJob))
           ? input.byOwner
           : null;
       const jobByOwner = !isLaterJob

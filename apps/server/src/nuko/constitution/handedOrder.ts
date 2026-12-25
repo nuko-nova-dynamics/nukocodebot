@@ -1,13 +1,12 @@
-import type { OrchestrationV2ConversationMessage, RunId, ThreadId } from "@t3tools/contracts";
+import type { MessageId, OrchestrationV2ConversationMessage, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoAttestedTurn } from "../botTurnNote.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import { nukoTakesBack } from "../takesBack.ts";
-import { ownerMessageWithholdsMerge, splitCardAnswer } from "./lineage.ts";
+import { splitCardAnswer } from "./lineage.ts";
+import { activeConstitutionStore } from "./store.ts";
 
 export interface HandedJob {
   readonly text: string;
@@ -15,10 +14,8 @@ export interface HandedJob {
 }
 
 type Message = OrchestrationV2ConversationMessage;
-type CallerRun = { readonly id: RunId; readonly enteredAt: number };
 
-const QUOTE_WINDOW_MS = 12 * 60 * 60_000;
-const QUOTE_SCAN_LIMIT = 512;
+const REPORT_SCAN_LIMIT = 512;
 const MIN_QUOTED_WORDS = 4;
 const MAX_MESSAGES = 8;
 const QUOTED = /"([^"\n]+)"|«([^»\n]+)»/gu;
@@ -52,62 +49,75 @@ const quotesIn = (text: string): ReadonlyArray<Quote> =>
     )
     .filter(({ words }) => isLongEnough(words));
 
-const typedWords = (message: Message) => {
-  const text = message.text.replace(CITATION, " ");
+export interface OwnerText {
+  readonly id: MessageId;
+  readonly text: string;
+  readonly sentAtMs: number;
+}
+
+const typedWords = ({ id, text: written }: Pick<OwnerText, "id" | "text">) => {
+  const text = written.replace(CITATION, " ");
   return onlyWords(
-    nukoIsQuestionAnswerMessage(message.id)
-      ? splitCardAnswer(text).replyText.replace(PICK, "")
-      : text,
+    nukoIsQuestionAnswerMessage(id) ? splitCardAnswer(text).replyText.replace(PICK, "") : text,
   );
 };
 
 const sentAt = (message: Message) => DateTime.toEpochMillis(message.createdAt);
 
-export const ownerMessagesQuotedIn = (
+export const ownerTextsQuotedIn = (
   text: string,
-  messages: ReadonlyArray<Message>,
-  before: number,
-): ReadonlyArray<Message> => {
-  const reports = messages
-    .filter((message) => !nukoIsOwnerMessage(message))
-    .map((message) => onlyWords(message.text));
-  const quotes = quotesIn(text).filter(
-    ({ line }) => !reports.some((report) => report.includes(line)),
-  );
-  return messages.filter(
-    (message) =>
-      nukoIsOwnerMessage(message) &&
-      sentAt(message) < before &&
-      sentAt(message) >= before - QUOTE_WINDOW_MS &&
-      (ownerMessageWithholdsMerge(message.text) || !nukoTakesBack(message)) &&
-      quotes.some(({ words }) => typedWords(message).includes(words)),
-  );
+  owners: ReadonlyArray<OwnerText>,
+): ReadonlyArray<OwnerText & Pick<Quote, "line">> => {
+  const newestFirst = owners
+    .map((owner) => ({ owner, words: typedWords(owner) }))
+    .toSorted((left, right) => right.owner.sentAtMs - left.owner.sentAtMs);
+  return quotesIn(text).flatMap(({ words: quoted, line }) => {
+    const newest = newestFirst.find(({ words }) => words.includes(quoted));
+    return newest === undefined ? [] : [{ ...newest.owner, line }];
+  });
 };
 
-/** The owner's own messages a Bot handed a job over with, as this server recorded them. */
-export const nukoOrderHandedOver = Effect.fn("NukoConstitution.orderHandedOver")(function* (
-  threads: Pick<
-    ThreadManagementService.ThreadManagementServiceShape,
-    "getThreadShell" | "getThreadRecords"
-  >,
+export const isForwarded = (line: string, reports: ReadonlyArray<string>) =>
+  reports.some((report) => onlyWords(report).includes(line));
+
+export const ownerWordsHandedOver = Effect.fn("NukoConstitution.ownerWordsHandedOver")(function* (
+  threads: Pick<ThreadManagementService.ThreadManagementServiceShape, "getThreadRecords">,
   botThreadId: ThreadId,
-  run: CallerRun,
+  turn: {
+    readonly byOwner: boolean;
+    readonly approvingSteers: ReadonlyArray<Message>;
+    readonly cardAnswers: ReadonlyArray<Message>;
+  },
+  enteredAt: number,
   { text, includeOwnerMessage }: HandedJob,
 ) {
-  const oldestFirst = (messages: ReadonlyArray<Message>) =>
-    messages.toSorted((left, right) => sentAt(left) - sentAt(right)).slice(-MAX_MESSAGES);
-  if (includeOwnerMessage === true) {
-    const turn = yield* nukoAttestedTurn(threads, botThreadId, run);
-    const joined = [...(turn?.approvingSteers ?? []), ...(turn?.cardAnswers ?? [])];
-    if (joined.length > 0)
-      return oldestFirst(
-        joined.filter(({ id }, at) => joined.findIndex((one) => one.id === id) === at),
-      );
-  }
-  if (quotesIn(text).length === 0) return [];
-  const { messages } = yield* threads.getThreadRecords(botThreadId, ["messages"], {
-    messageRoles: ["user"],
-    recentMessageLimit: QUOTE_SCAN_LIMIT,
+  if (turn.byOwner) return [];
+  const store = activeConstitutionStore();
+  const quotedWords = Effect.fnUntraced(function* () {
+    if (quotesIn(text).length === 0) return [];
+    const quoted = ownerTextsQuotedIn(text, yield* store.ownerTexts(botThreadId, enteredAt));
+    if (quoted.length === 0) return [];
+    const { messages: recent } = yield* threads.getThreadRecords(botThreadId, ["messages"], {
+      messageRoles: ["user"],
+      recentMessageLimit: REPORT_SCAN_LIMIT,
+    });
+    const reports = recent
+      .filter((message) => !nukoIsOwnerMessage(message))
+      .map((message) => message.text);
+    const messageIds = quoted.filter(({ line }) => !isForwarded(line, reports)).map(({ id }) => id);
+    if (messageIds.length === 0) return [];
+    const { messages } = yield* threads.getThreadRecords(botThreadId, ["messages"], { messageIds });
+    return messages.filter((message) => messageIds.includes(message.id));
   });
-  return oldestFirst(ownerMessagesQuotedIn(text, messages, run.enteredAt));
+  const joined =
+    includeOwnerMessage === true
+      ? [...new Set([...turn.approvingSteers, ...turn.cardAnswers])]
+      : [];
+  const words = (joined.length > 0 ? joined : yield* quotedWords()).filter(nukoIsOwnerMessage);
+  if (words.length === 0) return [];
+  const isPrivate = yield* store.privateMessages(botThreadId);
+  return words
+    .filter((message) => !isPrivate(message))
+    .toSorted((left, right) => sentAt(left) - sentAt(right))
+    .slice(-MAX_MESSAGES);
 });

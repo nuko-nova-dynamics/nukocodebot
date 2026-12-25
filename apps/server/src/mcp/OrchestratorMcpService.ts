@@ -3604,6 +3604,7 @@ const make = Effect.gen(function* () {
                 isRetryOfAcceptedDelegation,
                 threadManagement.hasReceipt(commandId),
                 {
+                  job: { text: input.task },
                   launchBinding: {
                     tool: "delegate_task",
                     clientRequestId: input.clientRequestId,
@@ -4498,6 +4499,7 @@ const make = Effect.gen(function* () {
                 includeOwnerMessage: input.includeOwnerMessage,
                 needsAnswer: input.needsAnswer,
                 inGroup: options?.nukoBotGroup !== undefined,
+                handedText: input.message,
               },
             )), // nuko:
             ...(options?.nukoBotGroup === undefined ? {} : { nukoBotGroup: options.nukoBotGroup }), // nuko:

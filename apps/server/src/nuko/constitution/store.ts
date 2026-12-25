@@ -3,8 +3,13 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { type OrchestrationV2ConversationMessage, ThreadId } from "@t3tools/contracts";
+import {
+  type MessageId,
+  type OrchestrationV2ConversationMessage,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
@@ -17,6 +22,8 @@ import { lineDiff, lines } from "../lineDiff.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { orderBehindMessages } from "./carriedOrder.ts";
+import type { OwnerText } from "./handedOrder.ts";
+import { privateMessagesOf } from "./mergeHold.ts";
 import {
   type AttestationSource,
   type AttestedRuleRecord,
@@ -152,6 +159,13 @@ export interface ConstitutionStore {
     botThreadId: ThreadId,
     messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
   ) => Effect.Effect<LineageTaskGrant | undefined>;
+  readonly ownerTexts: (
+    botThreadId: ThreadId,
+    before: number,
+  ) => Effect.Effect<ReadonlyArray<OwnerText>>;
+  readonly privateMessages: (
+    botThreadId: ThreadId,
+  ) => Effect.Effect<(message: Pick<OrchestrationV2ConversationMessage, "id" | "text">) => boolean>;
   readonly reconcileLocalTaskGrant: (
     threadId: ThreadId,
     originBotThreadId: ThreadId,
@@ -172,6 +186,20 @@ export interface ConstitutionStore {
   readonly getVerifiedThreadBundle: (threadId: ThreadId) => SignedLineageBundle | null;
   readonly deleteThreadBundle: (threadId: ThreadId) => Effect.Effect<void, SqlError.SqlError>;
 }
+
+const readOwnerTexts = (sql: SqlClient.SqlClient, botThreadId: ThreadId, before: number) =>
+  sql<{ readonly id: MessageId; readonly text: string; readonly created_at: string }>`
+    SELECT message_id AS id, json_extract(payload_json, '$.text') AS text, created_at
+    FROM orchestration_v2_projection_messages
+    WHERE thread_id = ${botThreadId} AND role = 'user'
+      AND json_extract(payload_json, '$.createdBy') = 'user'
+      AND created_at < ${DateTime.formatIso(DateTime.makeUnsafe(before))}
+  `.pipe(
+    Effect.map((rows) =>
+      rows.map(({ id, text, created_at }) => ({ id, text, sentAtMs: Date.parse(created_at) })),
+    ),
+    Effect.orElseSucceed(() => []),
+  );
 
 const ensureTables = Effect.fn("NukoConstitution.ensureTables")(function* (
   sql: SqlClient.SqlClient,
@@ -1110,6 +1138,10 @@ function makeInternalConstitutionStore(
         : orderBehindMessages(sql, botThreadId, messages).pipe(
             Effect.catchCause(() => Effect.undefined),
           ),
+    ownerTexts: (botThreadId, before) =>
+      sql === undefined ? Effect.succeed([]) : readOwnerTexts(sql, botThreadId, before),
+    privateMessages: (botThreadId) =>
+      sql === undefined ? Effect.succeed(() => true) : privateMessagesOf(sql, botThreadId),
     reconcileLocalTaskGrant,
     replaceTaskApproval,
     claimPeerBundleSignature,

@@ -58,6 +58,7 @@ export interface LineageTaskGrant {
   readonly mergeWithheld: boolean;
   /** True only when the owner explicitly authorized lifting an earlier merge hold ("yes, merge it"). */
   readonly explicitMergeLift?: boolean | undefined;
+  readonly byWords?: boolean | undefined;
   /** Non-default release/hotfix base branches explicitly targeted by the owner's task. */
   readonly allowedBaseBranches: ReadonlyArray<string>;
   readonly earlierHolds?: ReadonlyArray<LineageHold> | undefined;
@@ -582,6 +583,7 @@ const normalizeTaskGrant = (
   ...(grant.explicitMergeLift === true && grant.mergeWithheld !== true
     ? { explicitMergeLift: true }
     : {}),
+  ...(grant.byWords === true ? { byWords: true } : {}),
   allowedBaseBranches: [
     ...new Set(
       grant.allowedBaseBranches
@@ -612,6 +614,7 @@ export const isValidTaskGrant = (value: unknown): value is LineageTaskGrant =>
   Number.isFinite(value.grantedAtMs) &&
   typeof value.mergeWithheld === "boolean" &&
   (value.explicitMergeLift === undefined || typeof value.explicitMergeLift === "boolean") &&
+  (value.byWords === undefined || typeof value.byWords === "boolean") &&
   Array.isArray(value.allowedBaseBranches) &&
   value.allowedBaseBranches.length <= MAX_GRANT_BASE_BRANCHES &&
   value.allowedBaseBranches.every(
@@ -642,6 +645,7 @@ export const mergeTaskGrants = (
   }
   return normalizeTaskGrant({
     ...incoming,
+    byWords: incoming.byWords === true && current.byWords === true,
     allowedBaseBranches: [...current.allowedBaseBranches, ...incoming.allowedBaseBranches],
   });
 };
@@ -937,7 +941,7 @@ export const signPeerTaskGrantHeader = (
   bearerToken: string,
 ): string | undefined => {
   if (bearerToken.trim() === "" || !isValidTaskGrant(taskGrant)) return undefined;
-  const { earlierHolds: _unknownToOlderPeers, ...sent } = taskGrant;
+  const { earlierHolds: _unknown, byWords: _unknownToOlderPeers, ...sent } = taskGrant;
   const normalized = normalizeTaskGrant(sent, NUKO_LEGACY_OWNER_VALUE);
   const signature = hmacHex(peerKey(bearerToken), peerGrantBody(normalized, binding));
   const encoded = Buffer.from(

@@ -6,6 +6,7 @@ import {
 import { nukoForwardBotTurn, nukoLinkedBot } from "../nuko/botTurnNote.ts"; // nuko:
 import {
   nukoEnsureForwardedRequestId,
+  handedJobOf,
   nukoForwardRuleBundlePayload,
 } from "../nuko/constitution/propagate.ts"; // nuko:
 import {
@@ -246,7 +247,12 @@ const make = Effect.gen(function* () {
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {
       return yield* linkedAttachmentError(toolName); // nuko:
     }
-    const nukoRuleBundle = yield* nukoForwardRuleBundlePayload(caller, toolName); // nuko:
+    const nukoRuleBundle = yield* nukoForwardRuleBundlePayload(
+      caller,
+      toolName,
+      undefined,
+      handedJobOf(args),
+    ); // nuko:
     const requestId = nukoEnsureForwardedRequestId(
       args.clientRequestId,
       nukoRuleBundle !== undefined,

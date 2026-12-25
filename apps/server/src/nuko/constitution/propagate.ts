@@ -28,6 +28,7 @@ import {
   isPeerLineageTool,
   type LineageBundlePayload,
   type LineageTaskGrant,
+  ownerMessageWithholdsMerge,
   PEER_BUNDLE_MAX_AGE_MS,
   PEER_RULE_BUNDLE_HEADER,
   PEER_TASK_GRANT_HEADER,
@@ -38,6 +39,7 @@ import {
   verifyPeerTaskGrantHeader,
 } from "./lineage.ts";
 import { nukoTakesBack } from "../takesBack.ts";
+import { type HandedJob, ownerWordsHandedOver } from "./handedOrder.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 
 type LaunchCaller =
@@ -72,6 +74,28 @@ const grantFrom = (
   return grant === undefined
     ? undefined
     : { grant, ownerText: messages.map((message) => message.text).join("\n") };
+};
+
+const holdsMerge = ({ text }: { readonly text: string }) => ownerMessageWithholdsMerge(text);
+
+export const grantOfOwnerWords = (
+  botThreadId: ThreadId,
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+): LineageTaskGrant | undefined => {
+  const order = messages.findLast(holdsMerge) ?? messages.at(-1);
+  if (order === undefined || order.runId === null) return undefined;
+  const grant = grantFrom(botThreadId, order.runId, messages)?.grant;
+  return grant === undefined
+    ? undefined
+    : { ...grant, byWords: true, grantedAtMs: DateTime.toEpochMillis(order.createdAt) };
+};
+
+export const handedJobOf = (args: Readonly<Record<string, unknown>>): HandedJob => {
+  const text = args.message ?? args.task;
+  return {
+    text: typeof text === "string" ? text : "",
+    includeOwnerMessage: args.includeOwnerMessage === true,
+  };
 };
 
 const PULL_REQUEST_LINK = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/iu;
@@ -155,10 +179,38 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
   Effect.catchCause(() => Effect.undefined),
 );
 
+type GrantOptions = Parameters<typeof nukoDeriveBotTurnTaskGrant>[1];
+
+export const nukoHandedOverGrant = Effect.fn("NukoConstitution.handedOverGrant")(
+  function* (
+    botThreadId: ThreadId,
+    job: HandedJob | undefined,
+    options?: GrantOptions,
+  ): Effect.fn.Return<LineageTaskGrant | undefined> {
+    const threads =
+      options?.threads ??
+      Option.getOrUndefined(
+        yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+      );
+    if (threads === undefined || job === undefined) return undefined;
+    const run =
+      options?.callerRun !== undefined
+        ? options.callerRun
+        : yield* nukoCallerRunFor(threads, botThreadId);
+    const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
+    if (run === null || turn === undefined) return undefined;
+    const words = yield* ownerWordsHandedOver(threads, botThreadId, turn, run.enteredAt, job).pipe(
+      Effect.orElseSucceed(() => []),
+    );
+    return grantOfOwnerWords(botThreadId, words);
+  },
+  Effect.catchCause(() => Effect.undefined),
+);
+
 export const nukoLaunchTaskGrant = Effect.fn("NukoConstitution.launchTaskGrant")(
   function* (
     botThreadId: ThreadId,
-    options?: Parameters<typeof nukoDeriveBotTurnTaskGrant>[1],
+    options?: GrantOptions & { readonly job?: HandedJob | undefined },
   ): Effect.fn.Return<LineageTaskGrant | undefined> {
     const derived = yield* nukoDeriveBotTurnTaskGrant(botThreadId, options);
     if (derived !== undefined) return derived.grant;
@@ -174,7 +226,9 @@ export const nukoLaunchTaskGrant = Effect.fn("NukoConstitution.launchTaskGrant")
         : yield* nukoCallerRunFor(threads, botThreadId);
     const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
     if (turn === undefined || turn.byOwner || turn.messages.length === 0) return undefined;
-    const order = yield* activeConstitutionStore().orderBehind(botThreadId, turn.messages);
+    const order =
+      (yield* activeConstitutionStore().orderBehind(botThreadId, turn.messages)) ??
+      (yield* nukoHandedOverGrant(botThreadId, options?.job, { callerRun: run, threads }));
     if (order === undefined) yield* nukoOpenAnswersOwnTurn(threads, botThreadId, run);
     return order;
   },
@@ -212,6 +266,7 @@ export const nukoPropagateRuleBundleAroundLaunch =
     options?: {
       readonly store?: ConstitutionStore | undefined;
       readonly launchBinding?: PeerLaunchBindingExpectation | undefined;
+      readonly job?: HandedJob | undefined;
     },
   ) =>
   <A, E, R>(
@@ -244,7 +299,9 @@ export const nukoPropagateRuleBundleAroundLaunch =
       }
       const parentIsBot = nukoIsBot(caller, true);
       const taskGrant =
-        caller !== undefined && parentIsBot ? yield* nukoLaunchTaskGrant(caller.id) : undefined;
+        caller !== undefined && parentIsBot
+          ? yield* nukoLaunchTaskGrant(caller.id, { job: options?.job })
+          : undefined;
       const issued = yield* store
         .issueChildBundle({
           childThreadId: workerThreadId,
@@ -306,13 +363,19 @@ export const nukoReconcileLinkedWorkerBundle = Effect.fn(
 /** Synchronously updates a local worker's task grant when its Bot sends a follow-up in a turn the owner started. */
 export const nukoReconcileLocalWorkerTaskGrant = Effect.fn(
   "NukoConstitution.reconcileLocalWorkerTaskGrant",
-)(function* (workerThreadId: ThreadId, store: ConstitutionStore = activeConstitutionStore()) {
+)(function* (
+  workerThreadId: ThreadId,
+  job?: HandedJob,
+  store: ConstitutionStore = activeConstitutionStore(),
+) {
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   if (Option.isNone(scope) || scope.value.thread?.bot !== true) return;
   const botThreadId = scope.value.thread.threadId;
-  const derived = yield* nukoDeriveBotTurnTaskGrant(botThreadId);
-  if (derived === undefined) return;
-  yield* Effect.ignore(store.reconcileLocalTaskGrant(workerThreadId, botThreadId, derived.grant));
+  const grant =
+    (yield* nukoDeriveBotTurnTaskGrant(botThreadId))?.grant ??
+    (yield* nukoHandedOverGrant(botThreadId, job));
+  if (grant === undefined) return;
+  yield* Effect.ignore(store.reconcileLocalTaskGrant(workerThreadId, botThreadId, grant));
 });
 
 export interface ForwardedLineageBundle {
@@ -327,14 +390,16 @@ export const nukoForwardRuleBundlePayload = Effect.fn("NukoConstitution.forwardR
     caller: LaunchCaller,
     toolName: string,
     store: ConstitutionStore = activeConstitutionStore(),
+    job?: HandedJob,
   ): Effect.fn.Return<ForwardedLineageBundle | undefined> {
     if (caller === undefined || !isPeerLineageTool(toolName)) return undefined;
     const callerIsBot = nukoIsBot(caller, true);
     const taskGrant = !callerIsBot
       ? undefined
       : toolName === "t3_thread_send"
-        ? (yield* nukoDeriveBotTurnTaskGrant(caller.id))?.grant
-        : yield* nukoLaunchTaskGrant(caller.id);
+        ? ((yield* nukoDeriveBotTurnTaskGrant(caller.id))?.grant ??
+          (yield* nukoHandedOverGrant(caller.id, job)))
+        : yield* nukoLaunchTaskGrant(caller.id, { job });
     const payload = store.buildForwardedBundlePayload({
       callerThreadId: caller.id,
       callerIsBot,

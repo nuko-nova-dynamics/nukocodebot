@@ -8,10 +8,14 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { nukoBotTurn } from "../../botTurnNote.ts";
+import type { HandedJob } from "../../constitution/handedOrder.ts";
 import { evaluateSingleOwnerMessage } from "../../constitution/lineage.ts";
 import {
   nukoPropagateRuleBundleAroundLaunch,
@@ -146,6 +150,15 @@ export const makeHoldWorld = () => {
       ...fields,
     };
     said.push(message);
+    const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+    if (sql !== undefined)
+      yield* sql`
+        INSERT OR REPLACE INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${message.id}, ${chat}, ${turn}, 'user', 0, ${DateTime.formatIso(message.createdAt)},
+          ${DateTime.formatIso(message.createdAt)},
+          json_object('text', ${text}, 'createdBy', ${message.createdBy}))
+      `.pipe(Effect.orDie);
     shells.get(chat)!.activeRunId = message.runId;
     return message.id;
   });
@@ -162,6 +175,7 @@ export const makeHoldWorld = () => {
     title: string,
     atMs: number,
     whileItRuns = false,
+    job: HandedJob = { text: title },
   ) {
     yield* TestClock.setTime(atMs);
     const service = yield* OpenWork;
@@ -175,9 +189,10 @@ export const makeHoldWorld = () => {
         worker,
         false,
         Effect.succeed(false),
+        { job },
       )(Effect.void);
     } else {
-      yield* nukoReconcileLocalWorkerTaskGrant(worker);
+      yield* nukoReconcileLocalWorkerTaskGrant(worker, job);
     }
     const runId = (whileItRuns && workerRun.get(worker)) || RunId.make(`run-${worker}-${atMs}`);
     workerRun.set(worker, runId);
@@ -189,6 +204,17 @@ export const makeHoldWorld = () => {
     });
     const startedIn = bot.activeRunId === null ? null : continues.get(bot.activeRunId);
     const starter = said.find((one) => one.runId === (startedIn ?? bot.activeRunId));
+    const stamped = yield* nukoBotTurn(
+      threads,
+      { ...bot, botConfig: { enabled: true } } as never,
+      true,
+      { includeOwnerMessage: job.includeOwnerMessage, handedText: job.text },
+    ).pipe(
+      Effect.updateService(McpInvocationContext.McpInvocationContext, (scope) => ({
+        ...scope,
+        nukoCallerRun: bot.activeRunId === null ? null : { id: bot.activeRunId, enteredAt: atMs },
+      })),
+    );
     yield* service.onDomainEvent({
       type: "message.updated",
       threadId: worker,
@@ -197,13 +223,14 @@ export const makeHoldWorld = () => {
         threadId: worker,
         runId,
         role: "user",
-        text: title,
+        text: job.text,
         senderThreadId: harbor,
         createdBy: "agent",
         creationSource: "mcp",
         nukoBotTurn: {
           bot: "Harbor",
           ...(starter?.createdBy === "user" ? { personRunId: bot.activeRunId! } : {}),
+          ...(launching ? {} : { orderMessageIds: stamped.nukoBotTurn?.orderMessageIds }),
         },
       },
     } as unknown as OrchestrationV2DomainEvent);
