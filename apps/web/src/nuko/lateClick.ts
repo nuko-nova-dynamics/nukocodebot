@@ -44,6 +44,8 @@ export function isLateKey(event: KeyboardEvent, control: Element | null): boolea
 
 export function stopLateClicks(page: Document): () => void {
   const view = page.defaultView ?? window;
+  const clock = view.performance;
+  const madeAt = (event: Event) => Math.min(event.timeStamp, clock.now());
   let answer: Answer | null = null;
   let stopped: { readonly request: string; readonly at: number } | null = null;
   let checking: number | undefined;
@@ -54,37 +56,40 @@ export function stopLateClicks(page: Document): () => void {
     answer = null;
     stopped = null;
   };
+  const hasLeft = (request: string) =>
+    page.querySelector(`[data-nuko-request="${CSS.escape(request)}"]`) === null;
   const remember = (request: string, press: Press) => {
     forget();
-    const last: Answer = { request, press, at: performance.now(), goneAt: null };
+    const last: Answer = { request, press, at: clock.now(), goneAt: null };
     answer = last;
     checking = view.setInterval(() => {
-      if (page.querySelector(`[data-nuko-request="${CSS.escape(request)}"]`) !== null) return;
-      last.goneAt = performance.now();
+      if (!hasLeft(request)) return;
+      last.goneAt = clock.now();
       view.clearInterval(checking);
     }, CHECK_MS);
   };
-  const isLate = (request: string, press: Press) =>
+  const isLate = (request: string, press: Press, made: number) =>
     answer !== null &&
     answer.request !== request &&
     samePress(answer.press, press) &&
-    performance.now() - answer.at < LIMIT_MS &&
-    (answer.goneAt === null || performance.now() - answer.goneAt < LATE_MS);
+    (answer.goneAt === null
+      ? made - answer.at < LIMIT_MS || hasLeft(answer.request)
+      : made - answer.goneAt < LATE_MS);
 
   const check = (event: Event, card: Element, press: Press): boolean => {
     const request = card.getAttribute("data-nuko-request")!;
-    const now = performance.now();
+    const made = madeAt(event);
     const held = press.kind === "key" && press.held;
-    const awake = !held && stopped?.request === request && now - stopped.at >= WAKE_MS;
-    if (awake || (!held && !isLate(request, press))) {
+    const again = stopped?.request === request;
+    const resting = stopped !== null && made - stopped.at < WAKE_MS;
+    if (!held && !resting && (again || !isLate(request, press, made))) {
       remember(request, press);
       return false;
     }
     event.preventDefault();
     event.stopPropagation();
     if (answer?.request === request) return true;
-    const again = stopped?.request === request;
-    if (held || !again) stopped = { request, at: now };
+    stopped = { request, at: clock.now() };
     if (held && again) return true;
     card.animate([{ outline: "2px solid var(--ring)" }, { outline: "2px solid transparent" }], {
       duration: 900,
@@ -104,7 +109,7 @@ export function stopLateClicks(page: Document): () => void {
     if (answer?.press.kind === "key" && answer.press.code !== event.code) forget();
   };
   const onKeyUp = (event: KeyboardEvent) => {
-    if (key?.code === event.code) key.upAt = performance.now();
+    if (key?.code === event.code) key.upAt = clock.now();
   };
   const onClick = (event: MouseEvent) => {
     if (!(event.target instanceof Element)) return;
@@ -115,7 +120,7 @@ export function stopLateClicks(page: Document): () => void {
       check(event, card, { kind: "pointer", x: event.clientX, y: event.clientY });
       return;
     }
-    if (key === null || (key.upAt !== null && performance.now() - key.upAt > KEY_CLICK_MS)) return;
+    if (key === null || (key.upAt !== null && madeAt(event) - key.upAt > KEY_CLICK_MS)) return;
     check(event, card, { kind: "key", code: key.code, held: key.held });
   };
   guards.set(page, check);
