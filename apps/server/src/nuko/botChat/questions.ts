@@ -1442,6 +1442,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     followLinkedShared,
     onDomainEvent,
     follow,
+    card: (questionId: string) =>
+      chat.questionState(questionId).pipe(
+        Effect.timeout("2 seconds"),
+        Effect.map((card) => card ?? undefined),
+        Effect.orElseSucceed(() => undefined),
+      ),
   };
 });
 
