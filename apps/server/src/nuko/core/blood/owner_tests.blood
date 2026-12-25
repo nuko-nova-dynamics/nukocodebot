@@ -1473,9 +1473,7 @@ test "long random lives notice a planted mistake" {
     assert p is .Violated { .. }
 }
 
-/// Any state the server could get wrong and any event: an outcome, never a trap. No message
-/// disappears unless the news was that it was read, and a closed thread hands over nothing.
-fn any_input(mut t: std.Tape) -> bool {
+fn any_news(mut t: std.Tape) -> (core.owner.State, core.owner.Event) {
     let s = core.owner.State { bot: t.bool(), resumes: t.bool(), closed: t.pick(8) == 0,
         turn: [core.owner.Turn.Idle, .Opening, .Running, .Closing, .Stopping, .Resuming][t.pick(6)], run: t.pick(3).to_u32(),
         stop: [core.owner.Stop.No, .Owner, .Other, .Replace][t.pick(4)], takes: [core.owner.Takes.Freely, .CutsTools, .Nothing][t.pick(3)],
@@ -1485,6 +1483,13 @@ fn any_input(mut t: std.Tape) -> bool {
         .Answered, .SendNow, .Release, .Look][t.pick(13)], run: t.pick(3).to_u32(), id: t.pick(9).to_u32(),
         how: [core.owner.How.Completed, .Failed, .Limit, .Stopped][t.pick(4)], more: t.pick(4) == 0, by: [core.owner.By.Owner, .Other][t.pick(2)], msg: .None }
     if t.pick(4) != 0 { e.msg = .Some(any_msg(mut t, 1 + t.pick(9).to_u32())) }
+    (s, e)
+}
+
+/// Any state the server could get wrong and any event: an outcome, never a trap. No message
+/// disappears unless the news was that it was read, and a closed thread hands over nothing.
+fn any_input(mut t: std.Tape) -> bool {
+    let (s, e) = any_news(mut t)
     let r = core.owner.step(s, e)
     let gone: u64 = 0
     for x in s.msgs { if msg_of(r.state, x.id).is_none() { gone += 1 } }
@@ -1510,5 +1515,50 @@ fn any_msg(mut t: std.Tape, id: u32) -> core.owner.Msg {
 test "any input has an outcome and loses nothing" {
     let p = verify.check(.{ name: "any input", seed: 1, trials: 40000 }) { mut t => any_input(mut t) }
     if p is .Sampled { accepted, .. } { dbg("any input: SAMPLED accepted=${accepted}, none broken") }
+    p.assert_ok()
+}
+
+fn place_of(s: core.owner.State, id: u32) -> Option<u64> {
+    for i in 0..s.msgs.len() { if s.msgs[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn can_go(m: core.owner.Msg) -> bool {
+    m.place == core.owner.Place.Waiting && m.held == core.owner.Held.No && m.stuck == core.owner.Stuck.No
+}
+
+/// However many messages keep coming: one that belongs behind `w` never gets ahead of it. It is not put
+/// before it in the line, it does not start a turn while `w` can start, and it joins a turn only when `w`
+/// cannot. Only the owner can name one that goes first, and one an agent names goes back to its own place.
+/// So what `w` waits for only gets shorter, except by what ranks above it.
+fn keeps_its_turn(mut t: std.Tape) -> bool {
+    let (s, e) = any_news(mut t)
+    let r = core.owner.step(s, e)
+    for w in s.msgs {
+        let .Some(at) = place_of(r.state, w.id) else { continue }
+        let now = r.state.msgs[at]
+        if w.place != core.owner.Place.Waiting || now.place != core.owner.Place.Waiting { continue }
+        if e.kind == core.owner.EventKind.SendNow && e.id == w.id { continue }
+        for k in 0..r.state.msgs.len() {
+            let x = r.state.msgs[k]
+            if x.id == w.id || !core.owner.before(now, x) { continue }
+            if e.kind == core.owner.EventKind.SendNow && e.by == core.owner.By.Owner && e.id == x.id { continue }
+            let was_ahead = false
+            if place_of(s, x.id) is .Some(old) && place_of(s, w.id) is .Some(mine) { was_ahead = s.msgs[old].place == core.owner.Place.Waiting && old < mine }
+            if was_ahead { continue }
+            if x.place == core.owner.Place.Waiting && k < at { return false }
+            for a in r.actions {
+                if a.id != x.id || !can_go(w) || !can_go(now) { continue }
+                if a.kind == core.owner.Do.Start { return false }
+                if a.kind == core.owner.Do.Join && core.owner.why_not(r.state, at) == core.owner.Why.Nothing { return false }
+            }
+        }
+    }
+    true
+}
+
+test "newer messages never get ahead of one that waits, however many come" {
+    let p = verify.check(.{ name: "keeps its turn", seed: 20261225, trials: 200000 }) { mut t => keeps_its_turn(mut t) }
+    if p is .Sampled { accepted, .. } { dbg("keeps its turn: SAMPLED accepted=${accepted}, none broken") }
     p.assert_ok()
 }
