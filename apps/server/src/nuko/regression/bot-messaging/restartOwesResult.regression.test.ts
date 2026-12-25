@@ -18,10 +18,19 @@ import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskServ
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
-import { createsBots, ownerStarts, postsToGroup } from "./ownerChat.testkit.ts";
+import {
+  createsBots,
+  messagesBot,
+  ownerJoins,
+  ownerStarts,
+  postsToGroup,
+  QUEUE,
+} from "./ownerChat.testkit.ts";
 
 const lead = Thread.ref("lead");
 const review = Thread.ref("review");
+const guide = Thread.ref("bot-guide");
+const other = Thread.ref("bot-other");
 const story = (name: string) =>
   Story.make({ name, openEnded: true, continueThreadsAfterServerUpdate: true });
 
@@ -164,20 +173,42 @@ describe("a delegated result the agent had taken when the server restarted", () 
     ),
   );
 
-  it.effect("541c7b1caf3 names a group post with its group and how to answer there", () => {
-    const [bot, other] = [Thread.ref("bot-guide"), Thread.ref("bot-other")];
-    return story("owes-group-answer")(
-      ...[createsBots(bot, other), ownerStarts(other, "Ask in the group")].flat(),
-      ...[postsToGroup(other, bot, "Who opens on Friday?")].flat(),
-      ...Story.turnStarts(bot, /Who opens on Friday/),
+  it.effect("541c7b1caf3 names a group post with its group and how to answer there", () =>
+    story("owes-group-answer")(
+      ...[createsBots(guide, other), ownerStarts(other, "Ask in the group")].flat(),
+      ...[postsToGroup(other, guide, "Who opens on Friday?")].flat(),
+      ...Story.turnStarts(guide, /Who opens on Friday/),
       ...serverRestarts,
       ...Story.turnStarts(
-        bot,
+        guide,
         /you followed:.*posted in Bot group chat "Opening".*reply with t3_bot_group_message.*"Who opens on Friday\?"/su,
       ),
-      Story.projection(bot, ({ runs }) => assert.lengthOf(runs, 2)),
-    );
-  });
+      Story.projection(guide, ({ runs }) => assert.lengthOf(runs, 2)),
+    ),
+  );
+
+  it.effect.each([
+    { who: "only one asker wrote", joins: [], says: /your closing text goes back to this thread/u },
+    {
+      who: "the owner joined later",
+      joins: [ownerJoins(guide, "Fix the sign too")].flat(),
+      says: /someone else also wrote in this turn, so your closing text will not go to this thread/u,
+    },
+  ])("541c7b1caf3 says how the answer reaches another Bot when $who", ({ who, joins, says }) =>
+    story(`owes-bot-answer-${joins.length}`)(
+      ...[createsBots(guide, other), ownerStarts(other, "Ask the guide")].flat(),
+      ...[messagesBot(other, guide, "Which day works?", QUEUE)].flat(),
+      ...Story.turnStarts(guide, /your closing text goes back to this thread.*Which day works/su),
+      ...joins,
+      ...serverRestarts,
+      ...Story.turnStarts(guide, /you followed:.*"Which day works\?"/su),
+      Story.projection(guide, ({ messages }) => {
+        const note = messages.find(({ id }) => id.startsWith("message:restart-continuation:"))!;
+        assert.match(note.text, says, who);
+        assert.lengthOf(note.text.match(/your closing text/gu) ?? [], 1);
+      }),
+    ),
+  );
 
   it.effect("541c7b1caf3 says how to read long news in full when the old session is gone", () => {
     const long = (start: string, times: number, end: string) =>

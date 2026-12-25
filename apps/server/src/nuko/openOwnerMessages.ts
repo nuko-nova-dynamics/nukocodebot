@@ -27,7 +27,7 @@ import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadMan
 import { isServerPreCompactionFlushMessage } from "./botCompaction.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "./botChat/replyToSender.ts";
-import { nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
+import { nukoContinues, nukoIsSharedTurn, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
 import { ownerWords, renderOwnerText } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { nukoIsOwnersNextMessage, nukoIsOwnersOwnStop } from "./ownerRunsNext.ts";
@@ -136,7 +136,12 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
     {
       messageRunIds: runIds,
       turnItemRunIds: runIds,
-      turnItemTypes: [...nukoAnswerTurnItemTypes, "user_message", "notification"],
+      turnItemTypes: [
+        ...nukoAnswerTurnItemTypes,
+        "user_message",
+        "notification",
+        "user_input_request",
+      ],
       providerTurnAttemptIds: turn.flatMap(({ activeAttemptId }) => activeAttemptId ?? []),
     },
   );
@@ -144,6 +149,9 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
     nukoCameWithTheStart(item) && item.runId !== null ? [item.runId] : [],
   );
   const ran = yield* runsWhoseTurnRan(threads, threadId, [...new Set(unmarked)]);
+  const isUnread = (item: OrchestrationV2TurnItem) =>
+    item.status !== "completed" &&
+    !(nukoCameWithTheStart(item) && item.runId !== null && ran.has(item.runId));
   const taken = turn.flatMap((run, index) =>
     records.messages
       .flatMap((message) => {
@@ -166,11 +174,8 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
           run,
           later: turn.slice(index + 1),
         };
-        if (item !== undefined && joinedItsTurn(item, message, run)) {
-          const wasTaken =
-            item.status === "completed" || (nukoCameWithTheStart(item) && ran.has(run.id));
-          return wasTaken ? [{ ...found, at: item.ordinal }] : [];
-        }
+        if (item !== undefined && joinedItsTurn(item, message, run))
+          return isUnread(item) ? [] : [{ ...found, at: item.ordinal }];
         const onlyResumesATurn =
           nukoContinues(run) !== undefined &&
           (byOwner || run.backgroundContinuationOfRunId === undefined);
@@ -183,8 +188,25 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
       !answersAfter(run, at, records) &&
       !later.some((next) => answersAfter(next, -Infinity, records)),
   );
+  const prompts = new Set(
+    turn.flatMap((run) => (nukoContinues(run) === undefined ? [] : [run.userMessageId])),
+  );
+  const unread = new Set(
+    records.turnItems.flatMap((item) =>
+      item.type === "user_message" && isUnread(item) ? [item.messageId] : [],
+    ),
+  );
+  const isShared =
+    turn.some((run) => run.nukoMixedOriginWake === true || run.nukoMixedWork === true) ||
+    nukoIsSharedTurn(
+      threadId,
+      records.messages.filter(({ id }) => !prompts.has(id) && !unread.has(id)),
+      records.turnItems,
+    );
+  const asAnsweredNow = (message: Message): Message =>
+    isShared && message.nukoAnswerBy === "reply" ? { ...message, nukoAnswerBy: "tool" } : message;
   const messagesOf = (owner: boolean) =>
-    open.flatMap(({ byOwner, message }) => (byOwner === owner ? [message] : []));
+    open.flatMap(({ byOwner, message }) => (byOwner === owner ? [asAnsweredNow(message)] : []));
   return { ofOwner: messagesOf(true), ofOthers: messagesOf(false) };
 });
 
