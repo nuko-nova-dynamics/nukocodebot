@@ -118,6 +118,14 @@ export const makeLedger = () => {
   const isOwed = (turnId: string) =>
     withTurnsBefore(turnId).some((turn) => marksOf(turn).some(fromTheOwner));
 
+  /** Whether the owner is owed this turn for more than the stopped work its note names. */
+  const isOwedForMore = (turn: Turn) =>
+    marksOf(turn).some(fromTheOwner) ||
+    (turn.continues !== undefined && isOwed(turn.continues)) ||
+    [...turn.startedWith.filter((mark) => !mark.startsWith("BG")), ...turn.joinedBy]
+      .flatMap((mark) => results.get(mark)?.launchedBy ?? [])
+      .some((launcher) => turns.get(launcher)?.thread === turn.thread && isOwed(launcher));
+
   const whyOwed = (turn: Turn): string => {
     if (turn.startedWith.some(fromTheOwner)) return "he wrote the first message";
     if (turn.joinedBy.some(fromTheOwner)) return "he joined it";
@@ -249,6 +257,7 @@ export const makeLedger = () => {
     tasks,
     nextId,
     isOwed,
+    isOwedForMore,
     whyOwed,
     newsKind,
     kindOfNews,

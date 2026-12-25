@@ -63,7 +63,7 @@ export const compareDays = (before: ReadonlyArray<SavedDay>, after: ReadonlyArra
       .map(({ now, earlier }) => ({ seed: now.seed, found: onlyIn(now, earlier) }))
       .filter(({ found }) => found.length > 0),
     noLongerFailing: both
-      .filter(({ now, earlier }) => onlyIn(earlier, now).length > 0)
+      .filter(({ now, earlier }) => earlier.found.length > 0 && now.found.length === 0)
       .map(({ now }) => now.seed),
   };
 };

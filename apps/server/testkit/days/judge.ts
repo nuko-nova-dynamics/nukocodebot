@@ -95,7 +95,12 @@ export const judge = Effect.fnUntraced(function* (
       shown === "yes" ? CHAT : CHAT.filter((place) => shown.split(" ").includes(place));
     const owed = ledger.isOwed(turn.id);
     const detail = `${bot} RE${turn.reply}, turn with ${marksOf(turn).join(" ") || "no news"}, shown: ${shown}`;
-    if (owed && seenIn.length === 0 && turn.askedToDealWithIt === true)
+    if (
+      owed &&
+      seenIn.length === 0 &&
+      turn.askedToDealWithIt === true &&
+      !ledger.isOwedForMore(turn)
+    )
       notes.push({ about: "TOLD", way: "the Bot was asked to start the stopped work again or tell him", detail });
     else if (owed && seenIn.length < CHAT.length) found.push({ check: "HIDDEN", way, detail });
     else if (owed && shown !== "yes")

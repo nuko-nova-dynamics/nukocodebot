@@ -60,6 +60,21 @@ describe("what the owner is owed", () => {
   });
 });
 
+it("owes him more than stopped work when he or his other work is in that turn too", () => {
+  const ledger = makeLedger();
+  ledger.ownerWrote.set("OW1", BOT).set("OW2", BOT);
+  const his = ledger.starts("run-1", BOT, "Owner asks OW1X");
+  const [stopped, other] = [ledger.launches(his), ledger.launches(his)];
+  const note = `Stopped:\n- BG${stopped}X job`;
+  assert.isFalse(ledger.isOwedForMore(ledger.starts("run-2", BOT, note)));
+  const joined = ledger.starts("run-3", BOT, note);
+  ledger.joins(joined, "Owner asks OW2X");
+  assert.isTrue(ledger.isOwedForMore(joined));
+  const withNews = ledger.starts("run-4", BOT, note);
+  ledger.joins(withNews, `BG${other}X finished`);
+  assert.isTrue(ledger.isOwedForMore(withNews));
+});
+
 describe("what reaches a turn", () => {
   it("settles only the questions the other Bot had read, by its answer or by a notice", () => {
     const settledBy = (news: (ledger: ReturnType<typeof makeLedger>, turn: Turn) => string) => {
@@ -160,10 +175,9 @@ it("finds a new fault of a kind the day already had", () => {
   const card = { check: "LOST", way: "a card" } as const;
   const message = { check: "LOST", way: "never reached a turn" } as const;
   const day = { seed: 1, stops: false };
-  assert.deepStrictEqual(
-    compareDays([{ ...day, found: [card] }], [{ ...day, found: [card, message] }]).newlyFailing,
-    [{ seed: 1, found: [message] }],
-  );
+  const compared = compareDays([{ ...day, found: [card] }], [{ ...day, found: [message] }]);
+  assert.deepStrictEqual(compared.newlyFailing, [{ seed: 1, found: [message] }]);
+  assert.deepStrictEqual(compared.noLongerFailing, []);
 });
 
 it("finds the days that fail now and did not before, and those it cannot compare", () => {
