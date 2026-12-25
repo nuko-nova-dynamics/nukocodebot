@@ -537,6 +537,49 @@ describe("createBotFeedDeriver", () => {
     },
   );
 
+  it("keeps the answer of a turn a result opened when a later turn adds a widget", () => {
+    const later = RunId.make("turn-later");
+    const labelled = message("checking", "assistant", 1);
+    if (labelled.type !== "message") throw new Error("expected a message");
+    const byServer = (id: string, second: number, run: RunId) => {
+      const entry = message(id, "user", second, id, run);
+      if (entry.type !== "message") throw new Error("expected a message");
+      return { ...entry, message: { ...entry.message, createdBy: "agent" as const } };
+    };
+    const shownWith = (run: RunId) =>
+      createBotFeedDeriver()(
+        [
+          byServer("wake", 0, runId),
+          {
+            ...labelled,
+            message: {
+              ...labelled.message,
+              projectedItem: {
+                item: {
+                  type: "assistant_message",
+                  runId,
+                  status: "completed",
+                  phase: "commentary",
+                },
+              } as never,
+            },
+          },
+          group("work", 2, [activity("read", 2, { type: "command_execution" })]),
+          message("answer", "assistant", 3),
+          ...(run === later ? [byServer("next-wake", 4, later)] : []),
+          { type: "home-widget", id: "widget", createdAt: at(5), runId: run, widgetId: "widget-1" },
+        ],
+        {
+          ...settled,
+          chatRunIds: new Set([runId, later]),
+          finalAnswerOnlyRunIds: new Set([runId, later]),
+        },
+      ).rows.map((row) => row.id);
+    expect(shownWith(later)).toContain("answer");
+    expect(shownWith(later)).not.toContain("checking");
+    expect(shownWith(runId)).not.toContain("answer");
+  });
+
   describe("#178 a question card the Bot asked during a mixed-origin wake", () => {
     const answerRun = RunId.make("turn-answer");
     const reply = (
@@ -1190,6 +1233,7 @@ describe("createBotFeedDeriver", () => {
         creationSource: "mobile",
       }),
       message("a-live-streaming", "assistant", 3, "Working on it...", rLiveHuman),
+      message("a-live-flushed", "assistant", 4, "FLUSHED", rLiveHuman),
     ];
     const liveRunning: ThreadFeedLatestRun = {
       runId: rLiveHuman,
@@ -1204,6 +1248,7 @@ describe("createBotFeedDeriver", () => {
     expect(liveDev.rows.map((row) => [row.id, nukoSystemActivityOf(row)])).toEqual([
       ["nuko-action:a-orphan-mem", "background-activity"],
       ["u-live", null],
+      ["a-live-flushed", "system-reply"],
     ]);
   });
 

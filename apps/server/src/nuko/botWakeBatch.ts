@@ -86,6 +86,9 @@ export const ensureBotWakeBatch = (sql: SqlClient.SqlClient) =>
         created_at INTEGER NOT NULL
       )
     `),
+    Effect.andThen(
+      sql`CREATE INDEX IF NOT EXISTS nuko_bot_wakes_batch ON nuko_bot_wakes (batch_id)`,
+    ),
   );
 
 const NotificationJson = Schema.fromJsonString(Schema.Unknown);
@@ -612,7 +615,8 @@ export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
             )
         ) AS resumesAt
       FROM (${untoldBatches(sql)}) AS untold
-      JOIN nuko_bot_wakes AS wake ON wake.batch_id = untold.batch_id
+      -- CROSS JOIN keeps this order: from every wake ever sent, each one read its Bot's whole run history.
+      CROSS JOIN nuko_bot_wakes AS wake ON wake.batch_id = untold.batch_id
       WHERE untold.over = 1 AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs AS busy
         WHERE busy.thread_id = wake.bot_thread_id AND (

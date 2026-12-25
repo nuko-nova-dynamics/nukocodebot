@@ -2,6 +2,7 @@
   "serve.sh",
   "runtime.sh",
   "nightly.sh",
+  "latest-scripts.ts",
   "update.sh",
   "service.ts",
   "maintenance.ts",

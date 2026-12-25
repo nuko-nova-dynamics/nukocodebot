@@ -750,6 +750,16 @@ export default defineConfig({
         rules: { "t3code/regression-test-conventions": "error" },
       },
       {
+        // nuko: what the owner is owed never shares code with the server it judges.
+        files: ["apps/server/testkit/days/owed.ts"],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            { patterns: [{ group: ["*"], message: "The rule for what is owed imports nothing." }] },
+          ],
+        },
+      },
+      {
         files: NUKO_OWNED_CODE, // nuko: comment ratchet for Nuko code
         rules: { "t3code/nuko-comment-budget": ["error", { budget: nukoCommentBudget }] },
       },
