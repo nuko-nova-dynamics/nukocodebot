@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { compareDays, savedDaysIn, whyNotComparable } from "../../testkit/days/compare.ts";
-import { makeLedger } from "../../testkit/days/owed.ts";
+import { makeLedger, type Turn } from "../../testkit/days/owed.ts";
 import { shorten } from "../../testkit/days/shorten.ts";
 
 const BOT = "thread:bot-1";
@@ -61,16 +61,20 @@ describe("what the owner is owed", () => {
 });
 
 describe("what reaches a turn", () => {
-  it("counts a question as answered only when the answering Bot had read it", () => {
-    const ledger = makeLedger();
-    ledger.ownerWrote.set("OW1", BOT);
-    const read = ledger.asks(ledger.starts("run-1", BOT, "Owner asks OW1X"), OTHER);
-    const waiting = ledger.asks(ledger.starts("run-2", BOT, "Routine RT2X"), OTHER);
-    const answering = ledger.starts("run-3", OTHER, `Question QU${read}X?`);
-    const answer = ledger.answersItself(answering, BOT);
-    assert.isTrue(ledger.isOwed(ledger.starts("run-4", BOT, `Own answer AN${answer}X.`).id));
-    assert.isTrue(ledger.questions.get(read)!.heard);
-    assert.isFalse(ledger.questions.get(waiting)!.heard);
+  it("settles only the questions the other Bot had read, by its answer or by a notice", () => {
+    const settledBy = (news: (ledger: ReturnType<typeof makeLedger>, turn: Turn) => string) => {
+      const ledger = makeLedger();
+      ledger.ownerWrote.set("OW1", BOT);
+      const read = ledger.asks(ledger.starts("run-1", BOT, "Owner asks OW1X"), OTHER);
+      const waiting = ledger.asks(ledger.starts("run-2", BOT, "Routine RT2X"), OTHER);
+      const answering = ledger.starts("run-3", OTHER, `Question QU${read}X?`);
+      const told = ledger.starts("run-4", BOT, news(ledger, answering));
+      assert.isTrue(ledger.isOwed(told.id));
+      assert.isTrue(ledger.questions.get(read)!.heard);
+      assert.isFalse(ledger.questions.get(waiting)!.heard);
+    };
+    settledBy((ledger, turn) => `Own answer AN${ledger.answersItself(turn, BOT)}X.`);
+    settledBy(() => `${OTHER} has not answered your message.`);
   });
 
   it("counts a message that comes again after its answer, not one a restart sends again", () => {

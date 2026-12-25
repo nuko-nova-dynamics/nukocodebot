@@ -127,10 +127,12 @@ export const makeLedger = () => {
         : "the launching turn was itself inherited";
   };
 
-  const openQuestions = (from: string, to: string) =>
-    [...questions.values()].filter(
-      (question) => question.from === from && question.to === to && !question.heard,
+  const readQuestions = (from: string, to: string) =>
+    [...questions].filter(
+      ([id, question]) => question.from === from && question.to === to && reached.has(`QU${id}`),
     );
+  const openOf = (read: ReadonlyArray<readonly [number, Question]>) =>
+    read.flatMap(([, question]) => (question.heard ? [] : [question]));
   const launchersIfAllOwed = (open: ReadonlyArray<Question>) =>
     open.every(({ askedIn }) => isOwed(askedIn)) ? open.map(({ askedIn }) => askedIn) : [];
 
@@ -205,7 +207,7 @@ export const makeLedger = () => {
       )?.[1];
     if (about === undefined) return;
     workerHears(turn.thread, about);
-    const open = openQuestions(turn.thread, about);
+    const open = openOf(readQuestions(turn.thread, about));
     const mark = `NO${nextId()}`;
     results.set(mark, {
       from: about,
@@ -288,14 +290,10 @@ export const makeLedger = () => {
 
     answersItself: (turn: Turn, to: string) => {
       const id = nextId();
-      const read = [...questions].filter(
-        ([question, asked]) =>
-          asked.from === to && asked.to === turn.thread && reached.has(`QU${question}`),
-      );
-      const open = read.flatMap(([, asked]) => (asked.heard ? [] : [asked]));
+      const read = readQuestions(to, turn.thread);
       results.set(`AN${id}`, {
         from: turn.thread,
-        launchedBy: launchersIfAllOwed(open),
+        launchedBy: launchersIfAllOwed(openOf(read)),
         answers: read.map(([question]) => question),
       });
       return id;
