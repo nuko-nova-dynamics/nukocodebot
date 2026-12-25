@@ -26,18 +26,20 @@ const story = (name: string, turnsAreResumed: boolean, ...steps: ReadonlyArray<N
     ...flat([createsBots(bot), ...steps]),
   );
 
-const startsWork = (turn: number) =>
+const worksFor = (...turns: ReadonlyArray<number>) =>
   Story.emit(
-    Provider.backgroundTasks(bot, [
-      {
-        taskId: `job-${turn}`,
+    Provider.backgroundTasks(
+      bot,
+      turns.map((turn, index) => ({
+        taskId: `job-${turn}-${index}`,
         kind: "command",
         description: JOB,
         awaited: true,
         runId: derive.run({ threadId: bot, ordinal: turn }),
-      },
-    ]),
+      })),
+    ),
   );
+const startsWork = (turn: number) => worksFor(turn);
 const restarts = [
   Story.reconcile("startup", { abortInFlightCalls: true }),
   Story.advance("5 seconds"),
@@ -84,6 +86,7 @@ describe("the result of the owner's work that a Bot started again after a restar
       startsItAgain(turn, told),
       itsResultComes(turn),
       assertOwnerSees(bot, "The price list is ready."),
+      Story.projection(bot, ({ runs }) => assert.strictEqual(runs.at(-1)!.nukoVisibility, "owner")),
     ),
   );
 
@@ -119,6 +122,30 @@ describe("the result of the owner's work that a Bot started again after a restar
         itsResultComes(4),
         assertOwnerSees(bot, "The price list is ready."),
       ),
+  );
+
+  it.effect("d28a96b920 shows only the closing text when a routine's work was stopped too", () =>
+    story(
+      "work of the owner and of a routine",
+      true,
+      ownersWorkRuns,
+      routineStarts(bot, "Clean the calendar"),
+      worksFor(1, 2),
+      answers(bot, "I clean it."),
+      restarts,
+      Story.turnStarts(bot, NOTE),
+      worksFor(3, 3),
+      restarts,
+      Story.turnStarts(bot, NOTE),
+      worksFor(4, 4),
+      answers(bot, "I started both again."),
+      assertStaysPrivate(bot, "I started both again."),
+      itsResultComes(4),
+      assertOwnerSees(bot, "The price list is ready."),
+      Story.projection(bot, ({ runs }) =>
+        assert.strictEqual(runs.at(-1)!.nukoVisibility, "owner_final_only"),
+      ),
+    ),
   );
 
   it.effect("d28a96b920 stays private when a routine had started the work", () =>
