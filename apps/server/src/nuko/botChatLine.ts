@@ -2,13 +2,16 @@ import {
   CommandId,
   isBotChatMessage,
   nukoIsBot,
+  nukoQuestionOptions,
   type NukoBotChatLine,
+  type NukoBotQuestion,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { nukoQuestionAnswerQuestionId, nukoQuestionCardView } from "@t3tools/shared/nuko/chatCards";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -29,6 +32,13 @@ import {
 const KNOWN_THREADS_LIMIT = 2_000;
 
 const CARD_ANSWER_LINE = "Answered";
+
+const pickedOptions = (card: NukoBotQuestion | undefined): string => {
+  const view = nukoQuestionCardView(card);
+  if (card === undefined || view.status !== "answered") return "";
+  const options = nukoQuestionOptions(card);
+  return view.picked.flatMap((index) => options[index]?.label ?? []).join(", ");
+};
 
 type UserMessageItem = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
 
@@ -69,6 +79,8 @@ const sentLine = (item: OrchestrationV2TurnItem): ShownLine | null => {
 export const makeNukoBotChatLine = (
   engine: Orchestrator.OrchestratorV2["Service"],
   projections: ProjectionStore.ProjectionStoreV2["Service"],
+  cardOf: (questionId: string) => Effect.Effect<NukoBotQuestion | undefined> = () =>
+    Effect.undefined,
 ) => {
   const isBot = new Map<ThreadId, boolean>();
   const written = new Map<ThreadId, string>();
@@ -115,10 +127,12 @@ export const makeNukoBotChatLine = (
           )?.text
         : item.text);
     if (text === undefined) return null;
+    const questionId = nukoQuestionAnswerQuestionId(item.messageId);
+    const picked = questionId === null ? "" : pickedOptions(yield* cardOf(questionId));
     return {
       key: `user:${item.id}`,
       at: itemAt(item),
-      text: nukoCardOfMessage(item.messageId) === null ? text : CARD_ANSWER_LINE,
+      text: nukoCardOfMessage(item.messageId) === null ? text : picked || CARD_ANSWER_LINE,
       byUser: nukoIsOwnerMessage(sender),
     } satisfies ShownLine;
   });
@@ -484,19 +498,22 @@ export const makeNukoBotChatLine = (
       turnItemTypes: ["user_message"],
     });
     const at = Date.parse(line.at);
-    const answered = turnItems.some(
+    const answer = turnItems.find(
       (item) =>
         item.type === "user_message" &&
         nukoCardOfMessage(item.messageId) !== null &&
         itemAt(item) === at,
     );
-    if (!answered) return;
+    if (answer === undefined) return;
+    const shown = yield* userLine(answer);
+    const text = nukoStoredPreview(shown?.text) ?? CARD_ANSWER_LINE;
+    if (text === line.text) return;
     yield* engine.dispatch({
       type: "thread.metadata.update",
       commandId: CommandId.make(`nuko-bot-chat-line-answered:${threadId}:${line.at}`),
       threadId,
       nukoBotChain: {
-        chatLine: { ...line, text: CARD_ANSWER_LINE },
+        chatLine: { ...line, text },
         replaceChatLineIfAt: line.at,
       },
     });
