@@ -1,0 +1,175 @@
+# Tests one finished catch-up merge for the host that made it, when neither its Mac nor an instabox
+# box can. scripts/nuko/catch-up.ts starts it, reads its verdict and alone publishes the merge;
+# docs/nuko/CATCHING-UP.md describes it.
+#
+# - It holds no secret and can only read. The scripts that judge the merge are main's, never the
+#   merge's own.
+# - Every job names a GitHub-hosted runner. NUKO_CI_RUNS_ON can send other jobs to instabox boxes,
+#   which are what is missing when this runs.
+# - The work is split so that no job comes near its limit. A job that ends without a result makes
+#   the verdict "undecided", never a pass or a failure of the merge.
+name: Nuko catch-up test
+run-name: Catch-up test ${{ inputs.commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The merge to test (full ID)
+        type: string
+        required: true
+      tree:
+        description: Its tree (full ID)
+        type: string
+        required: true
+      ref:
+        description: The ref under refs/nuko-catch-up that holds it
+        type: string
+        required: true
+      base:
+        description: The commit its changes are compared with
+        type: string
+        required: true
+      rollback:
+        description: The build a failed update goes back to; empty for none
+        type: string
+        default: ""
+      upstream:
+        description: The upstream main commit it merges
+        type: string
+        required: true
+      main:
+        description: The Nuko main commit it merges
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+concurrency:
+  group: nuko-catch-up-test-${{ inputs.ref }}
+  cancel-in-progress: true
+
+env:
+  COMMIT: ${{ inputs.commit }}
+  TREE: ${{ inputs.tree }}
+  REF: ${{ inputs.ref }}
+  BASE: ${{ inputs.base }}
+  ROLLBACK: ${{ inputs.rollback }}
+  UPSTREAM: ${{ inputs.upstream }}
+  NUKO_MAIN: ${{ inputs.main }}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - name: Checkout main's scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Split the tests
+        id: plan
+        run: node scripts/nuko/github-verify.ts plan --plan "$RUNNER_TEMP/plan.json"
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catch-up-plan
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
+
+  part:
+    name: ${{ matrix.part }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Checkout main's scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: catch-up-plan
+          path: ${{ runner.temp }}
+
+      - name: Test
+        env:
+          PART: ${{ matrix.part }}
+        run: node scripts/nuko/github-verify.ts part "$PART" --plan "$RUNNER_TEMP/plan.json" --out "$RUNNER_TEMP/$PART.json"
+
+      - name: Upload the result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catch-up-result-${{ matrix.part }}
+          path: ${{ runner.temp }}/${{ matrix.part }}.json
+          if-no-files-found: error
+
+  verdict:
+    name: verdict
+    needs: [plan, part]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout main's scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: catch-up-plan
+          path: ${{ runner.temp }}
+
+      - name: Download the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: catch-up-result-*
+          path: ${{ runner.temp }}/results
+
+      - name: Decide
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          node scripts/nuko/github-verify.ts decide --plan "$RUNNER_TEMP/plan.json" \
+            --results "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/verdict.json"
+
+      - name: Upload the verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catch-up-verdict
+          path: ${{ runner.temp }}/verdict.json
+          if-no-files-found: error
