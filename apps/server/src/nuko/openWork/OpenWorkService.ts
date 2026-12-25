@@ -77,6 +77,8 @@ import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoLoadRunHumanReplies, nukoRunChat } from "../notifications/messagedKind.ts";
 import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
+import { ensureCardOrders, orderOfTurn, recordCardOrder } from "../jobStatus/cardOrders.ts";
+import { ensureOrderNames } from "../jobStatus/orderName.ts";
 import type { OwnerMessagesOfJob } from "../pullRequests/ownerAnswers.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
@@ -443,6 +445,10 @@ const make = Effect.gen(function* () {
   const store = makeOpenWorkStore(sql);
   const claims = workerLaunchClaims(sql);
   yield* ensureOpenWorkTable(sql);
+  yield* ensureCardOrders(sql).pipe(
+    Effect.andThen(ensureOrderNames(sql)),
+    Effect.ignoreCause({ log: true }),
+  );
   const continuationEnd = yield* makeRestartContinuationEnd;
 
   const finalOutcome = Effect.fn("OpenWork.finalOutcome")(function* (
@@ -746,6 +752,35 @@ const make = Effect.gen(function* () {
     return row.job_by_owner === null ? null : { kind: "unrequested" };
   };
 
+  const cardOrder = Effect.fn("OpenWork.cardOrder")(
+    function* (
+      worker: {
+        readonly botThreadId: ThreadId;
+        readonly environmentId: string;
+        readonly threadId: ThreadId;
+        readonly runId: RunId | null;
+      },
+      kind: "assignment" | "followUp",
+      turnRunId: RunId | undefined,
+      grantedRunId: string | undefined,
+      at: string,
+    ) {
+      const { botThreadId, environmentId, threadId, runId } = worker;
+      const before = yield* store.byKey(botThreadId, environmentId, threadId);
+      const sameRun = before !== undefined && runId !== null && before.run_id === runId;
+      const startsJob =
+        before === undefined || (!sameRun && (kind === "assignment" || !isOpen(before)));
+      const turn =
+        turnRunId === undefined
+          ? null
+          : yield* orderOfTurn(sql, projections, botThreadId, turnRunId);
+      const from =
+        turn ?? (grantedRunId === undefined ? null : { order: grantedRunId, byOwner: true });
+      yield* recordCardOrder(sql, worker, from, startsJob, at);
+    },
+    Effect.ignoreCause({ log: true }),
+  );
+
   const openItem = Effect.fn("OpenWork.openItem")(function* (
     input: {
       readonly botThreadId: ThreadId;
@@ -874,6 +909,13 @@ const make = Effect.gen(function* () {
             return merged === undefined ? undefined : serializeStoredGrant(merged);
           }
         : undefined;
+    yield* cardOrder(
+      input,
+      kind,
+      input.dispatchedBotTurn?.personRunId ?? callerRun?.id,
+      isOnlyAHold ? undefined : derivedGrant?.originRunId,
+      iso(now),
+    );
     const opened = yield* store.open(
       {
         id: yield* newId,

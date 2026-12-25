@@ -276,6 +276,7 @@ const make = Effect.gen(function* () {
     // nuko: this server read it into the sender's turn; the other server reads only that.
     const handed = handedJobOf(args);
     delete args.includeOwnerMessage;
+    delete args.ownWork;
     const passes = nukoPassesWords(caller, toolName); // nuko:
     const asked = { threads, callerRun: scope.nukoCallerRun }; // nuko:
     if (passes && typeof args.threadId === "string")
