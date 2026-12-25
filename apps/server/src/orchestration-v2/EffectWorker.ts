@@ -2,7 +2,7 @@ import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
-import { nukoLookAgain, nukoResumeIsDue } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
+import { nukoCarriedOn, nukoLookAgain, nukoResumeIsDue } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
 import type { MessageId } from "@t3tools/contracts/baseSchemas"; // nuko:
 import {
   CommandId,
@@ -929,6 +929,7 @@ export const layerExecutor: Layer.Layer<
                 nukoDeliverBotReply(threads, effect.threadId, runId, {
                   quiet: nukoQuiet,
                   look,
+                  carriedOn: nukoCarriedOn(nukoSql, runId), // nuko: for its delegated results
                 }).pipe(Effect.andThen(shown)),
               ),
               Effect.mapError(
