@@ -25,6 +25,7 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import { nukoAlertTextOf, nukoLoadRunHumanReplies } from "../../notifications/messagedKind.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
@@ -52,6 +53,7 @@ type Step =
   | { readonly studio: string }
   | { readonly result: RunId }
   | { readonly tool: string }
+  | { readonly saves: string }
   | { readonly end: OrchestrationV2Run["status"] };
 
 const startRun = Effect.fnUntraced(function* (bot: ThreadId, by: "owner" | "routine" | "studio") {
@@ -137,7 +139,9 @@ const play = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId, steps: Re
             ? step.studio
             : "tool" in step
               ? step.tool
-              : "result";
+              : "saves" in step
+                ? step.saves
+                : "result";
     const existing = turnItems.find((item) => item.id === itemId(name));
     const scope = { threadId: bot, runId, nodeId: null };
     const messageId = MessageId.make(`message:${runId}:${name}`);
@@ -158,6 +162,20 @@ const play = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId, steps: Re
     if ("tool" in step) {
       yield* sink.write({
         events: [event("turn-item.updated", { ...item, type: "command_execution", input: name })],
+      } as never);
+      continue;
+    }
+    if ("saves" in step) {
+      yield* sink.write({
+        events: [
+          event("turn-item.updated", {
+            ...item,
+            type: "dynamic_tool",
+            toolName: "mcp__t3-code__t3_bot_note_write",
+            input: {},
+            output: {},
+          }),
+        ],
       } as never);
       continue;
     }
@@ -234,14 +252,14 @@ const values = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId) {
   );
 });
 
-it.layer(layerTest)("one decision per text", (it) => {
+// Regression for #483
+it.layer(layerTest)("#483 one decision per text", (it) => {
   const decides = (
     title: string,
     by: "routine" | "studio",
     steps: (owners: RunId) => ReadonlyArray<Step>,
     expected: Readonly<Record<string, string | null>>,
   ) =>
-    // Regression for #483
     it.effect(`#483 ${title}`, () =>
       Effect.gen(function* () {
         const bot = yield* newBot(title);
@@ -345,9 +363,106 @@ it.layer(layerTest)("one decision per text", (it) => {
   );
 
   decides(
+    "keeps working text hidden when Alex writes after a result opened the turn",
+    "routine",
+    (owners) => [
+      { result: owners },
+      { text: "Checking the inbox first." },
+      { tool: "mail" },
+      { owner: "Any news?" },
+      { end: "completed" },
+    ],
+    { "Checking the inbox first.": null },
+  );
+
+  decides(
+    "keeps a text to itself that was still being written when a result opened the turn",
+    "routine",
+    (owners) => [
+      { text: "The card was declined.", streaming: true },
+      { result: owners },
+      { text: "The card was declined." },
+      { owner: "Any news?", above: "The card was declined." },
+      { text: "Friday at 6 PM." },
+      { end: "completed" },
+    ],
+    { "The card was declined.": "kept", "Friday at 6 PM.": "answer" },
+  );
+
+  decides(
+    "keeps a text to itself that finishes after a second message was placed above it",
+    "routine",
+    () => [
+      { text: "The card was declined.", streaming: true },
+      { owner: "Any news?" },
+      { owner: "And the hotel?", above: "The card was declined." },
+      { text: "The card was declined." },
+      { text: "Friday at 6 PM." },
+      { end: "completed" },
+    ],
+    { "The card was declined.": "kept", "Friday at 6 PM.": "answer" },
+  );
+
+  decides(
+    "shows a picture that finishes after the end when Alex was in the turn",
+    "routine",
+    () => [
+      { owner: "Draw the stage" },
+      { tool: "image" },
+      { end: "completed" },
+      { text: "![stage](stage.png)" },
+    ],
+    { "![stage](stage.png)": "answer" },
+  );
+
+  decides(
+    "keeps a picture that finishes after the end of a routine's own turn hidden",
+    "routine",
+    () => [{ tool: "image" }, { end: "completed" }, { text: "![stage](stage.png)" }],
+    { "![stage](stage.png)": null },
+  );
+
+  decides(
     "keeps a routine's text to itself",
     "routine",
     () => [{ text: "Nothing new." }, { end: "completed" }],
     { "Nothing new.": null },
+  );
+
+  // Regression for #429
+  it.effect("#429 quotes the answer the chat shows, not a progress note it hides", () =>
+    Effect.gen(function* () {
+      const bot = yield* newBot("quote");
+      const runId = yield* startRun(bot, "owner");
+      yield* play(bot, runId, [
+        { text: "Comparing the three quotes from the printers now.", phase: "commentary" },
+        { saves: "note" },
+        { text: "Take the second one.", phase: "final_answer" },
+        { tool: "calendar" },
+        { end: "completed" },
+      ]);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const replies = yield* nukoLoadRunHumanReplies(store, bot, runId);
+      assert.deepStrictEqual(replies.map(nukoAlertTextOf), ["Take the second one."]);
+      assert.deepStrictEqual(yield* values(bot, runId), {
+        "Comparing the three quotes from the printers now.": null,
+        "Take the second one.": "answer",
+      });
+    }),
+  );
+
+  // Regression for #483
+  it.effect("#483 counts a cut turn's progress note as no reply", () =>
+    Effect.gen(function* () {
+      const bot = yield* newBot("cut");
+      const runId = yield* startRun(bot, "owner");
+      yield* play(bot, runId, [
+        { text: "Calling the venue.", phase: "commentary" },
+        { end: "cancelled" },
+      ]);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      assert.deepStrictEqual(yield* nukoLoadRunHumanReplies(store, bot, runId), []);
+      assert.deepStrictEqual(yield* values(bot, runId), { "Calling the venue.": "also" });
+    }),
   );
 });

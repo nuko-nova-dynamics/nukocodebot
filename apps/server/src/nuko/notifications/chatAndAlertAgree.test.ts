@@ -31,8 +31,17 @@ type TurnItemOf<T extends OrchestrationV2TurnItem["type"]> = Extract<
   OrchestrationV2TurnItem,
   { readonly type: T }
 >;
-type Shown = TurnItemOf<"user_message" | "assistant_message" | "dynamic_tool" | "notification">;
-type Start = "owner" | "another bot" | "continuation" | "final only" | "private" | "result joined";
+type Shown = TurnItemOf<
+  "user_message" | "assistant_message" | "dynamic_tool" | "notification" | "user_input_request"
+>;
+type Start =
+  | "owner"
+  | "another bot"
+  | "bot asks"
+  | "continuation"
+  | "final only"
+  | "private"
+  | "result joined";
 type Step =
   | "news"
   | "note"
@@ -45,6 +54,7 @@ type Step =
   | "tool"
   | "send"
   | "owner"
+  | "box"
   | "relay";
 
 const STARTS: ReadonlyArray<Start> = [
@@ -53,6 +63,7 @@ const STARTS: ReadonlyArray<Start> = [
   "continuation",
   "final only",
   "private",
+  "bot asks",
   "result joined",
 ];
 const LABELLED: ReadonlyArray<Step> = [
@@ -64,6 +75,7 @@ const LABELLED: ReadonlyArray<Step> = [
   "tool",
   "send",
   "owner",
+  "box",
   "relay",
   "news",
   "note",
@@ -73,6 +85,7 @@ const UNLABELLED: ReadonlyArray<Step> = [
   "tool",
   "send",
   "owner",
+  "box",
   "relay",
   "news",
   "note",
@@ -135,6 +148,14 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
     switch (step) {
       case "owner":
         return input(ordinal, byOwner);
+      case "box":
+        return {
+          ...base(ordinal),
+          type: "user_input_request",
+          requestId: `box-${ordinal}`,
+          questions: [],
+          questionAnswer: { requestId: `box-${ordinal}`, answers: {} },
+        };
       case "relay":
         return input(ordinal, {
           ...byServer,
@@ -184,7 +205,12 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
         return text(ordinal, `${ordinal % 2 === 0 ? "longer " : ""}text ${ordinal}`);
     }
   };
-  const starter = start === "owner" ? byOwner : start === "another bot" ? byBot : byServer;
+  const starter =
+    start === "owner"
+      ? byOwner
+      : start === "another bot" || start === "bot asks"
+        ? byBot
+        : byServer;
   return [
     input(0, starter),
     ...(start === "result joined" ? [news(1)] : []),
@@ -193,7 +219,7 @@ const turnItemsOf = (start: Start, steps: ReadonlyArray<Step>): ReadonlyArray<Sh
 };
 
 const firstOwnerInputIn = (turnItems: ReadonlyArray<Shown>) =>
-  turnItems.find((item) => item.type === "user_message")?.id;
+  turnItems.find((item) => item.type === "user_message" || item.type === "user_input_request")?.id;
 
 const recordsOf = (start: Start, steps: ReadonlyArray<Step>) => {
   const turnItems = turnItemsOf(start, steps);
@@ -209,8 +235,9 @@ const recordsOf = (start: Start, steps: ReadonlyArray<Step>) => {
     "result joined": turnItems[1]?.id,
     "final only": firstOwnerInputIn(turnItems.slice(1)),
     private: firstOwnerInputIn(turnItems.slice(1)),
+    "bot asks": firstOwnerInputIn(turnItems.slice(1)),
   }[start];
-  const staysPrivate = start === "private" && joined === undefined;
+  const staysPrivate = (start === "private" || start === "bot asks") && joined === undefined;
   const run = makeRun(runId, 1, messages[0]!.id, {
     nukoVisibility:
       start === "final only" ? "owner_final_only" : staysPrivate ? "private" : "owner",
@@ -244,6 +271,10 @@ const chatEntryOf = (item: Shown): NukoPeerScanEntry => {
       ...(item.phase === undefined ? {} : { phase: item.phase }),
     };
   if (item.type === "notification") return { kind: "work", runId };
+  if (item.type === "user_input_request") {
+    const id = `async-answer:${item.requestId}`;
+    return { kind: "user", id, messageId: id, runId, text: "", createdAt, createdBy: "user" };
+  }
   const text = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
   return text === undefined
     ? { kind: "work", runId, bookkeeping: nukoIsBookkeeping(item) }

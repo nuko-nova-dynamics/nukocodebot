@@ -351,14 +351,14 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
   let answer: string | undefined;
   return texts.flatMap((item): ReadonlyArray<ShownText> => {
     const value = item.nukoShows ?? decided.get(item.id);
-    if (value !== "answer" && value !== "also") return [];
     if (value === "answer") answer = item.text;
+    else if (value !== "also" || answer === undefined) return [];
     return [
       {
         id: item.messageId,
         text: item.text,
         at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
-        ...(value === "also" && answer !== undefined ? { fullAnswer: answer } : {}),
+        ...(value === "also" ? { fullAnswer: answer } : {}),
       },
     ];
   });

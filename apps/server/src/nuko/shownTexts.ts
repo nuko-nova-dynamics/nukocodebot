@@ -105,7 +105,7 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
 
   let open = opening.kind !== "private" && opening.kind !== "item";
   let onlyFinalAnswer = opening.kind !== "start" && opening.kind !== "setup";
-  let asker: Asker = opening.kind === "start" ? "owner" : "nobody";
+  let asker: Asker = "nobody";
   let settled: Text | undefined;
   let final: Text | undefined;
   let last: Text | undefined;
@@ -143,11 +143,16 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     }
     if (input) {
       if (fromOwner) {
-        open ||= opening.kind !== "private";
+        if (onlyFinalAnswer) last = lastAnswer = labelled ? final : settled;
+        if (asker === "nobody") {
+          latest = undefined;
+          noted = false;
+        }
         onlyFinalAnswer = false;
         asker = "owner";
         if (nukoIsFromOwner(item, isBotChatMessage)) sent.clear();
-      } else if (asker !== "owner") asker = isFromBot(item) ? "bot" : "nobody";
+      } else if (asker !== "owner")
+        asker = !isFromBot(item) ? "nobody" : opening.kind === "start" ? "owner" : "bot";
       settled = final = undefined;
       wrote = true;
       continue;
@@ -174,7 +179,7 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     latest = {
       text: item,
       fuller:
-        before !== undefined && before.text.text.length > item.text.length
+        asker !== "nobody" && before !== undefined && before.text.text.length > item.text.length
           ? [...before.fuller, before.text]
           : [],
       wroteSince: wrote,

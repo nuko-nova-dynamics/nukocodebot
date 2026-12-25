@@ -1,5 +1,6 @@
 import {
   EventId,
+  isBotSetupPromptCandidate,
   nukoIsBot,
   type NukoShows,
   type OrchestrationV2ConversationMessage,
@@ -54,33 +55,21 @@ export const nukoTurnEnd = (status: OrchestrationV2Run["status"]): NukoTurn["end
 const isSetup = (run: OrchestrationV2Run | undefined, first: OrchestrationV2TurnItem | undefined) =>
   run?.ordinal === 1 &&
   first?.type === "user_message" &&
-  first.creationSource === "server" &&
-  first.inputIntent === "turn_start" &&
-  first.senderThreadId === undefined &&
-  first.linkedSender === undefined &&
-  first.scheduledTaskId === undefined;
+  isBotSetupPromptCandidate({ ...first, id: first.messageId });
 
 export function nukoOpeningOf(
   run: OrchestrationV2Run | undefined,
   items: ReadonlyArray<OrchestrationV2TurnItem>,
   showedBefore: boolean,
 ): NukoOpening {
-  const inputs = nukoByOrdinal(items).filter(
-    (item) =>
-      item.type === "user_message" || item.type === "notification" || nukoIsOwnersInput(item),
-  );
-  if (isSetup(run, inputs[0])) return { kind: "setup" };
   if (run?.nukoVisibility === "owner_final_only") return { kind: "final answer" };
   if (run?.nukoOwnerJoinedItemId !== undefined)
     return { kind: "item", itemId: run.nukoOwnerJoinedItemId };
-  if (run?.nukoVisibility !== undefined)
-    return { kind: run.nukoVisibility === "owner" ? "start" : "private" };
-  const owners = inputs.find(nukoIsOwnersInput);
-  if (!showedBefore && owners === undefined) return { kind: "private" };
-  if (run?.nukoMixedOriginWake === true) return { kind: "final answer" };
-  return owners === undefined || owners === inputs[0]
-    ? { kind: "start" }
-    : { kind: "item", itemId: owners.id };
+  if (run?.nukoVisibility === "owner") return { kind: "start" };
+  if (run?.nukoVisibility === undefined && (showedBefore || items.some(nukoIsOwnersInput)))
+    return { kind: run?.nukoMixedOriginWake === true ? "final answer" : "start" };
+  const first = nukoByOrdinal(items).find((item) => item.type === "user_message");
+  return { kind: isSetup(run, first) ? "setup" : "private" };
 }
 
 export const nukoRunItems = Effect.fnUntraced(function* <E>(
@@ -153,7 +142,7 @@ export const makeNukoStampTexts = (sql: SqlClient, projections: Projections) => 
     sql<{ readonly found: number }>`
       SELECT 1 AS found FROM orchestration_v2_projection_turn_items
       WHERE thread_id = ${threadId} AND run_id = ${runId} AND ordinal > ${ordinal}
-        AND type IN ('user_message', 'user_input_request')
+        AND type IN ('user_message', 'user_input_request', 'notification')
       LIMIT 1
     `.pipe(Effect.map((rows) => rows.length > 0));
 
@@ -192,16 +181,17 @@ export const makeNukoStampTexts = (sql: SqlClient, projections: Projections) => 
         changed.set(item.id, { ...item, nukoShows: value });
       }
       const runChanged = run !== undefined;
-      run ??= (yield* projections.getThreadRecords(threadId, ["runs"], {
-        runIds: [runId],
-      })).runs.find((stored) => stored.id === runId);
-      if (run === undefined) continue;
-      const end = nukoTurnEnd(run.status);
       const finished = [...changed.values()].filter(
         (item) =>
           item.type === "assistant_message" && item.streaming !== true && !values.has(item.id),
       );
       const wrote = [...changed.values()].some((item) => INPUTS.has(item.type));
+      if (!runChanged && !wrote && finished.length === 0) continue;
+      run ??= (yield* projections.getThreadRecords(threadId, ["runs"], {
+        runIds: [runId],
+      })).runs.find((stored) => stored.id === runId);
+      if (run === undefined) continue;
+      const end = nukoTurnEnd(run.status);
       const due =
         wrote ||
         (end !== "running" && (runChanged || finished.length > 0)) ||
