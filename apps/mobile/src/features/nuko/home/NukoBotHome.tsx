@@ -470,7 +470,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
     pinned ? gt({ context: "a Bot pinned to the top of the list" })`Pinned` : null,
     ...(speech === undefined
       ? [
-          view.unread ? gt`Unread` : null,
+          view.unread && !botsFirst ? gt`Unread` : null,
           markText,
           failedText,
           previewText,

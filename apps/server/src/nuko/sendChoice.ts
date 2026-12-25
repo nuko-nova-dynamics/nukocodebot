@@ -186,7 +186,8 @@ export const nukoSendNowRefusal = (
     (run) => run.status === "queued" && run.steerWhenReadyRunId === targetRunId,
   );
   const inTurn = new Set<RunId | null>([targetRunId, ...joining.map((run) => run.id)]);
-  const isPrivate = (target.nukoVisibility ?? "private") === "private";
+  const isPrivate =
+    (target.nukoVisibility ?? "private") === "private" || target.nukoShowsByCardOnly === true;
   if (
     !isPrivate ||
     projection.messages.some((message) => inTurn.has(message.runId) && nukoIsOwnerMessage(message))

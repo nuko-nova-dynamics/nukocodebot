@@ -965,6 +965,7 @@ export interface ProjectionStoreV2Shape {
   readonly hasOutstandingLaunch?: (
     threadId: ThreadId,
     ownerRuns?: readonly RunId[],
+    orUnlinked?: boolean, // nuko:
   ) => Effect.Effect<boolean>;
   readonly hasStrictAutoSettleBlocker?: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
@@ -15224,7 +15225,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listBots: readOnReader(listBots),
       listApprovalQuestions: readOnReader(listApprovalQuestions), // nuko:
       // Read on the writer connection so a reminder inserted right before the lock is always visible.
-      hasOutstandingLaunch: (threadId, ownerRuns) => hasLaunchClaim(sql, threadId, ownerRuns),
+      hasOutstandingLaunch: (...launch) => hasLaunchClaim(sql, ...launch), // nuko:
       hasStrictAutoSettleBlocker,
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),

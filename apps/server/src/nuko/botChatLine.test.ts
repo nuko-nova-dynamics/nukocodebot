@@ -132,6 +132,31 @@ it.effect("never shows what Alex typed on a card, whatever the card asked", () =
   }),
 );
 
+it.effect("shows the options Alex picked on a card, never the words typed beside them", () =>
+  Effect.gen(function* () {
+    const options = [{ label: "Yes" }, { label: "No" }, { label: "Ask me" }];
+    const base = { questionId: "q", question: "A. Red?", options, status: "answered" };
+    for (const { answer, picked, text } of [
+      { answer: { option: 0 }, picked: [0], text: "Yes" },
+      { answer: { options: [0, 2], text: typedOnCard }, picked: [0, 2], text: "Yes, Ask me" },
+      { answer: { text: "A" }, picked: undefined, text: "Answered" },
+    ]) {
+      const item = userItem(
+        nukoQuestionAnswerMessageId("q", 0),
+        1_000,
+        nukoQuestionAnswerText(base.question, options, answer),
+      );
+      const card = { ...base, answer, ...(picked === undefined ? {} : { picked }) };
+      const { config, reactor } = world({ cards: [card as never], turnItems: [item] });
+      yield* reactor.onEvent(updated(item));
+      const shown = { at: iso(1_000), text, byUser: true };
+      assert.deepStrictEqual(config().chatLine, shown);
+      yield* reactor.backfill();
+      assert.deepStrictEqual(config().chatLine, shown);
+    }
+  }),
+);
+
 it.effect("clears a typed answer an older version stored, and keeps other stored lines", () =>
   Effect.gen(function* () {
     for (const question of askedOnCard) {
@@ -143,6 +168,17 @@ it.effect("clears a typed answer an older version stored, and keeps other stored
       yield* reactor.backfill();
       assert.deepStrictEqual(config().chatLine, { at: iso(1_000), text: "Answered", byUser: true });
     }
+    const unreadable = { ...typedAnswer(askedOnCard[0]!), textOmitted: true } as never;
+    const cleared = world({
+      turnItems: [unreadable],
+      initialChatLine: { at: iso(1_000), text: `${askedOnCard[0]} ${typedOnCard}`, byUser: true },
+    });
+    yield* cleared.reactor.backfill();
+    assert.deepStrictEqual(cleared.config().chatLine, {
+      at: iso(1_000),
+      text: "Answered",
+      byUser: true,
+    });
     const quoted = `${askedOnCard[3]} ${typedOnCard}`;
     for (const kept of [
       { at: iso(2_000), text: "Water the ferns.", byUser: true as const },
