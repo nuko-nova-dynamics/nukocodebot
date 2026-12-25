@@ -70,7 +70,7 @@ const chatBytes = (history: readonly StandbyExchange[]) =>
 const unavailable = () => standbyError("No usable copy is available for this bot.");
 const POLL_INTERVAL_MS = 5_000;
 const CONFIRMED_OUTAGE_POLL_MS = 10_000;
-const IDLE_HOME_POLL_MS = 60_000;
+const IDLE_HOME_POLL_MS = 5_000;
 const JOURNAL_SAFETY_NET_MS = 2 * 60_000;
 const ACTIVE_WATCH_MS = 45_000;
 const IDLE_CONTACT_GAP_MS = 25_000;

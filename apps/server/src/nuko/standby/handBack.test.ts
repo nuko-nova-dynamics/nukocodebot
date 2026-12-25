@@ -1331,6 +1331,7 @@ const makeStandbyPair = Effect.gen(function* () {
       return owner.receive(request, peerSessionId, "");
     }
     if (target === standbyPeerId) {
+      if (!homeOnline) return Effect.fail(standbyError("Home unreachable"));
       return standby.receive(request, homeSessionId, "");
     }
     return Effect.die("Unexpected target");
@@ -1433,7 +1434,7 @@ it.effect(
         yield* TestClock.adjust("1 minute");
       }
 
-      assert.equal(env.counts.probeHome, 56);
+      assert.equal(env.counts.probeHome, 716);
       assert.equal(env.counts.apply, 0);
       assert.equal(env.counts.status, 40);
       assert.equal(env.counts.confirm, 40);
@@ -1441,8 +1442,8 @@ it.effect(
       assert.equal(env.sqlCounts.standbyChatPoll, 30);
       assert.equal(env.sqlCounts.standbyReceive, 150);
       assert.equal(env.sqlCounts.standbyTotal, 270);
-      assert.equal(env.sqlCounts.homeStatusAndConfirm, 176);
-      assert.equal(env.sqlCounts.homeStandbyTotal, 2126);
+      assert.equal(env.sqlCounts.homeStatusAndConfirm, 836);
+      assert.equal(env.sqlCounts.homeStandbyTotal, 2786);
 
       const statusBeforeApply = env.counts.status;
       const readinessBeforeApply = env.getReadinessCalls();
@@ -1660,7 +1661,7 @@ it.effect(
       yield* TestClock.adjust("45 seconds");
       const probesAfterIdle = env.counts.probeHome;
       yield* TestClock.adjust("10 minutes");
-      assert.isAtMost(env.counts.probeHome - probesAfterIdle, 10);
+      assert.isAtMost(env.counts.probeHome - probesAfterIdle, 120);
 
       env.setHomeOnline(false);
       yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bot });
@@ -1943,22 +1944,48 @@ it.effect(
         yield* TestClock.adjust("1 minute");
       }
 
+      env.setHomeOnline(false);
+      const probesAtIdleDeath = env.counts.probeHome;
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(env.counts.probeHome, probesAtIdleDeath + 1);
+      yield* TestClock.adjust("30 seconds");
+      const idleReadyAt35s = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: bots[7]!,
+      });
+      assert.equal(idleReadyAt35s.state, "ready");
+
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("45 seconds");
+      for (let minute = 0; minute < 5; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+
+      env.setHomeOnline(false);
+      yield* TestClock.adjust("20 seconds");
+      const notReadyBefore30s = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: bots[8]!,
+      });
+      assert.equal(notReadyBefore30s.state, "waiting");
+
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("45 seconds");
+      for (let minute = 0; minute < 5; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+
       const targetBot = bots[6]!;
       env.setHomeOnline(false);
       const probesAtDeath = env.counts.probeHome;
       let detectedAtSec: number | null = null;
-      let readyAtSec: number | null = null;
       for (let sec = 5; sec <= 120; sec += 5) {
         yield* TestClock.adjust("5 seconds");
         if (detectedAtSec === null && env.counts.probeHome > probesAtDeath) {
           detectedAtSec = sec;
         }
-        if (detectedAtSec !== null && readyAtSec === null && sec - detectedAtSec >= 30) {
-          readyAtSec = sec;
-        }
       }
-      assert.equal(detectedAtSec, 60);
-      assert.equal(readyAtSec, 90);
+      assert.equal(detectedAtSec, 5);
 
       const viewAtTwoMin = yield* env.standby.chat.get({
         homeEnvironmentId,
@@ -2029,6 +2056,7 @@ it.effect(
       env.setHomeOnline(true);
       yield* TestClock.adjust("5 seconds");
       assert.lengthOf(yield* readHandBackHistory(env.homeSql, targetBot), 2);
+      yield* TestClock.adjust("1 minute");
 
       const rejectedBot = bots[1]!;
       const releaseDirectReject = yield* Deferred.make<void>();
@@ -2046,13 +2074,13 @@ it.effect(
           text: "Trigger overlapping rejection",
         })
         .pipe(Effect.flip, Effect.forkChild);
-      yield* TestClock.adjust("60 seconds");
+      yield* TestClock.adjust("5 seconds");
       yield* Deferred.succeed(releaseDirectReject, undefined);
       const rejectError = yield* Fiber.join(concurrentRejectSend);
       assert.equal(rejectError.message, "Link expired for this bot");
       yield* TestClock.adjust("46 seconds");
       transport.probe = baseProbe;
-      yield* TestClock.adjust("60 seconds");
+      yield* TestClock.adjust("10 seconds");
       const stillRejected = yield* env.standby.chat.get({
         homeEnvironmentId,
         botThreadId: rejectedBot,
@@ -2171,7 +2199,7 @@ it.effect(
       transport.probe = baseProbe;
       yield* Deferred.succeed(releaseOtherHome, undefined);
 
-      yield* TestClock.adjust("50 seconds");
+      yield* TestClock.adjust("1 minute");
       yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bots[4]! });
       yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bots[5]! });
       yield* TestClock.adjust(0);
@@ -2180,15 +2208,19 @@ it.effect(
       const releaseRepReject = yield* Deferred.make<void>();
       let repRejectHeld = false;
       transport.probe = (pair) => {
-        if (pair.bot === bots[4]! && !repRejectHeld) {
-          repRejectHeld = true;
-          return Deferred.succeed(repRejectStarted, undefined).pipe(
-            Effect.andThen(Deferred.await(releaseRepReject)),
-            Effect.as({
-              state: "rejected" as const,
-              reason: "Group representative revoked on home.",
-            }),
-          );
+        if (pair.bot === bots[4]!) {
+          const rejected = {
+            state: "rejected" as const,
+            reason: "Group representative revoked on home.",
+          };
+          if (!repRejectHeld) {
+            repRejectHeld = true;
+            return Deferred.succeed(repRejectStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseRepReject)),
+              Effect.as(rejected),
+            );
+          }
+          return Effect.succeed(rejected);
         }
         if (pair.bot === bots[5]!) {
           return Deferred.succeed(siblingReached, undefined).pipe(Effect.andThen(baseProbe(pair)));
