@@ -241,7 +241,11 @@ const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const ROUTINE_AUTO_PAUSE_FAILURES = 5;
 const WAITING_EVENTS_EVERY = Duration.seconds(30);
 const UNSENT_WAKES_EVERY = Duration.minutes(1);
+const AWAY_PAUSE_STARTUP_GRACE = Duration.minutes(1);
 const AWAY_PAUSE_RETRY_EVERY = Duration.minutes(5);
+const WAITING_EVENTS_SAFETY_NET = Duration.minutes(3);
+const UNSENT_WAKES_SAFETY_NET = Duration.minutes(3);
+const AWAY_PAUSE_SAFETY_NET = Duration.minutes(30);
 const WAITING_EVENT_FAILED_LAUNCH_RETRY_MS = 15 * 60_000;
 const BACKUP_MODEL_TAKES_OVER = Duration.minutes(2);
 
@@ -461,7 +465,9 @@ const make = Effect.gen(function* () {
   let nextUnsentWakeAttemptAt: number | null = null;
   let hasWaitingEvents = false;
   let awayPauseArmed = false;
+  let awayPauseGraceUntilMs: number | null = null;
   let promotedPreRestartEvents = false;
+  let needsHandledCleanup = false;
   let handledCleanupAt: number | null = null;
   const scheduleUnsentWakeRetry = Effect.fn("RoutineService.scheduleUnsentWakeRetry")(function* () {
     const retryAt =
@@ -993,6 +999,7 @@ const make = Effect.gen(function* () {
     }
     yield* setOwnModel;
     if (scheduleTypeChanged && existing?.schedule.type === "webhook") {
+      needsHandledCleanup = true;
       handledCleanupAt = 0;
     }
     yield* notify;
@@ -2473,7 +2480,10 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const runAwayPauseCheck = (options?: { readonly thresholdMs?: number | undefined }) =>
+  const runAwayPauseCheck = (options?: {
+    readonly thresholdMs?: number | undefined;
+    readonly deferPauseMs?: number | undefined;
+  }) =>
     saveLock.withPermit(
       Effect.gen(function* () {
         const owners = yield* listRoutineOwners(sql);
@@ -2498,8 +2508,9 @@ const make = Effect.gen(function* () {
           return { pausedCount: 0, nextDelayMs: null as number | null };
         }
         const remainingMs = lastActiveMs + thresholdMs - nowMs;
-        if (remainingMs > 0) {
-          return { pausedCount: 0, nextDelayMs: remainingMs };
+        const waitMs = Math.max(remainingMs, options?.deferPauseMs ?? 0);
+        if (waitMs > 0) {
+          return { pausedCount: 0, nextDelayMs: waitMs };
         }
         let pausedCount = 0;
         let failedCount = 0;
@@ -2546,7 +2557,14 @@ const make = Effect.gen(function* () {
     runAwayPauseCheck(options).pipe(Effect.map(({ pausedCount }) => ({ pausedCount })));
 
   const evaluateAwayPause = Effect.fn("RoutineService.evaluateAwayPause")(function* () {
-    const { nextDelayMs } = yield* runAwayPauseCheck();
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    if (awayPauseGraceUntilMs === null) {
+      awayPauseGraceUntilMs = nowMs + Duration.toMillis(AWAY_PAUSE_STARTUP_GRACE);
+    }
+    const graceRemainingMs = awayPauseGraceUntilMs - nowMs;
+    const { nextDelayMs } = yield* runAwayPauseCheck(
+      graceRemainingMs > 0 ? { deferPauseMs: graceRemainingMs } : undefined,
+    );
     awayPauseArmed = nextDelayMs !== null;
     return nextDelayMs;
   });
@@ -2697,27 +2715,27 @@ const make = Effect.gen(function* () {
     `;
     if (anyKept.length === 0) {
       promotedPreRestartEvents = true;
+      needsHandledCleanup = false;
       handledCleanupAt = null;
       hasWaitingEvents = false;
       return null;
     }
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    let cleanedHandled = false;
     if (!promotedPreRestartEvents) {
       yield* keepEventsAcceptedBefore(sql, serverStartedAt);
       promotedPreRestartEvents = true;
       yield* forgetHandledEvents(sql);
+      needsHandledCleanup = false;
       handledCleanupAt = null;
-      cleanedHandled = true;
     } else if (handledCleanupAt !== null && nowMs >= handledCleanupAt) {
       yield* forgetHandledEvents(sql);
+      needsHandledCleanup = false;
       handledCleanupAt = null;
-      cleanedHandled = true;
     }
     const waitingTaskIds = yield* routinesWithWaitingEvents(sql);
     if (waitingTaskIds.length === 0) {
       hasWaitingEvents = false;
-      if (cleanedHandled) return null;
+      if (!needsHandledCleanup) return null;
       const cleanupDelayMs = Duration.toMillis(WAITING_EVENTS_EVERY);
       if (handledCleanupAt === null) {
         handledCleanupAt = nowMs + cleanupDelayMs;
@@ -2726,12 +2744,11 @@ const make = Effect.gen(function* () {
     }
     hasWaitingEvents = true;
     if (yield* restartPaused) {
-      if (!cleanedHandled && handledCleanupAt === null) {
+      if (needsHandledCleanup && handledCleanupAt === null) {
         handledCleanupAt = nowMs + Duration.toMillis(WAITING_EVENTS_EVERY);
       }
       return Duration.toMillis(WAITING_EVENTS_EVERY);
     }
-    let launchedAny = false;
     yield* Effect.forEach(
       waitingTaskIds,
       Effect.fnUntraced(
@@ -2740,7 +2757,7 @@ const make = Effect.gen(function* () {
           if (owner === null || owner.disabledReason !== null) return;
           const mayRun = waitingEventsMayRun(sql, threads, { continuationEnd, reportTurns }, owner);
           if (scheduledTasks.nukoRunWaitingEvents !== undefined && (yield* mayRun)) {
-            launchedAny = true;
+            needsHandledCleanup = true;
             yield* scheduledTasks.nukoRunWaitingEvents(taskId, mayRun);
           }
         },
@@ -2752,7 +2769,7 @@ const make = Effect.gen(function* () {
     hasWaitingEvents = remainingTaskIds.length > 0;
     const waitingDelayMs =
       remainingTaskIds.length === 0 ? null : yield* nextWaitingEventsDelayMs(remainingTaskIds);
-    if ((!cleanedHandled || launchedAny) && handledCleanupAt === null) {
+    if (needsHandledCleanup && handledCleanupAt === null) {
       handledCleanupAt = nowMs + Duration.toMillis(WAITING_EVENTS_EVERY);
     }
     const cleanupDelayMs = handledCleanupAt === null ? null : Math.max(1, handledCleanupAt - nowMs);
@@ -2799,8 +2816,10 @@ const make = Effect.gen(function* () {
     signal: ReturnType<typeof makeWakeSignal>,
     pass: () => Effect.Effect<number | null, E>,
     fallbackDelay: Duration.Duration,
-  ) =>
-    forkParked(
+    safetyNetDelay: Duration.Duration,
+  ) => {
+    const safetyNetMs = Duration.toMillis(safetyNetDelay);
+    return forkParked(
       Deferred.await(startupReconcileDone).pipe(
         Effect.andThen(
           Effect.forever(
@@ -2813,26 +2832,43 @@ const make = Effect.gen(function* () {
                   ),
                 ),
               );
-              if (delayMs === null) {
-                yield* signal.take;
-              } else {
-                yield* signal.take.pipe(
-                  Effect.timeoutOption(Duration.millis(Math.max(1, delayMs))),
-                );
-              }
+              const waitMs =
+                delayMs === null ? safetyNetMs : Math.min(Math.max(1, delayMs), safetyNetMs);
+              yield* signal.take.pipe(Effect.timeoutOption(Duration.millis(waitMs)));
             }),
           ),
         ),
       ),
     );
-  yield* forkWakeLoop(unsentWakesSignal, sendUnsentWakes, UNSENT_WAKES_EVERY);
-  yield* forkWakeLoop(waitingEventsSignal, runWaitingEvents, WAITING_EVENTS_EVERY);
-  yield* forkWakeLoop(awayPauseSignal, evaluateAwayPause, AWAY_PAUSE_RETRY_EVERY);
+  };
+  yield* forkWakeLoop(
+    unsentWakesSignal,
+    sendUnsentWakes,
+    UNSENT_WAKES_EVERY,
+    UNSENT_WAKES_SAFETY_NET,
+  );
+  yield* forkWakeLoop(
+    waitingEventsSignal,
+    runWaitingEvents,
+    WAITING_EVENTS_EVERY,
+    WAITING_EVENTS_SAFETY_NET,
+  );
+  yield* forkWakeLoop(
+    awayPauseSignal,
+    evaluateAwayPause,
+    AWAY_PAUSE_RETRY_EVERY,
+    AWAY_PAUSE_SAFETY_NET,
+  );
   const changedSignals = yield* PubSub.subscribe(events.changed);
   yield* forkParked(
     Stream.fromSubscription(changedSignals).pipe(
       Stream.runForEach(() =>
-        waitingEventsSignal.trigger.pipe(Effect.andThen(awayPauseSignal.trigger)),
+        Effect.sync(() => {
+          needsHandledCleanup = true;
+        }).pipe(
+          Effect.andThen(waitingEventsSignal.trigger),
+          Effect.andThen(awayPauseSignal.trigger),
+        ),
       ),
     ),
   );
