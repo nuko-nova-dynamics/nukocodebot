@@ -93,7 +93,6 @@ export interface DeskQueue {
 
 export interface ChatDeskQueueInput {
   readonly chat: ScopedThreadRef;
-  readonly waiting: ReadonlyArray<DeskCardItem>;
   readonly candidates: ReadonlyArray<DeskCardItem>;
   readonly confirmations: ReadonlyMap<string, DeskConfirmation<EnvironmentThreadShell>>;
   readonly exclude?: (item: DeskCardItem) => boolean;
@@ -106,7 +105,7 @@ export interface ChatDeskQueueInput {
  * the decisions (deskDecisions.ts): one taken in the sidebar shows on Bot home too.
  */
 export function useDeskQueue(input: ChatDeskQueueInput): DeskQueue {
-  const { chat, waiting, candidates, confirmations, exclude } = input;
+  const { chat, candidates, confirmations, exclude } = input;
   const proposalBot = candidates.find((item) => item.kind === "proposal")?.bot ?? null;
   // Only Bots with something waiting have their chats opened for their cards.
   const botCards = useDeskBotCards(proposalBot === null ? EMPTY_BOTS : [proposalBot]);
@@ -148,15 +147,7 @@ export function useDeskQueue(input: ChatDeskQueueInput): DeskQueue {
         fading={
           confirmation !== undefined && deskConfirmationPhase(confirmation, queue, now) === "fading"
         }
-        onResolved={(label) =>
-          recordDeskConfirmation(item, label, [
-            ...queue,
-            ...waiting.filter(
-              (entry) =>
-                entry.bot.id !== chat.threadId || entry.bot.environmentId !== chat.environmentId,
-            ),
-          ])
-        }
+        onResolved={(label) => recordDeskConfirmation(item, label, queue, chat)}
         onOpen={openThread}
       />
     );

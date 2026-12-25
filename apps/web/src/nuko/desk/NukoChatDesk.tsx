@@ -29,7 +29,6 @@ const EMPTY_CONFIRMATIONS: ChatConfirmations = new Map();
 
 export interface NukoChatDeskState {
   readonly chat: ScopedThreadRef | null;
-  readonly waiting: ReadonlyArray<DeskCardItem>;
   readonly candidates: ReadonlyArray<DeskCardItem>;
   readonly confirmations: ChatConfirmations;
   readonly inTimeline: ReadonlySet<string>;
@@ -38,7 +37,6 @@ export interface NukoChatDeskState {
 
 const EMPTY_DESK_STATE: NukoChatDeskState = {
   chat: null,
-  waiting: EMPTY_ITEMS,
   candidates: EMPTY_ITEMS,
   confirmations: EMPTY_CONFIRMATIONS,
   inTimeline: EMPTY_TIMELINE_KEYS,
@@ -176,7 +174,6 @@ export function useNukoChatDesk(chat: ScopedThreadRef | null): NukoChatDeskState
 
   return {
     chat: activeChat,
-    waiting,
     candidates,
     confirmations: visibleConfirmations,
     inTimeline,
@@ -201,7 +198,6 @@ function ChatDeskCards(props: {
   };
   const { shown, card } = useDeskQueue({
     chat: props.chat,
-    waiting: props.desk.waiting,
     candidates: props.desk.candidates,
     confirmations: props.desk.confirmations,
     exclude: isHiddenInTimeline,

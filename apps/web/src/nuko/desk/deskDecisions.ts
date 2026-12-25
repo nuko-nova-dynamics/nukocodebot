@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { createContext, use, useSyncExternalStore } from "react";
 
 import {
@@ -68,13 +69,31 @@ export function recordDeskConfirmation(
   item: DeskItem<EnvironmentThreadShell>,
   label: string,
   queue: ReadonlyArray<DeskItem<EnvironmentThreadShell>>,
+  scope?: ScopedThreadRef,
 ): void {
   const now = Date.now();
-  const kept = pruneDeskConfirmations(state.confirmations, queue, now);
-  update({
-    ...state,
-    confirmations: new Map(kept).set(deskDecisionKey(item), deskConfirmation(item, label, now)),
-  });
+  let confirmations: Map<string, DeskConfirmation<EnvironmentThreadShell>>;
+  if (scope === undefined) {
+    confirmations = new Map(pruneDeskConfirmations(state.confirmations, queue, now));
+  } else {
+    confirmations = new Map();
+    const scoped = new Map<string, DeskConfirmation<EnvironmentThreadShell>>();
+    for (const [key, confirmation] of state.confirmations) {
+      if (
+        confirmation.item.bot.id === scope.threadId &&
+        confirmation.item.bot.environmentId === scope.environmentId
+      ) {
+        scoped.set(key, confirmation);
+      } else {
+        confirmations.set(key, confirmation);
+      }
+    }
+    for (const [key, confirmation] of pruneDeskConfirmations(scoped, queue, now)) {
+      confirmations.set(key, confirmation);
+    }
+  }
+  confirmations.set(deskDecisionKey(item), deskConfirmation(item, label, now));
+  update({ ...state, confirmations });
 }
 
 export function forgetDeskConfirmation(key: string): void {

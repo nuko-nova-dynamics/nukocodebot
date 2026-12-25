@@ -1,4 +1,8 @@
-import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
+import {
+  DESK_CONFIRMATION_MS,
+  deskDecisionKey,
+  type DeskItem,
+} from "@t3tools/client-runtime/nuko/desk";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -15,9 +19,14 @@ import { botChatEnvironment } from "~/nuko/botUi/state";
 import { NeedsYouContext, type SharedNeedsYou } from "~/nuko/layout/useNeedsYou";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
-import { render } from "../../../test/render";
-import { recordDeskConfirmation, resetDeskDecisionsForTests } from "./deskDecisions";
+import { fakeTimers, render } from "../../../test/render";
+import {
+  recordDeskConfirmation,
+  resetDeskDecisionsForTests,
+  useDeskConfirmations,
+} from "./deskDecisions";
 import { NukoChatDesk, useNukoChatDesk } from "./NukoChatDesk";
+import { useDeskQueue } from "./useDeskQueue";
 
 const envId = EnvironmentId.make("env-desk");
 const makeShell = (id: string, title: string): EnvironmentThreadShell =>
@@ -221,4 +230,88 @@ it("computes scoped desk candidates once and limits bot-chat subscriptions to th
   await expect.element(screen.getByTestId("desk-count")).toHaveTextContent("1");
   const liveThreadIds = new Set(botLiveSpy.mock.calls.map(([arg]) => arg.input.threadId));
   expect([...liveThreadIds]).toEqual([botA.id]);
+});
+
+it("preserves another Bot's request-keyed confirmation past 5s when resolving in a scoped chat desk", async () => {
+  resetDeskDecisionsForTests();
+  using _timers = fakeTimers();
+  vi.setSystemTime(Date.parse("2026-12-01T10:00:00.000Z"));
+  try {
+    const workerBRef: ScopedThreadRef = { environmentId: envId, threadId: workerB.id };
+    const enrichedQuestionB: DeskItem<EnvironmentThreadShell> = {
+      key: "question:bot-b:worker-b",
+      bot: botB,
+      worker: workerB,
+      kind: "question",
+      since: "2026-12-01T10:00:00.000Z",
+      questionRequest: { thread: workerBRef, requestId: "req-b-1" },
+    };
+    const oldConfirmationA: DeskItem<EnvironmentThreadShell> = {
+      key: "proposal:bot-a:old",
+      bot: botA,
+      worker: null,
+      kind: "proposal",
+      since: "2026-12-01T10:00:00.000Z",
+      proposalId: "old",
+    };
+    const activeQuestionA: DeskItem<EnvironmentThreadShell> = {
+      key: "question:bot-a:worker-a",
+      bot: botA,
+      worker: workerA,
+      kind: "question",
+      since: "2026-12-01T10:00:00.000Z",
+    };
+
+    const keyB = deskDecisionKey(enrichedQuestionB);
+    expect(keyB).toBe(`request:${envId}:${workerB.id}:req-b-1`);
+    const oldKeyA = deskDecisionKey(oldConfirmationA);
+    const activeKeyA = deskDecisionKey(activeQuestionA);
+
+    recordDeskConfirmation(enrichedQuestionB, "Answered B", [enrichedQuestionB]);
+    recordDeskConfirmation(oldConfirmationA, "Updated A", [oldConfirmationA]);
+
+    function QueueProbe() {
+      const confirmations = useDeskConfirmations();
+      const confirmationKeys = [...confirmations.keys()];
+      const { card } = useDeskQueue({
+        chat: chatA,
+        candidates: [activeQuestionA],
+        confirmations: new Map(),
+      });
+      const element = card(activeQuestionA) as {
+        readonly props: { readonly onResolved: (label: string) => void };
+      };
+      return (
+        <div>
+          <span data-testid="confirmation-keys">{confirmationKeys.join(",")}</span>
+          <button type="button" onClick={() => element.props.onResolved("Answered A")}>
+            Resolve A
+          </button>
+        </div>
+      );
+    }
+
+    const router = createRouter({
+      routeTree: createRootRoute({ component: QueueProbe }),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <SidebarProvider>
+          <RouterProvider router={router} />
+        </SidebarProvider>
+      </AppAtomRegistryProvider>,
+    );
+    await expect.element(screen.getByTestId("confirmation-keys")).toBeVisible();
+
+    vi.advanceTimersByTime(DESK_CONFIRMATION_MS + 1_000);
+    await screen.getByRole("button", { name: "Resolve A" }).click();
+
+    await expect
+      .element(screen.getByTestId("confirmation-keys"))
+      .toHaveTextContent(`${keyB},${activeKeyA}`);
+    expect(screen.getByTestId("confirmation-keys").element().textContent).not.toContain(oldKeyA);
+  } finally {
+    resetDeskDecisionsForTests();
+  }
 });
