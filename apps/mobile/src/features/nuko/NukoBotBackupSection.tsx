@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { type ModelSelection, nukoIsBot, type ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { useGT } from "gt-react-native";
 import { useState } from "react";

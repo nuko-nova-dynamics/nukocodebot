@@ -1,13 +1,13 @@
-import {
-  type RsiFleetUsageReview,
-  type RsiTelemetryTriggerKind,
-  type RsiUsageReviewBotRow,
-  type RsiUsageReviewModelRow,
-  type RsiUsageReviewRoutineRow,
-  type RsiUsageReviewSuggestion,
-  type RsiUsageReviewTriggerRow,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  RsiFleetUsageReview,
+  RsiTelemetryTriggerKind,
+  RsiUsageReviewBotRow,
+  RsiUsageReviewModelRow,
+  RsiUsageReviewRoutineRow,
+  RsiUsageReviewSuggestion,
+  RsiUsageReviewTriggerRow,
+} from "@t3tools/contracts/nuko/rsi";
 import { nukoUnnamedBotLabel } from "@t3tools/shared/nuko/usageReview";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

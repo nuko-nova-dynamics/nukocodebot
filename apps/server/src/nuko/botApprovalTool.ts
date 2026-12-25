@@ -1,28 +1,30 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import * as NodeOS from "node:os";
-
 import {
   CommandId,
   EnvironmentId,
-  type BotThreadWatch,
-  type ModelSelection,
-  type NukoApprovalRule,
-  NukoApprovalRuleId,
-  NukoChatOutputFields,
-  NUKO_APPROVAL_QUESTION_MAX_CHARS,
-  NUKO_APPROVAL_QUESTIONS_MAX,
-  type NukoApprovalQuestion,
-  type ThreadBotConfig,
-  NUKO_BOT_PROJECTS_MAX,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2ThreadShell,
-  OrchestratorMcpFailure,
   ProjectId,
-  ProviderRequestKind,
   RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { BotThreadWatch, ThreadBotConfig } from "@t3tools/contracts/bots";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  nukoIsBot,
+  NUKO_APPROVAL_QUESTION_MAX_CHARS,
+  NUKO_APPROVAL_QUESTIONS_MAX,
+  type NukoApprovalQuestion,
+} from "@t3tools/contracts/nuko";
+import { type NukoApprovalRule, NukoApprovalRuleId } from "@t3tools/contracts/nuko/approvalRules";
+import { NukoChatOutputFields } from "@t3tools/contracts/nuko/botChat";
+import { NUKO_BOT_PROJECTS_MAX } from "@t3tools/contracts/nuko/botProjects";
+import type {
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
+import * as NodeOS from "node:os";
+
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -33,7 +35,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";

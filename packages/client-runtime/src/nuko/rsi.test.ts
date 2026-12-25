@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_BUDGET_VALUES,
@@ -6,8 +7,7 @@ import {
   type RsiBotSnapshot,
   type RsiImprovement,
   type RsiPolicyCheckpoint,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

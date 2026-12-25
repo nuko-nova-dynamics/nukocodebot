@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
-import { type EnvironmentId, nukoBotsLookingAfter, type ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { nukoBotsLookingAfter } from "@t3tools/contracts/nuko/botProjects";
 import { useGT } from "gt-react-native";
 import { Platform, View } from "react-native";
 

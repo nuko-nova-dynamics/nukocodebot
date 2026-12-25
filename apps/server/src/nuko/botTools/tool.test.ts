@@ -1,13 +1,9 @@
 import { assert, beforeEach, it } from "@effect/vitest";
-import {
-  applyNukoBotChainUpdate,
-  EnvironmentId,
-  type NukoBotTools,
-  ProviderInstanceId,
-  RunId,
-  type ThreadBotConfig,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import { applyNukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import type { NukoBotTools } from "@t3tools/contracts/nuko/botTools";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";

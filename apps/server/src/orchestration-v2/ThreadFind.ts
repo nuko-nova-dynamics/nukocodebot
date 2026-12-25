@@ -1,17 +1,18 @@
+import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotSetupPromptCandidate,
   isBotSystemMessage,
+} from "@t3tools/contracts/bots";
+import {
   OrchestrationV2TurnItemJson,
-  type OrchestrationV2ProjectedTurnItem,
   OrchestrationV2SearchThreadInput,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2TurnItem,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import {
   countThreadSearchOccurrences,

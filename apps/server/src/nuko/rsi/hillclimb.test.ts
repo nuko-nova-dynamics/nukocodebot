@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { describe, vi } from "vite-plus/test";

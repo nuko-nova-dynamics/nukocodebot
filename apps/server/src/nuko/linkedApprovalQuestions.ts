@@ -1,6 +1,6 @@
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
-import type { RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import type { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

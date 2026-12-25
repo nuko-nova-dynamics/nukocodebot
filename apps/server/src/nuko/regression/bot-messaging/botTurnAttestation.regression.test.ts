@@ -3,13 +3,9 @@
  * started the turn, and whose words it may carry as the owner's.
  */
 import { it } from "@effect/vitest";
-import {
-  type OrchestrationV2ConversationMessage,
-  ThreadId,
-  MessageId,
-  RunId,
-  nukoBotTurnMarkers,
-} from "@t3tools/contracts";
+import { ThreadId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import { nukoBotTurnMarkers } from "@t3tools/contracts/nuko/botTurnNote";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect } from "vite-plus/test";

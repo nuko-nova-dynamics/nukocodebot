@@ -1,13 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   NodeId,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestratorMcpDelegateTaskResult,
-  ProviderDriverKind,
   ProviderSessionId,
   RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpDelegateTaskResult } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 
 import {

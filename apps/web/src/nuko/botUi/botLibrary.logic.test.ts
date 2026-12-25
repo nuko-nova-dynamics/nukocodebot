@@ -1,11 +1,11 @@
 import {
   MessageId,
-  nukoPrivateUntilJoined,
   RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { nukoPrivateUntilJoined } from "@t3tools/contracts/bots";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 

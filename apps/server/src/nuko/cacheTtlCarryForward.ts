@@ -1,10 +1,6 @@
-import type {
-  OrchestrationV2ProviderTurnTokenUsage,
-  ProviderInstanceId,
-  ProviderThreadId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderTurnTokenUsage } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 
 import type { IdleCompactionRecords } from "../orchestration-v2/IdleCompaction.ts";

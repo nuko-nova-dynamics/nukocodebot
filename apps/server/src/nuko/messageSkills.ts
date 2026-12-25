@@ -1,9 +1,9 @@
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  nukoIsBot,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   withMessageSenderNote,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { nukoMentionsIn, nukoQuoteRecord, nukoTypedSkills } from "@t3tools/shared/nuko/typedSkills";

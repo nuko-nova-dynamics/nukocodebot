@@ -1,6 +1,6 @@
 import type { NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import { heldApproval, heldInRow, holdDecision, openedInRow } from "./heldDecision";

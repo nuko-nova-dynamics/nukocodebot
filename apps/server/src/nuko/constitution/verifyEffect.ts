@@ -1,4 +1,5 @@
-import { type EnvironmentId, type OrchestrationV2TurnItem, ThreadId } from "@t3tools/contracts";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";

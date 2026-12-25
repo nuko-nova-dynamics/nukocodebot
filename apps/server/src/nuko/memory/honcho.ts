@@ -1,4 +1,5 @@
-import { NUKO_LEGACY_OWNER_VALUE, type ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_LEGACY_OWNER_VALUE } from "@t3tools/contracts/nuko/ownerValue";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

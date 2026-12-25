@@ -1,5 +1,5 @@
 import { NUKO_NAME } from "@t3tools/shared/nuko/identity"; // nuko: install identity.
-import type { DesktopAppBranding } from "@t3tools/contracts";
+import type { DesktopAppBranding } from "@t3tools/contracts/ipc";
 import {
   formatAppDisplayName,
   resolveHostedAppChannelLabel,
