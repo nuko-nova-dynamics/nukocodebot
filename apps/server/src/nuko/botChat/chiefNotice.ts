@@ -26,9 +26,11 @@ export interface NukoQueuedChiefNotice {
 export const listNoticesNoLongerInReview = (sql: SqlClient.SqlClient) =>
   sql<NukoQueuedChiefNotice>`
     SELECT run.thread_id AS "chiefId", run.run_id AS "runId"
-    FROM orchestration_v2_projection_runs AS run
-    JOIN orchestration_v2_projection_messages AS message ON message.run_id = run.run_id
-    WHERE run.status = 'queued' AND message.message_id LIKE 'nuko-chief-question:%'
+    FROM orchestration_v2_projection_messages AS message
+    CROSS JOIN orchestration_v2_projection_runs AS run ON run.run_id = message.run_id
+    WHERE message.message_id >= 'nuko-chief-question:'
+      AND message.message_id < 'nuko-chief-question;'
+      AND run.status = 'queued'
       AND NOT EXISTS (
         SELECT 1 FROM nuko_bot_questions AS card
         WHERE card.question_id = substr(message.message_id, length('nuko-chief-question:') + 1)

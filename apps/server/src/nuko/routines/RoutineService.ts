@@ -62,6 +62,7 @@ import * as Stream from "effect/Stream";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import { restartStopRequested } from "../../orchestration-v2/RestartContinuation.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
@@ -72,6 +73,7 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import { forkParked } from "../../serverActivation.ts";
 import { isNukoRoutineModelUnavailable, nukoResolveRoutineModel } from "../backupModel.ts";
 import { nukoBotRoster } from "../botRoster.ts";
+import { nukoContinues } from "../botChat/sharedTurn.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
@@ -175,6 +177,7 @@ import {
   settleOccurrence,
   touchUserActivity,
   unfinishedOccurrences,
+  tellAgain,
   unhandledWakes,
   updateOccurrenceChecklistParts,
   updateRoutineOwner,
@@ -236,6 +239,20 @@ const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const ROUTINE_AUTO_PAUSE_FAILURES = 5;
 const WAITING_EVENTS_EVERY = Duration.seconds(30);
 const UNSENT_WAKES_EVERY = Duration.minutes(1);
+const BACKUP_MODEL_TAKES_OVER = Duration.minutes(2);
+
+const lastOfTurn = (
+  first: OrchestrationV2Run | undefined,
+  continuedBy: ReadonlyMap<OrchestrationV2Run["id"] | undefined, OrchestrationV2Run>,
+) => {
+  let last = first;
+  while (last !== undefined && runOutcome(last) !== "completed") {
+    const next = continuedBy.get(last.id);
+    if (next === undefined || next.ordinal <= last.ordinal) break;
+    last = next;
+  }
+  return last;
+};
 const CONTINUATION_LOOK_AGAIN = Duration.seconds(5);
 const ROUTINE_ATTENTION_DEDUP_WINDOW_MS = 6 * 60 * 60_000;
 
@@ -1051,28 +1068,79 @@ const make = Effect.gen(function* () {
         messageIds: [MessageId.make(wakeId)],
       })
       .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-    if (messages.length > 0) yield* markWake(sql, occurrence, "sent");
+    if (messages.length === 0) return;
+    yield* markWake(sql, occurrence, "sent");
+    yield* settleHandledWakes(owner.botThreadId).pipe(Effect.ignoreCause({ log: true }));
   });
 
-  const settleHandledWakes = Effect.fn("RoutineService.settleHandledWakes")(function* (
+  const turnEnd = Effect.fn("RoutineService.turnEnd")(function* (
     botThreadId: ThreadId,
+    run: OrchestrationV2Run,
+    nowMs: number,
   ) {
+    const outcome = runOutcome(run);
+    if (outcome === "completed") return "handled" as const;
+    const takenBackFromTheQueue = run.startedAt === null && nukoContinues(run) === undefined;
+    if (
+      outcome !== "failed" &&
+      outcome !== "interrupted" &&
+      (outcome !== "cancelled" || takenBackFromTheQueue)
+    )
+      return "open" as const;
+    const resume = (yield* threads.getThreadShell(botThreadId))?.limitRecovery;
+    const triedAgain = run.status === "cancelled" && run.startedAt === null;
+    const resumesFrom = triedAgain ? run.usageLimitContinuationOfRunId : undefined;
+    if (resume?.autoResume === true && [run.id, resumesFrom].includes(resume.runId))
+      return "open" as const;
+    const end = yield* continuationEnd(botThreadId, run.id, outcome);
+    if (end.state === "waiting") return "undecided" as const;
+    if (end.outcome === "completed" || end.outcome === "cancelled") return "handled" as const;
+    const endedMs = run.completedAt == null ? 0 : DateTime.toEpochMillis(run.completedAt);
+    return nowMs - endedMs < Duration.toMillis(BACKUP_MODEL_TAKES_OVER)
+      ? ("undecided" as const)
+      : ("unfinished" as const);
+  });
+
+  const lookAtWakes = Effect.fn("RoutineService.lookAtWakes")(function* (botThreadId: ThreadId) {
     const wakes = yield* unhandledWakes(sql, botThreadId);
-    if (wakes.length === 0) return;
+    if (wakes.length === 0) return false;
     const { runs } = yield* threads.getThreadRecords(botThreadId, ["runs"]);
-    const ended = new Set<string>(
-      runs
-        .filter((run) => run.status === "completed" || run.status === "interrupted")
-        .map((run) => run.userMessageId),
-    );
-    const at = DateTime.formatIso(yield* DateTime.now);
+    const startedBy = new Map(runs.map((run) => [run.userMessageId as string, run]));
+    const continuedBy = new Map(runs.map((run) => [nukoContinues(run), run]));
+    const now = yield* DateTime.now;
+    const at = DateTime.formatIso(now);
     let marked = false;
+    let undecided = false;
     for (const wake of wakes) {
-      if (!ended.has(wake.wakeId)) continue;
+      const last = lastOfTurn(startedBy.get(wake.wakeId), continuedBy);
+      if (last === undefined) continue;
+      const end = yield* turnEnd(botThreadId, last, DateTime.toEpochMillis(now));
+      if (end === "undecided") undecided = true;
+      if (end === "unfinished") yield* tellAgain(sql, wake, at);
+      if (end !== "handled") continue;
       yield* markHandled(sql, wake, at);
       marked = true;
     }
     if (marked) yield* notify;
+    return undecided;
+  });
+
+  const wantsAnotherLook = new Map<ThreadId, boolean>();
+  const settleHandledWakes = Effect.fn("RoutineService.settleHandledWakes")(function* (
+    botThreadId: ThreadId,
+  ) {
+    if (!(yield* lookAtWakes(botThreadId))) return;
+    const alreadyLooking = wantsAnotherLook.has(botThreadId);
+    wantsAnotherLook.set(botThreadId, true);
+    if (alreadyLooking) return;
+    yield* Effect.sleep(BACKUP_MODEL_TAKES_OVER).pipe(
+      Effect.andThen(Effect.sync(() => wantsAnotherLook.set(botThreadId, false))),
+      Effect.andThen(lookAtWakes(botThreadId).pipe(Effect.orElseSucceed(() => true))),
+      Effect.repeat({ while: (undecided) => undecided || wantsAnotherLook.get(botThreadId)! }),
+      Effect.ensuring(Effect.sync(() => wantsAnotherLook.delete(botThreadId))),
+      Effect.ignoreCause({ log: true }),
+      Effect.forkIn(serviceScope),
+    );
   });
 
   const ownRuns = Effect.fn("RoutineService.ownRuns")(function* (
@@ -2536,7 +2604,7 @@ const make = Effect.gen(function* () {
                   runId: event.payload.id,
                   outcome,
                 }).pipe(Effect.asVoid)
-              : Effect.void,
+              : settleHandledWakes(event.threadId).pipe(Effect.ignoreCause({ log: true })),
           ),
         );
       }
