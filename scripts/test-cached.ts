@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+// nuko: cachedTestTasks tells which files each task runs.
 import { cachedTestTasks, matchesTestPath, readRunSummary } from "./lib/cached-tests.ts";
 import { shardedTestFiles } from "./lib/sharded-tests.ts";
 
@@ -66,6 +67,7 @@ if (values.shard) {
 const files = [...new Set(candidates)].filter(isSelectable);
 if (files.length === 0) {
   console.error("No test files matched");
+  console.log("Test files: 0 of 0 ran, 0 failed"); // nuko: the last line always counts what ran
   process.exit(values.shard ? 0 : 1);
 }
 console.log(
@@ -130,7 +132,7 @@ async function runCachedTests(requestFile: string) {
     const runLeft = async () => {
       for (let task = left.shift(); task && !cutOff; task = left.shift()) {
         const code = await vpRun(task);
-        if (code !== null && !cutOff) passed.set(task, code === 0);
+        if (code !== null && code <= 128 && !cutOff) passed.set(task, code === 0);
       }
     };
     await Promise.all(Array.from({ length: concurrency }, runLeft));
