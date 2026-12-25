@@ -1,5 +1,5 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useLayoutEffect, useSyncExternalStore } from "react";
 
 import { type AskPlace, desksOnScreen } from "./askPlace";

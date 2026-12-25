@@ -1,4 +1,4 @@
-import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts";
+import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

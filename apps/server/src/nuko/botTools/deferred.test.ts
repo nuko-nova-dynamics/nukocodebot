@@ -1,12 +1,10 @@
 import { assert, it } from "@effect/vitest";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   type NukoBotTools,
   type NukoBotToolsChange,
   nukoBotToolsAfter,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botTools";
 import * as Effect from "effect/Effect";
 import { describe } from "vite-plus/test";
 

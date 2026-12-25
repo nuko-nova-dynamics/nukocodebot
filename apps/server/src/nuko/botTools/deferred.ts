@@ -2,18 +2,19 @@ import {
   CommandId,
   type EnvironmentId,
   MessageId,
-  type NukoBotProject,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { type NukoBotProject, nukoSameProject } from "@t3tools/contracts/nuko/botProjects";
+import {
   type NukoBotTools,
   type NukoBotToolSource,
   type NukoBotToolsChange,
   nukoBotToolsAfter,
   nukoBotToolsEmpty,
   nukoBotToolsRefusal,
-  nukoSameProject,
   nukoSameToolRef,
-  type OrchestrationV2Command,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botTools";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

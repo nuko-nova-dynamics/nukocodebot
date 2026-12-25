@@ -2,7 +2,8 @@
 import * as NodeHttp from "node:http";
 
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

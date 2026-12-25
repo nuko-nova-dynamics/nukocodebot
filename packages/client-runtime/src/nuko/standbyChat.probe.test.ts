@@ -1,7 +1,8 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- The fixture must accept real HTTP and upgrade requests on one port.
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
-import { EnvironmentId, StandbyError, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { StandbyError } from "@t3tools/contracts/nuko/standby";
 import { it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -10,9 +11,10 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient } from "effect/http";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import { RpcClientError } from "effect/rpc";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";

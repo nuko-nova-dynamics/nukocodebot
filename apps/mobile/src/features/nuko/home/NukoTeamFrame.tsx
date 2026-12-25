@@ -1,5 +1,5 @@
 import type { NukoTeam } from "@t3tools/client-runtime/nuko/bot-teams";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { useGT } from "gt-react-native";
 import { type ReactNode, useMemo } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";

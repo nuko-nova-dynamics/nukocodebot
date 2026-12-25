@@ -1,7 +1,8 @@
 import { expect, it } from "@effect/vitest";
-import { MessageId, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
+import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as BotMemory from "./BotMemory.ts";

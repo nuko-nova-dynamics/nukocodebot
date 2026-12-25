@@ -1,11 +1,10 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type NukoNamedChainBot, nukoReportsTo } from "@t3tools/contracts/nuko";
 import {
   NukoBotGoal,
-  type NukoNamedChainBot,
   nukoBotGoalsInOrder,
   nukoOpenBotGoals,
-  nukoReportsTo,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botGoals";
 import * as Schema from "effect/Schema";
 
 import { credentialFloorMatch } from "./credentialFloor.ts";

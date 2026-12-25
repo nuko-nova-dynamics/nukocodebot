@@ -1,4 +1,7 @@
-import { NUKO_THREAD_MOVE_WS_METHODS, type ThreadMoveToProjectInput } from "@t3tools/contracts";
+import {
+  NUKO_THREAD_MOVE_WS_METHODS,
+  type ThreadMoveToProjectInput,
+} from "@t3tools/contracts/nuko/threadMove";
 import * as Effect from "effect/Effect";
 
 import { makeThreadProjectMove } from "./service.ts";

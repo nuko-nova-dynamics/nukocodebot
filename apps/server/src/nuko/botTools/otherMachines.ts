@@ -1,6 +1,7 @@
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import { NukoBotChatError } from "@t3tools/contracts/nuko/botChat";
 import {
-  EnvironmentId,
-  NukoBotChatError,
   type NukoBotToolsMachine,
   type NukoBotToolsMachineInput,
   type NukoBotToolsMachineInspection,
@@ -8,16 +9,16 @@ import {
   type NukoBotToolsMachinesInput,
   NukoBotToolsPeerReply,
   NukoBotToolsPeerRequest,
-  nukoIsBot,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botTools";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";

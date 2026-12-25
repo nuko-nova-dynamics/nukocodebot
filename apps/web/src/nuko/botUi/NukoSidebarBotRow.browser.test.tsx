@@ -1,6 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { EnvironmentId, nukoBotMessagePreview, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoBotMessagePreview } from "@t3tools/contracts/nuko";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { BotStatus } from "~/components/bot/botStatus";

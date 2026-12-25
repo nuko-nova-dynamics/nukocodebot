@@ -2,14 +2,13 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
@@ -218,6 +217,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-1"),
       startMs: NOW_MS + HOUR_MS - LEAD_MS,
       endMs: NOW_MS + HOUR_MS,
+      hasNativeBackgroundWork: false,
     });
     expect(getCarriedPromptCacheTtl(threadId)).toBe(HOUR_MS);
 
@@ -244,6 +244,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-2"),
       startMs: t2Start + HOUR_MS - LEAD_MS,
       endMs: t2Start + HOUR_MS,
+      hasNativeBackgroundWork: false,
     });
 
     // Turn 3 (another 15m later): second consecutive 100% cache hit still carries forward 1h TTL.
@@ -268,6 +269,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-3"),
       startMs: t3Start + HOUR_MS - LEAD_MS,
       endMs: t3Start + HOUR_MS,
+      hasNativeBackgroundWork: false,
     });
   });
 
@@ -316,6 +318,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-2"),
       startMs: streamStart + ttl5m - LEAD_MS,
       endMs: streamStart + ttl5m,
+      hasNativeBackgroundWork: false,
     });
 
     // 5m10s streaming response on a 5-minute TTL: cache already expired at requestStart + 5m.
@@ -391,6 +394,7 @@ describe("cacheTtlCarryForward", () => {
       runId: RunId.make("run-2"),
       startMs: t2Start + ttl5m - LEAD_MS,
       endMs: t2Start + ttl5m,
+      hasNativeBackgroundWork: false,
     });
 
     // On a fresh process, an earlier turn from a DIFFERENT native session must NOT be reused.

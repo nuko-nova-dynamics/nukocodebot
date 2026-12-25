@@ -8,7 +8,8 @@ import {
   standbyStatusLine,
 } from "@t3tools/client-runtime/nuko/standby";
 import { enrollmentDecision } from "@t3tools/client-runtime/nuko/standby-enrollments";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";

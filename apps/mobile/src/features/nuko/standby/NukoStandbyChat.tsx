@@ -18,13 +18,13 @@ import {
   standbyStateNote,
 } from "@t3tools/client-runtime/nuko/standby-chat";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  MessageId,
-  ScopedThreadRef,
   StandbyBotRef,
   StandbyChatCopy,
   StandbyExchange,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/standbyChat";
 import { useGT, useMessages } from "gt-react-native";
 import { ScrollView, TextInput, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";

@@ -7,7 +7,9 @@ import {
   nukoSwitchLabel,
   nukoTroubleText,
 } from "@t3tools/client-runtime/nuko/backup-model";
-import { AuthOrchestrationOperateScope, MessageId, type ScopedThreadRef } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";

@@ -1,4 +1,6 @@
-import { CommandId, type NukoChainConfig, ProviderInstanceId } from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import type { NukoChainConfig } from "@t3tools/contracts/nuko";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
