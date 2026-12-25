@@ -56,12 +56,14 @@ export function stopLateClicks(page: Document): () => void {
     answer = null;
     stopped = null;
   };
+  const hasLeft = (request: string) =>
+    page.querySelector(`[data-nuko-request="${CSS.escape(request)}"]`) === null;
   const remember = (request: string, press: Press) => {
     forget();
     const last: Answer = { request, press, at: clock.now(), goneAt: null };
     answer = last;
     checking = view.setInterval(() => {
-      if (page.querySelector(`[data-nuko-request="${CSS.escape(request)}"]`) !== null) return;
+      if (!hasLeft(request)) return;
       last.goneAt = clock.now();
       view.clearInterval(checking);
     }, CHECK_MS);
@@ -70,14 +72,16 @@ export function stopLateClicks(page: Document): () => void {
     answer !== null &&
     answer.request !== request &&
     samePress(answer.press, press) &&
-    (answer.goneAt === null ? made - answer.at < LIMIT_MS : made - answer.goneAt < LATE_MS);
+    (answer.goneAt === null
+      ? made - answer.at < LIMIT_MS || hasLeft(answer.request)
+      : made - answer.goneAt < LATE_MS);
 
   const check = (event: Event, card: Element, press: Press): boolean => {
     const request = card.getAttribute("data-nuko-request")!;
     const made = madeAt(event);
     const held = press.kind === "key" && press.held;
     const again = stopped?.request === request;
-    const resting = again && made - stopped!.at < WAKE_MS;
+    const resting = stopped !== null && made - stopped.at < WAKE_MS;
     if (!held && !resting && (again || !isLate(request, press, made))) {
       remember(request, press);
       return false;

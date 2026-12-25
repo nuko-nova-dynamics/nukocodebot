@@ -92,9 +92,9 @@ it("counts from when the answered request leaves, not from the click", async () 
   const answered: Array<string> = [];
   using _clock = clockOnlyTheTestMoves();
   using _guard = guard();
-  await using _view = await render(<Requests answered={answered} sendMs={59_000} />);
+  await using _view = await render(<Requests answered={answered} sendMs={61_000} />);
   await userEvent.click(approve("migrate"));
-  await pass(59_100);
+  await pass(61_000);
   await pass(300);
   await pass(3_000);
   await userEvent.click(approve("refund"));
@@ -102,6 +102,17 @@ it("counts from when the answered request leaves, not from the click", async () 
   await pass(6_000);
   await userEvent.click(approve("refund"));
   expect(answered).toEqual(["migrate", "refund"]);
+});
+
+it("stops a click just as a request leaves that took over a minute", async () => {
+  const answered: Array<string> = [];
+  using _clock = clockOnlyTheTestMoves();
+  using _guard = guard();
+  await using _view = await render(<Requests answered={answered} sendMs={61_000} />);
+  await userEvent.click(approve("migrate"));
+  await pass(61_000);
+  await userEvent.click(approve("refund"));
+  expect(answered).toEqual(["migrate"]);
 });
 
 it("lets a click aimed at another request through at once", async () => {
@@ -148,10 +159,13 @@ it("stops a double click that begins as the guard ends, until the clicks pause",
     await pass(wait);
     await userEvent.click(approve("refund"));
   }
+  approve("refund").element().parentElement!.hidden = true;
+  await pass(200);
+  await userEvent.click(approve("erase"));
   expect(answered).toEqual(["migrate"]);
   await pass(600);
-  await userEvent.click(approve("refund"));
-  expect(answered).toEqual(["migrate", "refund"]);
+  await userEvent.click(approve("erase"));
+  expect(answered).toEqual(["migrate", "erase"]);
 });
 
 it("stops a click made right after an answer that a busy page handles much later", async () => {
