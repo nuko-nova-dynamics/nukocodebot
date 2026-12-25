@@ -20,7 +20,10 @@ interface TaskRunSummary {
   tasks: Array<{
     task_name: string;
     command: string;
-    result: { CacheHit?: { source: string; saved_duration_ms: number } };
+    result: {
+      CacheHit?: { source: string; saved_duration_ms: number };
+      Spawned?: { outcome: { Success?: unknown; Failed?: { exit_code: number } } }; // nuko: which files ran
+    };
   }>;
 }
 
@@ -84,6 +87,7 @@ const rootConfigTestPackages = new Set(["evals", "infra/relay", "packages/shared
 export function cachedTestTasks(
   requestFile: string | undefined,
   root = NodePath.resolve(import.meta.dirname, "../.."),
+  filesOf = new Map<string, Array<string>>(), // nuko: receives each task's files
 ): Record<string, CachedTestTask> {
   if (!requestFile) return {};
   const request: unknown = JSON.parse(NodeFS.readFileSync(requestFile, "utf8"));
@@ -166,6 +170,7 @@ export function cachedTestTasks(
     for (const group of groups) {
       const key = NodeCrypto.createHash("sha256").update(group.join("\0")).digest("hex");
       const cached = !uncached.includes(group[0]!);
+      filesOf.set(`test-cache:${key}`, group); // nuko: receives each task's files
       tasks[`test-cache:${key}`] = {
         dependsOn: [runTask],
         command: `${cached ? `${includeMarker}=1 ` : ""}${command} ${group.map((file) => `'${NodePath.relative(directory, NodePath.join(root, file)).replaceAll("'", "'\"'\"'")}'`).join(" ")}`,
