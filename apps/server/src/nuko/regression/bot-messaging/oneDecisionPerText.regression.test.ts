@@ -715,11 +715,11 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
       const working = yield* startRun(bot, "owner");
       yield* play(bot, working, [{ text: "Working.", phase: "commentary" }]);
       const run = yield* Effect.forkChild(makeNukoStoreOldTexts(sql, store)());
-      yield* TestClock.adjust("1 minute");
+      const ticks = TestClock.adjust("1 second").pipe(Effect.andThen(Effect.yieldNow));
+      yield* Effect.repeat(ticks, { times: 100 });
       assert.deepStrictEqual(yield* values(bot, old), { "On it.": null });
       yield* play(bot, working, [{ end: "completed" }]);
-      yield* TestClock.adjust("1 minute");
-      yield* Fiber.join(run);
+      yield* Effect.raceFirst(Fiber.join(run), Effect.forever(ticks));
       assert.deepStrictEqual(yield* values(bot, old), { "On it.": "answer" });
     }),
   );
