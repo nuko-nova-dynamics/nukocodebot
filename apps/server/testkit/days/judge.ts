@@ -101,7 +101,11 @@ export const judge = Effect.fnUntraced(function* (
       turn.askedToDealWithIt === true &&
       !ledger.isOwedForMore(turn)
     )
-      notes.push({ about: "TOLD", way: "the Bot was asked to start the stopped work again or tell him", detail });
+      notes.push({
+        about: "TOLD",
+        way: "the Bot was asked to start the stopped work again or tell him",
+        detail,
+      });
     else if (owed && seenIn.length < CHAT.length) found.push({ check: "HIDDEN", way, detail });
     else if (owed && shown !== "yes")
       notes.push({ about: "PARTLY SHOWN", way: `${way} | ${shown}`, detail });
@@ -169,10 +173,7 @@ export const judge = Effect.fnUntraced(function* (
     if (reached.some(({ reply }) => reply !== undefined)) continue;
     const stoppedBy = reached.map((turn) => turn.stoppedBy).filter((by) => by !== undefined);
     if (stoppedBy.includes("owner")) continue;
-    if (
-      toSendAgain.has(mark) ||
-      (yield* saysNotAnsweredYet(thread, mark.replace("CA", "CQ")))
-    ) {
+    if (toSendAgain.has(mark) || (yield* saysNotAnsweredYet(thread, mark.replace("CA", "CQ")))) {
       const way = toSendAgain.has(mark) ? "the card says Send again" : "the chat says so";
       notes.push({ about: "TOLD", way, detail });
       continue;
