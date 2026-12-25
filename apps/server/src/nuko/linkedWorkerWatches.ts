@@ -19,6 +19,7 @@ import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -637,12 +638,16 @@ export const makeLinkedWatchCursors = () => {
     position: (botThreadId: ThreadId, watch: ThreadWatch) =>
       cursors.get(key(botThreadId, watch))?.position,
     setPosition: (botThreadId: ThreadId, watch: ThreadWatch, position: number) => {
-      entry(botThreadId, watch).position = position;
+      const current = entry(botThreadId, watch);
+      current.position = Math.max(current.position ?? 0, position);
     },
     completed: (botThreadId: ThreadId, watch: ThreadWatch) =>
       cursors.get(key(botThreadId, watch))?.completed,
     setCompleted: (botThreadId: ThreadId, watch: ThreadWatch, completed: { ordinal: number }) => {
-      entry(botThreadId, watch).completed = completed;
+      const current = entry(botThreadId, watch);
+      if (current.completed === undefined || completed.ordinal >= current.completed.ordinal) {
+        current.completed = completed;
+      }
     },
     /** Drops the cursors of watches no longer listed. */
     keepOnly: (watched: ReadonlyArray<readonly [ThreadId, ThreadWatch]>) => {
@@ -921,10 +926,27 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const stallTracker = makeWorkerStallTracker();
       // Watches whose last pass failed: logged once until a pass succeeds, not every 5 s.
       const failing = new Set<string>();
-      const scheduledPeerRetries = new Map<EnvironmentId, number>();
-      const follow: (due: (watch: ThreadWatch) => boolean) => Effect.Effect<void> = Effect.fn(
-        "Nuko.followLinkedWatches",
-      )(function* (due: (watch: ThreadWatch) => boolean) {
+      const watchLockKey = (botThreadId: ThreadId, watch: ThreadWatch) =>
+        JSON.stringify([botThreadId, watch.environmentId, watch.threadId]);
+      const watchLocks = new Map<string, Semaphore.Semaphore>();
+      const watchLockFor = (key: string): Semaphore.Semaphore => {
+        let lock = watchLocks.get(key);
+        if (lock === undefined) {
+          lock = Semaphore.makeUnsafe(1);
+          watchLocks.set(key, lock);
+        }
+        return lock;
+      };
+      const scheduledPeerRetries = new Map<string, number>();
+      const follow: (
+        due: (watch: ThreadWatch) => boolean,
+        scheduledRetryKey?: string,
+        scheduledRetryAt?: number,
+      ) => Effect.Effect<void> = Effect.fn("Nuko.followLinkedWatches")(function* (
+        due: (watch: ThreadWatch) => boolean,
+        scheduledRetryKey?: string,
+        scheduledRetryAt?: number,
+      ) {
         const environmentId = yield* environment.getEnvironmentId;
         const watches = yield* bots.linkedWatches;
         const now = yield* Clock.currentTimeMillis;
@@ -936,9 +958,15 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           ),
         );
         const liveEnvs = new Set(liveLinked.map(([, watch]) => watch.environmentId));
+        const liveLockKeys = new Set(
+          liveLinked.map(([botThreadId, watch]) => watchLockKey(botThreadId, watch)),
+        );
         setNukoPeerWaiting("linkedWatches", liveEnvs);
-        for (const envId of scheduledPeerRetries.keys()) {
-          if (!liveEnvs.has(envId)) scheduledPeerRetries.delete(envId);
+        for (const key of scheduledPeerRetries.keys()) {
+          if (!liveLockKeys.has(key)) scheduledPeerRetries.delete(key);
+        }
+        for (const key of watchLocks.keys()) {
+          if (!liveLockKeys.has(key)) watchLocks.delete(key);
         }
         cursors.keepOnly(liveLinked);
         const retryKeys = new Set(
@@ -991,8 +1019,10 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               const scope = linkedWorkerScope(environmentId, botThreadId, bot.providerInstanceId);
               yield* Effect.forEach(
                 ready,
-                (watch) =>
-                  Effect.gen(function* () {
+                (watch) => {
+                  const lockKey = watchLockKey(botThreadId, watch);
+                  const lock = watchLockFor(lockKey);
+                  const runWatch = Effect.gen(function* () {
                     const retryKey = watchRetryKey(watch, botThreadId);
                     const retry = retries.get(retryKey);
                     const status = yield* bots.workerReplyStatus(
@@ -1062,7 +1092,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       Effect.tap(
                         Effect.fn("Nuko.recordLinkedWorkerRead")(function* (position) {
                           retries.delete(retryKey);
-                          scheduledPeerRetries.delete(watch.environmentId);
+                          scheduledPeerRetries.delete(lockKey);
                           cursors.setPosition(botThreadId, watch, position);
                           if (watch.unreachableSince !== undefined) {
                             yield* bots.changeLinkedWatch(
@@ -1110,21 +1140,25 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                                 if (
                                   retryAt !== undefined &&
                                   retryAt >= now &&
-                                  scheduledPeerRetries.get(watch.environmentId) !== retryAt
+                                  scheduledPeerRetries.get(lockKey) !== retryAt
                                 ) {
                                   const peerEnvId = watch.environmentId;
-                                  scheduledPeerRetries.set(peerEnvId, retryAt);
+                                  const targetThreadId = watch.threadId;
+                                  scheduledPeerRetries.set(lockKey, retryAt);
                                   const failNow = yield* Clock.currentTimeMillis;
                                   yield* Effect.sleep(
                                     Duration.millis(Math.max(0, retryAt - failNow)),
                                   ).pipe(
                                     Effect.andThen(
                                       Effect.suspend(() =>
-                                        scheduledPeerRetries.get(peerEnvId) === retryAt
+                                        scheduledPeerRetries.get(lockKey) === retryAt
                                           ? follow(
                                               (candidate) =>
                                                 candidate.endedRunId === undefined &&
-                                                candidate.environmentId === peerEnvId,
+                                                candidate.environmentId === peerEnvId &&
+                                                candidate.threadId === targetThreadId,
+                                              lockKey,
+                                              retryAt,
                                             )
                                           : Effect.void,
                                       ),
@@ -1203,7 +1237,19 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                         });
                       },
                     }),
-                  ),
+                  );
+                  if (scheduledRetryKey !== undefined && scheduledRetryAt !== undefined) {
+                    if (lockKey !== scheduledRetryKey) return Effect.void;
+                    return lock.withPermits(1)(
+                      Effect.suspend(() =>
+                        scheduledPeerRetries.get(lockKey) === scheduledRetryAt
+                          ? runWatch
+                          : Effect.void,
+                      ),
+                    );
+                  }
+                  return lock.withPermitsIfAvailable(1)(runWatch).pipe(Effect.asVoid);
+                },
                 { concurrency: 4, discard: true },
               );
             }).pipe(Effect.ignoreCause({ log: true })),

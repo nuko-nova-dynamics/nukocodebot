@@ -69,6 +69,7 @@ const world = (options?: {
   readonly useRouteCache?: boolean;
   readonly preProbeDelaysMs?: ReadonlyArray<number>;
   readonly secondPeerDelaysMs?: ReadonlyArray<number>;
+  readonly readDelayMs?: number;
 }) => {
   const peer = {
     wire: "up" as "up" | "forgotten" | "asleep" | "deleted",
@@ -78,6 +79,8 @@ const world = (options?: {
     reads: [] as Array<{ countsAsUse: boolean }>,
     probes: 0,
     probeTimes: [] as Array<number>,
+    inFlightReads: 0,
+    maxConcurrentReads: 0,
   };
   const peerB = {
     wire: "up" as "up" | "forgotten" | "asleep" | "deleted",
@@ -224,7 +227,20 @@ const world = (options?: {
         } as unknown as OrchestratorMcpThreadReadResult;
       }
       peer.reads.push({ countsAsUse: !(yield* BoxReaderCall) });
-      return reply();
+      peer.inFlightReads += 1;
+      peer.maxConcurrentReads = Math.max(peer.maxConcurrentReads, peer.inFlightReads);
+      return yield* Effect.gen(function* () {
+        if (options?.readDelayMs !== undefined && options.readDelayMs > 0) {
+          yield* Effect.sleep(`${options.readDelayMs} millis`);
+        }
+        return reply();
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            peer.inFlightReads -= 1;
+          }),
+        ),
+      );
     });
   const orchestration = makeOrchestration();
   orchestration.addThread(botThreadId, { botConfig: { enabled: true, muteChildren: false } });
@@ -659,6 +675,35 @@ it.effect(
           w.peer.runs = ["completed"];
           w.peer.wire = "up";
           yield* TestClock.adjust("5 seconds");
+          expect(w.heard()).toEqual([ENDED]);
+        }),
+      );
+    }).pipe(Effect.provide(w.machine), Effect.scoped);
+  },
+);
+
+it.effect(
+  "serializes overlapping 5 s sweeps and scheduled cooldown retries so a finished worker wakes the Bot once",
+  () => {
+    const w = world({
+      useRouteCache: true,
+      preProbeDelaysMs: [10, 5],
+      readDelayMs: 6_000,
+    });
+    return Effect.gen(function* () {
+      yield* w.start;
+      yield* w.server(
+        Effect.gen(function* () {
+          yield* w.launched;
+          w.peer.wire = "asleep";
+          yield* TestClock.adjust("2 minutes");
+          expect(w.peer.probes).toBeGreaterThanOrEqual(15);
+          const readsBeforeRecovery = w.peer.reads.length;
+          w.peer.runs = ["completed"];
+          w.peer.wire = "up";
+          yield* TestClock.adjust("15 seconds");
+          expect(w.peer.maxConcurrentReads).toBe(1);
+          expect(w.peer.reads.length - readsBeforeRecovery).toBe(1);
           expect(w.heard()).toEqual([ENDED]);
         }),
       );
