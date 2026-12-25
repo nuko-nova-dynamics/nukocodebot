@@ -93,6 +93,12 @@ import { ensureCardOrders, orderOfTurn, recordCardOrder } from "../jobStatus/car
 import { ensureOrderNames } from "../jobStatus/orderName.ts";
 import { isNoToSomethingElse } from "../pullRequests/namedPullRequests.ts";
 import type { OwnerAnswer, OwnerMessagesOfJob } from "../pullRequests/ownerAnswers.ts";
+import {
+  type AnsweredFor,
+  ensureMergeAnswersTable,
+  readMergeAnswers,
+  saveMergeAnswers,
+} from "../pullRequests/rememberedAnswers.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 import { isRoutineRunThread } from "../routines/routineStore.ts";
@@ -249,6 +255,10 @@ export class OpenWork extends Context.Service<
       readonly restsOnPassedWords?: boolean;
       readonly answers?: ReadonlyArray<OwnerAnswer>;
     }) => Effect.Effect<OwnerMessagesOfJob | null>;
+    readonly keepAnswers?: (
+      of: AnsweredFor,
+      answers: ReadonlyArray<OwnerAnswer>,
+    ) => Effect.Effect<boolean>;
     readonly explainHolds?: (
       holds: ReadonlyArray<LineageHold>,
     ) => Effect.Effect<ReadonlyArray<ShownHold>>;
@@ -461,6 +471,7 @@ const make = Effect.gen(function* () {
   const claims = workerLaunchClaims(sql);
   yield* ensureOpenWorkTable(sql);
   yield* ensurePassedOnTable(sql);
+  yield* ensureMergeAnswersTable(sql);
   yield* ensureCardOrders(sql).pipe(
     Effect.andThen(ensureOrderNames(sql)),
     Effect.ignoreCause({ log: true }),
@@ -2056,6 +2067,36 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => ({ source: "not_found" as const, grant: null })),
   );
 
+  const keyed = (of: AnsweredFor): AnsweredFor => ({
+    ...of,
+    pullRequest: pullRequestUrlKey(of.pullRequest),
+  });
+  const outdatedAnswers = new Set<string>();
+  const pullRequestOf = ({ botThreadId, pullRequest }: AnsweredFor) =>
+    `${botThreadId} ${pullRequestUrlKey(pullRequest)}`;
+  const rememberedAnswers = (of: AnsweredFor) =>
+    (outdatedAnswers.has(pullRequestOf(of))
+      ? Effect.succeed([])
+      : readMergeAnswers(sql, keyed(of))
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not read the answers of earlier merge checks", cause).pipe(
+          Effect.as([]),
+        ),
+      ),
+    );
+  const keepAnswers: NonNullable<OpenWork["Service"]["keepAnswers"]> = (of, answers) =>
+    saveMergeAnswers(sql, keyed(of), answers, outdatedAnswers.has(pullRequestOf(of))).pipe(
+      Effect.andThen(Effect.sync(() => outdatedAnswers.delete(pullRequestOf(of)))),
+      Effect.as(true),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not keep the answers of a merge check", cause).pipe(
+          Effect.andThen(Effect.sync(() => outdatedAnswers.add(pullRequestOf(of)))),
+          Effect.as(false),
+        ),
+      ),
+    );
+
   const ownerMessagesOfJob: NonNullable<OpenWork["Service"]["ownerMessagesOfJob"]> = Effect.fn(
     "OpenWork.ownerMessagesOfJob",
   )(
@@ -2081,15 +2122,36 @@ const make = Effect.gen(function* () {
         ...ours.flatMap((job) => job.words_since_ms ?? []),
       ];
       const ownThreadIds = [...new Set([...workers, ...ours.map((job) => job.thread_id)])];
+      const isBound = (job: (typeof jobs)[number]) => job.url !== null && urls.has(job.url);
+      const boundIds = new Set(ours.filter(isBound).map(({ id }) => id));
+      const jobOrders = ours
+        .filter((job) => isBound(job) || !boundIds.has(job.id))
+        .map((job) => ({
+          job,
+          order: pullRequestOrder(job, isBound(job) ? job : undefined, input.openedAtMs),
+        }));
+      const jobKey = jobOrders
+        .map(({ job, order }) => {
+          const assignment = `${job.id}:${job.assignment_generation}`;
+          return order.job === "first" ? assignment : `${assignment}:${order.job}:${job.job_since}`;
+        })
+        .toSorted()
+        .join(" ");
+      const pullRequest = input.pullRequestUrls.at(-1);
+      const remembered =
+        pullRequest === undefined
+          ? []
+          : yield* rememberedAnswers({ botThreadId: input.botThreadId, pullRequest, jobKey });
+      const given = input.answers ?? [];
+      const givenIds = new Set(given.map(({ messageId }) => messageId));
+      const answers = [...given, ...remembered.filter(({ messageId }) => !givenIds.has(messageId))];
       const answered = (...meanings: ReadonlyArray<OwnerAnswer["means"]>) =>
-        (input.answers ?? []).flatMap(({ messageId, means }) =>
-          meanings.includes(means) ? [messageId] : [],
-        );
+        answers.flatMap(({ messageId, means }) => (meanings.includes(means) ? [messageId] : []));
       const holdsByItself = input.restsOnPassedWords === true;
       const heldIds = new Set(answered("holds", "unclear"));
-      const answeredIds = new Set((input.answers ?? []).map(({ messageId }) => messageId));
-      const given = holdsByItself ? [] : yield* messagesGivenTo(sql, ownThreadIds);
-      const carriers = yield* carriersOf(sql, [...answered("orders"), ...given]);
+      const answeredIds = new Set(answers.map(({ messageId }) => messageId));
+      const carried = holdsByItself ? [] : yield* messagesGivenTo(sql, ownThreadIds);
+      const carriers = yield* carriersOf(sql, [...answered("orders"), ...carried]);
       const threadIds = [...new Set([...ownThreadIds, ...carriers])];
       const passedOn = yield* readPassedOn(sql, holdsByItself ? threadIds : ownThreadIds);
       const senders = holdsByItself ? passedOn : yield* readPassedOn(sql, threadIds);
@@ -2176,14 +2238,7 @@ const make = Effect.gen(function* () {
       const messages = chats.flat().toSorted((left, right) => left.sentAtMs - right.sentAtMs);
       const startOf = (job: (typeof jobs)[number]) =>
         cameFrom(job.came_from_json)?.startedAtMs ?? ms(job.started_at);
-      const isBound = (job: (typeof jobs)[number]) => job.url !== null && urls.has(job.url);
-      const boundIds = new Set(ours.filter(isBound).map(({ id }) => id));
-      const orderedJobs = ours
-        .filter((job) => isBound(job) || !boundIds.has(job.id))
-        .map((job) => ({
-          job,
-          order: pullRequestOrder(job, isBound(job) ? job : undefined, input.openedAtMs),
-        }))
+      const orderedJobs = jobOrders
         .filter(({ order }) => order.origin === OPEN_WORK_BY_OWNER)
         .toSorted((left, right) => startOf(left.job) - startOf(right.job));
       const orderedInTurn = ({ job, order }: (typeof orderedJobs)[number]) => {
@@ -2208,6 +2263,8 @@ const make = Effect.gen(function* () {
         messages,
         isJobKnown: starts.length > 0,
         isEveryChatRead,
+        jobKey,
+        remembered,
         orderedIn: orderedJobs.map(orderedInTurn).find((turn) => turn.length > 0) ?? [],
         isOtherJob: (named: string) => {
           const url = pullRequestUrlKey(named);
@@ -2364,6 +2421,7 @@ const make = Effect.gen(function* () {
     ),
     resolveMergeGrant,
     ownerMessagesOfJob,
+    keepAnswers,
     explainHolds,
     reconcile,
     sweep,

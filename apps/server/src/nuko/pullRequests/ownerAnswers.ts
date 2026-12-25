@@ -56,6 +56,8 @@ export interface OwnerMessagesOfJob {
   readonly isOtherJob: (job: string) => boolean;
   readonly isJobKnown: boolean;
   readonly isEveryChatRead: boolean;
+  readonly jobKey: string;
+  readonly remembered: ReadonlyArray<OwnerAnswer>;
   readonly orderedIn: ReadonlyArray<OwnerMessage>;
 }
 
@@ -87,10 +89,7 @@ export const decideByOwnerAnswers = (
   pullRequestUrls: ReadonlyArray<string>,
 ): OwnerDecision => {
   const answerTo = new Map(answers.map((answer) => [answer.messageId, answer]));
-  const known = new Set<string>(messages.map(({ id }) => id));
-  const unanswered = answers.every(({ messageId }) => known.has(messageId))
-    ? messages.filter(({ id }) => !answerTo.has(id))
-    : messages;
+  const unanswered = messages.filter(({ id }) => !answerTo.has(id));
   if (unanswered.length > 0)
     return {
       unanswered,
@@ -219,17 +218,41 @@ const showAfter = (text: string) => {
     : `${line.slice(0, AFTER_CHARS)}…${line.slice(-AFTER_CHARS)}`;
 };
 
+const forBot = ({
+  id,
+  sentAtMs,
+  tappedAtMs = sentAtMs,
+  chat,
+  isPrivate,
+  text,
+  after,
+}: OwnerMessage): ListedOwnerMessage => ({
+  messageId: id,
+  at: DateTime.formatIso(DateTime.makeUnsafe(tappedAtMs)),
+  ...(chat === undefined ? {} : { chat }),
+  ...(isPrivate
+    ? { private: true }
+    : { text, ...(after === undefined ? {} : { after: showAfter(after) }) }),
+});
+
 export const listForBot = (
   messages: ReadonlyArray<OwnerMessage>,
 ): ReadonlyArray<ListedOwnerMessage> => {
   let room = LISTED_CHARS;
-  const fitting = messages.filter(({ text }, index) => (room -= text.length) >= 0 || index === 0);
-  return fitting.map(({ id, sentAtMs, tappedAtMs = sentAtMs, chat, isPrivate, text, after }) => ({
-    messageId: id,
-    at: DateTime.formatIso(DateTime.makeUnsafe(tappedAtMs)),
-    ...(chat === undefined ? {} : { chat }),
-    ...(isPrivate
-      ? { private: true }
-      : { text, ...(after === undefined ? {} : { after: showAfter(after) }) }),
-  }));
+  return messages
+    .filter(({ text }, index) => (room -= text.length) >= 0 || index === 0)
+    .map(forBot);
 };
+
+const ANSWERED_CHARS = 300;
+
+export const listAnswers = (
+  messages: ReadonlyArray<OwnerMessage>,
+  answers: ReadonlyArray<OwnerAnswer>,
+): ReadonlyArray<ListedOwnerMessage & OwnerAnswer> =>
+  messages.flatMap((message) => {
+    const answer = answers.find(({ messageId }) => messageId === message.id);
+    const { text } = message;
+    const short = text.length > ANSWERED_CHARS ? `${text.slice(0, ANSWERED_CHARS)}…` : text;
+    return answer === undefined ? [] : [{ ...forBot({ ...message, text: short }), ...answer }];
+  });

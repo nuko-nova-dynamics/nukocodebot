@@ -403,6 +403,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       ...input,
       ...(isLinked ? { environmentId: box } : {}),
       ...(worker === undefined ? {} : { workerThreadId: worker }),
+      showAnswers: true,
       ...(ownerMeant === undefined ? {} : { ownerMeant }),
     }).pipe(
       withGh(openedAt(answers(path), openedAtMs)).provide,
@@ -428,7 +429,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
         isLinked,
         openedAtMs,
       );
-      const asked = (checked.ownerSaid ?? []).filter(
+      const asked = [...(checked.ownerSaid ?? []), ...(checked.recordedAnswers ?? [])].filter(
         ({ messageId }) => !listed.includes(messageId),
       );
       if (asked.length === 0)

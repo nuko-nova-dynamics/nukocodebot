@@ -98,21 +98,21 @@ it.effect(
           messageId,
           means: "nothing" as const,
         }));
-        const passed = yield* world.checkWith(checkout, answers);
-        assert.isTrue(passed.autoMerge);
-        assert.include(passed.next, `It rests on this: He wrote on Dec 23, 3:00 PM ET`);
-        assert.include(passed.next, ORDER);
-
         const oneShort = yield* world.checkWith(checkout, answers.slice(1));
         assert.isFalse(oneShort.autoMerge);
         assert.deepStrictEqual(
           oneShort.ownerSaid?.map(({ text }) => text),
           [ORDER],
         );
+        const passed = yield* world.checkWith(checkout, answers);
+        assert.isTrue(passed.autoMerge);
+        assert.include(passed.next, `It rests on this: He wrote on Dec 23, 3:00 PM ET`);
+        assert.include(passed.next, ORDER);
+
         const ofABot = { messageId: MessageId.make("message-3"), means: "nothing" as const };
         const strange = yield* world.checkWith(checkout, [...answers, ofABot]);
-        assert.isFalse(strange.autoMerge);
-        assert.lengthOf(strange.ownerSaid ?? [], 2);
+        assert.isTrue(strange.autoMerge);
+        assert.include(strange.reasons.join(" "), ofABot.messageId);
 
         yield* world.says("owner", harbor, "turn-4", "Please hold off on merging.", pm(5));
         const late = yield* world.checkWith(checkout, answers);
