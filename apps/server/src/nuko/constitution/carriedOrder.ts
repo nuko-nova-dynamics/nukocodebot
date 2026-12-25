@@ -54,8 +54,7 @@ const workersBehind = Effect.fnUntraced(function* (
     SELECT COALESCE(subject_key, worker_key) AS subject FROM nuko_bot_wakes
     WHERE bot_thread_id = ${botThreadId} AND batch_id = ${message.id.slice(WAKE.length)}
   `;
-  const workers = wakes.map(({ subject }) => (subject === null ? undefined : memberOf(subject)));
-  return workers.every((worker) => worker !== undefined) ? workers : [];
+  return wakes.map(({ subject }) => (subject === null ? undefined : memberOf(subject)));
 });
 
 export const workersBehindMessages = Effect.fn("NukoConstitution.workersBehindMessages")(function* (
@@ -93,7 +92,7 @@ export const orderBehindMessages = Effect.fn("NukoConstitution.orderBehindMessag
   for (const message of messages) {
     if (nukoIsOwnerMessage(message)) continue;
     const workers = yield* workersBehind(sql, botThreadId, message);
-    if (workers.length === 0) return undefined;
+    if (workers.length === 0 || !workers.every((worker) => worker !== undefined)) return undefined;
     for (const worker of workers) {
       const rows = yield* sql<{ readonly merge_grant_json: string | null }>`
         SELECT merge_grant_json FROM nuko_open_work
@@ -106,3 +105,27 @@ export const orderBehindMessages = Effect.fn("NukoConstitution.orderBehindMessag
   }
   return orderOfJobs(grants);
 });
+
+export const ownerOrderedWorkBehind = Effect.fn("NukoConstitution.ownerOrderedWorkBehind")(
+  function* (
+    sql: SqlClient.SqlClient,
+    botThreadId: ThreadId,
+    messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+    card: { readonly worker: string | null; readonly askedAt: string },
+  ) {
+    const workers =
+      card.worker === null
+        ? (yield* Effect.forEach(messages, (message) => workersBehind(sql, botThreadId, message)))
+            .flat()
+            .filter((worker) => worker !== undefined)
+        : [card.worker];
+    if (workers.length === 0) return false;
+    const ordered = yield* sql`
+      SELECT 1 FROM nuko_open_work
+      WHERE bot_thread_id = ${botThreadId} AND ${sql.in("thread_id", workers)}
+        AND COALESCE(job_by_owner, by_owner) = 1 AND origin_since <= ${card.askedAt}
+      LIMIT 1
+    `;
+    return ordered.length > 0;
+  },
+);

@@ -22,7 +22,6 @@ import * as ServerConfig from "../../config.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
-import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { readLegacyTypedAnswers } from "../botChat/legacyAnswerEvidence.ts";
 import { deliveredAnswerMessageIds } from "../botChat/store.ts";
@@ -285,23 +284,9 @@ export const pruneDreamRuns = (sql: SqlClient.SqlClient, taskId?: ScheduledTaskI
       `
   ).pipe(Effect.asVoid, Effect.ignore);
 
-/**
- * Never auto-continue an interrupted dream/tool-free worker or silent pre-compaction flush
- * across a restart, even after routine deletion.
- */
+/** Never auto-continue an interrupted dream/tool-free worker across a restart, even after routine deletion. */
 export const nukoSkipRestartContinuation = Effect.fn("Dream.skipRestartContinuation")(
-  function* (
-    threadId: ThreadId,
-    sourceMessage?: {
-      readonly id: string;
-      readonly text: string;
-      readonly createdBy: string;
-      readonly creationSource: string;
-    },
-  ) {
-    if (sourceMessage !== undefined && isServerPreCompactionFlushMessage(sourceMessage)) {
-      return true;
-    }
+  function* (threadId: ThreadId) {
     const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
     if (Option.isNone(sqlOpt)) return false;
     if (yield* isToolFreeThread(sqlOpt.value, threadId).pipe(Effect.orElseSucceed(() => false))) {
