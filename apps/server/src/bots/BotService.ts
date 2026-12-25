@@ -1096,6 +1096,7 @@ const make = Effect.gen(function* () {
   });
 
   const tellFailedAgain = Effect.fn("BotService.tellFailedAgain")(function* (now: number) {
+    yield* wakeBatch.forgetTold();
     for (const { botThreadId, batchId, heldRunId, tries } of yield* wakeBatch.toTellAgain(now))
       yield* Effect.gen(function* () {
         if (!(yield* wakeable(botThreadId))) return;

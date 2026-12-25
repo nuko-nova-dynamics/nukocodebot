@@ -397,6 +397,7 @@ const heldByAFailedTurn = (sql: SqlClient.SqlClient) => sql`(
 /**
  * Sent batches whose turn, with the runs that continue it, has not completed. `over`: nothing will
  * complete it. An update someone took out of the queue counts as known, unless the server did it.
+ * CROSS JOIN keeps the order: from the few open batches to their turns, never through all turns.
  */
 export const untoldBatches = (sql: SqlClient.SqlClient, wakes = sql`wake.text <> ''`) => sql`
   WITH RECURSIVE carrying(batch_id, run_id) AS (
@@ -411,9 +412,9 @@ export const untoldBatches = (sql: SqlClient.SqlClient, wakes = sql`wake.text <>
     UNION
     SELECT carrying.batch_id, later.run_id
     FROM carrying
-    JOIN orchestration_v2_projection_runs AS earlier
+    CROSS JOIN orchestration_v2_projection_runs AS earlier
       ON earlier.run_id = carrying.run_id AND earlier.status IN ${toldNothing(sql)}
-    JOIN orchestration_v2_projection_runs AS later
+    CROSS JOIN orchestration_v2_projection_runs AS later
       ON later.thread_id = earlier.thread_id AND later.ordinal > earlier.ordinal
       AND earlier.run_id = COALESCE(
         json_extract(later.payload_json, '$.restartContinuationOfRunId'),
@@ -439,7 +440,7 @@ export const untoldBatches = (sql: SqlClient.SqlClient, wakes = sql`wake.text <>
         AND stop.type = 'run_interrupt_request' AND stop.status <> 'cancelled'
     )) AS stopped
   FROM carrying
-  JOIN orchestration_v2_projection_runs AS run ON run.run_id = carrying.run_id
+  CROSS JOIN orchestration_v2_projection_runs AS run ON run.run_id = carrying.run_id
   GROUP BY carrying.batch_id
   HAVING max(run.status IN ('completed', 'rolled_back')) = 0
     AND max(
@@ -592,15 +593,23 @@ export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
       WHERE bot_thread_id = ${botThreadId} AND sent_at IS NULL AND batch_id IS NULL
         AND supersedable = 1 AND subject_key = ${workerKey(ended)}
     `;
+    return added.length > 0;
+  }),
+  forgetTold: Effect.fn("Nuko.forgetToldBotWakes")(function* () {
+    const isKept = sql`wake.told_in_run IS NOT NULL AND wake.text <> ''`;
+    const known = yield* sql<{ readonly wakeKey: string }>`
+      SELECT wake.wake_key AS wakeKey FROM nuko_bot_wakes AS wake
+      WHERE ${isKept}
+        AND wake.batch_id NOT IN (SELECT batch_id FROM (${untoldBatches(sql, isKept)}))
+    `;
+    if (known.length === 0) return;
     yield* sql`
       UPDATE nuko_bot_wakes SET text = '', notification_json = '{}'
-      WHERE bot_thread_id = ${botThreadId} AND told_in_run IS NOT NULL AND text <> ''
-        AND batch_id NOT IN (
-          SELECT batch_id
-          FROM (${untoldBatches(sql, sql`wake.told_in_run IS NOT NULL AND wake.text <> ''`)})
-        )
+      WHERE told_in_run IS NOT NULL AND ${sql.in(
+        "wake_key",
+        known.map(({ wakeKey }) => wakeKey),
+      )}
     `;
-    return added.length > 0;
   }),
   holdTold: (key: string, group: string) =>
     sql`

@@ -427,7 +427,7 @@ describe("an end that the worker's last message stood for", () => {
     );
   });
 
-  it.effect("leaves no text behind once later ends are told", () =>
+  it.effect("leaves no text behind once the turn that heard of it completed", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* ensureBotWakeBatch(sql);
@@ -450,9 +450,11 @@ describe("an end that the worker's last message stood for", () => {
       `.pipe(Effect.map((rows) => rows.map(({ text }) => text)));
       yield* told("first");
       yield* told("second");
+      yield* wakes.forgetTold();
       assert.deepStrictEqual(yield* kept, ["first ended", "second ended"]);
       yield* botRunEnds("bot-run-7", "completed");
       yield* told("third");
+      yield* wakes.forgetTold();
       assert.deepStrictEqual(yield* kept, []);
     }).pipe(provideSql),
   );
