@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -405,7 +406,7 @@ const botStarting = (told: ReadonlyArray<MilestoneEvent["type"]> = ["workflow.ru
     }).pipe(
       Effect.scoped,
       Effect.provide(layerEngine),
-      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+      Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))),
       provideBots(orchestration),
     );
   return { threadId: thread.id, sent: orchestration.sent, use };

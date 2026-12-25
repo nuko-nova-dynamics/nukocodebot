@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -358,7 +359,7 @@ it.effect(
       }
       // A Tailscale that never answers is not read as nothing to close, and the refusal says why.
       const hung = yield* close({ statusHangs: true }).pipe(Effect.flip, Effect.forkChild);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.include((yield* Fiber.join(hung)).message, "Tailscale did not answer");
       // Tailscale down, logged out, or not installed forwards nothing now.
       for (const stderr of [

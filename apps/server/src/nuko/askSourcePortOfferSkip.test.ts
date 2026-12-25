@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PeerLinkError } from "@t3tools/contracts/peerLink";
@@ -165,19 +166,19 @@ describe("askSourcePort offerSubjects 60 s skip", () => {
       assert.strictEqual(listCalls, 1);
       assert.strictEqual(offerCalls, 0);
 
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* port.offerSubjects!([offerV1]);
       assert.strictEqual(listCalls, 2);
       assert.strictEqual(offerCalls, 0);
 
       peerReachable = true;
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* port.offerSubjects!([offerV1]);
       assert.strictEqual(listCalls, 3);
       assert.strictEqual(offerCalls, 1);
 
       const offerV2 = makeSubjectOffer(botId, { question: "Ship v2?" });
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* port.offerSubjects!([offerV2]);
       assert.strictEqual(listCalls, 4);
       assert.strictEqual(offerCalls, 2);
@@ -236,31 +237,31 @@ describe("askSourcePort offerSubjects 60 s skip", () => {
         assert.strictEqual(offerCalls, 1);
 
         for (let step = 0; step < 11; step += 1) {
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
           yield* port.offerSubjects!([offer]);
         }
         assert.strictEqual(listCalls, 1);
         assert.strictEqual(offerCalls, 1);
 
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* port.offerSubjects!([offer]);
         assert.strictEqual(listCalls, 2);
         assert.strictEqual(offerCalls, 1);
 
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         currentGen = "gen-2";
         yield* port.offerSubjects!([offer]);
         assert.strictEqual(listCalls, 3);
         assert.strictEqual(offerCalls, 2);
 
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         peerStatus = "unreachable";
         noteNukoPeerReset(peerA);
         yield* port.offerSubjects!([offer]);
         assert.strictEqual(listCalls, 4);
         assert.strictEqual(offerCalls, 2);
 
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         peerStatus = "reachable";
         yield* port.offerSubjects!([offer]);
         assert.strictEqual(listCalls, 5);
@@ -370,7 +371,7 @@ describe("askSourcePort offerSubjects 60 s skip", () => {
           assert.strictEqual(offerCalls, 1);
           assert.strictEqual(listCalls, 1);
 
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
           failNextCallWith404 = true;
           yield* client.call({
             environmentId: peerA,
@@ -382,7 +383,7 @@ describe("askSourcePort offerSubjects 60 s skip", () => {
           assert.strictEqual(sessionCount, 2);
 
           const restartedAt = yield* Clock.currentTimeMillis;
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
           yield* port.offerSubjects!([offer]);
           const reofferedAt = yield* Clock.currentTimeMillis;
 

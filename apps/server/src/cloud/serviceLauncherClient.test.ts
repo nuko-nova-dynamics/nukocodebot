@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -216,16 +217,16 @@ it.effect("tells the launcher a trial is still migrating, and only then", () =>
       Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, host),
       Effect.provideService(HostProcess.Environment, host.env),
     );
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     expect(host.sent).toEqual([]);
     yield* Ref.set(progress.current, { current: 1, total: 2, long: true });
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     expect(host.sent).toEqual([
       { type: "migrating", updateId: "update-id" },
       { type: "migrating", updateId: "update-id" },
     ]);
     yield* Ref.set(progress.current, null);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     expect(host.sent).toHaveLength(2);
   }).pipe(Effect.provide(DatabaseMigrationProgress.layer)),
 );

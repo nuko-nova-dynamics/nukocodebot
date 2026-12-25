@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
   AuthSessionId,
@@ -182,7 +183,7 @@ describe("Nuko push outbox and prune schedulers", () => {
       expect(flushRuns).toBe(1);
       expect(pruneRuns).toBe(1);
 
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* settle;
       expect(flushRuns).toBe(1);
       expect(pruneRuns).toBe(1);
@@ -246,18 +247,18 @@ describe("Nuko push outbox and prune schedulers", () => {
         expect(attempts).toBe(1);
         expect(sent).toHaveLength(0);
 
-        yield* TestClock.adjust("2999 millis");
+        yield* SlowClock.adjust("2999 millis");
         yield* settle;
         expect(attempts).toBe(1);
 
-        yield* TestClock.adjust("1 millis");
+        yield* SlowClock.adjust("1 millis");
         yield* settle;
         expect(attempts).toBe(2);
         expect(sent).toHaveLength(1);
         expect(sent[0]?.at).toBe(baseMs + 3_000);
 
         const flushesAfterDelivery = flushRuns;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* settle;
         expect(flushRuns).toBe(flushesAfterDelivery);
 
@@ -275,7 +276,7 @@ describe("Nuko push outbox and prune schedulers", () => {
         expect(sent[1]?.at).toBe(laterMs);
 
         const flushesAfterLive = flushRuns;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* settle;
         expect(flushRuns).toBe(flushesAfterLive);
       }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
@@ -330,18 +331,18 @@ describe("Nuko push outbox and prune schedulers", () => {
       yield* settle;
       expect(sent).toHaveLength(0);
 
-      yield* TestClock.adjust("100 millis");
+      yield* SlowClock.adjust("100 millis");
       yield* sql`
         UPDATE nuko_user_delivery_outbox
         SET thread_delivered_at = ${nowIso}
         WHERE delivery_id = ${`question:${botThreadId}:q-race`}
       `;
-      yield* TestClock.adjust("200 millis");
+      yield* SlowClock.adjust("200 millis");
       yield* settle;
       expect(sent).toHaveLength(1);
 
       const flushesAfter = flushRuns;
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* settle;
       expect(flushRuns).toBe(flushesAfter);
     }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
@@ -395,27 +396,27 @@ describe("Nuko push outbox and prune schedulers", () => {
         yield* settle;
         expect(pruneRuns).toBe(1);
 
-        yield* TestClock.adjust("1 hour");
-        yield* TestClock.adjust("59 minutes");
+        yield* SlowClock.adjust("1 hour");
+        yield* SlowClock.adjust("59 minutes");
         yield* settle;
         expect(pruneRuns).toBe(1);
         expect((yield* store.statuses("com.nukonova.nuko", "production")).has(sessionId)).toBe(
           true,
         );
 
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* settle;
         expect(pruneRuns).toBe(2);
         expect((yield* store.statuses("com.nukonova.nuko", "production")).has(sessionId)).toBe(
           false,
         );
 
-        yield* TestClock.adjust("21 hours");
-        yield* TestClock.adjust("58 minutes");
+        yield* SlowClock.adjust("21 hours");
+        yield* SlowClock.adjust("58 minutes");
         yield* settle;
         expect(pruneRuns).toBe(2);
 
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* settle;
         expect(pruneRuns).toBe(3);
         const expiredRows = yield* sql<{
@@ -430,13 +431,13 @@ describe("Nuko push outbox and prune schedulers", () => {
         expect(expiredRows[0]?.pushDeliveredAt).not.toBeNull();
         expect(expiredRows[0]?.lastError).toBe("expired");
 
-        yield* TestClock.adjust("6 days");
-        yield* TestClock.adjust("23 hours");
-        yield* TestClock.adjust("58 minutes");
+        yield* SlowClock.adjust("6 days");
+        yield* SlowClock.adjust("23 hours");
+        yield* SlowClock.adjust("58 minutes");
         yield* settle;
         expect(pruneRuns).toBe(3);
 
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* settle;
         expect(pruneRuns).toBe(4);
         const remaining = yield* sql`
@@ -444,7 +445,7 @@ describe("Nuko push outbox and prune schedulers", () => {
         `;
         expect(remaining).toHaveLength(0);
 
-        yield* TestClock.adjust("24 hours");
+        yield* SlowClock.adjust("24 hours");
         yield* settle;
         expect(pruneRuns).toBe(4);
       }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
@@ -483,7 +484,7 @@ describe("Nuko push outbox and prune schedulers", () => {
           yield* NukoPush;
           const sql = yield* SqlClient.SqlClient;
           yield* settle;
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           yield* settle;
 
           const stagedMs = yield* Clock.currentTimeMillis;
@@ -515,8 +516,8 @@ describe("Nuko push outbox and prune schedulers", () => {
             WHERE delivery_id = ${deliveryId}
           `;
 
-          yield* TestClock.adjust("23 hours");
-          yield* TestClock.adjust("59 minutes");
+          yield* SlowClock.adjust("23 hours");
+          yield* SlowClock.adjust("59 minutes");
           yield* settle;
           const beforeExpiry = yield* sql<{ readonly pushDeliveredAt: string | null }>`
             SELECT push_delivered_at AS "pushDeliveredAt"
@@ -525,7 +526,7 @@ describe("Nuko push outbox and prune schedulers", () => {
           `;
           expect(beforeExpiry[0]?.pushDeliveredAt).toBeNull();
 
-          yield* TestClock.adjust("2 minutes");
+          yield* SlowClock.adjust("2 minutes");
           yield* settle;
           const afterExpiry = yield* sql<{ readonly pushDeliveredAt: string | null }>`
             SELECT push_delivered_at AS "pushDeliveredAt"
@@ -570,7 +571,7 @@ describe("Nuko push outbox and prune schedulers", () => {
         yield* settle;
         expect(pruneRuns).toBe(1);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         const confirmedIso = DateTime.formatIso(
           DateTime.makeUnsafe(yield* Clock.currentTimeMillis),
         );
@@ -580,7 +581,7 @@ describe("Nuko push outbox and prune schedulers", () => {
           WHERE delivery_id = ${deliveryId}
         `;
 
-        yield* TestClock.adjust("31 seconds");
+        yield* SlowClock.adjust("31 seconds");
         yield* settle;
         expect(pruneRuns).toBe(2);
         const rows = yield* sql<{
@@ -594,7 +595,7 @@ describe("Nuko push outbox and prune schedulers", () => {
         expect(rows[0]?.pushDeliveredAt).not.toBeNull();
         expect(rows[0]?.lastError).toBe("expired");
 
-        yield* TestClock.adjust("24 hours");
+        yield* SlowClock.adjust("24 hours");
         yield* settle;
         expect(pruneRuns).toBe(2);
       }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
@@ -637,7 +638,7 @@ describe("Nuko push outbox and prune schedulers", () => {
       yield* settle;
       expect(pruneRuns).toBe(1);
 
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* settle;
       expect(pruneRuns).toBe(1);
 
@@ -652,7 +653,7 @@ describe("Nuko push outbox and prune schedulers", () => {
       expect(pruneRuns).toBe(2);
       expect((yield* store.statuses("com.nukonova.nuko", "production")).has(sessionId)).toBe(false);
 
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* settle;
       expect(pruneRuns).toBe(2);
     }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
@@ -704,7 +705,7 @@ describe("Nuko push outbox and prune schedulers", () => {
         expect(flushRuns).toBe(1);
         expect(sent).toHaveLength(0);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         const droppedMs = yield* Clock.currentTimeMillis;
         const droppedIso = DateTime.formatIso(DateTime.makeUnsafe(droppedMs));
         yield* insertOutboxRow(sql, {
@@ -714,12 +715,12 @@ describe("Nuko push outbox and prune schedulers", () => {
           threadDeliveredAt: droppedIso,
         });
 
-        yield* TestClock.adjust("1 minute");
-        yield* TestClock.adjust("29 seconds");
+        yield* SlowClock.adjust("1 minute");
+        yield* SlowClock.adjust("29 seconds");
         yield* settle;
         expect(sent).toHaveLength(0);
 
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* settle;
         expect(sent).toHaveLength(1);
         expect(sent[0]?.at).toBe(baseMs + 2 * 60_000);
@@ -793,7 +794,7 @@ describe("Nuko push outbox and prune schedulers", () => {
         yield* settle;
         expect(pruneRuns).toBe(1);
 
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         const revokedIso = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
         yield* sql`
           UPDATE auth_sessions
@@ -801,14 +802,14 @@ describe("Nuko push outbox and prune schedulers", () => {
           WHERE session_id = ${sessionId}
         `;
 
-        yield* TestClock.adjust("24 minutes");
+        yield* SlowClock.adjust("24 minutes");
         yield* settle;
         expect(pruneRuns).toBe(1);
         expect((yield* store.statuses("com.nukonova.nuko", "production")).has(sessionId)).toBe(
           true,
         );
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* settle;
         expect(pruneRuns).toBe(2);
         expect((yield* store.statuses("com.nukonova.nuko", "production")).has(sessionId)).toBe(

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -84,7 +85,7 @@ it.effect("tells the chief once a day for one cause, and at once for another", (
       assert.lengthOf(yield* wakes, 1);
       yield* tellPagingBroken(sql, "Sidetone answered HTTP 404");
       assert.lengthOf(yield* wakes, 2);
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       yield* checkPaging();
       assert.lengthOf(yield* wakes, 3);
     }),

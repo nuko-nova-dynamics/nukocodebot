@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -1812,7 +1813,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             Effect.timeoutOption(Duration.seconds(299)),
             Effect.forkChild,
           );
-          yield* TestClock.adjust(Duration.seconds(299));
+          yield* SlowClock.adjust(Duration.seconds(299));
           const result = yield* Fiber.join(beforeClientTimeout);
           assert.isTrue(
             Option.isSome(result),
@@ -1942,9 +1943,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             Effect.forkChild,
           );
         yield* Deferred.await(subscribed);
-        yield* TestClock.adjust(Duration.millis(scenario.budgetMs - 1));
+        yield* SlowClock.adjust(Duration.millis(scenario.budgetMs - 1));
         assert.isFalse(yield* Deferred.isDone(returned));
-        yield* TestClock.adjust(Duration.millis(1));
+        yield* SlowClock.adjust(Duration.millis(1));
         const result = yield* Fiber.join(waiting);
         assert.include(result, { taskId, childThreadId, status: "running", waitTimedOut: true });
         assert.include((yield* Ref.get(dispatched)).at(-1), {
@@ -2054,10 +2055,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             Effect.forkChild,
           );
         yield* Deferred.await(pending);
-        yield* TestClock.adjust(Duration.millis(600_000 - 1));
+        yield* SlowClock.adjust(Duration.millis(600_000 - 1));
         assert.isFalse(yield* Deferred.isDone(returned));
         assert.deepEqual(yield* Ref.get(statuses), ["pending"]);
-        yield* TestClock.adjust(Duration.millis(1));
+        yield* SlowClock.adjust(Duration.millis(1));
         assert.include(yield* Fiber.join(waiting), { status: "timed_out" });
         assert.deepEqual(yield* Ref.get(statuses), ["pending", "cancelled"]);
       }).pipe(
@@ -2103,7 +2104,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             })
             .pipe(Effect.forkChild);
           const card = yield* Queue.take(pending);
-          yield* TestClock.adjust(Duration.seconds(1));
+          yield* SlowClock.adjust(Duration.seconds(1));
           assert.include(yield* Fiber.join(call), { status: "timed_out" });
           return card;
         });

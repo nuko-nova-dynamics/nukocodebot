@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
@@ -360,7 +361,7 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
 
       // Its wake is redone once the claim has gone unanswered for a while.
       assert.deepStrictEqual(yield* store.waitsToWake, []);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const again = yield* store.waitsToWake;
       assert.deepStrictEqual(
         again.map((wait) => [wait.run_id, wait.woke_json]),
@@ -378,7 +379,7 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
         sender,
       });
       assert.equal(yield* store.mailDeliver("long", "r3", "go", woke), "delivered");
-      yield* TestClock.adjust("10 days");
+      yield* SlowClock.adjust("10 days");
       yield* store.mailExpire;
       assert.isTrue(yield* store.signalSeen("long"));
     }),
@@ -425,7 +426,7 @@ it.effect.each([999, 1000])("buffered mail with a 1s TTL claimed after %i ms", (
       });
       const selected = yield* store.mailNext([address]);
       assert.equal(selected?.signalId, "first");
-      yield* TestClock.adjust(elapsed);
+      yield* SlowClock.adjust(elapsed);
       const live = elapsed < 1000;
       assert.deepStrictEqual(
         {
@@ -568,7 +569,7 @@ const started = (
   parent?: WorkflowStore.RunParent,
 ) =>
   Effect.andThen(
-    TestClock.adjust("1 second"),
+    SlowClock.adjust("1 second"),
     store.runStarted({
       runId,
       workflow,
@@ -920,7 +921,7 @@ it.effect("a run waiting on you is listed however many runs started after it", (
       yield* start("paused");
       yield* store.runPaused("paused", "gave up", true);
       for (let index = 0; index < 500; index++) {
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* start(`new-${index}`);
         yield* store.runEnded(`new-${index}`, "completed", null, null);
       }

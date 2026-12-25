@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -1272,7 +1273,7 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
     const refused = yield* call("t3_attachment_discard", { attachmentId }, otherThread);
     expect(declaredFailure(refused)).toMatchObject({ code: "invalid_request" });
 
-    yield* TestClock.adjust(24 * 60 * 60 * 1000 + 5 * 60_000);
+    yield* SlowClock.adjust(24 * 60 * 60 * 1000 + 5 * 60_000);
     yield* call(
       "t3_attachment_prepare_upload",
       { upload: { name: "later.png", mimeType: "image/png", sizeBytes: 4 } },

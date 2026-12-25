@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EventId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -103,7 +104,7 @@ const commandEnded = (threadId: ThreadId, status: "completed" | "interrupted") =
   });
 
 const timedLookAtKeptEnds = Effect.gen(function* () {
-  yield* TestClock.adjust("31 seconds");
+  yield* SlowClock.adjust("31 seconds");
   const bots = yield* BotService.BotService;
   yield* bots.recoverWorkerEnds((end) => bots.handleMilestone(end, true), "stale");
 });
@@ -264,20 +265,20 @@ it.effect("a watcher reads on once the run it started has told its result", () =
       botThreadId: botId,
       source: { type: "behest" },
     });
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* pollAndLaunch(world);
     const worker = world.launched.at(-1)!.threadId!;
     leaveCommand(world, worker);
     yield* publishEnd(worker, yield* endTurn(world, worker, RESULT));
     for (let minute = 0; minute < 3; minute += 1) {
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
     }
     assert.lengthOf(reads, 2, "the run is still open");
 
     world.threads.get(worker)!.pendingBackgroundTasks = [];
     yield* listChanged(worker);
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* watchers.pollDue();
     assert.lengthOf(reads, 3);
   }).pipe(Effect.provide(watching.pipe(Layer.provideMerge(machine))));

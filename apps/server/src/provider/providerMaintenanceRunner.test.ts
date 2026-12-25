@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { describe, it, assert } from "@effect/vitest";
@@ -392,7 +393,7 @@ describe("providerMaintenanceRunner", () => {
       yield* settings.updateSettings({ autoUpdateProviders: true });
       // Seeing the release starts its one-day wait.
       yield* sweep;
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       yield* sql`INSERT INTO orchestration_v2_projection_runs
         (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
         VALUES ('run-1', 'thread-1', 1, 'codex', 'waiting', '2026-12-01', '{}')`;
@@ -411,7 +412,7 @@ describe("providerMaintenanceRunner", () => {
       assert.deepStrictEqual(installed, ["native-agent"]);
       assert.strictEqual((yield* registry.getProviders)[1]?.updateState?.status, "failed");
 
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       // Work starts elsewhere once the retry has taken its lock, after this server's work drains
       // (the fourth read): the retry is not spent.
       yield* Ref.set(eligibilityReads, 0);
@@ -422,7 +423,7 @@ describe("providerMaintenanceRunner", () => {
       yield* Ref.set(busyFromRead, Number.POSITIVE_INFINITY);
       yield* sweep;
       assert.deepStrictEqual(installed, ["native-agent", "native-agent"]);
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       yield* sweep;
       assert.deepStrictEqual(installed, ["native-agent", "native-agent"]);
 
@@ -445,15 +446,15 @@ describe("providerMaintenanceRunner", () => {
         );
       yield* advise("1.1.0");
       yield* sweep;
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       yield* sweep;
       assert.strictEqual(installed.length, 3);
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       yield* sweep;
       assert.strictEqual(installed.length, 4);
       // The older release coming back as the latest starts its day again.
       yield* advise("1.0.0");
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       yield* sweep;
       assert.strictEqual(installed.length, 4);
 
@@ -514,7 +515,7 @@ describe("providerMaintenanceRunner", () => {
       );
       yield* firstSweepAfterStart;
       assert.deepStrictEqual(installed, []);
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       yield* firstSweepAfterStart;
       assert.deepStrictEqual(installed, ["native-agent"]);
     }).pipe(
@@ -917,7 +918,7 @@ describe("providerMaintenanceRunner", () => {
 
       const update = yield* updater.updateProvider(NATIVE_CLI_DRIVER).pipe(Effect.forkScoped);
       yield* Deferred.await(started);
-      yield* TestClock.adjust(runFor);
+      yield* SlowClock.adjust(runFor);
       const result = yield* Fiber.join(update);
 
       assert.strictEqual(result.providers[0]?.updateState?.status, status);
@@ -1028,7 +1029,7 @@ describe("providerMaintenanceRunner", () => {
           Effect.sync(() => log.push("other driver ran")),
         )
         .pipe(Effect.forkScoped);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* Fiber.join(update);
       yield* Fiber.join(shared);
       yield* Fiber.join(other);
@@ -1679,7 +1680,7 @@ it.effect("fails a manual update and drops an auto-update when provider work sta
           .pipe(Effect.forkScoped);
         yield* Deferred.await(waitingForDrain);
         yield* Effect.yieldNow;
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         return yield* Fiber.join(fiber);
       });
 

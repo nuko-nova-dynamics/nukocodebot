@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -55,13 +56,13 @@ describe("Claude Code model routes", () => {
         const fallback = yield* stuck
           .route(BUNDLED_CLAUDE_MODEL_CATALOG, "/project")
           .pipe(Effect.forkChild({ startImmediately: true }));
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         assert.strictEqual(yield* Fiber.join(fallback), BUNDLED_CLAUDE_MODEL_CATALOG);
         // Later turns, steers and effort changes do not wait for the stuck probe again.
         const later = yield* stuck
           .route(BUNDLED_CLAUDE_MODEL_CATALOG, "/project")
           .pipe(Effect.timeoutOption("1 second"), Effect.forkChild({ startImmediately: true }));
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         assert.deepStrictEqual(yield* Fiber.join(later), Option.some(BUNDLED_CLAUDE_MODEL_CATALOG));
       }),
   );

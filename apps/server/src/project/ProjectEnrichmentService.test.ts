@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import * as Deferred from "effect/Deferred";
@@ -179,7 +180,7 @@ it.effect("keeps the last repository identity when Git times out on a later look
       yield* service.request("/widgets");
       assert.isTrue((yield* PubSub.take(changes)).repositoryIdentityResolved);
 
-      yield* TestClock.adjust(Duration.seconds(61));
+      yield* SlowClock.adjust(Duration.seconds(61));
       yield* service.request("/widgets");
       const timedOut = yield* PubSub.take(changes);
       assert.isFalse(timedOut.repositoryIdentityResolved);
@@ -224,7 +225,7 @@ it.effect(
           "example.test/v1/widgets",
         );
 
-        yield* TestClock.adjust(Duration.seconds(61));
+        yield* SlowClock.adjust(Duration.seconds(61));
 
         const expired = yield* service.getAvailable("/widgets");
         assert.equal(

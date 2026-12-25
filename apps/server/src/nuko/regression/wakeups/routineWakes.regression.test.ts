@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 /**
  * Protected regression tests: a routine that cannot start wakes its Bot.
  */
@@ -49,7 +50,7 @@ it.effect(
       );
       const fail = (cause: string) =>
         Effect.gen(function* () {
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           world.failLaunches({ cause });
           yield* Effect.exit(scheduled.runNow({ id: heartbeat.task.id }));
         });
@@ -75,7 +76,7 @@ it.effect(
       assert.deepStrictEqual(yield* wakeStates, ["none", "sent", "none", "sent"]);
 
       // A run dropped at a restart ends the row, so the same error twice more wakes the Bot again.
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* insertOccurrence(sql, {
         occurrenceId: "occurrence:restart",
         taskId: heartbeat.task.id,
@@ -226,7 +227,7 @@ it.effect.each([
         { botThreadId: botId, kind: "heartbeat" },
         { kind: "user" },
       );
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* scheduled.runNow({ id: heartbeat.task.id });
       const nextPrompt = world.launched.at(-1)!.initialMessage!.text;
       const nextResultLine = nextPrompt

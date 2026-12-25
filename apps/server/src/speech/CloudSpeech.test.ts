@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -379,10 +380,10 @@ it.effect("keeps the status-specific reason when the provider's error body stall
       .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.flip, Effect.forkChild);
     // Headers arrive just before the transcription deadline, then the body stalls.
     yield* Effect.promise(() => sending);
-    yield* TestClock.adjust("119 seconds");
+    yield* SlowClock.adjust("119 seconds");
     answer();
     yield* Effect.promise(() => reading);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     const error = yield* Fiber.join(fiber);
     expect(error).toMatchObject({ _tag: "CloudSpeechError", reason: "rate-limit" });
     expect(error.cause).toBeDefined();

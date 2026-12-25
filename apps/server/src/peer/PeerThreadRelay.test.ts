@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -313,7 +314,7 @@ it.effect("tells a client why a linked environment's thread cannot be read", () 
       expect(yield* reasonOf()).toEqual({ reason: "rejected", label: "Box" });
 
       yield* Ref.set(b.bearers, []);
-      yield* TestClock.adjust(Duration.days(31));
+      yield* SlowClock.adjust(Duration.days(31));
       expect(yield* reasonOf()).toEqual({ reason: "expired", label: "Box" });
       expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),

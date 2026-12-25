@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -1093,7 +1094,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       const [first, second] = [ThreadId.make("html-fork-first"), ThreadId.make("html-fork-second")];
       yield* fork(forkThreadId, forkPage.runId, first);
       // Project deletion goes newest first, so it reaches `second` before `first`.
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* fork(forkThreadId, forkPage.runId, second);
       const firstRun = yield* writeHtmlRenderRun({ threadId: first, key: "first", ordinal: 1 });
       const later = yield* writeHtmlRenderRun({
@@ -1315,7 +1316,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* rollback(rollbackCommandId);
       for (let attempt = 0; attempt < 5; attempt++) {
         yield* worker.drain();
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
       }
 
       const [rollbackEffect] = yield* outbox.listByCommandId(rollbackCommandId);
@@ -1872,7 +1873,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* endRun(idleRun);
       // nuko: before the clock moves, since the busy lock is free only a minute later.
       yield* Fiber.join(queuedRunStarted);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* Fiber.join(busyLock);
 
       assert.deepEqual(order, ["idle thread's queued run started", "busy thread's lock released"]);
@@ -2260,7 +2261,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* idle.ask;
       // The wake reads the workspace from disk; behind the busy lock it would never arrive here.
       yield* Fiber.join(idleWoken);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* Fiber.join(busyLock);
 
       assert.deepEqual(order, ["idle coordinator woken", "busy coordinator's lock released"]);
@@ -3806,7 +3807,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         shell.threads.find((thread) => thread.id === threadId)!;
       const untaggedShell = shellOf(yield* orchestrator.getShellSnapshot());
       assert.deepEqual(untaggedShell.activeOrderAt, yield* DateTime.now);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       for (const [step, tag, tagged, expected] of [
         ["add", "demo", true, ["demo"]],
         ["retry", "demo", true, ["demo"]],
@@ -5090,7 +5091,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const restart = Effect.gen(function* () {
         yield* recovery.prepareForShutdown;
         yield* recovery.reconcile("shutdown");
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* recovery.recover;
       });
       const claim = outbox.claimNext({ workerId: "restart-worker", lane: "turns" });
@@ -5171,17 +5172,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       if (scenario === "crash-after-restart") {
         yield* recovery.prepareForShutdown;
         yield* recovery.reconcile("shutdown");
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* recovery.recover;
         const claimed = Option.getOrThrow(
           yield* outbox.claimNext({ workerId: "worker", lane: "turns" }),
         );
         assert.equal(claimed.threadId, threadId);
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
       } else if (scenario !== "crash") {
         yield* recovery.prepareForShutdown;
         yield* recovery.reconcile("shutdown");
-        if (scenario === "stale-quit") yield* TestClock.adjust("6 minutes");
+        if (scenario === "stale-quit") yield* SlowClock.adjust("6 minutes");
       }
       if (scenario === "disabled") {
         yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
@@ -5307,7 +5308,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* recovery.reconcile(trigger);
         yield* expectResent;
         // The server stops again before the worker sent the prompt.
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* recovery.reconcile("startup");
         yield* orchestrator.recoverDelegatedTasks;
         yield* expectResent;
@@ -5680,7 +5681,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
         });
         assert.equal(turn.threadId, threadId);
         yield* Deferred.await(reading);
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* Deferred.await(gaveUp);
       }).pipe(
         Effect.provide(
@@ -6602,7 +6603,7 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("PR link events", (it
       );
       yield* link("restore-pr-stack", "stack");
       const stacked = yield* linkOf;
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* orchestrator.dispatch({
         type: "thread.pull-request.unlink",
         commandId: CommandId.make("restore-pr-unlink"),
@@ -6981,7 +6982,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           Date.parse(resetAt),
         );
       }
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const resume = limitRecoveryCommand(
         armedShell,
         true,
@@ -7165,7 +7166,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           );
       const advanceTo = (atMs: number) =>
         Effect.gen(function* () {
-          yield* TestClock.adjust(`${atMs - DateTime.toEpochMillis(yield* DateTime.now)} millis`);
+          yield* SlowClock.adjust(`${atMs - DateTime.toEpochMillis(yield* DateTime.now)} millis`);
         });
       // Nothing continues `runId` one tick before `atMs`; a sweep at `atMs` does.
       const continuesAt = (runId: RunId, atMs: number) =>
@@ -7196,7 +7197,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
 
       // Three refusals in a row retry after 2, 5 and 15 minutes; the fourth gives up.
       for (const minutes of [2, 5, 15, null]) {
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         // Codex reports no reset; a probe can report the window that just expired.
         yield* failRun(refused, row.reset === "none" ? null : resetAt);
         let retryAt = DateTime.toEpochMillis(yield* DateTime.now) + (minutes ?? 0) * 60_000;
@@ -7227,7 +7228,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.runId,
             refused.id,
           );
-          yield* TestClock.adjust("20 minutes");
+          yield* SlowClock.adjust("20 minutes");
           assert.isUndefined(yield* candidate(true), "a gave-up thread stays a candidate");
           assert.isUndefined(yield* candidate(false), "a gave-up thread stays a candidate");
           yield* sweep();

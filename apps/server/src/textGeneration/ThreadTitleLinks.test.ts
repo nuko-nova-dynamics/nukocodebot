@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -93,7 +94,7 @@ it.effect("keeps lookup and driver failures out of generation and skips unlinked
       cwd: "/tmp",
       message: "https://slow.test/change/1",
     }).pipe(Effect.forkChild);
-    yield* TestClock.adjust("3 seconds");
+    yield* SlowClock.adjust("3 seconds");
     expect(yield* Fiber.join(slow)).toBeUndefined();
     expect(
       yield* resolveThreadTitleLinks({ cwd: "/tmp", message: "https://forge.test/change/1" }),

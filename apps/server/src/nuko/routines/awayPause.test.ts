@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, RunId, type ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { ROUTINE_AWAY_THRESHOLD_MS } from "@t3tools/contracts/nuko/routines";
@@ -133,12 +134,12 @@ describe("Routine away-pause", () => {
           assert.isFalse(optedOut.pauseWhenAway);
 
           // Before 24h elapses, nothing pauses.
-          yield* TestClock.adjust(Duration.hours(12));
+          yield* SlowClock.adjust(Duration.hours(12));
           const early = yield* routines.checkAwayPause();
           assert.strictEqual(early.pausedCount, 0);
 
           // After 24h+ without user activity, only the recurring digest pauses.
-          yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS));
+          yield* SlowClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS));
           const away = yield* routines.checkAwayPause();
           assert.strictEqual(away.pausedCount, 1);
 
@@ -154,7 +155,7 @@ describe("Routine away-pause", () => {
           assert.isTrue((yield* routineOf(optedOut.task.id)).task.enabled);
 
           // User returns -> arms welcome-back question.
-          yield* TestClock.adjust(Duration.minutes(5));
+          yield* SlowClock.adjust(Duration.minutes(5));
           yield* routines.recordUserActivity(DateTime.formatIso(yield* DateTime.now));
 
           const listOnReturn = yield* routines.list();
@@ -174,9 +175,9 @@ describe("Routine away-pause", () => {
           assert.isFalse(listAfterResume.awayPause?.welcomeBackPending);
 
           // Away again, then user chooses "Keep them paused".
-          yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
+          yield* SlowClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
           assert.strictEqual((yield* routines.checkAwayPause()).pausedCount, 1);
-          yield* TestClock.adjust(Duration.minutes(1));
+          yield* SlowClock.adjust(Duration.minutes(1));
           yield* routines.recordUserActivity();
           assert.isTrue((yield* routines.list()).awayPause?.welcomeBackPending);
 
@@ -189,7 +190,7 @@ describe("Routine away-pause", () => {
 
           // Re-enabling manually via scheduled task toggle clears pausedWhileAway too.
           yield* scheduled.setEnabled({ id: digest.task.id, enabled: true });
-          yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
+          yield* SlowClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
           assert.strictEqual((yield* routines.checkAwayPause()).pausedCount, 1);
           yield* scheduled.setEnabled({ id: digest.task.id, enabled: true });
           assert.isFalse((yield* routineOf(digest.task.id)).pausedWhileAway);
@@ -258,7 +259,7 @@ describe("Routine away-pause", () => {
             { kind: "user" },
           );
 
-          yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
+          yield* SlowClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
           const away = yield* routines.checkAwayPause();
           assert.strictEqual(away.pausedCount, 2);
 
@@ -282,7 +283,7 @@ describe("Routine away-pause", () => {
             { kind: "bot" },
           );
           assert.isNotNull(proposed.pendingChange);
-          yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
+          yield* SlowClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
           assert.strictEqual((yield* routines.checkAwayPause()).pausedCount, 1);
           yield* routines.recordUserActivity();
           yield* routines.resolveAwayPause({ action: "keep_paused" });
@@ -330,7 +331,7 @@ describe("Routine away-pause", () => {
             },
             { kind: "user" },
           );
-          yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
+          yield* SlowClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
           assert.strictEqual((yield* routines.checkAwayPause()).pausedCount, 2);
           world.bot.archivedAt = DateTime.formatIso(yield* DateTime.now);
           yield* routines.resolveAwayPause({ action: "resume" });
@@ -476,7 +477,7 @@ describe("Routine away-pause", () => {
         assert.isTrue(webhookDefault.pauseWhenAwayIsDefault);
 
         // 5. After 24h away, t3_bot_routine_list reflects pausedWhileAway accurately.
-        yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
+        yield* SlowClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
         assert.strictEqual((yield* routines.checkAwayPause()).pausedCount, 1);
 
         const listed = yield* list();

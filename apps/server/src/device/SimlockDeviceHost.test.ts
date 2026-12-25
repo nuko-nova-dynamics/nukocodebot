@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -469,14 +470,14 @@ describe("Simlock device host", () => {
       const [iphone] = (yield* ready.devices.list).devices;
       const leaseId = yield* ready.devices.boot(iphone!);
 
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       expect(pool.requests).toContain(`POST /v1/leases/${leaseId}/renew`);
       expect((yield* ready.devices.list).devices.some((device) => device.id === leaseId)).toBe(
         true,
       );
 
       pool.endLeases();
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       expect((yield* ready.devices.list).devices.some((device) => device.id === leaseId)).toBe(
         false,
       );
@@ -500,10 +501,10 @@ describe("Simlock device host", () => {
       const [iphone] = (yield* ready.devices.list).devices;
       yield* ready.devices.boot(iphone!);
 
-      yield* TestClock.adjust("299 seconds");
+      yield* SlowClock.adjust("299 seconds");
       expect(pool.ran("close")).toHaveLength(0);
       expect(yield* Deferred.isDone(ended)).toBe(false);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       expect(pool.ran("close")).toHaveLength(1);
       yield* Deferred.await(ended);
     }).pipe(Effect.scoped, Effect.provide(layer)),

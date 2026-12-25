@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -33,7 +34,7 @@ it.effect("retries a waking box's 502 and 503, honoring Retry-After, until it an
     managedBoxes.set("box", "https://box.example");
     const { client, seen } = answering([503, 502, 200]);
     const fiber = yield* nukoWakeBox(client, "box").pipe(Effect.forkChild);
-    for (let step = 0; step < 3; step++) yield* TestClock.adjust("2 seconds");
+    for (let step = 0; step < 3; step++) yield* SlowClock.adjust("2 seconds");
     assert.equal(yield* Fiber.join(fiber), "awake");
     expect(seen).toEqual([
       "https://box.example/.well-known/t3/environment",
@@ -48,7 +49,7 @@ it.effect("gives up after a minute and lets the call report the box", () =>
     managedBoxes.set("box", "https://box.example");
     const { client, seen } = answering([503]);
     const fiber = yield* nukoWakeBox(client, "box").pipe(Effect.forkChild);
-    for (let step = 0; step < 40; step++) yield* TestClock.adjust("2 seconds");
+    for (let step = 0; step < 40; step++) yield* SlowClock.adjust("2 seconds");
     assert.equal(yield* Fiber.join(fiber), "still-asleep");
     // One probe every 2 s for at most 60 s.
     expect(seen.length).toBeGreaterThan(25);
@@ -79,13 +80,13 @@ it.effect(
       for (let i = 0; i < 50; i++) {
         assert.equal(yield* nukoWakeBox(client, "box"), "awake");
       }
-      yield* TestClock.adjust("29 seconds");
+      yield* SlowClock.adjust("29 seconds");
       for (let i = 0; i < 50; i++) {
         assert.equal(yield* nukoWakeBox(client, "box"), "awake");
       }
       expect(seen).toHaveLength(1);
       assert.equal(boxUsedSince("box", 0), true);
-      yield* TestClock.adjust("500 millis");
+      yield* SlowClock.adjust("500 millis");
       assert.equal(
         yield* nukoWakeBox(client, "box").pipe(Effect.provideService(BoxReaderCall, true)),
         "awake",
@@ -93,7 +94,7 @@ it.effect(
       assert.equal(boxUsedSince("box", 29_000), false);
       expect(seen).toHaveLength(1);
 
-      yield* TestClock.adjust("500 millis");
+      yield* SlowClock.adjust("500 millis");
       assert.equal(yield* nukoWakeBox(client, "box"), "awake");
       expect(seen).toHaveLength(2);
 
@@ -140,7 +141,7 @@ it.effect("single-flights concurrent wake probes and hands off if the leader is 
     ).pipe(Effect.forkChild);
     yield* Deferred.await(probeEntered);
     yield* Deferred.succeed(releaseProbe, undefined);
-    yield* TestClock.adjust("2 seconds");
+    yield* SlowClock.adjust("2 seconds");
     const results = yield* Fiber.join(burst);
     expect(results).toHaveLength(20);
     expect(results.every((status) => status === "awake")).toBe(true);

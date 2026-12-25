@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -18,7 +19,7 @@ it.effect("keeps other sources running after a source defects", () =>
     );
     yield* scheduler.register("healthy", Queue.offer(receipts, "healthy").pipe(Effect.asVoid));
     for (let tick = 0; tick < 3; tick += 1) {
-      if (tick > 0) yield* TestClock.adjust("5 seconds");
+      if (tick > 0) yield* SlowClock.adjust("5 seconds");
       assert.deepEqual([yield* Queue.take(receipts), yield* Queue.take(receipts)].sort(), [
         "broken",
         "healthy",
@@ -44,12 +45,12 @@ it.effect("does not overlap slow work or hold up another source", () =>
     yield* scheduler.register("healthy", Queue.offer(receipts, undefined).pipe(Effect.asVoid));
     yield* Deferred.await(started);
     yield* Queue.take(receipts);
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     yield* Queue.take(receipts);
     yield* Queue.take(receipts);
     assert.equal(yield* Ref.get(runs), 1);
     yield* Deferred.succeed(release, undefined);
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     yield* Queue.take(receipts);
     assert.equal(yield* Ref.get(runs), 2);
   }).pipe(Effect.provide(Scheduler.layer)),
@@ -66,7 +67,7 @@ it.effect("holds due work and the clock until startup recovery activates the ser
         "due",
         Ref.update(runs, (n) => n + 1).pipe(Effect.andThen(Deferred.succeed(ran, undefined))),
       );
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.equal(yield* Ref.get(runs), 0);
       yield* Deferred.succeed(activation, undefined);
       yield* Deferred.await(ran);

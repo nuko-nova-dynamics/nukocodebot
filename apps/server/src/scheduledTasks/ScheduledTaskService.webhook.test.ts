@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no createHmac.
 import * as NodeCrypto from "node:crypto";
 
@@ -534,7 +535,7 @@ it.effect("dedupes replay keys per task, persists them, and expires them after s
             }),
           { sql, workers: new Map() },
         );
-        yield* TestClock.adjust("7 days");
+        yield* SlowClock.adjust("7 days");
         const expired = yield* service.triggerWebhook(request);
         assert.equal(expired._tag === "accepted" && expired.outcome, "accepted");
         yield* Queue.take(launches);
@@ -575,7 +576,7 @@ it.effect("coalesces 3 deliveries into one run with the latest body, headers and
               query: `version=${value}`,
             }),
           );
-          if (value < count) yield* TestClock.adjust("2 seconds");
+          if (value < count) yield* SlowClock.adjust("2 seconds");
         }
         const owner = (yield* service.listWebhookDeliveries({
           id: task.id,
@@ -598,7 +599,7 @@ it.effect("coalesces 3 deliveries into one run with the latest body, headers and
         assert.equal(yield* Queue.size(launches), 0);
         yield* workers.get("webhook-coalescing")!;
         assert.equal(yield* Queue.size(launches), 0);
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         yield* workers.get("webhook-coalescing")!;
         const launched = yield* Queue.take(launches);
         assert.equal(
@@ -640,14 +641,14 @@ it.effect("recovers a persisted coalescing window after restarting the service",
           }),
         );
         yield* service.triggerWebhook(requestFor(task));
-        yield* TestClock.adjust("4 seconds");
+        yield* SlowClock.adjust("4 seconds");
         const restartedWorkers = new Map<string, Effect.Effect<void>>();
         yield* withService(
           ({ launches }) =>
             Effect.gen(function* () {
               yield* restartedWorkers.get("webhook-coalescing")!;
               assert.equal(yield* Queue.size(launches), 0);
-              yield* TestClock.adjust("6 seconds");
+              yield* SlowClock.adjust("6 seconds");
               yield* restartedWorkers.get("webhook-coalescing")!;
               yield* Queue.take(launches);
               yield* restartedWorkers.get("webhook-coalescing")!;

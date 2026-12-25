@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -47,7 +48,7 @@ it.effect("falls back to the hostname when hostnamectl never answers", () =>
       ),
       Effect.forkChild,
     );
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     assert.equal(yield* Fiber.join(label), "devbox");
   }),
 );

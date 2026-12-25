@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- reads, truncates and lists the log files the logger wrote, synchronously
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -150,7 +151,7 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
       );
       yield* Effect.addFinalizer(() => store.close());
       yield* store.logger("native").write({ id: 1 }, ThreadId.make("timer"));
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* appended.await;
       const contents = yield* fs.readFileString(ownedLogPath(basePath, "timer"));
       assert.equal(parseLogLine(contents.trim()).payload, '{"id":1}');
@@ -304,12 +305,12 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
         const logger = store.logger("native");
 
         yield* logger.write({ id: "finished-first" }, ThreadId.make("finished"));
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         yield* logger.write({ id: "active-first" }, ThreadId.make("active"));
         assert.equal(NodeFS.existsSync(finishedPath), true);
         NodeFS.truncateSync(finishedPath, 512 * 1024 * 1024 + 1);
 
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         yield* logger.write({ id: "active-second" }, ThreadId.make("active"));
         assert.equal(NodeFS.existsSync(finishedPath), false);
         assert.equal(NodeFS.existsSync(activePath), true);

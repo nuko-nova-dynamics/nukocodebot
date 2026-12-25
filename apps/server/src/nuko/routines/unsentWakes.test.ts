@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
@@ -21,16 +22,16 @@ it.effect("a result whose message to the Bot failed is sent again until it arriv
       const worker = world.launched[0]!.threadId!;
       const { id } = world.finishRun(worker, "completed", "example.com expires tomorrow.");
       yield* routines.handleRunSettled({ threadId: worker, runId: id, outcome: "completed" });
-      yield* TestClock.adjust("2 hours");
+      yield* SlowClock.adjust("2 hours");
       const arrived = () =>
         (world.messages.get(botId) ?? []).filter(({ text }) => text.includes("expires tomorrow"));
       assert.lengthOf(arrived(), 0);
 
       world.setDeliverWakes(true);
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       assert.lengthOf(arrived(), 1);
       const attempts = world.sent.length;
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       assert.lengthOf(world.sent, attempts, "a message that arrived is not sent again");
       assert.isFalse((yield* routineOf(routine.task.id)).recentRuns![0]!.handled);
     }),
@@ -59,7 +60,7 @@ it.effect("waiting messages stop going out as soon as a restart is being prepare
       }
       world.setDeliverWakes(true);
       restarting = true;
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       assert.strictEqual(arrived(), 1);
     }),
     Effect.void,

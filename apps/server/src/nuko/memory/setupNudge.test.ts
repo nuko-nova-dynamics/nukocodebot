@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- A database file in a temp folder, as the server opens one.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -120,16 +121,16 @@ describe("memory setup nudge cadence", () => {
       assert.isUndefined(again.tellOwner, "second read the same week");
       assert.isDefined(again.sharedMemory, "the off text stays");
 
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       assert.isDefined((yield* read(botB)).tellOwner, "a new Bot's first chat");
       assert.isUndefined((yield* read(botA)).tellOwner);
 
-      yield* TestClock.adjust(MEMORY_SETUP_NUDGE_INTERVAL_MS - 1);
+      yield* SlowClock.adjust(MEMORY_SETUP_NUDGE_INTERVAL_MS - 1);
       assert.isUndefined(
         (yield* read(botA)).tellOwner,
         "just under 7 days after the last nudge (Bot B's)",
       );
-      yield* TestClock.adjust(1);
+      yield* SlowClock.adjust(1);
       assert.isDefined((yield* read(botA)).tellOwner, "7 days after the last nudge");
       assert.isUndefined((yield* read(botB)).tellOwner, "once per install, not per Bot");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -167,7 +168,7 @@ describe("memory setup nudge cadence", () => {
       assert.strictEqual(nudged(first), 1, "a Bot's first read, twelve times at once");
       yield* read(botB);
 
-      yield* TestClock.adjust(MEMORY_SETUP_NUDGE_INTERVAL_MS);
+      yield* SlowClock.adjust(MEMORY_SETUP_NUDGE_INTERVAL_MS);
       const weekly = yield* Effect.all([read(botA), read(botB), read(botA), read(botB)], {
         concurrency: "unbounded",
       });

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
@@ -879,7 +880,7 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
       const original = yield* issueAssetUrl(input);
       expect(original.fileRevision).toEqual(expect.any(String));
 
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const renewed = yield* issueAssetUrl(input);
       expect(renewed.relativeUrl).not.toBe(original.relativeUrl);
       expect(renewed.fileRevision).toBe(original.fileRevision);
@@ -1967,13 +1968,13 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
           { _tag: "environment-theme-background", themeId: "frieren" },
         ] as const;
 
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         const htmlFirst = yield* issueAssetUrl({ resource: htmlResource });
         const freshFirst = yield* Effect.forEach(freshResources, (resource) =>
           issueAssetUrl({ resource }),
         );
 
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         const htmlSecond = yield* issueAssetUrl({ resource: htmlResource });
         const freshSecond = yield* Effect.forEach(freshResources, (resource) =>
           issueAssetUrl({ resource }),

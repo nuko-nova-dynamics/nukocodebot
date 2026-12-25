@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { FileFinder } from "@ff-labs/fff-node";
 import { it, describe, expect } from "@effect/vitest";
@@ -852,7 +853,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
 
           const observed = yield* Effect.gen(function* () {
             const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
-            yield* TestClock.adjust("1 hour");
+            yield* SlowClock.adjust("1 hour");
             yield* workspaceEntries.search({ cwd, query: "notes", limit: 10 });
             yield* workspaceEntries.searchContents({
               cwd,
@@ -864,21 +865,21 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             });
 
             // Both variants stay live inside the active window.
-            yield* TestClock.adjust("65 seconds");
+            yield* SlowClock.adjust("65 seconds");
             yield* workspaceEntries.refresh(cwd, "passive");
 
             // Keep `paths` active while `content` goes past the 2-minute passive window.
             yield* workspaceEntries.search({ cwd, query: "notes", limit: 10 });
-            yield* TestClock.adjust("65 seconds");
+            yield* SlowClock.adjust("65 seconds");
             yield* workspaceEntries.refresh(cwd, "passive");
 
             // Explicit refresh still refreshes a live index past the 2-minute passive window.
-            yield* TestClock.adjust("3 minutes");
+            yield* SlowClock.adjust("3 minutes");
             yield* workspaceEntries.refresh(cwd);
 
             // A subsequent passive refresh retires `paths` once inactive, and later passive refreshes no-op.
             yield* workspaceEntries.refresh(cwd, "passive");
-            yield* TestClock.adjust("65 seconds");
+            yield* SlowClock.adjust("65 seconds");
             yield* workspaceEntries.refresh(cwd, "passive");
             const beforeRebuild = {
               rescans: { ...rescans },

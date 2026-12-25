@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -305,7 +306,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         // Listed for the whole renewal window, so an idle device can still be revoked.
         expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 30 * 24 * 60 * 60 * 1000);
 
-        yield* TestClock.adjust("20 days");
+        yield* SlowClock.adjust("20 days");
         const replay = new EnvironmentAuth.ServerAuthInvalidCredentialError({
           dpopFailureReason: "replay",
         });
@@ -364,7 +365,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         // Idle past the window, the device pairs again.
         const idle = yield* pair(key.thumbprint);
-        yield* TestClock.adjust("31 days");
+        yield* SlowClock.adjust("31 days");
         expect(yield* refused(idle.access_token, key.thumbprint)).toMatchObject({
           _tag: "ServerAuthInvalidCredentialError",
           credentialFailureReason: "session_expired",
@@ -408,7 +409,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
             (session) => session.sessionId === sessionId,
           ),
         ).toBe(true);
-        yield* TestClock.adjust("2 hours");
+        yield* SlowClock.adjust("2 hours");
         const renewed = yield* serverAuth.renewAccessToken(
           paired.access_token,
           key.thumbprint,
@@ -462,18 +463,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const link = yield* issue(true);
 
         // Within a day of its full lifetime, a call leaves the session row alone.
-        yield* TestClock.adjust("12 hours");
+        yield* SlowClock.adjust("12 hours");
         expect(yield* use(outside)).toBeNull();
         expect(yield* listedExpiry(outside)).toBe(issuedAt + 30 * day);
         expect(yield* use(link)).toBe(issuedAt + 30 * day);
 
-        yield* TestClock.adjust("468 hours");
+        yield* SlowClock.adjust("468 hours");
         expect(yield* use(outside)).toBeNull();
         expect(yield* listedExpiry(outside)).toBe(issuedAt + 50 * day);
         expect(yield* use(link)).toBe(issuedAt + 50 * day);
 
         // Day 40: past the token's own 30 days, so only the renewal keeps the sign-ins.
-        yield* TestClock.adjust("20 days");
+        yield* SlowClock.adjust("20 days");
         expect(yield* use(outside)).toBeNull();
         expect(yield* listedExpiry(outside)).toBe(issuedAt + 70 * day);
         expect(yield* use(link)).toBe(issuedAt + 70 * day);
@@ -486,16 +487,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const idle = yield* issue(false);
         const used = yield* issue(false);
 
-        yield* TestClock.adjust("20 days");
+        yield* SlowClock.adjust("20 days");
         expect(yield* use(used)).toBeNull();
 
-        yield* TestClock.adjust("10 days");
+        yield* SlowClock.adjust("10 days");
         expect(yield* use(idle)).toBe("refused");
         expect(yield* listedExpiry(idle)).toBeUndefined();
 
-        yield* TestClock.adjust("19 days");
+        yield* SlowClock.adjust("19 days");
         expect(yield* listedExpiry(used)).toEqual(expect.any(Number));
-        yield* TestClock.adjust("1 day");
+        yield* SlowClock.adjust("1 day");
         expect(yield* use(used)).toBe("refused");
         expect(yield* listedExpiry(used)).toBeUndefined();
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
@@ -507,14 +508,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const fresh = yield* issue(false);
         const renewed = yield* issue(false);
 
-        yield* TestClock.adjust("20 days");
+        yield* SlowClock.adjust("20 days");
         expect(yield* use(renewed)).toBeNull();
         expect(yield* serverAuth.revokeSession(fresh.sessionId)).toBe(true);
         expect(yield* serverAuth.revokeSession(renewed.sessionId)).toBe(true);
 
         expect(yield* use(fresh)).toBe("refused");
         expect(yield* use(renewed)).toBe("refused");
-        yield* TestClock.adjust("1 day");
+        yield* SlowClock.adjust("1 day");
         expect(yield* use(renewed)).toBe("refused");
         expect(yield* listedExpiry(fresh)).toBeUndefined();
         expect(yield* listedExpiry(renewed)).toBeUndefined();

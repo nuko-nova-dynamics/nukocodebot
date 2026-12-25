@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- fake cgroup files live in a temp dir.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -186,9 +187,9 @@ describe("agent stall watch", () => {
           const opencode = scope("t3code-opencode-5906764d.scope", 84.58, 7.9e9);
           const bot = scope(`${OWNED}/t3code-claude-5787a3f3.scope`, 46.07, 285e6);
 
-          yield* TestClock.adjust("8 seconds");
+          yield* SlowClock.adjust("8 seconds");
           expect(killed(opencode)).toBe(false);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           expect(killed(opencode)).toBe(stops);
           expect(killed(bot)).toBe(false);
           expect(yield* watch.reason("a", Effect.succeed(false))).toBe(
@@ -209,7 +210,7 @@ describe("agent stall watch", () => {
         watch.launched("a", "t3code-claude-2a4aedf0.scope");
         scope(`${OWNED}/t3code-claude-2a4aedf0.scope`, 0, 885e6);
         scope("t3code-opencode-5906764d.scope", 20, 7.9e9);
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
 
         expect(yield* watch.reason("a", Effect.succeed(true))).toBe(
           "Killed: the host ran short of memory while opencode used 7.9 GB.",
@@ -223,13 +224,13 @@ describe("agent stall watch", () => {
     () =>
       withWatch(UBUNTU_UNIT, ({ watch, scope, stats }) =>
         Effect.gen(function* () {
-          yield* TestClock.adjust("1 minute");
-          yield* TestClock.adjust("59 seconds");
+          yield* SlowClock.adjust("1 minute");
+          yield* SlowClock.adjust("59 seconds");
           expect(stats.cgroupDirectoryReads).toBe(0);
           expect(stats.controlGroupQueries).toBe(0);
 
-          yield* TestClock.adjust("58 minutes");
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("58 minutes");
+          yield* SlowClock.adjust("1 second");
           expect(stats.cgroupDirectoryReads).toBe(60);
           expect(stats.controlGroupQueries).toBe(1);
 
@@ -238,9 +239,9 @@ describe("agent stall watch", () => {
           watch.launched("a", "t3code-opencode-11111111.scope");
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
           expect(stats.cgroupDirectoryReads).toBeGreaterThan(60);
-          yield* TestClock.adjust("8 seconds");
+          yield* SlowClock.adjust("8 seconds");
           expect(killed(first)).toBe(false);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           expect(killed(first)).toBe(true);
           expect(killed(healthy)).toBe(false);
 
@@ -249,17 +250,17 @@ describe("agent stall watch", () => {
           watch.cleared("a");
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
           const readsAfterClear = stats.cgroupDirectoryReads;
-          yield* TestClock.adjust("1 minute");
-          yield* TestClock.adjust("59 seconds");
+          yield* SlowClock.adjust("1 minute");
+          yield* SlowClock.adjust("59 seconds");
           expect(stats.cgroupDirectoryReads).toBe(readsAfterClear);
 
           const second = scope("t3code-opencode-22222222.scope", 84.58, 7.9e9);
           watch.launched("b", "t3code-opencode-22222222.scope");
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
           expect(stats.cgroupDirectoryReads).toBeGreaterThan(readsAfterClear);
-          yield* TestClock.adjust("8 seconds");
+          yield* SlowClock.adjust("8 seconds");
           expect(killed(second)).toBe(false);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           expect(killed(second)).toBe(true);
         }),
       ),
@@ -274,19 +275,19 @@ describe("agent stall watch", () => {
           const healthy = scope(`${OWNED}/t3code-claude-77777777.scope`, 0, 100e6);
           watch.launched("a", "t3code-opencode-66666666.scope");
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
-          yield* TestClock.adjust("10 seconds");
+          yield* SlowClock.adjust("10 seconds");
           expect(killed(first)).toBe(true);
 
           NodeFS.rmSync(first, { recursive: true, force: true });
           NodeFS.rmSync(healthy, { recursive: true, force: true });
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           const readsAfterExit = stats.cgroupDirectoryReads;
 
-          yield* TestClock.adjust("1 minute");
-          yield* TestClock.adjust("59 seconds");
+          yield* SlowClock.adjust("1 minute");
+          yield* SlowClock.adjust("59 seconds");
           expect(stats.cgroupDirectoryReads).toBe(readsAfterExit);
-          yield* TestClock.adjust("58 minutes");
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("58 minutes");
+          yield* SlowClock.adjust("1 second");
           expect(stats.cgroupDirectoryReads - readsAfterExit).toBe(60);
           expect(yield* watch.reason("a", Effect.succeed(false))).toBe(
             "Killed: this agent stalled the host on memory at 7.9 GB, so Nuko stopped it " +
@@ -307,7 +308,7 @@ describe("agent stall watch", () => {
           watch.launched("b", "t3code-claude-44444444.scope");
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
 
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
           expect(killed(stalling)).toBe(false);
 
           const readsBeforeSecond = stats.cgroupDirectoryReads;
@@ -317,9 +318,9 @@ describe("agent stall watch", () => {
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
           expect(stats.cgroupDirectoryReads).toBeGreaterThan(readsBeforeSecond);
 
-          yield* TestClock.adjust("4 seconds");
+          yield* SlowClock.adjust("4 seconds");
           expect(killed(stalling)).toBe(false);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           expect(killed(stalling)).toBe(true);
           expect(killed(late)).toBe(false);
         }),
@@ -344,19 +345,19 @@ describe("agent stall watch", () => {
           }
 
           NodeFS.rmSync(first, { recursive: true, force: true });
-          yield* TestClock.adjust("3 seconds");
+          yield* SlowClock.adjust("3 seconds");
 
           const delayed = scope("t3code-opencode-bbbbbbbb.scope", 84.58, 7.9e9);
-          yield* TestClock.adjust("9 seconds");
+          yield* SlowClock.adjust("9 seconds");
           expect(killed(delayed)).toBe(false);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           expect(killed(delayed)).toBe(true);
 
           NodeFS.rmSync(delayed, { recursive: true, force: true });
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           const readsAfterExit = stats.cgroupDirectoryReads;
-          yield* TestClock.adjust("1 minute");
-          yield* TestClock.adjust("59 seconds");
+          yield* SlowClock.adjust("1 minute");
+          yield* SlowClock.adjust("59 seconds");
           expect(stats.cgroupDirectoryReads).toBe(readsAfterExit);
         }),
       ),
@@ -370,18 +371,18 @@ describe("agent stall watch", () => {
           const stalled = scope("t3code-opencode-cccccccc.scope", 84.58, 7.9e9);
           scope(`${OWNED}/t3code-claude-dddddddd.scope`, 0, 100e6);
 
-          yield* TestClock.adjust("1 minute");
-          yield* TestClock.adjust("59 seconds");
+          yield* SlowClock.adjust("1 minute");
+          yield* SlowClock.adjust("59 seconds");
           expect(stats.cgroupDirectoryReads).toBe(0);
           expect(killed(stalled)).toBe(false);
 
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           expect(stats.cgroupDirectoryReads).toBe(2);
           expect(killed(stalled)).toBe(false);
 
-          yield* TestClock.adjust("8 seconds");
+          yield* SlowClock.adjust("8 seconds");
           expect(killed(stalled)).toBe(false);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           expect(killed(stalled)).toBe(true);
         }),
       ),
@@ -397,16 +398,16 @@ describe("agent stall watch", () => {
           watch.launched("a", "t3code-claude-eeeeeeee.scope");
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
 
-          yield* TestClock.adjust("6 seconds");
+          yield* SlowClock.adjust("6 seconds");
           expect(killed(dropped)).toBe(false);
 
           NodeFS.rmSync(registered, { recursive: true, force: true });
           watch.cleared("a");
           for (let i = 0; i < 6; i += 1) yield* Effect.yieldNow;
 
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           expect(killed(dropped)).toBe(false);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           expect(killed(dropped)).toBe(true);
         }),
       ),
@@ -441,35 +442,35 @@ describe("agent stall watch", () => {
             const gone = (directory: string) => NodeFS.rmSync(directory, { recursive: true });
 
             host(49);
-            yield* TestClock.adjust("30 seconds");
+            yield* SlowClock.adjust("30 seconds");
             expect(order()).toEqual([]);
 
             host(57);
-            yield* TestClock.adjust("8 seconds");
+            yield* SlowClock.adjust("8 seconds");
             expect(order()).toEqual(["swapped"]);
             expect(yield* watch.reason("swapped", Effect.succeed(false))).toBe(
               "Killed: the host ran out of memory, so Nuko stopped this agent (3.0 GB) " +
                 "to keep the others running. Its work did not fail by itself and can be started again.",
             );
             gone(swapped);
-            yield* TestClock.adjust("4 seconds");
+            yield* SlowClock.adjust("4 seconds");
             expect(order()).toEqual([]);
-            yield* TestClock.adjust("2 seconds");
+            yield* SlowClock.adjust("2 seconds");
             expect(order()).toEqual(["light"]);
             gone(light);
             host(57, 20);
-            yield* TestClock.adjust("30 seconds");
+            yield* SlowClock.adjust("30 seconds");
             expect(order()).toEqual([]);
             host(57);
-            yield* TestClock.adjust("4 seconds");
+            yield* SlowClock.adjust("4 seconds");
             expect(order()).toEqual(["bot"]);
             expect(told.map(([threadId]) => threadId)).toEqual(["waiting"]);
             gone(bot);
             host(10);
-            yield* TestClock.adjust("60 seconds");
+            yield* SlowClock.adjust("60 seconds");
             expect(order()).toEqual([]);
             host(57);
-            yield* TestClock.adjust("8 seconds");
+            yield* SlowClock.adjust("8 seconds");
             expect(order()).toEqual(["owner"]);
           }),
         { owner: "owner", waiting: "bot", light: "worker", swapped: "worker", small: "worker" },
@@ -488,10 +489,10 @@ describe("agent stall watch", () => {
           watch.joined("owner", ["launcher"]);
           watch.launched("worker", "t3code-claude-00000002.scope");
           host(57);
-          yield* TestClock.adjust("8 seconds");
+          yield* SlowClock.adjust("8 seconds");
           expect([killed(shared), killed(worker)]).toEqual([false, true]);
           NodeFS.rmSync(worker, { recursive: true });
-          yield* TestClock.adjust("8 seconds");
+          yield* SlowClock.adjust("8 seconds");
           expect(killed(shared)).toBe(true);
           expect(yield* watch.reason("owner", Effect.succeed(false))).toMatch(/9\.0 GB/);
         }),
@@ -520,13 +521,13 @@ describe("agent stall watch", () => {
           watch.launched("installing", "t3code-claude-00000001.scope");
           watch.launched("worker", "t3code-claude-00000002.scope");
           host(57);
-          yield* TestClock.adjust("20 seconds");
+          yield* SlowClock.adjust("20 seconds");
           expect([killed(installing), killed(worker)]).toEqual([false, false]);
           NodeFS.writeFileSync(NodePath.join(worker, "cgroup.procs"), "");
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           expect([killed(installing), killed(worker)]).toEqual([false, true]);
           host(0);
-          yield* TestClock.adjust("30 seconds");
+          yield* SlowClock.adjust("30 seconds");
           expect(killed(installing)).toBe(false);
         }),
       { installing: "worker", worker: "worker" },
@@ -543,17 +544,17 @@ describe("agent stall watch", () => {
           watch.launched("slow bot", "t3code-claude-00000001.scope");
           watch.launched("worker", "t3code-claude-00000002.scope");
           host(57);
-          yield* TestClock.adjust("6 seconds");
+          yield* SlowClock.adjust("6 seconds");
           host(57, 0);
-          yield* TestClock.adjust("4 seconds");
+          yield* SlowClock.adjust("4 seconds");
           expect([killed(bot), killed(worker)]).toEqual([false, false]);
           host(57);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           host(49, 57);
-          yield* TestClock.adjust("4 seconds");
+          yield* SlowClock.adjust("4 seconds");
           expect([killed(bot), killed(worker)]).toEqual([false, false]);
           host(57);
-          yield* TestClock.adjust("10 seconds");
+          yield* SlowClock.adjust("10 seconds");
           expect([killed(bot), killed(worker)]).toEqual([false, true]);
         }),
       { "slow bot": "bot", worker: "worker" },
@@ -572,7 +573,7 @@ describe("agent stall watch", () => {
           watch.launched("small", "t3code-claude-00000002.scope");
           watch.launched("large", "t3code-claude-00000003.scope");
           host(57);
-          yield* TestClock.adjust("8 seconds");
+          yield* SlowClock.adjust("8 seconds");
           expect([bot, small, large].map(killed)).toEqual([false, false, true]);
         }),
       { bot: "owner", small: "unread worker", large: "unread worker" },
@@ -591,7 +592,7 @@ describe("agent stall watch", () => {
             watch.launched("small", "t3code-claude-00000001.scope");
             watch.launched("large", "t3code-claude-00000002.scope");
             host(57);
-            yield* TestClock.adjust("8 seconds");
+            yield* SlowClock.adjust("8 seconds");
             expect([small, large].map(killed)).toEqual([false, true]);
           }),
         { small: "owner", large: "owner" },
@@ -612,7 +613,7 @@ describe("agent stall watch", () => {
           }
           watch.launched("worker", "t3code-claude-00000002.scope");
           host(57);
-          yield* TestClock.adjust("30 seconds");
+          yield* SlowClock.adjust("30 seconds");
           expect([shared, worker].map(killed)).toEqual([false, true]);
         }),
       { owner: "owner", sharing: "worker", worker: "worker" },
@@ -626,7 +627,7 @@ describe("agent stall watch", () => {
         NodeFS.rmSync(NodePath.join(unread, "cgroup.procs"));
         watch.launched("unread", "t3code-claude-00000001.scope");
         host(57);
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         expect(killed(unread)).toBe(false);
       }),
     ),
@@ -656,7 +657,7 @@ describe("agent stall watch", () => {
         );
 
         host(57);
-        yield* TestClock.adjust("8 seconds");
+        yield* SlowClock.adjust("8 seconds");
         expect(yield* Effect.promise(() => ended)).toBe("SIGKILL");
         expect(killed(agent)).toBe(false);
         expect(told[0]?.[1]).toMatch(

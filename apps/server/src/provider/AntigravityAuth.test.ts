@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -252,7 +253,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       yield* harness.auth.controller.start(owner);
       yield* Deferred.await(harness.authenticateCalled);
 
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       const stalled = yield* harness.auth.controller.subscribe(owner).pipe(
         Stream.filter((state) => state.message?.includes("Broken IPv6") === true),
         Stream.runHead,
@@ -260,7 +261,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       );
       assert.equal(stalled.phase, "starting");
 
-      yield* TestClock.adjust("270 seconds");
+      yield* SlowClock.adjust("270 seconds");
       const failed = yield* phase(harness.auth, "failed");
       assert.include(failed.message ?? "", "could not reach Google");
 
@@ -276,7 +277,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       yield* harness.auth.controller.start(owner);
       yield* phase(harness.auth, "waiting");
 
-      yield* TestClock.adjust("300 seconds");
+      yield* SlowClock.adjust("300 seconds");
       const failed = yield* phase(harness.auth, "failed");
       assert.equal(failed.message, "Google sign-in expired. Start sign-in again.");
     }),

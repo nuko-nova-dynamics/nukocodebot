@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -473,9 +474,9 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
           // Past the default and the kill grace period: the CLI must still be running.
           // Real pauses let the kill's own timer register before the clock moves past it.
           const settle = Effect.sleep("200 millis").pipe(TestClock.withLive);
-          yield* TestClock.adjust("5 minutes");
+          yield* SlowClock.adjust("5 minutes");
           yield* settle;
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           yield* settle;
           const early = yield* Fiber.await(fiber).pipe(
             Effect.timeoutOption("3 seconds"),
@@ -483,9 +484,9 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
           );
           expect(Option.isNone(early)).toBe(true);
 
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           yield* settle;
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           const error = yield* Effect.flip(Fiber.join(fiber));
           expect(error.detail).toMatch(/timed out/i);
           yield* probe.exited;

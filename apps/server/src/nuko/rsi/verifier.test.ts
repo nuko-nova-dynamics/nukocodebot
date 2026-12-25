@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { NukoRsiError } from "@t3tools/contracts/nuko/rsi";
@@ -58,7 +59,7 @@ describe("RSI verifier timeout and approval card helpers", () => {
           ),
       }).pipe(Effect.forkChild);
 
-      yield* TestClock.adjust(Duration.seconds(6));
+      yield* SlowClock.adjust(Duration.seconds(6));
       const outcome = yield* Fiber.join(fiber);
 
       assert.strictEqual(outcome.status, "timed_out");
@@ -93,7 +94,7 @@ describe("RSI verifier timeout and approval card helpers", () => {
             ),
         }).pipe(Effect.forkChild);
 
-        yield* TestClock.adjust(Duration.millis(15));
+        yield* SlowClock.adjust(Duration.millis(15));
         const outcome = yield* Fiber.join(fiber);
 
         assert.strictEqual(outcome.status, "timed_out");
@@ -152,7 +153,7 @@ describe("RSI verifier timeout and approval card helpers", () => {
           ),
       }).pipe(Effect.forkChild);
 
-      yield* TestClock.adjust(Duration.millis(300));
+      yield* SlowClock.adjust(Duration.millis(300));
       const outcome = yield* Fiber.join(fiber);
 
       assert.strictEqual(outcome.status, "approved");

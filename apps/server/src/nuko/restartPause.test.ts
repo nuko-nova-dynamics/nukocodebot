@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -38,7 +39,7 @@ it.effect("a pause the update stopped renewing ends by itself", () =>
     expect(yield* paused).toBe(false);
     yield* fs.writeFileString(file, JSON.stringify({ until: 1_000_000 + 120_000 }));
     expect(yield* paused).toBe(true);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     expect(yield* paused).toBe(false);
     yield* fs.writeFileString(file, "{");
     expect(yield* paused).toBe(false);
@@ -108,13 +109,13 @@ it.effect("a routine run due while an update waits to restart starts once the wa
           .list()
           .pipe(Effect.map(({ tasks }) => tasks.find((each) => each.id === id)?.runCount));
 
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       yield* Effect.flatten(Ref.get(runDueWork));
       expect(yield* runCount("scheduled-task:clock")).toBe(0);
       expect(yield* runCount("scheduled-task:hourly")).toBe(0);
 
       // A clock-time run starts before it would count as missed; the hourly one waits on.
-      yield* TestClock.adjust("8 minutes");
+      yield* SlowClock.adjust("8 minutes");
       yield* Effect.flatten(Ref.get(runDueWork));
       expect(yield* runCount("scheduled-task:clock")).toBe(1);
       expect(yield* runCount("scheduled-task:hourly")).toBe(0);

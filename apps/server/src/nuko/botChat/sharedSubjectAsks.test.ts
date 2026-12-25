@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -418,7 +419,7 @@ it.effect("a different question about an answered pull request still reaches Ale
       subject: pull,
       overrideAlreadyHandled: true,
     };
-    yield* TestClock.adjust("23 hours");
+    yield* SlowClock.adjust("23 hours");
     const second = cardOf(yield* ask(nukoBotAskAction(next)));
     assert.notStrictEqual(second, first);
     yield* answerOn(chat, acme, second);
@@ -429,7 +430,7 @@ it.effect("a different question about an answered pull request still reaches Ale
     );
     assert.include(sameAsFirst.next, `(questionId ${first})`);
 
-    yield* TestClock.adjust("2 hours");
+    yield* SlowClock.adjust("2 hours");
     for (const overrideAlreadyHandled of [true, false]) {
       const later = yield* ask(nukoBotAskAction({ ...next, overrideAlreadyHandled }));
       assert.include(later.next, `(questionId ${second})`);
@@ -770,7 +771,7 @@ it.effect("Bots on two machines asking at the same moment keep the first card", 
         onLaptop,
       )(nukoBotAskAction({ question, options, subject: mailThread })),
     );
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const later = yield* asBot(
       home,
       acmeWeb,
@@ -960,7 +961,7 @@ it.effect("Alex hears of a card about a subject only once it stands", () =>
     assert.deepStrictEqual(yield* waiting, []);
     yield* chat.announceStale;
     assert.deepStrictEqual(yield* waiting, []);
-    yield* TestClock.adjust("3 minutes");
+    yield* SlowClock.adjust("3 minutes");
     yield* chat.announceStale;
     assert.deepStrictEqual(yield* waiting, [acme]);
     assert.lengthOf(yield* chat.openQuestions(acme), 1);
@@ -1057,7 +1058,7 @@ it.effect(
       yield* (yield* onServer.make).reconcile;
       assert.lengthOf(onServer.sent, 0);
       assert.lengthOf(yield* chat.subjects.waiting, 0);
-      yield* TestClock.adjust(LATER_NOTICE_WAIT_MS);
+      yield* SlowClock.adjust(LATER_NOTICE_WAIT_MS);
       assert.deepStrictEqual(
         (yield* threadsWithOverdueNotices(sql)).map(({ threadId }) => threadId),
         [acmeWeb],
@@ -1094,7 +1095,7 @@ it.effect.each([
         { botThreadId: acme, mode: "incognito", createdAtMs: 0, expiresAtMs: 60_000 },
         sql,
       );
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* chat.closeQuestion({ botThreadId: acme, questionId, reason });
     yield* (yield* deliveryOn(chat).make).reconcile;
     const read = yield* nextTurnReads(acmeWeb);
@@ -1323,7 +1324,7 @@ it.effect(
 
       resetCounts();
       for (let i = 0; i < 4; i++) {
-        yield* TestClock.adjust("15 minutes");
+        yield* SlowClock.adjust("15 minutes");
         yield* looks.followLinkedShared;
       }
       assert.strictEqual(counts.linksCalls, 4);
@@ -1347,7 +1348,7 @@ it.effect(
       assert.deepStrictEqual(mirroredClosed?.closing, { by: "bot", reason: "Resolved in chat" });
 
       peerOnline.online = false;
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* looks.followLinkedShared;
       resetCounts();
       peerOnline.online = true;
@@ -1523,7 +1524,7 @@ it.effect(
       yield* beforeLooks.followLinkedShared;
       beforeHarness.resetCounts();
       for (let sweep = 0; sweep < 10; sweep++) {
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* beforeLooks.followLinkedShared;
       }
       const before = {
@@ -1542,7 +1543,7 @@ it.effect(
       assert.strictEqual(afterHarness.counts.offerCalls, 12 * 9);
       afterHarness.resetCounts();
       for (let sweep = 0; sweep < 10; sweep++) {
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* afterLooks.followLinkedShared;
       }
       const after = {
@@ -1674,7 +1675,7 @@ it.effect(
           onLaptop,
         )(nukoBotAskAction({ question, options, subject: mailThread })),
       );
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const losingId = cardOf(
         yield* asBot(
           home,

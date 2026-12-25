@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -82,7 +83,7 @@ const runServer = (
         yield* health.updateSettled({ ...update, status: "committed" });
         if (work !== undefined) {
           yield* Effect.forkScoped(work);
-          yield* TestClock.adjust("6 hours");
+          yield* SlowClock.adjust("6 hours");
           yield* Deferred.await(summarized);
         }
         return JSON.parse(yield* fileSystem.readFileString(statePath));

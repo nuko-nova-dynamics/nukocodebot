@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeEvents from "node:events";
 import * as NodeVM from "node:vm";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Playwright download mocks perform real file operations outside the Effect runtime.
@@ -1724,7 +1725,7 @@ it.effect(
 
         // Even well past the 30-minute idle cutoff, the paused viewer protects the headless tab.
         now.mockReturnValue(31 * 60 * 1000 + 1_000);
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         const alive = yield* broker.invoke<PreviewAutomationStatus>({
           scope,
           tabId,
@@ -1759,7 +1760,7 @@ it.effect(
         // Once the viewer actually detaches, the next idle sweep drops the idle headless tab.
         yield* Scope.close(viewerScope, Exit.void);
         now.mockReturnValue(62 * 60 * 1000 + 1_000);
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         expect(
           yield* browser.attachViewer(viewerInput(tabId, false)).pipe(Effect.flip),
         ).toMatchObject({ _tag: "ServerBrowserTabNotFoundError" });
@@ -3314,7 +3315,7 @@ it.effect("a desktop tab reports the size the desktop draws after a resize", () 
       while (keptEvent.type !== "resized" || keptEvent.tabId !== tabId) {
         keptEvent = yield* PubSub.take(events);
       }
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       expect((yield* Fiber.join(kept)).viewport).toEqual({ width: 560, height: 760 });
       // A desktop that never draws the new size, such as a minimized window, fails the resize.
       const undrawn = yield* broker
@@ -3329,7 +3330,7 @@ it.effect("a desktop tab reports the size the desktop draws after a resize", () 
       while (undrawnEvent.type !== "resized" || undrawnEvent.tabId !== tabId) {
         undrawnEvent = yield* PubSub.take(events);
       }
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       expect(Exit.isFailure(yield* Fiber.join(undrawn))).toBe(true);
       // The same size again still waits for a draw rather than reporting the old size.
       const retried = yield* broker
@@ -3344,7 +3345,7 @@ it.effect("a desktop tab reports the size the desktop draws after a resize", () 
       while (retriedEvent.type !== "resized" || retriedEvent.tabId !== tabId) {
         retriedEvent = yield* PubSub.take(events);
       }
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       expect(Exit.isFailure(yield* Fiber.join(retried))).toBe(true);
       heldStill = null;
       unpainted.resolve();
@@ -4266,7 +4267,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           );
         const leaveAlone = Effect.gen(function* () {
           now.mockReturnValue(now() + 2 * 60_000);
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           yield* becomes("hidden");
         });
         yield* leaveAlone;

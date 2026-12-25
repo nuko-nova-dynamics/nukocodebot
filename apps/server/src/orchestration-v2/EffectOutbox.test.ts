@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -725,7 +726,7 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
           Effect.timeoutOption("1 hour"),
           Effect.forkChild,
         );
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         assert.isTrue(
           Option.isSome(yield* Fiber.join(turn)),
           "provider-turn.start never ran behind the hung delegated-tasks.stop",
@@ -808,7 +809,7 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
             Effect.timeoutOption("1 hour"),
             Effect.forkChild,
           );
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           assert.isTrue(
             Option.isSome(yield* Fiber.join(other)),
             "another thread's provider-turn.start never ran behind starts that never return",
@@ -1013,11 +1014,11 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
           assert.equal(yield* Queue.take(started), threadIds[0]);
           assert.isFalse(yield* Deferred.isDone(startedThird));
 
-          yield* TestClock.adjust(Duration.seconds(5));
+          yield* SlowClock.adjust(Duration.seconds(5));
           assert.equal(yield* Queue.take(started), threadIds[1]);
           assert.isFalse(yield* Deferred.isDone(startedThird));
 
-          yield* TestClock.adjust(Duration.minutes(10));
+          yield* SlowClock.adjust(Duration.minutes(10));
           assert.isFalse(yield* Deferred.isDone(startedThird));
 
           const cancelled = yield* outbox.cancelUnsettled({

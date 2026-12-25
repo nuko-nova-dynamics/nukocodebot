@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -118,7 +119,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
 
       assert.equal(yield* Queue.take(queries), 0);
       // Eleven idle ticks before the recorded wake time, then the wake tick itself.
-      yield* TestClock.adjust("60 seconds");
+      yield* SlowClock.adjust("60 seconds");
       assert.equal(yield* Queue.take(queries), 60_000);
 
       const streamingEvent: OrchestrationV2DomainEvent = turnItemUpdatedEvent(
@@ -146,7 +147,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
         DateTime.makeUnsafe(startMs + 60_000),
       );
       yield* sink.write({ events: [streamingEvent] });
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
 
       const failedAt = DateTime.makeUnsafe(startMs + 90_000);
       yield* sink.write({
@@ -163,7 +164,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
           ),
         ],
       });
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       // A streaming item does not wake the worker; the failed run does on the 95s tick.
       assert.equal(yield* Queue.take(queries), 95_000);
     }).pipe(Effect.provide(workerDeps));
@@ -416,7 +417,7 @@ describe("limitRecoveryCommand arming", () => {
               })
               .pipe(Effect.forkScoped);
             yield* Deferred.await(parked);
-            yield* TestClock.adjust("59 seconds");
+            yield* SlowClock.adjust("59 seconds");
             yield* orchestrator.dispatch(sibling);
             assert.deepEqual(
               (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.map(
@@ -430,11 +431,11 @@ describe("limitRecoveryCommand arming", () => {
               clientRequestId: "cancel-waiting",
             });
             yield* Fiber.join(start);
-            yield* TestClock.adjust("1 second");
+            yield* SlowClock.adjust("1 second");
             assert.lengthOf(turns, 2);
           }
           assert.equal(cancelled, cancelStatus);
-          if (cancel !== "never") yield* TestClock.adjust("1 minute");
+          if (cancel !== "never") yield* SlowClock.adjust("1 minute");
           yield* sweep;
           const childAfter = yield* orchestrator.getThreadProjection(childThreadId);
           assert.deepEqual(

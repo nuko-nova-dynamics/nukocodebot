@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Generates random test HMAC keys.
 import * as NodeCrypto from "node:crypto";
 
@@ -354,9 +355,9 @@ describe("Nuko constitution authority and lineage", () => {
         yield* shareCard(store, "- Run full test suites on instabox, never on this Mac.\n", "");
         const cleanup = Array.from({ length: 28 }, (_, idx) => `- Old rule ${idx + 1}`).join("\n");
         yield* shareCard(store, "", `${cleanup}\n`);
-        yield* TestClock.adjust("1 millis");
+        yield* SlowClock.adjust("1 millis");
         yield* shareCard(store, `${cleanup}\n`, "");
-        yield* TestClock.adjust("1 millis");
+        yield* SlowClock.adjust("1 millis");
         const next =
           "- Use conventional commits.\n- No context caps. Never emit READY-FOR-FRESH.\n- Use t3_bot_ask for questions.\n";
         yield* shareCard(store, shared, next);
@@ -596,9 +597,9 @@ describe("Nuko constitution authority and lineage", () => {
           });
 
         // A snapshot taken before Riley retires alpha arrives alongside the newer one; the newer wins.
-        yield* TestClock.adjust("100 millis");
+        yield* SlowClock.adjust("100 millis");
         const before = yield* nukoForwardRuleBundlePayload(botCaller, "t3_thread_send", source);
-        yield* TestClock.adjust("100 millis");
+        yield* SlowClock.adjust("100 millis");
         yield* shareCard(source, alpha, "");
         const after = yield* nukoForwardRuleBundlePayload(botCaller, "t3_thread_send", source);
         const sendAfter = yield* send(after, "req-after");
@@ -614,7 +615,7 @@ describe("Nuko constitution authority and lineage", () => {
         }
 
         // Riley approves alpha again; the next follow-up restores it on the worker and its child.
-        yield* TestClock.adjust("100 millis");
+        yield* SlowClock.adjust("100 millis");
         yield* shareCard(source, "", alpha);
         const reapproved = yield* nukoForwardRuleBundlePayload(botCaller, "t3_thread_send", source);
         yield* yield* send(reapproved, "req-reapprove");
@@ -960,7 +961,7 @@ describe("Nuko constitution authority and lineage", () => {
       yield* card("", "Emit READY-FOR-FRESH.");
       yield* card("Emit READY-FOR-FRESH.", "No context caps. Never emit READY-FOR-FRESH.");
       const old = Array.from({ length: 30 }, (_, idx) => `Old habit number ${idx}.`).join("\n");
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* card("", `${old}\nReport results.`);
       yield* card(`${old}\nReport results.`, "Report results.");
       const payload = store.buildForwardedBundlePayload({

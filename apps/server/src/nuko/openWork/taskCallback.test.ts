@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Real loopback sockets verify keep-alive identity binding and replacement-peer isolation.
 import * as NodeHttp from "node:http";
 
@@ -246,32 +247,32 @@ it.effect(
       });
 
       yield* pump.ensurePolling(workerEnv, "t3_thread_launch", "auto", "gen-1");
-      for (let i = 0; i < 425; i++) yield* TestClock.adjust("10 seconds");
+      for (let i = 0; i < 425; i++) yield* SlowClock.adjust("10 seconds");
       assert.strictEqual(yield* Ref.get(longPolls), 1);
       assert.strictEqual(yield* Ref.get(closeDrains), 1);
 
       yield* Ref.set(activeTasks, true);
       yield* Ref.set(longPolls, 0);
       yield* pump.ensurePolling(workerEnv, "t3_thread_launch", "auto", "gen-1");
-      for (let i = 0; i < 450; i++) yield* TestClock.adjust("10 seconds");
+      for (let i = 0; i < 450; i++) yield* SlowClock.adjust("10 seconds");
       assert.isAtLeast(yield* Ref.get(longPolls), 450);
 
       yield* Ref.set(queued, [makeRequest("req-complete-last")]);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.strictEqual((yield* Ref.get(replies))[0]?.requestId, "req-complete-last");
       assert.isFalse(yield* Ref.get(activeTasks));
 
       yield* Ref.set(queued, [makeRequest("req-post-complete-drain")]);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.strictEqual((yield* Ref.get(replies))[1]?.requestId, "req-post-complete-drain");
 
       const pollsAfterDrainCallback = yield* Ref.get(longPolls);
-      for (let i = 0; i < 60; i++) yield* TestClock.adjust("10 seconds");
+      for (let i = 0; i < 60; i++) yield* SlowClock.adjust("10 seconds");
       assert.strictEqual(yield* Ref.get(longPolls), pollsAfterDrainCallback);
 
       yield* Ref.set(queued, [makeRequest("req-after-restart")]);
       yield* pump.ensurePolling(workerEnv, "t3_thread_send", "auto", "gen-1");
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.strictEqual((yield* Ref.get(replies))[2]?.requestId, "req-after-restart");
 
       const fallbackPolls = yield* Ref.make(0);
@@ -286,9 +287,9 @@ it.effect(
         scope: pumpScope,
       });
       yield* fallbackPump.ensurePolling(workerEnv, "t3_thread_launch", "auto", "gen-1");
-      for (let i = 0; i < 365; i++) yield* TestClock.adjust("10 seconds");
+      for (let i = 0; i < 365; i++) yield* SlowClock.adjust("10 seconds");
       assert.strictEqual(yield* Ref.get(fallbackPolls), 366);
-      for (let i = 0; i < 65; i++) yield* TestClock.adjust("10 seconds");
+      for (let i = 0; i < 65; i++) yield* SlowClock.adjust("10 seconds");
       assert.strictEqual(yield* Ref.get(fallbackPolls), BRIDGE_PUMP_IDLE_MS / 10_000);
 
       yield* Scope.close(pumpScope, Exit.void);
@@ -325,13 +326,13 @@ it.effect(
       });
 
       yield* pump.ensurePolling(workerEnv, "t3_thread_launch", "auto", "gen-1");
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* Deferred.await(firstCheckStarted);
 
       yield* Ref.set(queued, [makeRequest("req-boundary-race")]);
       yield* pump.ensurePolling(workerEnv, "delegate_task", "auto", "gen-1");
       yield* Deferred.succeed(releaseFirstCheck, undefined);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
 
       const delivered = yield* Ref.get(replies);
       assert.strictEqual(delivered.length, 1);
@@ -403,7 +404,7 @@ it.effect(
       });
 
       yield* pump.ensurePolling(workerEnv, "t3_thread_launch", "auto", "gen-1");
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.isFalse(yield* bridge.isLeadActive(homeEnv, sessionId));
 
       const afterShutdown = yield* invokeClaimPath({

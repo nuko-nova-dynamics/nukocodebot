@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -198,7 +199,7 @@ it.effect("reconciles wrong-case and dangling symlinks when linking Bot skills",
         // Replace with a wrong-case dangling symlink (works on case-insensitive volumes too).
         yield* fileSystem.remove(`${skillsDir}/caf\u00e9`, { recursive: true });
         yield* fileSystem.symlink(`${root}/missing-target`, `${skillsDir}/CAF\u00c9`);
-        yield* TestClock.adjust("31 seconds");
+        yield* SlowClock.adjust("31 seconds");
         const next = yield* service.prepare(current, on(claudeA));
         assert.isNull(next.refusal);
         const entries = yield* fileSystem.readDirectory(skillsDir);

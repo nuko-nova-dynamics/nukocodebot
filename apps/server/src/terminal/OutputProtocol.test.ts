@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -71,11 +72,11 @@ describe("terminal output window", () => {
       const write = yield* Deferred.await(receive);
       yield* write(0, { _tag: "Request", id: "1", tag, payload: null, headers: [] });
       const ackAfter = (delay: Duration.Input) =>
-        TestClock.adjust(delay).pipe(Effect.andThen(write(0, { _tag: "Ack", requestId: "1" })));
+        SlowClock.adjust(delay).pipe(Effect.andThen(write(0, { _tag: "Ack", requestId: "1" })));
       // One prompt Ack shows the round trip. The tests Ack later chunks a second late, as a slow
       // client does, which keeps a terminal window at the size it starts with.
       yield* Queue.offer(output, eventWith("data", "first"));
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       yield* Queue.take(responses);
       yield* ackAfter("10 millis");
       return { output, responses, write, ackAfter };
@@ -163,7 +164,7 @@ describe("terminal output window", () => {
         for (let index = 0; index < limit; index++) {
           const value = eventWith(field, String(index).repeat(size));
           yield* Queue.offer(output, value);
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
           assert.equal(yield* Queue.size(responses), 1);
           assert.deepEqual(yield* Queue.take(responses), {
             _tag: "Chunk",
@@ -177,7 +178,7 @@ describe("terminal output window", () => {
         for (let cycle = 0; cycle < cycles; cycle++) {
           const blockedValue = eventWith(field, String(nextSeq++ % 10).repeat(size));
           yield* Queue.offer(output, blockedValue);
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
           assert.equal(yield* Queue.size(responses), 0);
 
           yield* ackAfter("1 second");
@@ -188,7 +189,7 @@ describe("terminal output window", () => {
           for (let index = 1; index < releasedPerAck; index++) {
             const value = eventWith(field, String(nextSeq++ % 10).repeat(size));
             yield* Queue.offer(output, value);
-            yield* TestClock.adjust(0);
+            yield* SlowClock.adjust(0);
             assert.equal(yield* Queue.size(responses), 1);
             assert.deepEqual(yield* Queue.take(responses), {
               _tag: "Chunk",
@@ -199,7 +200,7 @@ describe("terminal output window", () => {
         }
 
         yield* Queue.offer(output, eventWith(field, "j"));
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         assert.equal(yield* Queue.size(responses), 0);
         yield* write(0, { _tag: "Interrupt", requestId: "1" });
         assert.equal((yield* Queue.take(responses))._tag, "Exit");
@@ -220,7 +221,7 @@ describe("terminal output window", () => {
 
         for (const value of [first, second]) {
           yield* Queue.offer(output, value);
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
           assert.deepEqual(yield* Queue.take(responses), {
             _tag: "Chunk",
             requestId: "1",
@@ -228,7 +229,7 @@ describe("terminal output window", () => {
           });
         }
         yield* Queue.offer(output, third);
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         assert.equal(yield* Queue.size(responses), 0);
 
         // A single Ack credits only the first chunk (40 KiB), so chunk 2 remains accounted for
@@ -240,7 +241,7 @@ describe("terminal output window", () => {
           values: [third],
         });
         yield* Queue.offer(output, fourth);
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         assert.equal(yield* Queue.size(responses), 0);
 
         // Drain the two in-flight 40 KiB chunks, then verify a 32 KiB + 64 KiB pair never
@@ -259,7 +260,7 @@ describe("terminal output window", () => {
         const afterFull = eventWith("data", "z".repeat(32 * 1024));
         for (const value of [medium, full]) {
           yield* Queue.offer(output, value);
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
           assert.deepEqual(yield* Queue.take(responses), {
             _tag: "Chunk",
             requestId: "1",
@@ -267,12 +268,12 @@ describe("terminal output window", () => {
           });
         }
         yield* Queue.offer(output, afterFull);
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         assert.equal(yield* Queue.size(responses), 0);
 
         // Acking the 32 KiB chunk still leaves the 64 KiB chunk unacknowledged, so afterFull stays blocked.
         yield* ackAfter("1 second");
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         assert.equal(yield* Queue.size(responses), 0);
 
         // Only Acking the 64 KiB chunk releases afterFull.
@@ -305,13 +306,13 @@ describe("terminal output window", () => {
           if (sent < offered) return sent - acked;
           offered += 1;
           yield* Queue.offer(output, chunk);
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
         }
       });
       const roundTrip = (delay: Duration.Input) =>
         Effect.gen(function* () {
           const inFlight = yield* fill;
-          yield* TestClock.adjust(delay);
+          yield* SlowClock.adjust(delay);
           acked += inFlight;
           for (let index = 0; index < inFlight; index += 1) yield* ackAfter(0);
         });
@@ -327,7 +328,7 @@ describe("terminal output window", () => {
       // One more Ack, for the chunk that the window held back, leaves nothing in flight.
       acked += 1;
       yield* ackAfter("10 millis");
-      yield* TestClock.adjust("100 millis");
+      yield* SlowClock.adjust("100 millis");
       assert.equal(yield* fill, 2);
     }).pipe(Effect.provide(RpcSerialization.layerJson)),
   );
@@ -449,7 +450,7 @@ describe("terminal output stream", () => {
         const write = yield* Deferred.await(receive);
         // Each event arrives after the batching window, so it is sent on its own.
         const publish = (event: TerminalAttachStreamEvent) =>
-          TestClock.adjust("10 millis").pipe(Effect.andThen(publisher.publish(event)));
+          SlowClock.adjust("10 millis").pipe(Effect.andThen(publisher.publish(event)));
         const takeChunk = Effect.fnUntraced(function* (queue: typeof stalled) {
           const response = yield* Queue.take(queue);
           assert.equal(response._tag, "Chunk");
@@ -502,18 +503,18 @@ describe("terminal output stream", () => {
       const pull = yield* Stream.toPull(terminalOutputStream(attach(publisher, "")));
       assert.deepEqual(yield* pull, [snapshot("")]);
 
-      yield* TestClock.adjust("10 millis");
+      yield* SlowClock.adjust("10 millis");
       yield* publisher.publish(output("a"));
       assert.deepEqual(yield* pull, [output("a")]);
 
       yield* publisher.publish(output("b"));
       const burst = yield* pull.pipe(Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("5 millis");
+      yield* SlowClock.adjust("5 millis");
       assert.isUndefined(burst.pollUnsafe());
       // Arrivals inside the window never push the deadline back.
       yield* publisher.publish(output("c"));
       yield* publisher.publish(output("d"));
-      yield* TestClock.adjust("5 millis");
+      yield* SlowClock.adjust("5 millis");
       assert.deepEqual(yield* Fiber.join(burst), [output("bcd")]);
     }).pipe(Effect.scoped),
   );
@@ -605,7 +606,7 @@ describe("terminal output stream", () => {
       assert.equal(deliveredChars, 1020 * data.length);
       const tail = yield* pull.pipe(Effect.forkChild({ startImmediately: true }));
       assert.isUndefined(tail.pollUnsafe());
-      yield* TestClock.adjust("10 millis");
+      yield* SlowClock.adjust("10 millis");
       assert.deepEqual(yield* Fiber.join(tail), [output(data.repeat(4))]);
     }),
   );

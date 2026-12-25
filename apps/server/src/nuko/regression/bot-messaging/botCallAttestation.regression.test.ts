@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 /**
  * Protected regression tests: a Bot's tool call counts for the owner's turn only when it belongs
  * to that turn, so a message it sends is attested correctly.
@@ -46,9 +47,9 @@ it.effect(
       const call = yield* nukoTrackBotCall(bot, previous, Effect.never).pipe(Effect.forkChild);
       yield* Effect.yieldNow;
       const drain = yield* nukoDrainBotCalls(bot, next, 2_000).pipe(Effect.forkChild);
-      yield* TestClock.adjust(1_999);
+      yield* SlowClock.adjust(1_999);
       expect(drain.pollUnsafe()).toBeUndefined();
-      yield* TestClock.adjust(1);
+      yield* SlowClock.adjust(1);
       yield* Fiber.join(drain);
       yield* Fiber.interrupt(call);
     }),
@@ -76,7 +77,7 @@ it.effect("3a7eb7faa9 stops the fallback timer once the answer has streamed back
     const answer = yield* nukoReleaseAfterStream(Stream.make("a", "b"), release, "2 minutes");
     yield* Stream.runDrain(answer);
     expect(releases).toBe(1);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     expect(releases).toBe(1);
   }),
 );

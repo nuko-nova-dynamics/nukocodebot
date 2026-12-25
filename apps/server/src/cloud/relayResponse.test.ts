@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -53,7 +54,7 @@ it.effect(
         Effect.flip,
         Effect.forkChild,
       );
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       const error = yield* Fiber.join(fiber);
 
       expect(error).toMatchObject({ _tag: "RelayRequestError", rejection: "unavailable" });

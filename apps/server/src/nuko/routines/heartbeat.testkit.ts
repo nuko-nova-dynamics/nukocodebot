@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 /** Shared fixtures for heartbeat.test.ts and its moved regression tests. */
 import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
@@ -36,7 +37,7 @@ export const runOnce = (
 ) =>
   Effect.gen(function* () {
     const { routines, scheduled } = yield* services;
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* scheduled.runNow({ id });
     const launch = world.launched.at(-1)!;
     const threadId = launch.threadId!;

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it, vi } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -241,7 +242,7 @@ function forkSeededSource(prefix: string, sideChat = false, rollbackPriorRun = t
       assistant: "Discarded.",
       status: rollbackPriorRun ? "rolled_back" : "completed",
     });
-    yield* TestClock.adjust(1);
+    yield* SlowClock.adjust(1);
     const forkRunId = RunId.make(`${prefix}:run:1`);
     yield* recordRun({
       threadId: sourceThreadId,
@@ -593,7 +594,7 @@ describe("ThreadTitleRegenerationService", () => {
         const fiber = yield* Effect.forkChild(
           service.execute({ threadId, requestId, kind: { type: "initial", messageId } }),
         );
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* Fiber.join(fiber);
 
         assert.equal(harness.generateThreadTitle.mock.calls.length, 3);
@@ -635,7 +636,7 @@ describe("ThreadTitleRegenerationService", () => {
         const fiber = yield* Effect.forkChild(
           service.execute({ threadId, requestId, kind: { type: "initial", messageId } }),
         );
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         const projection = yield* threads.getThreadProjection(threadId);
         yield* Fiber.interrupt(fiber);
 

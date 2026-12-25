@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 /**
  * Protected regression tests: when a watched worker's reply or end wakes its Bot, and when it stays quiet.
  */
@@ -44,7 +45,7 @@ it.effect.each(["finished", "archived", "deleted"] as const)(
         const bots = yield* BotService.BotService;
         yield* bots.addWatch(leader.id, { threadId: worker.id, reason: "manual" });
         yield* bots.handleMilestone(yield* record(1, leader.id, "Started. Which base?"));
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         yield* bots.handleMilestone(yield* record(2, leader.id));
         assert.lengthOf(orchestration.sent, 1);
       }).pipe(Effect.provide(layer));
@@ -101,7 +102,7 @@ it.effect(
       const bots = yield* BotService.BotService;
       yield* bots.addWatch(observer.id, { threadId: worker.id, reason: "manual" });
       for (let n = 1; n <= 5; n += 1) {
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         // A reply that asks something wakes at once.
         yield* bots.handleMilestone(
           yield* record(n, leader.id, n === 1 ? "Started. Which branch should I use?" : undefined),
@@ -110,7 +111,7 @@ it.effect(
       assert.lengthOf(orchestration.sent, 1);
       assert.include(orchestration.sent[0]!.text, "Read run 1");
       // Past the cooldown, the four "still working" replies still start no turn.
-      yield* TestClock.adjust("11 minutes");
+      yield* SlowClock.adjust("11 minutes");
       yield* bots.flushWorkerReplies();
       assert.lengthOf(orchestration.sent, 1);
 
@@ -141,7 +142,7 @@ it.effect(
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
       yield* bots.addWatch(observer.id, { threadId: worker.id, reason: "manual" });
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       // Pure progress on a subagent completion stays silent.
       yield* bots.handleMilestone(
         yield* record(
@@ -154,7 +155,7 @@ it.effect(
 
       // A time-limited sign-in relay addressed to Nico wakes Nico at once (without a '?')
       // and does not wake an unrelated manual observer.
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* bots.handleMilestone(
         yield* record(
           2,
@@ -167,7 +168,7 @@ it.effect(
       assert.include(orchestration.sent[0]!.text, "Read run 2");
 
       // Explicit NEEDS BOT: structural marker wakes Nico at once even past no cooldown.
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* bots.handleMilestone(
         yield* record(3, "delegated", "NEEDS BOT: Ready for Tailscale grant verification."),
       );
@@ -177,7 +178,7 @@ it.effect(
 
       // Alex-started reply addressed to the owning Bot wakes only the named Bot, keeping an
       // unrelated manual observer quiet (S5 + S9).
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* bots.handleMilestone(yield* record(4, "owner", "Nico, the report is ready."));
       assert.lengthOf(orchestration.sent, 3);
       assert.strictEqual(orchestration.sent[2]!.threadId, leader.id);
@@ -204,7 +205,7 @@ it.effect.each([
       // The routine layer took this end; the compaction after it is a separate turn.
       yield* bots.forgetWorkerEnd(worker.id, routine.runId);
       yield* bots.addWatch(leader.id, { threadId: worker.id, reason: "manual" });
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const compact = yield* record(2, "owner", "", false, outcome);
       const run = orchestration.workerRuns.get(compact.runId)!.run;
       yield* sql`
@@ -321,7 +322,7 @@ it.effect(
       const bots = yield* BotService.BotService;
       const sql = yield* SqlClient.SqlClient;
       worker.pendingBackgroundTasks = [];
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const rolledBack = yield* record(1, "monitor", "", false);
       const file = orchestration.workerRuns.get(rolledBack.runId)!;
       const delegatedCompletion = {

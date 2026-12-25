@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -1553,7 +1554,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const state = makeThreadStateSyncState();
         // Run pass 1 concurrently with advancing TestClock so the 50ms RPC timeout fires on hungEnvId.
         const pass1Fiber = yield* Effect.forkChild(syncBotThreadStatesPass(deps, state));
-        yield* TestClock.adjust("100 millis");
+        yield* SlowClock.adjust("100 millis");
         const pass1 = yield* Fiber.await(pass1Fiber);
         expect(pass1._tag).toBe("Success");
         if (pass1._tag === "Success") expect(pass1.value.synced).toBe(1);
@@ -2036,7 +2037,7 @@ describe("event-driven thread state sync", () => {
           { domainEvents: Stream.fromQueue(events) },
         );
 
-        yield* TestClock.adjust("50 millis");
+        yield* SlowClock.adjust("50 millis");
         expect(saved).toHaveLength(1);
         expect(saved[0]?.text).toContain("live.training.example.org is live");
         expect(rosterScans).toBe(1);
@@ -2044,7 +2045,7 @@ describe("event-driven thread state sync", () => {
         expect(linkedListCalls).toBe(0);
         expect(linkedReadCalls).toBe(0);
 
-        yield* TestClock.adjust("60 minutes");
+        yield* SlowClock.adjust("60 minutes");
         expect(rosterScans).toBe(5);
         expect(peerNameReads).toBe(0);
         expect(linkedListCalls).toBe(0);
@@ -2108,7 +2109,7 @@ describe("event-driven thread state sync", () => {
           { domainEvents: Stream.fromQueue(events) },
         );
 
-        yield* TestClock.adjust("50 millis");
+        yield* SlowClock.adjust("50 millis");
         expect(rosterScans).toBe(1);
 
         yield* Queue.offer(
@@ -2119,7 +2120,7 @@ describe("event-driven thread state sync", () => {
           events,
           makeRunEvent(threadA, "run-nonterm-2", 2, "failed", "2026-12-08T02:00:06.000Z"),
         );
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         expect(rosterScans).toBe(1);
 
         yield* insertLocalCompletedRun(
@@ -2134,7 +2135,7 @@ describe("event-driven thread state sync", () => {
           events,
           makeRunEvent(threadA, "run-burst-1", 3, "completed", "2026-12-08T02:00:31.000Z"),
         );
-        yield* TestClock.adjust("300 millis");
+        yield* SlowClock.adjust("300 millis");
         yield* insertLocalCompletedRun(
           sql,
           threadB,
@@ -2148,17 +2149,17 @@ describe("event-driven thread state sync", () => {
           makeRunEvent(threadB, "run-burst-2", 1, "completed", "2026-12-08T02:00:31.300Z"),
         );
 
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         expect(rosterScans).toBe(2);
         expect(saved).toHaveLength(1);
         expect(saved[0]?.text).toContain("live.training.example.org is live");
 
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         expect(rosterScans).toBe(3);
         expect(saved).toHaveLength(2);
         expect(saved[1]?.text).toContain("billing.example.org was deployed");
 
-        yield* TestClock.adjust("30 minutes");
+        yield* SlowClock.adjust("30 minutes");
         expect(rosterScans).toBe(5);
       }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
   );
@@ -2306,7 +2307,7 @@ describe("event-driven thread state sync", () => {
             }),
           );
 
-          yield* TestClock.adjust("10 millis");
+          yield* SlowClock.adjust("10 millis");
           expect(inFlight).toBe(4);
           expect(maxInFlight).toBe(4);
           for (const gate of gates) {
@@ -2580,7 +2581,7 @@ describe("event-driven thread state sync", () => {
               });
             }
 
-            yield* TestClock.adjust("1 minute");
+            yield* SlowClock.adjust("1 minute");
 
             yield* insertLocalCompletedRun(
               sql,
@@ -2619,10 +2620,10 @@ describe("event-driven thread state sync", () => {
               makeRunEvent(localThread2, "run-loc-3", 2, "completed", isoAt(60_400)),
             );
 
-            yield* TestClock.adjust("2 minutes");
+            yield* SlowClock.adjust("2 minutes");
             remoteStage = 1;
 
-            yield* TestClock.adjust("2 minutes");
+            yield* SlowClock.adjust("2 minutes");
             yield* sql`
               UPDATE orchestration_v2_projection_threads SET archived_at = NULL, updated_at = ${isoAt(5 * 60_000)}
               WHERE thread_id = ${archivedThread}
@@ -2646,10 +2647,10 @@ describe("event-driven thread state sync", () => {
               },
             } as never);
 
-            yield* TestClock.adjust("7 minutes");
+            yield* SlowClock.adjust("7 minutes");
             remoteStage = 2;
 
-            yield* TestClock.adjust("48 minutes");
+            yield* SlowClock.adjust("48 minutes");
 
             const normalized = saved
               .map((entry) => ({
@@ -2771,16 +2772,16 @@ describe("event-driven thread state sync", () => {
                 { domainEvents: Stream.fromQueue(events) },
               );
 
-              yield* TestClock.adjust("50 millis");
+              yield* SlowClock.adjust("50 millis");
               expect(saved).toHaveLength(0);
-              yield* TestClock.adjust("5 seconds");
+              yield* SlowClock.adjust("5 seconds");
               expect(saved).toHaveLength(1);
               expect(saved[0]?.text).toContain("metrics.example.org was deployed");
               expect(staleState.projectPageCursors.size).toBe(0);
               expect(staleState.pendingTruncatedItems.size).toBe(0);
 
               const callsAfterStartup = rosterCalls;
-              yield* TestClock.adjust("30 minutes");
+              yield* SlowClock.adjust("30 minutes");
               expect(rosterCalls).toBe(callsAfterStartup + 2);
               expect(peerReads).toBe(0);
             }),
@@ -2920,7 +2921,7 @@ describe("event-driven thread state sync", () => {
                 { domainEvents: Stream.fromQueue(events2) },
               );
 
-              yield* TestClock.adjust("50 millis");
+              yield* SlowClock.adjust("50 millis");
               expect(readIds).toHaveLength(1);
 
               yield* insertLocalCompletedRun(
@@ -2941,17 +2942,17 @@ describe("event-driven thread state sync", () => {
                   "2026-12-08T02:30:06.000Z",
                 ),
               );
-              yield* TestClock.adjust("2 seconds");
+              yield* SlowClock.adjust("2 seconds");
               expect(
                 localSavedWhileBlocked.some((s) => s.text.includes("edge.example.org is live")),
               ).toBe(true);
               expect(readIds).toHaveLength(1);
 
               yield* Deferred.succeed(slowReadGate, undefined);
-              yield* TestClock.adjust("10 seconds");
+              yield* SlowClock.adjust("10 seconds");
               expect(readIds).toHaveLength(13);
 
-              yield* TestClock.adjust("4 minutes");
+              yield* SlowClock.adjust("4 minutes");
               expect(readIds).toHaveLength(13);
             }),
           );
@@ -3008,7 +3009,7 @@ describe("event-driven thread state sync", () => {
               domainEvents: Stream.fromQueue(events),
             });
 
-            yield* TestClock.adjust("50 millis");
+            yield* SlowClock.adjust("50 millis");
             expect(saved).toHaveLength(0);
 
             yield* insertLocalCompletedRun(
@@ -3020,10 +3021,10 @@ describe("event-driven thread state sync", () => {
               "Database read replica on replica.example.org is live.",
             );
 
-            yield* TestClock.adjust("10 minutes");
+            yield* SlowClock.adjust("10 minutes");
             expect(saved).toHaveLength(0);
 
-            yield* TestClock.adjust("5 minutes");
+            yield* SlowClock.adjust("5 minutes");
             expect(saved).toHaveLength(1);
             expect(saved[0]?.text).toContain("replica.example.org is live");
 
@@ -3047,7 +3048,7 @@ describe("event-driven thread state sync", () => {
               domainEvents: Stream.fromQueue(eventsAfterRestart),
             });
 
-            yield* TestClock.adjust("50 millis");
+            yield* SlowClock.adjust("50 millis");
             expect(saved).toHaveLength(2);
             expect(saved[1]?.text).toContain("webhook.example.org was deployed");
           }),
@@ -3101,7 +3102,7 @@ describe("event-driven thread state sync", () => {
               { domainEvents: Stream.fromQueue(slowEvents) },
             );
 
-            yield* TestClock.adjust("2 minutes");
+            yield* SlowClock.adjust("2 minutes");
             yield* insertLocalCompletedRun(
               sql,
               threadMidPass,
@@ -3111,13 +3112,13 @@ describe("event-driven thread state sync", () => {
               "Image proxy on media.example.org is live.",
             );
             yield* Deferred.succeed(slowSaveGate, undefined);
-            yield* TestClock.adjust("50 millis");
+            yield* SlowClock.adjust("50 millis");
             expect(slowSaved.some((s) => s.text.includes("queue.example.org was deployed"))).toBe(
               true,
             );
             expect(slowSaved.some((s) => s.text.includes("media.example.org is live"))).toBe(false);
 
-            yield* TestClock.adjust("13 minutes");
+            yield* SlowClock.adjust("13 minutes");
             expect(slowSaved.some((s) => s.text.includes("media.example.org is live"))).toBe(true);
           }),
         );

@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -25,9 +26,9 @@ it.effect("exits when shutdown after launcher loss outlasts the grace period", (
       }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
     );
     yield* Effect.yieldNow;
-    yield* TestClock.adjust("4 seconds");
+    yield* SlowClock.adjust("4 seconds");
     assert.strictEqual(exits, 0);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     assert.strictEqual(exits, 1);
     yield* Deferred.succeed(cleanupDone, undefined);
     yield* Fiber.await(fiber);

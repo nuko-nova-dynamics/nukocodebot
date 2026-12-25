@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { expect, it } from "@effect/vitest";
 import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -125,11 +126,11 @@ it.effect("keeps an interval edited during Run now", () =>
         schedule: { type: "interval", everyMs: 10 * 60_000 },
       });
       const { task } = yield* service.upsert(original);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       const manual = yield* service.runNow({ id: task.id }).pipe(Effect.forkChild);
       yield* Deferred.await(entered);
 
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const edited = yield* service.upsert({
         ...original,
         id: task.id,
@@ -137,7 +138,7 @@ it.effect("keeps an interval edited during Run now", () =>
       });
       expect(edited.task.nextRunAt).toBe("2026-07-01T12:05:10.000Z");
 
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* Deferred.succeed(release, undefined);
       const completed = yield* Fiber.join(manual);
       expect(completed.task.lastRunStatus).toBe("succeeded");
@@ -145,7 +146,7 @@ it.effect("keeps an interval edited during Run now", () =>
       expect((yield* service.list()).tasks[0]?.nextRunAt).toBe(edited.task.nextRunAt);
 
       // A regular manual run still starts a fresh interval when no schedule edit intervened.
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       const unchanged = yield* service.runNow({ id: task.id });
       expect(unchanged.task.nextRunAt).toBe("2026-07-01T12:07:40.000Z");
     }).pipe(Effect.provide(layer));
@@ -176,7 +177,7 @@ it.effect.each([
 const slowLaunchLayer = makeScheduledTaskServiceLayer({
   decorateLaunch: (real) => ({
     ...real,
-    launch: () => TestClock.adjust("2 minutes").pipe(Effect.andThen(Effect.die("synthetic"))),
+    launch: () => SlowClock.adjust("2 minutes").pipe(Effect.andThen(Effect.die("synthetic"))),
     isNonGitProject: () => Effect.succeed(false),
   }),
 });
@@ -248,7 +249,7 @@ it.effect("keeps a one-time task due when an edited-out gate skips the run", () 
         schedule: { type: "once", runAt: "2026-11-01T08:01:00.000Z" },
       });
       const { task } = yield* service.upsert(original);
-      yield* TestClock.adjust("66 seconds");
+      yield* SlowClock.adjust("66 seconds");
       yield* Deferred.await(started);
       const edited = yield* service.upsert({
         ...original,
@@ -258,7 +259,7 @@ it.effect("keeps a one-time task due when an edited-out gate skips the run", () 
       });
       expect(edited.task.nextRunAt).toBe(task.nextRunAt);
       yield* Deferred.succeed(finish, undefined);
-      yield* TestClock.adjust("15 seconds");
+      yield* SlowClock.adjust("15 seconds");
       expect(yield* Ref.get(prompts)).toEqual(["Updated"]);
     }).pipe(Effect.provide(gatedLayer));
   }),
@@ -295,7 +296,7 @@ it.effect("starts a timed run only after its gate script exits 0", () =>
           schedule: { type: "interval", everyMs: 60_000 },
         }),
       );
-      yield* TestClock.adjust("66 seconds");
+      yield* SlowClock.adjust("66 seconds");
       expect(yield* Queue.take(gateCwds)).toBe("/repo");
       yield* service.subscribeList().pipe(
         Stream.filter(({ tasks }) => tasks[0]?.nextRunAt !== task.nextRunAt),
@@ -305,7 +306,7 @@ it.effect("starts a timed run only after its gate script exits 0", () =>
       expect((yield* service.list()).tasks[0]?.lastRunStatus).toBe("never");
 
       yield* Ref.set(gateExit, 0);
-      yield* TestClock.adjust("60 seconds");
+      yield* SlowClock.adjust("60 seconds");
       yield* Deferred.await(launched);
     }).pipe(Effect.provide(gatedLayer));
   }),
@@ -399,7 +400,7 @@ it.effect.each([
             schedule: { type: "interval", everyMs: 60_000 },
           }),
         );
-        yield* TestClock.adjust("66 seconds");
+        yield* SlowClock.adjust("66 seconds");
         expect(yield* Queue.take(gateCwds)).toBe(expected);
       }).pipe(Effect.provide(gatedLayer));
     }),

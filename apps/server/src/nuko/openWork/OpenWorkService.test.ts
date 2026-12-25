@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, beforeEach, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -76,7 +77,7 @@ it.effect("reminds with the id, refuses a mark Alex never heard, and settles a r
         w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(worker, workerRun));
         endsTurn(w);
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
       }),
     );
@@ -84,7 +85,7 @@ it.effect("reminds with the id, refuses a mark Alex never heard, and settles a r
     assert.include(w.wakes[0]!.text, `id ${id}`);
     yield* w.start((service) => service.sweep);
     assert.lengthOf(w.wakes, 1);
-    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+    yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
     yield* w.start((service) =>
       Effect.gen(function* () {
         yield* service.sweep;
@@ -190,14 +191,14 @@ it.effect("a Bot that took a worker's end is reminded once before the report is 
         });
         yield* linkedEndTold(sql, w, service, told);
         w.shells.get(bot)!.activeRunId = null;
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
         assert.deepStrictEqual(
           w.wakes.map((wake) => wake.notification.summary),
           ["Audit ended unreported"],
         );
         assert.isUndefined(openWorkOf(w.shells.get(bot))[0]?.unreported);
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
         yield* service.sweep;
         assert.lengthOf(w.wakes, 1);
         assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.unreported, true);
@@ -240,7 +241,7 @@ it.effect.each([
             ...(restarted ? { restartContinuationOfRunId: botRun } : {}),
           });
           w.shells.get(bot)!.activeRunId = null;
-          yield* TestClock.adjust(2 * MINUTE);
+          yield* SlowClock.adjust(2 * MINUTE);
           yield* service.onMilestone(settled(bot, replied));
           assert.lengthOf(openWorkOf(w.shells.get(bot)), open);
         }),
@@ -292,9 +293,9 @@ it.effect("a report the owner got stays reported when a restart cut the Bot's tu
           { text: "The login test is fixed.", at: START + MINUTE },
         ]);
         w.shells.get(bot)!.activeRunId = null;
-        yield* TestClock.adjust(MINUTE);
+        yield* SlowClock.adjust(MINUTE);
         yield* service.onMilestone(settled(bot, continued));
-        yield* TestClock.adjust(70 * MINUTE);
+        yield* SlowClock.adjust(70 * MINUTE);
         yield* service.sweep;
         yield* service.sweep;
       }),
@@ -465,7 +466,7 @@ it.effect("checks a mark made in a watch-woken turn against what reached Alex", 
         yield* nukoRunLive(bot, wakeRun);
         w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "completed" });
         w.runs.set(`${bot}:${wakeRun}`, { ordinal: 2, status: "running" });
-        yield* TestClock.adjust(1000);
+        yield* SlowClock.adjust(1000);
         assert.include((yield* mark(bot, id)) as { refused: string }, {
           refused:
             "Alex has not heard from you since it ended. Tell him the outcome with send_to_user first, then mark it.",
@@ -613,7 +614,7 @@ const secondJob = Effect.fnUntraced(function* (
         assert.deepStrictEqual(yield* mark(service), { status: "reported" });
       else yield* service.close({ botThreadId: bot, id: item()!.id, reason: "Done.", by: "bot" });
       assert.isUndefined(item());
-      yield* TestClock.adjust(MINUTE);
+      yield* SlowClock.adjust(MINUTE);
       const next = RunId.make("run-bot-2");
       w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "completed" });
       w.runs.set(`${bot}:${next}`, { ordinal: 2, status: "running" });
@@ -658,7 +659,7 @@ it.effect.each([
         Effect.gen(function* () {
           yield* endSecond(service);
           assert.property(yield* mark(service), "refused");
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
           yield* service.sweep;
           yield* service.sweep;
           assert.lengthOf(w.wakes, 1);
@@ -766,7 +767,7 @@ it.effect("keeps an open approval waiting and says whether a quiet linked machin
           waitingForInput: true,
         });
         assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "needsInput");
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs + 5 * MINUTE);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs + 5 * MINUTE);
         yield* service.sweep;
         assert.lengthOf(w.wakes, 0);
         yield* service.linkedRead({
@@ -779,7 +780,7 @@ it.effect("keeps an open approval waiting and says whether a quiet linked machin
         assert.lengthOf(w.wakes, 0);
         assert.isUndefined(openWorkOf(w.shells.get(bot))[0]?.stalled);
         for (let minute = 0; minute < 46; minute += 5) {
-          yield* TestClock.adjust(5 * MINUTE);
+          yield* SlowClock.adjust(5 * MINUTE);
           yield* service.linkedRead({
             ...at,
             title: "Build",
@@ -805,7 +806,7 @@ it.effect("retries refused wakes once available and never wakes an archived Bot"
         yield* service.onMilestone(settled(worker, workerRun));
         endsTurn(w);
         w.refuseWakes.now = true;
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
         assert.lengthOf(w.wakes, 0);
         w.refuseWakes.now = false;
@@ -828,7 +829,7 @@ it.effect("wakes a stalled worker's Bot once, also after a restart", () =>
     yield* w.start((service) =>
       Effect.gen(function* () {
         yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
         yield* service.sweep;
         assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.stalled, true);
       }),
@@ -857,14 +858,14 @@ it.effect("a worker that waits on a helper between turns is called stuck only af
         });
         yield* service.onMilestone(settled(worker, workerRun));
         for (let check = 0; check < 3; check += 1) {
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+          yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
           yield* service.sweep;
           assert.isUndefined(openWorkOf(w.shells.get(bot))[0]?.stalled);
         }
         assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
         assert.lengthOf(w.wakes, 0);
 
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
         yield* service.sweep;
         yield* service.sweep;
       }),
@@ -886,7 +887,7 @@ it.effect("a worker that also waits for an approval still raises the 45-minute a
         const shell = w.shells.get(worker)!;
         shell.pendingBackgroundTasks = [{ taskId: "review", kind: "subagent" }];
         shell.pendingRuntimeRequest = { id: "approval" };
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
         yield* service.sweep;
       }),
     );
@@ -919,7 +920,7 @@ it.effect(
             recentRuns: read.recentRuns.map((run) => ({ ...run, completedAt: iso(START) })),
           };
           const follow = (minutes: number) =>
-            TestClock.adjust(10 * MINUTE).pipe(
+            SlowClock.adjust(10 * MINUTE).pipe(
               Effect.andThen(
                 followLinkedWorker(
                   { readThread: () => Effect.succeed(waiting) },
@@ -972,9 +973,9 @@ it.effect(
             kind: "assignment" as const,
           };
           const list = Effect.gen(function* () {
-            yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+            yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
             yield* service.sweep;
-            yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+            yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
             yield* service.sweep;
           });
           yield* service.linkedOpened(launch);
@@ -1033,7 +1034,7 @@ it.effect("shows what a Bot closed with its reason, and prunes settled items aft
         yield* service.onDomainEvent(sendMessage(bot, other, RunId.make("run-ana"), "ask"));
       }),
     );
-    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.keepSettledMs + MINUTE);
+    yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.keepSettledMs + MINUTE);
     yield* w.start((service) => service.sweep);
     const rows = yield* sql<{ thread_id: string; state: string }>`
       SELECT thread_id, state FROM nuko_open_work
@@ -1065,9 +1066,9 @@ it.effect("puts every escalated item on Alex's list, past the cap for others", (
           });
           yield* service.linkedEnded({ ...at, runId, outcome: "completed" });
         }
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
         yield* service.sweep;
       }),
     );
@@ -1102,9 +1103,9 @@ const endUnreported = Effect.fnUntraced(function* (
           (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
           VALUES (${`nuko-bot-reply:${relayed.run}:${bot}`}, ${bot}, 'run-relay', 'user', 0, ${at}, ${at}, '{}')`;
       }
-      yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+      yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
       yield* service.sweep;
-      yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+      yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
       if (listedBeforeFix) yield* sql`UPDATE nuko_open_work SET escalated_at = ${iso(START)}`;
       yield* service.sweep;
     }),
@@ -1336,7 +1337,7 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
           yield* service.onDomainEvent(sendMessage(bot, worker, nextRun, "message-2"));
           w.runs.set(`${worker}:${nextRun}`, { ordinal: 2, status: "completed" });
           yield* service.onMilestone(settled(worker, nextRun));
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
           yield* service.sweep;
         }),
       );
@@ -1382,9 +1383,9 @@ it.effect(
           });
           yield* service.linkedEnded({ ...at, outcome: "completed" });
           endsTurn(w);
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
           yield* service.sweep;
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+          yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
           yield* service.sweep;
           assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.unreported, true);
           yield* service.linkedResumed({ ...at, runId: RunId.make("run-remote-2") });
@@ -1393,7 +1394,7 @@ it.effect(
             [item?.state, item?.unreported, item?.outcome],
             ["running", undefined, undefined],
           );
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+          yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
           yield* service.sweep;
         }),
       );
@@ -1485,7 +1486,7 @@ it.effect(
           checked = { ordinal: 0 };
           yield* at("05:43:34");
           assert.lengthOf([...wakes], 1);
-          yield* TestClock.adjust(LINKED_WORKER_WATCH_INTERVAL);
+          yield* SlowClock.adjust(LINKED_WORKER_WATCH_INTERVAL);
           yield* poll(read(2, true));
           assert.lengthOf([...wakes], 2);
           assert.strictEqual(
@@ -1502,7 +1503,7 @@ it.effect(
           assert.lengthOf([...wakes], 2);
           yield* at("06:05:46");
           yield* poll(read(5, false));
-          yield* TestClock.adjust(LINKED_WORKER_WATCH_INTERVAL);
+          yield* SlowClock.adjust(LINKED_WORKER_WATCH_INTERVAL);
           yield* poll(read(5, false));
           assert.lengthOf([...wakes], 3);
           assert.isTrue([...wakes.keys()][2]!.includes("run:run-remote-5"));
@@ -1542,7 +1543,7 @@ it.effect("reports delegates whose results Alex's own turn already gave him", ()
         w.replies.set(`${bot}:${botRun}`, [
           { text: "Both research runs are done. Combined answer: ...", at: START + 5.5 * MINUTE },
         ]);
-        yield* TestClock.adjust(MINUTE);
+        yield* SlowClock.adjust(MINUTE);
         w.runs.set(`${bot}:${botRun}`, {
           ordinal: 1,
           status: "completed",
@@ -1551,7 +1552,7 @@ it.effect("reports delegates whose results Alex's own turn already gave him", ()
         w.shells.get(bot)!.activeRunId = null;
         yield* service.onMilestone(settled(bot, botRun));
         assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
         yield* service.sweep;
       }),
     );
@@ -1596,7 +1597,7 @@ it.effect("lets a Bot mark work Alex already heard about in an earlier turn", ()
         });
         w.shells.get(bot)!.activeRunId = null;
         yield* service.onMilestone(settled(bot, botRun));
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
         assert.lengthOf(w.wakes, 1);
         const text = w.wakes[0]!.text;
@@ -1668,7 +1669,7 @@ it.effect("still reminds and refuses when a delegate's result reached only a pri
         w.shells.get(bot)!.activeRunId = null;
         yield* service.onMilestone(settled(bot, noticeRun));
         assert.lengthOf(openWorkOf(w.shells.get(bot)), 2);
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
         assert.lengthOf(w.wakes, 2);
         for (const wake of w.wakes) {
@@ -1722,12 +1723,12 @@ it.effect("holds the reminder while Alex's turn that has the result still runs",
         ]);
         w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "running" });
         yield* service.sweep;
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs + MINUTE);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs + MINUTE);
         yield* service.sweep;
         assert.deepStrictEqual(w.wakes, []);
         // Held past the escalation time (say the turn waits on an approval), the items still
         // reach Alex's list.
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
         yield* service.sweep;
         assert.deepStrictEqual(w.wakes, []);
         assert.deepStrictEqual(
@@ -1760,7 +1761,7 @@ it.effect("queues no reminder behind Alex's running turn that has not read the r
         yield* startDelegates(w, service);
         // Alex's turn keeps working; it has not read either result at the 10-minute sweep.
         w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "running" });
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs + MINUTE);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs + MINUTE);
         yield* service.sweep;
         assert.deepStrictEqual(w.wakes, []);
         // Minutes later the same turn reads both results and replies.

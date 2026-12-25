@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -323,7 +324,7 @@ it.effect(
       }).pipe(
         Effect.provide(runtime),
         Effect.scoped,
-        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+        Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
@@ -494,7 +495,7 @@ it.effect("a change held back by a run goes in once that run ends, with no furth
     }).pipe(
       Effect.provide(runtime),
       Effect.scoped,
-      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+      Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
@@ -596,7 +597,7 @@ it.effect("with no engine up, a change still keeps a version a waiting run needs
     }).pipe(
       Effect.provide(runtime),
       Effect.scoped,
-      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+      Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
@@ -626,7 +627,7 @@ it.effect(
 `,
       );
       const ticking = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        Effect.raceFirst(effect, Effect.forever(TestClock.adjust("1 second")));
+        Effect.raceFirst(effect, Effect.forever(SlowClock.adjust("1 second")));
       yield* Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
@@ -728,7 +729,7 @@ it.effect("cancellation stops linked launches and corrections acknowledged late"
       }).pipe(
         Effect.provide(runtime),
         Effect.scoped,
-        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+        Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))),
       );
     }
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
@@ -769,6 +770,6 @@ it.effect(
         yield* signal;
         const freed = yield* workflows.waitFor(held.runId, (run) => run.status === "completed");
         assert.equal(freed.result, "go on");
-      }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
+      }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

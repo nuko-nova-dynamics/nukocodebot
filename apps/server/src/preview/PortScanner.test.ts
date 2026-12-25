@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeNet from "node:net";
 
 import { it as effectIt } from "@effect/vitest";
@@ -179,7 +180,7 @@ effectIt.effect("projects configured paths independently for simultaneous subscr
     expect(adminSnapshots.at(-1)?.[0]?.url).toBe(adminUrl);
 
     ready = false;
-    yield* TestClock.adjust(Duration.seconds(15));
+    yield* SlowClock.adjust(Duration.seconds(15));
     expect(docsSnapshots.at(-1)?.[0]?.url).toBe(docsUrl);
     expect(adminSnapshots.at(-1)?.[0]?.url).toBe(adminUrl);
   }).pipe(Effect.scoped, Effect.provide(layer));
@@ -212,11 +213,11 @@ effectIt.effect("skips scans while no client is subscribed or in the foreground"
     expect(afterInitialScan).toBeGreaterThan(0);
 
     foreground = false;
-    yield* TestClock.adjust(Duration.seconds(15));
+    yield* SlowClock.adjust(Duration.seconds(15));
     expect(lsofRuns).toBe(afterInitialScan);
 
     foreground = true;
-    yield* TestClock.adjust(Duration.seconds(3));
+    yield* SlowClock.adjust(Duration.seconds(3));
     expect(lsofRuns).toBeGreaterThan(afterInitialScan);
   }).pipe(Effect.scoped, Effect.provide(layer));
 });
@@ -1548,7 +1549,7 @@ effectIt.effect("an lsof that survives SIGKILL does not hold agent server checks
     const second = yield* scanner
       .hasAgentServerForThreads(new Set([ThreadId.make("idle-thread-b")]))
       .pipe(Effect.forkDetach);
-    yield* TestClock.adjust(Duration.minutes(1));
+    yield* SlowClock.adjust(Duration.minutes(1));
 
     expect(first.pollUnsafe(), "first check returned").toBeDefined();
     expect(second.pollUnsafe(), "queued check returned").toBeDefined();

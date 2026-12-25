@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -914,7 +915,7 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
       const working = yield* startRun(bot, "owner");
       yield* play(bot, working, [{ text: "Working.", phase: "commentary" }]);
       const run = yield* Effect.forkChild(makeNukoStoreOldTexts(sql, store)());
-      const ticks = TestClock.adjust("1 second").pipe(Effect.andThen(Effect.yieldNow));
+      const ticks = SlowClock.adjust("1 second").pipe(Effect.andThen(Effect.yieldNow));
       yield* Effect.repeat(ticks, { times: 100 });
       assert.deepStrictEqual(yield* values(bot, old), { "On it.": null });
       yield* play(bot, working, [{ end: "completed" }]);

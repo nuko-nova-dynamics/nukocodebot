@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 /**
  * Protected regression tests: Bots watch Behest mail with the agent token saved for Behest's MCP
  * server, without the behest CLI, and several Bots can watch it at once.
@@ -96,7 +97,7 @@ it.effect("#264 two Bots watch Behest, each with its own routine and mailbox", (
           return done;
         });
       const first = yield* launches(1);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
       yield* Deferred.await(first);
       const second = yield* launches(2);

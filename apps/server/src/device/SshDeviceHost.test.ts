@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -520,17 +521,17 @@ it.effect(
 
       // A loaded host can miss a probe or two without being gone; the forward stays up.
       hubAnswers = false;
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       hubAnswers = true;
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       expect(forwardSpawns).toBe(1);
 
       // A hub that keeps missing probes is still replaced.
       hubAnswers = false;
       // Recovery reset the miss count, so two new misses do not reconnect yet.
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       expect(forwardSpawns).toBe(1);
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       expect(forwardSpawns).toBe(2);
       yield* host.stop;
     }).pipe(

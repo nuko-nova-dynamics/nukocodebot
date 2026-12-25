@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- Serve Hindsight and Honcho responses on a loopback socket.
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import {
@@ -805,7 +806,7 @@ it.effect("keeps the fast bank's memory when another bank times out before a tur
       Effect.forkChild,
     );
     yield* Effect.promise(() => hindsight.stalledRequest);
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     const prompt = yield* Fiber.join(pending);
 
     expect(prompt).toContain("Shared fact");
@@ -1027,7 +1028,7 @@ it.effect("keeps saves while Hindsight is down, across a restart, and sends them
 
     yield* startServer("test-fixture");
     hindsight.setAvailable(true);
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("30 seconds");
     yield* untilSent(hindsight, "Acme pays on the 5th.");
     yield* untilSent(hindsight, "Invoices go out on Mondays.");
     const banks = sentSaves(hindsight).map(({ bank, content }) => `${bank}: ${content}`);
@@ -1052,7 +1053,7 @@ it.effect("a save Hindsight is slow to take gets minutes in the queue, as the sa
     hindsight.stalled.add("acme");
     const saving = yield* Effect.forkChild(memory.remember(threadId, "Acme pays on the 5th."));
     yield* Effect.promise(() => hindsight.stalledRequest);
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("30 seconds");
     yield* Fiber.join(saving);
     const requests = (count: number) =>
       Effect.suspend(() =>
@@ -1062,7 +1063,7 @@ it.effect("a save Hindsight is slow to take gets minutes in the queue, as the sa
         TestClock.withLive,
       );
     yield* requests(2);
-    yield* TestClock.adjust("4 minutes");
+    yield* SlowClock.adjust("4 minutes");
     const [first, queued, ...more] = sentSaves(hindsight);
     expect(more).toEqual([]);
     expect(queued!.document_id).toBe(first!.document_id);
@@ -1178,7 +1179,7 @@ it.effect("a queued save that is undone or forgotten is never sent", () =>
       ({ unavailable }) => unavailable.some((reason) => reason.includes("still be reading")),
     );
     hindsight.setAvailable(true);
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("30 seconds");
     yield* untilSent(hindsight, "Marta works on Fridays.");
     yield* untilSent(hindsight, "Invoices go out on Mondays.");
     expect(
@@ -1418,7 +1419,7 @@ it.effect("drops stalled Honcho after its 5s budget while keeping Hindsight", ()
       "Prompt",
     ).pipe(Effect.forkChild);
     yield* Effect.promise(() => honcho.queried);
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     const prompt = yield* Fiber.join(turn);
     expect(prompt).toContain("Acme first");
     expect(prompt).not.toContain("About Alex");
@@ -1520,7 +1521,7 @@ it.effect("returns the chief's search at its 10s deadline with unavailable banks
     );
     const search = yield* memory.recall(chiefId, "Alex").pipe(Effect.forkChild);
     yield* Effect.promise(() => hindsight.stalledRequest);
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     const result = yield* Fiber.join(search);
     expect(result.matches).toEqual([own("Acme first"), shared("Shared fact"), own("Acme second")]);
     expect(result.unavailable).toEqual(["hindsight: other"]);

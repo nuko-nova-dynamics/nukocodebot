@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
@@ -369,7 +370,7 @@ describe("routine checklist and auto-pause", () => {
 
         const failRun = (text: string, outcome: "failed" | "interrupted" = "failed") =>
           Effect.gen(function* () {
-            yield* TestClock.adjust("1 second");
+            yield* SlowClock.adjust("1 second");
             yield* scheduled.runNow({ id: created.task.id });
             const threadId = world.launched.at(-1)!.threadId!;
             const settled = world.finishRun(threadId, outcome, text);
@@ -449,7 +450,7 @@ describe("routine checklist and auto-pause", () => {
           bodyText,
         });
         assert.strictEqual(hook._tag, "accepted");
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         const launch = world.launched.at(-1)!;
         assert.notInclude(launch.initialMessage!.text, "This routine has");
         const threadId = launch.threadId!;

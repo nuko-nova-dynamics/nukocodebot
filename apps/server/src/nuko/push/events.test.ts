@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -254,7 +255,7 @@ it.effect(
       assert.equal(alert.payload.body.botThreadId, botId);
       assert.equal(alert.payload.aps["interruption-level"], "active");
 
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       const background = yield* item.read;
       assert.equal(background?.kind, "background");
       assert.deepEqual(background?.payload, {
@@ -268,7 +269,7 @@ it.effect(
       // During quiet hours (23:30 NY), only urgent messages and failedNight alert.
       yield* TestClock.setTime(Date.parse("2026-11-29T04:30:00.000Z"));
       const sendQuiet = function* (input: Partial<ThreadBotConfig>) {
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         const now = yield* Clock.currentTimeMillis;
         yield* setBot(
           botConfig({ messagedAt: timeText(now), notifications: { quietHours: quiet }, ...input }),
@@ -310,7 +311,7 @@ it.effect("interrupts as Time Sensitive only for what needs Alex now", () =>
     };
     const message = (input: Partial<ThreadBotConfig>) =>
       Effect.gen(function* () {
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* setBot(
           botConfig({ messagedAt: timeText(yield* Clock.currentTimeMillis), ...input }),
         );
@@ -355,7 +356,7 @@ it.effect("an alert says what the Bot said or asked, and never sends a secret to
       body: "The build is green and #29 is merged.",
     });
 
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* setBot(
       botConfig({
         messagedAt: timeText(baseTime + 1_000),
@@ -364,7 +365,7 @@ it.effect("an alert says what the Bot said or asked, and never sends a secret to
     );
     assert.deepEqual(yield* words(), { title: "Nico", body: "Sent you a message." });
 
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* setBot(botConfig({ messagedAt: timeText(baseTime + 2_000) }));
     assert.deepEqual(yield* words(), { title: "Nico", body: "Sent you a message." });
 
@@ -522,7 +523,7 @@ it.effect("waits for the worker's exact approval and exposes only its offered ac
     // Worker approval without explicit Bot question surfaces after grace and deduplicates updates.
     const waiting = yield* request({ id: "grace" });
     yield* waiting.publishCard;
-    yield* TestClock.adjust(NUKO_BOT_APPROVAL_GRACE_MS);
+    yield* SlowClock.adjust(NUKO_BOT_APPROVAL_GRACE_MS);
     const afterGrace = yield* (yield* next).read;
     if (afterGrace?.kind !== "alert") throw new Error("Expected an approval alert");
     assert.equal(afterGrace.payload.body.requestId, waiting.requestId);
@@ -616,7 +617,7 @@ it.effect("lists unreported work without alerting, while the Bot's own message s
       body: { nukoPush: 1, environmentId },
     });
 
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* setBot(
       botConfig({
         openWork: [item],
@@ -660,12 +661,12 @@ it.effect("alerts a Bot's question card under its Questions setting and respects
     yield* chat.recordAnswer({ threadId: botId, questionId, answer: { option: 0 }, source: "web" });
     assert.isNull(yield* item.read);
 
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* ask("Save the new deploy rule to memory?", true);
     assert.strictEqual((yield* (yield* next).read)?.kind, "background");
 
     yield* setBot(botConfig({ notifications: { question: "list" } }));
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* ask("Merge #12?");
     assert.strictEqual((yield* (yield* next).read)?.kind, "background");
   }).pipe(
@@ -703,7 +704,7 @@ it.effect(
 
       // Re-activate desktop presence: urgent message, failedNight, and approval still alert.
       desktopPresence.set("desktop-1", { threadId: botId, client: "desktop" }, baseTime);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* setBot(
         botConfig({
           messagedAt: timeText(baseTime + 1_000),
@@ -713,7 +714,7 @@ it.effect(
       );
       assert.strictEqual((yield* (yield* next).read)?.kind, "alert");
 
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* setBot(
         botConfig({
           chief: true,

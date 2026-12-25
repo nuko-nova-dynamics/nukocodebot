@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
@@ -340,7 +341,7 @@ it.effect("waits in pieces, rides out a dropped route, and returns the output an
         links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
       ),
       there.layer,
-    ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
+    ).pipe(Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))));
     assert.deepStrictEqual(result, {
       ending: "completed",
       detail: "",
@@ -477,7 +478,7 @@ it.effect("a turn that ended without its result is waited past until a later tur
         }),
       ),
       there.layer,
-    ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
+    ).pipe(Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))));
     assert.deepStrictEqual(result.output, { head: "abc" });
     const waits = there.calls.filter((call) => call.tool === "t3_thread_wait");
     assert.isTrue(waits.slice(1).every((call) => call.arguments.untilOutput === true));
@@ -506,7 +507,7 @@ it.effect("a thread that stays quiet gives the turn back without a result", () =
         }),
       ),
       there.layer,
-    ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
+    ).pipe(Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))));
     assert.deepStrictEqual(result, { ending: "completed", detail: "", reply: "" });
   }),
 );

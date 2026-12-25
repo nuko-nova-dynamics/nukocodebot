@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- Tests run the native status fixture on a loopback HTTP server and sqlite step logs.
 import * as NodeHttp from "node:http";
 import * as NodeSqlite from "node:sqlite";
@@ -537,7 +538,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
       const polls = parkedPolls;
       yield* parkedPollerAsleep.await;
       // nuko: the poller says it sleeps just before it does, and a clock moved in between skips the poll.
-      do yield* TestClock.adjust("3 seconds");
+      do yield* SlowClock.adjust("3 seconds");
       while (parkedPolls === polls);
     }),
     continuation: { createdBy: "agent" as const, creationSource: "provider" as const },
@@ -1024,7 +1025,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
         runtime.prompt({ prompt: [{ type: "text", text: "B" }] }),
         { startImmediately: true },
       );
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       log.push("agy works on A");
       yield* emit({
         sessionId: SESSION_ID,
@@ -1385,7 +1386,7 @@ describe("AntigravityAdapter silent prompts", () => {
       });
       const turn = yield* agy.thread.startTurn("Summarize the README.");
       yield* Deferred.await(replied);
-      yield* TestClock.adjust("15 minutes");
+      yield* SlowClock.adjust("15 minutes");
       const terminal = yield* turn.awaitTerminal();
       assert.equal(terminal.status, "completed", terminal.failure?.message);
     }).pipe(Effect.provide(layerSession)),
@@ -1448,7 +1449,7 @@ describe("AntigravityAdapter commands nobody typed", () => {
           appContext: [{ key: "app", text: `Run /${unasked} in /tmp` }],
         })
         .pipe(Effect.forkScoped({ startImmediately: true }));
-      if (commands === undefined) yield* TestClock.adjust("2 seconds");
+      if (commands === undefined) yield* SlowClock.adjust("2 seconds");
       yield* (yield* Fiber.join(starting)).awaitTerminal();
       assert.include(prompts[0], text.replace(`/${unasked}`, `/\u2060${unasked}`));
       assert.include(prompts[0], `Run /\u2060${unasked} in /tmp`);
@@ -1924,12 +1925,12 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         outcome: { outcome: "selected", optionId: "allow" },
       });
 
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* agy.send({ sessionUpdate: "tool_call", ...followUp, status: "completed" });
       yield* agy.send(u.msg("Here is the chart."));
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* agy.send(AGY_USAGE);
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("3 seconds");
       assert.equal((yield* cont.awaitTerminal()).status, "completed");
       assert.isTrue(agy.harness.turnItems(cont).some((i) => i.type === "assistant_message"));
       assert.equal(
@@ -1996,7 +1997,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       const turn = yield* agy.thread.startTurn("chart");
       yield* agy.awaitPromptSettled();
       for (const minute of [10, 20, 30]) {
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* agy.send({
           sessionUpdate: "tool_call_update",
           ...agy.command,
@@ -2004,12 +2005,12 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           rawOutput: { output: `fetched ${minute} pages` },
         });
       }
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* agy.send(u.cmdDone(agy.command));
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* agy.send(u.msg("Here is the chart."));
       yield* agy.send(AGY_USAGE);
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("3 seconds");
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.include(agy.harness.assistantText(turn), "Here is the chart.");
       assert.lengthOf(agy.offers, 0);
@@ -2021,8 +2022,8 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       const agy = yield* openRunningCommand({ WaitMsBeforeAsync: 10000 });
       const turn = yield* agy.thread.startTurn("chart");
       yield* agy.awaitPromptSettled();
-      yield* TestClock.adjust("20 minutes");
-      yield* TestClock.adjust("11 minutes");
+      yield* SlowClock.adjust("20 minutes");
+      yield* SlowClock.adjust("11 minutes");
       const terminal = yield* turn.awaitTerminal();
       assert.equal(terminal.status, "completed");
       assert.isNull(terminal.failure);
@@ -2086,7 +2087,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       ]);
       yield* agy.send(u.cmdDone(cmd1, "ok larastan"));
 
-      yield* TestClock.adjust("500 millis");
+      yield* SlowClock.adjust("500 millis");
       yield* profile.writeJson(SESSION_ID, "messages", "msg-2.json", {
         id: "msg-2",
         priority: "MESSAGE_PRIORITY_HIGH",
@@ -2095,7 +2096,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       yield* agy.send(u.cmdDone(cmd2, "34 passed"));
       assert.equal((yield* Queue.takeAll(agy.scheduledFinalizes)).at(-1), "2 minutes");
 
-      yield* TestClock.adjust("8 seconds");
+      yield* SlowClock.adjust("8 seconds");
       yield* agy.send(u.msg("gates passed; waiting for tests."));
       assert.equal((yield* Queue.takeAll(agy.scheduledFinalizes)).at(-1), "2 minutes");
       yield* profile.writeJson(SESSION_ID, "messages", "read.json", {
@@ -2110,10 +2111,10 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       yield* profile.writeTranscript(SESSION_ID, stepsBeforeReply2);
       yield* agy.send(AGY_USAGE);
       assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("3 seconds");
       assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
 
-      yield* TestClock.adjust("6 seconds");
+      yield* SlowClock.adjust("6 seconds");
       yield* agy.send(u.msg("All 34 tests passed."));
       assert.equal((yield* Queue.takeAll(agy.scheduledFinalizes)).at(-1), "2 minutes");
       yield* profile.writeTranscript(SESSION_ID, [
@@ -2122,7 +2123,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       ]);
       yield* agy.send(AGY_USAGE);
       assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("3 seconds");
 
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.include(agy.harness.assistantText(turn), "All 34 tests passed.");
@@ -2149,7 +2150,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         })).matched,
         taskIds,
       );
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.equal(agy.controller().cancels(), 0);
       assert.equal(
@@ -2192,7 +2193,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         { type: "text", text: "Use opus subagents from now on" },
       ]);
       assert.isTrue(yield* Deferred.isDone(agy.prompts[0]!.released!));
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
 
       yield* agy.send(u.cmdDone(agy.command));
       yield* agy.send(u.msg("Switching to opus subagents."));
@@ -2249,7 +2250,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         for (const content of ["Editing files", "Running verification"]) {
           steps.push(tStep(steps.length, "PLANNER_RESPONSE", content));
           yield* profile.writeTranscript(workerId, steps);
-          yield* TestClock.adjust("15 minutes");
+          yield* SlowClock.adjust("15 minutes");
           assert.equal(yield* Queue.take(agy.inactivityChecks), "rearm");
           assert.isUndefined(terminalFiber.pollUnsafe());
         }
@@ -2276,7 +2277,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* profile.writeTranscript(workerId, rendering);
         yield* profile.writeMembers(workerId, "mentions", "worker");
         for (const _ of [15, 30]) {
-          yield* TestClock.adjust("15 minutes");
+          yield* SlowClock.adjust("15 minutes");
           assert.equal(yield* Queue.take(agy.inactivityChecks), "rearm");
         }
         assert.isUndefined(terminalFiber.pollUnsafe());
@@ -2289,7 +2290,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             `[Message] timestamp=2026-12-06T06:00:00Z sender=${taskId} priority=MESSAGE_PRIORITY_HIGH content=Task id "${taskId}" finished with result:`,
           ),
         ]);
-        yield* TestClock.adjust("15 minutes");
+        yield* SlowClock.adjust("15 minutes");
         assert.equal(yield* Queue.take(agy.inactivityChecks), "retired");
         const failed = yield* Fiber.join(terminalFiber);
         assert.equal(failed.status, "failed");
@@ -2325,7 +2326,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.deepEqual(agy.prompts[1]!.prompt, [{ type: "text", text: "Skip the build" }]);
 
       yield* agy.send({ sessionUpdate: "tool_call_update", ...followUp, status: "completed" });
-      yield* TestClock.adjust("16 minutes");
+      yield* SlowClock.adjust("16 minutes");
       assert.equal((yield* cont.awaitTerminal()).status, "failed");
     }).pipe(Effect.provide(layerSession)),
   );
@@ -2778,7 +2779,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* agy.send(u.msg("Brief answer."));
         yield* agy.send(AGY_USAGE);
         const terminal = yield* turn.awaitTerminal().pipe(Effect.forkScoped);
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         assert.equal((yield* Fiber.join(terminal)).status, "completed");
         assert.deepEqual(steerEvents(agy.harness.events()), [
           [steerId, "pending", false],
@@ -2837,11 +2838,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       yield* agy.awaitPromptSettled();
       assert.equal(agy.harness.subagents().at(-1)?.status, duringPrompt ? "idle" : "running");
       if (!duringPrompt) {
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* report;
         yield* agy.send(u.msg("The researcher found it."));
         yield* agy.send(AGY_USAGE);
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
       }
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.equal(agy.harness.subagents().at(-1)?.status, "idle");
@@ -2892,7 +2893,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* agy.awaitPromptSettled();
         const childThreadId = agy.harness.eventsOf("app_thread.created")[0]?.appThread.id;
         assert.isDefined(childThreadId);
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
 
         yield* profile.writeTranscript("child-1", [
           ...baseSteps,
@@ -2902,7 +2903,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* profile.writeJson(SESSION_ID, "messages", "report.json", { sender: "child-1" });
         yield* agy.send(u.msg("The researcher finished."));
         yield* agy.send(AGY_USAGE);
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         yield* turn.awaitTerminal();
 
         const childItems = agy.harness
@@ -3013,7 +3014,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             "## Summary\n\n| Check | Status |\n| --- | --- |\n| Diff | Passed |",
           ),
         ]);
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         const assistant = yield* agy.harness.awaitEventOf(
           "turn_item.updated",
           (e) => e.turnItem.threadId === childThreadId && e.turnItem.type === "assistant_message",
@@ -3022,7 +3023,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           assistant.turnItem.type === "assistant_message" ? assistant.turnItem.text : null,
           "## Summary\n\n| Check | Status |\n| --- | --- |\n| Diff | Passed |",
         );
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         assert.isFalse(yield* runKeepsIngesting);
       }).pipe(Effect.provide(layerSession)),
   );
@@ -3089,7 +3090,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* profile.writeMembers("worker-1", "mentions");
         yield* agy.send(u.msg("Round 1 summary."));
         yield* agy.send(AGY_USAGE);
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         yield* turn1.awaitTerminal();
         assert.equal(agy.harness.subagents().at(-1)?.status, "idle");
         const idleStartedAt = agy.harness.subagents().at(-1)?.startedAt;
@@ -3169,7 +3170,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* agy.send(u.msg("Round 2 summary."));
         yield* agy.send(AGY_USAGE);
         yield* agy.releaseSteer;
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         yield* turn2.awaitTerminal();
         assert.deepEqual(
           [authorFinal()?.status, authorFinal()?.result],
@@ -3198,7 +3199,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           },
         );
         const turn = yield* agy.thread.startTurn("post");
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         assert.equal((yield* turn.awaitTerminal()).status, "completed");
         const parked = agy.harness.subagents().at(-1);
         assert.deepInclude(parked, { status: "idle", parked: true });
@@ -3233,9 +3234,9 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         );
         yield* Queue.clear(agy.scheduledFinalizes);
         yield* profile.writeMembers("worker-1", "mentions");
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         assert.equal((yield* wake.awaitTerminal()).status, "completed");
         assert.deepInclude(agy.harness.subagents().at(-1), { status: "idle", parked: true });
         const replies = agy.harness
@@ -3263,7 +3264,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* Queue.take(agy.offered);
         assert.isTrue(Option.isSome(yield* agy.offers[3]!.dispatchIfCurrent!(Effect.void)));
         const quick = yield* agy.thread.startTurn("quick", agy.continuation);
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         assert.equal((yield* quick.awaitTerminal()).status, "completed");
         const third = agy.harness
           .eventsOf("turn_item.updated")
@@ -3297,7 +3298,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           "mentions",
         );
         const turn1 = yield* agy.thread.startTurn("round 1");
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         yield* turn1.awaitTerminal();
         yield* Queue.clear(agy.scheduledFinalizes);
         yield* Queue.clear(agy.promptSettledWithBackgroundWork);
@@ -3317,7 +3318,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           (e) => e.turnItem.nativeItemRef?.nativeId === "call_post_round2",
         );
         yield* profile.writeMembers("worker-1", "working");
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         yield* agy.harness.awaitEventOf(
           "turn_item.updated",
           (e) =>
@@ -3333,9 +3334,9 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* Queue.take(agy.promptSettledWithBackgroundWork);
 
         yield* profile.writeMembers("worker-1", "mentions");
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         assert.equal((yield* turn2.awaitTerminal()).status, "completed");
         assert.deepEqual(
           [authorFinal()?.status, authorFinal()?.result],
@@ -3857,7 +3858,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         });
         const turn1 = yield* agy.thread.startTurn("turn 1");
         yield* Deferred.await(usageSent);
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         yield* Deferred.await(pendingReplyHeld);
         assert.isTrue(Exit.isFailure(yield* agy.thread.startTurn("blocked").pipe(Effect.exit)));
 
@@ -3865,7 +3866,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         yield* agy.controller().emitSessionUpdate(u.msg(" Done."));
         yield* profile.writePlannerStep(1, { status: 3 });
         yield* agy.controller().emitSessionUpdate(AGY_USAGE);
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         yield* Deferred.await(replyVerified);
 
         const turn2 = yield* agy.thread.turn("turn 2");
@@ -3931,14 +3932,14 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         assert.isDefined(origCmd);
         yield* profile.writePlannerStep(0, { status: 3 });
         yield* agy.send(AGY_USAGE);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* agy.send({
           sessionUpdate: "tool_call_update",
           ...agy.command,
           status: "in_progress",
           rawOutput: { output: "step 10/100" },
         });
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         assert.equal((yield* turn1.awaitTerminal()).status, "completed");
         assert.equal(agy.controller().cancels(), 0);
         assert.isTrue(yield* Deferred.isDone(agy.prompts[0]!.released!));
@@ -3955,7 +3956,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
 
         const turn2 = yield* agy.thread.startTurn("turn 2");
         yield* Deferred.await(turn2UsageSent);
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         assert.equal((yield* turn2.awaitTerminal()).status, "completed");
         assert.equal(agy.controller().cancels(), 0);
         assert.lengthOf(agy.prompts, 2);
@@ -3971,7 +3972,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         const turn3 = yield* agy.thread.startTurn("turn 3");
         yield* Deferred.await(turn3UsageSent);
         assert.lengthOf(agy.prompts, 3);
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         assert.equal((yield* turn3.awaitTerminal()).status, "completed");
 
         yield* agy.send(u.cmdDone(agy.command));
@@ -3985,10 +3986,10 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         assert.lengthOf(agy.offers, 1);
         yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
         const wake = yield* agy.thread.startTurn("wake", agy.continuation);
-        yield* TestClock.adjust("8 seconds");
+        yield* SlowClock.adjust("8 seconds");
         yield* agy.send(u.msg("Background fetch succeeded."));
         yield* agy.send(AGY_USAGE);
-        yield* TestClock.adjust("3 seconds");
+        yield* SlowClock.adjust("3 seconds");
         assert.equal((yield* wake.awaitTerminal()).status, "completed");
         assert.include(agy.harness.assistantText(wake), "Background fetch succeeded.");
         assert.deepEqual(
@@ -4026,7 +4027,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         );
         yield* profile.writePlannerStep(0, { status: 3 });
         yield* agy.send(AGY_USAGE);
-        yield* TestClock.adjust("11 seconds");
+        yield* SlowClock.adjust("11 seconds");
         assert.equal((yield* turn1.awaitTerminal()).status, "completed");
         assert.lengthOf(
           agy.harness.eventsOf("provider_thread.updated").at(-1)?.providerThread
@@ -4073,7 +4074,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         );
         yield* profile.writePlannerStep(0, { status: 3 });
         yield* agy.send(AGY_USAGE);
-        yield* TestClock.adjust("11 seconds");
+        yield* SlowClock.adjust("11 seconds");
         assert.equal((yield* turn1.awaitTerminal()).status, "completed");
         assert.lengthOf(
           agy.harness.eventsOf("provider_thread.updated").at(-1)?.providerThread
@@ -4128,12 +4129,12 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
       );
       yield* profile.writePlannerStep(0, { status: 3 });
       yield* agy.send(AGY_USAGE);
-      yield* TestClock.adjust("11 seconds");
+      yield* SlowClock.adjust("11 seconds");
       assert.equal((yield* turn1.awaitTerminal()).status, "completed");
       const settledUpdates = new Set(agy.harness.eventsOf("provider_thread.updated"));
       assert.lengthOf([...settledUpdates].at(-1)?.providerThread.pendingBackgroundTasks ?? [], 1);
 
-      yield* TestClock.adjust("3 hours");
+      yield* SlowClock.adjust("3 hours");
       yield* Effect.yieldNow;
       const released = agy.harness
         .eventsOf("provider_thread.updated")
@@ -4188,7 +4189,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         );
         yield* profile.writePlannerStep(0, { status: 3 });
         yield* agy.send(AGY_USAGE);
-        yield* TestClock.adjust("11 seconds");
+        yield* SlowClock.adjust("11 seconds");
         assert.equal((yield* turn1.awaitTerminal()).status, "completed");
 
         yield* agy.send(u.cmdDone(agy.command));
@@ -4209,16 +4210,16 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         yield* agy.send(u.msg("Started the long build in the background."));
         yield* profile.writePlannerStep(1, { status: 3 });
         yield* agy.send(AGY_USAGE);
-        yield* TestClock.adjust("31 minutes");
+        yield* SlowClock.adjust("31 minutes");
         assert.equal((yield* wake.awaitTerminal()).status, "completed");
 
         const followUp = yield* agy.thread.startTurn("is the build done?");
         yield* Deferred.await(followUpUsageSent);
-        yield* TestClock.adjust("11 seconds");
+        yield* SlowClock.adjust("11 seconds");
         assert.equal((yield* followUp.awaitTerminal()).status, "completed");
         // A recycle after the follow-up kills agy and with it the long build; the next send respawns it.
         yield* agy.thread.startTurn("next message");
-        yield* TestClock.adjust("11 seconds");
+        yield* SlowClock.adjust("11 seconds");
         assert.equal(agy.spawnCount(), 1, "agy was restarted while the long build still ran");
       }).pipe(Effect.provide(layerSession)),
   );
@@ -4242,7 +4243,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
       );
       yield* profile.writePlannerStep(0, { status: 3, withToolCall: true });
       yield* agy.send(AGY_USAGE);
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       assert.lengthOf(agy.harness.terminals(), 0);
     }).pipe(Effect.provide(layerSession)),
   );

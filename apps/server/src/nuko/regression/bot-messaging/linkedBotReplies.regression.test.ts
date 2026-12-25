@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 /**
  * Protected regression tests: a Bot's answer owed to a thread on a linked machine survives
  * restarts, overlapping saves and an offline machine, and goes only where it belongs.
@@ -35,7 +36,7 @@ it.effect("c842f0898e keeps an answer through a restart while its machine is off
     // A restart: a fresh outbox reads the same folder.
     const after = yield* makeLinkedReplyOutbox(dir, deliver, notTold);
     online = true;
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* after.retryDue();
     assert.deepStrictEqual(delivered, [reply.requestId]);
     assert.deepStrictEqual(after.pending(), []);
@@ -79,7 +80,7 @@ it.effect("c842f0898e drops an answer its machine refuses, and one that waited a
     );
     yield* unreachable.attempt(yield* unreachable.send(reply));
     assert.strictEqual(unreachable.pending()[0]?.attempts, 1);
-    yield* TestClock.adjust(LINKED_REPLY_GIVE_UP_MS);
+    yield* SlowClock.adjust(LINKED_REPLY_GIVE_UP_MS);
     yield* unreachable.retryDue();
     assert.deepStrictEqual(unreachable.pending(), []);
   }).pipe(Effect.provide(NodeServices.layer)),

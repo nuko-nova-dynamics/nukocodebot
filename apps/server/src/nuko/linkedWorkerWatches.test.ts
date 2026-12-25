@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
@@ -267,7 +268,7 @@ it.effect("gives an interrupted run 90 seconds to continue before it is the work
     expect(continued.ended).toEqual(["completed"]);
 
     const left = following();
-    yield* TestClock.adjust("90 seconds");
+    yield* SlowClock.adjust("90 seconds");
     yield* left.follow(stopped);
     expect(left.ended).toEqual(["interrupted"]);
     expect(left.wakes.map((wake) => wake.notification.summary)).toEqual([
@@ -366,7 +367,7 @@ it.effect(
       yield* follow(
         worker(cancelled, { latestRunId: "run-3", activeRunId: null, pendingBackgroundTasks: [] }),
       );
-      yield* TestClock.adjust("25 seconds");
+      yield* SlowClock.adjust("25 seconds");
       yield* follow(
         worker([run("run-4", 4, "running"), ...cancelled], {
           latestRunId: "run-4",
@@ -376,7 +377,7 @@ it.effect(
       );
       expect(wakes).toEqual([]);
       expect(ended).toEqual([]);
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       yield* follow(
         worker([run("run-4", 4, "completed", at), ...cancelled], {
           latestRunId: "run-4",
@@ -408,7 +409,7 @@ it.effect("keeps following a worker whose queued follow-up joined its running tu
     const at = "1970-01-01T00:00:00.000Z";
     const folded = run("run-2", 2, "cancelled", at, null);
     // Past the recovery grace, so only the folded run's start decides.
-    yield* TestClock.adjust("5 minutes");
+    yield* SlowClock.adjust("5 minutes");
     yield* follow(
       worker([folded, run("run-1", 1, "running", null, at)], {
         latestRunId: "run-2",
@@ -533,7 +534,7 @@ it.effect.each([
       if (now === 1) expect(orchestration.sent[0]?.text).toContain("Read run 2");
       // Past the cooldown, the next poll of the still-working worker sends nothing more. The
       // watch loop passes the Bot's stored reply status, as in production.
-      yield* TestClock.adjust("11 minutes");
+      yield* SlowClock.adjust("11 minutes");
       checked.pending = (yield* bots.workerReplyStatus(
         leader.id,
         target.environmentId,
@@ -769,7 +770,7 @@ it.effect(
         ...base,
         thread: { ...base.thread, nukoLastActivityAt: "2026-12-05T05:40:00.000Z" },
       });
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* poll({
         ...base,
         thread: { ...base.thread, nukoLastActivityAt: "2026-12-05T05:50:00.000Z" },
@@ -777,7 +778,7 @@ it.effect(
       expect(wakes).toHaveLength(0);
 
       // Awaiting declared background work prevents false stall alerts.
-      yield* TestClock.adjust("50 minutes");
+      yield* SlowClock.adjust("50 minutes");
       yield* poll({
         ...base,
         thread: {
@@ -799,7 +800,7 @@ it.effect(
       });
       expect(wakes).toHaveLength(0);
 
-      yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS);
+      yield* SlowClock.adjust(WORKER_STALL_THRESHOLD_MS);
       const stalledAfterWait = {
         ...base,
         thread: {
@@ -1222,7 +1223,7 @@ it.effect(
           reason: "launched",
         });
 
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* Deferred.await(secondBotEntered);
         secondBot.botConfig = null;
         yield* Queue.offer(events, {
@@ -1231,12 +1232,12 @@ it.effect(
         } as unknown as OrchestrationV2DomainEvent);
         yield* Effect.yieldNow;
         yield* Deferred.succeed(releaseSecondBot, undefined);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         expect(syncedRosters.at(-1)?.map((entry) => entry.threadId)).toEqual([botThreadId]);
 
         const readsAfterInit = shellReads;
         const peerReadsAfterInit = peerThreadReads;
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         const peerDelta = peerThreadReads - peerReadsAfterInit;
         expect(peerDelta).toBe(60);
         expect(shellReads - readsAfterInit - peerDelta).toBeLessThanOrEqual(20);
@@ -1247,7 +1248,7 @@ it.effect(
           type: "thread.runtime-mode-updated",
           payload: { id: botThreadId, botConfig: { enabled: true } },
         } as unknown as OrchestrationV2DomainEvent);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         expect(syncedRosters.at(-1)?.[0]?.runtimeMode).toBe("full-access");
 
         bot.archivedAt = "2026-12-25T02:06:00.000Z";
@@ -1255,7 +1256,7 @@ it.effect(
           type: "thread.archived",
           payload: { id: botThreadId, botConfig: { enabled: true } },
         } as unknown as OrchestrationV2DomainEvent);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         expect(yield* bots.watches(botThreadId)).toEqual([]);
       }).pipe(Effect.provide(linkedWorkersLayer.pipe(Layer.provideMerge(envLayer))), Effect.scoped);
     });

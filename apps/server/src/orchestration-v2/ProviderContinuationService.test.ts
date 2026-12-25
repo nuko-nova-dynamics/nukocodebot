@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -241,7 +242,7 @@ describe("ProviderContinuationService", () => {
         yield* Deferred.await(cleared);
 
         // Adjusting time must never retry the disposed delegated completion.
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* Effect.yieldNow;
 
         const after = yield* orchestrator.getThreadProjection(threadId);
@@ -534,7 +535,7 @@ describe("ProviderContinuationService", () => {
         // A tool that waits for this wake's run must not be let go before the run is stored.
         assert.isDefined(requests.settled!(blockedThreadId));
 
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* Fiber.join(blockedCommitted);
         dispatchedAt.set(blockedThreadId, yield* Clock.currentTimeMillis);
 
@@ -587,7 +588,7 @@ describe("ProviderContinuationService", () => {
           });
         yield* send("closing", "start_immediately");
         yield* send("queued", "queue_after_active");
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         const closing = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
         const wakeQueued = yield* awaitEvent(
           (event) => event.type === "run.created" && event.payload.ordinal === 3,

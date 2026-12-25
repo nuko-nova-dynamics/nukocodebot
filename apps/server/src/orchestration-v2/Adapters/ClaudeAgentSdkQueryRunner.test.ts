@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- the fake CLI and its leftover child are real processes.
 import type * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import * as NodeChildProcess from "node:child_process";
@@ -289,14 +290,14 @@ it.effect(
       );
       const opening = yield* runner.open(input).pipe(Effect.forkChild);
       yield* Effect.promise(() => registrationStarted.promise);
-      yield* TestClock.adjust("90 seconds");
+      yield* SlowClock.adjust("90 seconds");
       yield* Effect.promise(() => disposalStarted.promise);
       assert.equal(queryCalls.length, 1);
       finishDisposal.resolve();
       // Wait for the short retry backoff before attempt 2 launches.
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       assert.equal(queryCalls.length, 1);
-      yield* TestClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
+      yield* SlowClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
       const session = yield* Fiber.join(opening);
       yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
 
@@ -362,9 +363,9 @@ it.effect("drops the user's MCP servers when registration stalls on the retry to
     const opening = yield* runner.open(input).pipe(Effect.forkChild);
     for (const attempt of stalled) {
       yield* Effect.promise(() => attempt.promise);
-      yield* TestClock.adjust("90 seconds");
+      yield* SlowClock.adjust("90 seconds");
       // nuko: each reopen waits out the startup retry backoff first.
-      yield* TestClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
+      yield* SlowClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
     }
     const session = yield* Fiber.join(opening);
     yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
@@ -454,7 +455,7 @@ it.effect("starts the next CLI of a session once the closed one has exited", () 
     yield* closed.close;
     const next = yield* Effect.forkChild(open("cleared"));
     clis[0]!.emit("error", new Error("An aborted CLI still runs."));
-    yield* TestClock.adjust("9 seconds");
+    yield* SlowClock.adjust("9 seconds");
     assert.lengthOf(clis, 1);
     clis[0]!.emit("exit", 0, null);
     const stopped = yield* Fiber.join(next);
@@ -472,7 +473,7 @@ it.effect("starts the next CLI of a session once the closed one has exited", () 
       Effect.timeoutOption("10 seconds"),
       Effect.forkChild,
     );
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     yield* Fiber.join(firstStop);
     yield* stoppedTwice.close;
     yield* Effect.flip(stoppedTwice.interrupt);
@@ -481,7 +482,7 @@ it.effect("starts the next CLI of a session once the closed one has exited", () 
 
     yield* hanging.close;
     const late = yield* Effect.forkChild(open("cleared"));
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     yield* Fiber.join(late);
     // One wait is enough, for example when the open is retried or it is closed again.
     yield* hanging.close;
@@ -530,12 +531,12 @@ it.effect("times out a CLI that never boots", () =>
       .open({ ...resumedMcpQueryInput, options: { ...options, sessionId: resume } })
       .pipe(Effect.result, Effect.forkChild);
     yield* Effect.promise(() => attempts[0]!.promise);
-    yield* TestClock.adjust(bootWait);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust(bootWait);
+    yield* SlowClock.adjust("1 second");
     assert.equal(queryCallCount, 1);
-    yield* TestClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
+    yield* SlowClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
     yield* Effect.promise(() => attempts[1]!.promise);
-    yield* TestClock.adjust(bootWait);
+    yield* SlowClock.adjust(bootWait);
     const result = yield* Fiber.join(opening);
 
     assert.equal(result._tag, "Failure");
@@ -701,7 +702,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       yield* session.close;
       assert.isDefined(session.exited);
       yield* session.exited;
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       yield* Effect.promise(() => stopped);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

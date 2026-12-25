@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- Exercises the pairing shell against fake Node installs.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -663,7 +664,7 @@ it.effect("a clone cut off by a dropped connection is tried again and the launch
     const fiber = yield* controller
       .launch(request({ repository: privateRepo }))
       .pipe(Effect.forkChild);
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     yield* Fiber.join(fiber);
     expect(instabox.ops().filter((op) => op === "probe" || op === "clone")).toEqual([
       "probe",
@@ -704,8 +705,8 @@ it.effect("a clone waits until git on the box can sign in with the box's credent
       .launch(request({ repository: privateRepo }))
       .pipe(Effect.forkChild);
     // Pauses of 2 and 4 seconds between probes.
-    yield* TestClock.adjust("2 seconds");
-    yield* TestClock.adjust("4 seconds");
+    yield* SlowClock.adjust("2 seconds");
+    yield* SlowClock.adjust("4 seconds");
     yield* Fiber.join(fiber);
     expect(instabox.ops().filter((op) => op === "probe" || op === "clone")).toEqual([
       "probe",
@@ -762,8 +763,8 @@ it.effect("a clone that keeps failing stops after three tries and reports each",
     const fiber = yield* controller
       .launch(request({ repository: privateRepo }))
       .pipe(Effect.forkChild);
-    yield* TestClock.adjust("10 seconds");
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("10 seconds");
+    yield* SlowClock.adjust("30 seconds");
     yield* Fiber.join(fiber);
     expect(instabox.ops().filter((op) => op === "clone")).toHaveLength(3);
     const error = (yield* readBox(sql, "box-req-1"))?.last_error ?? "";
@@ -795,9 +796,9 @@ it.effect("a repository the box cannot read after a failed clone keeps the clone
     const fiber = yield* controller
       .launch(request({ repository: privateRepo }))
       .pipe(Effect.forkChild);
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     for (const seconds of [2, 4, 8, 16, 30, 30, 30, 30, 30])
-      yield* TestClock.adjust(`${seconds} seconds`);
+      yield* SlowClock.adjust(`${seconds} seconds`);
     yield* Fiber.join(fiber);
     const error = (yield* readBox(sql, "box-req-1"))?.last_error ?? "";
     // The last try first, so a wake that keeps only the start still has it.
@@ -829,7 +830,7 @@ it.effect("a box whose credential never works fails after the wait, with git's a
       .pipe(Effect.forkChild);
     // Pauses of 2, 4, 8 and 16 seconds, then 30 until the 3 minutes are spent, never past them.
     for (const seconds of [2, 4, 8, 16, 30, 30, 30, 30, 30])
-      yield* TestClock.adjust(`${seconds} seconds`);
+      yield* SlowClock.adjust(`${seconds} seconds`);
     yield* Fiber.join(fiber);
     // No probe starts once the 3 minutes are spent.
     expect(instabox.ops().filter((op) => op === "probe")).toHaveLength(9);
@@ -1097,7 +1098,7 @@ const launchCutAt = Effect.fn(function* (
   yield* next.controller.restore();
   yield* next.controller.sweep();
   const told = next.wakes.length;
-  yield* TestClock.adjust("1 hour");
+  yield* SlowClock.adjust("1 hour");
   yield* next.controller.retryCleanups();
   yield* next.controller.sweep();
   expect(next.wakes).toHaveLength(told);
@@ -1308,7 +1309,7 @@ it.effect(
       assert.notInclude(wakes[0]?.text ?? "", "was deleted");
 
       check = cleanCheck;
-      yield* TestClock.adjust("30 minutes");
+      yield* SlowClock.adjust("30 minutes");
       yield* controller.retryCleanups();
       expect(
         instabox.calls.filter((call) => call.op === "remove").map((call) => call.args),
@@ -1337,7 +1338,7 @@ it.effect("a git check that does not finish keeps the box, until the box is gone
 
     // Deleted by hand: the next pass finds no box and closes the row.
     yield* instabox.client.remove(boxId);
-    yield* TestClock.adjust("30 minutes");
+    yield* SlowClock.adjust("30 minutes");
     yield* controller.retryCleanups();
     assert.isNotNull((yield* readBox(sql, "cut"))?.ended_at ?? null);
     expect(wakes).toHaveLength(1);
@@ -1386,7 +1387,7 @@ it.effect("a cut-short box is kept while a thread runs there or starts as it clo
     // Idle and clean at the first look, then a reply starts a run once the box is being closed.
     threads = "@@THREAD\tbox-thread\t2026-12-09T00:00:00.000Z\t0\n@@THREADSDONE\n";
     afterClose = "@@THREAD\tbox-thread\t2026-12-09T01:00:00.000Z\t1\n@@THREADSDONE\n";
-    yield* TestClock.adjust("30 minutes");
+    yield* SlowClock.adjust("30 minutes");
     yield* controller.retryCleanups();
     assert.notInclude(instabox.ops(), "remove");
     expect(instabox.ops().filter((op) => op === "close" || op === "open")).toEqual([
@@ -1426,7 +1427,7 @@ it.effect(
       const instabox = fakeInstabox();
       const { controller, forwarded, wakes } = yield* harness(instabox.client, { repliesLost: 2 });
       const launching = yield* controller.launch(request()).pipe(Effect.forkChild);
-      yield* TestClock.adjust("15 seconds");
+      yield* SlowClock.adjust("15 seconds");
       yield* Fiber.join(launching);
       expect(forwarded.map((call) => call.params.clientRequestId)).toEqual(
         Array(3).fill("nuko-box:box-req-1"),
@@ -1445,13 +1446,13 @@ it.effect.each(["the reply never comes", "Nuko restarts first"] as const)(
       const client = listingThreads(instabox, () => idleThread);
       const first = yield* harness(client, { repliesLost: 99 });
       const launching = yield* first.controller.launch(request()).pipe(Effect.forkChild);
-      yield* TestClock.adjust(lost === "Nuko restarts first" ? "1 second" : "2 minutes");
+      yield* SlowClock.adjust(lost === "Nuko restarts first" ? "1 second" : "2 minutes");
       yield* Fiber.interrupt(launching);
       managedBoxes.clear();
       const next = yield* harness(client);
       yield* next.controller.restore();
       yield* next.controller.sweep();
-      yield* TestClock.adjust("40 minutes");
+      yield* SlowClock.adjust("40 minutes");
       yield* next.controller.retryCleanups();
       const wakes = [...first.wakes, ...next.wakes];
       expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:ready"]);
@@ -1471,7 +1472,7 @@ it.effect("a launch the box never took is reported once, and its box deleted", (
     const instabox = fakeInstabox();
     const { controller, wakes } = yield* harness(instabox.client, { repliesLost: 99 });
     const launching = yield* controller.launch(request()).pipe(Effect.forkChild);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     yield* Fiber.join(launching);
     yield* controller.retryCleanups();
     expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:failed"]);
@@ -1491,14 +1492,14 @@ it.effect(
         { repliesLost: 99 },
       );
       const launching = yield* controller.launch(request()).pipe(Effect.forkChild);
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* Fiber.join(launching);
       expect(wakes.map((wake) => wake.outcome)).toEqual(["unknown"]);
       const again = yield* controller.launch(request());
       assert.include(again.message, "Do not start the work again");
       assert.notInclude(again.message, "failed");
       threads = idleThread;
-      yield* TestClock.adjust("30 minutes");
+      yield* SlowClock.adjust("30 minutes");
       yield* controller.retryCleanups();
       expect(wakes.map((wake) => wake.key)).toEqual([
         "nuko-box:box-req-1:unknown",
@@ -1517,7 +1518,7 @@ it.effect("a thread that appears while its box is being closed keeps the box, op
       { repliesLost: 99 },
     );
     const launching = yield* controller.launch(request()).pipe(Effect.forkChild);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     yield* Fiber.join(launching);
     expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:ready"]);
     expect(instabox.ops().slice(-2)).toEqual(["close", "open"]);
@@ -1608,12 +1609,12 @@ it.effect("a nested box kept for its work is probed every 30 minutes, and delete
     });
     yield* controller.retireNested("box-nested-8");
     // The reader's next pass, a minute later, leaves it alone: probing would keep it awake.
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* controller.retireNested("box-nested-8");
     assert.equal(checks, 1);
     assert.notInclude(instabox.ops(), "remove");
     check = cleanCheck;
-    yield* TestClock.adjust("29 minutes");
+    yield* SlowClock.adjust("29 minutes");
     yield* controller.retireNested("box-nested-8");
     expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
     expect(wakes.filter((wake) => wake.key === "nuko-box:box-nested-8:kept")).toHaveLength(1);
@@ -1778,7 +1779,7 @@ it.effect("link failures are retried, then the box is deleted", () =>
     });
     const fiber = yield* controller.launch(request()).pipe(Effect.forkChild);
     // Two 5-second pauses between the three attempts; extra time moves nothing else.
-    for (let step = 0; step < 4; step++) yield* TestClock.adjust("5 seconds");
+    for (let step = 0; step < 4; step++) yield* SlowClock.adjust("5 seconds");
     yield* Fiber.join(fiber);
     assert.equal(attempts, 3);
     const row = yield* readBox(sql, "box-req-1");
@@ -2252,11 +2253,11 @@ it.effect("a clean nested box is deleted when its parent goes, once nothing runs
     assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "ready");
     expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(0);
     Object.assign(threads, { busy: 0, open: 1 });
-    yield* TestClock.adjust("30 minutes");
+    yield* SlowClock.adjust("30 minutes");
     yield* controller.retireNested("box-nested-4");
     assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "ready");
     threads.open = 0;
-    yield* TestClock.adjust("30 minutes");
+    yield* SlowClock.adjust("30 minutes");
     yield* controller.retireNested("box-nested-4");
     assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "deleted");
     expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);

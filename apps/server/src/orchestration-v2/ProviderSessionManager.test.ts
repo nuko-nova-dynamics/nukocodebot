@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -1446,7 +1447,7 @@ it.effect("an update waits for a busy shared runtime to close before replacing i
 
       // A timer that found background work must still wake for a later update.
       yield* Ref.set(backgroundWork, true);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       assert.isTrue(yield* manager.isLive(providerSessionId));
       yield* Ref.set(backgroundWork, false);
       yield* gate.update([modelSelection.instanceId], Effect.void);
@@ -1500,12 +1501,12 @@ it.effect(
         yield* gate
           .update([modelSelection.instanceId], Deferred.succeed(updated, undefined))
           .pipe(Effect.forkScoped({ startImmediately: true }));
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         assert.isTrue(yield* manager.isLive(providerSessionId));
 
         // Work that ends without a provider event leaves the next idle check to notice.
         yield* Ref.set(backgroundWork, false);
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         assert.isFalse(yield* manager.isLive(providerSessionId));
         assert.isTrue(yield* Deferred.isDone(updated));
       }).pipe(
@@ -2066,13 +2067,13 @@ it.effect.each([
           modelSelection,
           runtimePolicy,
         });
-        yield* TestClock.adjust(startMs);
+        yield* SlowClock.adjust(startMs);
         yield* Ref.set(armed, true);
         const opening = yield* manager
           .open({ threadId: second, providerSessionId, modelSelection, runtimePolicy })
           .pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.await(paused);
-        yield* TestClock.adjust(200);
+        yield* SlowClock.adjust(200);
         assert.isTrue(yield* manager.isLive(providerSessionId));
         yield* Deferred.succeed(resume, undefined);
         assert.strictEqual(yield* Fiber.join(opening), runtime);
@@ -2160,7 +2161,7 @@ it.effect.each([
           );
           yield* runtime.resumeThread({ providerThread: makeProviderThread(thread) });
         }
-        yield* TestClock.adjust(minutes * 60_000 - 1_000);
+        yield* SlowClock.adjust(minutes * 60_000 - 1_000);
         assert.isTrue(yield* manager.isLive(providerSessionId));
         // A settlement sweep must not renew the session's idle timer.
         assert.isTrue(
@@ -2172,7 +2173,7 @@ it.effect.each([
             shared ? ["before-clear"] : [],
           );
         }
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         assert.isFalse(yield* manager.isLive(providerSessionId));
       }).pipe(
         Effect.provide(
@@ -2225,17 +2226,17 @@ it.effect.each(["completed", "stalled"] as const)(
         }).pipe(Effect.scoped, Effect.forkChild);
 
         yield* Deferred.await(started);
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         assert.isTrue(yield* manager.isLive(providerSessionId));
         if (outcome === "completed") {
           yield* Deferred.succeed(finish, undefined);
           const prepared = yield* Fiber.join(preparing);
           // A ready copy is lost with its session, so the pin holds until the copy is discarded.
-          yield* TestClock.adjust("2 minutes");
+          yield* SlowClock.adjust("2 minutes");
           assert.isTrue(yield* manager.isLive(providerSessionId));
           yield* runtime.discardPreparedCompaction!(prepared!);
         }
-        yield* TestClock.adjust(outcome === "stalled" ? "4 minutes" : "2 minutes");
+        yield* SlowClock.adjust(outcome === "stalled" ? "4 minutes" : "2 minutes");
         assert.isFalse(yield* manager.isLive(providerSessionId));
       }).pipe(
         Effect.provide(
@@ -2296,7 +2297,7 @@ it.effect.each(["completed", "interrupted"] as const)(
           .pipe(Effect.forkChild);
 
         yield* Deferred.await(baselineStarted);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         assert.isTrue(yield* manager.isLive(providerSessionId));
 
         if (outcome === "interrupted") yield* Fiber.interrupt(waiting);
@@ -2304,7 +2305,7 @@ it.effect.each(["completed", "interrupted"] as const)(
           yield* Deferred.succeed(baselineDone, undefined);
           yield* Fiber.join(waiting);
         }
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         assert.isFalse(yield* manager.isLive(providerSessionId));
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000 })));
     }),
@@ -3200,7 +3201,7 @@ it.effect.each([
           assert.isTrue(Exit.isFailure(yield* Fiber.join(releaseAttempt)));
           assert.isTrue(Option.isNone(yield* continuation));
           assert.deepStrictEqual(yield* settled, stillHeld, "a failed note must roll back cleanup");
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
         }
         yield* eventSink.stream({ threadId, afterSequence }).pipe(
           Stream.filter(({ event }) => event.type === "run.background-work-cancelled"),
@@ -3429,10 +3430,10 @@ it.effect.each([
           assert.equal((yield* Ref.get(state)).resumeCount, resumeCount, `${effort} effort reload`);
         }
         // The viewer returns while a dev server is still keeping both idle timers alive.
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
         yield* (yield* ThreadViewers.ThreadViewers).view(secondThreadId);
         yield* Ref.set(listening, false);
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
         assert.isTrue(yield* manager.isLive(providerSessionId));
         yield* resumeSecondThread;
         assert.equal((yield* Ref.get(state)).resumeCount, resumeCount);
@@ -3520,7 +3521,7 @@ it.effect.each([
         assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-thread"]);
 
         yield* manager.detach({ providerSessionId, threadId: secondThreadId });
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         assert.equal((yield* Ref.get(state)).closeCount, 1);
       });
 
@@ -4168,7 +4169,7 @@ it.effect("ends a Bot's stalled turn on the provider's word through the retry re
           updatedAt: now,
         }),
       });
-      yield* TestClock.adjust("17 minutes");
+      yield* SlowClock.adjust("17 minutes");
       yield* Deferred.await(interrupted);
       // The provider confirms the stop; the manager settles the turn as the retry's failure.
       yield* session.emit({
@@ -4239,7 +4240,7 @@ it.effect(
         yield* Ref.set(listeningThreads, new Set([threadId]));
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
 
-        const nextIdleCheck = TestClock.adjust("1 minute").pipe(
+        const nextIdleCheck = SlowClock.adjust("1 minute").pipe(
           Effect.andThen(
             Effect.raceFirst(
               Queue.take(probes).pipe(Effect.as("probed" as const)),
@@ -4334,7 +4335,7 @@ it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_o
           itemId,
           chunk,
         }).pipe(Effect.andThen(Queue.take(appended)));
-      const nextIdleCheck = TestClock.adjust("1 minute").pipe(
+      const nextIdleCheck = SlowClock.adjust("1 minute").pipe(
         Effect.andThen(
           Effect.raceFirst(
             Queue.take(probes).pipe(Effect.as("probed" as const)),
@@ -4532,11 +4533,11 @@ it.effect(
         );
         const liveStart = yield* projectionStore.getThreadProjection(threadId);
         const liveStartSequence = yield* eventStore.latestSequence({ threadId });
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         assert.equal(yield* Queue.take(unloads), "unload:native-shared-idle-stop");
         assert.isTrue(yield* manager.isLive(providerSessionId));
         assert.deepEqual(yield* projectionStore.getRecoveryThreadIds("runtime"), [threadId]);
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         assert.equal(yield* Queue.take(unloads), "close");
         assert.isFalse(yield* manager.isLive(providerSessionId));
         yield* Deferred.await(releaseRecorded);

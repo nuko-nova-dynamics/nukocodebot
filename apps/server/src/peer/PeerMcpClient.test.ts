@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { expect, it } from "@effect/vitest";
@@ -207,17 +208,17 @@ it.effect("keeps the expiry the peer answers with, so a used link outlives its f
       const linkedAt = linked.linkedAt.epochMilliseconds;
       expect(yield* storedExpiry).toBe(linkedAt + 30 * day);
 
-      yield* TestClock.adjust("20 days");
+      yield* SlowClock.adjust("20 days");
       yield* call;
       expect(yield* expiryThere).toBe(linkedAt + 50 * day);
       expect(yield* storedExpiry).toBe(linkedAt + 50 * day);
 
-      yield* TestClock.adjust("20 days");
+      yield* SlowClock.adjust("20 days");
       expect(yield* call).toEqual({ modes: "" });
       expect(yield* storedExpiry).toBe(linkedAt + 70 * day);
 
       // Idle for the whole window, the link expires on both sides.
-      yield* TestClock.adjust("30 days");
+      yield* SlowClock.adjust("30 days");
       expect((yield* call.pipe(Effect.flip)).code).toBe("capability_denied");
       expect((yield* links.list)[0]?.status).toBe("expired");
       expect(yield* b.linkedSessions).toEqual([]);
@@ -318,7 +319,7 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
     for (const requestsBeforeStall of [1, 2]) {
       const stalled = yield* probe.pipe(Effect.flip, Effect.forkScoped);
       yield* Queue.takeN(arrived, requestsBeforeStall);
-      yield* TestClock.adjust(Duration.seconds(10));
+      yield* SlowClock.adjust(Duration.seconds(10));
       expect(yield* Fiber.join(stalled)).toMatchObject({
         code: "orchestration_error",
         message: PeerMcpClient.transportFailure.sessionNotStarted.message,
@@ -327,7 +328,7 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
 
     const waiting = yield* Effect.forkScoped(probe);
     yield* Queue.takeN(arrived, 3);
-    yield* TestClock.adjust(Duration.minutes(1));
+    yield* SlowClock.adjust(Duration.minutes(1));
     yield* Deferred.succeed(answer, undefined);
     expect(yield* Fiber.join(waiting)).toEqual({ modes: "approval-required/plan" });
   }),
@@ -463,7 +464,7 @@ it.effect("skips redundant wake probes across a 100-call burst to a managed box"
     const probe = yield* probeThrough(http);
     for (let i = 0; i < 100; i++) {
       // Advance 10 s every 25 calls (30 s total): each successful call refreshes the 30 s awake TTL.
-      if (i > 0 && i % 25 === 0) yield* TestClock.adjust("10 seconds");
+      if (i > 0 && i % 25 === 0) yield* SlowClock.adjust("10 seconds");
       expect(yield* probe).toEqual({ modes: "approval-required/plan" });
     }
     expect(toolCalls).toBe(100);
@@ -547,11 +548,11 @@ it.effect(
       expect(toolCalls).toBe(1);
 
       // Pause the box 10 s later (inside the 30 s window) and send a second call.
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       paused = true;
       toolCalls = 0;
       const callDuringPause = yield* probe.pipe(Effect.forkChild);
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       expect(yield* Fiber.join(callDuringPause)).toEqual({ modes: "approval-required/plan" });
       // Woken via 503 -> 200 and delivered exactly once.
       expect(toolCalls).toBe(1);
@@ -600,11 +601,11 @@ it.effect(
       // Warm awake cache before building a fresh client with no cached MCP session.
       expect(yield* nukoWakeBox(sessionHttp, box.environmentId)).toBe("awake");
       expect(sessionWakeProbes).toBe(1);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       sessionPaused = true;
       const freshProbe = yield* probeThrough(sessionHttp);
       const handshakeCall = yield* freshProbe.pipe(Effect.forkChild);
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       expect(yield* Fiber.join(handshakeCall)).toEqual({ modes: "approval-required/plan" });
       expect(sessionToolCalls).toBe(1);
       expect(sessionWakeProbes).toBe(3);
@@ -668,7 +669,7 @@ it.effect(
       expect(toolCalls).toBe(1);
 
       // Call 2: 503 AFTER tools/call was sent (toolRequestSent: true) -> never retried, cache invalidated.
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       toolCalls = 0;
       nextToolBehavior = "503";
       const gatewayFail = yield* Effect.flip(probe);
@@ -685,7 +686,7 @@ it.effect(
       expect(wakeProbes).toBe(2);
 
       // Call 4: transport drop AFTER tools/call was sent -> never retried, cache invalidated.
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       toolCalls = 0;
       nextToolBehavior = "drop";
       const dropFail = yield* Effect.flip(probe);
@@ -701,7 +702,7 @@ it.effect(
       expect(wakeProbes).toBe(3);
 
       // Call 6: tools/call returns 404 and session renewal fails with 503 -> never replays tools/call, invalidates cache.
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       let renewBehavior: "ok" | "503" = "503";
       let renewToolCalls = 0;
       let renewWakeProbes = 0;

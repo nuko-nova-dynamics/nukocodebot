@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import type { HostPowerSnapshot, ClientActivityReportInput } from "@t3tools/contracts/background";
 import { AuthSessionId, RpcClientId } from "@t3tools/contracts/baseSchemas";
@@ -157,7 +158,7 @@ describe("BackgroundPolicy", () => {
         );
         assert.equal(yield* policy.shouldRunScopeWork(scope), true);
 
-        yield* TestClock.adjust("75 seconds");
+        yield* SlowClock.adjust("75 seconds");
         assert.equal(yield* policy.shouldRunScopeWork(scope), true);
 
         yield* policy.reportClientActivity(
@@ -165,10 +166,10 @@ describe("BackgroundPolicy", () => {
           RpcClientId.make(1),
           hiddenReport,
         );
-        yield* TestClock.adjust("75 seconds");
+        yield* SlowClock.adjust("75 seconds");
         assert.equal(yield* policy.shouldRunScopeWork(scope), true);
 
-        yield* TestClock.adjust("50 seconds");
+        yield* SlowClock.adjust("50 seconds");
         assert.equal(yield* policy.shouldRunScopeWork(scope), false);
       }).pipe(
         Effect.provide(layerFor(nominalHostPower, { backgroundActivityProfile: "performance" })),

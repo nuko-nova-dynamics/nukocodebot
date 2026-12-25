@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -88,7 +89,7 @@ it.effect.each([
       args: ["view", "--global", "--json", `@nukonova/cli@${fixture.spec}`, "version", "t3code"],
       maxOutputBytes: 256 * 1024,
     });
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     expect(yield* service.get({ spec: fixture.spec })).toEqual(expected);
     expect(calls).toHaveLength(2);
   }),
@@ -148,7 +149,7 @@ it.effect("falls back to public npm only when npm is not installed", () =>
     expect(yield* service.get({ spec: "nightly" })).toEqual({ version, databaseMigration: 42 });
     expect(yield* service.get({ spec: "9.9.9" })).toBeNull();
     const stalled = yield* service.get({ spec: "latest" }).pipe(Effect.result, Effect.forkChild);
-    yield* TestClock.adjust("15 seconds");
+    yield* SlowClock.adjust("15 seconds");
     expect(Result.isFailure(yield* Fiber.join(stalled))).toBe(true);
     expect(urls).toEqual([
       "https://registry.npmjs.org/%40nukonova%2Fcli/nightly",

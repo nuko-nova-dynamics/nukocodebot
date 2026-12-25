@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -645,7 +646,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
         Effect.suspend(() => {
           attempts.push(cwd);
           if (cwd === "/big") {
-            return TestClock.adjust(bigScan).pipe(
+            return SlowClock.adjust(bigScan).pipe(
               Effect.as(
                 remoteStatusDetails({
                   isDefaultBranch: false,
@@ -690,7 +691,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
     const passAfter = (seconds: number) =>
       Effect.gen(function* () {
         attempts.length = 0;
-        yield* TestClock.adjust(Duration.seconds(seconds));
+        yield* SlowClock.adjust(Duration.seconds(seconds));
         yield* pass;
         return [...attempts].sort();
       });
@@ -716,7 +717,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
     const bigPassAfter = (seconds: number) =>
       Effect.gen(function* () {
         attempts.length = 0;
-        yield* TestClock.adjust(Duration.seconds(seconds));
+        yield* SlowClock.adjust(Duration.seconds(seconds));
         yield* bigPass;
         return attempts.length;
       });
@@ -768,7 +769,7 @@ it.effect("automatic pull backs off a project folder that is gone or not a repos
 
     yield* pass;
     for (let i = 0; i < 5; i++) {
-      yield* TestClock.adjust(Duration.seconds(30));
+      yield* SlowClock.adjust(Duration.seconds(30));
       yield* pass;
     }
     // Six passes over three minutes: a missing folder must not spawn Git on every one of them.

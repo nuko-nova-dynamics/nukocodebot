@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -518,7 +519,7 @@ it.effect("4. a question holds for the worker's next Bot, and closes only with i
     world.pending(workerId, [{ ...push, request: { ...request, ...answered } }], otherBotId);
     yield* world.asBot(nukoApprovalActions.list());
     expect(questionsOf(world)).toEqual([asked]);
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* world.asBot(nukoApprovalActions.list());
     expect(questionsOf(world)).toEqual([]);
   }),
@@ -574,7 +575,7 @@ it.effect("wakes the Bot once when its approval ends while the question is being
     const asking = yield* Effect.forkChild(asks(world, "req-push"));
     yield* write.started;
     const ending = yield* Effect.forkChild(botsWokenByTheEndOf(world, "req-push"));
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* write.release;
     yield* Fiber.join(asking);
     expect(yield* Fiber.join(ending)).toEqual([botId]);
@@ -592,7 +593,7 @@ it.effect("saves no question about an approval that ended while the ask waited i
     const asking = yield* Effect.forkChild(asks(world, "req-first"));
     yield* write.started;
     const late = yield* Effect.forkChild(Effect.flip(asks(world, "req-second")));
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     world.pending(workerId, [first], botId);
     yield* write.release;
     yield* Fiber.join(asking);
@@ -992,7 +993,7 @@ it.effect(
       const listing = yield* world
         .asBot(model.provide(nukoApprovalActions.list()))
         .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("20 seconds");
+      yield* SlowClock.adjust("20 seconds");
       const result = yield* Fiber.join(listing);
       expect(ruleFields(result).autoApproved).toBeUndefined();
       expect(result.skippedWorkers).toEqual(

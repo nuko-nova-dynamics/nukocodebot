@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   MessageId,
@@ -969,9 +970,9 @@ describe("KiroAdapter early Stop", () => {
         Effect.gen(function* () {
           replayGate.release("message-id");
           yield* Effect.promise(() => replayGate.waitForReached("focus"));
-          yield* TestClock.adjust("1999 millis");
+          yield* SlowClock.adjust("1999 millis");
           assert.isFalse(yield* Deferred.isDone(cancelSent), "the echo must not release Stop");
-          yield* TestClock.adjust("1 millis");
+          yield* SlowClock.adjust("1 millis");
           yield* Deferred.await(cancelSent);
           // Kiro acknowledges, and Stop still has its own time to see it.
           replayGate.release("focus");
@@ -987,12 +988,12 @@ describe("KiroAdapter early Stop", () => {
       frames: [messageIdEcho, cancel],
       drive: ({ cancelWritten, stopFiber }) =>
         Effect.gen(function* () {
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           yield* Deferred.await(cancelWritten);
           // The acknowledgement wait gets its full 10 s after the cancel.
-          yield* TestClock.adjust("9999 millis");
+          yield* SlowClock.adjust("9999 millis");
           assert.isUndefined(stopFiber.pollUnsafe(), "Stop must still wait for Kiro's answer");
-          yield* TestClock.adjust("1 millis");
+          yield* SlowClock.adjust("1 millis");
           const error = Exit.findErrorOption(yield* Fiber.join(stopFiber));
           assert.equal(Option.getOrUndefined(error)?._tag, "ProviderAdapterInterruptTimeoutError");
         }),

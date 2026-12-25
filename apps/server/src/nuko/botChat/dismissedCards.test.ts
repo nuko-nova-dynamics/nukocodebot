@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, beforeEach, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
@@ -40,7 +41,7 @@ it.effect("a Bot reads in its next turn that its card was dismissed, and no turn
   return Effect.gen(function* () {
     const bots = yield* BotService;
     const chat = yield* NukoBotChat.make({});
-    const turnsAfterTheWait = TestClock.adjust(LATER_NOTICE_WAIT_MS * 2).pipe(
+    const turnsAfterTheWait = SlowClock.adjust(LATER_NOTICE_WAIT_MS * 2).pipe(
       Effect.andThen(bots.flushWakeBatches()),
       Effect.map(() => orchestration.sent.length),
     );
@@ -69,7 +70,7 @@ it.effect("a dismissal is read before twenty older notices", () => {
     const chat = yield* NukoBotChat.make({});
     for (let index = 0; index < 20; index += 1)
       yield* noticeForLater(sql, leader.id, `older-${index}`, `Older ${index}`);
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     const { questionId } = yield* askAbout(chat, leader.id);
     yield* chat.dismissQuestion({ threadId: leader.id, questionId });
     assert.include(yield* nextTurnReads(leader.id), question);
@@ -113,9 +114,9 @@ it.effect("the question of a card dismissed while incognito stays out of the lin
       { botThreadId: leader.id, mode: "incognito", createdAtMs: 0, expiresAtMs: 60_000 },
       sql,
     );
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* chat.dismissQuestion({ threadId: leader.id, questionId });
-    yield* TestClock.adjust("1 hour");
+    yield* SlowClock.adjust("1 hour");
     for (const reader of [leader.id, follower]) {
       const read = yield* nextTurnReads(reader);
       assert.include(read, `a private card (questionId ${questionId})`);

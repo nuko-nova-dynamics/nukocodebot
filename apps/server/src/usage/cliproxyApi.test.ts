@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -261,7 +262,7 @@ describe("CLIProxyAPI built-in management API", () => {
       });
       const api = yield* test.api;
       const read = yield* Effect.forkChild(api.readAccounts(config));
-      yield* TestClock.adjust(1500);
+      yield* SlowClock.adjust(1500);
       const { accounts: result } = yield* Fiber.join(read);
       expect(result[0]?.usageLimits.checkedAt).toBe("2026-09-06T16:00:00.000Z");
       expect(result[0]?.usageLimits.windows).toMatchObject([
@@ -481,7 +482,7 @@ describe("CLIProxyAPI upstream usage reads", () => {
       expect(upstreamCalls(test)).toBe(2);
       // Traffic after the read: the hub's newer record shows until the next read.
       files[0] = { ...claude, quota: recorded(START + 10 * 60_000) };
-      yield* TestClock.adjust("29 minutes");
+      yield* SlowClock.adjust("29 minutes");
       const { accounts: between } = yield* api.readAccounts(config);
       expect(upstreamCalls(test)).toBe(2);
       expect(between[0]?.usageLimits.checkedAt).toBe("2026-12-07T12:10:00.000Z");
@@ -491,7 +492,7 @@ describe("CLIProxyAPI upstream usage reads", () => {
       });
       // The idle account shows its last read, with that read's time.
       expect(between[1]?.usageLimits.checkedAt).toBe("2026-12-07T12:00:00.000Z");
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* api.readAccounts(config);
       expect(upstreamCalls(test)).toBe(4);
     }),
@@ -512,10 +513,10 @@ describe("CLIProxyAPI upstream usage reads", () => {
         message: "The provider is rate limiting usage reads; this account is read again later.",
       });
       status = 200;
-      yield* TestClock.adjust("59 minutes");
+      yield* SlowClock.adjust("59 minutes");
       yield* api.readAccounts(config);
       expect(upstreamCalls(test)).toBe(1);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const later = yield* api.readAccounts(config);
       expect(upstreamCalls(test)).toBe(2);
       expect(later.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(20);
@@ -534,7 +535,7 @@ describe("CLIProxyAPI upstream usage reads", () => {
         });
         const api = yield* test.api;
         const readAfter = (wait: Duration.Input) =>
-          TestClock.adjust(wait).pipe(Effect.andThen(api.readAccounts(config)));
+          SlowClock.adjust(wait).pipe(Effect.andThen(api.readAccounts(config)));
         yield* api.readAccounts(config); // 429: 30 minutes
         yield* readAfter("29 minutes");
         expect(upstreamCalls(test)).toBe(1);
@@ -565,10 +566,10 @@ describe("CLIProxyAPI upstream usage reads", () => {
       const test = fixture({ accounts: [claude], upstream: () => ({ status: 503, body: {} }) });
       const api = yield* test.api;
       yield* api.readAccounts(config);
-      yield* TestClock.adjust("29 minutes");
+      yield* SlowClock.adjust("29 minutes");
       yield* api.readAccounts(config);
       expect(upstreamCalls(test)).toBe(1);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* api.readAccounts(config);
       expect(upstreamCalls(test)).toBe(2);
     }),
@@ -582,7 +583,7 @@ describe("CLIProxyAPI upstream usage reads", () => {
       const api = yield* test.api;
       yield* api.readAccounts(config);
       expect(upstreamCalls(test)).toBe(2);
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       codex[0] = {
         ...accounts[0]!,
         quota: {

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { VcsProcessSpawnError } from "@t3tools/contracts/vcs";
@@ -357,11 +358,11 @@ it.effect("asks once for every checkout of a server no integration claims", () =
       "gitlab-cli auth status --hostname git.example.internal",
     ]);
 
-    yield* TestClock.adjust("59 minutes");
+    yield* SlowClock.adjust("59 minutes");
     yield* resolveUnknown(registry, "a");
     assert.deepStrictEqual(asked, once);
 
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* resolveUnknown(registry, "a");
     assert.deepStrictEqual(asked, [...once, ...once]);
   }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),
@@ -463,7 +464,7 @@ it.effect("answers discovery without waiting on a hosting API that stalls", () =
       ],
     });
     const discovering = yield* registry.discover.pipe(Effect.forkChild);
-    yield* TestClock.adjust("3 seconds");
+    yield* SlowClock.adjust("3 seconds");
     const items = yield* Fiber.join(discovering);
     const bitbucket = items.find((item) => item.kind === "bitbucket");
     assert.strictEqual(bitbucket?.status, "available");

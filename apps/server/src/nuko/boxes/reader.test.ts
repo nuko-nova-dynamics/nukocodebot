@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { assert, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -88,17 +89,17 @@ it.effect("reads an awake box, hands a pending request on once, then backs off w
     // Busy: due again after a minute, not before.
     yield* reader.tick();
     assert.equal(reads.length, 1);
-    yield* TestClock.adjust("61 seconds");
+    yield* SlowClock.adjust("61 seconds");
     yield* reader.tick();
     assert.equal(reads.length, 2);
-    yield* TestClock.adjust("61 seconds");
+    yield* SlowClock.adjust("61 seconds");
     yield* reader.tick();
     assert.equal(reads.length, 3);
     // Idle: not read again until past the box's 10-minute auto-suspend.
-    yield* TestClock.adjust("5 minutes");
+    yield* SlowClock.adjust("5 minutes");
     yield* reader.tick();
     assert.equal(reads.length, 3);
-    yield* TestClock.adjust(IDLE_READ_MS);
+    yield* SlowClock.adjust(IDLE_READ_MS);
     yield* reader.tick();
     assert.equal(reads.length, 4);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -108,7 +109,7 @@ it.effect("never reads a box that is asleep", () =>
   Effect.gen(function* () {
     const { reader, reads } = yield* setup("suspended", []);
     yield* reader.tick();
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     yield* reader.tick();
     assert.equal(reads.length, 0);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -138,7 +139,7 @@ it.effect("a box still waiting on a child box that failed here is told again", (
     expect(nested).toEqual([]);
     expect(retold).toEqual(["req-1"]);
     // Also when it took the box but missed the failure that followed.
-    yield* TestClock.adjust("61 seconds");
+    yield* SlowClock.adjust("61 seconds");
     yield* reader.tick();
     expect(retold).toEqual(["req-1", "req-1"]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -215,7 +216,7 @@ it.effect(
       const running = yield* readLifetime(sql, "box-child");
       assert.equal(running.watching, 0, "its end comes from the parent box, not a watch");
       assert.isNull(running.turn_ended_at);
-      yield* TestClock.adjust(IDLE_READ_MS);
+      yield* SlowClock.adjust(IDLE_READ_MS);
       yield* reader.tick();
       assert.equal((yield* readLifetime(sql, "box-child")).turn_ended_at, "2026-12-09T20:30:00Z");
       // A delete found the thread running later and cleared the clock: it starts from that change.
@@ -223,7 +224,7 @@ it.effect(
         turn_ended_at: null,
         thread_updated_at: "2026-12-09T21:10:00Z",
       });
-      yield* TestClock.adjust(IDLE_READ_MS);
+      yield* SlowClock.adjust(IDLE_READ_MS);
       yield* reader.tick();
       assert.equal((yield* readLifetime(sql, "box-child")).turn_ended_at, "2026-12-09T21:10:00Z");
       // The parent box going first still retires it.

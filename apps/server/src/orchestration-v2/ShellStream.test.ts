@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -833,7 +834,7 @@ describe("skipUnchangedThreadShells", () => {
     Stream.fromIterable(steps).pipe(
       Stream.mapEffect((step) =>
         "advanceMs" in step
-          ? TestClock.adjust(Duration.millis(step.advanceMs)).pipe(Effect.as(null))
+          ? SlowClock.adjust(Duration.millis(step.advanceMs)).pipe(Effect.as(null))
           : Effect.succeed(step),
       ),
       Stream.filter((item) => item !== null),
@@ -1017,7 +1018,7 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
       Stream.fromIterable(steps).pipe(
         Stream.mapEffect((step) =>
           "advanceMs" in step
-            ? TestClock.adjust(Duration.millis(step.advanceMs)).pipe(Effect.as(null))
+            ? SlowClock.adjust(Duration.millis(step.advanceMs)).pipe(Effect.as(null))
             : Effect.succeed(step),
         ),
         Stream.filter((item): item is OrchestrationV2ShellStreamItem => item !== null),

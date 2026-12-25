@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -132,7 +133,7 @@ describe("ACP registry replay fixtures", () => {
           const next = yield* worker.nextClaimableAt();
           if (Option.isNone(next)) break;
           const now = yield* DateTime.now;
-          yield* TestClock.adjust(
+          yield* SlowClock.adjust(
             Math.max(0, DateTime.toEpochMillis(next.value) - DateTime.toEpochMillis(now)),
           );
         }

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -335,7 +336,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       });
       assert.deepEqual(yield* watchOf, started);
 
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
         commandId: CommandId.make("pr-watch-again"),
@@ -547,7 +548,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         ),
       );
       yield* reactor.sweep;
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* reactor.sweep;
 
       assert.isAtLeast(observedLanes.length, 1);
@@ -831,7 +832,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.equal(baseline?.headSha, headSha);
       assert.isTrue(baseline?.passed);
       assert.deepEqual(baseline?.passedChecks, ["lint", "test"]);
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* reactor.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, []);
@@ -842,7 +843,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.deepEqual(yield* summaries, []);
 
       headSha = "bbbbbbbbbb";
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* restarted.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, ["#12: checks passed"]);
@@ -854,7 +855,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.deepEqual(yield* summaries, ["#12: checks passed"]);
 
       headSha = "cccccccccc";
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* restarted.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, ["#12: checks passed", "#12: checks passed"]);
@@ -946,7 +947,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
       yield* reactor.sweep;
       yield* worker.drain();
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* reactor.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, initial);
@@ -982,11 +983,11 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         approval ? [`${runUrl} test`] : ["test"],
       );
       remainingStatus = "success";
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* restarted.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, [...initial, "#12: checks passed"]);
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* restarted.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, [...initial, "#12: checks passed"]);
@@ -1116,9 +1117,9 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         );
         yield* reactor.start();
         // A watch started between sweeps sees a review and a still-running job.
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         yield* setWatching(true);
-        yield* TestClock.adjust("33 seconds");
+        yield* SlowClock.adjust("33 seconds");
         yield* worker.drain();
         assert.isTrue((yield* watch)?.checksPending);
         assert.deepEqual(yield* summaries, ["#470: new comments"]);
@@ -1126,14 +1127,14 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         assert.equal(details, 1);
         // Only the commit status changes. At t=60 the detail cached at t=10 is still valid.
         status = "success";
-        yield* TestClock.adjust("17 seconds");
+        yield* SlowClock.adjust("17 seconds");
         yield* worker.drain();
         assert.equal((yield* watch)?.checksPending, live);
         assert.deepEqual(
           yield* summaries,
           live ? ["#470: new comments"] : ["#470: new comments", "#470: checks passed"],
         );
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         assert.equal(probes, live ? 0 : 2);
         yield* setWatching(false);
       }),
@@ -1295,9 +1296,9 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         yield* push("pr-watch-host-event-push");
         yield* Queue.take(detailReads);
         // The second push still needs protection after the first one's grace expires.
-        yield* TestClock.adjust("25 seconds");
+        yield* SlowClock.adjust("25 seconds");
         yield* push("pr-watch-second-push");
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         yield* reactor.sweep;
         const watch = Effect.map(
           orchestrator.getThreadShell(threadId),
@@ -1319,7 +1320,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         checks = [
           { name: "lint", status: "success", description: null, url: null, required: true },
         ];
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* reactor.sweep;
         assert.isFalse((yield* watch)?.checksPending);
 
@@ -1541,7 +1542,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         assert.deepEqual(held?.failedChecks, ["lint"]);
         const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
         assert.deepEqual(messages, []);
-        yield* TestClock.adjust("1 millis");
+        yield* SlowClock.adjust("1 millis");
         recovering = true;
       }
       yield* reactor.sweep;
@@ -1620,7 +1621,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         startedAt: watch.startedAt,
         watch: null,
       });
-      yield* TestClock.adjust("1 millis");
+      yield* SlowClock.adjust("1 millis");
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
         commandId: CommandId.make(`${threadId}-rewatch`),

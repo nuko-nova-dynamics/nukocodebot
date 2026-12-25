@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -296,7 +297,7 @@ describe("CloudManagedEndpointRuntime", () => {
       yield* Deferred.await(unregistrationLogged);
 
       // An unregistration is not a registration, so the registration timeout still recovers.
-      yield* TestClock.adjust(Duration.minutes(3));
+      yield* SlowClock.adjust(Duration.minutes(3));
       expect(Option.getOrNull(yield* Stream.runHead(runtime.recoveryRequests))).toMatchObject({
         config,
         tunnelRejected: false,
@@ -461,7 +462,7 @@ describe("CloudManagedEndpointRuntime", () => {
       const restart = yield* runtime
         .restartConnector(900, Effect.succeed(true))
         .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust(Duration.minutes(1));
+      yield* SlowClock.adjust(Duration.minutes(1));
 
       expect(restart.pollUnsafe()).toEqual(Exit.succeed(true));
     }).pipe(
@@ -519,7 +520,7 @@ describe("CloudManagedEndpointRuntime", () => {
           expect(Option.isSome(yield* hint)).toBe(true);
         }).pipe(Effect.scoped);
 
-        yield* TestClock.adjust(Duration.hours(1));
+        yield* SlowClock.adjust(Duration.hours(1));
         for (const transport of [undefined, "quic", "http2", "auto", undefined]) {
           yield* Effect.gen(function* () {
             const next = yield* makeTransportSpawner(transport ? { transport } : {});
@@ -538,7 +539,7 @@ describe("CloudManagedEndpointRuntime", () => {
         }
 
         // Reusing the hint one hour later must not extend its original lifetime.
-        yield* TestClock.adjust(Duration.hours(23));
+        yield* SlowClock.adjust(Duration.hours(23));
         yield* Effect.gen(function* () {
           const next = yield* makeTransportSpawner();
           const restarted = yield* start(next.spawner);
@@ -574,7 +575,7 @@ describe("CloudManagedEndpointRuntime", () => {
         if (failure === "exit") {
           yield* Deferred.succeed(fixture.exits[1]!, ChildProcessSpawner.ExitCode(1));
         } else {
-          yield* TestClock.adjust(Duration.minutes(3));
+          yield* SlowClock.adjust(Duration.minutes(3));
         }
       }
       expect(fixture.spawned[1]!.args.slice(-3)).toEqual(["--protocol", "http2", "run"]);
@@ -633,7 +634,7 @@ describe("CloudManagedEndpointRuntime", () => {
           yield* fixture.emit(attempt, registrationTimeout);
           yield* awaitObserved(observed, registrationTimeout);
           yield* Deferred.succeed(fixture.exits[attempt]!, ChildProcessSpawner.ExitCode(1));
-          yield* TestClock.adjust(Duration.seconds(61));
+          yield* SlowClock.adjust(Duration.seconds(61));
         }
         expect(fixture.spawned.at(-1)!.args.slice(-3)).toEqual(["--protocol", "http2", "run"]);
       }),
@@ -664,14 +665,14 @@ describe("CloudManagedEndpointRuntime", () => {
         // One connection that keeps dropping while the others stay up is not a QUIC stall.
         for (let flap = 0; flap < 5; flap++) {
           yield* send(quicStall([2]));
-          yield* TestClock.adjust(Duration.seconds(20));
+          yield* SlowClock.adjust(Duration.seconds(20));
         }
         // Three stalls stay below the 30-line safety net once the flaps leave the window.
-        yield* TestClock.adjust(Duration.minutes(5));
+        yield* SlowClock.adjust(Duration.minutes(5));
         yield* send(quicStall([0, 1, 2, 3]));
-        yield* TestClock.adjust(Duration.seconds(20));
+        yield* SlowClock.adjust(Duration.seconds(20));
         yield* send(quicStall([0, 1, 2, 3]));
-        yield* TestClock.adjust(Duration.seconds(20));
+        yield* SlowClock.adjust(Duration.seconds(20));
         expect(fixture.killed).toEqual([]);
         yield* fixture.emit(0, quicStall([0, 1, 2, 3]));
         expect(yield* Queue.take(fixture.started)).toBe(0);
@@ -699,11 +700,11 @@ describe("CloudManagedEndpointRuntime", () => {
         // cloudflared backs off and tries another edge each time; 5 s and 11 s are one outage.
         let elapsed = 0;
         for (const at of [5, 11, 18, 27]) {
-          yield* TestClock.adjust(Duration.seconds(at - elapsed));
+          yield* SlowClock.adjust(Duration.seconds(at - elapsed));
           elapsed = at;
           yield* send(quicHandshakeTimeout());
         }
-        yield* TestClock.adjust(Duration.seconds(13));
+        yield* SlowClock.adjust(Duration.seconds(13));
         expect(fixture.killed).toEqual([]);
         yield* fixture.emit(0, quicHandshakeTimeout());
         expect(yield* Queue.take(fixture.started)).toBe(1);
@@ -826,9 +827,9 @@ describe("CloudManagedEndpointRuntime", () => {
       yield* recover(tunnelConfig);
       for (const minutes of [4, 8, 16, 30]) {
         const attempt = yield* recover(tunnelConfig).pipe(Effect.forkChild);
-        yield* TestClock.adjust(Duration.minutes(minutes - 1));
+        yield* SlowClock.adjust(Duration.minutes(minutes - 1));
         expect(attempt.pollUnsafe()).toBeUndefined();
-        yield* TestClock.adjust(Duration.minutes(1));
+        yield* SlowClock.adjust(Duration.minutes(1));
         yield* Fiber.join(attempt);
       }
       const resume = yield* Deferred.make<void>();
@@ -845,22 +846,22 @@ describe("CloudManagedEndpointRuntime", () => {
         Effect.forkChild,
       );
       yield* runtime.requestRecovery(tunnelConfig);
-      yield* TestClock.adjust(Duration.minutes(1));
+      yield* SlowClock.adjust(Duration.minutes(1));
       expect(calls).toBe(5);
       yield* fixture.observe(runtime, 0, rejectedLine.repeat(4));
       yield* Deferred.await(superseded);
       // A normal request replaces the rejection before the serial consumer resumes.
       yield* runtime.requestRecovery({ ...tunnelConfig });
       yield* Deferred.succeed(resume, undefined);
-      yield* TestClock.adjust(Duration.seconds(59));
+      yield* SlowClock.adjust(Duration.seconds(59));
       expect(calls).toBe(5);
-      yield* TestClock.adjust(Duration.seconds(1));
+      yield* SlowClock.adjust(Duration.seconds(1));
       expect(calls).toBe(6);
       // Still rejected after that recovery: the relay must see backoff, not a call every two minutes.
       yield* fixture.observe(runtime, 0, rejectedLine.repeat(4));
-      yield* TestClock.adjust(Duration.seconds(239));
+      yield* SlowClock.adjust(Duration.seconds(239));
       expect(calls).toBe(6);
-      yield* TestClock.adjust(Duration.seconds(1));
+      yield* SlowClock.adjust(Duration.seconds(1));
       expect(calls).toBe(7);
     }),
   );
@@ -1264,7 +1265,7 @@ describe("CloudManagedEndpointRuntime", () => {
           ),
         );
         yield* Stream.runHead(runtime.tunnelConnected);
-        yield* TestClock.adjust(Duration.zero);
+        yield* SlowClock.adjust(Duration.zero);
         expect(stale.pollUnsafe()).toBeUndefined();
 
         yield* Queue.offer(
@@ -1406,9 +1407,9 @@ describe("CloudManagedEndpointRuntime", () => {
       yield* Stream.runHead(runtime.tunnelConnected);
       yield* Deferred.succeed(releaseInstall, undefined);
       yield* Deferred.await(pinnedAttempted);
-      yield* TestClock.adjust(Duration.zero);
+      yield* SlowClock.adjust(Duration.zero);
       yield* Deferred.succeed(failed, ChildProcessSpawner.ExitCode(1));
-      yield* TestClock.adjust(Duration.zero);
+      yield* SlowClock.adjust(Duration.zero);
       expect(olderKilled).toBe(false);
       expect(yield* runtime.applyConfig(config)).toMatchObject({ status: "running", pid: 6 });
     }),

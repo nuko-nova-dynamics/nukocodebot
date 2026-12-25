@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import type { NukoApprovalRule } from "@t3tools/contracts/nuko/approvalRules";
@@ -104,7 +105,7 @@ it.effect("a failing or silent model means ask, never allow", () =>
       Effect.provideService(NukoApprovalRulesModel, { run: () => Effect.never }),
       Effect.forkChild,
     );
-    yield* TestClock.adjust("46 seconds");
+    yield* SlowClock.adjust("46 seconds");
     const silent = yield* Fiber.join(fiber);
     assert.deepEqual(silent, { kind: "ask", reason: "The rule check took too long." });
   }).pipe(Effect.provide(NodeCrypto.layer)),

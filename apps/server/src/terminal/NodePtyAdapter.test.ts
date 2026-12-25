@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeEvents from "node:events";
 import * as NodeNet from "node:net";
 
@@ -177,7 +178,7 @@ it.effect("retries the spawn-helper repair after a stalled check times out", () 
     const input = { ...spawnInput, shell: "/bin/sh" };
 
     const first = yield* adapter.spawn(input).pipe(Effect.forkChild({ startImmediately: true }));
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     yield* Fiber.join(first);
     assert.strictEqual(chmod.mock.calls.length, 0);
 

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a sync probe decides which real-shell suites run.
 import * as NodeChildProcess from "node:child_process";
 
@@ -341,7 +342,7 @@ const makeHarness = Effect.fn(function* (options: {
           childCommand,
           processIds: hasRunningSubprocess ? [1234] : [],
         };
-      }).pipe(Effect.andThen(TestClock.adjust("1 second"))),
+      }).pipe(Effect.andThen(SlowClock.adjust("1 second"))),
     ).pipe(Effect.asVoid);
   const emitClosed = () => realManager.close({ threadId, terminalId }).pipe(Effect.asVoid);
   return {
@@ -416,7 +417,7 @@ describe("ProjectSetupScriptRunner", () => {
 
       yield* emitOutput("Missing Node.\r\nInstall it? [y/N]: ");
       yield* emitActivity(true, "fnm");
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       expect(yield* Queue.size(writes)).toBe(0);
       expect(written.pollUnsafe()).toBeUndefined();
       expect(yield* Queue.takeAll(outputLines)).toEqual(["Missing Node.", "Install it? [y/N]:"]);
@@ -467,7 +468,7 @@ describe("ProjectSetupScriptRunner", () => {
       const { writes, emitOutput, completion } = yield* setup({
         command: "printf '%s\\n' 'setup-ready'\n".repeat(120),
       });
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("3 seconds");
       const submitted = yield* Queue.take(writes);
       expect(submitted).toContain("setup-ready");
       expect(submitted).not.toContain("\x1b[200~");
@@ -478,7 +479,7 @@ describe("ProjectSetupScriptRunner", () => {
       const done = yield* completion.pipe(Effect.forkChild({ startImmediately: true }));
       // Short of the 1-second prompt fallback, so only the prompt can end the wait. Closing the
       // idle terminal still writes its history to disk, so wait on the real clock, not a poll.
-      yield* TestClock.adjust("999 millis");
+      yield* SlowClock.adjust("999 millis");
       const completed = yield* Fiber.join(done).pipe(
         Effect.timeout("5 seconds"),
         TestClock.withLive,
@@ -521,7 +522,7 @@ describe("ProjectSetupScriptRunner", () => {
       yield* emitExit(1);
       expect(yield* completion).toMatchObject({ exitCode: null });
       expect(result.status === "started" && (yield* result.commandWritten!)).toBe(false);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       expect(yield* Queue.size(writes)).toBe(0);
       expect(listeners.size).toBe(0);
     }),

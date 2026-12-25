@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import { AuthSessionId, EnvironmentId, RpcClientId } from "@t3tools/contracts/baseSchemas";
@@ -272,10 +273,10 @@ const countHttpQuotaReadsAfterProfileSwitch = (
       Stream.filter((rows) => rows.length > 0),
       Stream.runHead,
     );
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     yield* Queue.offer(updates, yield* select(to));
     yield* Queue.take(seen);
-    yield* TestClock.adjust("65 seconds");
+    yield* SlowClock.adjust("65 seconds");
     return requests;
   }).pipe(
     Effect.provide(
@@ -519,7 +520,7 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
     current = [cached];
     refresh = Effect.never;
     const stalled = yield* Effect.forkChild(lookup);
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     expect(yield* Fiber.join(stalled)).toBeNull();
   }),
 );
@@ -653,7 +654,7 @@ it.effect(
         expect(pooledFor(initial)[0]?.limits.windows[0]?.usedPercent).toBe(60);
 
         // A successful hub poll with unchanged quota advances checkedAt so the hub wins again.
-        yield* TestClock.adjust("30 minutes");
+        yield* SlowClock.adjust("30 minutes");
         yield* sources.refresh;
         const refreshed = yield* Queue.take(emissions);
         const refreshedCheckedAt = refreshed[0]!.checkedAt;
@@ -690,7 +691,7 @@ it.effect(
 
         // A real quota change publishes immediately as the very next stream item.
         usedPercent = 52;
-        yield* TestClock.adjust("30 minutes");
+        yield* SlowClock.adjust("30 minutes");
         yield* sources.refresh;
         const updated = yield* Queue.take(emissions);
         expect(updated[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(52);
@@ -927,7 +928,7 @@ it.effect("only the usage reader calls upstream, and a 429 keeps its last good r
       yield* sources.refresh;
       expect(upstream).toEqual(["reader.test"]);
       status = 429;
-      yield* TestClock.adjust("30 minutes");
+      yield* SlowClock.adjust("30 minutes");
       yield* sources.refresh;
       expect(upstream).toEqual(["reader.test", "reader.test"]);
       const reader = (yield* sources.current).find((source) => source.id === "reader");

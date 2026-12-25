@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -429,7 +430,7 @@ describe("AcpRegistryAdapter", () => {
       if (offers === 0) return;
       yield* reg.offers[0]!.dispatchIfCurrent!(Effect.void);
       const cont = yield* reg.thread.startTurn("test prompt", reg.continuation);
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("3 seconds");
       assert.equal((yield* cont.awaitTerminal()).status, "completed");
       assert.include(reg.harness.assistantText(cont), "Background work finished.");
     }).pipe(Effect.provide(layerTest)),
@@ -460,17 +461,17 @@ describe("AcpRegistryAdapter", () => {
       yield* reg.offers[0]!.dispatchIfCurrent!(Effect.void);
       const cont = yield* reg.thread.startTurn("test prompt", reg.continuation);
       const request = yield* cont.awaitRequest();
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* cont.respond({ requestId: request.id, decision: "accept" });
       assert.deepEqual(yield* Fiber.join(permFiber), {
         outcome: { outcome: "selected", optionId: "allow" },
       });
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* emit(reg.controller(), u.chunk("Command approved."), u.usage(100, 1000));
       yield* reg.awaitMarker("reply ended");
       assert.equal(reg.harness.assistantText(cont), "Command approved.");
       assert.lengthOf(reg.harness.terminals(), 1);
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("3 seconds");
       assert.equal((yield* cont.awaitTerminal()).status, "completed");
     }).pipe(Effect.provide(layerTest)),
   );
@@ -1743,7 +1744,7 @@ describe("AcpRegistryAdapter", () => {
       yield* reg.awaitMarker("after completion reply");
       yield* reg.offers[0]!.dispatchIfCurrent!(Effect.void);
       const cont = yield* reg.thread.startTurn("test prompt", reg.continuation);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.equal((yield* cont.awaitTerminal()).status, "completed");
       assert.include(reg.harness.assistantText(cont), "printed DONE");
     }).pipe(Effect.provide(layerTest)),
@@ -2012,7 +2013,7 @@ describe("AcpRegistryAdapter", () => {
             nukoAddedLength: added.length + 2,
           })
           .pipe(Effect.forkScoped);
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         yield* Fiber.join(turn);
         const text = reg
           .controller()

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeOS from "node:os";
@@ -715,7 +716,7 @@ it.effect("names the failed call a report follows, and sends each problem once a
       failures.note(threadId, "t3_thread_read", "invalid_request", 0);
       expect(yield* report).toBe(true);
       // A failure too long ago is not what the report is about, and no failure is a problem too.
-      yield* TestClock.adjust(ToolFailures.TOOL_FAILURE_REPORT_WINDOW_MS + 1);
+      yield* SlowClock.adjust(ToolFailures.TOOL_FAILURE_REPORT_WINDOW_MS + 1);
       expect(yield* report).toBe(true);
       expect(yield* sentCodes).toEqual(["thread_not_found", "invalid_request", undefined]);
       yield* setActiveRun(RunId.make("run:3"));
@@ -726,7 +727,7 @@ it.effect("names the failed call a report follows, and sends each problem once a
       expect((yield* Ref.get(events)).at(-1)?.[1]).not.toHaveProperty("errorCode");
 
       // A day on, each problem is sent again, so a fix shows as reports that stop.
-      yield* TestClock.adjust("24 hours");
+      yield* SlowClock.adjust("24 hours");
       yield* setActiveRun(RunId.make("run:4"));
       expect(yield* report).toBe(true);
       expect(yield* listFeedbackReports).toHaveLength(8);
@@ -782,7 +783,7 @@ it.effect(
         expect((yield* Effect.flip(feedback.submit(input, fromCli))).message).toBe(
           "This machine already sent 10 agent feedback reports outside a turn in the last hour; nothing was sent.",
         );
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* feedback.submit(input, fromCli);
         expect(yield* listFeedbackReports).toHaveLength(26);
       }),

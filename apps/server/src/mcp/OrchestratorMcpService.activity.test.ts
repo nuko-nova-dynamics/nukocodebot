@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -1825,7 +1826,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                 timeoutMs: 1_000,
               })
               .pipe(Effect.forkChild({ startImmediately: true }));
-            yield* TestClock.adjust("2 seconds");
+            yield* SlowClock.adjust("2 seconds");
             const result = yield* Fiber.join(request);
             return {
               result,
@@ -1976,7 +1977,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           commandId: CommandId.make("command-mcp-secret-wait-decline"),
           secretStatus: "declined",
         });
-        yield* TestClock.adjust("500 millis");
+        yield* SlowClock.adjust("500 millis");
         expect(yield* Fiber.join(answered)).toMatchObject({ status: "declined" });
 
         const stopped = yield* ask("stopped");
@@ -1988,7 +1989,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           occurredAt: now,
           payload: { ...run, status: "completed", completedAt: now },
         });
-        yield* TestClock.adjust("500 millis");
+        yield* SlowClock.adjust("500 millis");
         expect(yield* Fiber.join(stopped)).toMatchObject({ status: "cancelled" });
       }).pipe(
         Effect.provide(

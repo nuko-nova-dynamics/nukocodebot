@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeV8 from "node:v8";
 import * as NodeVM from "node:vm";
 
@@ -1145,20 +1146,20 @@ describe("VcsStatusBroadcaster", () => {
       );
       yield* Deferred.await(subscribed);
       state.currentRemoteStatus = remoteStatusWithPr;
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* Queue.take(remoteUpdates);
       const localCalls = state.localStatusCalls;
       const remoteCalls = state.remoteStatusCalls;
 
       state.currentRemoteStatus = baseRemoteStatus;
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* Queue.take(remoteUpdates);
       assert.equal(state.remoteStatusCalls, remoteCalls + 1);
       assert.equal(state.localStatusCalls, localCalls);
 
       state.refSnapshot = "fetched";
       state.currentRemoteStatus = remoteStatusWithPr;
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* Queue.take(remoteUpdates);
       assert.equal(state.localStatusCalls, localCalls + 1);
 
@@ -1169,7 +1170,7 @@ describe("VcsStatusBroadcaster", () => {
       );
       state.recheckPollStamp = Effect.sync(() => state.refSnapshot ?? null);
       state.currentRemoteStatus = baseRemoteStatus;
-      const tick = yield* TestClock.adjust("30 seconds").pipe(Effect.forkScoped);
+      const tick = yield* SlowClock.adjust("30 seconds").pipe(Effect.forkScoped);
       yield* Deferred.await(lookupStarted);
       state.refSnapshot = "base-moved-during-lookup";
       state.currentLocalStatus = {
@@ -1213,7 +1214,7 @@ describe("VcsStatusBroadcaster", () => {
         const polled: Array<boolean> = [];
         for (let index = 0; index < ticks; index++) {
           const before = state.remoteStatusCalls;
-          yield* TestClock.adjust("30 seconds");
+          yield* SlowClock.adjust("30 seconds");
           polled.push(state.remoteStatusCalls > before);
         }
         return polled;
@@ -1264,7 +1265,7 @@ describe("VcsStatusBroadcaster", () => {
       yield* Deferred.await(subscribed);
       routineReads.length = 0;
       state.currentRemoteStatus = remoteStatusWithPr;
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* Queue.take(remoteUpdates);
       assert.isTrue(routineReads.length > 0 && routineReads.every(Boolean));
     }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
@@ -1488,7 +1489,7 @@ describe("VcsStatusBroadcaster", () => {
         Deferred.succeed(branchStarted, undefined).pipe(Effect.andThen(Effect.fail(branchError)));
       const retry = yield* broadcaster.refreshStatus("/repo").pipe(Effect.flip, Effect.forkScoped);
       yield* Deferred.await(branchStarted);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       assert.isUndefined(retry.pollUnsafe());
       yield* Deferred.succeed(finishLocal, undefined);
       assert.strictEqual(yield* Fiber.join(retry), branchError);
@@ -1742,7 +1743,7 @@ describe("VcsStatusBroadcaster", () => {
           .pipe(Stream.take(1), Stream.runCollect);
         assert.strictEqual(joined[0]?._tag === "snapshot" && joined[0].local.refName, "repro");
         const failedCalls = state.localStatusCalls;
-        yield* TestClock.adjust(Duration.seconds(30));
+        yield* SlowClock.adjust(Duration.seconds(30));
         yield* Deferred.await(checkedOut);
         assert.strictEqual(state.localStatusCalls, failedCalls + 1);
       }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);

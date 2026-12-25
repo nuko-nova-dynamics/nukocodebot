@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
@@ -279,7 +280,7 @@ describe("RSI Continuous Knowledge Engine", () => {
           expect(first.entry.version).toBe(1);
 
           // Near-duplicate consolidates in place, merges evidence, boosts confidence, bumps version.
-          yield* TestClock.adjust(Duration.minutes(10));
+          yield* SlowClock.adjust(Duration.minutes(10));
           const secondSource = {
             ...resolveWriteProvenance({ botThreadId: botA }),
             botThreadId: botA,
@@ -299,7 +300,7 @@ describe("RSI Continuous Knowledge Engine", () => {
           expect(dup.entry.verifiedAt).not.toBe(first.entry.verifiedAt);
           expect(dup.entry.confidence).toBeGreaterThan(0.82);
           expect(dup.entry.evidence).toEqual(["server.ts:12", "docker-compose.yml:8"]);
-          yield* TestClock.adjust(Duration.minutes(10));
+          yield* SlowClock.adjust(Duration.minutes(10));
           const replay = yield* recordKnowledge(sql, secondSource);
           expect(replay.entry.verifiedAt).toBe(dup.entry.verifiedAt);
           expect(replay.entry.confidence).toBe(dup.entry.confidence);
@@ -417,7 +418,7 @@ describe("RSI Continuous Knowledge Engine", () => {
           WHERE knowledge_id = ${owner!.entry.id}`;
         const first = yield* status();
         expect(first[0]?.observation_count).toBe(1);
-        yield* TestClock.adjust(Duration.minutes(10));
+        yield* SlowClock.adjust(Duration.minutes(10));
         yield* mirrorStructuredFactToKnowledge(sql, { ...old, evidenceRef: "save-c" });
         expect(yield* status()).toEqual(first);
         const labeled = yield* recordKnowledge(sql, {
@@ -525,7 +526,7 @@ describe("RSI Continuous Knowledge Engine", () => {
           });
 
           // Advance past aExpiring's expiry
-          yield* TestClock.adjust(Duration.hours(2));
+          yield* SlowClock.adjust(Duration.hours(2));
 
           const resultsForA = yield* searchKnowledge(sql, {
             botThreadId: botA,
@@ -585,7 +586,7 @@ describe("RSI Continuous Knowledge Engine", () => {
           });
 
           // Advance 15 days -> confidence decays below 0.7 (0.85 * 2^(-1.5) ~= 0.30)
-          yield* TestClock.adjust(Duration.days(15));
+          yield* SlowClock.adjust(Duration.days(15));
 
           const gapsBeforeVerify = yield* findKnowledgeGaps(sql, botA);
           expect(gapsBeforeVerify.map((g) => g.id)).toContain(created.entry.id);
@@ -1453,7 +1454,7 @@ describe("RSI Continuous Knowledge Engine", () => {
                 ).apply(thisArg === expireDuringHydrationSql ? sql : thisArg, argArray);
                 if (!expiredOnce) {
                   expiredOnce = true;
-                  return TestClock.adjust(Duration.seconds(2)).pipe(Effect.andThen(eff));
+                  return SlowClock.adjust(Duration.seconds(2)).pipe(Effect.andThen(eff));
                 }
                 return eff;
               },

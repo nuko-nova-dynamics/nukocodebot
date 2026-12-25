@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds temp sealed corpus manifests for RSI receipt tests.
 import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Creates isolated temp directories for sealed corpus tests.
@@ -572,7 +573,7 @@ describe("RsiService persistent lifecycle", () => {
         });
         yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: imp.id });
 
-        yield* TestClock.adjust(Duration.hours(26));
+        yield* SlowClock.adjust(Duration.hours(26));
         const reconciled = yield* rsi.reconcile();
         assert.strictEqual(reconciled.expired, 1);
 
@@ -709,7 +710,7 @@ describe("RsiService persistent lifecycle", () => {
 
         // Unsaved default budget keeps a stable updatedAt across live reads as clock advances
         const defaultSnap1 = yield* rsi.getBotSnapshot(BOT_B);
-        yield* TestClock.adjust(Duration.minutes(5));
+        yield* SlowClock.adjust(Duration.minutes(5));
         const defaultSnap2 = yield* rsi.getBotSnapshot(BOT_B);
         assert.strictEqual(defaultSnap1.budget.updatedAt, defaultSnap2.budget.updatedAt);
 
@@ -1049,7 +1050,7 @@ describe("RsiService persistent lifecycle", () => {
         assert.strictEqual(inflightCheck.rolledBack, 0);
 
         // Simulate post-adoption regression: 4 turns started AFTER adoption with tool errors, compactions, and higher spend.
-        yield* TestClock.adjust(Duration.minutes(15));
+        yield* SlowClock.adjust(Duration.minutes(15));
         for (let i = 0; i < 4; i += 1) {
           yield* recordTelemetryRow(sql, {
             id: `post-turn-${i}`,
@@ -1560,7 +1561,7 @@ describe("RsiService persistent lifecycle", () => {
 
         // 2. Helpful rule accumulates helpful outcomes without noisy checkpoint churn.
         for (let i = 1; i <= 3; i += 1) {
-          yield* TestClock.adjust(Duration.minutes(1));
+          yield* SlowClock.adjust(Duration.minutes(1));
           const fb = yield* rsi.recordBehaviorStrategyFeedback({
             botThreadId: BOT_A,
             outcome: "helpful",
@@ -1575,7 +1576,7 @@ describe("RsiService persistent lifecycle", () => {
         assert.strictEqual(afterHelpfulCheckpoints, initialCheckpoints);
 
         // 3. Hurting rule contradicts repeated owner corrections (and duplicate message ID does not double-count).
-        yield* TestClock.adjust(Duration.minutes(1));
+        yield* SlowClock.adjust(Duration.minutes(1));
         yield* rsi.recordOwnerCorrection({
           botThreadId: BOT_A,
           messageId: "owner-corr-1",
@@ -1608,7 +1609,7 @@ describe("RsiService persistent lifecycle", () => {
         assert.isNull(afterFirstCorr.retiredAt ?? null);
 
         // Two more distinct harmful corrections cross threshold (harmfulCount=3 > helpfulCount=0) -> auto-retire!
-        yield* TestClock.adjust(Duration.minutes(1));
+        yield* SlowClock.adjust(Duration.minutes(1));
         yield* rsi.recordOwnerCorrection({
           botThreadId: BOT_A,
           messageId: "owner-corr-2",
@@ -1616,7 +1617,7 @@ describe("RsiService persistent lifecycle", () => {
           quote: "Stop running heavy builds on the local MacBook; use instabox.",
           saidAt: "2026-12-10T10:00:00.000Z",
         });
-        yield* TestClock.adjust(Duration.minutes(1));
+        yield* SlowClock.adjust(Duration.minutes(1));
         yield* rsi.recordOwnerCorrection({
           botThreadId: BOT_A,
           messageId: "owner-corr-3",
@@ -1854,7 +1855,7 @@ describe("RsiService persistent lifecycle", () => {
         assert.strictEqual(cooledReflect.proposalsCreated, 0);
 
         // Even after cooldown expires, reflect() skips the ledger-blocked repeat cleanly.
-        yield* TestClock.adjust(Duration.hours(48));
+        yield* SlowClock.adjust(Duration.hours(48));
         const postCooldownReflect = yield* rsi.reflect(BOT_A);
         assert.strictEqual(postCooldownReflect.proposalsCreated, 0);
 
@@ -1897,7 +1898,7 @@ describe("RsiService persistent lifecycle", () => {
         yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: reopened.id });
         if (memProp!.weaknessId !== null) {
           yield* rsi.dismissWeakness(BOT_A, memProp!.weaknessId);
-          yield* TestClock.adjust(Duration.hours(25));
+          yield* SlowClock.adjust(Duration.hours(25));
           const reconciled = yield* rsi.reconcile();
           assert.isAtLeast(reconciled.expired, 1);
           const snapAfterTimeout = yield* rsi.getBotSnapshot(BOT_A);
@@ -2254,7 +2255,7 @@ describe("RsiService persistent lifecycle", () => {
             run: () => Effect.never,
           })
           .pipe(Effect.forkChild);
-        yield* TestClock.adjust(Duration.seconds(3));
+        yield* SlowClock.adjust(Duration.seconds(3));
         const verifyResult = yield* Fiber.join(verifyFiber);
 
         assert.strictEqual(verifyResult.outcome.status, "timed_out");
@@ -2294,7 +2295,7 @@ describe("RsiService persistent lifecycle", () => {
         });
         assert.strictEqual(pendingEval.improvement.stage, "evaluated");
 
-        yield* TestClock.adjust(Duration.hours(3));
+        yield* SlowClock.adjust(Duration.hours(3));
         const reconciled = yield* rsi.reconcile();
         assert.strictEqual(reconciled.verifierTimedOut, 1);
         assert.strictEqual(reconciled.expired, 1);
@@ -2792,7 +2793,7 @@ describe("RsiService persistent lifecycle", () => {
           });
 
           // Advance 11 minutes (> 10m default active verifier timeout, well below 2h pending cap).
-          yield* TestClock.adjust(Duration.minutes(11));
+          yield* SlowClock.adjust(Duration.minutes(11));
           const rec = yield* rsi.reconcile();
           assert.strictEqual(rec.verifierTimedOut, 1);
           assert.deepStrictEqual(interrupted, [

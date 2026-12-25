@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import { assert, expect, it } from "@effect/vitest";
@@ -44,7 +45,7 @@ it.effect("keeps visits available during the lease, then accepts a message on th
     assert.match(String((yield* Effect.flip(guard(send))).cause), /action release/u);
     const visit = { type: "thread.visit", commandId, threadId } as OrchestrationV2ServerCommand;
     assert.equal(yield* guard(visit), "thread.visit");
-    yield* TestClock.adjust(SOURCE_LEASE_MS);
+    yield* SlowClock.adjust(SOURCE_LEASE_MS);
     assert.equal(yield* guard(send), "message.dispatch");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

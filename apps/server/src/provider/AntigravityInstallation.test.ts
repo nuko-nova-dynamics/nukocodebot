@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- nuko: reads free space before the suite.
 import * as NodeFS from "node:fs";
@@ -941,7 +942,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         }
         yield* installation.start;
         yield* Deferred.await(entered);
-        yield* TestClock.adjust("90 seconds");
+        yield* SlowClock.adjust("90 seconds");
         expect(yield* terminalState(installation)).toMatchObject({
           phase: "failed",
           message:
@@ -1348,7 +1349,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           .pipe(Effect.forkScoped);
         yield* Deferred.await(hungSpawned);
         yield* Effect.yieldNow;
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         // A slow probe keeps the PATH CLI as an unversioned fallback instead of "not installed".
         expect(yield* Fiber.join(firstAttempt)).toMatchObject(unversioned);
         expect(timeoutAttempts).toBe(1);
@@ -1358,7 +1359,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         );
         expect(timeoutAttempts).toBe(1);
         // Once the cooldown elapses, the next lookup re-probes and succeeds.
-        yield* TestClock.adjust("60 seconds");
+        yield* SlowClock.adjust("60 seconds");
         expect(yield* retryInstallation.resolve(undefined, { PATH: slowBinDir })).toMatchObject({
           source: "path",
           executablePath: slowAgy,
@@ -1406,7 +1407,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           { source: "path", executablePath: launcherAgy, version: "1.5.11" },
         );
         launcherVersion = "1.5.22";
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         expect(yield* launcherInstallation.resolve(undefined, { PATH: launcherDir })).toMatchObject(
           { source: "path", executablePath: launcherAgy, version: "1.5.22" },
         );
@@ -1633,7 +1634,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       yield* installation.start;
       const terminal = yield* terminalState(installation).pipe(Effect.forkChild);
       yield* Deferred.await(releaseRenameDenied);
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       expect(yield* Fiber.join(terminal)).toMatchObject({
         phase: "succeeded",
         installedVersion: assetVersion,

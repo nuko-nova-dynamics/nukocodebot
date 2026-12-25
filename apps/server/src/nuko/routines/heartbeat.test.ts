@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, it } from "@effect/vitest";
 import {
@@ -360,9 +361,9 @@ it.effect(
           heartbeat.task.id,
           "Line 6: [goal g-overdue] is overdue since 2026-12-04.",
         );
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         const thirdPrompt = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT"))
           .initialMessage!.text;
         assert.include(thirdPrompt, "- Last heartbeat: nothing at ");
@@ -454,7 +455,7 @@ it.effect("a heartbeat needs Alex now once for a Bot that waits on him with no o
         { kind: "bot" },
       );
       yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       const launch = yield* runOnce(
         world,
         heartbeat.task.id,
@@ -472,12 +473,12 @@ it.effect("a heartbeat needs Alex now once for a Bot that waits on him with no o
       const told = world.sent.length;
       const report = world.startReportRun(threadId, "delegated");
       world.finishRun(threadId, "completed", "NOTHING TO REPORT");
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* routines.handleRunSettled({ threadId, runId: report.id, outcome: "completed" });
       assert.lengthOf(world.sent, told);
 
       yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const startedAt = DateTime.formatIso(yield* DateTime.now);
       yield* Effect.forEach(Array.from({ length: 100 }), (_, tick) =>
         insertOccurrence(sql, {
@@ -507,9 +508,9 @@ it.effect("a heartbeat's undelivered news for Alex stays in every later report o
         { kind: "bot" },
       );
       yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       const threadId = (yield* runOnce(world, heartbeat.task.id, FINDING)).threadId!;
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* runOnce(world, heartbeat.task.id, FINDING);
       for (const reply of ["NOTHING TO REPORT", "The backup ran."]) {
         yield* sql`UPDATE nuko_routine_runs SET wake_state = 'pending' WHERE thread_id = ${threadId}`;
@@ -537,8 +538,8 @@ it.effect("a heartbeat whose record check failed leaves the news for the next on
         { kind: "bot" },
       );
       yield* waitingBot(world, sql, DateTime.formatIso(yield* DateTime.now));
-      yield* TestClock.adjust("2 minutes");
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("2 minutes");
+      yield* SlowClock.adjust("1 second");
       const { scheduled } = yield* services;
       yield* scheduled.runNow({ id: heartbeat.task.id });
       const threadId = world.launched.at(-1)!.threadId!;
@@ -566,7 +567,7 @@ it.effect("a heartbeat leaves Alex alone about a question an open card already s
       );
       const at = DateTime.formatIso(yield* DateTime.now);
       yield* waitingBot(world, sql, at);
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* sql`INSERT INTO nuko_bot_questions
         (question_id, bot_thread_id, created_at, question, options_json, status, source_json)
         VALUES ('card-1', ${botId}, ${at}, 'Which plan?', '[]', 'open',
@@ -580,7 +581,7 @@ it.effect("a heartbeat leaves Alex alone about a question an open card already s
       yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
         (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
         VALUES ('request-2', 'thread:ana', 'node', 'user_input', 'pending', ${writtenLate}, '{}')`;
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* runOnce(world, heartbeat.task.id, FINDING);
       assert.include(world.sent.at(-1)!.text, '"Ana" waits for his answer');
     }),
@@ -614,7 +615,7 @@ it.effect("a heartbeat needs Alex now for work he asked for that failed", () => 
           outcome: "failed",
         });
       }
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* runOnce(world, heartbeat.task.id, "The backup ran.\nNOTHING TO REPORT");
       const urgent = world.sent.at(-1)!;
       assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
@@ -625,7 +626,7 @@ it.effect("a heartbeat needs Alex now for work he asked for that failed", () => 
       const threadId = earlier.threadId!;
       const report = world.startReportRun(threadId, "delegated");
       world.finishRun(threadId, "completed", "NOTHING TO REPORT");
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* routines.handleRunSettled({ threadId, runId: report.id, outcome: "completed" });
       assert.strictEqual(world.sent.at(-1), urgent);
     }),
@@ -662,7 +663,7 @@ it.effect.each([
         yield* store.open({ ...job, runId: two, byOwner: second }, "followUp");
         const later = { states: ["running"], round: 2, runId: two } as const;
         assert.isTrue(yield* store.transition("deploy", later, "ended", at, { outcome: "failed" }));
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* runOnce(world, heartbeat.task.id, FINDING);
         const { text } = world.sent.at(-1)!;
         assert.strictEqual(text.includes('"deploy", which he asked for, failed.'), raised);
@@ -885,9 +886,9 @@ it.effect(
         .threadId!;
       const jobRun = (yield* runOnce(world, job.task.id, "NOTHING TO REPORT")).threadId!;
       const { scheduled } = yield* services;
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* scheduled.runNow({ id: job.task.id });
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* scheduled.runNow({ id: job.task.id });
 
       const ownerOf = yield* heartbeatOwnerCheck;
@@ -990,7 +991,7 @@ it.effect(
       assert.include(edited.warning ?? "", "t3_bot_routine_save");
       assert.notInclude(edited.warning ?? "", "t3_bot_routine_list");
       assert.deepStrictEqual(yield* listed(jobRun), []);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* scheduled.runNow({ id: job.task.id });
       const workerId = world.launched.at(-1)!.threadId!;
       Object.assign(world.threads.get(workerId)!, {
@@ -1515,7 +1516,7 @@ it.effect(
 
         gitCalls.length = 0;
         for (const tick of [2, 3]) {
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           const skipped = yield* Effect.flip(fire(tick));
           assert.include(String(skipped.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
         }
@@ -1523,7 +1524,7 @@ it.effect(
         assert.deepStrictEqual(gitCalls, []);
 
         ghError = "503 Service Unavailable";
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fire(4);
         assert.strictEqual(world.launched.length, 2);
         const t4 = world.launched[1]!.threadId!;
@@ -1531,7 +1532,7 @@ it.effect(
         yield* routines.handleRunSettled({ threadId: t4, runId: s4.id, outcome: "completed" });
 
         ghError = null;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fire(5);
         assert.strictEqual(world.launched.length, 3);
         assert.deepStrictEqual(gitCalls, []);
@@ -1539,7 +1540,7 @@ it.effect(
         const s5 = world.finishRun(t5, "completed", "NOTHING TO REPORT");
         yield* routines.handleRunSettled({ threadId: t5, runId: s5.id, outcome: "completed" });
 
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         const skipAfterRecovery = yield* Effect.flip(fire(6));
         assert.include(String(skipAfterRecovery.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
         assert.deepStrictEqual(gitCalls, []);
@@ -1549,7 +1550,7 @@ it.effect(
           path.join(noRemoteDir, ".git", "config"),
           '[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/acme/added.git\n',
         );
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fire(7);
         assert.strictEqual(world.launched.length, 4);
         assert.deepStrictEqual(gitCalls, [noRemoteDir]);
@@ -1653,7 +1654,7 @@ it.effect(
         const s1 = world.finishRun(t1, "completed", "NOTHING TO REPORT");
         yield* routines.handleRunSettled({ threadId: t1, runId: s1.id, outcome: "completed" });
 
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         const skipNonGithub = yield* Effect.flip(fire(2));
         assert.include(String(skipNonGithub.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
         assert.strictEqual(ghCalls, 0);
@@ -1663,7 +1664,7 @@ it.effect(
           path.join(nonGithubDir, ".git", "config"),
           '[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = https://gitlab.com/org/private-v2.git\n',
         );
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fire(3);
         assert.strictEqual(world.launched.length, 2);
         const t3 = world.launched[1]!.threadId!;
@@ -1672,7 +1673,7 @@ it.effect(
 
         simulateTimeout = false;
         workspacePath = path.join(root, "does-not-exist");
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fire(4);
         assert.strictEqual(world.launched.length, 3);
       }).pipe(
@@ -1744,13 +1745,13 @@ it.effect(
       yield* routines.handleRunSettled({ threadId: t1, runId: s1.id, outcome: "completed" });
 
       launchListBotsCalls = 0;
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       const skipped = yield* Effect.flip(fire("2:scheduled"));
       assert.include(String(skipped.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
       assert.strictEqual(launchListBotsCalls, 1);
 
       launchListBotsCalls = 0;
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* fire("3:manual");
       assert.strictEqual(launchListBotsCalls, 0);
       const t3 = world.launched[1]!.threadId!;
@@ -1847,7 +1848,7 @@ it.effect(
           const t1 = aliasWorld.launched[0]!.threadId!;
           const s1 = aliasWorld.finishRun(t1, "completed", "NOTHING TO REPORT");
           yield* routines.handleRunSettled({ threadId: t1, runId: s1.id, outcome: "completed" });
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           yield* fire(2);
           assert.strictEqual(aliasWorld.launched.length, 2);
         }).pipe(
@@ -1987,7 +1988,7 @@ it.effect(
           const t1 = wtWorld.launched[0]!.threadId!;
           const s1 = wtWorld.finishRun(t1, "completed", "NOTHING TO REPORT");
           yield* routines.handleRunSettled({ threadId: t1, runId: s1.id, outcome: "completed" });
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           assert.include(
             String((yield* Effect.flip(fire(2))).cause),
             HEARTBEAT_UNCHANGED_SKIP_REASON,
@@ -1997,7 +1998,7 @@ it.effect(
             globalCfg,
             '[url "https://github.com/acme/rewritten"]\n\tinsteadOf = https://gitlab.com/org/wt\n',
           );
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           yield* fire(3);
           assert.include(wtWorld.launched[1]!.initialMessage!.text, "acme/rewritten#23");
           const t3 = wtWorld.launched[1]!.threadId!;
@@ -2005,14 +2006,14 @@ it.effect(
           yield* routines.handleRunSettled({ threadId: t3, runId: s3.id, outcome: "completed" });
 
           yield* fs.writeFileString(globalCfg, "");
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           yield* fire(4);
           assert.strictEqual(wtWorld.launched.length, 3);
           const t4 = wtWorld.launched[2]!.threadId!;
           const s4 = wtWorld.finishRun(t4, "completed", "NOTHING TO REPORT");
           yield* routines.handleRunSettled({ threadId: t4, runId: s4.id, outcome: "completed" });
 
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           assert.include(
             String((yield* Effect.flip(fire(5))).cause),
             HEARTBEAT_UNCHANGED_SKIP_REASON,
@@ -2022,7 +2023,7 @@ it.effect(
             path.join(worktreeDir, ".git", "config.worktree"),
             '[url "https://github.com/acme/rewritten"]\n\tinsteadOf = https://gitlab.com/org/wt\n',
           );
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           yield* fire(6);
           assert.strictEqual(wtWorld.launched.length, 4);
           assert.include(wtWorld.launched[3]!.initialMessage!.text, "acme/rewritten#23");
@@ -2034,7 +2035,7 @@ it.effect(
           yield* fs.writeFileString(includedCfg, "");
           yield* fs.remove(path.join(worktreeDir, ".git", "config.worktree"));
           yield* fs.writeFileString(globalCfg, `[core] [include] path = ${includedCfg}\n`);
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           yield* fire(7);
           assert.strictEqual(wtWorld.launched.length, 5);
           const t7 = wtWorld.launched[4]!.threadId!;
@@ -2045,7 +2046,7 @@ it.effect(
             includedCfg,
             '[url "https://github.com/acme/rewritten"]\n\tinsteadOf = https://gitlab.com/org/wt\n',
           );
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           yield* fire(8);
           assert.strictEqual(wtWorld.launched.length, 6);
           assert.include(wtWorld.launched[5]!.initialMessage!.text, "acme/rewritten#23");

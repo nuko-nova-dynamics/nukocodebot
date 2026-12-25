@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- workflow fixtures use files and the fake Claude CLI uses Node streams
 import { botSessionInstructions } from "../../bots/botInstructions.ts"; // nuko:
 import {
@@ -1937,7 +1938,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         }),
       );
       yield* Deferred.await(entered);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* Fiber.join(first);
       assert.deepEqual(blocked.claude.renames(), ["First title"]);
       assert.lengthOf(blocked.claude.offers(), 1);
@@ -2783,7 +2784,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           Effect.forkScoped,
         );
         yield* Deferred.await(reading);
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         const fallback = yield* Fiber.join(stalled).pipe(
           Effect.ensuring(Deferred.succeed(release, undefined)),
         );
@@ -4829,16 +4830,16 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       const steerUuid = h.claude.promptUuid(1);
       assert.equal(h.claude.offers()[1]?.priority, "next");
       if ("creationSource" in row || "scheduledTaskId" in row) {
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         assert.deepEqual(moves, []);
         yield* h.steerTurn(turn, "Please answer now.", { creationSource: "mobile" });
       }
       if (readBy === "assistant") {
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         assert.deepEqual(moves, []);
         yield* h.claude.emitAndWait(F.streamDelta({ type: "message_stop" }));
       }
-      yield* TestClock.adjust(requeued ? "3 seconds" : 0);
+      yield* SlowClock.adjust(requeued ? "3 seconds" : 0);
       assert.deepEqual(moves, [toolUseId]);
       if (readBy === "started") {
         yield* h.claude.emitAndWait(F.commandLifecycle(steerUuid, "started"));
@@ -4854,12 +4855,12 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         }),
       );
       if (readBy === "assistant") {
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         assert.deepEqual(moves, [toolUseId, toolUseId]);
         yield* h.claude.emitAndWait(F.assistantText("Noted.", { userMessageUuids: [steerUuid] }));
       }
       if (readBy === "started") {
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         assert.deepEqual(moves, [toolUseId]);
       }
       const eventsBefore = h.harness.events().length;
@@ -4869,7 +4870,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       });
       assert.equal((yield* h.awaitTerminal(1)).status, "interrupted");
 
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       if (readBy === "none") assert.deepEqual(moves, [toolUseId]);
 
       const notices = h.harness
@@ -4911,7 +4912,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         ),
       );
       yield* h.steerTurn(turn, "The docs build is green.", { creationSource: "server" });
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("3 seconds");
       assert.deepEqual(moves, ["toolu-build"]);
 
       const systemPrompt = h.claude.latestOptions()?.systemPrompt as { readonly append?: string };
@@ -4943,7 +4944,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         ),
       );
       yield* h.steerTurn(turn, "hi");
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       assert.deepEqual(moves, []);
       yield* h.claude.emitAndWait(
         F.assistantToolUse(
@@ -4952,7 +4953,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         ),
       );
       yield* h.claude.emitAndWait(F.streamDelta({ type: "message_stop" }));
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.deepEqual(moves, []);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
@@ -6406,7 +6407,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       yield* stop(stepTaken, step);
       yield* Deferred.await(closing);
       yield* yieldTicks(50);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.equal((yield* h.awaitTerminal(1)).status, "failed");
       assert.equal(h.claude.processCount(), 1);
     }).pipe(Effect.provide(layerAdapterTest)),
@@ -7173,7 +7174,7 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
         }),
       ).pipe(Effect.forkChild);
       yield* Deferred.await(reading);
-      yield* TestClock.adjust("21 seconds");
+      yield* SlowClock.adjust("21 seconds");
       assert.isUndefined(mcpAppFromToolItem((yield* Fiber.join(timedOutFiber)).item));
     }).pipe(Effect.provide(layerAdapterTest)),
   );
@@ -7326,7 +7327,7 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       assert.isFalse(yield* launch("failed", true));
       assert.isTrue(yield* launch("connected"));
       assert.isFalse(yield* launch("failed"));
-      yield* TestClock.adjust("15 minutes");
+      yield* SlowClock.adjust("15 minutes");
       assert.isFalse(yield* launch("failed"));
     }).pipe(Effect.provide(layerAdapterTest)),
   );
@@ -8163,7 +8164,7 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       if (textAt >= 0) {
         yield* h.claude.emitAll(frames.slice(0, textAt));
         yield* h.claude.emitAndWait(retryText);
-        yield* TestClock.adjust("50 millis");
+        yield* SlowClock.adjust("50 millis");
         yield* h.harness.awaitEventOf(
           "turn_item.updated",
           (e) => e.turnItem.nativeItemRef?.nativeId === "msg_17:text:0",
@@ -9297,14 +9298,14 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         assert.equal(running.status, "running");
         assert.isNull(running.completedAt);
 
-        yield* TestClock.adjust(1_000);
+        yield* SlowClock.adjust(1_000);
         yield* h.claude.emitAndWait(F.status(null, { compactResult: "success" }));
         const afterDone = yield* observeCompactions("2");
         assert.lengthOf(afterDone, 2);
         assert.equal(afterDone[1]?.id, running.id);
         assert.equal(afterDone[1]?.status, "completed");
 
-        yield* TestClock.adjust(1_000);
+        yield* SlowClock.adjust(1_000);
         yield* h.claude.emitAndWait(
           F.compactBoundary({ trigger: "auto", pre_tokens: 1500, post_tokens: 400 }),
         );
@@ -9711,7 +9712,7 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         F.result({ result: "Opened GitHub." }),
       ]);
       yield* h.awaitTerminal(1);
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       assert.lengthOf(h.harness.terminals(), 1);
       assert.equal(h.harness.terminals()[0]?.status, "completed");
     }).pipe(Effect.provide(layerAdapterTest)),
@@ -9739,16 +9740,16 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
           "turn_item.updated",
           (e) => e.turnItem.type === "error" && e.turnItem.status === "running",
         );
-        yield* TestClock.adjust("9 minutes");
+        yield* SlowClock.adjust("9 minutes");
         assert.isEmpty(h.harness.terminals());
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* Deferred.await(interruptSent);
         if (response === "late-retry") {
           yield* h.claude.emitAndWait(
             F.apiRetry({ attempt: 2, errorStatus: 503, error: "server_error" }),
           );
         }
-        if (response !== "closed") yield* TestClock.adjust("20 seconds");
+        if (response !== "closed") yield* SlowClock.adjust("20 seconds");
         const terminal = yield* h.awaitTerminal(1);
         assert.equal(terminal.status, "failed");
         if (terminal.status !== "failed") return;
@@ -9778,10 +9779,10 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
           "turn_item.updated",
           (e) => e.turnItem.type === "error" && e.turnItem.retry?.attempt === attempt,
         );
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         assert.isEmpty(h.harness.terminals());
       }
-      yield* TestClock.adjust("9 minutes");
+      yield* SlowClock.adjust("9 minutes");
       const terminal = yield* h.awaitTerminal(1);
       assert.equal(terminal.status, "failed");
       if (terminal.status === "failed") assert.equal(terminal.retry?.attempt, 12);
@@ -11645,7 +11646,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         assert.isTrue(yield* h.hasPendingBackgroundWork);
 
         // Intervening user turn before the wakeup fires preserves the hold.
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         yield* h.startTurn("What time is it?", { providerTurnOrdinal: 2 });
         yield* h.claude.emitAndWait(wakeTurnInit);
         yield* h.claude.emitAndWait(F.assistantText("Noon."));
@@ -11663,7 +11664,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         );
         assert.equal(h.claude.closeCount(), 0);
 
-        yield* TestClock.adjust(firedAfter);
+        yield* SlowClock.adjust(firedAfter);
         yield* h.claude.emitAndWait(wakeTurnInit);
         yield* h.awaitContinuation(1);
         assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
@@ -11714,7 +11715,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         ]);
         yield* h.awaitTerminal(1);
 
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         yield* h.claude.emitAndWait(wakeNotification);
         yield* h.claude.emitAndWait(
           F.result({
@@ -11725,7 +11726,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           }),
         );
 
-        yield* TestClock.adjust("80 seconds");
+        yield* SlowClock.adjust("80 seconds");
         yield* h.claude.emitAndWait(wakeTurnInit);
         yield* h.awaitContinuation(1);
         yield* h.startWakeTurn("check the build", { providerTurnOrdinal: 2 });
@@ -12225,7 +12226,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
               .pipe(Effect.forkChild);
             yield* Deferred.await(interruptStarted);
             assert.equal(h.claude.closeCount(), 0);
-            yield* TestClock.adjust("11 seconds");
+            yield* SlowClock.adjust("11 seconds");
             yield* Fiber.join(stop);
             assert.equal((yield* h.awaitTerminal(1)).status, "interrupted");
             assert.equal(h.claude.closeCount(), 1);
@@ -12446,7 +12447,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         }
         assert.lengthOf(h.harness.terminals(), 0);
 
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* yieldTicks(50);
         const surfaced =
           h.harness.terminals().length > 0 ||
@@ -13116,7 +13117,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           })
           .pipe(Effect.forkChild({ startImmediately: true }));
         assert.equal(h.claude.processCount(), 1, "the ended process is still closing");
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         const owner = yield* Fiber.join(starting);
         yield* nukoTurnTaken(h.threadId, owner.runId, 2);
         assert.equal(h.claude.processCount(), 2);
@@ -13265,7 +13266,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           // The replayed result reads a subagent's transcript; Claude exits during that read.
           subagentModel: () =>
             Effect.suspend(() => exits.pop() ?? Effect.void).pipe(
-              Effect.andThen(TestClock.adjust("1 second")),
+              Effect.andThen(SlowClock.adjust("1 second")),
               Effect.as(null),
             ),
         },
@@ -14981,7 +14982,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           ["Reply with exactly: A2"],
         );
 
-        yield* TestClock.adjust("60 seconds");
+        yield* SlowClock.adjust("60 seconds");
         const memberStartedAt = DateTime.add(now, { seconds: 30 });
         yield* h.claude.emitAndWait(
           workflowSnapshot({
@@ -15023,7 +15024,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           "Review the change",
         );
 
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         yield* h.claude.emitAndWait(
           workflowSnapshot({ state: "done", secondState: "queued", omitResult: true }),
         );
@@ -15034,7 +15035,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         const completedAt = finished.subagent.completedAt;
         assert.deepEqual(completedAt, DateTime.add(now, { seconds: 70 }));
 
-        yield* TestClock.adjust("60 seconds");
+        yield* SlowClock.adjust("60 seconds");
         yield* h.claude.emitAndWait(workflowSnapshot({ state: "done", secondState: "queued" }));
         const excerpt = yield* h.harness.awaitEventOf(
           "subagent.updated",
@@ -15145,7 +15146,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         assert.equal(wfThreadMessages(h, secondId).at(-1)?.message.text, "A2 from the transcript");
 
         // Attempt 2 replaces transcript and uses lastProgressAt as completedAt.
-        yield* TestClock.adjust(1_000);
+        yield* SlowClock.adjust(1_000);
         yield* fileSystem.writeFileString(
           a1Path,
           [
@@ -15268,7 +15269,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
                 workflowAgentToolCalls: [{ index: 1, toolCalls: 2 }],
               }),
             );
-            yield* TestClock.adjust("10 seconds");
+            yield* SlowClock.adjust("10 seconds");
             yield* h.harness.awaitMatchingEvent(
               () => wfMemberItems(h, threadId).length >= itemsBefore + 2,
             );

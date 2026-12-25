@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, describe, it } from "@effect/vitest";
 import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -185,7 +186,7 @@ describe("nightly dream routine", () => {
           creationSource: "server",
           notification: { source: { kind: "routine" }, outcome: "completed", summary: "ok" },
         });
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* Effect.ignore(scheduled.runNow({ id: created.task.id }));
         assert.strictEqual(world.launched.length, 0);
 
@@ -215,7 +216,7 @@ describe("nightly dream routine", () => {
           text: `Tail secret prefix ${"padding ".repeat(170)}sk-ant-api03-1234567890abcdefghijklmnop`,
           createdAt: "2026-12-03T13:30:00.000Z",
         });
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* scheduled.runNow({ id: created.task.id });
         assert.strictEqual(world.launched.length, 1);
         const launch = world.launched[0]!;
@@ -344,7 +345,7 @@ describe("nightly dream routine", () => {
       assert.strictEqual(world.launched.length, 0);
 
       yield* answer("q-again", 1, "Delivered answer: test tonight.", "2026-12-03T13:00:00.000Z");
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* scheduled.runNow({ id: taskId });
       const prompt = dreamPrompt(world);
       assert.include(prompt, "[3] Alex: Delivered answer: test tonight.");

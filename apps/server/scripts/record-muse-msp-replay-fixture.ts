@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- the Muse SDK host is Promise-based: it owns a raw child process and force-kills it on a plain timer
 // The SDK's host factory is Promise-based and owns a raw child process, as production's does.
 import * as NodeChildProcess from "node:child_process";
@@ -112,7 +113,7 @@ function encodeTranscriptNdjson(transcript: ProviderReplayTranscript): string {
 const followWallClock = Effect.gen(function* () {
   while (true) {
     yield* TestClock.withLive(Effect.sleep(CLOCK_TICK));
-    yield* TestClock.adjust(CLOCK_TICK);
+    yield* SlowClock.adjust(CLOCK_TICK);
   }
 });
 

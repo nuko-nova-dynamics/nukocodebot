@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -89,7 +90,7 @@ it.effect("persists queued writes across restart, drops oldest at cap, and respe
     const sends = yield* after.send.attach(store);
     yield* after.send("three", [{ id: "h" }]);
     expect(after.sent).toEqual([]);
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("30 seconds");
     yield* Fiber.joinAll(sends);
     expect(after.sent).toEqual(["g", "h"]);
     expect(yield* stored).toEqual([]);
@@ -157,7 +158,7 @@ it.effect("holds writes during restart attach and lifts the hold when recovered 
     expect(after.sent).toEqual([]);
     yield* Deferred.succeed(removed, undefined);
     const sends = yield* Fiber.join(attaching);
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("30 seconds");
     yield* Fiber.joinAll(sends);
     expect(after.sent).toEqual(["a", "c"]);
 
@@ -173,7 +174,7 @@ it.effect("holds writes during restart attach and lifts the hold when recovered 
               ]),
           }),
         )
-        .pipe(Effect.tap(() => TestClock.adjust("30 seconds"))),
+        .pipe(Effect.tap(() => SlowClock.adjust("30 seconds"))),
     );
     yield* dropped.send("group", [{ id: "c" }]);
     expect(dropped.sent).toEqual(["b", "c"]);

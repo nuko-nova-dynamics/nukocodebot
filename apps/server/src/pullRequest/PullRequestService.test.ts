@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
@@ -205,7 +206,7 @@ it.effect("asks the host, not the provider's own copy, once a cached detail has 
     };
     assert.strictEqual((yield* service.detail(ref)).body, "Old description");
     body = "New description";
-    yield* TestClock.adjust("61 seconds");
+    yield* SlowClock.adjust("61 seconds");
     assert.strictEqual((yield* service.detail(ref)).body, "New description");
   }),
 );
@@ -2221,7 +2222,7 @@ it.effect("reads the fresh diff when detail or summary discovers a changed revis
     assert.strictEqual((yield* service.diff(reference)).patch, "old patch");
     revision = "2026-07-02T00:01:00Z";
     patch = "new patch";
-    yield* TestClock.adjust("61 seconds");
+    yield* SlowClock.adjust("61 seconds");
     yield* service.detail(reference);
     yield* Effect.yieldNow;
     assert.strictEqual((yield* service.detail(reference)).updatedAt, revision);
@@ -2233,7 +2234,7 @@ it.effect("reads the fresh diff when detail or summary discovers a changed revis
 
     revision = "2026-07-02T00:02:00Z";
     patch = "summary-discovered patch";
-    yield* TestClock.adjust("61 seconds");
+    yield* SlowClock.adjust("61 seconds");
     yield* service.summary(reference, { recoverTransientFailure: false });
     assert.strictEqual((yield* service.diff(reference)).patch, patch);
     assert.strictEqual(diffCalls, 3);
@@ -2502,10 +2503,10 @@ it.effect("preserves check observation time on cache hits and advances it on ref
     yield* TestClock.setTime(1_000);
     const first = yield* service.checks(reference);
     expect(first).toMatchObject({ observedAt: 1_000 });
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     expect(yield* service.checks(reference)).toEqual(first);
     expect(reads).toBe(1);
-    yield* TestClock.adjust("15 seconds");
+    yield* SlowClock.adjust("15 seconds");
     expect(yield* service.checks(reference)).toMatchObject({ observedAt: 17_000 });
     expect(reads).toBe(2);
   }),
@@ -2541,22 +2542,22 @@ it.effect("takes the checks of a detail read that runs, unless it fails or is to
     });
     const startDetail = Effect.gen(function* () {
       yield* Effect.forkChild(Effect.exit(service.detail({ ...reference, allowStale: false })));
-      yield* TestClock.adjust("500 millis");
+      yield* SlowClock.adjust("500 millis");
     });
     const checksMeanwhile = Effect.gen(function* () {
       yield* startDetail;
       const checks = yield* Effect.forkChild(service.checks(reference));
-      yield* TestClock.adjust("500 millis");
+      yield* SlowClock.adjust("500 millis");
       return yield* Fiber.join(checks);
     });
 
     // They are from 0 s, when the detail read started, so a newer answer still wins over them.
     expect(yield* checksMeanwhile).toMatchObject({ checks: [check], observedAt: 0 });
     // Asked for at 0.5 s, they last until 15.5 s, like checks that were read then.
-    yield* TestClock.adjust("14400 millis");
+    yield* SlowClock.adjust("14400 millis");
     yield* service.checks(reference);
     expect(checksReads).toBe(0);
-    yield* TestClock.adjust("200 millis");
+    yield* SlowClock.adjust("200 millis");
     yield* service.checks(reference);
     expect(checksReads).toBe(1);
 
@@ -2945,7 +2946,7 @@ it.effect("does not reuse an expired revision when the host omits a newly viewed
     yield* mark(true);
     yield* mark(false);
 
-    yield* TestClock.adjust("61 seconds");
+    yield* SlowClock.adjust("61 seconds");
     revisions.set("alpha.ts", "current");
     unreadable.add("alpha.ts");
     yield* mark(true);
@@ -3009,24 +3010,24 @@ it.effect("stops refetching viewed-file revisions after unticking on a partial p
     const { service, reference, revisions, readFilesViewed, calls } =
       yield* makePartialViewedFixture();
     yield* service.setFilesViewed({ ...reference, files: [{ path: "a.ts", viewed: true }] });
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     yield* service.setFilesViewed({ ...reference, files: [{ path: "b.ts", viewed: true }] });
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     yield* service.setFilesViewed({ ...reference, files: [{ path: "b.ts", viewed: false }] });
     assert.strictEqual(calls(), 2);
 
-    yield* TestClock.adjust("50 seconds");
+    yield* SlowClock.adjust("50 seconds");
     yield* readFilesViewed();
     assert.strictEqual(calls(), 3);
 
     for (let i = 0; i < 5; i += 1) {
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* readFilesViewed();
     }
     assert.strictEqual(calls(), 3);
 
     revisions.set("a.ts", "rev-a2");
-    yield* TestClock.adjust("36 seconds");
+    yield* SlowClock.adjust("36 seconds");
     yield* readFilesViewed();
     assert.strictEqual(calls(), 4);
     assert.deepStrictEqual((yield* readFilesViewed()).files, [
@@ -3041,22 +3042,22 @@ it.effect("keeps retrying a still-ticked file omitted by a partial revision refr
     const { service, reference, revisions, readFilesViewed, calls } =
       yield* makePartialViewedFixture(omitted);
     yield* service.setFilesViewed({ ...reference, files: [{ path: "a.ts", viewed: true }] });
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     yield* service.setFilesViewed({ ...reference, files: [{ path: "b.ts", viewed: true }] });
     assert.strictEqual(calls(), 2);
 
     omitted.add("b.ts");
-    yield* TestClock.adjust("55 seconds");
+    yield* SlowClock.adjust("55 seconds");
     yield* readFilesViewed();
     assert.strictEqual(calls(), 3);
 
     omitted.clear();
     revisions.set("b.ts", "rev-b2");
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     yield* readFilesViewed();
     assert.strictEqual(calls(), 4);
 
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     const afterRefresh = yield* readFilesViewed();
     assert.strictEqual(calls(), 4);
     assert.deepStrictEqual(afterRefresh.files, [
@@ -3257,7 +3258,7 @@ it.effect.each(["commit", "credential", "expiry", "refresh"] as const)(
         service.withRoutingCredential(initial, service.diffFileContents(initial)),
       );
       yield* Deferred.await(started);
-      if (boundary === "expiry") yield* TestClock.adjust("61 seconds");
+      if (boundary === "expiry") yield* SlowClock.adjust("61 seconds");
       if (boundary === "refresh") yield* service.invalidate({ reference: input });
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(loading);
@@ -3457,7 +3458,7 @@ it.effect(
       assert.strictEqual((yield* service.summary(refP2))?.title, "new");
       for (let index = 0; index < 2048; index++) {
         if (index > 0 && index % 128 === 0) {
-          yield* TestClock.adjust("61 seconds");
+          yield* SlowClock.adjust("61 seconds");
         }
         yield* service.invalidate({
           reference: { projectId: "p1" as ProjectId, repository: "acme/web", number: index + 2 },
@@ -3961,7 +3962,7 @@ it.effect(
       blockUnrelatedDiscovery = true;
 
       // Read p1's summary at t = 30s so its cache stays fresh past the index's 60s TTL.
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       assert.strictEqual((yield* service.summary(refP1))?.title, "Initial");
 
       // Change p2's remote in place to acme/web and let the workspace index expire (t = 61s).
@@ -3970,7 +3971,7 @@ it.effect(
         project({ id: "p2", title: "docs", workspaceRoot: "/b", repository: "acme/web" })
           .repositoryIdentity ?? null,
       );
-      yield* TestClock.adjust("31 seconds");
+      yield* SlowClock.adjust("31 seconds");
 
       // A turn in p2 must resolve only p2 (never scanning unrelated projects) and invalidate acme/web.
       title = "After P2 turn";
@@ -4347,7 +4348,7 @@ it.effect(
 
       // Warm the workspace repo index, then expire its 60s TTL so it becomes stale.
       yield* service.list({ state: "open" });
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
 
       assert.strictEqual((yield* service.summary(modernRef))?.title, "After cold modern update");
       assert.strictEqual((yield* service.summary(legacyRef))?.title, "After cold modern update");
@@ -4511,7 +4512,7 @@ it.effect(
       assert.strictEqual((yield* service.summary(refP1)).title, "Stale v1");
 
       // Expire the index so the newer refresh on p2 updates p2 and repoEpochs to epoch 2 without touching p1.
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       currentTitle = "Fresh v2";
       yield* service.refreshAfterTurn("p2" as ProjectId);
       assert.strictEqual((yield* service.summary(refP1)).title, "Fresh v2");

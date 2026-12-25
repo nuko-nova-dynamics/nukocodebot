@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -966,7 +967,7 @@ it.effect("releases the ACP import lock when a native session never answers", ()
     const next = yield* coordinator
       .withSessionMutation(Effect.succeed("next"))
       .pipe(Effect.forkChild);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
 
     expect((yield* Fiber.join(importing))._tag).toBe("TimeoutError");
     expect(closed).toBe(true);

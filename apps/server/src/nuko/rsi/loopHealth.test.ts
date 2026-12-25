@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
@@ -357,7 +358,7 @@ it.effect.each(
           saidAt: iso(day(20) + index),
         });
       yield* rsi.reconcile();
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       yield* rsi.reconcile();
       const [tried] = (yield* rsi.getBotSnapshot(BOT)).improvements;
       assert.strictEqual(tried?.targetArtifact, lesson.targetArtifact);

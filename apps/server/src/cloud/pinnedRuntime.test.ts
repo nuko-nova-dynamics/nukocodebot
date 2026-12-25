@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- only Node can create the NTFS junction this test needs.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -239,16 +240,16 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         onProgress: (event) => progress.push(event),
       }).pipe(Effect.forkScoped);
       yield* Deferred.await(checksumsRequested);
-      yield* TestClock.adjust(Duration.seconds(3));
+      yield* SlowClock.adjust(Duration.seconds(3));
       yield* Deferred.await(archiveRequested);
       // The one-minute stall bound, then the first two-second retry backoff.
-      yield* TestClock.adjust(
+      yield* SlowClock.adjust(
         Duration.seconds(first === "body fails" || first === "transport fails" ? 3 : 63),
       );
       if (shortResume) {
         yield* Deferred.await(shortResumeRequested);
         // Its one-second delay, then the second, four-second backoff.
-        yield* TestClock.adjust(Duration.seconds(5));
+        yield* SlowClock.adjust(Duration.seconds(5));
       }
       const paths = yield* Fiber.join(install);
       assert.deepEqual(checksumRanges, [undefined, undefined]);
@@ -323,7 +324,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         validate: () => Effect.void,
       }).pipe(Effect.forkScoped);
       yield* Deferred.await(requested);
-      yield* TestClock.adjust(Duration.minutes(15));
+      yield* SlowClock.adjust(Duration.minutes(15));
       const installed = yield* Fiber.join(install);
       assert.equal(yield* fs.readFileString(installed.sentinelPath), `${version}\n`);
       // Four slices per one-minute window, so eight connections, each resuming the last.
@@ -394,8 +395,8 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         onProgress: (event) => progress.push(event),
       }).pipe(Effect.forkScoped);
       yield* Deferred.await(requested);
-      yield* TestClock.adjust(Duration.seconds(30));
-      yield* TestClock.adjust(Duration.minutes(4));
+      yield* SlowClock.adjust(Duration.seconds(30));
+      yield* SlowClock.adjust(Duration.minutes(4));
       const installed = yield* Fiber.join(install);
       assert.equal(yield* fs.readFileString(installed.sentinelPath), `${version}\n`);
       // A complete archive must not be thrown away and fetched again.

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { isBotChatMessage } from "@t3tools/contracts/bots";
@@ -255,7 +256,7 @@ it.effect("fires at most once when due and never fires before runAt", () => {
   return world.run(
     Effect.gen(function* () {
       const service = yield* CheckBackService.CheckBackService;
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const scheduled = yield* nukoBotCheckBackAction({
         action: "schedule",
         delayMinutes: 5,
@@ -265,12 +266,12 @@ it.effect("fires at most once when due and never fires before runAt", () => {
       assert.strictEqual(scheduled.checkBacks[0]?.setBy, "owner");
 
       // Too early -> nothing sent.
-      yield* TestClock.adjust("4 minutes");
+      yield* SlowClock.adjust("4 minutes");
       yield* service.pollDue();
       assert.lengthOf(world.sent, 0);
 
       // Due on time (within 2m) -> fires once, NO late-wake disclosure.
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* service.pollDue();
       assert.lengthOf(world.sent, 1);
       assert.include(world.sent[0]!.text, "Verify staging deploy finished.");
@@ -288,7 +289,7 @@ it.effect("a 2,000-character note reaches the Bot whole when it wakes", () => {
   return world.run(
     Effect.gen(function* () {
       const service = yield* CheckBackService.CheckBackService;
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const note = `${"Look at the deploy again. ".repeat(76)}Then tell the web Bot.`;
       const sent = yield* decodeCheckBack({
         action: "schedule",
@@ -296,7 +297,7 @@ it.effect("a 2,000-character note reaches the Bot whole when it wakes", () => {
         note: note.padEnd(2_000, "."),
       });
       yield* nukoBotCheckBackAction(sent);
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       yield* service.pollDue();
       assert.include(world.sent[0]!.text, note.padEnd(2_000, "."));
     }),
@@ -317,12 +318,12 @@ it.effect(
           until: { type: "pr_checks_done", pr: "https://github.com/acme/app/pull/12" },
         });
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* service.pollDue();
         assert.lengthOf(world.sent, 0);
 
         world.state.prChecks = "SUCCESS";
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.lengthOf(world.sent, 1);
         assert.include(world.sent[0]!.text, "Condition met before the deadline");
@@ -333,7 +334,7 @@ it.effect(
         assert.include(world.sent[0]!.text, "If checks pass, merge #12.");
 
         // The deadline passing later sends nothing more.
-        yield* TestClock.adjust("2 hours");
+        yield* SlowClock.adjust("2 hours");
         yield* service.pollDue();
         assert.lengthOf(world.sent, 1);
       }),
@@ -360,7 +361,7 @@ it.effect.each([
           until: { type: "pr_checks_done", pr: "https://github.com/acme/app/pull/12" },
           ...(what.includes("worker") ? { threadId: ownedThreadId } : {}),
         });
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         const at = DateTime.formatIso(yield* DateTime.now);
         yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
@@ -378,7 +379,7 @@ it.effect.each([
         world.state.prChecks = "SUCCESS";
         yield* service.pollDue();
         assert.lengthOf(world.sent, wakes);
-        yield* TestClock.adjust("2 hours");
+        yield* SlowClock.adjust("2 hours");
         yield* service.pollDue();
         assert.lengthOf(world.sent, wakes);
       }),
@@ -407,7 +408,7 @@ it.effect.each([
           note,
           until: { type: "pr_checks_done", pr: "https://github.com/acme/app/pull/12" },
         });
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         world.state.prState = "MERGED";
         world.state.prEndedAt = DateTime.formatIso(yield* DateTime.now);
         world.state.prChecks = "SUCCESS";
@@ -437,10 +438,10 @@ it.effect("until: a cancelled run is no result until 30 minutes pass without a n
         until: { type: "pr_checks_done", pr: "https://github.com/acme/app/pull/12" },
       });
       world.state.prCancelledAt = DateTime.formatIso(yield* DateTime.now);
-      yield* TestClock.adjust("29 minutes");
+      yield* SlowClock.adjust("29 minutes");
       yield* service.pollDue();
       assert.lengthOf(world.sent, 0);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* service.pollDue();
       assert.lengthOf(world.sent, 1);
       assert.include(world.sent[0]!.text, "were cancelled");
@@ -460,7 +461,7 @@ it.effect("until: wakes at the deadline and says the condition was not met", () 
         until: { type: "url", url: "https://status.acme.dev/version", text: "v2.4" },
       });
       for (let minute = 0; minute < 10; minute += 1) {
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* service.pollDue();
       }
       assert.lengthOf(world.sent, 1);
@@ -477,19 +478,19 @@ it.effect("until thread_idle: counts only a run that ends after scheduling", () 
       const service = yield* CheckBackService.CheckBackService;
       world.state.threadBusy = false;
       world.state.threadLastEnded = { at: "1970-01-01T00:00:00.000Z", status: "completed" };
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* nukoBotCheckBackAction({
         action: "schedule",
         delayMinutes: 60,
         note: "Review the worker's result.",
         until: { type: "thread_idle", threadId: ownedThreadId },
       });
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* service.pollDue();
       assert.lengthOf(world.sent, 0);
 
       world.state.threadLastEnded = { at: "1970-01-01T00:01:30.000Z", status: "completed" };
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* service.pollDue();
       assert.lengthOf(world.sent, 1);
       assert.include(world.sent[0]!.text, `Thread ${ownedThreadId} is idle`);
@@ -522,7 +523,7 @@ it.effect(
         });
 
         // Server offline for 15 minutes -> 13 minutes late.
-        yield* TestClock.adjust("15 minutes");
+        yield* SlowClock.adjust("15 minutes");
         world.state.failSend = true;
         yield* service.pollDue();
         // Claimed in 'starting' state with starting_at set, but delivery failed before landing.
@@ -586,7 +587,7 @@ it.effect("enforces 1m..90d bounds, rejects secrets in note, and supports cancel
         note: "Will cancel",
       });
       yield* nukoBotCheckBackAction({ action: "cancel", checkBackId: created.checkBackId! });
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* service.pollDue();
       assert.lengthOf(world.sent, 0);
     }),
@@ -601,7 +602,7 @@ it.effect(
       Effect.gen(function* () {
         const service = yield* CheckBackService.CheckBackService;
         const sql = yield* SqlClient.SqlClient;
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
 
         const scheduled = yield* nukoBotCheckBackAction({
           action: "schedule",
@@ -635,13 +636,13 @@ it.effect(
         }
 
         // Too early -> nothing sent.
-        yield* TestClock.adjust("4 minutes");
+        yield* SlowClock.adjust("4 minutes");
         yield* service.pollDue();
         assert.lengthOf(world.sent, 0);
 
         // Due at 5m -> wakes ownedThreadId (not botId) once, silent to Alex (createdBy: agent),
         // carrying the silent wakeId prefix and dispatch-lock ownership guard.
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* service.pollDue();
         assert.lengthOf(world.sent, 1);
         const delivered = world.sent[0]!;
@@ -659,7 +660,7 @@ it.effect(
         assert.include(delivered.text, "Check handout store responses again.");
 
         // Subsequent polls never fire again.
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* service.pollDue();
         assert.lengthOf(world.sent, 1);
       }),
@@ -796,7 +797,7 @@ it.effect(
 
         // Archive ownedThreadId before runAt -> pollDue drops r1 cleanly and delivers r2 + rSelf.
         world.state.ownedThreadArchived = true;
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         yield* service.pollDue();
 
         assert.lengthOf(world.sent, 2);
@@ -1122,7 +1123,7 @@ it.effect(
           });
         }
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 1);
         assert.strictEqual(httpCalls, 1);
@@ -1136,7 +1137,7 @@ it.effect(
           body: "service ready",
           truncated: false,
         };
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 2);
         assert.strictEqual(httpCalls, 2);
@@ -1159,7 +1160,7 @@ it.effect(
           body: "service v2",
           truncated: false,
         };
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 3);
         assert.strictEqual(httpCalls, 3);
@@ -1199,7 +1200,7 @@ it.effect("sends If-None-Match and reuses the exact cached HTTP body on 304 Not 
         until: { type: "url", url: "https://status.acme.dev/release", text: "release v2" },
       });
 
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* service.pollDue();
       assert.deepStrictEqual(seenEtags, [undefined]);
       assert.lengthOf(world.sent, 0);
@@ -1217,7 +1218,7 @@ it.effect("sends If-None-Match and reuses the exact cached HTTP body on 304 Not 
         body: "",
         truncated: false,
       };
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* service.pollDue();
       assert.deepStrictEqual(seenEtags, [undefined, '"v1"']);
       assert.lengthOf(world.sent, 1);
@@ -1230,7 +1231,7 @@ it.effect("sends If-None-Match and reuses the exact cached HTTP body on 304 Not 
         body: "release v2",
         truncated: false,
       };
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* service.pollDue();
       assert.deepStrictEqual(seenEtags, [undefined, '"v1"', '"v1-refreshed"']);
       assert.lengthOf(world.sent, 2);
@@ -1291,37 +1292,37 @@ it.effect(
         assert.strictEqual(prCalls, 1);
         assert.strictEqual(httpCalls, 1);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 2);
         assert.strictEqual(httpCalls, 2);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 2);
         assert.strictEqual(httpCalls, 2);
 
         failHttp = false;
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 3);
         assert.strictEqual(httpCalls, 3);
         assert.lengthOf(world.sent, 1);
         assert.include(world.sent[0]!.text, "HTTP recovery check");
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 3);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 4);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.lengthOf(world.sent, 3);
         const prWakes = world.sent.filter((item) => item.text.includes("PR deadline check"));
@@ -1390,12 +1391,12 @@ it.effect(
         assert.strictEqual(prCalls, 1);
         assert.strictEqual(httpCalls, 1);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 2);
         assert.strictEqual(httpCalls, 2);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 2);
         assert.strictEqual(httpCalls, 2);
@@ -1403,7 +1404,7 @@ it.effect(
 
         prFail = false;
         httpFail = false;
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 3);
         assert.strictEqual(httpCalls, 3);
@@ -1413,7 +1414,7 @@ it.effect(
           assert.notInclude(wake.text, "Condition met before the deadline");
         }
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 3);
         assert.strictEqual(httpCalls, 3);
@@ -1454,16 +1455,16 @@ it.effect(
         yield* service.pollDue();
         assert.strictEqual(prCalls, 1);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 2);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 2);
 
         errorMessage = "gh failed: HTTP 503";
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 3);
         assert.lengthOf(world.sent, 2);
@@ -1473,7 +1474,7 @@ it.effect(
         assert.include(world.sent[1]!.text, "Last check failed: gh failed: HTTP 503");
         assert.notInclude(world.sent[1]!.text, "Late wake:");
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(prCalls, 3);
         assert.lengthOf(world.sent, 2);
@@ -1544,22 +1545,22 @@ it.effect(
         yield* service.pollDue();
         assert.strictEqual(targetCalls, 1);
 
-        yield* TestClock.adjust("31 seconds");
+        yield* SlowClock.adjust("31 seconds");
         yield* service.pollDue();
         assert.strictEqual(targetCalls, 2);
 
         neighborMatches = true;
-        yield* TestClock.adjust("31 seconds");
+        yield* SlowClock.adjust("31 seconds");
         const sweepFiber = yield* Effect.forkChild(service.pollDue());
-        yield* TestClock.adjust("19 seconds");
-        yield* TestClock.adjust("8 seconds");
+        yield* SlowClock.adjust("19 seconds");
+        yield* SlowClock.adjust("8 seconds");
         yield* Fiber.join(sweepFiber);
         assert.strictEqual(targetCalls, 2);
         assert.lengthOf(world.sent, 1);
         assert.include(world.sent[0]!.text, "Slow neighbor");
 
         targetFail = false;
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.strictEqual(targetCalls, 3);
         assert.lengthOf(world.sent, 2);
@@ -1633,22 +1634,22 @@ it.effect(
         });
 
         yield* service.pollDue();
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
 
         slowFinalFail = false;
         fastFinalFail = false;
         slowFinalDelay = true;
         urgentReady = true;
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         const sweepFiber = yield* Effect.forkChild(service.pollDue());
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         assert.isTrue(world.sent.some((item) => item.text.includes("Fast final check PR")));
         assert.isFalse(world.sent.some((item) => item.text.includes("Slow final check PR")));
 
-        yield* TestClock.adjust("18 seconds");
+        yield* SlowClock.adjust("18 seconds");
         yield* Fiber.join(sweepFiber);
 
         assert.lengthOf(world.sent, 3);
@@ -1711,11 +1712,11 @@ it.effect(
           yield* service.pollDue();
           assert.strictEqual(prCalls, 1);
 
-          yield* TestClock.adjust("30 seconds");
+          yield* SlowClock.adjust("30 seconds");
           yield* service.pollDue();
           assert.strictEqual(prCalls, 2);
 
-          yield* TestClock.adjust("30 seconds");
+          yield* SlowClock.adjust("30 seconds");
           yield* service.pollDue();
           assert.strictEqual(prCalls, 2);
         }),
@@ -1723,7 +1724,7 @@ it.effect(
 
       prFail = false;
       world.state.failSend = true;
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* withFreshService(
         Effect.gen(function* () {
           const service = yield* CheckBackService.CheckBackService;
@@ -1772,18 +1773,18 @@ it.effect(
           until: { type: "url", url: "https://cache.acme.dev/check", status: 304 },
         });
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* service.pollDue();
         assert.deepStrictEqual(seenEtags, [undefined]);
         assert.lengthOf(world.sent, 0);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.deepStrictEqual(seenEtags, [undefined, undefined]);
         assert.lengthOf(world.sent, 0);
 
         response = { status: 304, etag: '"e1"', lastModified: null, body: "", truncated: false };
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         yield* service.pollDue();
         assert.lengthOf(world.sent, 1);
         assert.include(world.sent[0]!.text, "Condition met before the deadline");

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -206,7 +207,7 @@ it.effect(
         republish,
       );
       assert.isNull(early.state);
-      yield* TestClock.adjust(NUKO_BOT_APPROVAL_GRACE_MS);
+      yield* SlowClock.adjust(NUKO_BOT_APPROVAL_GRACE_MS);
       assert.deepEqual(republished, [worker().id]);
       assert.deepEqual(
         (yield* nukoRelaySnapshot(

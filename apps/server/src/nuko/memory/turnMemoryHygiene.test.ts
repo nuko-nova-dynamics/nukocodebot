@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import { MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_RSI_MEMORY_POLICY } from "@t3tools/contracts/nuko/rsi";
@@ -288,10 +289,10 @@ describe("turnMemory hygiene", () => {
           return turnMemory(bot, msg, [msg], "Prompt");
         };
         yield* say("inc-1", "Off the record: the Wombat budget is tight.");
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* say("inc-2", "The Wombat launch moves to Friday.");
         expect(observed).toEqual([]);
-        yield* TestClock.adjust("51 minutes");
+        yield* SlowClock.adjust("51 minutes");
         yield* say("inc-3", "The Wombat demo is on Monday.");
         expect(observed).toEqual(["The Wombat demo is on Monday."]);
         // The directive's own message stays excluded after the session ends.
@@ -357,25 +358,25 @@ describe("turnMemory hygiene", () => {
             Effect.forkChild,
           ),
         );
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         yield* Deferred.succeed(gate, undefined);
         yield* Effect.forEach(fibers, Fiber.join);
         expect(calls).toBe(6);
 
         // Stale success + late pre-open failure neither reset nor extend cooldown.
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         yield* Deferred.succeed(staleGate, undefined);
         yield* Deferred.succeed(lateFailGate, undefined);
         yield* Fiber.join(staleFiber);
         yield* Fiber.join(lateFiber);
 
-        yield* TestClock.adjust("57 seconds");
+        yield* SlowClock.adjust("57 seconds");
         yield* turnMemory(threadId, ownerMessage("d-5", "Q5"), [], "Prompt");
         expect(calls).toBe(6);
 
         down = false;
         gate = yield* Deferred.make<void>();
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         const probe = yield* turnMemory(threadId, ownerMessage("d-6", "Q6"), [], "Prompt").pipe(
           Effect.forkChild,
         );
@@ -416,7 +417,7 @@ describe("turnMemory hygiene", () => {
         [],
         "Prompt",
       ).pipe(Effect.forkChild);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* Deferred.succeed(slowGate, undefined);
       expect(yield* Fiber.join(fiber)).not.toContain("Expires mid-recall.");
     }),
@@ -563,7 +564,7 @@ describe("turnMemory hygiene", () => {
         yield* turnMemory(threadId, interThreadMessage("im-2", text), [], "Prompt");
         expect(calls).toBe(3);
 
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         expect(yield* turnMemory(threadId, wakeMessage("w-3", text), [], "Prompt")).toContain(
           "Fact #4",
         );
@@ -577,7 +578,7 @@ describe("turnMemory hygiene", () => {
         invalidateTurnRecallCache(otherThreadId, "shared");
         yield* turnMemory(threadId, wakeMessage("w-6", text), [], "Prompt");
         expect(calls).toBe(6);
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* turnMemory(threadId, wakeMessage("w-7", text), [], "Prompt");
         expect(calls).toBe(7);
       }),
@@ -985,14 +986,14 @@ describe("turnMemory hygiene", () => {
               Effect.forkChild,
             );
           yield* Effect.promise(() => first.promise);
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           offset = wallShiftMs;
           if (wallShiftMs > 0) {
             resolveFirst.resolve(
               Response.json({ results: [{ id: "o", text: "Own.", type: "world" }] }),
             );
           } else {
-            yield* TestClock.adjust("8 seconds");
+            yield* SlowClock.adjust("8 seconds");
           }
           return { result: yield* Fiber.join(pending), banks };
         });
@@ -1445,7 +1446,7 @@ describe("turnMemory hygiene", () => {
 
         // At +45 minutes (past old 20m TTL, inside new 60m TTL), same topic stays deduped on live
         // prompt while fullFallback still carries the full prompt for recovery.
-        yield* TestClock.adjust("45 minutes");
+        yield* SlowClock.adjust("45 minutes");
         let fullFallbackTurn2 = "";
         const turn2 = yield* turnMemory(
           threadId,
@@ -1499,7 +1500,7 @@ describe("turnMemory hygiene", () => {
         expect(backToStaging).toContain("Staging deploys use Railway EU-West.");
 
         // Past 60 minutes on the same topic, TTL expires and re-injects.
-        yield* TestClock.adjust("61 minutes");
+        yield* SlowClock.adjust("61 minutes");
         const afterTtl = yield* turnMemory(
           threadId,
           ownerMessage("s-6", "Check staging deploy status"),
@@ -2206,7 +2207,7 @@ describe("turnMemory hygiene", () => {
             Effect.provideService(RsiService, makeStubRsi(100)),
           ),
         );
-        yield* TestClock.adjust("450 millis");
+        yield* SlowClock.adjust("450 millis");
         const parallelOut = yield* Fiber.join(fiber);
 
         expect(parallelOut).toBe(baselineOut);

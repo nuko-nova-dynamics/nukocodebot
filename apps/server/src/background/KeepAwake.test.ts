@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import {
   EventId,
   MessageId,
@@ -49,13 +50,13 @@ describe("KeepAwake.holdWhileWanted", () => {
       expect(yield* Queue.take(transitions)).toBe("held");
 
       yield* Queue.offer(wanted, false);
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* Queue.offer(wanted, true);
-      yield* TestClock.adjust("120 seconds");
+      yield* SlowClock.adjust("120 seconds");
       expect(yield* Queue.size(transitions)).toBe(0);
 
       yield* Queue.offer(wanted, false);
-      yield* TestClock.adjust("120 seconds");
+      yield* SlowClock.adjust("120 seconds");
       expect(yield* Queue.take(transitions)).toBe("released");
       expect(yield* Queue.size(transitions)).toBe(0);
     }),

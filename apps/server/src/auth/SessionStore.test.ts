@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -128,9 +129,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
           Effect.andThen(Deferred.succeed(invalidated, undefined)),
           Effect.forkScoped({ startImmediately: true }),
         );
-      yield* TestClock.adjust(Duration.minutes(59));
+      yield* SlowClock.adjust(Duration.minutes(59));
       expect(yield* Deferred.isDone(invalidated)).toBe(false);
-      yield* TestClock.adjust(Duration.minutes(1));
+      yield* SlowClock.adjust(Duration.minutes(1));
       yield* Fiber.join(watcher);
       yield* sessions.awaitInvalidation(client.sessionId);
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
@@ -187,11 +188,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
           Effect.andThen(Deferred.succeed(invalidated, undefined)),
           Effect.forkScoped({ startImmediately: true }),
         );
-      yield* TestClock.adjust(Duration.minutes(59));
+      yield* SlowClock.adjust(Duration.minutes(59));
       const renewal = yield* sessions.issue({ ...relaySessionInput, ...testCase.renewal });
-      yield* TestClock.adjust(Duration.millis((testCase.closesAtMinute - 59) * 60_000 - 1));
+      yield* SlowClock.adjust(Duration.millis((testCase.closesAtMinute - 59) * 60_000 - 1));
       expect(yield* Deferred.isDone(invalidated)).toBe(false);
-      yield* TestClock.adjust(Duration.millis(1));
+      yield* SlowClock.adjust(Duration.millis(1));
       if ("revoke" in testCase) {
         yield* sessions.revoke(
           testCase.revoke === "original" ? client.sessionId : renewal.sessionId,
@@ -213,15 +214,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
           Effect.andThen(Deferred.succeed(invalidated, undefined)),
           Effect.forkScoped({ startImmediately: true }),
         );
-      yield* TestClock.adjust(Duration.minutes(90));
+      yield* SlowClock.adjust(Duration.minutes(90));
       yield* sessions.renew(client.token, {
         proofKeyThumbprint: relaySessionInput.proofKeyThumbprint,
         consumeProof: Effect.void,
         ...renewable,
       });
-      yield* TestClock.adjust(Duration.millis(120 * 60_000 - 1));
+      yield* SlowClock.adjust(Duration.millis(120 * 60_000 - 1));
       expect(yield* Deferred.isDone(invalidated)).toBe(false);
-      yield* TestClock.adjust(Duration.millis(1));
+      yield* SlowClock.adjust(Duration.millis(1));
       yield* Fiber.join(watcher);
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
@@ -237,12 +238,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
           Effect.andThen(Deferred.succeed(invalidated, undefined)),
           Effect.forkScoped({ startImmediately: true }),
         );
-      yield* TestClock.adjust(Duration.minutes(59));
+      yield* SlowClock.adjust(Duration.minutes(59));
       const first = yield* sessions.issue(relaySessionInput);
-      yield* TestClock.adjust(Duration.minutes(59));
+      yield* SlowClock.adjust(Duration.minutes(59));
       yield* sessions.issue(relaySessionInput);
       // Past the first renewal's expiry, so the socket now follows the second.
-      yield* TestClock.adjust(Duration.minutes(2));
+      yield* SlowClock.adjust(Duration.minutes(2));
       expect(yield* Deferred.isDone(invalidated)).toBe(false);
       yield* sessions.revoke(first.sessionId);
       yield* Fiber.join(watcher);
@@ -261,14 +262,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
           Effect.andThen(Deferred.succeed(invalidated, undefined)),
           Effect.forkScoped({ startImmediately: true }),
         );
-      yield* TestClock.adjust(Duration.minutes(59));
+      yield* SlowClock.adjust(Duration.minutes(59));
       yield* sessions.issue(relaySessionInput);
-      yield* TestClock.adjust(Duration.minutes(2));
+      yield* SlowClock.adjust(Duration.minutes(2));
       // An expired session that loses its last socket is reported as removed, not revoked.
       yield* sessions.markDisconnected(client.sessionId);
-      yield* TestClock.adjust(Duration.millis(58 * 60_000 - 1));
+      yield* SlowClock.adjust(Duration.millis(58 * 60_000 - 1));
       expect(yield* Deferred.isDone(invalidated)).toBe(false);
-      yield* TestClock.adjust(Duration.millis(1));
+      yield* SlowClock.adjust(Duration.millis(1));
       yield* Fiber.join(watcher);
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
@@ -451,7 +452,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       });
       const websocket = yield* sessions.issueWebSocketToken(issued.sessionId);
 
-      yield* TestClock.adjust(Duration.seconds(2));
+      yield* SlowClock.adjust(Duration.seconds(2));
 
       const error = yield* Effect.flip(sessions.verifyWebSocketToken(websocket.token));
       expect(error._tag).toBe("WebSocketSessionExpiredError");

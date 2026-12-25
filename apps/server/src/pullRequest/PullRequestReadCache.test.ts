@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -120,7 +121,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PR filesystem ca
       const invalidating = yield* cache
         .invalidate("pr")
         .pipe(Effect.timeoutOption("2 seconds"), Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       const invalidated = yield* Fiber.join(invalidating);
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(read);
@@ -147,10 +148,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PR filesystem ca
       yield* Deferred.await(started);
       yield* cache.invalidate("pr");
       assert.strictEqual(yield* cache.get("summary", Effect.succeed("new"), ["pr"]), "new");
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(read);
-      yield* TestClock.adjust("59 seconds");
+      yield* SlowClock.adjust("59 seconds");
       assert.strictEqual(yield* cache.get("summary", Effect.succeed("newer"), ["pr"]), "newer");
     }).pipe(Effect.provide(KeyValueStore.layerMemory)),
   );
@@ -171,11 +172,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PR filesystem ca
         .pipe(Effect.forkChild);
       yield* Deferred.await(started);
       yield* cache.invalidate("pr");
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       const later = yield* cache
         .get("summary", Effect.succeed("new"), ["pr"])
         .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("4 seconds");
+      yield* SlowClock.adjust("4 seconds");
       yield* Fiber.join(sweep);
       assert.strictEqual(yield* Fiber.join(later), "new");
     }).pipe(Effect.provide(KeyValueStore.layerMemory)),
@@ -254,14 +255,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PR filesystem ca
       const answer = Effect.sync(() => (published ? "new" : "old"));
       const invalidating = yield* cache.invalidate("pr").pipe(Effect.forkChild);
       yield* Deferred.await(writing);
-      yield* TestClock.adjust("20 millis");
+      yield* SlowClock.adjust("20 millis");
       const read = yield* cache
         .get("summary", answer, ["pr"])
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.succeed(finish, undefined);
       yield* Fiber.join(invalidating);
       yield* Fiber.join(read);
-      yield* TestClock.adjust("59990 millis");
+      yield* SlowClock.adjust("59990 millis");
       assert.strictEqual(yield* cache.get("summary", answer, ["pr"]), "new");
     }),
   );

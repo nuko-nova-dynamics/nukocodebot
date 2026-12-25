@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import {
   MessageId,
@@ -102,7 +103,7 @@ it.effect("runs each time in a fresh worker under its Bot, told how to report", 
         runId: world.runs.get(world.launched[0]!.threadId!)![0]!.id,
         outcome: "completed",
       });
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* scheduled.runNow({ id: routine.task.id });
       const [first, second] = world.launched;
       assert.notStrictEqual(first!.threadId, second!.threadId);
@@ -393,10 +394,10 @@ it.effect(
         });
       yield* fire("one");
       world.finishRun(world.launched[0]!.threadId!, "completed", "NOTHING TO REPORT");
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* Effect.flip(fire("two"));
       assert.include((yield* routineOf(hook.task.id)).lastSkip?.reason, "at most hourly");
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* fire("three");
       world.finishRun(world.launched[1]!.threadId!, "completed", "NOTHING TO REPORT");
 
@@ -404,10 +405,10 @@ it.effect(
         { botThreadId: botId, id: hook.task.id, webhookEveryMs: fiveMinutes },
         { kind: "bot", ownerMessageId: "message:alex" },
       );
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* Effect.flip(fire("four"));
       assert.include((yield* routineOf(hook.task.id)).lastSkip?.reason, "less than 5 minutes ago");
-      yield* TestClock.adjust("3 minutes");
+      yield* SlowClock.adjust("3 minutes");
       yield* fire("five");
       assert.strictEqual(world.launched.length, 3);
     }).pipe(
@@ -458,7 +459,7 @@ const inbox = Effect.fn(function* (
           bodyText,
           ...(relayDeliveryId === undefined ? {} : { relayDeliveryId }),
         })
-        .pipe(Effect.andThen(TestClock.adjust("1 second")));
+        .pipe(Effect.andThen(SlowClock.adjust("1 second")));
     },
   };
 });
@@ -489,15 +490,15 @@ it.effect.each(["keeps running", "stops and starts again"] as const)(
         yield* receive("message one");
         assert.lengthOf(world.launched, 1);
         yield* finishLast(world);
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* receive("message two");
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* receive("message three");
-        yield* TestClock.adjust("30 minutes");
+        yield* SlowClock.adjust("30 minutes");
         assert.lengthOf(world.launched, 1);
       });
       const afterTheHour = Effect.gen(function* () {
-        yield* TestClock.adjust("11 minutes");
+        yield* SlowClock.adjust("11 minutes");
         assert.lengthOf(world.launched, 2);
         const text = textOf(world, 1);
         assert.notInclude(text, "message one");
@@ -506,7 +507,7 @@ it.effect.each(["keeps running", "stops and starts again"] as const)(
         const sql = yield* SqlClient.SqlClient;
         assert.isFalse((yield* routineRunOwner(sql, world.launched[1]!.threadId!))?.servers);
         yield* finishLast(world);
-        yield* TestClock.adjust("3 hours");
+        yield* SlowClock.adjust("3 hours");
         assert.lengthOf(world.launched, 2);
       });
       if (server === "keeps running")
@@ -527,10 +528,10 @@ it.effect("an event that arrives while a run works gets its run when that one en
       const { receive } = yield* inbox();
       yield* receive("message one");
       yield* receive("message two");
-      yield* TestClock.adjust("20 minutes");
+      yield* SlowClock.adjust("20 minutes");
       assert.lengthOf(world.launched, 1);
       yield* finishLast(world);
-      yield* TestClock.adjust("31 seconds");
+      yield* SlowClock.adjust("31 seconds");
       assert.lengthOf(world.launched, 2);
       assert.include(textOf(world, 1), "message two");
       assert.notInclude(textOf(world, 1), "events, from Nuko");
@@ -547,9 +548,9 @@ it.effect("a sender's retry of an event that waits is a duplicate", () => {
       yield* receive("message one");
       yield* finishLast(world);
       yield* receive("message two");
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       yield* receive("message two");
-      yield* TestClock.adjust("61 minutes");
+      yield* SlowClock.adjust("61 minutes");
       assert.lengthOf(world.launched, 2);
       assert.lengthOf(textOf(world, 1).split("message two"), 2);
     }),
@@ -571,7 +572,7 @@ it.effect.each(["completed", "failed"] as const)(
           const threadId = world.launched.at(-1)!.threadId!;
           const ended = world.finishRun(threadId, outcome, "A deploy failed.");
           yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome });
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           return world.sent.slice(before).map((wake) => wake.text);
         });
         const first = yield* told("shop build 41");
@@ -618,7 +619,7 @@ it.effect.each([
           const threadId = world.launched.at(-1)!.threadId!;
           const ended = world.finishRun(threadId, "completed", "A deploy failed.");
           yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           return world.sent.length - before;
         });
         assert.strictEqual(yield* told("41", "a"), 1);
@@ -643,7 +644,7 @@ it.effect("the same value in another named header is a new event, after an edit 
         const threadId = world.launched.at(-1)!.threadId!;
         const ended = world.finishRun(threadId, "completed", "A deploy failed.");
         yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         return world.sent.length - before;
       });
       assert.strictEqual(yield* told({ "x-build-id": "42" }), 1);
@@ -673,7 +674,7 @@ it.effect.each(["body.password", "headers.x-hmac", "body.sessionCookie"])(
         const threadId = world.launched[0]!.threadId!;
         const ended = world.finishRun(threadId, "completed", "The login failed.");
         yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         assert.include(world.sent.at(-1)!.text, "?project=docs");
         assert.notInclude(world.sent.at(-1)!.text, "opaque-value");
       }),
@@ -702,11 +703,11 @@ it.effect("a launch the server gave up on leaves its event to one later run", ()
     yield* sql`UPDATE nuko_routine_runs SET state = 'launching'`;
     yield* sql`UPDATE nuko_routine_kept_events SET run_id = ${cut.commandId}`;
     world.threads.delete(cut.threadId!);
-    yield* onServer(world, TestClock.adjust("1 minute"));
+    yield* onServer(world, SlowClock.adjust("1 minute"));
     assert.lengthOf(world.launched, 2);
     assert.include(textOf(world, 1), "message one");
     yield* Effect.flip(launch(cut));
-    yield* onServer(world, TestClock.adjust("20 minutes"));
+    yield* onServer(world, SlowClock.adjust("20 minutes"));
     assert.lengthOf(world.launched, 2);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
 });
@@ -722,7 +723,7 @@ it.effect("a server stop during a launch loses neither its event nor the one beh
         const { receive } = yield* inbox();
         yield* receive("message one");
         yield* receive("message two");
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         assert.lengthOf(yield* sql`SELECT * FROM nuko_routine_runs`, 1);
       }),
     );
@@ -732,10 +733,10 @@ it.effect("a server stop during a launch loses neither its event nor the one beh
       world,
       Effect.gen(function* () {
         for (let hour = 0; hour < 3; hour++) {
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           yield* finishLast(world);
         }
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
       }),
     );
     const texts = world.launched.map((_, index) => textOf(world, index)).join("\n");
@@ -755,7 +756,7 @@ it.effect("the relay's retry runs when the first try could not read the routine'
       yield* receive("message one", "relay-1");
       assert.lengthOf(world.launched, 0);
       yield* receive("message one", "relay-1");
-      yield* TestClock.adjust("20 minutes");
+      yield* SlowClock.adjust("20 minutes");
       assert.lengthOf(world.launched, 1);
       assert.include(textOf(world, 0), "message one");
     }),
@@ -772,11 +773,11 @@ it.effect("an event whose run could not start is tried again until it does", () 
       yield* receive("message one");
       assert.lengthOf(world.launched, 0);
       world.failLaunches(null);
-      yield* TestClock.adjust("16 minutes");
+      yield* SlowClock.adjust("16 minutes");
       assert.lengthOf(world.launched, 1);
       assert.include(textOf(world, 0), "message one");
       yield* finishLast(world);
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       assert.lengthOf(world.launched, 1);
     }),
   ).pipe(Effect.provide(SqlitePersistence.layerMemory));
@@ -911,7 +912,7 @@ it.effect(
         );
         yield* scheduled.runNow({ id: routine.task.id });
         const older = world.launched[0]!.threadId!;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         const skipped = yield* scheduled.runNow({ id: routine.task.id });
         assert.strictEqual(skipped.task.lastRunStatus, "failed");
         assert.strictEqual(world.launched.length, 1);
@@ -922,7 +923,7 @@ it.effect(
 
         // The older run ends unseen; a newer one starts and reports first.
         const olderRun = world.finishRun(older, "completed", "Old news.");
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* scheduled.runNow({ id: routine.task.id });
         const newer = world.launched[1]!.threadId!;
         const newerRun = world.finishRun(newer, "completed", "Fresh news.");
@@ -1094,7 +1095,7 @@ it.effect(
           startedAt: "2026-11-28T00:00:05.000Z",
         });
 
-        yield* TestClock.adjust("15 seconds");
+        yield* SlowClock.adjust("15 seconds");
         assert.strictEqual(world.launched.length, 1);
         assert.strictEqual(world.launched[0]!.threadId, threadId);
         const untouched = yield* findOccurrenceByThread(sql, liveLaunchingThread);
@@ -1437,13 +1438,13 @@ it.effect(
         yield* routines.handleRunSettled({ threadId: worker, runId: failed.id, outcome: "failed" });
         assert.isNull(yield* lastResult, "the retry is not written yet");
         const retry = world.holdRestart(failed.id);
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* routines.reconcile();
         assert.isNull(yield* lastResult, "the retry waits in its backoff");
         const retried = world.startReportRun(worker, { kind: "system" });
         retried.restartContinuationOfRunId = failed.id;
         retry();
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         assert.isNull(yield* lastResult, "the retry runs");
         world.finishRun(worker, "completed", "CI on main is red.");
         yield* routines.handleRunSettled({ threadId: worker, runId: failed.id, outcome: "failed" });
@@ -1472,7 +1473,7 @@ it.effect("a routine run ends as failed when its continuation's retry is never w
       failed.completedAt = yield* DateTime.now;
       yield* routines.reconcile();
       assert.isNull(yield* lastResult);
-      yield* TestClock.adjust("3 minutes");
+      yield* SlowClock.adjust("3 minutes");
       yield* routines.reconcile();
       assert.strictEqual((yield* lastResult)?.text, "Provider timed out.");
     }),
@@ -1509,7 +1510,7 @@ it.effect(
         assert.isTrue(own.ownModel);
         assert.deepStrictEqual(own.fallbackModel, cheaper);
         world.finishRun(world.launched.at(-1)!.threadId!, "completed", "NOTHING TO REPORT");
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* scheduled.runNow({ id: routine.task.id });
         assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, model);
 

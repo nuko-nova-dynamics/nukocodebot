@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -98,7 +99,7 @@ it.layer(services, { excludeTestServices: true })("terminal startup deadlines", 
       const disconnect = yield* Fiber.interrupt(opening).pipe(
         Effect.forkChild({ startImmediately: true }),
       );
-      yield* TestClock.adjust("16 seconds");
+      yield* SlowClock.adjust("16 seconds");
       yield* Fiber.join(disconnect);
 
       const snapshots: TerminalSessionSnapshot[] = [];

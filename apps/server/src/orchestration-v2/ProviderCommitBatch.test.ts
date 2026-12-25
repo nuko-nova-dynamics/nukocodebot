@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { MessageId, ProviderTurnId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -187,7 +188,7 @@ it.effect("bounds transactions by count and bytes, including the final partial g
         )
         .pipe(Effect.forkScoped({ startImmediately: true }));
       yield* Deferred.await(pulled);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       yield* recorder.barrier(Effect.void);
       yield* Fiber.join(consumer);
       const batches = yield* Queue.takeAll(recorder.output);
@@ -237,7 +238,7 @@ it.effect.each([{ streams: 10, updates: 10 }])(
           yield* Queue.offer(inputs[stream]!, event(stream * updates + n));
       }
       yield* Deferred.await(pulled);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
 
       yield* coordinator.barrier(Effect.void);
       const batches: Array<ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>> = [];
@@ -317,7 +318,7 @@ it.effect.each(["job", "commit"] as const)(
           .pipe(Effect.exit, Effect.forkScoped({ startImmediately: true })),
       );
       for (const input of inputs) yield* Queue.offer(input, event(0));
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       yield* coordinator.barrier(Effect.void);
       assert.isTrue(Exit.isFailure(yield* Fiber.join(consumers[1]!)));
       if (mode === "commit") assert.isTrue(Exit.isFailure(yield* Fiber.join(consumers[0]!)));
@@ -365,7 +366,7 @@ it.effect(
         )
         .pipe(Effect.forkScoped({ startImmediately: true }));
       yield* Deferred.await(waiting);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       assert.isTrue(yield* Deferred.isDone(committed));
       yield* Fiber.join(command);
       yield* Fiber.join(consumer);
@@ -407,7 +408,7 @@ it.effect.each([false, true])(
           .pipe(Effect.forkScoped({ startImmediately: true })),
       );
       yield* Deferred.await(pulled);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       if (cancel) yield* Fiber.interrupt(consumers[0]!);
       assert.equal(yield* Queue.size(recorder.output), 0);
       yield* Deferred.succeed(release, undefined);
@@ -456,14 +457,14 @@ it.effect.each(["none", "writer", "snapshots", "command"] as const)(
               .process(raw)
               .pipe(
                 Effect.andThen(
-                  TestClock.adjust(waitingOn === "command" ? "1 millis" : "100 millis"),
+                  SlowClock.adjust(waitingOn === "command" ? "1 millis" : "100 millis"),
                 ),
               ),
           Effect.succeed(false),
         )
         .pipe(Effect.forkScoped({ startImmediately: true }));
       yield* Deferred.await(pulled);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       // An unrelated write stands in for one waiting on the writer the batch holds.
       const writerFree = yield* Deferred.make<void>();
       const write = yield* recorder
@@ -523,12 +524,12 @@ it.effect("serves a command's snapshots before resuming a cut batch", () =>
     const leading = yield* start([event(-1)]);
     yield* Deferred.await(writer.started);
     const slow = yield* start([first, event(1), event(2)]);
-    yield* TestClock.adjust(0);
+    yield* SlowClock.adjust(0);
     yield* Deferred.succeed(writer.release, undefined);
     yield* Deferred.await(selected.started);
     const urgent = snapshot("urgent", "urgent", "other-thread");
     const other = yield* start([urgent]);
-    yield* TestClock.adjust(0);
+    yield* SlowClock.adjust(0);
     const command = yield* recorder
       .barrier(Effect.void, ["other-thread"], "command")
       .pipe(Effect.forkScoped({ startImmediately: true }));
@@ -570,7 +571,7 @@ it.effect.each([
       )
       .pipe(Effect.forkScoped({ startImmediately: true }));
     yield* Deferred.await(pulled);
-    yield* TestClock.adjust(0);
+    yield* SlowClock.adjust(0);
     yield* Deferred.succeed(writer.release, undefined);
     yield* Fiber.join(leading);
     yield* Fiber.join(consumer);
@@ -608,7 +609,7 @@ it.effect("makes streams wait to read more once the shared backlog is full", () 
         )
         .pipe(Effect.forkScoped({ startImmediately: true })),
     );
-    yield* TestClock.adjust(0);
+    yield* SlowClock.adjust(0);
     // 256 queued, plus at most one read per stream waiting for room.
     assert.isAtMost(arrivals, 256 + streams.length);
     yield* Deferred.succeed(writer.release, undefined);
@@ -658,7 +659,7 @@ it.effect.each([false])(
           .pipe(Effect.forkScoped({ startImmediately: true })),
       );
       yield* Deferred.await(pulled);
-      yield* TestClock.adjust(starved ? "30 seconds" : 0);
+      yield* SlowClock.adjust(starved ? "30 seconds" : 0);
       yield* Deferred.succeed(writer.release, undefined);
       yield* Fiber.join(leading);
       const outputs = yield* Queue.takeN(recorder.output, 3);

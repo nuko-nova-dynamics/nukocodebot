@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
@@ -355,7 +356,7 @@ it.effect("lists a peer asleep at every address as unreachable within one probe 
       yield* Ref.set(b.asleep, true);
       const listing = yield* a.links.list.pipe(Effect.forkScoped);
       yield* Queue.take(b.unanswered);
-      yield* TestClock.adjust(Duration.seconds(3));
+      yield* SlowClock.adjust(Duration.seconds(3));
       const listed = yield* Fiber.join(listing);
       expect(listed.map((link) => link.status)).toEqual(["unreachable"]);
     }),
@@ -524,7 +525,7 @@ it.effect("resolves a link at its answering address without waiting out a sleepi
       yield* Ref.set(b.asleep, true);
       const first = yield* a.links.resolve(box.environmentId).pipe(Effect.forkScoped);
       yield* Queue.take(b.unanswered);
-      yield* TestClock.adjust(Duration.seconds(3));
+      yield* SlowClock.adjust(Duration.seconds(3));
       expect((yield* Fiber.join(first)).url).toBe(elsewhere);
 
       // The clock no longer moves: a resolve that probes the sleeping address first never returns.
@@ -579,7 +580,7 @@ it.effect("tells the agent to link again once the peer revokes the link or it ex
       });
       yield* probe(a);
 
-      yield* TestClock.adjust(Duration.days(31));
+      yield* SlowClock.adjust(Duration.days(31));
       expect((yield* a.links.list).map((link) => link.status)).toEqual(["expired"]);
       expect(yield* a.links.names).toEqual([]);
       yield* Ref.set(b.bearers, []);

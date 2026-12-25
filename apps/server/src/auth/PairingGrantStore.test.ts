@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -153,11 +154,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PairingGrantStor
     Effect.gen(function* () {
       const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
 
-      yield* TestClock.adjust(Duration.hours(12));
+      yield* SlowClock.adjust(Duration.hours(12));
       const stillValid = yield* bootstrapCredentials.consume("desktop-bootstrap-token");
       expect(stillValid.method).toBe("desktop-bootstrap");
 
-      yield* TestClock.adjust(Duration.hours(13));
+      yield* SlowClock.adjust(Duration.hours(13));
       const expired = yield* Effect.flip(bootstrapCredentials.consume("desktop-bootstrap-token"));
 
       expect(expired._tag).toBe("ExpiredBootstrapCredentialError");
@@ -179,7 +180,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PairingGrantStor
       const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
       const window = DESKTOP_BOOTSTRAP_TOKEN_WINDOW_MS;
 
-      yield* TestClock.adjust(Duration.days(5));
+      yield* SlowClock.adjust(Duration.days(5));
       const now = 5 * 24 * 60 * 60 * 1000;
       const current = yield* bootstrapCredentials.consume(
         yield* currentDesktopBootstrapToken("desktop-secret", now).pipe(

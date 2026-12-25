@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- Stop SSE test runs a loopback HTTP server.
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
@@ -1150,7 +1151,7 @@ describe("AcpAdapter", () => {
           const turn = yield* acp.thread.startTurn(text);
           if (expected === "cancelled") {
             yield* Effect.yieldNow;
-            yield* TestClock.adjust("5 seconds");
+            yield* SlowClock.adjust("5 seconds");
           }
           assert.equal((yield* turn.awaitTerminal()).status, expected);
           return promptTextBlocks(acp.controller().prompts().at(-1));
@@ -1296,7 +1297,7 @@ describe("AcpAdapter", () => {
       const turn = yield* acp.thread.startTurn("Start a long command.");
       if (!agentExits) {
         yield* Effect.yieldNow;
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
       }
       const terminal = yield* turn.awaitTerminal();
       assert.equal(terminal.status, agentExits ? "failed" : "cancelled");
@@ -1453,7 +1454,7 @@ describe("AcpAdapter", () => {
         ).pipe(Effect.exit, Effect.forkScoped);
         if (delayedLoad || target === undefined) {
           yield* Effect.yieldNow;
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
         }
         const result = yield* Fiber.join(compactFiber);
         assert.equal(Exit.isSuccess(result), allowed);
@@ -1685,7 +1686,7 @@ describe("AcpAdapter", () => {
       runtime: {
         onPrompt: Effect.fn("scriptedText.onPrompt")(function* (_p, _o, ctrl) {
           for (const step of steps) {
-            if ("advance" in step) yield* TestClock.adjust(step.advance);
+            if ("advance" in step) yield* SlowClock.adjust(step.advance);
             else yield* ctrl.emitSessionUpdate(step);
           }
           return END_TURN;
@@ -3607,14 +3608,14 @@ describe("AcpAdapter", () => {
     Effect.gen(function* () {
       const acp = yield* openInactivityHarness();
       const t1 = yield* acp.thread.startTurn("turn 1");
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* acp.controller().emitSessionUpdate(u.thought("Still working."));
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       yield* acp.controller().emitSessionUpdate(u.thought("Still working."), "foreign-session");
       yield* acp.controller().emitAvailableCommands([]);
-      yield* TestClock.adjust(Duration.millis(10 * 60_000 - 1));
+      yield* SlowClock.adjust(Duration.millis(10 * 60_000 - 1));
       assert.isTrue(yield* acp.nextTurnRejected());
-      yield* TestClock.adjust("1 millis");
+      yield* SlowClock.adjust("1 millis");
       const t2 = yield* acp.thread.turn("turn 2");
       const silent = yield* t1.awaitTerminal();
       assert.equal(silent.status, "failed");
@@ -3638,17 +3639,17 @@ describe("AcpAdapter", () => {
         const t1 = yield* acp.thread.startTurn("turn 1");
 
         activity = { holdsDeadline: false, progressTokens: ["worker-1:40:1", "worker-2:5:0"] };
-        yield* TestClock.adjust("15 minutes");
+        yield* SlowClock.adjust("15 minutes");
         assert.equal(yield* Queue.take(acp.inactivityChecks), "rearm");
         assert.isTrue(yield* acp.nextTurnRejected());
 
         activity = { holdsDeadline: true, progressTokens: ["worker-1:40:1", "worker-2:5:0"] };
-        yield* TestClock.adjust("15 minutes");
+        yield* SlowClock.adjust("15 minutes");
         assert.equal(yield* Queue.take(acp.inactivityChecks), "rearm");
         assert.isTrue(yield* acp.nextTurnRejected());
 
         activity = { holdsDeadline: false, progressTokens: ["worker-2:5:0"] };
-        yield* TestClock.adjust("15 minutes");
+        yield* SlowClock.adjust("15 minutes");
         assert.equal(yield* Queue.take(acp.inactivityChecks), "retired");
         const silent = yield* t1.awaitTerminal();
         assert.equal(silent.status, "failed");
@@ -3664,7 +3665,7 @@ describe("AcpAdapter", () => {
         ]) {
           const sub = yield* openInactivityHarness(extra);
           const turn = yield* sub.thread.startTurn("turn 1");
-          yield* TestClock.adjust("15 minutes");
+          yield* SlowClock.adjust("15 minutes");
           assert.equal(yield* Queue.take(sub.inactivityChecks), "retired");
           assert.equal((yield* turn.awaitTerminal()).status, "failed");
         }
@@ -3695,16 +3696,16 @@ describe("AcpAdapter", () => {
         size: 1048576,
       });
       if (work === "worker") activity = { holdsDeadline: false, progressTokens: ["worker:40:1"] };
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       if (work === "none") {
         assert.equal((yield* t1.awaitTerminal()).status, "completed");
         return;
       }
       assert.isTrue(yield* acp.nextTurnRejected());
-      yield* TestClock.adjust("15 minutes");
+      yield* SlowClock.adjust("15 minutes");
       assert.equal(yield* Queue.take(acp.inactivityChecks), "rearm");
       if (work === "render") activity = undefined;
-      yield* TestClock.adjust("15 minutes");
+      yield* SlowClock.adjust("15 minutes");
       assert.equal(yield* Queue.take(acp.inactivityChecks), "retired");
       assert.equal((yield* t1.awaitTerminal()).status, work === "render" ? "completed" : "failed");
       assert.equal(acp.spawnCount(), 1);
@@ -3718,11 +3719,11 @@ describe("AcpAdapter", () => {
       const hung = yield* openInactivityHarness({ readPromptBackgroundActivity: hungRead });
       const sending = yield* hung.thread.startTurn("turn 1").pipe(Effect.forkScoped);
       yield* Queue.take(reads);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       const t1 = yield* Fiber.join(sending);
-      yield* TestClock.adjust("15 minutes");
+      yield* SlowClock.adjust("15 minutes");
       yield* Queue.take(reads);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       assert.equal(yield* Queue.take(hung.inactivityChecks), "retired");
       const retired = yield* t1.awaitTerminal();
       assert.equal(retired.status, "failed");
@@ -3741,7 +3742,7 @@ describe("AcpAdapter", () => {
       const ts = yield* stoppable.thread.startTurn("turn 1");
       yield* ts.awaitStarted();
       hangChecks = true;
-      yield* TestClock.adjust("15 minutes");
+      yield* SlowClock.adjust("15 minutes");
       yield* Queue.take(reads);
       yield* ts.interrupt();
       assert.equal((yield* ts.awaitTerminal()).status, "interrupted");
@@ -3760,14 +3761,14 @@ describe("AcpAdapter", () => {
       yield* Effect.gen(function* () {
         const acp = yield* openInactivityHarness();
         const t1 = yield* acp.thread.startTurn("turn 1");
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         yield* acp.controller().emitSessionUpdate(u.thought("Still working."));
         yield* awake.close;
-        yield* TestClock.adjust("2 hours");
+        yield* SlowClock.adjust("2 hours");
         yield* awake.open;
-        yield* TestClock.adjust(Duration.millis(15 * 60_000 - 1));
+        yield* SlowClock.adjust(Duration.millis(15 * 60_000 - 1));
         assert.isTrue(yield* acp.nextTurnRejected());
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         const t2 = yield* acp.thread.turn("turn 2");
         assert.equal((yield* t1.awaitTerminal()).status, "failed");
         assert.equal(t2.terminal.status, "completed");
@@ -3797,12 +3798,12 @@ describe("AcpAdapter", () => {
           "turn_item.updated",
           (e) => e.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
         );
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         assert.isTrue(yield* acp.nextTurnRejected());
         yield* acp.controller().emitSessionUpdate(u.done("tracked-tool-call"));
-        yield* TestClock.adjust(Duration.millis(15 * 60_000 - 1));
+        yield* SlowClock.adjust(Duration.millis(15 * 60_000 - 1));
         assert.isTrue(yield* acp.nextTurnRejected());
-        yield* TestClock.adjust("1 millis");
+        yield* SlowClock.adjust("1 millis");
         const t2 = yield* acp.thread.turn("turn 2");
         assert.equal((yield* t1.awaitTerminal()).status, "failed");
         assert.equal(t2.terminal.status, "completed");
@@ -3832,7 +3833,7 @@ describe("AcpAdapter", () => {
       assert.equal((yield* acp.thread.turn("turn 1")).terminal.status, "completed");
       const t2 = yield* acp.thread.startTurn("turn 2");
       yield* Deferred.await(rejected);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       assert.equal((yield* t2.awaitTerminal()).status, "completed");
       assert.equal(promptCalls, 3);
     }).pipe(Effect.provide(layerTest)),
@@ -3857,7 +3858,7 @@ describe("AcpAdapter", () => {
       const t1 = yield* acp.thread.startTurn("turn 1");
       const req = yield* t1.awaitRequest();
       yield* acp.controller().emitSessionUpdate(u.done("tool-call-1"));
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       assert.isTrue(yield* acp.nextTurnRejected());
       yield* t1.respond({ requestId: req.id, decision: "accept" });
       assert.equal((yield* t1.awaitTerminal()).status, "completed");
@@ -4405,7 +4406,7 @@ describe("AcpAdapter", () => {
         .pipe(Effect.provideService(Scope.Scope, sessionScope));
       const closing = yield* Scope.close(sessionScope, Exit.void).pipe(Effect.forkDetach);
       yield* Deferred.await(closeCalled);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       yield* Fiber.join(closing);
       assert.isTrue(runtimeClosed);
     }).pipe(Effect.provide(layerTest)),
@@ -4736,7 +4737,7 @@ describe("AcpAdapter", () => {
       const pendingWork = acp.harness.session.hasPendingBackgroundWork!;
       const t1 = yield* acp.thread.startTurn("turn 1");
       yield* Effect.yieldNow;
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       assert.equal((yield* t1.awaitTerminal()).status, "completed");
       assert.isTrue(yield* pendingWork);
 
@@ -4888,7 +4889,7 @@ describe("AcpAdapter", () => {
       assert.isTrue(yield* pendingWork);
 
       const t3 = yield* acp.thread.startTurn("Background task completed.", acp.continuation);
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("3 seconds");
       assert.equal((yield* t3.awaitTerminal()).status, "completed");
       assert.isTrue(
         acp
@@ -5426,7 +5427,7 @@ describe("AcpAdapter", () => {
         steerOutcomes.push({ _tag: "waitId", steerId: "steer-late-1", sent: lateSent });
         const lateFiber = yield* t3.steer("Late steer").pipe(Effect.forkScoped);
         yield* Deferred.await(lateSent);
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         const messageId = yield* Fiber.join(lateFiber);
         assert.deepEqual(acp.eventsOf("steer.updated"), []);
         yield* acp.controller().emitSessionUpdate({

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
@@ -3691,7 +3692,7 @@ it.layer(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.forkChild,
         );
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         const status = yield* Fiber.join(check);
         assert.strictEqual(status.version, "2.1.0");
         assert.strictEqual(status.status, "ready");

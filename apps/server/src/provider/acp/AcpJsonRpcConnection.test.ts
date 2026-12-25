@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- resolves the fixture agent script at module load and reads its request log from a temp dir
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -899,7 +900,7 @@ describe("AcpSessionRuntime", () => {
       });
       const startup = yield* runtime.start().pipe(Effect.forkChild);
       yield* Deferred.await(initializeSent);
-      yield* TestClock.adjust("30 minutes");
+      yield* SlowClock.adjust("30 minutes");
       const exit = yield* Fiber.await(startup);
       expect(Exit.isFailure(exit)).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

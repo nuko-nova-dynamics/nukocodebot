@@ -1,3 +1,4 @@
+import * as SlowClock from "../slowClock.ts";
 // oxlint-disable t3code/no-mock-soup-in-tests -- The other machine is not there, so its client and link are stand-ins; everything that follows its workers is the real code.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -223,7 +224,7 @@ export const makeLinkedMachine = (onAnswer: (worker: string) => void) => {
     look: Story.perform(
       "the server looks at the other machine",
       PeerForwarding.PeerForwarding.pipe(
-        Effect.andThen(TestClock.adjust(LOOK_MS)),
+        Effect.andThen(SlowClock.adjust(LOOK_MS)),
         Effect.provide(layerServerLife),
         Effect.scoped,
       ),

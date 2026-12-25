@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import {
   EnvironmentId,
   MessageId,
@@ -182,34 +183,34 @@ it.effect(
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* (yield* BotWake.BotWakeReactor).start();
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
 
-          yield* TestClock.adjust("10 minutes");
+          yield* SlowClock.adjust("10 minutes");
           yield* commandOutputHub.append({
             threadId: worker.id,
             itemId: activeItemId,
             chunk: "scanning /var...\n",
           });
-          yield* TestClock.adjust("10 minutes");
+          yield* SlowClock.adjust("10 minutes");
           yield* commandOutputHub.append({
             threadId: worker.id,
             itemId: activeItemId,
             chunk: "scanning /usr...\n",
           });
-          yield* TestClock.adjust("5 minutes");
+          yield* SlowClock.adjust("5 minutes");
           assert.lengthOf(orchestration.sent, 0);
 
           // Stray output from a settled run does NOT hide a stall on the active run.
-          yield* TestClock.adjust("5 minutes");
+          yield* SlowClock.adjust("5 minutes");
           yield* commandOutputHub.append({
             threadId: worker.id,
             itemId: oldItemId,
             chunk: "old dev server log line\n",
           });
-          yield* TestClock.adjust("20 minutes");
+          yield* SlowClock.adjust("20 minutes");
           assert.lengthOf(orchestration.sent, 0);
 
-          yield* TestClock.adjust("16 minutes");
+          yield* SlowClock.adjust("16 minutes");
           assert.lengthOf(orchestration.sent, 2);
           assert.sameMembers(
             orchestration.sent.map((m) => m.threadId),
@@ -219,7 +220,7 @@ it.effect(
           assert.include(orchestration.sent[0]!.text, "2026-12-05T06:00:00.000Z");
           assert.include(orchestration.sent[0]!.text, "find / -name needle");
 
-          yield* TestClock.adjust("20 minutes");
+          yield* SlowClock.adjust("20 minutes");
           assert.lengthOf(orchestration.sent, 2);
         }).pipe(Effect.provide(reactorLayer)),
       );
@@ -244,7 +245,7 @@ it.effect(
         ),
       );
       yield* commandOutputHub.append({ threadId, itemId: activeItemId, chunk: "still running\n" });
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       yield* commandOutputHub.append({
         threadId,
         itemId: TurnItemId.make("item-other-run"),
@@ -367,11 +368,11 @@ it.effect(
             Effect.provide(reactorLayer),
           );
 
-          yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS + 30_000);
+          yield* SlowClock.adjust(WORKER_STALL_THRESHOLD_MS + 30_000);
           assert.lengthOf(orchestration.sent, 1);
           assert.include(orchestration.sent[0]!.text, "looks stalled");
 
-          yield* TestClock.adjust("25 minutes");
+          yield* SlowClock.adjust("25 minutes");
           yield* openWork.linkedRead({
             botThreadId: bot.id,
             environmentId: remoteEnv,
@@ -381,11 +382,11 @@ it.effect(
             activityAtMs: undefined,
             waitingForInput: false,
           });
-          yield* TestClock.adjust("10 minutes");
+          yield* SlowClock.adjust("10 minutes");
           yield* openWork.sweep;
           assert.lengthOf(orchestration.sent, 1);
 
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+          yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
           yield* openWork.sweep;
           assert.lengthOf(orchestration.sent, 2);
           assert.include(orchestration.sent[1]!.text, "has not been reachable");
@@ -573,7 +574,7 @@ it.effect(
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* (yield* BotWake.BotWakeReactor).start();
-          yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS + 60_000);
+          yield* SlowClock.adjust(WORKER_STALL_THRESHOLD_MS + 60_000);
           assert.lengthOf(orchestration.sent, 1);
           assert.strictEqual(orchestration.sent[0]!.threadId, bot.id);
           assert.include(orchestration.sent[0]!.text, "turn completed.");

@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -128,7 +129,7 @@ it.effect.each([
       linked = true;
       links.set(entry, target);
       if (linkedStat === "missing") missing.add(entry);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       assert.equal(yield* Queue.size(acquisitions), 1);
       yield* Queue.take(acquisitions);
 
@@ -172,7 +173,7 @@ it.effect.each([
     assert.isDefined(listener);
     listener("rename", "codex-home");
 
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     assert.equal(Option.isSome(yield* Fiber.join(next)), expected);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

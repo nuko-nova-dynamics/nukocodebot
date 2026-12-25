@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -902,7 +903,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
         yield* harness.provider.snapshot.refresh;
         expect(yield* Ref.get(reads)).toBe(1);
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         // The second health check is the one the failed background read triggers.
         const checks = yield* Ref.make(0);
         const failedReadApplied = yield* Deferred.make<void>();
@@ -970,7 +971,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         (s) => s.usageLimits?.windows[0]?.usedPercent === 20,
       );
       yield* harness.provider.onSessionStarted(started);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       yield* Deferred.succeed(check, initializeResult);
       expect((yield* Fiber.join(changed))?.usageLimits).toBeUndefined();
       expect((yield* fresh)?.auth.email).toBe(email);
@@ -1037,7 +1038,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       const refreshUsage = harness.provider.snapshot.refreshUsage!;
       // A read is forked, so flush scheduled fibers before asserting no new read started.
       const expectReads = (count: number) =>
-        TestClock.adjust(0).pipe(
+        SlowClock.adjust(0).pipe(
           Effect.andThen(Ref.get(reads)),
           Effect.map((actual) => expect(actual).toBe(count)),
         );
@@ -1130,7 +1131,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         expect((yield* published)?.usageLimits).toEqual(limits(10));
 
         // Past the throttle, a health check starts a read that is still running at revocation.
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         const readStarted = yield* Deferred.make<void>();
         const readResult = yield* Deferred.make<ServerProviderUsageLimits>();
         yield* Ref.set(
@@ -1170,7 +1171,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         expect(yield* Ref.get(reads)).toBe(2);
         // A user's refresh cannot read while access is denied.
         yield* refreshUsage({ fresh: true });
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         expect(yield* Ref.get(reads)).toBe(2);
 
         // Still inside the throttle of the last read, a new grant reads again.
@@ -1184,7 +1185,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         expect(yield* Ref.get(reads)).toBe(3);
         // Automatic refreshes keep the interval again.
         yield* refreshUsage();
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         expect(yield* Ref.get(reads)).toBe(3);
       }),
   );
@@ -1207,13 +1208,13 @@ it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
         Effect.fail(EffectAcpErrors.AcpRequestError.internalError("probe failed")),
       );
 
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
 
       expect((yield* harness.provider.snapshot.getSnapshot).status).toBe("ready");
       expect((yield* Ref.get(published)).map((snapshot) => snapshot.status)).not.toContain("error");
 
       yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       const failProbe = yield* Deferred.make<void>();
       yield* Ref.set(
         harness.probe,
@@ -1223,10 +1224,10 @@ it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
           ),
         ),
       );
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       yield* harness.provider.onSignedOut;
       yield* Deferred.succeed(failProbe, undefined);
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
 
       const auth = (yield* Ref.get(published)).map((snapshot) => snapshot.auth.status);
       expect(auth.slice(auth.indexOf("unauthenticated"))).not.toContain("authenticated");
