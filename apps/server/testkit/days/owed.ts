@@ -14,6 +14,8 @@ export interface Turn {
   reply?: number;
   ended?: true;
   stoppedBy?: string;
+  /** Its note about stopped work asks the Bot to start it again or tell the owner. */
+  askedToDealWithIt?: boolean;
 }
 
 interface Question {
