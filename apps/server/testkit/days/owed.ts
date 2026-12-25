@@ -14,6 +14,8 @@ export interface Turn {
   reply?: number;
   ended?: true;
   stoppedBy?: string;
+  /** Its note about stopped work asks the Bot to start it again or tell the owner. */
+  askedToDealWithIt?: boolean;
 }
 
 interface Question {
@@ -116,6 +118,14 @@ export const makeLedger = () => {
   const isOwed = (turnId: string) =>
     withTurnsBefore(turnId).some((turn) => marksOf(turn).some(fromTheOwner));
 
+  /** Whether the owner is owed this turn for more than the stopped work its note names. */
+  const isOwedForMore = (turn: Turn) =>
+    marksOf(turn).some(fromTheOwner) ||
+    (turn.continues !== undefined && isOwed(turn.continues)) ||
+    [...turn.startedWith.filter((mark) => !mark.startsWith("BG")), ...turn.joinedBy]
+      .flatMap((mark) => results.get(mark)?.launchedBy ?? [])
+      .some((launcher) => turns.get(launcher)?.thread === turn.thread && isOwed(launcher));
+
   const whyOwed = (turn: Turn): string => {
     if (turn.startedWith.some(fromTheOwner)) return "he wrote the first message";
     if (turn.joinedBy.some(fromTheOwner)) return "he joined it";
@@ -207,21 +217,21 @@ export const makeLedger = () => {
       hears(turn.thread, mark);
       if (mark.startsWith("RE")) workerHears(turn.thread, results.get(mark)!.from);
     }
-    const about =
-      /(thread:bot-\d) (?:finished the turn your message|has not answered your message)/.exec(
-        text,
-      )?.[1];
-    if (about === undefined) return;
-    workerHears(turn.thread, about);
-    const open = openOf(readQuestions(turn.thread, about));
-    const mark = `NO${nextId()}`;
-    results.set(mark, {
-      from: about,
-      launchedBy: launchersIfAllOwed(open),
-      answers: [],
-    });
-    turn[how].push(mark);
-    for (const question of open) question.heard = true;
+    const silentBots = new Set(
+      [
+        ...text.matchAll(
+          /(thread:bot-\d) (?:finished the turn your message|has not answered your message)/g,
+        ),
+      ].map(([, bot]) => bot!),
+    );
+    for (const about of silentBots) {
+      workerHears(turn.thread, about);
+      const open = openOf(readQuestions(turn.thread, about));
+      const mark = `NO${nextId()}`;
+      results.set(mark, { from: about, launchedBy: launchersIfAllOwed(open), answers: [] });
+      turn[how].push(mark);
+      for (const question of open) question.heard = true;
+    }
   };
 
   const newsKind = (turn: Turn) =>
@@ -247,6 +257,7 @@ export const makeLedger = () => {
     tasks,
     nextId,
     isOwed,
+    isOwedForMore,
     whyOwed,
     newsKind,
     kindOfNews,
