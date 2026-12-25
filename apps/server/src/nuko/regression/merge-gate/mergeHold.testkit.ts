@@ -1,5 +1,6 @@
 import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,12 +9,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
+import { OrchestratorToolkit } from "../../../mcp/toolkits/orchestrator/tools.ts";
+import { ProjectToolkit } from "../../../mcp/toolkits/project/tools.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurn } from "../../botTurnNote.ts";
 import type { HandedJob } from "../../constitution/handedOrder.ts";
 import { evaluateSingleOwnerMessage } from "../../constitution/lineage.ts";
 import {
-  nukoNotePassedOn,
   nukoPropagateRuleBundleAroundLaunch,
   nukoReconcileLocalWorkerTaskGrant,
 } from "../../constitution/propagate.ts";
@@ -31,6 +36,7 @@ import { nukoBotMergeCheckAction } from "../../pullRequests/tools.ts";
 import { answers, input, withGh } from "../../pullRequests/tools.testkit.ts";
 
 export const harbor = ThreadId.make("bot-harbor");
+export const quay = ThreadId.make("bot-quay");
 export const checkout = ThreadId.make("worker-checkout");
 export const menu = ThreadId.make("worker-menu");
 
@@ -67,7 +73,10 @@ const shellOf = (id: ThreadId, title: string, botConfig: object | null) => ({
 });
 
 export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
-  const shells = new Map([[harbor, shellOf(harbor, "Harbor", { enabled: true, ...role })]]);
+  const shells = new Map([
+    [harbor, shellOf(harbor, "Harbor", { enabled: true, ...role })],
+    [quay, shellOf(quay, "Quay", { enabled: true })],
+  ]);
   const said: Array<Said> = [];
   const ended = new Map<RunId, DateTime.Utc>();
   const continues = new Map<RunId, RunId>();
@@ -233,6 +242,58 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
   }, asBot(harbor));
 
   const box = EnvironmentId.make("env-box");
+  const linkedSends = PeerForwarding.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(PeerMcpClient.PeerMcpClient, {
+          call: ({ arguments: sent }: { readonly arguments: Record<string, unknown> }) =>
+            Effect.succeed({
+              threadId: sent.threadId ?? sent.title,
+              runId: "run-linked",
+              status: "running",
+            }),
+        } as unknown as PeerMcpClient.PeerMcpClient["Service"]),
+        Layer.succeed(PeerLinks.PeerLinks, {
+          get: () => Effect.succeedNone,
+        } as unknown as PeerLinks.PeerLinks["Service"]),
+        layerThreads,
+        NodeCrypto.layerDigest,
+      ),
+    ),
+  );
+  const sendsLinked = Effect.fn("HoldWorld.sendsLinked")(function* (
+    bot: ThreadId,
+    worker: ThreadId,
+    atMs: number,
+    isNew: boolean,
+    job: HandedJob,
+  ) {
+    yield* TestClock.setTime(atMs);
+    const { activeRunId } = shells.get(bot)!;
+    const scope = {
+      environmentId: EnvironmentId.make("env-home"),
+      requestNamespace: "mcp",
+      thread: { threadId: bot, bot: true, subagent: false },
+      nukoCallerRun: activeRunId === null ? null : { id: activeRunId, enteredAt: atMs },
+      capabilities: new Set(["orchestration"]),
+    } as unknown as McpInvocationContext.McpInvocationScope;
+    const forwarding = yield* PeerForwarding.PeerForwarding;
+    const words = {
+      message: job.text,
+      ...(job.includeOwnerMessage === true ? { includeOwnerMessage: true } : {}),
+    };
+    yield* isNew
+      ? forwarding.call(scope, ProjectToolkit.tools.t3_thread_launch, box, {
+          projectId: "web",
+          title: worker,
+          ...words,
+        } as never)
+      : forwarding.call(scope, OrchestratorToolkit.tools.t3_thread_send, box, {
+          threadId: worker,
+          mode: "queue",
+          ...words,
+        } as never);
+  }, Effect.provide(linkedSends));
   const messagesLinked = Effect.fn("HoldWorld.messagesLinked")(function* (
     worker: ThreadId,
     title: string,
@@ -241,10 +302,9 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     job: HandedJob = { text: title },
     whileItRuns = false,
   ) {
-    yield* TestClock.setTime(atMs);
     const service = yield* OpenWork;
     const { activeRunId } = shells.get(harbor)!;
-    if (kind === "followUp") yield* nukoNotePassedOn(harbor, worker, job);
+    yield* sendsLinked(harbor, worker, atMs, kind === "assignment", job);
     const runId = (whileItRuns && workerRun.get(worker)) || RunId.make(`run-${worker}-${atMs}`);
     workerRun.set(worker, runId);
     yield* service.linkedOpened({
@@ -259,6 +319,16 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       job,
     });
   }, asBot(harbor));
+  const sendsToAnothersWorker = Effect.fn("HoldWorld.sendsToAnothersWorker")(function* (
+    worker: ThreadId,
+    atMs: number,
+    isLinked: boolean,
+    job: HandedJob,
+  ) {
+    if (isLinked) return yield* sendsLinked(quay, worker, atMs, false, job);
+    yield* TestClock.setTime(atMs);
+    yield* nukoReconcileLocalWorkerTaskGrant(worker, job);
+  }, asBot(quay));
 
   const tapped = new Map<string, number>();
   const subjects = new Map<string, string>();
@@ -328,9 +398,11 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
 
   const endTurn = DateTime.now.pipe(
     Effect.map((now) => {
-      const bot = shells.get(harbor)!;
-      if (bot.activeRunId !== null) ended.set(bot.activeRunId, now);
-      bot.activeRunId = null;
+      for (const id of [harbor, quay]) {
+        const bot = shells.get(id)!;
+        if (bot.activeRunId !== null) ended.set(bot.activeRunId, now);
+        bot.activeRunId = null;
+      }
     }),
   );
 
@@ -374,6 +446,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     taps,
     messages,
     messagesLinked,
+    sendsToAnothersWorker,
     check,
     checkWith,
     endTurn,

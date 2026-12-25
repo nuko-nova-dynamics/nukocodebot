@@ -1973,19 +1973,27 @@ const make = Effect.gen(function* () {
         ...origins.map(({ startedAtMs }) => startedAtMs),
         ...ours.flatMap((job) => job.words_since_ms ?? []),
       ];
-      const passedOn = new Set(
-        yield* readPassedOn(
-          sql,
-          [...bots],
-          [...new Set([...workers, ...ours.map((job) => job.thread_id)])],
-        ),
-      );
+      const passedOn = yield* readPassedOn(sql, [
+        ...new Set([...workers, ...ours.map((job) => job.thread_id)]),
+      ]);
       if (starts.length === 0 && input.orderedAtMs !== undefined) starts.push(input.orderedAtMs);
       const startMs = Math.min(...starts);
-      const chats = yield* Effect.forEach(starts.length === 0 ? [] : bots, (bot) =>
+      const chatsToRead = new Set([...bots, ...passedOn.keys()]);
+      const chats = yield* Effect.forEach(starts.length === 0 ? [] : chatsToRead, (bot) =>
         Effect.gen(function* () {
           const threadId = ThreadId.make(bot);
-          const said = yield* ownerMessagesSince(threads, threadId, startMs, passedOn);
+          const passed = passedOn.get(bot) ?? new Set();
+          const hasTheJob = bots.has(bot);
+          const listed = yield* ownerMessagesSince(
+            threads,
+            threadId,
+            hasTheJob ? startMs : undefined,
+            passed,
+          );
+          const said =
+            hasTheJob || input.includeAllBots
+              ? listed
+              : listed.filter(({ message }) => passed.has(message.id));
           const isPrivate = yield* privateMessagesOf(sql, threadId);
           const chat = (yield* threads.getThreadShell(threadId))?.title;
           const privateRunIds = new Set(

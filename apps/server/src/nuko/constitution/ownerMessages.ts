@@ -36,7 +36,7 @@ const FIRST_READ = 256;
 export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(function* (
   threads: Pick<ThreadManagementService.ThreadManagementServiceShape, "getThreadRecords">,
   botThreadId: ThreadId,
-  sinceMs: number,
+  sinceMs: number | undefined,
   passedOn: ReadonlySet<string> = new Set(),
 ) {
   for (let limit = FIRST_READ; ; limit *= 4) {
@@ -62,19 +62,20 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
     const said = own.map((message) => {
       const turn = runsOfTurn(runs, message.runId);
       const isOpen = turn.some(
-        ({ completedAt }) => completedAt === null || DateTime.toEpochMillis(completedAt) >= sinceMs,
+        ({ completedAt }) =>
+          completedAt === null || DateTime.toEpochMillis(completedAt) >= (sinceMs ?? Infinity),
       );
       return {
         message,
         turnRunIds: turn.map(({ id }) => id),
         counts:
-          sentAt(message) >= sinceMs ||
-          isOpen ||
+          (sinceMs !== undefined && (sentAt(message) >= sinceMs || isOpen)) ||
           passedOn.has(message.id) ||
           (sentAt(message) >= passedSinceMs && endsOrLifts(message)),
       };
     });
-    const isBeforeAll = own[0] !== undefined && sentAt(own[0]) < Math.min(sinceMs, passedSinceMs);
+    const isBeforeAll =
+      own[0] !== undefined && sentAt(own[0]) < Math.min(sinceMs ?? Infinity, passedSinceMs);
     if (
       messages.length < limit ||
       (isBeforeAll && passed.length === passedOn.size && !said[0]!.counts)
