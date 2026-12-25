@@ -46,6 +46,12 @@ describe.each([
   it.effect.each([
     { how: "a crash", restarts: crashes },
     { how: "a planned update", restarts: updates },
+    { how: "two crashes in a row", restarts: [
+        crashes,
+        Story.call(Provider.startTurn, { threadId: bot, text: /Check the deploy/ }),
+        crashes,
+      ].flat(),
+    },
   ])("c596b6fa5e3 runs once by itself after $how", ({ how, restarts }) =>
     story(
       how,
