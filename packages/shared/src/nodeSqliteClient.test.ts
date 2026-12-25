@@ -18,6 +18,7 @@ import type * as Tracer from "effect/Tracer";
 import { vi } from "vite-plus/test";
 
 import * as SqliteClient from "./nodeSqliteClient.ts";
+import { SlowDatabaseMs } from "./nukoSlowDatabase.ts"; // nuko:
 
 const startedWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
 const workerExits = vi.hoisted(() => new WeakMap<NodeWorkerThreads.Worker, Promise<void>>());
@@ -640,6 +641,7 @@ const withLogLines = <A, E, R>(
     );
   });
 
+// nuko:
 it.live("a slow statement and the work behind it are each logged once, by name", () =>
   withLogLines((lines) =>
     Effect.gen(function* () {
@@ -666,14 +668,14 @@ it.live("a slow statement and the work behind it are each logged once, by name",
           SqliteClient.layer({
             filename: path.join(directory, "state.sqlite"),
             writerWorker: true,
-            slowAfterMs: 50,
           }),
         ),
+        Effect.provideService(SlowDatabaseMs, 50),
       );
       const logged = (yield* Queue.takeAll(lines)).map(([level, message, details]) => ({
         level,
         message,
-        ...(details as { caller: string; statement: string; behind?: string }),
+        ...(details as { caller: string; statement?: string; behind?: string }),
       }));
       assert.deepEqual(
         logged.map(({ level, message, caller, behind }) => [level, message, caller, behind]),
@@ -682,7 +684,57 @@ it.live("a slow statement and the work behind it are each logged once, by name",
           ["Warn", "Waited for the database", "saveMessage", "lookUpWakes"],
         ],
       );
-      for (const { statement } of logged) assert.include(statement, "AS slow_count FROM n");
+      assert.include(logged[0]?.statement, "AS slow_count FROM n");
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+// nuko:
+it.live("a slow failure and a read that waited for a free reader are logged", () =>
+  withLogLines((lines) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-slow-" });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA journal_mode = WAL`;
+        const failure = yield* sql`
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000)
+          SELECT COUNT(json(iif(i = 3000000, 'broken', '1'))) AS slow_failure FROM n
+        `.pipe(Effect.withSpan("fails"), Effect.flip);
+        assert.equal(failure._tag, "SqlError");
+        const holders = yield* Effect.forEach([1, 2, 3, 4], () =>
+          sql`
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000)
+            SELECT COUNT(*) AS slow_read FROM n
+          `.pipe(
+            Effect.withSpan("holdsReader"),
+            SqliteClient.readOnly,
+            Effect.forkChild({ startImmediately: true }),
+          ),
+        );
+        yield* sql`SELECT 1`.pipe(Effect.withSpan("fifthRead"), SqliteClient.readOnly);
+        yield* Effect.forEach(holders, Fiber.join);
+      }).pipe(
+        Effect.provide(
+          SqliteClient.layer({
+            filename: path.join(directory, "state.sqlite"),
+            readerWorker: true,
+            writerWorker: true,
+          }),
+        ),
+        Effect.provideService(SlowDatabaseMs, 50),
+      );
+      const logged = (yield* Queue.takeAll(lines)).map(([, message, details]) => [
+        message,
+        (details as { caller: string }).caller,
+      ]);
+      assert.sameDeepMembers(logged, [
+        ["Slow database statement", "fails"],
+        ["Slow database statement", "holdsReader"],
+        ["Waited for the database", "fifthRead"],
+      ]);
     }),
   ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

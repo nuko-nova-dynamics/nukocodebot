@@ -27,6 +27,8 @@ import type { Borrower, Connection } from "effect/sql/SqlConnection";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
+import { logSlowStatement, logSlowWait } from "./nukoSlowDatabase.ts"; // nuko:
+
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
 export interface SqliteClientConfig {
@@ -37,61 +39,6 @@ export interface SqliteClientConfig {
   readonly readerWorker?: boolean | undefined;
   /** Runs the writer and WAL checkpoints off the event loop. Ignored for in-memory databases. */
   readonly writerWorker?: boolean | undefined;
-  /** Log a statement that runs, or work that waits for a connection, at least this long. */
-  readonly slowAfterMs?: number | undefined;
-}
-
-const SLOW_AFTER_MS = 3_000;
-// One slow statement can delay hundreds of callers, again and again: log each only this often.
-const SLOW_REPEAT_MS = 10 * 60_000;
-
-const statementName = (sql: string) => sql.replace(/\s+/g, " ").trim().slice(0, 300);
-
-const makeSlowLog = (slowAfterMs: number) => {
-  const loggedAt = new Map<string, number>();
-  const warn = (key: string, message: string, details: Record<string, unknown>) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) => {
-      for (const [logged, at] of loggedAt) if (now - at >= SLOW_REPEAT_MS) loggedAt.delete(logged);
-      if (loggedAt.has(key)) return Effect.void;
-      loggedAt.set(key, now);
-      return Effect.logWarning(message, details);
-    });
-  return {
-    slowAfterMs,
-    /** What the writer runs now, or ran last. */
-    writerStatement: undefined as string | undefined,
-    statement: (connection: string, { sql, ms }: SlowStatement) =>
-      Effect.withFiber<void>((fiber) => {
-        const statement = statementName(sql);
-        return warn(`ran:${statement}`, "Slow database statement", {
-          statement,
-          ms: Math.round(ms),
-          connection,
-          caller: callerPath(fiber),
-        });
-      }),
-    waited: (
-      fiber: Fiber.Fiber<unknown, unknown>,
-      { connection, lockWaitMs }: Acquired,
-      behind: { readonly owner?: string | undefined; readonly statement?: string | undefined },
-    ) => {
-      if (lockWaitMs < slowAfterMs) return Effect.void;
-      const caller = callerPath(fiber);
-      return warn(`waited:${caller}`, "Waited for the database", {
-        caller,
-        ms: Math.round(lockWaitMs),
-        connection,
-        behind: behind.owner,
-        statement: behind.statement === undefined ? undefined : statementName(behind.statement),
-      });
-    },
-  };
-};
-type SlowLog = ReturnType<typeof makeSlowLog>;
-
-interface SlowStatement {
-  readonly sql: string;
-  readonly ms: number;
 }
 
 // SqlClient masks transaction acquisition, so readOnly carries the caller's interruption policy.
@@ -128,17 +75,6 @@ const connectionOwner = (fiber: Fiber.Fiber<unknown, unknown>): ConnectionOwner 
     span = parent;
   }
   return { fiberId: fiber.id, name: span.name, traceId: span.traceId, spanId: span.spanId };
-};
-
-/** The spans around a database call, innermost first, such as the one that saves a message. */
-const callerPath = (fiber: Fiber.Fiber<unknown, unknown>): string => {
-  const names: string[] = [];
-  let span: Tracer.AnySpan | undefined = Context.getOrUndefined(fiber.context, Tracer.ParentSpan);
-  while (span?._tag === "Span" && names.length < 8) {
-    if (span.name !== "sqlite" && span.name !== "sql.transaction") names.push(span.name);
-    span = Option.getOrUndefined(span.parent);
-  }
-  return names.join(" < ") || "untraced";
 };
 
 const annotateAcquired = (
@@ -284,7 +220,8 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
-  next.exec("PRAGMA cache_size = -" + workerData.cacheKiB);
+  // nuko: SQLite's 2 MB default reads a large database's pages from the OS again and again.
+  next.exec("PRAGMA cache_size = " + (workerData.readOnly ? -16 : -64) * 1024);
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -319,13 +256,6 @@ parentPort.on("message", (request) => {
   let operation = "open";
   let iterator;
   let atomic = false;
-  const started = performance.now();
-  let slowest = { sql, ms: 0 };
-  // Names the statement that took the most time, when the request as a whole was slow.
-  const slow = () => {
-    const ms = performance.now() - started;
-    return ms >= workerData.slowAfterMs ? { sql: slowest.sql ?? sql, ms } : undefined;
-  };
   try {
     if (db === undefined) throw new Error("database connection is unavailable");
     operation = "execute";
@@ -341,11 +271,6 @@ parentPort.on("message", (request) => {
     const counts = batch ? [] : undefined;
     for (const query of batch ?? [request]) {
       sql = query.sql;
-      const queryStarted = performance.now();
-      const finished = () => {
-        const ms = performance.now() - queryStarted;
-        if (ms >= slowest.ms) slowest = { sql: query.sql, ms };
-      };
       operation = "prepare";
       const entry = prepare(sql, query.cached);
       const { statement } = entry;
@@ -357,7 +282,6 @@ parentPort.on("message", (request) => {
         const result = statement.run(...query.params);
         if (raw) rows = result;
         counts?.push(0);
-        finished();
         continue;
       }
       // A sort or aggregate can scan the entire table before yielding its first row.
@@ -389,15 +313,14 @@ parentPort.on("message", (request) => {
         bytes += rowBytes;
       }
       counts?.push(count);
-      finished();
     }
     if (pendingBatch) Atomics.wait(received, 0, 0);
     if (atomic) {
       db.exec("COMMIT");
       atomic = false;
     }
-    if (counts) parentPort.postMessage({ id, rows, counts, slow: slow() });
-    else parentPort.postMessage({ id, rows: canceled() ? [] : rows, slow: slow() });
+    if (counts) parentPort.postMessage({ id, rows, counts });
+    else parentPort.postMessage({ id, rows: canceled() ? [] : rows });
   } catch (error) {
     // A step that throws leaves its statement active; an active write blocks every later COMMIT.
     try {
@@ -485,7 +408,6 @@ type WorkerReply =
       readonly rows: ReadonlyArray<any>;
       readonly more?: boolean;
       readonly counts?: ReadonlyArray<number>;
-      readonly slow?: SlowStatement;
     }
   | {
       readonly id: number;
@@ -537,10 +459,6 @@ const endsReadTransaction = (sql: string) => /^\s*ROLLBACK\b|^\s*COMMIT\b/i.test
 
 // WAL readers run concurrently; one worker serialized every read behind the slowest transaction.
 const READER_POOL_SIZE = 4;
-// SQLite's own default is 2 MB, so a large database read the same pages from the OS again and again.
-// Each cache only grows as far as its connection needs.
-const WRITER_CACHE_KIB = 64 * 1024;
-const READER_CACHE_KIB = 16 * 1024;
 const READER_STARTUP_TIMEOUT = Duration.seconds(10);
 const READER_RETRY_DELAY = Duration.seconds(1);
 const READER_RETRY_MAX_DELAY = Duration.minutes(1);
@@ -551,7 +469,6 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   readonly role: "reader" | "writer";
   readonly readOnly: boolean;
   readonly onReply?: () => void;
-  readonly slowLog: SlowLog;
 }) {
   const label = options.role === "reader" ? "Database reader" : "Database writer";
   const readOnly = options.readOnly;
@@ -577,8 +494,6 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         requireWal: options.role === "reader",
         allowExtension: false,
         prepareCacheSize: 200,
-        cacheKiB: options.role === "writer" ? WRITER_CACHE_KIB : READER_CACHE_KIB,
-        slowAfterMs: options.slowLog.slowAfterMs,
       },
     });
     let announce: (startup: WorkerStartup) => void = () => {};
@@ -648,9 +563,6 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             : Effect.fail(failedWith({ message: stoppedMessage }, "execute"));
         }
         const safeIntegers = Boolean(Context.get(fiber.context, Client.SafeIntegers));
-        if (options.role === "writer") {
-          options.slowLog.writerStatement = "sql" in input ? input.sql : input.batch[0]?.sql;
-        }
         const reply = Effect.callback<ReadonlyArray<any>, SqlError>((resume) => {
           const id = nextRequestId++;
           // A late batch acknowledgment in slot 0 must not clear the cancellation flag in slot 1.
@@ -662,17 +574,16 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             resume: (reply) => {
               if ("error" in reply)
                 return resume(Effect.fail(failedWith(reply.error, reply.error.operation)));
+              if (!reply.counts) return resume(Effect.succeed(reply.rows));
               let offset = 0;
-              const rows =
-                reply.counts?.map((count) => {
-                  const rows = reply.rows.slice(offset, offset + count);
-                  offset += count;
-                  return rows;
-                }) ?? reply.rows;
               return resume(
-                reply.slow === undefined
-                  ? Effect.succeed(rows)
-                  : Effect.as(options.slowLog.statement(options.role, reply.slow), rows),
+                Effect.succeed(
+                  reply.counts.map((count) => {
+                    const rows = reply.rows.slice(offset, offset + count);
+                    offset += count;
+                    return rows;
+                  }),
+                ),
               );
             },
           });
@@ -703,7 +614,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         });
         // A posted write runs to the end, as it did on the event loop; the caller and its lock
         // must not move on while the worker is still applying it. Reads stay cancellable.
-        return options.role === "writer" ? Effect.uninterruptible(reply) : reply;
+        const answer = options.role === "writer" ? Effect.uninterruptible(reply) : reply;
+        return logSlowStatement(fiber, options.role, input, answer); // nuko:
       });
 
     const connection = identity<Connection>({
@@ -861,17 +773,8 @@ const startFailure = (error: SqlError) => {
 
 // A reader that cannot start turns off the whole pool, so routing never picks a dead slot, until
 // one background retry starts it again.
-const makeReader = Effect.fnUntraced(function* (
-  filename: string,
-  pool: { unavailable: boolean },
-  slowLog: SlowLog,
-) {
-  const acquire = yield* makeWorkerConnection({
-    filename,
-    role: "reader",
-    readOnly: true,
-    slowLog,
-  });
+const makeReader = Effect.fnUntraced(function* (filename: string, pool: { unavailable: boolean }) {
+  const acquire = yield* makeWorkerConnection({ filename, role: "reader", readOnly: true });
   const scope = yield* Effect.scope;
   const context = yield* Effect.context<never>();
 
@@ -1203,7 +1106,6 @@ const make = Effect.fn("makeWithDatabase")(function* (
   });
 
   const semaphore = yield* Semaphore.make(1);
-  const slowLog = makeSlowLog(options.slowAfterMs ?? SLOW_AFTER_MS);
   const writerWorker = options.writerWorker === true && isFileDatabase;
   let checkpointAfterWrite: (() => void) | undefined;
   const writerConnection: Effect.Effect<Connection, SqlError> = writerWorker
@@ -1212,7 +1114,6 @@ const make = Effect.fn("makeWithDatabase")(function* (
         role: "writer",
         readOnly: options.readonly ?? false,
         onReply: () => checkpointAfterWrite?.(),
-        slowLog,
       })
     : Effect.succeed(yield* makeConnection);
   // Opening now fails the layer for a file that is not a database, not its first query.
@@ -1233,7 +1134,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
     options.readerWorker && isFileDatabase
       ? yield* Effect.forEach(Array.from({ length: READER_POOL_SIZE }), () =>
           Effect.map(
-            Effect.all([makeReader(options.filename, readerPool, slowLog), Semaphore.make(1)]),
+            Effect.all([makeReader(options.filename, readerPool), Semaphore.make(1)]),
             ([acquire, lock]) => ({
               acquire,
               lock,
@@ -1308,21 +1209,6 @@ const make = Effect.fn("makeWithDatabase")(function* (
     lockWaitMs: Number((clock.monotonicTimeNanosUnsafe() - start) / 1000n) / 1000,
   });
 
-  // Build it as the work joins the connection's queue, and run it once the connection is free.
-  // A reader's startup has its own warning, so it is not part of this wait.
-  const slowWait = (
-    fiber: Fiber.Fiber<unknown, unknown>,
-    target: { readonly name: Acquired["connection"] },
-    clock: Clock.Clock,
-    owner: ConnectionOwner | undefined,
-  ) => {
-    const queuedAt = clock.monotonicTimeNanosUnsafe();
-    const statement = owner && slowLog.writerStatement;
-    return Effect.suspend(() =>
-      slowLog.waited(fiber, acquired(target, clock, queuedAt), { owner: owner?.name, statement }),
-    );
-  };
-
   const borrower: Borrower = (use) =>
     Effect.uninterruptibleMask((restore) => {
       let release: Effect.Effect<void> = Effect.void;
@@ -1347,7 +1233,6 @@ const make = Effect.fn("makeWithDatabase")(function* (
       const clock = fiber.getRef(Clock.Clock);
       const ownerAtWaitStart = target.name === "writer" ? activeWriter : undefined;
       const owner = target.name === "writer" ? connectionOwner(fiber) : undefined;
-      const waited = slowWait(fiber, target, clock, ownerAtWaitStart);
       const useConnection = Effect.suspend(() => {
         if (target.name === "writer") activeWriter = owner;
         if (
@@ -1356,7 +1241,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
         ) {
           annotateAcquired(fiber, acquired(target, clock, start), ownerAtWaitStart);
         }
-        return Effect.andThen(waited, use(target.connection));
+        logSlowWait(fiber, acquired(target, clock, start), ownerAtWaitStart?.name); // nuko:
+        return use(target.connection);
       });
       const useOwnedConnection =
         target.name === "writer"
@@ -1383,19 +1269,19 @@ const make = Effect.fn("makeWithDatabase")(function* (
         const clock = fiber.getRef(Clock.Clock);
         const ownerAtWaitStart = target.name === "writer" ? activeWriter : undefined;
         const owner = target.name === "writer" ? connectionOwner(fiber) : undefined;
-        const waited = slowWait(fiber, target, clock, ownerAtWaitStart);
         const acquire = Effect.tap(restore(target.lock.take(1)), () => {
           if (target.name === "writer") activeWriter = owner;
           if (pending !== undefined) {
             pending.acquired = acquired(target, clock, start);
             pending.ownerAtWaitStart = ownerAtWaitStart;
           }
+          logSlowWait(fiber, acquired(target, clock, start), ownerAtWaitStart?.name); // nuko:
           return Scope.addFinalizer(
             scope,
             Effect.sync(() => {
               if (target.name === "writer" && activeWriter === owner) activeWriter = undefined;
             }).pipe(Effect.andThen(target.lock.release(1))),
-          ).pipe(Effect.andThen(waited));
+          );
         });
         return Effect.as(
           // A scheduler yield after taking the permit must not precede its release finalizer.
