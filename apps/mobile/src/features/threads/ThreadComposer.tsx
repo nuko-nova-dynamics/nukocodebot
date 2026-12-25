@@ -21,6 +21,8 @@ import {
   type ModelSelection,
   type ServerConfig as T3ServerConfig,
   type UsageLimitsReport,
+  nukoSeenApproval, // nuko:
+  type NukoSeenApproval, // nuko:
 } from "@t3tools/contracts";
 import {
   collectProviderUsageLimits,
@@ -237,6 +239,7 @@ export interface ThreadComposerProps {
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
+    seenApproval?: NukoSeenApproval, // nuko:
   ) => Promise<MessageId | null>;
   readonly onShowUsageLimits: (report: UsageLimitsReport | null) => void;
   readonly canSwitchProvider: boolean;
@@ -782,7 +785,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
   };
-  const handleSend = async (followUp?: ActiveTurnComposerAction) => {
+  const handleSend = async (
+    followUp?: ActiveTurnComposerAction,
+    seenApproval?: NukoSeenApproval, // nuko: only the press itself knows it; a delayed send has none
+  ) => {
     if (isSubmissionLocked || sendBlockedReason !== null) return;
     // Native can accept a paste before the render that disables Send.
     if (nativePasteSubmit.deferSend(followUp)) return;
@@ -844,7 +850,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         )
       );
     };
-    const sent = await settlePromise(() => onSendMessage(followUp, stillSendable));
+    const sent = await settlePromise(() => onSendMessage(followUp, stillSendable, seenApproval)); // nuko:
     inFlightThreadIdsRef.current.delete(threadKey);
     if (AsyncResult.isFailure(sent)) {
       console.error("[composer] send failed", squashAtomCommandFailure(sent));
@@ -874,7 +880,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     if (!canTapSend || nativePasteSubmit.isPending()) return;
     voiceInput.queueSend(nativePasteSubmit.afterDictation(followUp));
   };
-  const submitDraft = isRecordingDictation ? handleDictationSend : handleSend;
+  const submitDraft = isRecordingDictation
+    ? handleDictationSend
+    : (followUp?: ActiveTurnComposerAction) =>
+        handleSend(followUp, nukoSeenApproval(props.selectedThread)); // nuko:
 
   const currentModelOption =
     modelOptions.find(

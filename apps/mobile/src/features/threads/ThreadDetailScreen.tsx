@@ -275,7 +275,7 @@ import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
-import { nukoIsBot } from "@t3tools/contracts"; // nuko:
+import { nukoIsBot, type NukoSeenApproval } from "@t3tools/contracts"; // nuko:
 import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoComposerPlaceholder, nukoQuestionPlaceholder } from "../nuko/chat/nukoComposer"; // nuko:
 import {
@@ -391,6 +391,7 @@ export interface ThreadDetailScreenProps {
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
     onWillEnqueue?: () => void,
+    seenApproval?: NukoSeenApproval, // nuko:
   ) => Promise<MessageId | null>;
   /** Queues a standalone text command, such as `/goal clear`, without touching the draft. */
   readonly onSendCommand: (text: string) => Promise<MessageId | null>;
@@ -1677,6 +1678,7 @@ function ThreadDetailBody(
   const handleSendMessage = async (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
+    seenApproval?: NukoSeenApproval, // nuko:
   ) => {
     const scope = threadScope.current.signal;
     const targetThreadKey = selectedThreadKey;
@@ -1744,7 +1746,8 @@ function ThreadDetailBody(
           }
         : undefined;
     let dismissingKeyboard = false;
-    const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
+    // nuko: named, so the approval question can follow it
+    const onWillEnqueue = () => {
       if (
         scope.aborted ||
         Platform.OS !== "ios" ||
@@ -1755,7 +1758,13 @@ function ThreadDetailBody(
         return;
       setSendingWithKeyboard(true);
       dismissingKeyboard = true;
-    });
+    };
+    const messageId = await props.onSendMessage(
+      followUp,
+      declineBeforeDispatch,
+      onWillEnqueue,
+      seenApproval, // nuko:
+    );
     if (messageId === null || scope.aborted) {
       return messageId;
     }

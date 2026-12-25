@@ -67,6 +67,8 @@ import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
+  nukoSeenApproval, // nuko:
+  type NukoSeenApproval, // nuko:
 } from "@t3tools/contracts";
 import type {
   EnvironmentConnectionPresentation,
@@ -638,6 +640,9 @@ export interface ChatComposerProps {
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
+    directAnnotation?: undefined,
+    detachedOverride?: undefined,
+    seenApproval?: NukoSeenApproval, // nuko:
   ) => void;
   onSteerNextQueuedMessage: () => boolean;
   captureDetachedSend?: () => (
@@ -3187,6 +3192,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               canSteer,
             }),
           submissionIntent,
+          undefined,
+          undefined,
+          options?.afterDictation || activeThreadId === null
+            ? undefined
+            : nukoSeenApproval(readThreadShell(scopeThreadRef(environmentId, activeThreadId))), // nuko:
         );
         return !providerInputRejectedRef.current;
       },

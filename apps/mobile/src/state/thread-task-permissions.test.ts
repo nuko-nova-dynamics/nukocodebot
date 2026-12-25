@@ -426,13 +426,14 @@ describe("mobile task permissions", () => {
   it("queues a message with the approval question that was on screen", async () => {
     state.grantedEnvironments.add("secondary");
     const seen = { requestId: "release", askedAt: "2026-12-24T10:00:00.000Z" };
-    state.thread = {
-      ...state.thread,
-      botConfig: { approvalQuestions: [{ ...seen, threadId: "worker", question: "Release it?" }] },
-    } as never;
-    await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    await composer.onSendMessage(undefined, undefined, undefined, seen as never);
     expect(state.enqueue).toHaveBeenLastCalledWith(
       expect.objectContaining({ nukoSeenApproval: seen }),
+    );
+    await composer.onSendMessage();
+    expect(state.enqueue).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ nukoSeenApproval: expect.anything() }),
     );
   });
 

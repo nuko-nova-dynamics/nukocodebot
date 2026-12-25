@@ -33,7 +33,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   nukoIsBot,
-  nukoSeenApproval, // nuko:
+  type NukoSeenApproval, // nuko:
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
   type ScopedThreadRef,
@@ -492,6 +492,7 @@ export function useComposerSend(input: ComposerSendInput) {
       readonly prompt: string;
       readonly sendContext: ReturnType<NonNullable<ComposerHandleRef["current"]>["getSendContext"]>;
     },
+    seenApproval?: NukoSeenApproval, // nuko: only the press itself knows it; a delayed send has none
   ) => {
     e?.preventDefault();
     // What the user pressed send on; uploads below can take a while, and a redirect must not
@@ -648,10 +649,6 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
-    // nuko: before anything waits, so a question that comes up meanwhile is not taken as seen
-    const seenApproval = nukoSeenApproval(
-      readThreadShell(scopeThreadRef(environmentId, activeThread.id)),
-    );
     const heldForImages = directAnnotation ? null : holdComposerSend(composerDraftTarget);
     if (heldForImages) {
       if ((await heldForImages).status === "cancelled") return;
