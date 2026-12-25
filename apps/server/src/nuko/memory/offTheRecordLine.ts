@@ -25,44 +25,6 @@ export type NukoTellOffTheRecord = (off: {
 const lineOfMessage = (messageId: MessageId) =>
   TurnItemId.make(`turn-item:nuko-off-the-record:${messageId}`);
 
-type Move = Pick<
-  Parameters<EventSinkV2Shape["write"]>[0],
-  "moveTurnItemToEnd" | "moveTurnItemBefore"
->;
-
-export const nukoMoveOffTheRecordLine = Effect.fn("Nuko.moveOffTheRecordLine")(
-  function* (
-    eventSink: Pick<EventSinkV2Shape, "write">,
-    projections: Pick<ProjectionStoreV2Shape, "getTurnItem">,
-    { threadId, messageId }: { readonly threadId: ThreadId; readonly messageId: MessageId },
-    { moveTurnItemToEnd, moveTurnItemBefore }: Move,
-  ) {
-    if (moveTurnItemToEnd === undefined && moveTurnItemBefore === undefined) return;
-    const line = yield* projections.getTurnItem({
-      threadId,
-      itemId: lineOfMessage(messageId),
-    });
-    if (line === null) return;
-    const now = yield* DateTime.now;
-    yield* eventSink.write({
-      ...(moveTurnItemBefore === undefined
-        ? { moveTurnItemToEnd: line.id }
-        : { moveTurnItemBefore: { ...moveTurnItemBefore, itemId: line.id } }),
-      events: [
-        {
-          id: EventId.make(`event:${line.id}:${DateTime.toEpochMillis(now)}:moved`),
-          type: "turn-item.updated",
-          threadId,
-          ...(line.runId === null ? {} : { runId: line.runId }),
-          occurredAt: now,
-          payload: line,
-        },
-      ],
-    });
-  },
-  Effect.ignoreCause({ log: true }),
-);
-
 const itemBelowMessage = Effect.fn("Nuko.itemBelowMessage")(function* (
   projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   threadId: ThreadId,
@@ -78,6 +40,49 @@ const itemBelowMessage = Effect.fn("Nuko.itemBelowMessage")(function* (
     .filter(({ ordinal }) => ordinal > at)
     .toSorted((left, right) => left.ordinal - right.ordinal)[0]?.id;
 });
+
+export const nukoKeepOffTheRecordLineUnderMessage = Effect.fn(
+  "Nuko.keepOffTheRecordLineUnderMessage",
+)(
+  function* (
+    eventSink: Pick<EventSinkV2Shape, "write">,
+    projections: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "getTurnItem">,
+    { threadId, messageId }: { readonly threadId: ThreadId; readonly messageId: MessageId },
+  ) {
+    const itemId = lineOfMessage(messageId);
+    const line = yield* projections.getTurnItem({ threadId, itemId });
+    if (line === null || line.runId === null) return;
+    const { runId } = line;
+    const now = yield* DateTime.now;
+    const moveLine = (
+      move: Pick<
+        Parameters<EventSinkV2Shape["write"]>[0],
+        "moveTurnItemToEnd" | "moveTurnItemBefore"
+      >,
+      where: string,
+    ) =>
+      eventSink.write({
+        ...move,
+        events: [
+          {
+            id: EventId.make(`event:${itemId}:${DateTime.toEpochMillis(now)}:${where}`),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            occurredAt: now,
+            payload: line,
+          },
+        ],
+      });
+    const findBelow = itemBelowMessage(projections, threadId, runId, messageId);
+    const below = yield* findBelow;
+    if (below === undefined) yield* moveLine({ moveTurnItemToEnd: itemId }, "end");
+    const beforeItemId = below ?? (yield* findBelow);
+    if (beforeItemId !== undefined && beforeItemId !== itemId)
+      yield* moveLine({ moveTurnItemBefore: { itemId, beforeItemId } }, `before:${beforeItemId}`);
+  },
+  Effect.ignoreCause({ log: true }),
+);
 
 export const nukoOffTheRecordLine =
   (
@@ -125,13 +130,8 @@ export const nukoOffTheRecordLine =
           },
         ],
       });
-      const beforeItemId = yield* itemBelowMessage(projections, threadId, runId, message.id);
-      const somethingCameBetween = beforeItemId !== undefined && beforeItemId !== itemId;
-      if (somethingCameBetween)
-        yield* nukoMoveOffTheRecordLine(
-          eventSink,
-          projections,
-          { threadId, messageId: message.id },
-          { moveTurnItemBefore: { itemId, beforeItemId } },
-        );
+      yield* nukoKeepOffTheRecordLineUnderMessage(eventSink, projections, {
+        threadId,
+        messageId: message.id,
+      });
     }).pipe(Effect.ignoreCause({ log: true }));
