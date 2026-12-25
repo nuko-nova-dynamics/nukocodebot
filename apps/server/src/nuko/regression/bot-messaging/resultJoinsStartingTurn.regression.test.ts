@@ -1,6 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import { CommandId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 
 const lead = Thread.ref("lead");
 const review = Thread.ref("review");
@@ -26,6 +29,27 @@ const reviewApproves: ReadonlyArray<Steps> = [
   ...ends(review, "APPROVED"),
   Story.advance("10 seconds"),
 ];
+const resultIsSentTooEarly = Story.perform(
+  "the result is sent into a turn that ended meanwhile",
+  Effect.gen(function* () {
+    const { dispatch, getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+    const parent = (yield* getThreadProjection(lead)).runs[0]!;
+    const { messageId, generation, taskIds } = parent.delegatedCompletion!.delivery!;
+    const refused = yield* dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("command:sent-too-early"),
+      threadId: lead,
+      messageId,
+      text: "APPROVED",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+      delegatedCompletion: { parentRunId: parent.id, generation, taskIds },
+    }).pipe(Effect.flip);
+    assert.strictEqual(refused._tag, "OrchestratorDispatchError");
+  }),
+);
 const nextTurnRuns: ReadonlyArray<Steps> = [
   Story.succeed(Provider.startTurn),
   Story.emit(Provider.turnRunning(lead)),
@@ -65,6 +89,20 @@ describe("a delegated result that arrives while the next turn starts", () => {
           1,
         ),
       ),
+    ),
+  );
+
+  it.effect("52aa6addfd8 joins it too when the turn it was sent into has just ended", () =>
+    story("result-sent-too-early")(
+      ...reviewRunsWhileTheLeadRests,
+      ...nextTurnIsStarting,
+      ...reviewApproves,
+      resultIsSentTooEarly,
+      ...nextTurnRuns,
+      ...joins(/APPROVED/),
+      Story.emit(Provider.turnCompleted(lead)),
+      Story.advance("2 minutes"),
+      assertTurns(["completed", "completed"]),
     ),
   );
 
