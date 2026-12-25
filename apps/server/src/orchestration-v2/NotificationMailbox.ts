@@ -19,7 +19,8 @@ type PromptMessage =
   | OrchestrationV2ConversationMessage
   | Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
 
-function threadMessageReference(message: PromptMessage): string {
+// nuko: exported for the note a cut turn resumes with
+export function threadMessageReference(message: PromptMessage): string {
   const read = {
     threadId: message.threadId,
     itemId:
