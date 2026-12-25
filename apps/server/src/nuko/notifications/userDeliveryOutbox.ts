@@ -109,6 +109,11 @@ export const ensureUserDeliveryOutboxTable = Effect.fn("NukoUserDeliveryOutbox.e
       ON nuko_user_delivery_outbox(next_retry_at)
       WHERE thread_delivered_at IS NULL OR push_delivered_at IS NULL
     `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS nuko_user_delivery_outbox_confirmed_idx
+      ON nuko_user_delivery_outbox(updated_at)
+      WHERE thread_delivered_at IS NOT NULL AND push_delivered_at IS NOT NULL
+    `;
   },
 );
 

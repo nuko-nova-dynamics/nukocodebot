@@ -153,6 +153,9 @@ jobs:
             jq -r '.[0].body // ""' > "$RUNNER_TEMP/pr-body.md" || : > "$RUNNER_TEMP/pr-body.md"
           node scripts/nuko/regression-guard.ts --base "$BEFORE" --pr-body-file "$RUNNER_TEMP/pr-body.md"
 
+      - name: Database scale benchmark
+        run: vp run nuko:db-bench
+
       - name: Regression suite
         run: vp run nuko:regression -- --report "$RUNNER_TEMP/regression-report.json"
 
