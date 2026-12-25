@@ -94,7 +94,20 @@ The regression suite (`node scripts/nuko/regression-suite.ts`, every `*.regressi
 - The snapshot holds the repo, Node, Vite+, the installed dependencies and Chromium, and no credentials: boxes are created with `--no-vault --secrets none`, and a credential scan runs before each save. When the lockfile or a toolchain pin changes, the seed is saved as the new snapshot and older `nuko-test-base-*` snapshots are deleted. Without a snapshot for the toolchain, the seed is built from the template first, which adds about two minutes. The template is Debian, whose `/etc/profile` resets PATH in every login shell; the setup deletes that reset, which Ubuntu (upstream's CI) does not have, so a login shell keeps the caller's PATH as `DesktopCliCommand.test.ts` expects. The setup fails if a login shell still drops it.
 - Each run's box logs, secrets masked, stay in `~/.nuko/test-shards/runs` (the last 5 runs).
 - Every box has `--delete-after` as a backstop and is deleted when its work ends, on failure, and on SIGINT, SIGTERM or SIGHUP. A later run deletes boxes left by a run from this host that died.
-- Without the `instabox` CLI, a sign-in or quota, or with a dirty checkout, the checks run on this host as before and the log says why; a host with `NUKO_BUILD_HOSTS` skips the run instead. `NUKO_TEST_SHARDS_ORG` names the instabox org.
+- Without the `instabox` CLI, a sign-in or quota, or with a dirty checkout, the checks run on this host as before and the log says why; a host with `NUKO_BUILD_HOSTS` hands them to GitHub instead (below). `NUKO_TEST_SHARDS_ORG` names the instabox org.
+
+## Checks on GitHub
+
+A host with `NUKO_BUILD_HOSTS` never runs the heavy checks itself. When neither the Mac nor a box can take them, it hands the finished merge to GitHub (`scripts/nuko/github-verify.ts`, `.github/workflows/nuko-catch-up-test.yml`). GitHub only tests; this host alone publishes.
+
+- **What is tested:** the exact commit, pushed to `refs/nuko-catch-up/night/<commit>`. That is no branch or tag, so no other workflow starts. The ref is deleted when the result is read, and refs an earlier night left are deleted at the next hand-over.
+- **The checks are the boxes' own,** with the same setup and scripts: `check:changed`, `i18n:check` and the rebrand test, the upstream baseline, the regression suite, the build with the database upgrade and rollback, the changed-file and t3 tests on 14 jobs, and the Bot and Nuko tests on 2. The scripts that judge come from `main`, not from the merge. Every job asks for a GitHub-hosted runner, because `NUKO_CI_RUNS_ON` can point at the boxes that are missing.
+- **The night's run ends after the hand-over** and frees the maintenance lock. Each later timer run reads the result; reading doesn't count as a try. `nightly.sh accept` and a dry run wait for it instead.
+- **Passed** counts only for the same commit and tree, from that workflow, with a result from every job. The acceptance record then says `"tested":{"on":"GitHub","run":"<link>"}`; it names the Mac or the boxes the same way.
+- **Failed** goes to the agent with the names of the failed tests, as a failure on a box does.
+- **Undecided** is everything else: a job that was cut off, cancelled or gave no result, or no result after 3 hours. It is never a pass and never a failure of the merge. The next timer run starts over with the Mac, and after two undecided runs GitHub isn't asked again that night.
+- **No hand-over after 5:00 AM,** and a run without a result at 7:00 AM ends the night. When no place could decide, the night fails with a notice that gives the reason for each place.
+- The host needs the `gh` CLI signed in with the scopes `repo` and `workflow`.
 
 ## Checks on a Mac
 
