@@ -47,6 +47,9 @@ vi.mock("./registry.ts", () => ({
   },
 }));
 
+// oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- nuko: CPU-bound, every launch imports the module again: about 1 s for the file alone, over 5 s for one test on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
+
 /** Imports the module as a fresh app launch would, over `raw` as the saved file. */
 async function launch(raw?: string, gate?: Promise<string | undefined>) {
   vi.resetModules();
