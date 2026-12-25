@@ -27,7 +27,6 @@ export interface Day {
   readonly log: Array<string>;
   readonly refused: Array<string>;
   readonly steps: Array<PlayedStep>;
-  readonly arrivals: Map<string, ThreadId>;
   readonly commands: Array<ThreadId>;
   readonly toSendAgain: Set<string>;
 }
@@ -62,7 +61,8 @@ const COMPACTION = /^(compaction|owner's command)$/;
 const QUIET_WAITS = ["2 seconds", "2 minutes", "15 minutes", "16 minutes"] as const;
 
 const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => {
-  const { arrivals, ledger, log, refused } = day;
+  const { ledger, log, refused } = day;
+  const { arrivals } = ledger;
   const working = new Map<string, Turn>();
   const cards = new Map<
     number,
@@ -728,7 +728,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       } else if (work !== undefined) {
         yield* backgroundWorkEnds(work);
         quiet = 0;
-      } else if (quiet === 1 && (yield* ownerAnswersCards((open) => open)) > 0) {
+      } else if (quiet === 1 && (yield* ownerAnswersCards((open) => open.slice(0, 1))) > 0) {
         quiet = 0;
       } else {
         yield* play(Story.advance(wait));
@@ -786,7 +786,6 @@ export const playDay = (name: string, steps: ReadonlyArray<DayStep>, withStops: 
     log: [],
     refused: [],
     steps: [],
-    arrivals: new Map(),
     commands: [],
     toSendAgain: new Set(),
   };

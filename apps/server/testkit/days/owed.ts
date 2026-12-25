@@ -73,6 +73,8 @@ export const makeLedger = () => {
   const turns = new Map<string, Turn>();
   const order: Array<Turn> = [];
   const ownerWrote = new Map<string, string>();
+  const arrivals = new Map<string, string>();
+  const namedInNotes = new Set<string>();
   const questions = new Map<number, Question>();
   const cards = new Map<number, { readonly askedIn: string; answeredBy?: "CA" | "CC" }>();
   const results = new Map<string, Result>();
@@ -176,15 +178,19 @@ export const makeLedger = () => {
     const goesOnWithStoppedWork =
       said.includes("background work was cancelled before it finished") &&
       said.includes("Continue where you left off");
-    const text = goesOnWithStoppedWork ? said : said.replace(NOTES_IN_FRONT, "");
+    const notes = goesOnWithStoppedWork ? "" : (NOTES_IN_FRONT.exec(said)?.[0] ?? "");
+    for (const mark of marksIn(notes)) namedInNotes.add(`${mark} ${turn.thread}`);
+    const text = said.slice(notes.length);
     turn.mustAnswerItself.push(...askersToAnswer(text));
     const news = [
       ...cardMarksIn(text),
-      ...marksIn(text).filter((mark) =>
-        mark.startsWith("OW")
-          ? ownerWrote.get(mark) === turn.thread
-          : results.get(mark)?.from !== turn.thread,
-      ),
+      ...marksIn(text).filter((mark) => {
+        if (mark.startsWith("OW")) return ownerWrote.get(mark) === turn.thread;
+        const addressee = arrivals.get(mark);
+        return addressee === undefined
+          ? results.get(mark)?.from !== turn.thread
+          : addressee === turn.thread;
+      }),
     ];
     for (const mark of news) {
       turn[how].push(mark);
@@ -225,6 +231,8 @@ export const makeLedger = () => {
   return {
     order,
     ownerWrote,
+    arrivals,
+    namedInNote: (mark: string, thread: string) => namedInNotes.has(`${mark} ${thread}`),
     questions,
     cards,
     tasks,

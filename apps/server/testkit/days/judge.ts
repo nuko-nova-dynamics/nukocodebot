@@ -44,7 +44,7 @@ const withoutStack = (error: string) =>
 
 export const judge = Effect.fnUntraced(function* (
   story: LiveStory,
-  { arrivals, commands, ledger, toSendAgain }: Day,
+  { commands, ledger, toSendAgain }: Day,
   isBot: (thread: string) => boolean,
 ) {
   const found: Array<Failure> = [];
@@ -101,12 +101,18 @@ export const judge = Effect.fnUntraced(function* (
       found.push({ check: "DOUBLED", way, detail: `${detail}, stored ${stored.length} times` });
   }
 
-  for (const [mark, thread] of arrivals) {
+  for (const [mark, thread] of ledger.arrivals) {
     const way = ledger.kindOfNews(mark);
     if (ledger.turnsReachedBy(mark).length === 0 && toSendAgain.has(mark))
       notes.push({
         about: "TOLD",
         way: "the card says Send again",
+        detail: `${mark} to ${thread}`,
+      });
+    else if (ledger.turnsReachedBy(mark).length === 0 && ledger.namedInNote(mark, thread))
+      notes.push({
+        about: "TOLD",
+        way: "a note says that it was stopped",
         detail: `${mark} to ${thread}`,
       });
     else if (ledger.turnsReachedBy(mark).length === 0)

@@ -71,6 +71,18 @@ describe("what reaches a turn", () => {
     assert.isFalse(ledger.cameAgainAfterItsAnswer("OW2"));
   });
 
+  it("counts a message only where it was sent, and one that a note names as told", () => {
+    const ledger = makeLedger();
+    ledger.arrivals.set("QU1", BOT).set("PR2", BOT);
+    ledger.closes(ledger.starts("run-1", OTHER, "Your message still waits: Question QU1X?"));
+    const note = "Note: Stop also stopped watching these pull requests:\n- #2 (site-PR2X)";
+    ledger.starts("run-2", BOT, `${note}\n\nUser message:\nQuestion QU1X?`);
+    assert.isFalse(ledger.cameAgainAfterItsAnswer("QU1"));
+    assert.lengthOf(ledger.turnsReachedBy("QU1"), 1);
+    assert.lengthOf(ledger.turnsReachedBy("PR2"), 0);
+    assert.isTrue(ledger.namedInNote("PR2", BOT));
+  });
+
   it("lets an answer settle only the questions that had reached the Bot", () => {
     const ledger = makeLedger();
     ledger.workerAsks("WK1", "worker", BOT);
