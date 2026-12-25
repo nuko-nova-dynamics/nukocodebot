@@ -653,6 +653,8 @@ export const mergeTaskGrants = (
 ): LineageTaskGrant | undefined => {
   if (incoming === undefined) return current;
   if (current === undefined) return normalizeTaskGrant(incoming);
+  if (incoming.wordsSinceMs !== undefined && !incoming.mergeWithheld)
+    return normalizeTaskGrant(current);
   const { wordsSinceMs: _ofTheLatest, ...latest } = latestDecision(current, incoming);
   return current.wordsSinceMs === undefined
     ? latest

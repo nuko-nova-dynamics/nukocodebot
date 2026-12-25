@@ -203,7 +203,10 @@ describe("an order handed to a worker the Bot already has", () => {
           const words = how === "off the record" ? `Off the record: ${ORDER}` : ORDER;
           yield* world.says("owner", harbor, "turn-4", words, pm(4));
           yield* world.endTurn;
-          const report = `My kickoff says "${ORDER}" and I am on it.`;
+          const report =
+            how === "forwarded inline"
+              ? `Asked: "${ORDER}"`
+              : `My kickoff says "${ORDER}" and I am on it.`;
           yield* world.says("bot", harbor, "turn-5", report, pm(5), { senderThreadId: menu });
           const text =
             how === "forwarded"
@@ -435,6 +438,38 @@ describe("an order handed to a worker the Bot already has", () => {
         }));
         assert.strictEqual(verdict(checked), ASKS);
       }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 adds no release branch and lifts no hold of a job that is already ordered", () =>
+    Effect.forEach(
+      [
+        ["Redesign the menu page.", "Port the price fix into release/1.0.", "owner"],
+        ["Build it but don't merge it.", "Yes, merge it all when green.", "withheld"],
+      ] as const,
+      ([first, later, expected]) =>
+        play((world) =>
+          Effect.gen(function* () {
+            yield* world.says("owner", harbor, "turn-3", first, pm(3));
+            yield* world.messages(checkout, "Menu", pm(3, 1));
+            yield* world.endTurn;
+            yield* opens(pm(3, 2), pm(3, 1));
+            yield* world.says("owner", harbor, "turn-4", later, pm(4));
+            yield* world.endTurn;
+            yield* world.says("report", harbor, "turn-5", "The build passed.", pm(5));
+            const text = `The owner wrote: "${later}"`;
+            yield* world.messages(checkout, "Prices", pm(5, 1), false, { text });
+            yield* world.endTurn;
+            const service = yield* OpenWork;
+            const { grant } = yield* service.resolveMergeGrant!({
+              botThreadId: harbor,
+              pullRequestUrl: "https://github.com/acme/web/pull/88",
+            });
+            assert.strictEqual(grant?.kind, expected);
+            if (grant?.kind === "owner") assert.deepStrictEqual(grant.allowedBaseBranches, []);
+          }),
+        ),
     ),
   );
 

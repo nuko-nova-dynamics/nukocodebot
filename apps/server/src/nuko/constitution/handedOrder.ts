@@ -17,7 +17,6 @@ type Message = OrchestrationV2ConversationMessage;
 
 const REPORT_SCAN_LIMIT = 512;
 const MIN_QUOTED_WORDS = 4;
-const MIN_QUOTED_LENGTH = 14;
 const MAX_MESSAGES = 8;
 const QUOTED = /"([^"\n]+)"|«([^»\n]+)»/gu;
 const CITATION = /\[[^\]\n]*\]\(t3-citation:[^)\s]*\)/gu;
@@ -29,10 +28,12 @@ const onlyWords = (text: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim()} `;
 
-const WORDS_BEFORE_A_QUOTE = 3;
+const WORDS_BEFORE_A_QUOTE = 1;
 
-const isLongEnough = (words: string) =>
-  words.trim().split(" ").length >= MIN_QUOTED_WORDS && words.length >= MIN_QUOTED_LENGTH;
+const isLongEnough = (quoted: string) => {
+  const words = quoted.trim().split(" ");
+  return words.length >= MIN_QUOTED_WORDS && words.filter((word) => word.length > 1).length > 1;
+};
 
 interface Quote {
   readonly words: string;
