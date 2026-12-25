@@ -16,6 +16,7 @@ import type {
 } from "../../orchestration-v2/EffectOutbox.ts";
 import type { EventSinkV2Shape } from "../../orchestration-v2/EventSink.ts";
 import type { ThreadManagementServiceShape } from "../../orchestration-v2/ThreadManagementService.ts";
+import { toldNothing } from "../wakeNews.ts";
 import { nukoContinues } from "./sharedTurn.ts";
 
 const LATER_RUNS = 100;
@@ -88,6 +89,31 @@ export const nukoCarriedOn = Effect.fn("Nuko.carriedOn")(function* (
   if (yield* nukoResumeIsDue(sql, runId)) return "soon";
   return continued.length > 0 ? "by its work" : "by nothing";
 });
+
+export const nukoLookedUpSince = (
+  sql: SqlClient.SqlClient,
+  runId: RunId,
+  task: { readonly id: string; readonly childThreadId: ThreadId | null },
+) =>
+  sql`
+    SELECT 1 FROM orchestration_v2_projection_runs AS run
+    JOIN orchestration_v2_projection_runs AS later
+      ON later.thread_id = run.thread_id AND later.ordinal > run.ordinal
+        AND later.status NOT IN ${toldNothing(sql)}
+    JOIN orchestration_v2_projection_turn_items AS item
+      ON item.thread_id = later.thread_id AND item.run_id = later.run_id
+        AND item.type = 'dynamic_tool' AND item.status = 'completed'
+    WHERE run.run_id = ${runId}
+      AND (
+        json_extract(item.payload_json, '$.toolName') LIKE '%task_status'
+          AND json_extract(item.payload_json, '$.input.taskId') = ${task.id}
+        OR (
+          json_extract(item.payload_json, '$.toolName') LIKE '%t3_thread_read'
+          OR json_extract(item.payload_json, '$.toolName') LIKE '%t3_thread_wait'
+        ) AND json_extract(item.payload_json, '$.input.threadId') = ${task.childThreadId}
+      )
+    LIMIT 1
+  `.pipe(Effect.map((rows) => rows.length > 0));
 
 export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
   threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,

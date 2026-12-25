@@ -2,6 +2,7 @@ import { hasKeptCommand, nukoStopKeptCommands } from "../nuko/keptCommands/regis
 import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts/nuko"; // nuko:
+import { nukoLookedUpSince } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
 import type { NukoBotGroupMeta } from "@t3tools/contracts/nuko/botGroupChat"; // nuko:
 import type { NukoBotTurn } from "@t3tools/contracts/nuko/botTurnNote"; // nuko:
 import {
@@ -23796,14 +23797,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const cohort = parentRun?.delegatedCompletion;
         if (parentRun === undefined || cohort === undefined || cohort.disposition === "disposed")
           return;
-        const again = projection.subagents.filter(
-          (task) =>
-            task.origin === "app_owned" &&
-            taskIds.includes(task.id) &&
-            (task.completionDelivery?.state === "delivered" ||
-              (task.completionDelivery?.state === "acknowledged" &&
-                task.completionDelivery.observedByRunId !== null &&
-                inRunIds.includes(task.completionDelivery.observedByRunId))),
+        const again = yield* Effect.filter(
+          projection.subagents,
+          Effect.fnUntraced(function* (task) {
+            if (task.origin !== "app_owned" || !taskIds.includes(task.id)) return false;
+            const { state, observedByRunId } = task.completionDelivery ?? {};
+            if (state === "delivered") return true;
+            return (
+              state === "acknowledged" &&
+              observedByRunId != null &&
+              inRunIds.includes(observedByRunId) &&
+              !(yield* nukoLookedUpSince(nukoSql, observedByRunId, task))
+            );
+          }),
         );
         if (again.length === 0) return;
         yield* settleDelegatedCompletionTasks({

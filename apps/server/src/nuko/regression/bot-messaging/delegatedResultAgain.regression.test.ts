@@ -291,6 +291,27 @@ describe("a delegated result in a Bot turn that did not complete", () => {
     ),
   );
 
+  it.effect("177bcbd6a3 does not come again when a later turn looked it up too", () =>
+    story(
+      "looked-up-again",
+      {},
+      botDelegates,
+      reviewEnds,
+      readsItWithATool,
+      turnFails,
+      Story.when(Thread.send(bot, "What did the review say?")),
+      Story.turnStarts(bot, /What did the review say/),
+      Story.drive("the Bot looks the result up again", (live) =>
+        Effect.flatMap(live.projection(bot), ({ subagents }) =>
+          live.play(botSends("task_status", { taskId: subagents[0]!.id }, { status: "completed" })),
+        ),
+      ),
+      answers(bot, "It approved."),
+      Story.advance("10 hours"),
+      assertResultCame(1),
+    ),
+  );
+
   it.effect("177bcbd6a3 does not come again when the Bot read it after the Stop", () =>
     story(
       "read-after-a-stop",
