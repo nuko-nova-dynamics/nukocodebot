@@ -274,7 +274,7 @@ describe("peerDownGate", () => {
   );
 
   it.effect(
-    "shares one 1 s down-peer check across concurrent callers and delivers a waiting result within 5 s when a machine returns after 10 minutes offline",
+    "shares one full-timeout down-peer check across concurrent callers and delivers a waiting result within 5 s when a machine returns after 10 minutes offline",
     () =>
       Effect.gen(function* () {
         const envId = EnvironmentId.make("env-recover-1");
@@ -317,12 +317,13 @@ describe("peerDownGate", () => {
             Effect.provideService(NukoPeerIdleProbe, true),
           ),
         );
-        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust("10 seconds");
         const sharedExits = yield* Fiber.join(sharedFive);
         assert.strictEqual(probeCalls, 2);
         assert.isTrue(sharedExits.every(Exit.isFailure));
 
-        for (let step = 0; step < 118; step += 1) {
+        const idleStart = yield* Clock.currentTimeMillis;
+        while ((yield* Clock.currentTimeMillis) - idleStart < 600_000) {
           yield* TestClock.adjust("5 seconds");
           const tickFiber = yield* Effect.forkChild(
             Effect.exit(gate.resolve(links, envId)).pipe(
@@ -330,7 +331,7 @@ describe("peerDownGate", () => {
               Effect.provideService(NukoPeerIdleProbe, true),
             ),
           );
-          yield* TestClock.adjust("1 second");
+          yield* TestClock.adjust("10 seconds");
           const exit = yield* Fiber.join(tickFiber);
           assert.isTrue(Exit.isFailure(exit));
         }
@@ -390,7 +391,7 @@ describe("peerDownGate", () => {
   );
 
   it.effect(
-    "offers unconfirmed or changed cards every 5 s through the shared 1 s check without waiting 60 s",
+    "offers unconfirmed or changed cards every 5 s through the shared down-peer check without waiting 60 s",
     () =>
       Effect.gen(function* () {
         const homeEnv = EnvironmentId.make("env-home");
@@ -474,7 +475,7 @@ describe("peerDownGate", () => {
               .pipe(Effect.provideService(NukoPeerCoalescedProbe, true)),
           ),
         );
-        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust("10 seconds");
         assert.isTrue(Exit.isFailure(yield* Fiber.join(fastProbe)));
         assert.strictEqual(resolveProbes, 2);
 
@@ -810,6 +811,51 @@ describe("peerDownGate", () => {
         assert.strictEqual(results.length, 4);
         assert.strictEqual(resolveCalls, 4);
         assert.strictEqual(elapsed, 1_400);
+      }),
+  );
+
+  it.effect(
+    "recovers when a previously unreachable peer answers after 4 seconds, both with and without something waiting",
+    () =>
+      Effect.gen(function* () {
+        for (const isIdle of [false, true] as const) {
+          const envId = EnvironmentId.make(isIdle ? "env-slow-4s-idle" : "env-slow-4s-wait");
+          const gate = makeNukoDownPeerGate();
+          let online = false;
+          let probes = 0;
+          const links: Pick<PeerLinks.PeerLinks["Service"], "resolve" | "generation"> = {
+            generation: () => Effect.succeedSome("gen-4s"),
+            resolve: () =>
+              Effect.gen(function* () {
+                probes += 1;
+                if (!online) {
+                  return yield* new PeerLinkError({ reason: "unreachable", message: "Offline" });
+                }
+                yield* Effect.sleep("4 seconds");
+                return resolvedFor(envId, "https://slow-back.example", "tok-4s", "gen-4s");
+              }),
+          };
+          const runResolve = gate
+            .resolve(links, envId)
+            .pipe(
+              Effect.provideService(NukoPeerCoalescedProbe, true),
+              Effect.provideService(NukoPeerIdleProbe, isIdle),
+            );
+
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(runResolve)));
+          assert.strictEqual(probes, 1);
+
+          online = true;
+          const failedAt = yield* Clock.currentTimeMillis;
+          yield* TestClock.adjust(isIdle ? "15 seconds" : "5 seconds");
+          const recoverFiber = yield* Effect.forkChild(runResolve);
+          yield* TestClock.adjust("4 seconds");
+          const resolved = yield* Fiber.join(recoverFiber);
+          const elapsed = (yield* Clock.currentTimeMillis) - failedAt;
+          assert.strictEqual(resolved.url, "https://slow-back.example");
+          assert.strictEqual(probes, 2);
+          assert.strictEqual(elapsed, isIdle ? 19_000 : 9_000);
+        }
       }),
   );
 });

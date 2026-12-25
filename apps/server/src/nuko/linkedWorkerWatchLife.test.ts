@@ -79,6 +79,7 @@ const world = (options?: {
     settled: false,
     reads: [] as Array<{ countsAsUse: boolean }>,
     probes: 0,
+    offlineAttempts: 0,
     probeTimes: [] as Array<number>,
     inFlightReads: 0,
     maxConcurrentReads: 0,
@@ -87,6 +88,7 @@ const world = (options?: {
     wire: "up" as "up" | "forgotten" | "asleep" | "deleted",
     runs: ["running"],
     probes: 0,
+    offlineAttempts: 0,
     probeTimes: [] as Array<number>,
   };
   const routeCache = options?.useRouteCache ? makeNukoDownPeerGate() : undefined;
@@ -161,7 +163,15 @@ const world = (options?: {
         activePeer.probes += 1;
         activePeer.probeTimes.push(yield* Clock.currentTimeMillis);
         if (activePeer.wire === "asleep") {
-          yield* Effect.sleep("10 seconds");
+          const offlineAttempt = activePeer.offlineAttempts + 1;
+          activePeer.offlineAttempts = offlineAttempt;
+          const failDelay =
+            offlineAttempt === 1
+              ? "10 seconds"
+              : offlineAttempt % 4 === 0
+                ? "3 seconds"
+                : "1 second";
+          yield* Effect.sleep(failDelay);
           return yield* new PeerLinkError({ reason: "unreachable", message: "No answer." });
         }
         return {

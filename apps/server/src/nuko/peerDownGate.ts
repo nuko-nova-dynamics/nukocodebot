@@ -3,7 +3,6 @@ import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -15,9 +14,6 @@ import { isManagedBox } from "./boxes/registry.ts";
 const NUKO_PEER_WAITING_RETRY_MS = 5_000;
 const NUKO_PEER_IDLE_BACKOFF_INITIAL_MS = 15_000;
 const NUKO_PEER_IDLE_BACKOFF_MAX_MS = 60_000;
-const NUKO_PEER_DOWN_PROBE_TIMEOUT_MS = 1_000;
-const NUKO_PEER_DOWN_PROBE_SLOW_TIMEOUT_MS = 3_000;
-const NUKO_PEER_DOWN_PROBE_SLOW_EVERY = 4;
 
 export const NukoPeerCoalescedProbe = Context.Reference<boolean>("nuko/peer/CoalescedProbe", {
   defaultValue: () => false,
@@ -230,24 +226,7 @@ export const makeNukoDownPeerGate = (): NukoDownPeerGate => {
           };
           inFlight.set(environmentId, flight);
 
-          const waiting = !isIdleProbe || hasNukoPeerWaiting(environmentId);
-          const timeoutMs =
-            waiting && (downBefore.failures + 1) % NUKO_PEER_DOWN_PROBE_SLOW_EVERY === 0
-              ? NUKO_PEER_DOWN_PROBE_SLOW_TIMEOUT_MS
-              : NUKO_PEER_DOWN_PROBE_TIMEOUT_MS;
-          const probeEffect: Effect.Effect<PeerLinks.ResolvedPeerLink, PeerLinkError> = links
-            .resolve(environmentId)
-            .pipe(
-              Effect.timeoutOption(Duration.millis(timeoutMs)),
-              Effect.flatMap(
-                Option.match({
-                  onNone: () => Effect.fail(downBefore.error),
-                  onSome: Effect.succeed,
-                }),
-              ),
-            );
-
-          return restore(probeEffect).pipe(
+          return restore(links.resolve(environmentId)).pipe(
             Effect.onExit((exit) =>
               Effect.gen(function* () {
                 if (inFlight.get(environmentId) === flight) inFlight.delete(environmentId);
