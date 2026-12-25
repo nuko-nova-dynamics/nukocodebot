@@ -208,7 +208,7 @@ export const makeNukoStampTexts = (sql: SqlClient.SqlClient, projections: Projec
       const showedBefore =
         run.nukoVisibility === undefined &&
         (yield* readNukoChatRunIds(sql, threadId, [runId])).length > 0;
-      const { decided } = nukoDecideTexts({
+      const decided = nukoDecideTexts({
         items,
         opening: nukoOpeningOf(run, items, showedBefore),
         end: nukoTurnEnd(run.status),

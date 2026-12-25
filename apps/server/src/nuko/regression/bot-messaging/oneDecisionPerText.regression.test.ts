@@ -399,6 +399,18 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
   );
 
   decides(
+    "never takes Claude Code's own filler for the answer",
+    "routine",
+    (owners) => [
+      { result: owners },
+      { text: "The guest list is printed." },
+      { text: "No response requested." },
+      { end: "completed" },
+    ],
+    { "The guest list is printed.": "answer", "No response requested.": null },
+  );
+
+  decides(
     "keeps working text hidden when Alex writes after a result opened the turn",
     "routine",
     (owners) => [

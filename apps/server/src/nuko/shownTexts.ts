@@ -29,11 +29,6 @@ export interface NukoTurn {
   readonly end: "running" | "completed" | "cut";
 }
 
-export interface NukoDecidedTexts {
-  readonly decided: ReadonlyMap<TurnItemId, NukoShows>;
-  readonly closing: TurnItemId | undefined;
-}
-
 export const nukoByOrdinal = (
   items: ReadonlyArray<OrchestrationV2TurnItem>,
 ): ReadonlyArray<OrchestrationV2TurnItem> =>
@@ -93,7 +88,7 @@ export const nukoIsOwnersInput = (item: OrchestrationV2TurnItem): boolean =>
   nukoIsFromOwner(item) ||
   (item.type === "notification" && botReplyNotificationOwner(item.id) === "human");
 
-export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
+export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoShows> {
   const items = nukoByOrdinal(turn.items);
   const { opening } = turn;
   const opensAt =
@@ -195,8 +190,8 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     }
     if (sent.has(item.text.trim())) continue;
     if (opensAt !== -1 && index < opensAt) above.push(item);
-    const isAnswer = item.phase === undefined || item.phase === "final_answer";
-    settled = isAnswer ? item : undefined;
+    const mayClose = item.phase === undefined || item.phase === "final_answer";
+    settled = mayClose ? item : undefined;
     overtaken = undefined;
     newest = item;
     if (final !== undefined && item.phase !== "final_answer") continue;
@@ -217,12 +212,12 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     last = item;
   }
 
-  if (turn.end === "running") return { decided, closing: undefined };
+  if (turn.end === "running") return decided;
   const finished = answerSoFar() ?? overtaken ?? (asker === "bot" ? undefined : thenSaved);
   const answer = onlyFinalAnswer ? finished : last;
   if (!open) {
     if (asker === "bot") decide(finished, "bot");
-    return { decided, closing: undefined };
+    return decided;
   }
   if (answer !== undefined && !isFinished(answer)) {
     const stoppedByOwner = items.some(
@@ -233,13 +228,10 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     );
     decide(overtaken, stoppedByOwner ? "also" : "answer");
     decide(answer, "also");
-    return { decided, closing: undefined };
+    return decided;
   }
   const quoted =
     opening.kind !== "setup" && !(turn.end === "cut" && answer?.phase === "commentary");
   show(answer, quoted ? "answer" : "also");
-  return {
-    decided,
-    closing: (latest?.text === answer ? latest?.fuller[0] : undefined)?.id ?? answer?.id,
-  };
+  return decided;
 }

@@ -135,7 +135,7 @@ export const makeNukoStoreOldTexts = (
         turns.push({
           run,
           texts,
-          rule: nukoDecideTexts({ items, opening, end }).decided,
+          rule: nukoDecideTexts({ items, opening, end }),
           setup: opening.kind === "setup",
         });
     }

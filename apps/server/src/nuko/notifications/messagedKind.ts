@@ -369,7 +369,7 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       .toSorted((left, right) => left.at - right.at)
       .slice(-1);
   }
-  const { decided } = nukoDecideTexts({
+  const decided = nukoDecideTexts({
     items,
     opening: nukoOpeningOf(run, items, shows),
     end: end === "running" ? "cut" : end,
