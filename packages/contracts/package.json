@@ -59,6 +59,7 @@
     "./nuko/boxLimits": "./src/nuko/boxLimits.ts",
     "./nuko/boxOption": "./src/nuko/boxOption.ts",
     "./nuko/boxes": "./src/nuko/boxes.ts",
+    "./nuko/jobStatus": "./src/nuko/jobStatus.ts",
     "./nuko/menuBar": "./src/nuko/menuBar.ts",
     "./nuko/notifications": "./src/nuko/notifications.ts",
     "./nuko/openWork": "./src/nuko/openWork.ts",
