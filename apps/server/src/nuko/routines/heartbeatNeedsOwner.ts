@@ -66,7 +66,7 @@ const newsIn = Effect.fn("Heartbeat.ownerNewsIn")(function* (
   `;
   const failed = yield* sql<{ readonly title: string; readonly key: string }>`
     SELECT title, id || ' ' || ended_at AS key FROM nuko_open_work
-    WHERE bot_thread_id = ${bot.id} AND by_owner = ${OPEN_WORK_BY_OWNER}
+    WHERE bot_thread_id = ${bot.id} AND COALESCE(job_by_owner, by_owner) = ${OPEN_WORK_BY_OWNER}
       AND state = 'ended' AND outcome = 'failed'
       AND ended_at <= ${until}
       AND (ended_at > ${since} OR id || ' ' || ended_at IN ${untold})

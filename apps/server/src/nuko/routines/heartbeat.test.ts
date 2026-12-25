@@ -618,6 +618,47 @@ it.effect("a heartbeat needs Alex now for work he asked for that failed", () => 
   );
 });
 
+it.effect.each([
+  { first: OPEN_WORK_BY_OWNER, second: OPEN_WORK_NOT_OWNER, raised: false },
+  { first: OPEN_WORK_NOT_OWNER, second: OPEN_WORK_BY_OWNER, raised: true },
+])(
+  "a worker's failed second job needs Alex now only if he asked for that one: $raised",
+  ({ first, second, raised }) => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const heartbeat = yield* routines.save(
+          { botThreadId: botId, kind: "heartbeat" },
+          { kind: "bot" },
+        );
+        yield* ensureOpenWorkTable(sql);
+        yield* ensureBotChatTables(sql);
+        const store = makeOpenWorkStore(sql);
+        const at = DateTime.formatIso(yield* DateTime.now);
+        const work = { id: "deploy", botThreadId: botId, environmentId: "", threadId: "deploy" };
+        const job = { ...work, title: "deploy", machine: null, at };
+        const [one, two] = [RunId.make("run:1"), RunId.make("run:2")];
+        yield* store.open({ ...job, runId: one, byOwner: first }, "assignment");
+        const expect = { states: ["running"], round: 1, runId: one } as const;
+        yield* store.transition("deploy", expect, "ended", at, { outcome: "completed" });
+        yield* store.transition("deploy", { ...expect, states: ["ended"] }, "reported", at);
+        yield* store.open({ ...job, runId: two, byOwner: second }, "followUp");
+        const later = { states: ["running"], round: 2, runId: two } as const;
+        assert.isTrue(
+          yield* store.transition("deploy", later, "ended", at, { outcome: "failed" }),
+        );
+        yield* TestClock.adjust("2 minutes");
+        yield* runOnce(world, heartbeat.task.id, FINDING);
+        const { text } = world.sent.at(-1)!;
+        assert.strictEqual(text.includes('"deploy", which he asked for, failed.'), raised);
+      }),
+    );
+  },
+);
+
 it.effect("the chief gets a heartbeat once, and one Alex deleted stays deleted", () => {
   const world = makeRoutineWorld();
   world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
