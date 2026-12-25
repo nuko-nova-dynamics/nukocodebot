@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { RunId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadReadResult,
@@ -41,6 +41,11 @@ const START = Date.parse("2026-12-24T09:00:00.000Z");
 const AT = "2026-12-24T09:00:00.000Z";
 const DAY = 86_400_000;
 const watched = { ...target, runId: RunId.make("run-1") };
+const secondTarget = {
+  environmentId: EnvironmentId.make("peer-desktop"),
+  threadId: ThreadId.make("worker-desktop"),
+};
+const secondWatched = { ...secondTarget, runId: RunId.make("run-b-1") };
 
 const diskTheTestClockWaitsFor = () => {
   const files = new Map<string, string>();
@@ -63,6 +68,7 @@ const diskTheTestClockWaitsFor = () => {
 const world = (options?: {
   readonly useRouteCache?: boolean;
   readonly preProbeDelaysMs?: ReadonlyArray<number>;
+  readonly secondPeerDelaysMs?: ReadonlyArray<number>;
 }) => {
   const peer = {
     wire: "up" as "up" | "forgotten" | "asleep" | "deleted",
@@ -73,12 +79,29 @@ const world = (options?: {
     probes: 0,
     probeTimes: [] as Array<number>,
   };
+  const peerB = {
+    wire: "up" as "up" | "forgotten" | "asleep" | "deleted",
+    runs: ["running"],
+    probes: 0,
+    probeTimes: [] as Array<number>,
+  };
   const routeCache = options?.useRouteCache ? makeNukoPeerRouteCache() : undefined;
   let preProbeIndex = 0;
+  let preProbeIndexB = 0;
   const link: PeerLink = {
     environmentId: target.environmentId,
     label: "Laptop",
     urls: ["https://laptop.example"],
+    access: "full-access",
+    linkedAt: DateTime.makeUnsafe(START),
+    expiresAt: DateTime.makeUnsafe(START + 30 * DAY),
+    lastReachedAt: null,
+    lastError: null,
+  };
+  const linkB: PeerLink = {
+    environmentId: secondTarget.environmentId,
+    label: "Desktop",
+    urls: ["https://desktop.example"],
     access: "full-access",
     linkedAt: DateTime.makeUnsafe(START),
     expiresAt: DateTime.makeUnsafe(START + 30 * DAY),
@@ -126,44 +149,80 @@ const world = (options?: {
     Effect.fail(new OrchestratorMcpFailure({ code, message }));
   const routeLinks: Pick<PeerLinks.PeerLinks["Service"], "resolve" | "generation"> = {
     generation: () => Effect.succeedSome("gen-1"),
-    resolve: () =>
+    resolve: (envId) =>
       Effect.gen(function* () {
-        peer.probes += 1;
-        peer.probeTimes.push(yield* Clock.currentTimeMillis);
-        if (peer.wire === "asleep") {
+        const isSecond = envId === secondTarget.environmentId;
+        const activePeer = isSecond ? peerB : peer;
+        const activeLink = isSecond ? linkB : link;
+        activePeer.probes += 1;
+        activePeer.probeTimes.push(yield* Clock.currentTimeMillis);
+        if (activePeer.wire === "asleep") {
           yield* Effect.sleep("10 seconds");
           return yield* new PeerLinkError({ reason: "unreachable", message: "No answer." });
         }
         return {
-          link,
-          url: link.urls[0]!,
+          link: activeLink,
+          url: activeLink.urls[0]!,
           token: "tok-1",
           generation: "gen-1",
-          capabilities: descriptorOf(target.environmentId, "Laptop").capabilities,
+          capabilities: descriptorOf(activeLink.environmentId, activeLink.label).capabilities,
         };
       }),
   };
-  const call = (input: { readonly tool: string }) =>
+  const call = (input: { readonly environmentId?: EnvironmentId; readonly tool: string }) =>
     Effect.gen(function* () {
-      if (peer.wire === "forgotten")
+      const isSecond = input.environmentId === secondTarget.environmentId;
+      const activePeer = isSecond ? peerB : peer;
+      const envId = isSecond ? secondTarget.environmentId : target.environmentId;
+      if (activePeer.wire === "forgotten")
         return yield* failure("invalid_request", "This environment is not linked to remote.");
-      if (routeCache !== undefined && peer.wire !== "deleted") {
-        const delays = options?.preProbeDelaysMs;
+      if (routeCache !== undefined && activePeer.wire !== "deleted") {
+        const delays = isSecond ? options?.secondPeerDelaysMs : options?.preProbeDelaysMs;
         if (delays !== undefined && delays.length > 0) {
-          const delayMs = delays[preProbeIndex % delays.length]!;
-          preProbeIndex += 1;
+          const idx = isSecond ? preProbeIndexB++ : preProbeIndex++;
+          const delayMs = delays[idx % delays.length]!;
           if (delayMs > 0) {
             yield* Effect.sleep(`${delayMs} millis`);
           }
         }
         yield* routeCache
-          .resolve(routeLinks, target.environmentId)
+          .resolve(routeLinks, envId)
           .pipe(Effect.mapError((err) => PeerMcpClient.transportFailure.unreachable(err.message)));
       }
-      if (peer.wire === "asleep")
+      if (activePeer.wire === "asleep")
         return yield* PeerMcpClient.transportFailure.unreachable("No answer.");
-      if (peer.wire === "deleted") return yield* failure("thread_not_found", "No such thread.");
+      if (activePeer.wire === "deleted")
+        return yield* failure("thread_not_found", "No such thread.");
       if (input.tool !== "t3_thread_read") return yield* failure("invalid_request", "unused");
+      if (isSecond) {
+        const running = peerB.runs.at(-1) === "running";
+        const latest = `run-b-${peerB.runs.length}`;
+        return {
+          ...worker(
+            peerB.runs
+              .map((status, index) => ({
+                ...run(
+                  `run-b-${index + 1}`,
+                  index + 1,
+                  status === "failed to start" ? "failed" : status,
+                  status === "running" ? null : AT,
+                  status === "failed to start" ? null : AT,
+                ),
+                requestedAt: AT,
+              }))
+              .toReversed(),
+            {
+              latestRunId: latest,
+              activeRunId: running ? latest : null,
+              pendingRequestCount: 0,
+              settled: false,
+              archived: false,
+              ...(running ? { nukoAwaitingBackgroundWork: true } : {}),
+            },
+          ),
+          items: [],
+        } as unknown as OrchestratorMcpThreadReadResult;
+      }
       peer.reads.push({ countsAsUse: !(yield* BoxReaderCall) });
       return reply();
     });
@@ -184,8 +243,13 @@ const world = (options?: {
         Layer.succeed(PeerMcpClient.PeerMcpClient, { call } as never),
         Layer.succeed(PeerLinks.PeerLinks, {
           disabled: undefined,
-          get: () =>
-            Effect.sync(() => (peer.wire === "forgotten" ? Option.none() : Option.some(link))),
+          get: (envId: EnvironmentId) =>
+            Effect.sync(() => {
+              if (envId === secondTarget.environmentId) {
+                return peerB.wire === "forgotten" ? Option.none() : Option.some(linkB);
+              }
+              return peer.wire === "forgotten" ? Option.none() : Option.some(link);
+            }),
         } as never),
       ),
     ),
@@ -215,7 +279,19 @@ const world = (options?: {
       return / has not heard from you since\.$/u.test(line) ? REMINDED : line;
     });
   const start = TestClock.setTime(START);
-  return { peer, machine, server, launched, watches, heard, start };
+  const launchedSecond = Effect.gen(function* () {
+    yield* (yield* OpenWork.OpenWork).linkedOpened({
+      botThreadId,
+      ...secondWatched,
+      title: "Audit B",
+      machine: "Desktop",
+      kind: "assignment",
+      callerRun: null,
+    });
+    yield* (yield* BotService).addWatch(botThreadId, { ...secondWatched, reason: "launched" });
+    yield* TestClock.adjust("10 seconds");
+  });
+  return { peer, peerB, machine, server, launched, launchedSecond, watches, heard, start };
 };
 
 const ENDED = "Linked worker's turn completed.";
@@ -535,6 +611,54 @@ it.effect(
           expect(w.peer.probes).toBe(beforeSlowProbe + 1);
           expect(w.heard()).toEqual([]);
           yield* TestClock.adjust("2100 millis");
+          expect(w.heard()).toEqual([ENDED]);
+        }),
+      );
+    }).pipe(Effect.provide(w.machine), Effect.scoped);
+  },
+);
+
+it.effect(
+  "retries an offline peer at its cooldown deadline independently while a second offline peer runs a 3 s probe",
+  () => {
+    const w = world({
+      useRouteCache: true,
+      preProbeDelaysMs: [10, 5],
+      secondPeerDelaysMs: [5, 10],
+    });
+    return Effect.gen(function* () {
+      yield* w.start;
+      yield* w.server(
+        Effect.gen(function* () {
+          yield* w.launched;
+          yield* w.launchedSecond;
+          w.peer.wire = "asleep";
+          w.peerB.wire = "asleep";
+          const firstOfflineA = w.peer.probeTimes.length;
+          const firstOfflineB = w.peerB.probeTimes.length;
+          yield* TestClock.adjust("10 minutes");
+          const steadyA = w.peer.probeTimes.slice(firstOfflineA + 1);
+          const steadyB = w.peerB.probeTimes.slice(firstOfflineB + 1);
+          expect(steadyA.length).toBeGreaterThanOrEqual(110);
+          expect(steadyB.length).toBeGreaterThanOrEqual(110);
+          const gapsA = steadyA.slice(1).map((time, index) => time - steadyA[index]!);
+          const gapsB = steadyB.slice(1).map((time, index) => time - steadyB[index]!);
+          expect(Math.max(...gapsA)).toBeLessThanOrEqual(5_050);
+          expect(Math.max(...gapsB)).toBeLessThanOrEqual(5_050);
+          while (w.peerB.probes % 4 !== 3) {
+            yield* TestClock.adjust("5 seconds");
+          }
+          const beforeSlowB = w.peerB.probes;
+          let steppedMs = 0;
+          while (w.peerB.probes === beforeSlowB && steppedMs < 10_000) {
+            yield* TestClock.adjust("100 millis");
+            steppedMs += 100;
+          }
+          expect(w.peerB.probes).toBe(beforeSlowB + 1);
+          expect(w.peerB.probes % 4).toBe(0);
+          w.peer.runs = ["completed"];
+          w.peer.wire = "up";
+          yield* TestClock.adjust("5 seconds");
           expect(w.heard()).toEqual([ENDED]);
         }),
       );

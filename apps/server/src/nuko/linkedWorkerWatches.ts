@@ -921,13 +921,13 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const stallTracker = makeWorkerStallTracker();
       // Watches whose last pass failed: logged once until a pass succeeds, not every 5 s.
       const failing = new Set<string>();
-      const follow = Effect.fn("Nuko.followLinkedWatches")(function* (
-        due: (watch: ThreadWatch) => boolean,
-      ) {
+      const scheduledPeerRetries = new Map<EnvironmentId, number>();
+      const follow: (due: (watch: ThreadWatch) => boolean) => Effect.Effect<void> = Effect.fn(
+        "Nuko.followLinkedWatches",
+      )(function* (due: (watch: ThreadWatch) => boolean) {
         const environmentId = yield* environment.getEnvironmentId;
         const watches = yield* bots.linkedWatches;
         const now = yield* Clock.currentTimeMillis;
-        let earliestRetryAt: number | undefined;
         const liveLinked = [...watches].flatMap(([botThreadId, targets]) =>
           targets.flatMap((target) =>
             target.environmentId !== undefined && "threadId" in target
@@ -935,10 +935,11 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               : [],
           ),
         );
-        setNukoPeerWaiting(
-          "linkedWatches",
-          new Set(liveLinked.map(([, watch]) => watch.environmentId)),
-        );
+        const liveEnvs = new Set(liveLinked.map(([, watch]) => watch.environmentId));
+        setNukoPeerWaiting("linkedWatches", liveEnvs);
+        for (const envId of scheduledPeerRetries.keys()) {
+          if (!liveEnvs.has(envId)) scheduledPeerRetries.delete(envId);
+        }
         cursors.keepOnly(liveLinked);
         const retryKeys = new Set(
           liveLinked.map(([botThreadId, watch]) => watchRetryKey(watch, botThreadId)),
@@ -1061,6 +1062,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       Effect.tap(
                         Effect.fn("Nuko.recordLinkedWorkerRead")(function* (position) {
                           retries.delete(retryKey);
+                          scheduledPeerRetries.delete(watch.environmentId);
                           cursors.setPosition(botThreadId, watch, position);
                           if (watch.unreachableSince !== undefined) {
                             yield* bots.changeLinkedWatch(
@@ -1103,14 +1105,33 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                                 delay,
                                 next: transient ? now : now + delay,
                               });
-                              if (transient) {
+                              if (transient && watch.endedRunId === undefined) {
                                 const retryAt = getNukoPeerRetryAtMs(watch.environmentId);
                                 if (
                                   retryAt !== undefined &&
                                   retryAt >= now &&
-                                  (earliestRetryAt === undefined || retryAt < earliestRetryAt)
+                                  scheduledPeerRetries.get(watch.environmentId) !== retryAt
                                 ) {
-                                  earliestRetryAt = retryAt;
+                                  const peerEnvId = watch.environmentId;
+                                  scheduledPeerRetries.set(peerEnvId, retryAt);
+                                  const failNow = yield* Clock.currentTimeMillis;
+                                  yield* Effect.sleep(
+                                    Duration.millis(Math.max(0, retryAt - failNow)),
+                                  ).pipe(
+                                    Effect.andThen(
+                                      Effect.suspend(() =>
+                                        scheduledPeerRetries.get(peerEnvId) === retryAt
+                                          ? follow(
+                                              (candidate) =>
+                                                candidate.endedRunId === undefined &&
+                                                candidate.environmentId === peerEnvId,
+                                            )
+                                          : Effect.void,
+                                      ),
+                                    ),
+                                    Effect.ignoreCause({ log: true }),
+                                    Effect.forkIn(replyScope),
+                                  );
                                 }
                               }
                               return;
@@ -1188,7 +1209,6 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
             }).pipe(Effect.ignoreCause({ log: true })),
           { concurrency: 4, discard: true },
         );
-        return earliestRetryAt;
       });
       const watchIntervalMs = Duration.toMillis(LINKED_WORKER_WATCH_INTERVAL);
       yield* Effect.sleep(LINKED_WORKER_WATCH_INTERVAL).pipe(
@@ -1197,16 +1217,9 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
             Effect.gen(function* () {
               yield* environment.getEnvironmentId.pipe(Effect.flatMap(launches.refresh));
               const startedAt = yield* Clock.currentTimeMillis;
-              const earliestRetryAt = yield* follow((watch) => watch.endedRunId === undefined);
-              const afterAt = yield* Clock.currentTimeMillis;
-              const elapsed = Math.max(0, afterAt - startedAt);
-              let waitMs = elapsed < watchIntervalMs ? watchIntervalMs - elapsed : 0;
-              if (earliestRetryAt !== undefined) {
-                const retryWaitMs = Math.max(0, earliestRetryAt - afterAt);
-                if (retryWaitMs < waitMs) {
-                  waitMs = retryWaitMs;
-                }
-              }
+              yield* follow((watch) => watch.endedRunId === undefined);
+              const elapsed = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt);
+              const waitMs = elapsed < watchIntervalMs ? watchIntervalMs - elapsed : 0;
               if (waitMs > 0) {
                 yield* Effect.sleep(Duration.millis(waitMs));
               }
