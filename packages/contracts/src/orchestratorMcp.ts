@@ -3,6 +3,7 @@ import { NukoChatOutputFields, NukoMessageSeenFields } from "./nuko/botChat.ts";
 import { nukoWorkerActivityFields } from "./nuko/workerActivity.ts"; // nuko:
 import { nukoWorkerReplyFields, nukoWorkerReplyReadFields } from "./nuko/workerReplies.ts"; // nuko:
 import { NukoBotWorkerToolNames } from "./nuko/botTools.ts"; // nuko:
+import { NukoOwnWork } from "./nuko/jobStatus.ts"; // nuko:
 import { NukoBoxOption } from "./nuko/boxOption.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -235,6 +236,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
   botTools: Schema.optional(NukoBotWorkerToolNames), // nuko: a Bot's child gets only what it hands
+  ownWork: Schema.optional(NukoOwnWork), // nuko:
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
@@ -310,6 +312,8 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
+  filedUnder: Schema.optional(Schema.String), // nuko:
+  orderUnnamed: Schema.optional(Schema.String), // nuko:
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
   childThreadId: Schema.NullOr(ThreadId),
   /** The linked environment and thread a remote task runs as. */
