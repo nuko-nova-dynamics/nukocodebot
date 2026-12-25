@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import { PeerLinkError, type PeerLink } from "@t3tools/contracts/peerLink";
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -59,7 +60,10 @@ const diskTheTestClockWaitsFor = () => {
   });
 };
 
-const world = (options?: { readonly useRouteCache?: boolean }) => {
+const world = (options?: {
+  readonly useRouteCache?: boolean;
+  readonly preProbeDelaysMs?: ReadonlyArray<number>;
+}) => {
   const peer = {
     wire: "up" as "up" | "forgotten" | "asleep" | "deleted",
     runs: ["running"],
@@ -67,8 +71,10 @@ const world = (options?: { readonly useRouteCache?: boolean }) => {
     settled: false,
     reads: [] as Array<{ countsAsUse: boolean }>,
     probes: 0,
+    probeTimes: [] as Array<number>,
   };
   const routeCache = options?.useRouteCache ? makeNukoPeerRouteCache() : undefined;
+  let preProbeIndex = 0;
   const link: PeerLink = {
     environmentId: target.environmentId,
     label: "Laptop",
@@ -123,6 +129,7 @@ const world = (options?: { readonly useRouteCache?: boolean }) => {
     resolve: () =>
       Effect.gen(function* () {
         peer.probes += 1;
+        peer.probeTimes.push(yield* Clock.currentTimeMillis);
         if (peer.wire === "asleep") {
           yield* Effect.sleep("10 seconds");
           return yield* new PeerLinkError({ reason: "unreachable", message: "No answer." });
@@ -141,6 +148,14 @@ const world = (options?: { readonly useRouteCache?: boolean }) => {
       if (peer.wire === "forgotten")
         return yield* failure("invalid_request", "This environment is not linked to remote.");
       if (routeCache !== undefined && peer.wire !== "deleted") {
+        const delays = options?.preProbeDelaysMs;
+        if (delays !== undefined && delays.length > 0) {
+          const delayMs = delays[preProbeIndex % delays.length]!;
+          preProbeIndex += 1;
+          if (delayMs > 0) {
+            yield* Effect.sleep(`${delayMs} millis`);
+          }
+        }
         yield* routeCache
           .resolve(routeLinks, target.environmentId)
           .pipe(Effect.mapError((err) => PeerMcpClient.transportFailure.unreachable(err.message)));
@@ -485,17 +500,24 @@ it.effect(
 );
 
 it.effect(
-  "delivers a waiting worker result within 5 s when a peer returns after 10 minutes offline, even during a 3 s probe",
+  "delivers a waiting worker result within 5 s when a peer returns after 10 minutes offline, even with variable pre-probe latency and a 3 s probe",
   () => {
-    const w = world({ useRouteCache: true });
+    const w = world({ useRouteCache: true, preProbeDelaysMs: [10, 5] });
     return Effect.gen(function* () {
       yield* w.start;
       yield* w.server(
         Effect.gen(function* () {
           yield* w.launched;
           w.peer.wire = "asleep";
+          const firstOfflineProbe = w.peer.probeTimes.length;
           yield* TestClock.adjust("10 minutes");
           expect(w.peer.probes).toBeGreaterThanOrEqual(110);
+          const steadyOfflineTimes = w.peer.probeTimes.slice(firstOfflineProbe + 1);
+          expect(steadyOfflineTimes.length).toBeGreaterThanOrEqual(110);
+          const gapsAfterInitial = steadyOfflineTimes
+            .slice(1)
+            .map((time, index) => time - steadyOfflineTimes[index]!);
+          expect(Math.max(...gapsAfterInitial)).toBeLessThanOrEqual(5_050);
           while (w.peer.probes % 4 !== 3) {
             yield* TestClock.adjust("5 seconds");
           }

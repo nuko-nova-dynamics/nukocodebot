@@ -44,7 +44,11 @@ import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
 import { nukoRetryFailedReplies, nukoTellLinkedUndelivered } from "./undeliveredAnswer.ts";
 import { NukoAskSourceHolder } from "./botChat/askSource.ts";
 import { makeNukoAskSourcePort } from "./askSourcePort.ts";
-import { clearNukoPeerWaiting, setNukoPeerWaiting } from "./peerRouteCache.ts";
+import {
+  clearNukoPeerWaiting,
+  getNukoPeerRetryAtMs,
+  setNukoPeerWaiting,
+} from "./peerRouteCache.ts";
 import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { awaitedWorkActivityAt, OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
@@ -923,6 +927,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         const environmentId = yield* environment.getEnvironmentId;
         const watches = yield* bots.linkedWatches;
         const now = yield* Clock.currentTimeMillis;
+        let earliestRetryAt: number | undefined;
         const liveLinked = [...watches].flatMap(([botThreadId, targets]) =>
           targets.flatMap((target) =>
             target.environmentId !== undefined && "threadId" in target
@@ -1098,6 +1103,16 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                                 delay,
                                 next: transient ? now : now + delay,
                               });
+                              if (transient) {
+                                const retryAt = getNukoPeerRetryAtMs(watch.environmentId);
+                                if (
+                                  retryAt !== undefined &&
+                                  retryAt >= now &&
+                                  (earliestRetryAt === undefined || retryAt < earliestRetryAt)
+                                ) {
+                                  earliestRetryAt = retryAt;
+                                }
+                              }
                               return;
                             }
                             // The Bot has this worker's end already.
@@ -1173,6 +1188,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
             }).pipe(Effect.ignoreCause({ log: true })),
           { concurrency: 4, discard: true },
         );
+        return earliestRetryAt;
       });
       const watchIntervalMs = Duration.toMillis(LINKED_WORKER_WATCH_INTERVAL);
       yield* Effect.sleep(LINKED_WORKER_WATCH_INTERVAL).pipe(
@@ -1181,9 +1197,16 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
             Effect.gen(function* () {
               yield* environment.getEnvironmentId.pipe(Effect.flatMap(launches.refresh));
               const startedAt = yield* Clock.currentTimeMillis;
-              yield* follow((watch) => watch.endedRunId === undefined);
-              const elapsed = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt);
-              const waitMs = elapsed < watchIntervalMs ? watchIntervalMs - elapsed : 0;
+              const earliestRetryAt = yield* follow((watch) => watch.endedRunId === undefined);
+              const afterAt = yield* Clock.currentTimeMillis;
+              const elapsed = Math.max(0, afterAt - startedAt);
+              let waitMs = elapsed < watchIntervalMs ? watchIntervalMs - elapsed : 0;
+              if (earliestRetryAt !== undefined) {
+                const retryWaitMs = Math.max(0, earliestRetryAt - afterAt);
+                if (retryWaitMs < waitMs) {
+                  waitMs = retryWaitMs;
+                }
+              }
               if (waitMs > 0) {
                 yield* Effect.sleep(Duration.millis(waitMs));
               }

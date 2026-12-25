@@ -27,6 +27,10 @@ export const NukoPeerIdleProbe = Context.Reference<boolean>("nuko/peer/IdleProbe
 
 const waitingBySource = new Map<string, ReadonlySet<string>>();
 const peerResetSeq = new Map<string, number>();
+const peerWaitingRetryAt = new Map<string, number>();
+
+export const getNukoPeerRetryAtMs = (environmentId: string): number | undefined =>
+  peerWaitingRetryAt.get(environmentId);
 
 export const noteNukoPeerReset = (environmentId: string): void => {
   peerResetSeq.set(environmentId, (peerResetSeq.get(environmentId) ?? 0) + 1);
@@ -169,6 +173,7 @@ export const makeNukoPeerRouteCache = (): NukoPeerRouteCache => {
     if (down === undefined) return undefined;
     if (down.generation !== generation) {
       unreachable.delete(environmentId);
+      peerWaitingRetryAt.delete(environmentId);
       return undefined;
     }
     if (now < down.failedAt) return undefined;
@@ -189,6 +194,7 @@ export const makeNukoPeerRouteCache = (): NukoPeerRouteCache => {
         if (lastSeenGeneration.delete(environmentId)) noteNukoPeerReset(environmentId);
         invalidate(environmentId);
         unreachable.delete(environmentId);
+        peerWaitingRetryAt.delete(environmentId);
         const resolved = yield* links.resolve(environmentId);
         return { resolved, fromCache: false };
       }
@@ -269,6 +275,7 @@ export const makeNukoPeerRouteCache = (): NukoPeerRouteCache => {
                 if (Exit.isSuccess(exit)) {
                   const finishedAt = yield* Clock.currentTimeMillis;
                   unreachable.delete(environmentId);
+                  peerWaitingRetryAt.delete(environmentId);
                   if (stillCurrent && currentEpoch(environmentId) === startEpoch) {
                     routes.set(environmentId, {
                       resolved: exit.value,
@@ -294,17 +301,20 @@ export const makeNukoPeerRouteCache = (): NukoPeerRouteCache => {
                   const failures =
                     prev !== undefined && prev.generation === generation ? prev.failures + 1 : 1;
                   const probeElapsed = finishedAt - probeStartedAt;
+                  const failedAt =
+                    probeElapsed >= 0 && probeElapsed < NUKO_PEER_WAITING_RETRY_MS
+                      ? probeStartedAt
+                      : finishedAt;
                   unreachable.set(environmentId, {
-                    failedAt:
-                      probeElapsed >= 0 && probeElapsed < NUKO_PEER_WAITING_RETRY_MS
-                        ? probeStartedAt
-                        : finishedAt,
+                    failedAt,
                     failures,
                     generation,
                     error: err,
                   });
+                  peerWaitingRetryAt.set(environmentId, failedAt + NUKO_PEER_WAITING_RETRY_MS);
                 } else {
                   unreachable.delete(environmentId);
+                  peerWaitingRetryAt.delete(environmentId);
                 }
                 yield* Deferred.succeed(flight.deferred, { kind: "done", exit });
               }),
