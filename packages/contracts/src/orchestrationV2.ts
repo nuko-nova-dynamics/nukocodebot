@@ -67,7 +67,7 @@ import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { BotAvatarChoice, NukoLinkedBot, ThreadBotConfig } from "./bots.ts";
-import { NukoApprovalQuestionsUpdate, NukoBotChainUpdate } from "./nuko.ts"; // nuko:
+import { NukoApprovalQuestionsUpdate, NukoBotChainUpdate, NukoSeenApproval } from "./nuko.ts"; // nuko:
 import { NukoOntoBackup } from "./nuko/backupModel.ts"; // nuko:
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
@@ -4076,8 +4076,8 @@ export const OrchestrationV2Command = Schema.Union([
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
-    /** nuko: how long before this send the person wrote it, by their device's own clock. */
-    nukoWrittenMsAgo: Schema.optional(NonNegativeInt),
+    /** nuko: the one approval question the app showed in this chat when the person sent it. */
+    nukoSeenApproval: Schema.optional(NukoSeenApproval),
     /** nuko: compare-and-swap precondition; rejects when the thread's latest message does not match. */
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString),
     /** nuko: ownership guard checked under the dispatch lock for Bot-owned thread reminders. */

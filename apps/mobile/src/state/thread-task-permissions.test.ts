@@ -423,6 +423,23 @@ describe("mobile task permissions", () => {
     expect(state.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ freshContext: true }));
   });
 
+  it("queues a message with the approval question that was on screen", async () => {
+    state.grantedEnvironments.add("secondary");
+    const seen = {
+      threadId: "worker",
+      requestId: "release",
+      askedAt: "2026-12-24T10:00:00.000Z",
+    };
+    state.thread = {
+      ...state.thread,
+      botConfig: { approvalQuestions: [{ ...seen, question: "Release it?" }] },
+    } as never;
+    await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
+    expect(state.enqueue).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nukoSeenApproval: seen }),
+    );
+  });
+
   it("starts a side chat for /side instead of sending to the thread", async () => {
     state.grantedEnvironments.add("secondary");
     state.serverConfig = {

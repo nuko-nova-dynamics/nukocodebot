@@ -657,6 +657,31 @@ export const NukoApprovalQuestion = Schema.Struct({
 });
 export type NukoApprovalQuestion = typeof NukoApprovalQuestion.Type;
 
+export const NukoSeenApproval = Schema.Struct({
+  environmentId: Schema.optional(EnvironmentId),
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+  askedAt: IsoDateTime,
+});
+export type NukoSeenApproval = typeof NukoSeenApproval.Type;
+
+export const nukoSeenApproval = (
+  chat:
+    | {
+        readonly botConfig?:
+          | { readonly approvalQuestions?: ReadonlyArray<NukoApprovalQuestion> | undefined }
+          | null
+          | undefined;
+      }
+    | null
+    | undefined,
+): NukoSeenApproval | undefined => {
+  const [asked, ...more] = chat?.botConfig?.approvalQuestions ?? [];
+  if (asked === undefined || more.length > 0) return undefined;
+  const { question: _question, ...seen } = asked;
+  return seen;
+};
+
 /** Optional on a Bot's config, so an upstream Bot has none and reads the same. */
 export const NukoBotApprovalFields = {
   approvalQuestions: Schema.optional(

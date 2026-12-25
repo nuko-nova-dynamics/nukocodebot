@@ -36,6 +36,7 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
+  nukoSeenApproval, // nuko:
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type EnvironmentId,
   type ModelSelection,
@@ -928,6 +929,7 @@ export function useThreadComposerState(input: {
       !keptFullHistory &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
     const messageId = MessageId.make(metadata.messageId);
+    const seenApproval = nukoSeenApproval(selectedThreadShell); // nuko:
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
     const queuedMessage: QueuedThreadMessage = {
@@ -947,6 +949,7 @@ export function useThreadComposerState(input: {
           ? {}
           : { dispatchMode: followUpDispatchMode }),
       ...(freshContext ? { freshContext: true } : {}),
+      ...(seenApproval === undefined ? {} : { nukoSeenApproval: seenApproval }), // nuko:
       createdAt: metadata.createdAt,
     };
     const enqueuePromise = enqueueThreadOutboxMessage(queuedMessage);

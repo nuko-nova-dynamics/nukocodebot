@@ -1,11 +1,12 @@
 import {
   CommandId,
-  type NukoApprovalQuestion,
+  type EnvironmentId,
+  type NukoSeenApproval,
+  nukoSeenApproval,
   nukoIsBot,
   type OrchestrationV2Command,
   type ThreadId,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -20,7 +21,6 @@ import { nukoLeaveNotice } from "./undeliveredAnswer.ts";
 
 type Message = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
 
-const SHORTEST_TIME_TO_READ_AND_TYPE_MS = 2_000;
 const DELIVERY_WATCH = "15 minutes";
 
 const typedDecision = (text: string): NukoTypedDecision | undefined => {
@@ -37,16 +37,22 @@ const isOnlyTheOwnersWords = (message: Message) =>
 
 const theOneOpenQuestion = Effect.fn("Nuko.theOneOpenQuestion")(function* (
   botId: ThreadId,
-  writtenAt: number,
+  seen: NukoSeenApproval,
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const sql = yield* SqlClient.SqlClient;
   const bot = yield* threads.getThreadShell(botId);
   if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return undefined;
-  const { approvalQuestions = [], openWork = [] } = bot.botConfig;
-  const [asked] = approvalQuestions;
-  if (asked === undefined || approvalQuestions.length > 1) return undefined;
-  if (writtenAt < Date.parse(asked.askedAt) + SHORTEST_TIME_TO_READ_AND_TYPE_MS) return undefined;
+  const { openWork = [] } = bot.botConfig;
+  const asked = nukoSeenApproval(bot);
+  if (
+    asked === undefined ||
+    asked.environmentId !== seen.environmentId ||
+    asked.threadId !== seen.threadId ||
+    asked.requestId !== seen.requestId ||
+    asked.askedAt !== seen.askedAt
+  )
+    return undefined;
   if (openWork.some((work) => work.state === "needsInput" && work.threadId !== asked.threadId))
     return undefined;
   const somethingElseIsOpen = yield* sql`
@@ -76,7 +82,7 @@ const theOneOpenQuestion = Effect.fn("Nuko.theOneOpenQuestion")(function* (
 
 const tellItChangedNothing = Effect.fn("Nuko.tellTypedAnswerChangedNothing")(function* (
   message: Message,
-  { threadId, environmentId }: NukoApprovalQuestion,
+  { threadId, environmentId }: NukoSeenApproval,
   why: "not-taken" | "ended-before",
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -90,7 +96,7 @@ const tellItChangedNothing = Effect.fn("Nuko.tellTypedAnswerChangedNothing")(fun
         ]
       : [
           `Your ${typed} may not have reached the worker`,
-          `it may not have reached that worker. If the approval still waits, ${owner.they} can answer it again.`,
+          `it may not have reached that worker. If the approval still waits, ${owner.they} can answer it with its Yes and No buttons.`,
         ];
   const where = environmentId === undefined ? "" : `, environmentId ${environmentId}`;
   yield* nukoLeaveNotice(
@@ -104,7 +110,7 @@ const tellItChangedNothing = Effect.fn("Nuko.tellTypedAnswerChangedNothing")(fun
 
 const answerHere = Effect.fn("Nuko.typedAnswerHere")(function* <A, E, R>(
   message: Message,
-  asked: NukoApprovalQuestion,
+  asked: NukoSeenApproval,
   decision: NukoTypedDecision,
   press: (command: OrchestrationV2Command) => Effect.Effect<A, E, R>,
 ) {
@@ -142,8 +148,8 @@ const answerHere = Effect.fn("Nuko.typedAnswerHere")(function* <A, E, R>(
 
 const answerThere = Effect.fn("Nuko.typedAnswerThere")(function* (
   message: Message,
-  asked: NukoApprovalQuestion,
-  environmentId: NonNullable<NukoApprovalQuestion["environmentId"]>,
+  asked: NukoSeenApproval,
+  environmentId: EnvironmentId,
   decision: NukoTypedDecision,
 ) {
   const answerApproval = (yield* NukoAskSourceHolder).port?.answerApproval;
@@ -180,20 +186,19 @@ export const nukoWithTypedApproval = <A, E, R>(
   send: (command: OrchestrationV2Command) => Effect.Effect<A, E, R>,
 ) => {
   if (command.type !== "message.dispatch") return send(command);
-  const { nukoWrittenMsAgo, ...message } = command;
+  const { nukoSeenApproval: seen, ...message } = command;
   const decision = typedDecision(message.text);
   if (
     decision === undefined ||
-    nukoWrittenMsAgo === undefined ||
+    seen === undefined ||
     !isOnlyTheOwnersWords({ ...message, createdBy: "user" })
   )
     return send(message);
   return Effect.gen(function* () {
     const threads = yield* ThreadManagement.ThreadManagementService;
-    const writtenAt = (yield* Clock.currentTimeMillis) - nukoWrittenMsAgo;
     const asked = (yield* threads.hasReceipt(message.commandId))
       ? undefined
-      : yield* theOneOpenQuestion(message.threadId, writtenAt);
+      : yield* theOneOpenQuestion(message.threadId, seen);
     if (asked === undefined) return;
     if (asked.environmentId === undefined) return yield* answerHere(message, asked, decision, send);
     yield* answerThere(message, asked, asked.environmentId, decision).pipe(

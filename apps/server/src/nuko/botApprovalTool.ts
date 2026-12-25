@@ -1688,7 +1688,7 @@ export const pruneLinkedApprovalQuestions = (
   botId: ThreadId,
   environmentId: EnvironmentId,
   threadId: ThreadId,
-  observed: ReadonlyArray<NukoApprovalQuestion>,
+  observed: ReadonlyArray<Pick<NukoApprovalQuestion, "requestId" | "askedAt">>,
   pending: ReadonlySet<RuntimeRequestId>,
 ) =>
   changeQuestions(botId, (open) =>
@@ -1712,6 +1712,8 @@ const passOnOwnersAnswer = Effect.fn("Nuko.passOnOwnersApprovalAnswer")(function
   const button = yield* nukoApprovalButton(threadId, requestId, decision).pipe(
     Effect.mapError(unreadable),
   );
+  if (button === "not-alone")
+    return yield* failure("This worker waits for something else too, so only the button counts.");
   if (button === "ended") return yield* failure("This approval is no longer pending.");
   if (button === "hidden") return yield* failure(`This approval does not offer ${decision}.`);
   const threads = yield* ThreadManagementService.ThreadManagementService;

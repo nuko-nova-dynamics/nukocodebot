@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   MessageId,
   MilestoneId,
+  nukoSeenApproval,
   type OrchestrationV2ServerCommand,
   ProjectId,
   ProviderInstanceId,
@@ -107,11 +108,9 @@ const workerWaits: ReadonlyArray<Steps> = [
   Story.emit(Provider.approvalRequest(worker, { id: release })),
   updates("the worker is the Bot's", worker, { groupedUnderThreadId: bot }),
 ];
-const minuteLater = Story.advance("1 minute");
 const ownerWasAsked: ReadonlyArray<Steps> = [
   ...workerWaits,
   asks("the Bot asks the owner", { threadId: worker, requestId: release }),
-  minuteLater,
 ];
 
 const types = (text: string, message: Partial<OwnerMessage> = {}, answerThere?: AnswerThere) =>
@@ -120,6 +119,8 @@ const types = (text: string, message: Partial<OwnerMessage> = {}, answerThere?: 
     Effect.gen(function* () {
       const threads = yield* ThreadManagement.ThreadManagementService;
       const id = message.commandId ?? `typed:${text}`;
+      const { botConfig } = (yield* threads.getThreadShell(bot))!;
+      const shown = nukoSeenApproval({ botConfig });
       yield* nukoWithTypedApproval(
         {
           type: "message.dispatch",
@@ -132,7 +133,7 @@ const types = (text: string, message: Partial<OwnerMessage> = {}, answerThere?: 
           creationSource: "web",
           deliveryIntent: "auto",
           dispatchMode: { type: "start_immediately" },
-          nukoWrittenMsAgo: 0,
+          ...(shown === undefined ? {} : { nukoSeenApproval: shown }),
           ...message,
         },
         (command) => threads.dispatch(command),
@@ -223,9 +224,19 @@ describe("the owner types the answer to the one open approval", () => {
   );
 
   it.effect.each<{ readonly why: string; readonly message: Partial<OwnerMessage> }>([
-    { why: "written before the question", message: { nukoWrittenMsAgo: 60_001 } },
-    { why: "written faster than one can read", message: { nukoWrittenMsAgo: 59_000 } },
-    { why: "with no written time", message: { nukoWrittenMsAgo: undefined } },
+    { why: "sent before any question was shown", message: { nukoSeenApproval: undefined } },
+    {
+      why: "sent while an earlier question was shown",
+      message: {
+        nukoSeenApproval: { threadId: worker, requestId: deploy, askedAt: "2026-12-24T10:00:00Z" },
+      },
+    },
+    {
+      why: "sent before the Bot asked again in other words",
+      message: {
+        nukoSeenApproval: { threadId: worker, requestId: release, askedAt: "2026-12-24T10:00:00Z" },
+      },
+    },
     { why: "from a Bot", message: { senderThreadId: otherBot, createdBy: "agent" } },
     {
       why: "from a Bot on a linked machine",
@@ -258,7 +269,6 @@ describe("the owner types the answer to the one open approval", () => {
         { threadId: worker, requestId: release },
         { threadId: worker, requestId: deploy },
       ),
-      minuteLater,
       types("Yes"),
       stillWaits(),
       stillWaits(worker, deploy),
@@ -297,7 +307,7 @@ describe("the owner types the answer to the one open approval", () => {
   );
 
   it.effect("does not count when the Bot asked nothing", () =>
-    story("typed-nothing-asked")(...workerWaits, minuteLater, types("Yes"), stillWaits()),
+    story("typed-nothing-asked")(...workerWaits, types("Yes"), stillWaits()),
   );
 
   it.effect("sent again after its connection dropped, it does not answer the next question", () =>
@@ -308,7 +318,6 @@ describe("the owner types the answer to the one open approval", () => {
       Story.succeed(Provider.respondToRuntimeRequest),
       Story.emit(Provider.approvalRequest(worker, { id: deploy })),
       asks("the Bot asks about the next one", { threadId: worker, requestId: deploy }),
-      minuteLater,
       types("Yes"),
       stillWaits(worker, deploy),
       botReads("Yes"),
@@ -325,7 +334,6 @@ describe("the owner types the answer to the one open approval", () => {
       botReads("Yes"),
       Story.emit(Provider.approvalRequest(worker, { id: deploy })),
       asks("the Bot asks again", { threadId: worker, requestId: deploy }),
-      minuteLater,
       types("Yes", { commandId: CommandId.make("second") }),
       workerReceives("accept", deploy),
       Story.when(Thread.respond(worker, deploy, { decision: "decline" })),
@@ -453,7 +461,6 @@ describe("the worker is on a linked machine", () => {
       requestId: release,
       environmentId: mac,
     }),
-    minuteLater,
   ];
 
   it.effect("passes the owner's answer on, and closes the question", () => {
@@ -503,15 +510,12 @@ describe("the worker is on a linked machine", () => {
       return story("typed-linked-once")(
         ...askedAboutLinked,
         asks("the Bot asks about two", linked(release), linked(deploy)),
-        minuteLater,
         types("Yes", { commandId: CommandId.make("while-two-are-open") }, passes),
         wentOver(),
         asks("one is left", linked(release)),
-        minuteLater,
         types("Yes", {}, passes),
         wentOver(release),
         asks("the Bot asks about the next one", linked(deploy)),
-        minuteLater,
         types("Yes", {}, passes),
         wentOver(release),
         openQuestions(1),

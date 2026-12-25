@@ -33,6 +33,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   nukoIsBot,
+  nukoSeenApproval, // nuko:
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
   type ScopedThreadRef,
@@ -647,6 +648,10 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
+    // nuko: before anything waits, so a question that comes up meanwhile is not taken as seen
+    const seenApproval = nukoSeenApproval(
+      readThreadShell(scopeThreadRef(environmentId, activeThread.id)),
+    );
     const heldForImages = directAnnotation ? null : holdComposerSend(composerDraftTarget);
     if (heldForImages) {
       if ((await heldForImages).status === "cancelled") return;
@@ -1746,6 +1751,7 @@ export function useComposerSend(input: ComposerSendInput) {
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
+          ...(seenApproval === undefined ? {} : { nukoSeenApproval: seenApproval }), // nuko:
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
           waitForSession: true,

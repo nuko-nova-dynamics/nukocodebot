@@ -14,6 +14,7 @@ import {
   MessageId,
   type ModelSelection,
   type NodeId,
+  type NukoSeenApproval, // nuko:
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type OrchestrationV2GetThreadProjectionInput,
@@ -38,7 +39,6 @@ import {
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Clock from "effect/Clock"; // nuko:
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
@@ -234,6 +234,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly bootstrap?: StartThreadBootstrap;
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
+  readonly nukoSeenApproval?: NukoSeenApproval; // nuko:
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
@@ -429,24 +430,12 @@ const resendAfterSocketLoss = Effect.fn("EnvironmentCommands.resendAfterSocketLo
 });
 export { resendAfterSocketLoss };
 
-// nuko: an unreadable time says nothing about when it was written.
-const nukoWrittenMsAgo = (createdAt: string, now: number) => {
-  const writtenAt = Date.parse(createdAt);
-  return Number.isNaN(writtenAt) ? {} : { nukoWrittenMsAgo: Math.max(0, now - writtenAt) };
-};
-
 const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(function* (
   command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
   resend: boolean,
-  createdAt?: string, // nuko:
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  // nuko: measured again for each try, so a send that waited does not look newly written.
-  const writtenMsAgo = Effect.map(Clock.currentTimeMillis, (now) =>
-    createdAt === undefined ? {} : nukoWrittenMsAgo(createdAt, now),
-  );
-  const attempt = writtenMsAgo.pipe(
-    Effect.flatMap((written) => dispatch({ ...command, ...written })), // nuko:
+  const attempt = dispatch(command).pipe(
     Effect.timeoutOrElse({
       duration: MESSAGE_DISPATCH_TIMEOUT,
       orElse: () =>
@@ -1022,10 +1011,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
         ...(input.freshContext ? { freshContext: true } : {}),
+        ...(input.nukoSeenApproval ? { nukoSeenApproval: input.nukoSeenApproval } : {}), // nuko:
         dispatchMode: { type: "start_immediately" },
       },
       resend,
-      input.createdAt, // nuko:
     );
   }
 
@@ -1053,11 +1042,11 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
       ...(input.freshContext ? { freshContext: true } : {}),
+      ...(input.nukoSeenApproval ? { nukoSeenApproval: input.nukoSeenApproval } : {}), // nuko:
       ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
       dispatchMode,
     },
     resend,
-    input.createdAt, // nuko:
   );
 });
 

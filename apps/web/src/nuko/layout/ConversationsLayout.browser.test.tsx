@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   NUKO_BOT_CHAT_WS_METHODS,
   type ResolvedKeybindingsConfig,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -378,9 +379,23 @@ describe("Bots-first layout", () => {
     await expect.element(page.getByRole("region", { name: "Workers" })).toBeVisible();
   });
 
-  it("opens Bots on the chief's chat, ready to write in", async () => {
+  it("opens Bots on the chief's chat, and says which approval question a message was sent under", async () => {
     using _style = useStylesheet();
-    using _env = installFakeEnvironment([botThread()], { acceptCommands: true });
+    const seen = {
+      threadId: ThreadId.make("worker-layout"),
+      requestId: RuntimeRequestId.make("release"),
+      askedAt: "2026-12-24T10:00:00.000Z",
+    };
+    const bot = botThread();
+    using _env = installFakeEnvironment(
+      [
+        {
+          ...bot,
+          botConfig: { ...BOT, approvalQuestions: [{ ...seen, question: "Release it?" }] },
+        },
+      ],
+      { acceptCommands: true },
+    );
     using _layout = useLayout("conversations");
     await page.viewport(1280, 760);
     const { router, screen } = await openApp("/bots");
@@ -392,7 +407,7 @@ describe("Bots-first layout", () => {
     await vi.waitFor(() =>
       expect(
         dispatchedCommands().find((command) => command.type === "message.dispatch"),
-      ).toMatchObject({ threadId: "bot-layout" }),
+      ).toMatchObject({ threadId: "bot-layout", nukoSeenApproval: seen }),
     );
     await vi.waitFor(() =>
       expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/bot-layout`),

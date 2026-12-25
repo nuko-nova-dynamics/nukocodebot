@@ -12,6 +12,7 @@ import {
   ProviderDriverKind,
   ProviderSessionId,
   RunId,
+  RuntimeRequestId, // nuko:
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -158,35 +159,34 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
 });
 
 describe("V2 environment commands", () => {
-  // nuko: the server compares it with when the owner was asked something.
-  it.effect("says how long ago a message was written, also when it waited to be sent", () =>
-    Effect.gen(function* () {
-      const commands: OrchestrationV2Command[] = [];
-      const supervisor = yield* makeSupervisor({ commands, projects: [] });
-      yield* TestClock.setTime(Date.parse("2026-12-24T10:05:00.000Z"));
-      const send = (createdAt?: string) =>
-        startThreadTurn({
-          commandId: CommandId.make(`written:${createdAt}`),
+  // nuko: the server takes a typed Yes only for the question the app was showing.
+  it.effect.each(["start", "auto", "queue"] as const)(
+    "says which approval question was on screen when a message was sent (%s)",
+    (dispatchMode) =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const supervisor = yield* makeSupervisor({ commands, projects: [] });
+        const nukoSeenApproval = {
+          threadId: ThreadId.make("worker"),
+          requestId: RuntimeRequestId.make("release"),
+          askedAt: "2026-12-24T10:00:00.000Z",
+        };
+        yield* startThreadTurn({
+          commandId: CommandId.make("typed-yes"),
           threadId: v2ThreadId,
           message: {
-            messageId: MessageId.make(`written:${createdAt}`),
+            messageId: MessageId.make("typed-yes"),
             role: "user",
             text: "Yes",
             attachments: [],
           },
           runtimeMode: "full-access",
           interactionMode: "default",
-          ...(createdAt === undefined ? {} : { createdAt }),
-        });
-      yield* Effect.all([send("2026-12-24T10:00:00.000Z"), send()]).pipe(
-        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-      );
-      expect(
-        commands.map((command) =>
-          command.type === "message.dispatch" ? command.nukoWrittenMsAgo : command.type,
-        ),
-      ).toEqual([300_000, undefined]);
-    }).pipe(Effect.provide(layerTestRandom)),
+          dispatchMode,
+          nukoSeenApproval,
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+        expect(commands).toMatchObject([{ type: "message.dispatch", nukoSeenApproval }]);
+      }).pipe(Effect.provide(layerTestRandom)),
   );
 
   it.effect("distinguishes sending a selected queued message from resuming queue order", () =>

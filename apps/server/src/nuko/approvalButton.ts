@@ -18,6 +18,8 @@ export const nukoApprovalButton = Effect.fn("Nuko.approvalButton")(function* (
   );
   const request = runtimeRequests.find(({ id }) => id === requestId);
   if (request === undefined || request.status !== "pending") return "ended";
+  if (runtimeRequests.some(({ id, status }) => id !== requestId && status === "pending"))
+    return "not-alone";
   const item = turnItems.findLast(
     (candidate) => candidate.type === "approval_request" && candidate.requestId === requestId,
   );

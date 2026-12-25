@@ -708,14 +708,9 @@ it.effect("on a linked machine the owner's own answer is given where the Bot's i
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true);
-    world.pending(
-      workerId,
-      [
-        command("req-secret", "cat ~/.aws/credentials"),
-        command("req-always", "vp test run", { options: ["acceptAlways", "decline"] }),
-      ],
-      botId,
-    );
+    const secret = command("req-secret", "cat ~/.aws/credentials");
+    const always = command("req-always", "vp test run", { options: ["acceptAlways", "decline"] });
+    world.pending(workerId, [secret, always], botId);
     const answer = (
       requestId: string,
       owner?: { readonly requestId: string; readonly decision: "accept" | "decline" },
@@ -741,9 +736,14 @@ it.effect("on a linked machine the owner's own answer is given where the Bot's i
     expect(
       yield* answer("req-secret", { requestId: "req-secret", decision: "decline" }),
     ).toMatchObject(denied);
+    expect(yield* answer("req-secret", yesTo("req-secret"))).toMatchObject({
+      failure: { message: "This worker waits for something else too, so only the button counts." },
+    });
+    world.pending(workerId, [always], botId);
     expect(yield* answer("req-always", yesTo("req-always"))).toMatchObject({
       failure: { message: "This approval does not offer accept." },
     });
+    world.pending(workerId, [secret], botId);
     expect(world.dispatched).toEqual([]);
     expect(yield* answer("req-secret", yesTo("req-secret"))).toMatchObject({
       success: { answered: true },
