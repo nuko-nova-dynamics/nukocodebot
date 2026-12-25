@@ -62,18 +62,22 @@ export const nukoAsksToWait = (text: string): boolean => {
   );
 };
 
-const MERGES = "merge|ship|release|publish|deploy|install";
-const LEADS_IN =
-  "dude|please|yes|yeah|yep|ok|okay|just|now|then|so|and|go|ahead|you|can|let's|lets";
-const LIFT = new RegExp(
-  String.raw`^(?:(?:${LEADS_IN})[\s,]+)*(?:${MERGES})(?:(?:[\s,]+and)?[\s,]+(?:${MERGES}))*\s+(.+)$`,
+const MERGES = "(?:merge|ship|release|publish|deploy|install)";
+const MERGES_AND = String.raw`${MERGES}(?:(?:[\s,]+and)?[\s,]+${MERGES})*`;
+const LEADS_IN = String.raw`(?:(?:dude|please|yes|yeah|yep|ok|okay|just|now|then|so|and|go|ahead|you|can|let's|lets)[\s,]+)*`;
+const TIME = /(?:[\s,]+(?:tonight|today|now|please|already))+$/iu;
+const THINGS = "fix(?:es)?|prs?|pull|requests?|changes?|updates?";
+const LIFT = new RegExp(String.raw`^${LEADS_IN}${MERGES_AND}\s+(.+)$`, "iu");
+const LIFTS_ALL = new RegExp(
+  String.raw`^(?:all|everything)(?:\s+the)?(?:\s+(?:fixes|prs|pull\s+requests|changes|updates))?(?:[\s,]+and[\s,]+${MERGES_AND}(?:\s+(?:them|it))?)?$`,
   "iu",
 );
 const NO_SUBJECT = new RegExp(
-  String.raw`^(?:${LEADS_IN}|${MERGES}|a|an|the|all|everything|of|for|on|in|with|to|tonight|today|already|fix|fixes|prs?|pull|requests?|changes?|updates?)$`,
+  `^(?:a|an|and|the|all|everything|of|for|on|in|with|to|${THINGS})$`,
   "iu",
 );
 const WAIT_WORD = /^(?:hold|off|wait|stop|cancel|not|yet|do|don't|dont)$/iu;
+const VERB = new RegExp(`^${MERGES}$`, "iu");
 const EVERYTHING = /\b(?:all|everything)\b/iu;
 const ONLY_NUMBERS = /^#\d+(?: #\d+)*$/u;
 
@@ -92,15 +96,18 @@ export const nukoLiftsWaitsAbout = (text: string): ((wait: string) => boolean) |
     return undefined;
   const sentences = own.split(SENTENCES).filter((sentence) => sentence.trim() !== "");
   const lifted = sentences.flatMap((sentence) => {
-    const what = LIFT.exec(sentence.trim())?.[1];
+    const what = LIFT.exec(sentence.trim())?.[1]?.replace(TIME, "");
     if (what === undefined) return [];
+    if (LIFTS_ALL.test(what)) return [""];
     const subject = wordsOf(what).join(" ");
-    return EVERYTHING.test(what) || ONLY_NUMBERS.test(subject) ? [subject] : [];
+    return (EVERYTHING.test(what) && subject !== "") || ONLY_NUMBERS.test(subject) ? [subject] : [];
   });
   if (own.includes("?") || lifted.length === 0 || lifted.length < sentences.length)
     return undefined;
   return (wait) => {
-    const about = wordsOf(ownWordsOf(wait)).filter((word) => !WAIT_WORD.test(word));
+    const about = wordsOf(ownWordsOf(wait)).filter(
+      (word) => !WAIT_WORD.test(word) && !VERB.test(word),
+    );
     return lifted.includes("") || (about.length > 0 && lifted.includes(about.join(" ")));
   };
 };
