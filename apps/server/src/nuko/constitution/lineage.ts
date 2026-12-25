@@ -2,7 +2,8 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeZlib from "node:zlib";
 
-import { type EnvironmentId, NUKO_LEGACY_OWNER_VALUE, type ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_LEGACY_OWNER_VALUE } from "@t3tools/contracts/nuko/ownerValue";
 
 import { ownerRegExp, ownerWords, renderOwnerText } from "../owner.ts";
 

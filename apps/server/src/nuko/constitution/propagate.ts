@@ -1,15 +1,10 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses randomUUID for forwarded launch dedupe IDs.
 import * as NodeCrypto from "node:crypto";
 
-import {
-  type EnvironmentId,
-  type NukoBotCandidate,
-  nukoIsBot,
-  type OrchestrationV2ConversationMessage,
-  OrchestratorMcpFailure,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type NukoBotCandidate, nukoIsBot } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -39,7 +34,7 @@ import {
   verifyPeerTaskGrantHeader,
 } from "./lineage.ts";
 import { nukoTakesBack } from "../takesBack.ts";
-import { type HandedJob, ownerWordsHandedOver } from "./handedOrder.ts";
+import { type HandedJob, mayHoldAnOrder, ownerWordsHandedOver } from "./handedOrder.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 
 type LaunchCaller =
@@ -208,7 +203,7 @@ export const nukoHandedOverGrant = Effect.fn("NukoConstitution.handedOverGrant")
       Option.getOrUndefined(
         yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
       );
-    if (threads === undefined || job === undefined) return undefined;
+    if (threads === undefined || job === undefined || !mayHoldAnOrder(job)) return undefined;
     const run =
       options?.callerRun !== undefined
         ? options.callerRun

@@ -1,14 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
-import {
-  AuthOrchestrationOperateScope,
-  resolveEnvironmentMachineKind,
-  type EnvironmentId,
-  type EnvironmentMachineKind,
-  type ModelSelection,
-  type ProjectId,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
+import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useServerConfigs } from "../../state/entities";

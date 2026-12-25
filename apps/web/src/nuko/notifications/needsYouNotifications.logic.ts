@@ -1,8 +1,8 @@
+import type { NukoQuestionsWaiting } from "@t3tools/contracts/nuko/botChat";
 import {
   type NukoBotNotifications,
   nukoNotifyDecision,
-  type NukoQuestionsWaiting,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/notifications";
 
 interface ApprovalRow {
   readonly key: string;

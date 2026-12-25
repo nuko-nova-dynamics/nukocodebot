@@ -14,9 +14,10 @@ import {
 } from "@t3tools/client-runtime/nuko/home-brief";
 import { nukoHeldOffer, nukoNextWaiting } from "@t3tools/client-runtime/nuko/next-bot";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { NukoBotQuestion, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { NukoBotQuestion } from "@t3tools/contracts/nuko/botChat";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { useState } from "react";
 

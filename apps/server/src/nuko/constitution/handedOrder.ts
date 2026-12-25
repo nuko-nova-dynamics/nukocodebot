@@ -1,4 +1,5 @@
-import type { MessageId, OrchestrationV2ConversationMessage, ThreadId } from "@t3tools/contracts";
+import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -57,6 +58,9 @@ const quotesIn = (text: string): ReadonlyArray<Quote> =>
     )
     .filter(({ words }) => isLongEnough(words));
 
+export const mayHoldAnOrder = ({ text, includeOwnerMessage }: HandedJob) =>
+  includeOwnerMessage === true || quotesIn(text).length > 0;
+
 export interface OwnerText {
   readonly id: MessageId;
   readonly text: string;
@@ -99,7 +103,7 @@ export const ownerWordsHandedOver = Effect.fn("NukoConstitution.ownerWordsHanded
   enteredAt: number,
   { text, includeOwnerMessage }: HandedJob,
 ) {
-  if (turn.byOwner) return [];
+  if (turn.byOwner || !mayHoldAnOrder({ text, includeOwnerMessage })) return [];
   const store = activeConstitutionStore();
   const quotedWords = Effect.fnUntraced(function* () {
     if (quotesIn(text).length === 0) return [];

@@ -3,19 +3,15 @@ import { workerLaunchClaims, ensureOpenWorkTable } from "./openWork/openWorkStor
 import * as SqlClient from "effect/sql/SqlClient";
 import { LINKED_RETRY_LIMIT_MS, nextReadRetry } from "./linkedWorkerRetry.ts";
 import * as Clock from "effect/Clock";
+import { CommandId, MessageId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBoxLaunchPending, nukoUnexpectedBoxLaunch } from "@t3tools/contracts/nuko/boxes";
 import {
-  CommandId,
-  MessageId,
-  EnvironmentId,
-  nukoIsBoxLaunchPending,
-  nukoUnexpectedBoxLaunch,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
-  type ProviderInstanceId,
-  ThreadId,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Tool from "effect/ai/Tool";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

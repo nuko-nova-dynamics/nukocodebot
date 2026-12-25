@@ -1,18 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProviderInstanceId,
-  ROUTINE_AWAY_THRESHOLD_MS,
-  RunId,
-  type ScheduledTaskId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, type ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { ROUTINE_AWAY_THRESHOLD_MS } from "@t3tools/contracts/nuko/routines";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";

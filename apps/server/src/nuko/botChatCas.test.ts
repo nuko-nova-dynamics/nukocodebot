@@ -2,15 +2,14 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
-  type NukoBotGroupMeta,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
-  nukoBotGroupMemberKey,
-  withMessageSenderNote,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { type NukoBotGroupMeta, nukoBotGroupMemberKey } from "@t3tools/contracts/nuko/botGroupChat";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

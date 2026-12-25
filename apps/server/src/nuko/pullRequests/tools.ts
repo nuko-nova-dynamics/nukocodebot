@@ -1,14 +1,12 @@
-import {
-  EnvironmentId,
-  nukoIsBot,
-  OrchestratorMcpFailure,
-  PullRequestMergeMethod,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";

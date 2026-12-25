@@ -1,17 +1,14 @@
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
 import {
   nukoCardCameWithMessage,
-  nukoIsBot,
-  type NukoBotCandidate,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
-import {
   nukoBotMessageKind,
   nukoBotMessageListOnly,
   nukoBotMessageUrgent,
   type NukoNotifyBotConfig,
   type NukoNotifyKind,
   nukoNotifyDecision,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/notifications";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 
 export interface NotifyThread extends NukoBotCandidate<
   NukoNotifyBotConfig & { readonly standbyOf?: unknown }

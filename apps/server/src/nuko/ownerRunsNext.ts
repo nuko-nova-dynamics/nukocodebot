@@ -1,9 +1,9 @@
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  nukoIsBot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   RUN_STOPPED_BY_USER_REASON,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   latestExecutedRun,
   latestRootProviderFailure,

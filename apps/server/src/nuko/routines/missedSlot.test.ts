@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import type { ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
+import type { ScheduledTaskUpsertSchedule } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

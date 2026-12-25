@@ -1,8 +1,5 @@
-import {
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  type ScheduledTaskId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -1,4 +1,7 @@
-import { settingsSecretLiteral, type SettingsSecretValue } from "@t3tools/contracts";
+import {
+  settingsSecretLiteral,
+  type SettingsSecretValue,
+} from "@t3tools/contracts/settingsSecretValue";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";

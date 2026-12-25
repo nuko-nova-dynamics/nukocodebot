@@ -1,4 +1,5 @@
-import { DEFAULT_NUKO_OWNER, type NukoOwner, setNukoBotTurnOwnerName } from "@t3tools/contracts";
+import { setNukoBotTurnOwnerName } from "@t3tools/contracts/nuko/botTurnNote";
+import { DEFAULT_NUKO_OWNER, type NukoOwner } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";

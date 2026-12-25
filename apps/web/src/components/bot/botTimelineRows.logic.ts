@@ -1,15 +1,15 @@
+import { type EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
 import {
   type BotSystemActivityKind,
   botSystemMessageKind,
-  type EnvironmentId,
   isBotChatMessage,
+  isBotTextWithoutContent,
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
   isRestartContinuationTurnItemId,
-  MessageId,
-  type OrchestrationV2ProjectedTurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { turnItemIsWithdrawnReply } from "@t3tools/client-runtime/state/turn-item-presentation";
@@ -995,7 +995,8 @@ function botRow(
       if (!showsInChat) {
         // Never label an in-flight or intermediate reply to a human prompt as background activity,
         // while still surfacing background replies emitted before a human steer joined the run.
-        if (!developerView || isHumanTurnReply || message.text.trim() === "") return null;
+        const isLiveReply = isHumanTurnReply && !isBotTextWithoutContent(message.text);
+        if (!developerView || isLiveReply || message.text.trim() === "") return null;
       }
       return {
         kind: "message",
