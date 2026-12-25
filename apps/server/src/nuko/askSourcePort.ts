@@ -427,13 +427,13 @@ export const makeNukoAskSourcePort = (deps: {
 
   const isOfferPendingForLink = (
     link: { readonly environmentId: EnvironmentId; readonly access: string },
-    subjectKey: string,
     card: NukoSubjectCard,
+    fingerprint: string,
     now: number,
   ): boolean => {
     if (link.access === "read-only") return card.status === "open";
     const ack = offeredAcks.get(card.questionId)?.get(link.environmentId);
-    if (ack === undefined || ack.fingerprint !== subjectOfferFingerprint(subjectKey, card)) {
+    if (ack === undefined || ack.fingerprint !== fingerprint) {
       return true;
     }
     return card.status === "open" && now - ack.ackedAt >= OPEN_SUBJECT_ACK_REFRESH_MS;
@@ -444,6 +444,17 @@ export const makeNukoAskSourcePort = (deps: {
     if (forwarding.links === undefined) return undefined;
     const listed = yield* forwarding.links(scope).pipe(Effect.option);
     if (listed._tag === "None") return undefined;
+    if (lastListedLinks !== undefined) {
+      const prevLabels = new Map(
+        lastListedLinks.map((link) => [link.environmentId, link.label] as const),
+      );
+      for (const link of listed.value.links) {
+        const prevLabel = prevLabels.get(link.environmentId);
+        if (prevLabel !== undefined && prevLabel !== link.label) {
+          dropPeerAcks(link.environmentId);
+        }
+      }
+    }
     lastListedLinks = listed.value.links;
     lastListedAt = yield* Clock.currentTimeMillis;
     const links = listed.value.links.filter((link) => link.status === "reachable");
@@ -477,13 +488,9 @@ export const makeNukoAskSourcePort = (deps: {
   ) {
     const fingerprint = subjectOfferFingerprint(subjectKey, card);
     const now = yield* Clock.currentTimeMillis;
-    const cardAcks = offeredAcks.get(card.questionId);
-    const pendingLinks = links.filter((link) => {
-      if (link.access === "read-only") return card.status === "open";
-      const ack = cardAcks?.get(link.environmentId);
-      if (ack === undefined || ack.fingerprint !== fingerprint) return true;
-      return card.status === "open" && now - ack.ackedAt >= OPEN_SUBJECT_ACK_REFRESH_MS;
-    });
+    const pendingLinks = links.filter((link) =>
+      isOfferPendingForLink(link, card, fingerprint, now),
+    );
     if (pendingLinks.length === 0) return [];
     const answers = yield* Effect.forEach(
       pendingLinks,
@@ -576,11 +583,12 @@ export const makeNukoAskSourcePort = (deps: {
         }
       }
       if (peerSetMatches) {
-        const anyPending = offers.some((offer) =>
-          lastListedLinks!.some((link) =>
-            isOfferPendingForLink(link, offer.subjectKey, offer.card, now),
-          ),
-        );
+        const anyPending = offers.some((offer) => {
+          const fingerprint = subjectOfferFingerprint(offer.subjectKey, offer.card);
+          return lastListedLinks!.some((link) =>
+            isOfferPendingForLink(link, offer.card, fingerprint, now),
+          );
+        });
         if (!anyPending) {
           return new Map();
         }

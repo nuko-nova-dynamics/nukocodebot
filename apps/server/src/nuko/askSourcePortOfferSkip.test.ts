@@ -466,6 +466,7 @@ describe("askSourcePort offerSubjects 60 s skip", () => {
         peerLabel = "PeerA-Renamed";
         yield* port.offerSubjects!([offer1]);
         assert.strictEqual(listCalls, 6);
+        assert.strictEqual(offerCalls, 5);
       }),
   );
 });

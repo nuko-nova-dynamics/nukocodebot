@@ -472,7 +472,16 @@ const make = Effect.gen(function* () {
             error._tag === "PeerGatewayError" ||
             error._tag === "HttpClientError",
         },
-        effect,
+        effect.pipe(
+          Effect.tapError((error) =>
+            (error._tag === "PeerLinkError" && error.reason === "unreachable") ||
+            error._tag === "PeerSessionNotStarted" ||
+            error._tag === "PeerGatewayError" ||
+            error._tag === "HttpClientError"
+              ? Effect.sync(() => noteNukoPeerReset(input.environmentId))
+              : Effect.void,
+          ),
+        ), // nuko:
       ).pipe(
         Effect.tapError((error) =>
           // Listing checks again whether the peer answers, so a stored
@@ -484,14 +493,6 @@ const make = Effect.gen(function* () {
             ? Effect.void
             : links.recordOutcome(input.environmentId, { error: error.message }),
         ),
-        Effect.tapError((error) =>
-          (error._tag === "PeerLinkError" && error.reason === "unreachable") ||
-          error._tag === "PeerSessionNotStarted" ||
-          error._tag === "PeerGatewayError" ||
-          error._tag === "HttpClientError"
-            ? Effect.sync(() => noteNukoPeerReset(input.environmentId))
-            : Effect.void,
-        ), // nuko:
         // A refusal is still an answer: the link works, so only this call fails.
         Effect.tap(() => links.recordOutcome(input.environmentId, { error: null })),
         Effect.catchTags({
