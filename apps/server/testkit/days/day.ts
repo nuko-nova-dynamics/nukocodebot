@@ -189,27 +189,29 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
     return play(
       Story.call(Provider.steerTurn, { threadId }),
       Story.succeed(Provider.steerTurn),
-      Story.emit(Provider.steerUpdated(threadId, { status: "completed" })),
+      Story.emit(
+        Provider.steerUpdated(threadId, { status: "completed", messageId: call.view.messageId }),
+      ),
     );
   };
 
   const turnIsInterrupted = Effect.fnUntraced(function* (threadId: ThreadId) {
-    const unread = callsOf().filter(
-      (call) => call.op === "steerTurn" && call.view.threadId === threadId,
+    const unread = callsOf().flatMap((call) =>
+      call.op === "steerTurn" && call.view.threadId === threadId ? [call.view.messageId] : [],
     );
-    for (const _ of unread)
+    for (const messageId of unread)
       yield* play(
         Story.call(Provider.steerTurn, { threadId }),
         Story.succeed(Provider.steerTurn),
-        Story.emit(Provider.steerUpdated(threadId, { status: "pending" })),
+        Story.emit(Provider.steerUpdated(threadId, { status: "pending", messageId })),
       );
     note(`    ${threadId} is interrupted${unread.length > 0 ? ", with a message unread" : ""}`);
     yield* play(
       Story.call(Provider.interruptTurn, { threadId }),
       Story.succeed(Provider.interruptTurn),
-      ...(unread.length > 0
-        ? [Story.emit(Provider.steerUpdated(threadId, { status: "cancelled" }))]
-        : []),
+      ...unread.map((messageId) =>
+        Story.emit(Provider.steerUpdated(threadId, { status: "cancelled", messageId })),
+      ),
       Story.emit(Provider.turnInterrupted(threadId)),
     );
     working.delete(threadId);

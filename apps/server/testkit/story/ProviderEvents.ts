@@ -1125,6 +1125,7 @@ export const ProviderEvents = {
     input: {
       readonly status: "pending" | "completed" | "cancelled";
       readonly atPromptStart?: true;
+      readonly messageId?: MessageId; // nuko: this one instead of the latest
     },
   ) =>
     builder(
@@ -1138,12 +1139,15 @@ export const ProviderEvents = {
         const run = runs.find((candidate) => candidate.id === turn.runId);
         const steer = turnItems.findLast(
           (item) =>
-            (item.type === "user_message" &&
+            // nuko:
+            (input.messageId === undefined ||
+              item.id === IdAllocator.derive.userTurnItem({ messageId: input.messageId })) &&
+            ((item.type === "user_message" &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")) ||
-            (item.type === "notification" &&
-              item.runId === turn.runId &&
-              (run === undefined ||
-                item.id !== IdAllocator.derive.userTurnItem({ messageId: run.userMessageId }))),
+              (item.type === "notification" &&
+                item.runId === turn.runId &&
+                (run === undefined ||
+                  item.id !== IdAllocator.derive.userTurnItem({ messageId: run.userMessageId })))),
         );
         const messageId = messages.find(
           (message) => IdAllocator.derive.userTurnItem({ messageId: message.id }) === steer?.id,
