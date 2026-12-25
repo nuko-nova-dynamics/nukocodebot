@@ -7,6 +7,7 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -27,6 +28,10 @@ import { nukoWithholdPrivateWake } from "../nuko/privateTurn.ts"; // nuko:
 import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
+// nuko: how often a result looks whether the turn it waits for runs, and how long it waits for a
+// queue that starts no turn, such as one that waits for a usage limit.
+const NUKO_JOIN_CHECK_MS = 500;
+const NUKO_JOIN_QUEUE_WAIT_MS = 60_000;
 
 function currentDelegatedCompletionDelivery(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,
@@ -71,6 +76,7 @@ export const layer = Layer.effectDiscard(
     // The attempts of a delivery are shared by every request for it.
     const retryAttempts = new Map<string, number>();
     const delayedRetryKeys = new Set<string>();
+    const nukoWaitsForQueueSince = new Map<string, number>(); // nuko:
     const continuations = yield* KeyedLock.makeRunner<ThreadId>();
 
     const nextRetryDelay = (key: string) => {
@@ -176,6 +182,33 @@ export const layer = Layer.effectDiscard(
       };
     };
 
+    // nuko: a result only joins a turn that runs. Sent while the next one starts, it would wait
+    // behind that turn and everything queued, so it waits here until it can join.
+    const nukoTurnStarts = Effect.fn("ProviderContinuationService.nukoTurnStarts")(function* (
+      threadId: ThreadId,
+      retryKey: string,
+    ) {
+      const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["queued", "preparing", "starting", "running"],
+      });
+      const active = runs.find((run) => run.status !== "queued");
+      const now = yield* Clock.currentTimeMillis;
+      const queueWaits =
+        active === undefined && runs.some((run) => run.queueHeld !== true)
+          ? now - (nukoWaitsForQueueSince.get(retryKey) ?? now) < NUKO_JOIN_QUEUE_WAIT_MS
+          : false;
+      if (queueWaits) {
+        nukoWaitsForQueueSince.set(retryKey, nukoWaitsForQueueSince.get(retryKey) ?? now);
+        return true;
+      }
+      nukoWaitsForQueueSince.delete(retryKey);
+      if (active === undefined) return false;
+      const { providerTurns } = yield* threads.getThreadRecords(threadId, ["providerTurns"], {
+        providerTurnAttemptIds: active.activeAttemptId === null ? [] : [active.activeAttemptId],
+      });
+      return !providerTurns.some((turn) => turn.status === "running");
+    });
+
     const readContinuation = Effect.fn("ProviderContinuationService.readContinuation")(function* (
       request: ProviderContinuationRequests.ProviderContinuationRequest,
     ) {
@@ -229,6 +262,10 @@ export const layer = Layer.effectDiscard(
               Effect.forkScoped,
             );
             return;
+          }
+          // nuko:
+          if (yield* nukoTurnStarts(request.threadId, retryKey)) {
+            return yield* requests.offer({ ...request, delayMs: NUKO_JOIN_CHECK_MS });
           }
           const commandId = yield* ids.allocate.command({
             fixtureName: "delegated-completion",
