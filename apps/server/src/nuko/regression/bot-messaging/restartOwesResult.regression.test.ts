@@ -1,26 +1,17 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { EnvironmentId, ProviderInstanceId, ProviderSessionId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderSessionId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import type * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
-import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
-import * as ProjectService from "../../../project/ProjectService.ts";
-import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
-import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
-import * as SecretRequests from "../../../secrets/SecretRequests.ts";
-import * as ServerSettings from "../../../serverSettings.ts";
-import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import {
   answers,
   createsBots,
+  layerMcpService,
   messagesBot,
   ownerJoins,
   ownerStarts,
@@ -68,34 +59,6 @@ const asLead: McpInvocationContext.McpInvocationScope = {
   capabilities: new Set(["orchestration"]),
   issuedAt: 1,
 };
-const layerTools = OrchestratorMcpService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      Layer.succeed(
-        ThreadLaunchService.ThreadLaunchService,
-        {} as ThreadLaunchService.ThreadLaunchService["Service"],
-      ),
-      Layer.succeed(GitVcsDriver.GitVcsDriver, {} as GitVcsDriver.GitVcsDriver["Service"]),
-      Layer.succeed(ProviderRegistry.ProviderRegistry, {
-        getProviders: Effect.succeed([]),
-      } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
-      Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
-        list: () => Effect.succeed([]),
-      } as unknown as ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]),
-      Layer.succeed(ScheduledTaskService.ScheduledTaskService, {
-        list: () => Effect.succeed({ tasks: [] }),
-      } as unknown as ScheduledTaskService.ScheduledTaskService["Service"]),
-      Layer.succeed(ProjectService.ProjectService, {} as ProjectService.ProjectService["Service"]),
-      Layer.succeed(SecretRequests.SecretRequests, {} as SecretRequests.SecretRequests["Service"]),
-      Layer.succeed(
-        RemoteDelegation.RemoteDelegation,
-        {} as RemoteDelegation.RemoteDelegation["Service"],
-      ),
-      ServerSettings.layerTest(),
-      NodeCrypto.layer,
-    ),
-  ),
-);
 
 // Regression for 541c7b1caf3
 describe("a delegated result the agent had taken when the server restarted", () => {
@@ -308,7 +271,7 @@ describe("a delegated result the agent had taken when the server restarted", () 
             textOffset: first!.nextTextOffset,
           })).items;
           assert.match(rest?.text ?? "", /LAST_WORD$/u);
-        }).pipe(Effect.provide(layerTools)),
+        }).pipe(Effect.provide(layerMcpService)),
       ),
     );
   });

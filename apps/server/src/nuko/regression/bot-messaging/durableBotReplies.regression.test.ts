@@ -3,17 +3,12 @@
  * delivered once across restarts, and private wakes stay out of the owner's chat.
  */
 import { assert, it } from "@effect/vitest";
-import {
-  applyNukoBotChainUpdate,
-  EventId,
-  MessageId,
-  type NukoBotChainUpdate,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2TurnItem,
-  RunId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { EventId, MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { applyNukoBotChainUpdate, type NukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2StoredEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";

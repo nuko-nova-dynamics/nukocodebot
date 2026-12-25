@@ -1,13 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type MilestoneEvent,
-  ProviderInstanceId,
-  ThreadId,
-  type WorkflowHook,
-  type WorkflowRun,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { WorkflowHook, WorkflowRun } from "@t3tools/contracts/workflow";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -17,7 +13,8 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as BotService from "../../../bots/BotService.ts";
 import { makeOrchestration, provideBots } from "../../../bots/BotTestkit.ts";

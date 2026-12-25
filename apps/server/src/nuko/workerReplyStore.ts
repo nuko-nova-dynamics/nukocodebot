@@ -1,4 +1,5 @@
-import { EnvironmentId, nukoOwnerOr, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoOwnerOr } from "@t3tools/contracts/nuko/ownerValue";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

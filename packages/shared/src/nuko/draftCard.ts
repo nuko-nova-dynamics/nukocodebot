@@ -12,7 +12,7 @@ import {
   type NukoBotDraftMailState,
   type NukoBotQuestion,
   type NukoBotQuestionAnswer,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 import { nukoQuestionCardView } from "./chatCards.ts";
 
 /** The mail fields the owner can change on an email the server sends: never what it replies to. */

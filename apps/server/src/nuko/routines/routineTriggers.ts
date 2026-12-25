@@ -1,9 +1,9 @@
-import {
-  ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
-  type ScheduledTaskSchedule,
-  type ScheduledTaskUpsertSchedule,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ROUTINE_UNAPPROVED_MIN_INTERVAL_MS } from "@t3tools/contracts/nuko/routines";
+import type {
+  ScheduledTaskSchedule,
+  ScheduledTaskUpsertSchedule,
+} from "@t3tools/contracts/scheduledTask";
 
 import type * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import { routineRunText } from "./routineRunText.ts";

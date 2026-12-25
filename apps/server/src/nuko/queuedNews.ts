@@ -1,12 +1,12 @@
-import {
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import { foldedReplyLinesOf, makeBotWakeBatch } from "./botWakeBatch.ts";
 import { nukoCheckBackCanWait } from "./checkBacks/ended.ts";
@@ -19,7 +19,7 @@ const WorkerKey = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.Stri
 const decodeWorkerKey = Schema.decodeUnknownSync(WorkerKey);
 
 const botReadEveryEnd = Effect.fn("Nuko.botReadEveryEnd")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   batchId: string,
 ) {
@@ -37,7 +37,7 @@ const botReadEveryEnd = Effect.fn("Nuko.botReadEveryEnd")(function* (
 
 export const nukoQueuedNewsIsOver = Effect.fn("Nuko.queuedNewsIsOver")(
   function* (
-    sql: SqlClient,
+    sql: SqlClient.SqlClient,
     run: OrchestrationV2Run,
     messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
   ) {

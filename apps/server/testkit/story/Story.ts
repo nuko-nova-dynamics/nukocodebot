@@ -12,6 +12,7 @@ export const Story = {
   make: Runner.make,
   when: Step.when,
   perform: Step.perform, // nuko:
+  whenBeforeEffects: Step.whenBeforeEffects,
   rejected: Step.rejected,
   call: Step.call,
   tag: Step.tag,

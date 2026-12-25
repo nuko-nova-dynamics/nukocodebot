@@ -7,14 +7,14 @@
  */
 import * as NodeFSP from "node:fs/promises";
 
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   NukoBotChatError,
   type NukoBotDraft,
   type NukoBotDraftAttachment,
   type NukoDraftContacts,
   type NukoDraftMailboxes,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 import { nukoDraftAddressKey } from "@t3tools/shared/nuko/draftCard";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Clock from "effect/Clock";
@@ -23,7 +23,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";

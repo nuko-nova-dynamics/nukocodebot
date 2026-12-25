@@ -1,14 +1,14 @@
-import {
-  ModelSelection,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import type { ProviderContinuationRequest } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 type Holder = NonNullable<OrchestrationV2Run["nukoHolder"]>;
 type Holding = Pick<ProviderContinuationRequest, "threadId" | "providerThreadId" | "delivery">;
@@ -16,7 +16,7 @@ type Holding = Pick<ProviderContinuationRequest, "threadId" | "providerThreadId"
 const decodeSelection = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
 
 export const nukoHolderOf = Effect.fn("Nuko.holderOf")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   { threadId, providerThreadId, delivery }: Holding,
 ) {
   if (delivery === "message_text") return {};

@@ -1,10 +1,6 @@
 import type { ReactNode } from "react";
-import type {
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2ProjectedTurnItem,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { View } from "react-native";
 
 import { cn } from "../../../lib/cn";

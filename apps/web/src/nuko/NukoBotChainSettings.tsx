@@ -1,13 +1,13 @@
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthSettingsWriteScope,
   NUKO_BOT_TITLE_MAX_CHARS,
   type NukoBotChainUpdate,
   nukoBotTree,
   nukoChief,
-  type ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
 import { useEnvironmentScope } from "~/state/session";

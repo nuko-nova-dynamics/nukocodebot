@@ -5,7 +5,9 @@ import type {
   NukoPeerConversation,
   NukoPeerRef,
 } from "@t3tools/client-runtime/nuko/bot-peer-chat";
-import type { BotAvatarChoice, EnvironmentId, NukoBotGroupMember } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
+import type { NukoBotGroupMember } from "@t3tools/contracts/nuko/botGroupChat";
 import { T, useGT, useLocale, Var } from "gt-react-native";
 import { type ComponentRef, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, View } from "react-native";

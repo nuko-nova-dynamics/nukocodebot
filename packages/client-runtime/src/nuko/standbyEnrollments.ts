@@ -2,9 +2,9 @@ import {
   NUKO_STANDBY_CHAT_WS_METHODS,
   type StandbyEnrollment,
   type StandbyEnrollmentDecision,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/standbyChat";
 import * as Effect from "effect/Effect";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
