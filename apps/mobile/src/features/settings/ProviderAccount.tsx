@@ -220,7 +220,7 @@ export function ProviderAccount({
             : signedOutOfAgent
               ? gt`Signed out`
               : needsExternalSetup
-                ? gt`Sign in outside ${{ product: "T3 Code" }}`
+                ? gt`Sign in outside ${{ product: "Nuko" }}`
                 : install !== null && install.kind !== "offer"
                   ? install.status
                   : isProviderCheckPending(provider)

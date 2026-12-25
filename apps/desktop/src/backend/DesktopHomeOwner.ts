@@ -275,7 +275,7 @@ export const serviceOwnedHomePrompt = (): Electron.MessageBoxOptions => ({
   message: m(msg("Turn off local environment?")),
   detail: m(
     msg(
-      "The background service is already running, so T3 Code can't start its own server. The service keeps running, and you can connect to it in Settings → Environments.",
+      "The background service is already running, so Nuko can't start its own server. The service keeps running, and you can connect to it in Settings → Environments.",
     ),
   ),
   buttons: [m(msg("Turn off and open")), m(msg({ context: "button, quits the app" })`Quit`)],
