@@ -329,7 +329,6 @@ export function peerScanEntriesOfItems(
         inputIntent: item.inputIntent,
       });
     } else if (item.type === "assistant_message") {
-      if (item.status === "cancelled") continue;
       entries.push({
         kind: "assistant",
         id: item.messageId,

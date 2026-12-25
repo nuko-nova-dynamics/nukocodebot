@@ -123,4 +123,18 @@ describe("nukoBotLibrarySources", () => {
     );
     expect(nukoBotLibraryItems(shown).map((e) => e.label)).toEqual(["the plan", "the notes"]);
   });
+
+  it("keeps a working note's links out when a restart cut off the answer after it", () => {
+    const answer = reply("answer", "chat-run", "Here is [the plan](https://a.example/pl", "also");
+    const shown = nukoBotLibrarySources(
+      [
+        user("ask", "chat-run", "user"),
+        reply("note", "chat-run", "Checking [draft](https://a.example/draft)."),
+        { item: { ...answer.item, status: "cancelled" as const } },
+      ] as never,
+      true,
+      null,
+    );
+    expect(nukoBotLibraryItems(shown).map((e) => e.label)).not.toContain("draft");
+  });
 });

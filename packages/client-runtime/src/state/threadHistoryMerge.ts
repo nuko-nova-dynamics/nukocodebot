@@ -934,9 +934,7 @@ function collectShownBotReplies(
   activeRunId: string | null,
 ): ReadonlySet<string> {
   return botShownTextIds(
-    items.flatMap(({ item }) =>
-      item.type === "assistant_message" && item.status !== "cancelled" ? [item] : [],
-    ),
+    items.flatMap(({ item }) => (item.type === "assistant_message" ? [item] : [])),
     { activeRunId, chatRunIds },
   );
 }
