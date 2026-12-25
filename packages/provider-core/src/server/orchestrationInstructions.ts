@@ -121,6 +121,26 @@ export interface T3AcpInstructionState {
   readonly nukoSessionInstructions?: string | undefined; // nuko:
 }
 
+export function t3AcpInstructions(state: T3AcpInstructionState): string {
+  return [
+    state.interactionMode === "plan"
+      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
+      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+    ...(state.hasT3Mcp
+      ? [
+          ...(state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
+          ...(state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+          t3CodeOrchestrationInstructions().trim(), // nuko:
+          ...(state.toolExposure === "deferred-proxy"
+            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
+            : []),
+          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+        ]
+      : []),
+    ...(state.nukoSessionInstructions === undefined ? [] : [state.nukoSessionInstructions]), // nuko:
+  ].join("\n\n");
+}
+
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
@@ -147,28 +167,12 @@ export function t3AcpPromptWithInstructions(input: {
   ) {
     return input.prompt;
   }
-  const instructions = [
-    input.state.interactionMode === "plan"
-      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
-    ...(input.state.hasT3Mcp
-      ? [
-          ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
-          ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          t3CodeOrchestrationInstructions().trim(), // nuko:
-          ...(input.state.toolExposure === "deferred-proxy"
-            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
-            : []),
-          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
-        ]
-      : []),
-    // nuko: a mode or tool change resends the rest, but the rules only when they are new.
-    ...(input.state.nukoSessionInstructions === undefined ||
-    input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions
-      ? []
-      : [input.state.nukoSessionInstructions]),
-  ];
-  return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  // nuko: a mode or tool change resends the rest, but the rules only when they are new.
+  const { nukoSessionInstructions: rules, ...rest } = input.state;
+  const instructions = t3AcpInstructions(
+    input.previousState?.nukoSessionInstructions === rules ? rest : input.state,
+  );
+  return `<t3_code_instructions>\n${instructions}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
 const T3_PROMPT_START = /^<t3_code(?:_orchestration)?_instructions>/;

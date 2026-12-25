@@ -346,11 +346,10 @@ export class ThreadManagementNoSteerableRunError extends Schema.TaggedError<Thre
   "ThreadManagementNoSteerableRunError",
   {
     threadId: ThreadId,
-    mode: Schema.Literals(["steer", "restart"]),
   },
 ) {
   override get message(): string {
-    return `Thread ${this.threadId} has no running turn that can be ${this.mode === "steer" ? "steered" : "restarted"}.`;
+    return `Thread ${this.threadId} has no running turn that can be restarted.`;
   }
 }
 
@@ -455,7 +454,9 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
       "failed",
       "unmatched",
     ]),
-    unmatchedKind: Schema.optional(Schema.Literals(["finished", "never_listed"])),
+    unmatchedKind: Schema.optional(
+      Schema.Literals(["finished", "never_listed", "foreground_subagent"]),
+    ),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -470,6 +471,9 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
       case "failed":
         return "Failed to update the awaited background work.";
       case "unmatched":
+        if (this.unmatchedKind === "foreground_subagent") {
+          return "T3 recorded this wait, but it cannot wake you: Claude Code stops these tasks as soon as the subagent that started them ends its turn. If you are that subagent, do not end your turn yet. Wait for them within this turn, read their output, then report.";
+        }
         return "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool, and Workflow runs already keep the thread working until they finish, and delegate_task IDs don't go here either.";
     }
   }
@@ -1080,14 +1084,16 @@ const make = Effect.gen(function* () {
     const steerableRun = mode === "queue" ? undefined : latestSteerableRun(target);
     const sendNow = mode === "steer" && nukoIsSendNow({ ...input, deliveryIntent: mode }); // nuko:
     const explicitSteer = (mode === "steer" && !sendNow) || mode === "restart";
-    const missingSteeringTarget = explicitSteer && steerableRun === undefined;
     // A command receipt outlives its target turn. Dispatch validates and replays it.
-    if (missingSteeringTarget && !(yield* hasReceipt(input.commandId))) {
-      return yield* new ThreadManagementNoSteerableRunError({
-        threadId: input.threadId,
-        mode,
-      });
+    const replaysWithoutTarget =
+      explicitSteer && steerableRun === undefined && (yield* hasReceipt(input.commandId));
+    if (mode === "restart" && steerableRun === undefined && !replaysWithoutTarget) {
+      return yield* new ThreadManagementNoSteerableRunError({ threadId: input.threadId });
     }
+    // With nothing to steer, a steer starts or queues a turn as `auto` does. The intent lets
+    // dispatch do the same under the thread lock when the turn ends after this check.
+    const deliveryIntent =
+      mode === "steer" && steerableRun === undefined && !sendNow ? "auto" : mode; // nuko: a send-now goes on as "steer"
 
     let dispatchMode: Extract<
       OrchestrationV2Command,
@@ -1110,7 +1116,7 @@ const make = Effect.gen(function* () {
     // Turn start would fail on its own after the send reported success; a replay keeps its answer.
     // A live steer, a receipt replay without a target turn and a compaction need no workspace.
     if (
-      !missingSteeringTarget &&
+      !replaysWithoutTarget &&
       !(sendNow && steerableRun !== undefined) && // nuko:
       dispatchMode.type !== "steer_active" &&
       !isCompactionCommandMessage({
@@ -1159,8 +1165,7 @@ const make = Effect.gen(function* () {
         : { requireOwnerBotThreadId: input.requireOwnerBotThreadId }),
       ...(input.nukoAutoBotReply === true ? { nukoAutoBotReply: true } : {}),
       dispatchMode,
-      ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
-      ...(sendNow ? { deliveryIntent: "steer" } : {}), // nuko:
+      ...(deliveryIntent === "auto" || deliveryIntent === "steer" ? { deliveryIntent } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
@@ -2545,6 +2550,17 @@ const make = Effect.gen(function* () {
           : [],
       ),
     );
+    // A coordinator can have thousands of finished children; checking each one costs several reads.
+    const idleChildThreadIds = new Set(
+      subagents.some(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.childThreadId !== null &&
+          !activeChildThreadIds.has(task.childThreadId),
+      )
+        ? yield* orchestrator.listIdleAppOwnedChildThreadIds(input.threadId)
+        : [],
+    );
     const stoppedChildThreadIds = new Set<ThreadId>();
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
@@ -2587,6 +2603,7 @@ const make = Effect.gen(function* () {
       // Follow-up tasks reuse a child thread; walk its subtree only once.
       if (stoppedChildThreadIds.has(threadId)) continue;
       stoppedChildThreadIds.add(threadId);
+      if (idleChildThreadIds.has(threadId) && !activeChildThreadIds.has(threadId)) continue;
       yield* Effect.gen(function* () {
         let shouldStop = activeChildThreadIds.has(threadId);
         let hasAppOwnedChildren = true;

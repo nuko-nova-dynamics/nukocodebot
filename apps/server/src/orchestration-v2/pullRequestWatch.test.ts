@@ -1269,6 +1269,14 @@ This comment shows the latest Codex review activity on this pull request.
       ["no-checks"],
     );
   });
+
+  it("tells of a new head without checks on any host when checks ran on the previous one", () => {
+    const host = { capabilities: capabilities(false) };
+    const running = evaluatePullRequestWatch(watch(), detail(host), noRemarks).next;
+    const withoutChecks = detail({ ...host, headSha: "bbbbbbbbbb", checks: [] });
+    assert.deepEqual(anHourLater(running, withoutChecks).flat(), ["no-checks"]);
+    assert.deepEqual(anHourLater(watch({ headSha: "aaaaaaaaaa" }), withoutChecks).flat(), []);
+  });
 });
 
 describe("pullRequestWatchMessage", () => {

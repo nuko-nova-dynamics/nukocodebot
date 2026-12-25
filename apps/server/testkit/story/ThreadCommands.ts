@@ -13,10 +13,11 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { NukoBotTurn } from "@t3tools/contracts/nuko/botTurnNote";
 import type {
   OrchestrationV2Command,
-  OrchestrationV2ServerCommand, // nuko:
   OrchestrationV2IdleCompaction, // nuko:
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
+  OrchestrationV2RemoteTaskChild,
+  OrchestrationV2ServerCommand,
   OrchestrationV2StoredEvent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
@@ -26,6 +27,7 @@ import type {
   ProviderUserInputAnswers,
   RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -41,7 +43,7 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>; // nuko:
+type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>;
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";
@@ -162,7 +164,7 @@ const dispatchMessage = (
 
 const quote = (text: string) => JSON.stringify(clip(text, 28));
 
-/** Builders for `OrchestrationV2Command`s that fill ids and defaults from the story. */
+/** Builders for server commands that fill ids and defaults from the story. */
 export const Thread = {
   ref: (id: string): ThreadId => ThreadId.make(id.startsWith("thread:") ? id : `thread:${id}`),
 
@@ -528,6 +530,7 @@ export const Thread = {
     task: string,
     options: {
       readonly as?: ThreadId;
+      readonly remoteChild?: OrchestrationV2RemoteTaskChild;
       readonly completionWake?: "always" | "settled_only";
     } = {},
   ): CommandBuilder => {
@@ -543,17 +546,28 @@ export const Thread = {
             message: `Thread.delegate: ${tid} has no run with a root node`,
           });
         }
-        return {
-          type: "delegated_task.request" as const,
+        const request = {
           commandId: ctx.nextCommandId("delegate"),
           parentThreadId: tid,
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
           task,
           modelSelection: ctx.defaultModel,
+          completionWake: options.completionWake ?? "always",
+        } as const;
+        if (options.remoteChild !== undefined) {
+          return {
+            ...request,
+            type: "delegated_task.remote.request" as const,
+            driver: ProviderDriverKind.make("remote"),
+            remoteChild: options.remoteChild,
+          };
+        }
+        return {
+          ...request,
+          type: "delegated_task.request" as const,
           runtimeMode: "full-access" as const,
           interactionMode: "default" as const,
-          completionWake: options.completionWake ?? "always",
           createdBy: "agent" as const,
           creationSource: "mcp" as const,
         };
@@ -572,6 +586,25 @@ export const Thread = {
           }),
     };
   },
+
+  completeRemoteDelegated: (
+    parentThreadId: ThreadId,
+    index: number,
+    remoteResultRunId: RunId,
+    result: string,
+  ): CommandBuilder =>
+    delegatedTaskCommand("completeRemote", parentThreadId, index, (ctx, projection, taskId) =>
+      Effect.succeed({
+        type: "delegated_task.remote.complete" as const,
+        commandId: ctx.nextCommandId("complete-remote"),
+        parentThreadId: projection.thread.id,
+        taskId,
+        status: "completed" as const,
+        result,
+        remoteResultRunId,
+        stoppedThere: "ran-out" as const,
+      }),
+    ),
 
   acknowledgeDelegated: (parentThreadId: ThreadId, child: ThreadId | number = 0): CommandBuilder =>
     delegatedTaskCommand("acknowledge", parentThreadId, child, (ctx, projection, taskId) =>
@@ -868,7 +901,7 @@ export const Thread = {
 };
 
 function delegatedTaskCommand(
-  action: "acknowledge" | "dispose",
+  action: "acknowledge" | "dispose" | "completeRemote",
   parentThreadId: ThreadId,
   child: ThreadId | number,
   build: (
