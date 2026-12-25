@@ -6,13 +6,12 @@ import { type ReactElement, useEffect, useState } from "react";
 
 import { useSidebar } from "~/components/ui/sidebar";
 import { returnToBot } from "~/nuko/layout/navReturn";
-import { useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "~/state/environments";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
 import { DeskCard, type DeskOpenThread } from "./DeskCard";
 import {
-  deskChatShowsItem,
+  type DeskConfirmation,
   deskConfirmationPhase,
   deskConfirmationsNextChange,
   deskDecisionKey,
@@ -23,12 +22,11 @@ import {
   pruneDeskConfirmations,
   withDeskQuestionRequests,
 } from "@t3tools/client-runtime/nuko/desk";
-import { recordDeskConfirmation, useDeskConfirmations } from "./deskDecisions";
+import { recordDeskConfirmation } from "./deskDecisions";
 import { useDeskQuestionRequestsByThread } from "./DeskQuestion";
 import type { DeskCardItem } from "./deskParts";
 import { useDeskBotCards } from "./useDeskBotCards";
 
-const NO_ITEMS: NonNullable<ReturnType<typeof useSharedNeedsYou>>["items"] = [];
 const EMPTY_BOTS: ReadonlyArray<EnvironmentThreadShell> = [];
 const EMPTY_QUESTIONS_WAITING = [] as const;
 
@@ -93,52 +91,40 @@ export interface DeskQueue {
   readonly card: (item: DeskCardItem) => ReactElement;
 }
 
+export interface ChatDeskQueueInput {
+  readonly chat: ScopedThreadRef;
+  readonly waiting: ReadonlyArray<DeskCardItem>;
+  readonly candidates: ReadonlyArray<DeskCardItem>;
+  readonly confirmations: ReadonlyMap<string, DeskConfirmation<EnvironmentThreadShell>>;
+  readonly exclude?: (item: DeskCardItem) => boolean;
+}
+
 /**
  * The queue of everything that needs the user, as cards that answer in place. A decision taken on
  * a card folds it into its confirmation, which stays while the decision is listed and a few
  * seconds after it leaves, and goes when it asks again. Every surface that lists the queue shares
  * the decisions (deskDecisions.ts): one taken in the sidebar shows on Bot home too.
  */
-export function useDeskQueue(
-  chat: ScopedThreadRef,
-  exclude?: (item: DeskCardItem) => boolean,
-): DeskQueue {
-  const items = useSharedNeedsYou()?.items ?? NO_ITEMS;
-  const chatItems = items.filter(
-    (item) =>
-      item.bot.id === chat.threadId &&
-      item.bot.environmentId === chat.environmentId &&
-      !deskChatShowsItem(item) &&
-      (exclude === undefined || !exclude(item)),
-  );
-  const proposalBot = chatItems.find((item) => item.kind === "proposal")?.bot ?? null;
+export function useDeskQueue(input: ChatDeskQueueInput): DeskQueue {
+  const { chat, waiting, candidates, confirmations, exclude } = input;
+  const proposalBot = candidates.find((item) => item.kind === "proposal")?.bot ?? null;
   // Only Bots with something waiting have their chats opened for their cards.
   const botCards = useDeskBotCards(proposalBot === null ? EMPTY_BOTS : [proposalBot]);
   const machineById = useMachineById();
   const openThread = useOpenDeskThread();
-  const confirmations = useDeskConfirmations();
   const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
   const now = useNow(nextChangeAt);
 
   const listed =
     proposalBot === null
-      ? chatItems
-      : mergeBotCards(chatItems, [proposalBot], botCards, EMPTY_QUESTIONS_WAITING).filter(
+      ? candidates
+      : mergeBotCards(candidates, [proposalBot], botCards, EMPTY_QUESTIONS_WAITING).filter(
           (item) => exclude === undefined || !exclude(item),
         );
   // A question answered here is tied to the request its card shows, so the next one gets its own.
   const questionRequests = useDeskQuestionRequestsByThread(deskQuestionThreads(listed));
   const queue = withDeskQuestionRequests(listed, questionRequests);
-  const chatConfirmations = new Map(
-    [...confirmations].filter(
-      ([, confirmation]) =>
-        confirmation.item.bot.id === chat.threadId &&
-        confirmation.item.bot.environmentId === chat.environmentId &&
-        !deskChatShowsItem(confirmation.item) &&
-        (exclude === undefined || !exclude(confirmation.item)),
-    ),
-  );
-  const shownConfirmations = pruneDeskConfirmations(chatConfirmations, queue, now);
+  const shownConfirmations = pruneDeskConfirmations(confirmations, queue, now);
   const nextChange = deskConfirmationsNextChange(shownConfirmations, queue, now);
   if (nextChange !== nextChangeAt) setNextChangeAt(nextChange);
   // A confirmation whose item already left the queue keeps its place until it goes.
@@ -149,12 +135,6 @@ export function useDeskQueue(
       .map((confirmation) => confirmation.item)
       .filter((item) => !listedKeys.has(deskDecisionKey(item))),
   ].toSorted(deskQueueOrder);
-  const pruningQueue = [
-    ...queue,
-    ...items.filter(
-      (item) => item.bot.id !== chat.threadId || item.bot.environmentId !== chat.environmentId,
-    ),
-  ];
   const card = (item: DeskCardItem) => {
     const decision = deskDecisionKey(item);
     const confirmation = shownConfirmations.get(decision);
@@ -168,7 +148,15 @@ export function useDeskQueue(
         fading={
           confirmation !== undefined && deskConfirmationPhase(confirmation, queue, now) === "fading"
         }
-        onResolved={(label) => recordDeskConfirmation(item, label, pruningQueue)}
+        onResolved={(label) =>
+          recordDeskConfirmation(item, label, [
+            ...queue,
+            ...waiting.filter(
+              (entry) =>
+                entry.bot.id !== chat.threadId || entry.bot.environmentId !== chat.environmentId,
+            ),
+          ])
+        }
         onOpen={openThread}
       />
     );

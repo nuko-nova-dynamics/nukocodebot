@@ -39,12 +39,24 @@ function update(next: DeskDecisionsState): void {
   for (const listener of listeners) listener();
 }
 
+function subscribeIdle(): () => void {
+  return () => {};
+}
+
+function getConfirmations(): Confirmations {
+  return state.confirmations;
+}
+
+function getEmptyConfirmations(): Confirmations {
+  return EMPTY.confirmations;
+}
+
 /** The confirmations of decisions taken anywhere, as `pruneDeskConfirmations` reads them. */
-export function useDeskConfirmations(): Confirmations {
+export function useDeskConfirmations(enabled = true): Confirmations {
   return useSyncExternalStore(
-    subscribe,
-    () => state.confirmations,
-    () => state.confirmations,
+    enabled ? subscribe : subscribeIdle,
+    enabled ? getConfirmations : getEmptyConfirmations,
+    enabled ? getConfirmations : getEmptyConfirmations,
   );
 }
 

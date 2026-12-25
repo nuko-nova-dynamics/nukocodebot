@@ -16,8 +16,8 @@ import { NeedsYouContext, type SharedNeedsYou } from "~/nuko/layout/useNeedsYou"
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
 import { render } from "../../../test/render";
-import { resetDeskDecisionsForTests } from "./deskDecisions";
-import { NukoChatDesk, useNukoChatDeskCount } from "./NukoChatDesk";
+import { recordDeskConfirmation, resetDeskDecisionsForTests } from "./deskDecisions";
+import { NukoChatDesk, useNukoChatDesk } from "./NukoChatDesk";
 
 const envId = EnvironmentId.make("env-desk");
 const makeShell = (id: string, title: string): EnvironmentThreadShell =>
@@ -47,12 +47,16 @@ function makeNeedsYou(items: ReadonlyArray<DeskItem<EnvironmentThreadShell>>): S
   };
 }
 
-function CountAndDesk(props: { readonly chat: ScopedThreadRef | null }) {
-  const count = useNukoChatDeskCount(props.chat);
+function CountAndDesk(props: {
+  readonly chat: ScopedThreadRef | null;
+  readonly onRender?: () => void;
+}) {
+  props.onRender?.();
+  const desk = useNukoChatDesk(props.chat);
   return (
     <div>
-      <span data-testid="desk-count">{count}</span>
-      <NukoChatDesk chat={props.chat} />
+      <span data-testid="desk-count">{desk.count}</span>
+      <NukoChatDesk desk={desk} />
     </div>
   );
 }
@@ -67,42 +71,50 @@ function createTestRouter(renderBody: () => ReturnType<typeof CountAndDesk>) {
   });
 }
 
-it("skips waiting scans, timeline scans, and bot-chat subscriptions on ordinary threads even while Bots wait", async () => {
+it("skips subscriptions, waiting scans, timeline scans, and re-renders on ordinary threads when Bots update", async () => {
   resetDeskDecisionsForTests();
   using turnItemsSpy = vi.spyOn(environmentThreadDetails, "quietVisibleTurnItemsValueAtom");
   using botLiveSpy = vi.spyOn(botChatEnvironment, "live");
 
-  const otherItems: ReadonlyArray<DeskItem<EnvironmentThreadShell>> = [
-    {
-      key: "proposal:bot-b:p1",
-      bot: botB,
-      worker: null,
-      kind: "proposal",
-      since: "2026-12-01T10:00:00.000Z",
-      proposalId: "p1",
-    },
-    {
-      key: "question:bot-c:w1",
-      bot: botC,
-      worker: workerB,
-      kind: "question",
-      since: "2026-12-01T10:00:00.000Z",
-    },
-  ];
+  const proposalB: DeskItem<EnvironmentThreadShell> = {
+    key: "proposal:bot-b:p1",
+    bot: botB,
+    worker: null,
+    kind: "proposal",
+    since: "2026-12-01T10:00:00.000Z",
+    proposalId: "p1",
+  };
+  const questionC: DeskItem<EnvironmentThreadShell> = {
+    key: "question:bot-c:w1",
+    bot: botC,
+    worker: workerB,
+    kind: "question",
+    since: "2026-12-01T10:00:00.000Z",
+  };
   let waitingVisits = 0;
-  const trackedItems = new Proxy(otherItems, {
-    get(target, prop, receiver) {
-      if (prop === Symbol.iterator || prop === "0" || prop === "1") {
-        waitingVisits += 1;
-      }
-      return Reflect.get(target, prop, receiver);
-    },
-  });
-  const router = createTestRouter(() => <CountAndDesk chat={null} />);
+  const trackItems = (items: ReadonlyArray<DeskItem<EnvironmentThreadShell>>) =>
+    new Proxy(items, {
+      get(target, prop, receiver) {
+        if (prop === Symbol.iterator || prop === "0" || prop === "1") {
+          waitingVisits += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+  let hostRenders = 0;
+  const router = createTestRouter(() => (
+    <CountAndDesk
+      chat={null}
+      onRender={() => {
+        hostRenders += 1;
+      }}
+    />
+  ));
   await using screen = await render(
     <AppAtomRegistryProvider>
       <SidebarProvider>
-        <NeedsYouContext value={makeNeedsYou(trackedItems)}>
+        <NeedsYouContext value={makeNeedsYou(trackItems([proposalB, questionC]))}>
           <RouterProvider router={router} />
         </NeedsYouContext>
       </SidebarProvider>
@@ -114,9 +126,24 @@ it("skips waiting scans, timeline scans, and bot-chat subscriptions on ordinary 
   expect(waitingVisits).toBe(0);
   expect(turnItemsSpy).not.toHaveBeenCalled();
   expect(botLiveSpy).not.toHaveBeenCalled();
+
+  const rendersBeforeBotUpdate = hostRenders;
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <SidebarProvider>
+        <NeedsYouContext value={makeNeedsYou(trackItems([proposalB]))}>
+          <RouterProvider router={router} />
+        </NeedsYouContext>
+      </SidebarProvider>
+    </AppAtomRegistryProvider>,
+  );
+  recordDeskConfirmation(proposalB, "Updated", [proposalB]);
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  expect(hostRenders).toBe(rendersBeforeBotUpdate);
+  expect(waitingVisits).toBe(0);
 });
 
-it("scopes bot-chat subscriptions to the viewed Bot only when it has an open proposal", async () => {
+it("computes scoped desk candidates once and limits bot-chat subscriptions to the viewed Bot", async () => {
   resetDeskDecisionsForTests();
   using turnItemsSpy = vi.spyOn(environmentThreadDetails, "quietVisibleTurnItemsValueAtom");
   using botLiveSpy = vi.spyOn(botChatEnvironment, "live");
@@ -145,11 +172,22 @@ it("scopes bot-chat subscriptions to the viewed Bot only when it has an open pro
     proposalId: "p3",
   };
 
+  let waitingIterations = 0;
+  const trackIterations = (items: ReadonlyArray<DeskItem<EnvironmentThreadShell>>) =>
+    new Proxy(items, {
+      get(target, prop, receiver) {
+        if (prop === Symbol.iterator) waitingIterations += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
   const routerA = createTestRouter(() => <CountAndDesk chat={chatA} />);
   await using screen = await render(
     <AppAtomRegistryProvider>
       <SidebarProvider>
-        <NeedsYouContext value={makeNeedsYou([workerQuestionForA, proposalForB, proposalForC])}>
+        <NeedsYouContext
+          value={makeNeedsYou(trackIterations([workerQuestionForA, proposalForB, proposalForC]))}
+        >
           <RouterProvider router={routerA} />
         </NeedsYouContext>
       </SidebarProvider>
@@ -158,6 +196,7 @@ it("scopes bot-chat subscriptions to the viewed Bot only when it has an open pro
 
   await expect.element(screen.getByTestId("desk-count")).toHaveTextContent("1");
   expect(screen.container.querySelector("[data-nuko-chat-desk]")).not.toBeNull();
+  expect(waitingIterations).toBe(1);
   expect(turnItemsSpy).not.toHaveBeenCalled();
   expect(botLiveSpy).not.toHaveBeenCalled();
 
