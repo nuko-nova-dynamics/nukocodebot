@@ -264,50 +264,53 @@ it.effect("a failed turn on an older finding makes only that one count as untold
   );
 });
 
-it.effect("news for the owner is raised again when the Bot's turn on it failed, and only that", () => {
-  const world = makeRoutineWorld();
-  world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
-  const ana = ThreadId.make("thread:ana");
-  world.addThread(ana, { title: "Ana", botConfig: { enabled: true, muteChildren: false } });
-  return run(
-    world,
-    Effect.gen(function* () {
-      const { routines, scheduled } = yield* services;
-      const sql = yield* SqlClient.SqlClient;
-      const { task } = yield* routines.save(
-        { botThreadId: botId, kind: "heartbeat" },
-        { kind: "user" },
-      );
-      const heartbeat = Effect.gen(function* () {
-        yield* scheduled.runNow({ id: task.id });
-        yield* endRoutineRun(world, FINDING);
-        const { text } = world.sent.at(-1)!;
-        return [`"${world.bot.title}" waits`, '"Ana" waits'].map((news) => text.includes(news));
-      });
-      const botTurn = (end: End) => {
-        startTurnOnWake(world);
-        return endBotTurn(world, end);
-      };
-      yield* waitsForOwner(sql, botId);
-      yield* TestClock.adjust("2 minutes");
-      assert.deepStrictEqual(yield* heartbeat, [true, false]);
-      yield* botTurn("failed");
-      yield* waitsForOwner(sql, ana);
-      yield* TestClock.adjust("90 seconds");
-      assert.deepStrictEqual(yield* heartbeat, [false, true]);
-      yield* botTurn("completed");
-      yield* TestClock.adjust("3 minutes");
-      assert.deepStrictEqual(yield* heartbeat, [true, false]);
-      yield* botTurn("failed");
-      yield* TestClock.adjust("3 minutes");
-      assert.deepStrictEqual(yield* heartbeat, [true, false]);
-      yield* botTurn("completed");
-      yield* TestClock.adjust("3 minutes");
-      assert.deepStrictEqual(yield* heartbeat, [false, false]);
-    }),
-    Effect.void,
-  );
-});
+it.effect(
+  "news for the owner is raised again when the Bot's turn on it failed, and only that",
+  () => {
+    const world = makeRoutineWorld();
+    world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
+    const ana = ThreadId.make("thread:ana");
+    world.addThread(ana, { title: "Ana", botConfig: { enabled: true, muteChildren: false } });
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const { task } = yield* routines.save(
+          { botThreadId: botId, kind: "heartbeat" },
+          { kind: "user" },
+        );
+        const heartbeat = Effect.gen(function* () {
+          yield* scheduled.runNow({ id: task.id });
+          yield* endRoutineRun(world, FINDING);
+          const { text } = world.sent.at(-1)!;
+          return [`"${world.bot.title}" waits`, '"Ana" waits'].map((news) => text.includes(news));
+        });
+        const botTurn = (end: End) => {
+          startTurnOnWake(world);
+          return endBotTurn(world, end);
+        };
+        yield* waitsForOwner(sql, botId);
+        yield* TestClock.adjust("2 minutes");
+        assert.deepStrictEqual(yield* heartbeat, [true, false]);
+        yield* botTurn("failed");
+        yield* waitsForOwner(sql, ana);
+        yield* TestClock.adjust("90 seconds");
+        assert.deepStrictEqual(yield* heartbeat, [false, true]);
+        yield* botTurn("completed");
+        yield* TestClock.adjust("3 minutes");
+        assert.deepStrictEqual(yield* heartbeat, [true, false]);
+        yield* botTurn("failed");
+        yield* TestClock.adjust("3 minutes");
+        assert.deepStrictEqual(yield* heartbeat, [true, false]);
+        yield* botTurn("completed");
+        yield* TestClock.adjust("3 minutes");
+        assert.deepStrictEqual(yield* heartbeat, [false, false]);
+      }),
+      Effect.void,
+    );
+  },
+);
 
 it.effect("a finding the Bot could not deal with is not hidden by an unchanged pre-check", () => {
   const world = makeRoutineWorld();

@@ -1536,7 +1536,8 @@ const make = Effect.gen(function* () {
           text: result.text || "The heartbeat itself found nothing new.",
         };
     }
-    const needsOwnerNow = owner?.kind === "heartbeat" ? (ownerNews?.reasons.length ?? 0) > 0 : marked;
+    const needsOwnerNow =
+      owner?.kind === "heartbeat" ? (ownerNews?.reasons.length ?? 0) > 0 : marked;
     const launchPrompt = routinePromptFromRunText(runPromptText);
     const sight =
       !isBuiltIn && result.kind !== "failed"
