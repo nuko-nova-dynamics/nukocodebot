@@ -22600,7 +22600,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         // nuko: what the agent took at the last moment is recorded before the rest is queued.
         if (run.status === "completed")
-          yield* awaitActiveSteerDelivery(threadId).pipe(Effect.timeoutOption("10 seconds"));
+          yield* effectOutbox
+            .listUnsettledSteerEffectIds(threadId, undefined, run.id)
+            .pipe(
+              Effect.flatMap(Effect.forEach(effectOutbox.awaitSettled, { discard: true })),
+              Effect.ignore,
+              Effect.timeoutOption("10 seconds"),
+            );
         yield* threadDispatch
           .withLock(
             threadId,
