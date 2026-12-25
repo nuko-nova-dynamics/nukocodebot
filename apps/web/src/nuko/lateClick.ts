@@ -70,23 +70,22 @@ export function stopLateClicks(page: Document): () => void {
     answer !== null &&
     answer.request !== request &&
     samePress(answer.press, press) &&
-    made - answer.at < LIMIT_MS &&
-    (answer.goneAt === null || made - answer.goneAt < LATE_MS);
+    (answer.goneAt === null ? made - answer.at < LIMIT_MS : made - answer.goneAt < LATE_MS);
 
   const check = (event: Event, card: Element, press: Press): boolean => {
     const request = card.getAttribute("data-nuko-request")!;
     const made = madeAt(event);
     const held = press.kind === "key" && press.held;
-    const awake = !held && stopped?.request === request && made - stopped.at >= WAKE_MS;
-    if (awake || (!held && !isLate(request, press, made))) {
+    const again = stopped?.request === request;
+    const resting = again && made - stopped!.at < WAKE_MS;
+    if (!held && !resting && (again || !isLate(request, press, made))) {
       remember(request, press);
       return false;
     }
     event.preventDefault();
     event.stopPropagation();
     if (answer?.request === request) return true;
-    const again = stopped?.request === request;
-    if (held || !again) stopped = { request, at: clock.now() };
+    stopped = { request, at: clock.now() };
     if (held && again) return true;
     card.animate([{ outline: "2px solid var(--ring)" }, { outline: "2px solid transparent" }], {
       duration: 900,
