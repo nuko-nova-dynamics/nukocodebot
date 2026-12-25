@@ -115,7 +115,7 @@ interface SendOptions {
   readonly messageId?: string; // nuko:
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
-  readonly createdBy?: "user" | "agent";
+  readonly createdBy?: "user" | "agent" | "system"; // nuko:
   readonly creationSource?: "web" | "mobile" | "mcp" | "provider" | "server"; // nuko:
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;

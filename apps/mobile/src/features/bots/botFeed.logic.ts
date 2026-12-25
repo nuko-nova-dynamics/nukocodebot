@@ -30,6 +30,7 @@ import {
   type BotSystemActivityKind,
   botSystemMessageKind,
   isBotChatMessage,
+  isBotTextWithoutContent,
   isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
@@ -815,7 +816,8 @@ export function createBotFeedDeriver() {
         ) {
           // Never label an in-flight or intermediate reply to a human prompt as background activity,
           // while still surfacing background replies emitted before a human steer joined the run.
-          if (!developerView || isHumanTurnReply || message.text.trim() === "") continue;
+          const isLiveReply = isHumanTurnReply && !isBotTextWithoutContent(message.text);
+          if (!developerView || isLiveReply || message.text.trim() === "") continue;
           flushPeerMarkers();
           rows.push(tagSystemMessage(entry, "system-reply"));
           continue;
