@@ -25,8 +25,6 @@ function write(file, content, mode = 0o644) {
   NodeFS.writeFileSync(file, content, { mode });
 }
 const startedAt = new Date();
-// Zones end at UTC-12 and UTC+14. All of 4 to 7 AM must take the same side: a test that moves
-// its clock from 4 to 7 AM must stay in one night.
 function clockAt(hour, now = startedAt) {
   const utcHour = now.getUTCHours();
   const offset = utcHour - hour - (utcHour > 12 + Math.min(hour, 4) ? 24 : 0);
