@@ -27,9 +27,14 @@ const tracked = NodeChildProcess.execFileSync("git", ["ls-files", "-z"], {
   .filter((file) => /\.(?:test|spec|story)\.[cm]?[jt]sx?$/.test(file))
   .filter((file) => !file.startsWith(".repos/"));
 
+const shardsOf = (name: string) => {
+  const matrix = /\n {6}matrix:\n {8}shard: \[([\d, ]+)\].*\n {4}\S/.exec(job(name));
+  return matrix?.[1]?.split(", ").map(Number) ?? [];
+};
+const split = await splitJobTests(everything, root);
+
 describe("tests that lint leaves to the split jobs", () => {
-  it("runs every test file in a split job or in lint", { timeout: 120_000 }, async () => {
-    const split = await splitJobTests(everything, root);
+  it("runs every test file in a split job or in lint", () => {
     const { vitestTests, nodeTests } = splitTests(tracked, "linux");
     const unowned = ["apps/docs/src/new.test.ts", "apps/web/test/new.test.ts"];
     const lint = [...vitestTests, ...unowned].filter((file) => !split.has(file));
@@ -37,8 +42,10 @@ describe("tests that lint leaves to the split jobs", () => {
     expect(lint).toEqual(expect.arrayContaining(unowned));
     expect(lint.length + split.size).toBe(vitestTests.length + unowned.length);
     expect(nodeTests.filter((file) => split.has(file))).toEqual([]);
+  });
 
-    const shards = /shard: \[([\d, ]+)\]/.exec(job("test_server"))?.[1]?.split(", ") ?? [];
+  it("lists the files that the server shards run", async () => {
+    const shards = shardsOf("test_server");
     const server = new Set<string>();
     for (const shard of shards) {
       const files = await shardedTestFiles(
@@ -53,11 +60,11 @@ describe("tests that lint leaves to the split jobs", () => {
   });
 
   it("keeps the tests of a package that no split job runs for this change", async () => {
-    const split = await splitJobTests(
+    const ssh = await splitJobTests(
       { test: true, test_packages: "@t3tools/ssh", test_web: false, test_server: false },
       root,
     );
-    expect([...split].sort()).toEqual(
+    expect([...ssh].sort()).toEqual(
       tracked.filter((file) => file.startsWith("packages/ssh/")).sort(),
     );
   });
@@ -67,22 +74,29 @@ describe("tests that lint leaves to the split jobs", () => {
       "filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')",
     );
     expect(job("test")).toMatch(/vp run --parallel .*"\$\{filters\[@\]\}" test /);
-    expect(job("test_web")).toContain("vp run --filter @t3tools/web test --shard");
-    expect(job("test_server")).toMatch(
-      /vp run test:cached -- --shard [^\n]*\n[^#]* apps\/server\n/,
-    );
+    const shard = "--shard ${{ matrix.shard }}/${{ strategy.job-total }}";
+    expect(job("test_web")).toContain(`run: vp run --filter @t3tools/web test ${shard}\n`);
+    expect(job("test_server")).toContain(`vp run test:cached -- ${shard} `);
+    expect(job("test_server")).toMatch(/ --verify-hits 1 apps\/server\n/);
+    for (const name of ["test_web", "test_server"]) {
+      const shards = shardsOf(name);
+      expect(shards.length).toBeGreaterThan(0);
+      expect(shards).toEqual(shards.map((_, index) => index + 1));
+    }
     for (const name of SPLIT_TEST_JOBS) expect(job(name)).not.toContain("continue-on-error");
   });
 
   it("fails Check when a split job did not pass", () => {
     const check = job("check");
     expect(check).toContain("name: Check\n    if: ${{ always() }}\n");
+    expect(check).not.toContain("continue-on-error");
     const needs = /needs:\s*\[([^\]]*)\]/.exec(check)?.[1]?.match(/\w+/g) ?? [];
     expect(needs).toEqual(expect.arrayContaining([...SPLIT_TEST_JOBS]));
 
-    const script = /RESULTS: \$\{\{ toJSON\(needs\) \}\}\n {8}run: \|\n((?: {10}.*\n)+)/.exec(
-      check,
-    );
+    const script =
+      /\n {6}- name: .*\n {8}env:\n {10}RESULTS: \$\{\{ toJSON\(needs\) \}\}\n {8}run: \|\n((?: {10}.*\n)+)/.exec(
+        check,
+      );
     const passes = (failed?: string, result = "success") => {
       const gates = Object.fromEntries(needs.map((name) => [name, "true"]));
       const results = needs.map((name) => [

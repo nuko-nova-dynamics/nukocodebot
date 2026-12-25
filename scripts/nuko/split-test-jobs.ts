@@ -13,7 +13,6 @@ type Plan = {
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
-/** The test files that ci.yml's split test jobs run for a change, asked from their own commands. */
 export async function splitJobTests(outputs: Outputs, root: string) {
   const everyOther = "!t3 !@t3tools/monorepo !@t3tools/web";
   const packages = {
