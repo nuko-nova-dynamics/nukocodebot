@@ -246,8 +246,10 @@ await job(
       rollback?: string | null;
       /** The Nuko main this tree merges, whose every regression test it must keep. */
       nukoMain: string;
-      handOver?: ((started: GitHubRun, refused: string) => void) | undefined;
-      refusedByGitHub?: string | undefined;
+      askGitHub?: () => {
+        readonly refusal?: string | undefined;
+        readonly handOver?: ((started: GitHubRun, refused: string) => void) | undefined;
+      };
     }): Promise<Tested | undefined> {
       const { cwd, base, upstreamMain, scratch, migrationParents, rollback = base } = options;
       const { nukoMain } = options;
@@ -305,7 +307,8 @@ await job(
           git(cwd, "status", "--porcelain") !== ""
         )
           throw new Error("The worktree changed during verification.");
-        if (options.refusedByGitHub) throw nobody(options.refusedByGitHub);
+        const { refusal, handOver } = options.askGitHub?.() ?? {};
+        if (refusal) throw nobody(refusal);
         step("Verify on GitHub");
         let started: GitHubRun;
         try {
@@ -316,8 +319,8 @@ await job(
         }
         note(`GitHub tests ${started.commit}: ${started.url}`);
         console.log(`GitHub tests ${started.commit}: ${started.url}`);
-        if (options.handOver) {
-          options.handOver(started, refused);
+        if (handOver) {
+          handOver(started, refused);
           throw new TestedOnGitHub(
             `GitHub tests this merge now, because the Mac and the boxes could not: ${started.url}. The next timer run reads the result.`,
           );
@@ -608,6 +611,12 @@ await job(
       }
     }
 
+    function startNextTry(refused: string, github: string) {
+      if (values.scheduled === true && tries >= maxTriesPerCycle)
+        throw giveUp(new Error(), nobodyCould(refused, github));
+      if (action === "fallback" && !trying) countTry();
+    }
+
     function countTry() {
       trying = true;
       tries += 1;
@@ -721,8 +730,10 @@ await job(
         git(cwd, "rev-parse", "HEAD") !== asked.commit ||
         git(cwd, "status", "--porcelain") !== ""
       ) {
-        note(`The merge changed after GitHub started on ${asked.commit}, so that run is dropped.`);
+        const dropped = `the merge changed after GitHub started on ${asked.commit}, so that run was dropped`;
+        note(dropped);
         finish();
+        startNextTry(asked.refused, dropped);
         return false;
       }
       const { state: outcome, detail } = readOnGitHub(cwd, asked);
@@ -740,12 +751,8 @@ await job(
         );
       }
       finish();
-      if (outcome === "undecided" && values.scheduled === true && tries >= maxTriesPerCycle)
-        throw giveUp(new Error(), nobodyCould(asked.refused, detail));
-      if (action === "fallback" && !trying) {
-        trying = true;
-        if (outcome === "undecided") countTry();
-      }
+      if (outcome === "undecided") startNextTry(asked.refused, detail);
+      else if (action === "fallback") trying = true;
       if (outcome === "failed") {
         prepared.failedOnGitHub = detail;
         save(prepared);
@@ -846,21 +853,25 @@ await job(
       const hand = handResolvedAt(prepared, commit);
       prepared.verdict = { commit, tree, passed: false, hand };
       save(prepared);
-      const undecided = prepared.githubUndecided ?? [];
-      const hour = new Date().getHours();
-      const isReadByTimer = hour >= hourOfFirstTimerStart && hour < hourOfLastHandoverToGitHub;
+      const askGitHub = () => {
+        const undecided = prepared.githubUndecided ?? [];
+        if (undecided.length >= maxUndecidedOnGitHub)
+          return {
+            refusal: `${undecided.length} runs tonight ended without a decision, the last one: ${undecided.at(-1)}`,
+          };
+        const hour = new Date().getHours();
+        if (!dryRun && hour >= hourOfFirstTimerStart && hour < hourOfLastHandoverToGitHub)
+          return { handOver: handOverToGitHub(prepared) };
+        return values.scheduled === true
+          ? { refusal: `after ${hourOfLastHandoverToGitHub}:00 AM a run would end too late` }
+          : {};
+      };
       const tested = await verifyChecks({
         cwd,
         commit,
         base: checkBase ?? base,
         upstreamMain: tips.main,
-        handOver: dryRun || !isReadByTimer ? undefined : handOverToGitHub(prepared),
-        refusedByGitHub:
-          undecided.length >= maxUndecidedOnGitHub
-            ? `${undecided.length} runs tonight ended without a decision, the last one: ${undecided.at(-1)}`
-            : values.scheduled === true && !isReadByTimer
-              ? `after ${hourOfLastHandoverToGitHub}:00 AM a run would end too late`
-              : undefined,
+        askGitHub,
         scratch,
         migrationParents: [checkBase ?? base, base, tips.main],
         // `checkBase` is where the changed-file checks start; hosts run the newest main merged.

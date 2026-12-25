@@ -659,6 +659,38 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a merge that changed while GitHub tested it counts as a new try, and ends the last one loudly",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    const tries = box.tries();
+    const { cwd } = json(NodePath.join(box.folder, "prepared.json"));
+    write(NodePath.join(cwd, "late.txt"), "late");
+    box.onlyGitHub("passed");
+    box.moveClockTo(7);
+    await box.timer();
+    NodeAssert.equal(box.tries(), tries + 1);
+    const { status, gaveUp } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+    NodeAssert.equal(box.published(), false);
+  },
+);
+
+NodeTest.test(
+  "asking the Mac and the boxes past 5:00 AM keeps the merge from GitHub",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    write(box.at("checks-take-an-hour"), "");
+    const refused = await box.timer();
+    NodeAssert.match(refused.log, /GitHub: after 5:00 AM a run would end too late/);
+    NodeAssert.deepEqual(box.githubCalls(), []);
+  },
+);
+
+NodeTest.test(
   "a sixth try that ends undecided on GitHub starts no seventh",
   posix,
   async (t) => {

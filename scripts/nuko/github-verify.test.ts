@@ -6,7 +6,7 @@ import {
   isOldRef,
   judge,
   partsOf,
-  ranOutOfTime,
+  wasCutOff,
   type PartResult,
   type Plan,
   requestFrom,
@@ -80,11 +80,14 @@ describe("a catch-up's verdict from GitHub", () => {
     expect(decide(plan, broken, { [regression]: "since then" }).outcome).toBe("failed");
   });
 
-  it("knows a check that ran out of time from one that failed", () => {
+  it("knows a check that was cut off from one that failed", () => {
     const summary = "check:changed summary\n  pass  format  1s\n  TIMEOUT  type check  3600s\n";
-    expect(ranOutOfTime(summary)).toBe(true);
-    expect(ranOutOfTime(`${summary}  FAIL  knip  2s\n`)).toBe(false);
-    expect(ranOutOfTime("  pass  format  1s\n")).toBe(false);
+    expect(wasCutOff(1, summary)).toBe(true);
+    expect(wasCutOff(1, `${summary}  FAIL  knip  2s\n`)).toBe(false);
+    expect(wasCutOff(1, "  pass  format  1s\n")).toBe(false);
+    expect(wasCutOff(137, "")).toBe(true);
+    expect(wasCutOff(1, "Error: vp failed (SIGKILL).")).toBe(true);
+    expect(wasCutOff(1, "Error: vp failed (1): the old build could not open it")).toBe(false);
   });
 
   it("counts only for the commit, tree and workflow that were asked for", () => {

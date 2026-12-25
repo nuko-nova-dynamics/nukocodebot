@@ -44,6 +44,7 @@ const sha = /^[0-9a-f]{40}$/;
 const testFile = /\.test\.[cm]?[jt]sx?$/;
 const t3TestFile = /^apps\/server\/.+\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
 const umask = 0o022;
+const killed = 137;
 
 export function selectTests(cwd: string, base: string) {
   const list = (...args: string[]) =>
@@ -371,7 +372,7 @@ function shell(script: string, env: NodeJS.ProcessEnv, log?: string) {
     NodeFS.closeSync(out);
     console.log(maskSecrets(NodeFS.readFileSync(log!, "utf8")));
   }
-  return ran.status ?? 1;
+  return ran.status ?? killed;
 }
 
 function fetchCandidate(asked: Request) {
@@ -448,9 +449,10 @@ vp test run scripts/lib/nuko/rebrand.test.ts || { status=1; echo "  FAIL  rebran
 exit $status
 `;
 
-export const ranOutOfTime = (log: string) => {
+export const wasCutOff = (code: number, log: string) => {
   const plain = log.replace(/\u001b\[[0-9;]*m/g, "");
-  return /^\s+TIMEOUT\s{2}/m.test(plain) && !/^\s+FAIL\s{2}/m.test(plain);
+  const ranOutOfTime = /^\s+TIMEOUT\s{2}/m.test(plain) && !/^\s+FAIL\s{2}/m.test(plain);
+  return code >= 128 || /failed \((?:SIGKILL|SIGTERM|137|143)\)/.test(plain) || ranOutOfTime;
 };
 
 const lastLines = (file: string, lines: number) =>
@@ -478,8 +480,9 @@ function runWhole(
   }[part as (typeof wholeParts)[number]];
   NodeFS.writeFileSync("/tmp/nuko-selected.json", JSON.stringify(planned.selected));
   const log = `/tmp/nuko-${part}.log`;
-  const passed = shell(script(), boxEnv(node), log) === 0;
-  const isCutOff = part === "checks" && ranOutOfTime(NodeFS.readFileSync(log, "utf8"));
+  const code = shell(script(), boxEnv(node), log);
+  const passed = code === 0;
+  const isCutOff = wasCutOff(code, NodeFS.readFileSync(log, "utf8"));
   return {
     part,
     outcome: passed ? "passed" : isCutOff ? "undecided" : "failed",
