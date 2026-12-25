@@ -1241,11 +1241,15 @@ it.effect("ten wakes inside the batch window start one Bot turn", () => {
   const orchestration = makeOrchestration();
   const leader = orchestration.addThread("thread:batch-bot", { botConfig: bot });
   const workers = Array.from({ length: 10 }, (_, n) =>
-    orchestration.addThread(`thread:batch-worker-${n}`, { groupedUnderThreadId: leader.id }),
+    orchestration.addThread(`thread:batch-worker-${n}`, {
+      groupedUnderThreadId: leader.id,
+      activeRunId: RunId.make(`run:batch-${n}`),
+    }),
   );
   return Effect.gen(function* () {
     const bots = yield* BotService.BotService;
     for (const [n, worker] of workers.entries()) {
+      worker.activeRunId = null;
       yield* bots.handleMilestone(yield* completeFixtureMilestone(`batch-${n}`, worker.id));
       yield* TestClock.adjust("1 second");
     }
@@ -1270,7 +1274,10 @@ it.effect("a worker's question skips the batch window and takes the waiting wake
   const orchestration = makeOrchestration();
   const leader = orchestration.addThread("thread:urgent-bot", { botConfig: bot });
   orchestration.addThread("thread:urgent-done", { groupedUnderThreadId: leader.id });
-  orchestration.addThread("thread:urgent-ask", { groupedUnderThreadId: leader.id });
+  orchestration.addThread("thread:urgent-ask", {
+    groupedUnderThreadId: leader.id,
+    activeRunId: RunId.make("run:urgent-ask"),
+  });
   return Effect.gen(function* () {
     const bots = yield* BotService.BotService;
     yield* bots.handleMilestone(
@@ -1359,12 +1366,16 @@ it.effect("a refused batch goes out one wake at a time and holds back nothing", 
   const orchestration = makeOrchestration();
   const leader = orchestration.addThread("thread:refused-bot", { botConfig: bot });
   orchestration.addThread("thread:refused-a", { groupedUnderThreadId: leader.id });
-  orchestration.addThread("thread:refused-b", { groupedUnderThreadId: leader.id });
+  const refusedB = orchestration.addThread("thread:refused-b", {
+    groupedUnderThreadId: leader.id,
+    activeRunId: RunId.make("run:refused-b"),
+  });
   return Effect.gen(function* () {
     const bots = yield* BotService.BotService;
     yield* bots.handleMilestone(
       yield* completeFixtureMilestone("refused-a", ThreadId.make("thread:refused-a")),
     );
+    refusedB.activeRunId = null;
     yield* bots.handleMilestone(
       yield* completeFixtureMilestone("refused-b", ThreadId.make("thread:refused-b")),
     );
