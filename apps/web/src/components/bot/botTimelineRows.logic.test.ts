@@ -17,6 +17,7 @@ import { computeStableMessagesTimelineRows } from "../chat/MessagesTimeline.logi
 import {
   BOT_TIMELINE_WINDOW_SIZE,
   deriveBotPeerConversations,
+  deriveBotPeerConversationsFromItems,
   deriveBotTimelineRows,
   windowBotTimelineRows,
 } from "./botTimelineRows.logic";
@@ -1065,6 +1066,38 @@ describe("deriveBotTimelineRows", () => {
     expect(conversations[1]?.messages.map((m) => [m.direction, m.text])).toEqual([
       ["from-peer", "Hey Acme, check Sam's email."],
       ["to-peer", "Sent you the findings."],
+    ]);
+  });
+
+  it("lists another Bot's answer to a question card once in the Bot-to-Bot panel", () => {
+    const answeredAt = DateTime.makeUnsafe(at(2));
+    const times = { startedAt: answeredAt, completedAt: answeredAt, updatedAt: answeredAt };
+    const card = {
+      ...times,
+      type: "user_input_request",
+      id: "q-card",
+      status: "completed",
+      runId,
+      questionAnswer: { requestId: "req-1" },
+    };
+    const answer = {
+      ...times,
+      type: "user_message",
+      id: "answer",
+      status: "completed",
+      runId,
+      messageId: "async-answer:req-1",
+      text: "Take the hall.",
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: "bot-studio",
+    };
+    const conversations = deriveBotPeerConversationsFromItems(
+      [{ item: card }, { item: answer }] as never,
+      { activeRunId: null },
+    );
+    expect(conversations.map(({ messages }) => messages.map(({ text }) => text))).toEqual([
+      ["Take the hall."],
     ]);
   });
 
