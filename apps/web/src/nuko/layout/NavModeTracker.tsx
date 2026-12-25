@@ -2,7 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
-import { nukoIsBot } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import { useLocation, useNavigate, useParams, useRouter } from "@tanstack/react-router";
 import { useEffect, useEffectEvent } from "react";
 

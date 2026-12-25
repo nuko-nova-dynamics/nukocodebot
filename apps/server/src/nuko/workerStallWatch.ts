@@ -1,21 +1,23 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for bounded tool-call signature digests.
 import * as NodeCrypto from "node:crypto";
 
-import {
-  type EnvironmentId,
-  type NukoWorkerLastItem,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2RunStatus,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2TurnItem,
-  type OrchestratorMcpThreadTimelineItem,
-  type ProviderThreadId,
-  type RunId,
-  type ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { NukoWorkerLastItem } from "@t3tools/contracts/nuko/workerActivity";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2RunStatus,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadTimelineItem } from "@t3tools/contracts/orchestratorMcp";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Clock from "effect/Clock";
@@ -1578,7 +1580,7 @@ export const makeLocalWorkerStallWatcher = (deps: {
   readonly bots: Pick<BotService.BotService["Service"], "linkedWatches" | "wakeLinkedLaunch">;
   readonly projections: Pick<
     ProjectionStore.ProjectionStoreV2["Service"],
-    "listBots" | "listGroupedWorkerIds" | "getRun" | "getThreadRecords"
+    "listBots" | "listGroupedWorkerIds" | "listWorkingThreadIds" | "getRun" | "getThreadRecords"
   >;
   readonly threads: Pick<
     ThreadManagementService.ThreadManagementService["Service"],
@@ -1627,8 +1629,11 @@ export const makeLocalWorkerStallWatcher = (deps: {
         }
       }
 
+      const working = yield* deps.projections.listWorkingThreadIds();
+
       const liveKeys = new Set<string>();
       for (const [workerId, watchers] of watchedByThread) {
+        if (!working.has(workerId)) continue;
         const shell = yield* deps.threads
           .getThreadShell(workerId)
           .pipe(Effect.orElseSucceed(() => null));

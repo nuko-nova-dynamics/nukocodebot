@@ -16,6 +16,7 @@ export const NUKO_CORE_EAGER_BOT_TOOLS: ReadonlySet<string> = new Set([
   "t3_bot_remember",
   "t3_bot_open_work_reported",
   "t3_bot_open_work_close",
+  "t3_bot_order_name",
   "t3_bot_file_read",
   "t3_bot_approval",
   "t3_bot_ask",

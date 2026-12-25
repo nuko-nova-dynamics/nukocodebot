@@ -4,15 +4,9 @@
  * typed answer goes only to the card he picked.
  */
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  isBotChatMessage,
-  isBotPeerMessage,
-  type NukoBotQuestion,
-  RunId,
-  type ThreadBotConfig,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotChatMessage, isBotPeerMessage, type ThreadBotConfig } from "@t3tools/contracts/bots";
+import type { NukoBotQuestion } from "@t3tools/contracts/nuko/botChat";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as SqlClient from "effect/sql/SqlClient";

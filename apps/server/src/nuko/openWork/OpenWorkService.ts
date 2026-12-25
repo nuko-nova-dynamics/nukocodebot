@@ -1,10 +1,9 @@
 import { nukoBotRoster } from "../botRoster.ts";
-import { nukoIsBot } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoListedOpenWorkDismissStatus } from "@t3tools/contracts/nuko/botChat";
 import {
-  CommandId,
-  type EnvironmentId,
-  type MilestoneEvent,
-  type NukoListedOpenWorkDismissStatus,
   NUKO_OPEN_WORK_CLOSED_SHOWN_MAX,
   NUKO_OPEN_WORK_SHOWN_MAX,
   type NukoOpenWorkItem,
@@ -12,12 +11,12 @@ import {
   nukoOpenWorkMachine,
   nukoOpenWorkReason,
   nukoOpenWorkTitle,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2RunStatus,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/openWork";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2RunStatus,
+} from "@t3tools/contracts/orchestrationV2";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
@@ -65,6 +64,8 @@ import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoLoadRunHumanReplies, nukoRunChat } from "../notifications/messagedKind.ts";
 import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
+import { ensureCardOrders, orderOfTurn, recordCardOrder } from "../jobStatus/cardOrders.ts";
+import { ensureOrderNames } from "../jobStatus/orderName.ts";
 import type { OwnerMessagesOfJob } from "../pullRequests/ownerAnswers.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
@@ -85,6 +86,8 @@ import {
   type OpenWorkTaskResult,
   type OpenWorkTaskState,
   type OpenWorkTaskView,
+  type PullRequestJob,
+  pullRequestOrder,
 } from "./openWorkStore.ts";
 import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
@@ -426,6 +429,10 @@ const make = Effect.gen(function* () {
   const store = makeOpenWorkStore(sql);
   const claims = workerLaunchClaims(sql);
   yield* ensureOpenWorkTable(sql);
+  yield* ensureCardOrders(sql).pipe(
+    Effect.andThen(ensureOrderNames(sql)),
+    Effect.ignoreCause({ log: true }),
+  );
   const continuationEnd = yield* makeRestartContinuationEnd;
 
   const finalOutcome = Effect.fn("OpenWork.finalOutcome")(function* (
@@ -694,26 +701,59 @@ const make = Effect.gen(function* () {
 
   const grantFromRow = (
     row: OpenWorkRow,
+    recorded: PullRequestJob | undefined,
     isSettled: (hold: LineageHold) => boolean = () => false,
   ): MergeTaskGrant | null => {
     const stored = parseStoredGrant(row.merge_grant_json);
-    if (stored !== undefined && !(stored.mergeWithheld && holdsOfGrant(stored).every(isSettled))) {
-      return stored.mergeWithheld
-        ? { kind: "withheld", grantedAtMs: stored.grantedAtMs, holds: holdsOfGrant(stored) }
+    if (stored?.mergeWithheld === true && !holdsOfGrant(stored).every(isSettled))
+      return { kind: "withheld", grantedAtMs: stored.grantedAtMs, holds: holdsOfGrant(stored) };
+    const { job, origin, grantJson } = pullRequestOrder(row, recorded);
+    if (origin === OPEN_WORK_BY_OWNER) {
+      const order = job === "unknown" ? undefined : parseStoredGrant(grantJson);
+      return stored === undefined || stored.mergeWithheld
+        ? { kind: "owner", allowedBaseBranches: [] }
         : {
             kind: "owner",
-            allowedBaseBranches: stored.allowedBaseBranches,
+            allowedBaseBranches: order?.allowedBaseBranches ?? [],
             grantedAtMs: stored.grantedAtMs,
           };
     }
-    if (row.by_owner === OPEN_WORK_BY_OWNER) return { kind: "owner", allowedBaseBranches: [] };
-    if (row.by_owner === OPEN_WORK_NOT_OWNER) {
+    if (origin === OPEN_WORK_NOT_OWNER) {
       return row.task_body === null
         ? { kind: "unrequested", botStarted: true }
         : { kind: "unrequested" };
     }
-    return null;
+    return row.job_by_owner === null ? null : { kind: "unrequested" };
   };
+
+  const cardOrder = Effect.fn("OpenWork.cardOrder")(
+    function* (
+      worker: {
+        readonly botThreadId: ThreadId;
+        readonly environmentId: string;
+        readonly threadId: ThreadId;
+        readonly runId: RunId | null;
+      },
+      kind: "assignment" | "followUp",
+      turnRunId: RunId | undefined,
+      grantedRunId: string | undefined,
+      at: string,
+    ) {
+      const { botThreadId, environmentId, threadId, runId } = worker;
+      const before = yield* store.byKey(botThreadId, environmentId, threadId);
+      const sameRun = before !== undefined && runId !== null && before.run_id === runId;
+      const startsJob =
+        before === undefined || (!sameRun && (kind === "assignment" || !isOpen(before)));
+      const turn =
+        turnRunId === undefined
+          ? null
+          : yield* orderOfTurn(sql, projections, botThreadId, turnRunId);
+      const from =
+        turn ?? (grantedRunId === undefined ? null : { order: grantedRunId, byOwner: true });
+      yield* recordCardOrder(sql, worker, from, startsJob, at);
+    },
+    Effect.ignoreCause({ log: true }),
+  );
 
   const openItem = Effect.fn("OpenWork.openItem")(function* (
     input: {
@@ -812,6 +852,13 @@ const make = Effect.gen(function* () {
             return merged === undefined ? undefined : serializeStoredGrant(merged);
           }
         : undefined;
+    yield* cardOrder(
+      input,
+      kind,
+      input.dispatchedBotTurn?.personRunId ?? callerRun?.id,
+      isOnlyAHold ? undefined : derivedGrant?.originRunId,
+      iso(now),
+    );
     const opened = yield* store.open(
       {
         id: yield* newId,
@@ -827,12 +874,30 @@ const make = Effect.gen(function* () {
         onlyPassesOnAHold: derivedGrant?.mergeWithheld === true,
         orderedRunId: derivedGrant?.originRunId,
         ...(reconcileGrant === undefined ? {} : { reconcileGrant }),
+        ...(derivedGrant === undefined
+          ? {}
+          : {
+              reconcileJobGrant: (existingJson: string | null) => {
+                const order = parseStoredGrant(existingJson);
+                const merged = mergeTaskGrants(order, derivedGrant) ?? derivedGrant;
+                const { originRunId } = order ?? derivedGrant;
+                return serializeStoredGrant({ ...merged, originRunId });
+              },
+            }),
         at: iso(now),
       },
       kind,
     );
-    if (!opened) return;
     const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
+    const isSettledAndPruned = row === undefined;
+    const isNextJob = kind === "followUp" && (isSettledAndPruned || row.job_by_owner !== null);
+    if (isNextJob && input.environmentId === HOME)
+      yield* activeConstitutionStore().replaceTaskApproval(
+        input.threadId,
+        input.botThreadId,
+        isSettledAndPruned ? derivedGrant : parseStoredGrant(row.job_grant_json),
+      );
+    if (!opened) return;
     if (row !== undefined) yield* reconcileLocal(row);
     yield* changed([input.botThreadId]);
   });
@@ -1683,7 +1748,9 @@ const make = Effect.gen(function* () {
     "OpenWork.resolveMergeGrant",
   )(
     function* (input) {
-      const grantOf = (row: OpenWorkRow) => grantFromRow(row, input.isSettled);
+      const grantOf = (row: OpenWorkRow) => grantFromRow(row, undefined, input.isSettled);
+      const boundGrantOf = (row: OpenWorkRow & PullRequestJob) =>
+        grantFromRow(row, row, input.isSettled);
       const normalizedEnv =
         input.environmentId === undefined
           ? undefined
@@ -1741,7 +1808,7 @@ const make = Effect.gen(function* () {
             ),
           ];
           const grants = currentRows
-            .map(grantOf)
+            .map(boundGrantOf)
             .filter((grant): grant is MergeTaskGrant => grant !== null);
           const withheldGrants = grants.filter(
             (grant): grant is Extract<MergeTaskGrant, { readonly kind: "withheld" }> =>
@@ -1761,7 +1828,7 @@ const make = Effect.gen(function* () {
           }
           const ownOwner = currentRows
             .filter((row) => row.bot_thread_id === input.botThreadId)
-            .map(grantOf)
+            .map(boundGrantOf)
             .filter(
               (grant): grant is Extract<MergeTaskGrant, { readonly kind: "owner" }> =>
                 grant !== null && grant.kind === "owner",
@@ -1923,19 +1990,28 @@ const make = Effect.gen(function* () {
       const messages = chats.flat().toSorted((left, right) => left.sentAtMs - right.sentAtMs);
       const startOf = (job: (typeof jobs)[number]) =>
         cameFrom(job.came_from_json)?.startedAtMs ?? ms(job.started_at);
+      const isBound = (job: (typeof jobs)[number]) => job.url !== null && urls.has(job.url);
+      const boundIds = new Set(ours.filter(isBound).map(({ id }) => id));
       const orderedJobs = ours
-        .filter((job) => job.by_owner === OPEN_WORK_BY_OWNER)
-        .toSorted((left, right) => startOf(left) - startOf(right));
-      const orderedInTurn = (job: (typeof jobs)[number]) => {
+        .filter((job) => isBound(job) || !boundIds.has(job.id))
+        .map((job) => ({ job, order: pullRequestOrder(job, isBound(job) ? job : undefined) }))
+        .filter(({ order }) => order.origin === OPEN_WORK_BY_OWNER)
+        .toSorted((left, right) => startOf(left.job) - startOf(right.job));
+      const orderedInTurn = ({ job, order }: (typeof orderedJobs)[number]) => {
         const inChat = messages.filter(({ threadId }) => threadId === job.bot_thread_id);
-        const first =
-          inChat.find(({ turnRunIds }) => turnRunIds.some((id) => id === job.ordered_run_id)) ??
-          inChat.find(({ sentAtMs }) => sentAtMs <= startOf(job));
-        return first === undefined
-          ? []
-          : inChat.filter(({ turnRunIds }) =>
-              turnRunIds.some((id) => first.turnRunIds.includes(id)),
-            );
+        const orderRunIds = [
+          order.job === "later" ? undefined : job.ordered_run_id,
+          order.job === "first" ? undefined : parseStoredGrant(order.grantJson)?.originRunId,
+        ];
+        const named = inChat.filter(({ turnRunIds }) =>
+          turnRunIds.some((id) => orderRunIds.includes(id)),
+        );
+        const found =
+          named.length > 0 || order.job !== "first"
+            ? named
+            : inChat.filter(({ sentAtMs }) => sentAtMs <= startOf(job)).slice(0, 1);
+        const turn = new Set(found.flatMap(({ turnRunIds }) => turnRunIds));
+        return inChat.filter(({ turnRunIds }) => turnRunIds.some((id) => turn.has(id)));
       };
       return {
         messages,

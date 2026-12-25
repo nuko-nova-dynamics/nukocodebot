@@ -1,5 +1,5 @@
 import * as Predicate from "effect/Predicate";
-import type { McpSchema } from "effect/ai";
+import type * as McpSchema from "effect/ai/McpSchema";
 
 type Json = unknown;
 type JsonObject = { [key: string]: Json };

@@ -5,9 +5,9 @@ import {
   GuestMessageId,
   MessageId,
   RunId,
-  nukoBotTurnMarkers,
-  withMessageSenderNote,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { nukoBotTurnMarkers } from "@t3tools/contracts/nuko/botTurnNote";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";

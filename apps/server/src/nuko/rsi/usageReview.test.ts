@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { RsiFleetUsageReview, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import { ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { RsiFleetUsageReview } from "@t3tools/contracts/nuko/rsi";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

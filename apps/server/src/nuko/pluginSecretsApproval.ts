@@ -4,12 +4,11 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import {
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2TurnItem,
-  type RuntimeRequestId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

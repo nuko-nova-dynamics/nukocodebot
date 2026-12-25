@@ -1,10 +1,7 @@
 /** Shared fixtures for linkedReplyOutbox.test.ts and its moved regression tests. */
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 
 import { type NukoLinkedBotReply } from "./linkedReply.ts";

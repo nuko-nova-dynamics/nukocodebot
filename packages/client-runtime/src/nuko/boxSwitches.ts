@@ -2,9 +2,9 @@ import {
   NUKO_BOX_WS_METHODS,
   type NukoBoxSwitch,
   type NukoBoxSwitchScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/boxes";
 import * as Effect from "effect/Effect";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {

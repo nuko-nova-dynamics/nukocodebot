@@ -1,13 +1,12 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import { useAtomValue } from "@effect/atom-react";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { type NukoBotChainUpdate, nukoIsBot } from "@t3tools/contracts/nuko";
 import {
   NUKO_BOT_GOAL_TEXT_MAX_CHARS,
-  type NukoBotChainUpdate,
   type NukoBotGoal,
   nukoBotGoalsInOrder,
-  nukoIsBot,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botGoals";
 import { useGT } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";

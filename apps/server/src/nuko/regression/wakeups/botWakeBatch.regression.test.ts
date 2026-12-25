@@ -2,10 +2,10 @@
  * Protected regression tests: batched Bot wakes survive a crash, release held worker ends, and
  * collapse duplicates without losing distinct runs.
  */
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import { ensureBotWakeBatch, makeBotWakeBatch } from "../../botWakeBatch.ts";
 import { bot, wake } from "../../botWakeBatch.testkit.ts";
@@ -13,7 +13,7 @@ import { bot, wake } from "../../botWakeBatch.testkit.ts";
 // Regression for 6405946bbd
 it.effect("6405946bbd a batch cut short by a crash is sent again under its first id", () =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient;
+    const sql = yield* SqlClient.SqlClient;
     yield* ensureBotWakeBatch(sql);
     const batches = makeBotWakeBatch(sql);
     yield* batches.queue(bot, wake("a"), 1);
@@ -36,7 +36,7 @@ it.effect(
   "c776b9d217 ends held for a batch watch that no longer exists go out on the next sweep",
   () =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       yield* ensureBotWakeBatch(sql);
       const batches = makeBotWakeBatch(sql);
       yield* batches.queue(bot, wake("held"), 1, "watch:gone");
@@ -49,7 +49,7 @@ it.effect(
 // Regression for c776b9d217
 it.effect("c776b9d217 a wake table from an earlier build gets the columns it lacks", () =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient;
+    const sql = yield* SqlClient.SqlClient;
     yield* sql`
       CREATE TABLE nuko_bot_wakes (
         wake_key TEXT NOT NULL PRIMARY KEY, bot_thread_id TEXT NOT NULL, text TEXT NOT NULL,
@@ -68,7 +68,7 @@ it.effect(
   "#645 collapses duplicate notifications for the same run while preserving distinct runs and folded replies",
   () =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       yield* ensureBotWakeBatch(sql);
       const batches = makeBotWakeBatch(sql);
       const worker = {

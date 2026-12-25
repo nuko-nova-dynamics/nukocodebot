@@ -1,4 +1,4 @@
-import type { RsiImprovement } from "@t3tools/contracts";
+import type { RsiImprovement } from "@t3tools/contracts/nuko/rsi";
 
 import type { rsiAutoVerifierPrompt } from "../../../apps/server/src/nuko/rsi/autoVerifier.ts";
 

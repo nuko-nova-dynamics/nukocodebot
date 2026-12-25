@@ -1,4 +1,5 @@
-import { type ThreadBotConfig, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
 import * as Schema from "effect/Schema";
 
 import { isBankId, type MemoryConfig } from "./config.ts";

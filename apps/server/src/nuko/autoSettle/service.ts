@@ -2,12 +2,12 @@ import {
   CommandId,
   MessageId,
   EnvironmentId,
-  nukoIsBot,
-  type OrchestrationV2ThreadShell,
-  type OrchestratorMcpThreadReadResult,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,

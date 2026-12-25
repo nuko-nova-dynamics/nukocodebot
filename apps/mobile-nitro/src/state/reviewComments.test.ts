@@ -1,11 +1,10 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS,
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
-  EnvironmentId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerContext";
 import type { ReviewCommentTarget } from "@t3tools/shared/reviewCommentFormat";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 
 const storage = vi.hoisted(() => {
@@ -47,6 +46,9 @@ vi.mock("./registry.ts", () => ({
     return storage.registry.current;
   },
 }));
+
+// oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- nuko: CPU-bound, every launch imports the module again: about 1 s for the file alone, over 5 s for one test on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 /** Imports the module as a fresh app launch would, over `raw` as the saved file. */
 async function launch(raw?: string, gate?: Promise<string | undefined>) {

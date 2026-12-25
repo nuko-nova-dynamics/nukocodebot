@@ -1,15 +1,11 @@
+import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBoxSize } from "@t3tools/contracts/nuko/boxOption";
+import type { NukoBoxLaunchPending } from "@t3tools/contracts/nuko/boxes";
 import {
-  type EnvironmentId,
-  type NukoBoxLaunchPending,
-  type NukoBoxSize,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
-  type PeerLinkCreateInput,
-  type PeerLinkError,
-  type ProjectId,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLinkCreateInput, PeerLinkError } from "@t3tools/contracts/peerLink";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import type * as Tool from "effect/ai/Tool";
@@ -38,6 +34,7 @@ import { type BoxLifetimeRow, ensureLifetimeTables } from "./lifetimeStore.ts";
 import { launchedThread, makeBoxSettle } from "./boxThreads.ts";
 import type { BoxThreadState } from "./lifetime.ts";
 import { formatLaunchedAs } from "../constitution/preAction.ts";
+import { markOwnWork } from "../jobStatus/cardOrders.ts";
 import { ensureUsageTables, recordObservation, todaySpendUsd } from "./usage.ts";
 
 const DEFAULT_BOX_SNAPSHOT = "nuko-worker";
@@ -910,6 +907,11 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     if (!("threadId" in launched))
       return yield* failAt("launch", "the box answered with a box of its own");
 
+    yield* markOwnWork(sql, request.params, {
+      botThreadId: request.callerThreadId,
+      environmentId: target,
+      threadId: launched.threadId,
+    });
     const now = iso(yield* Clock.currentTimeMillis);
     yield* updateBox(sql, id, {
       state: "ready",

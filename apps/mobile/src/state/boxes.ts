@@ -4,8 +4,10 @@ import {
   createBoxSwitchEnvironmentAtoms,
 } from "@t3tools/client-runtime/nuko/box-switches";
 import { createBoxEnvironmentAtoms } from "@t3tools/client-runtime/nuko/boxes";
-import type { EnvironmentId, NukoBoxSummary, NukoBoxSwitch } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBoxSummary, NukoBoxSwitch } from "@t3tools/contracts/nuko/boxes";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useCallback, useMemo } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";

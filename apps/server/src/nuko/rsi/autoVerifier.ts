@@ -1,9 +1,6 @@
-import {
-  type ModelSelection,
-  NukoRsiError,
-  type RsiImprovement,
-  TextGenerationError,
-} from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { NukoRsiError, type RsiImprovement } from "@t3tools/contracts/nuko/rsi";
 import type {
   DayReviewGenerationInput,
   DayReviewModelFinding,

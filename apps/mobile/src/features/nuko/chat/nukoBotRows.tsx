@@ -1,11 +1,11 @@
 import {
-  type BotSystemActivityKind,
   type EnvironmentId,
   type MessageId,
-  type OrchestrationV2ProjectedTurnItem,
   type ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { BotSystemActivityKind } from "@t3tools/contracts/bots";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import {
   Children,
   cloneElement,
