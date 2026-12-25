@@ -24,10 +24,23 @@ export const makeMemoryGuardThreads = (
   rank: Effect.fn("MemoryGuard.rank")(
     function* (threadId) {
       const id = ThreadId.make(threadId);
+      let readFailed = false;
+      const noteFailure = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+        Effect.tapError(read, () =>
+          Effect.sync(() => {
+            readFailed = true;
+          }),
+        );
       const { shell, turn } = yield* Effect.all(
         {
           shell: threads.getThreadShell(id).pipe(Effect.timeout("2 seconds")),
-          turn: nukoCallerTurn(threads, id).pipe(
+          turn: nukoCallerTurn(
+            {
+              getThreadShell: (...args) => threads.getThreadShell(...args).pipe(noteFailure),
+              getThreadRecords: (...args) => threads.getThreadRecords(...args).pipe(noteFailure),
+            },
+            id,
+          ).pipe(
             Effect.timeout("2 seconds"),
             Effect.orElseSucceed(() => undefined),
           ),
@@ -36,7 +49,8 @@ export const makeMemoryGuardThreads = (
       );
       if (turn?.someByOwner) return "owner" as const;
       const isBot = shell === null || nukoIsBot(shell);
-      const originUnread = shell !== null && shell.activeRunId !== null && turn?.runId == null;
+      const originUnread =
+        shell !== null && shell.activeRunId !== null && (readFailed || turn?.runId == null);
       if (originUnread) return isBot ? ("owner" as const) : ("unread worker" as const);
       return isBot ? ("bot" as const) : ("worker" as const);
     },

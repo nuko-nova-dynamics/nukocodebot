@@ -20,7 +20,8 @@ describe("memory guard threads", () => {
     }),
   );
 
-  const thread = (bot: boolean, records: Effect.Effect<unknown, string>) =>
+  type Records = (filter: { readonly runIds?: unknown }) => Effect.Effect<unknown, string>;
+  const thread = (bot: boolean, records: Records) =>
     makeMemoryGuardThreads({
       getThreadShell: () =>
         Effect.succeed({
@@ -28,7 +29,7 @@ describe("memory guard threads", () => {
           lineage: { parentThreadId: null },
           botConfig: bot ? { projects: [] } : null,
         }),
-      getThreadRecords: () => records,
+      getThreadRecords: (_id: unknown, _fields: unknown, filter: never) => records(filter),
       sendToThread: () => Effect.never,
     } as never).rank("thread");
   const startedByAnotherAgent = Effect.succeed({
@@ -56,7 +57,62 @@ describe("memory guard threads", () => {
   ])("ranks a running thread (Bot $bot, origin read $read) as $rank", ({ bot, read, rank }) =>
     Effect.gen(function* () {
       const records = read ? startedByAnotherAgent : Effect.fail("read failed");
-      expect(yield* thread(bot, records)).toBe(rank);
+      expect(yield* thread(bot, () => records)).toBe(rank);
+    }),
+  );
+
+  const resumedAfterRestart = Effect.succeed({
+    runs: [
+      {
+        id: "run",
+        ordinal: 2,
+        startedAt: DateTime.makeUnsafe(0),
+        userMessageId: "message:restart-continuation:earlier",
+        restartContinuationOfRunId: "earlier",
+      },
+    ],
+    messages: [
+      {
+        id: "message:restart-continuation:earlier",
+        threadId: "thread",
+        runId: "run",
+        role: "user",
+        createdBy: "agent",
+        creationSource: "server",
+        text: "Continue where you left off.",
+        createdAt: DateTime.makeUnsafe(0),
+      },
+    ],
+    turnItems: [],
+  });
+  const earlierTurn = Effect.succeed({
+    runs: [{ id: "earlier", ordinal: 1, userMessageId: "message" }],
+    messages: [
+      {
+        id: "message",
+        threadId: "thread",
+        runId: "earlier",
+        role: "user",
+        createdBy: "agent",
+        creationSource: "mcp",
+        text: "Build it.",
+        createdAt: DateTime.makeUnsafe(0),
+      },
+    ],
+    turnItems: [],
+  });
+
+  it.effect.each([
+    { bot: true, read: false, rank: "owner" },
+    { bot: false, read: false, rank: "unread worker" },
+    { bot: true, read: true, rank: "bot" },
+    { bot: false, read: true, rank: "worker" },
+  ])("ranks a resumed turn (Bot $bot, earlier turn read $read) as $rank", ({ bot, read, rank }) =>
+    Effect.gen(function* () {
+      const earlier = read ? earlierTurn : Effect.fail("read failed");
+      expect(
+        yield* thread(bot, ({ runIds }) => (runIds === undefined ? resumedAfterRestart : earlier)),
+      ).toBe(rank);
     }),
   );
 });
