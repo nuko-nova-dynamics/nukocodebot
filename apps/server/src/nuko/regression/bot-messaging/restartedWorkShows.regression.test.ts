@@ -101,6 +101,26 @@ describe("the result of the owner's work that a Bot started again after a restar
     ),
   );
 
+  it.effect(
+    "d28a96b920 is asked for again when a second restart cuts the turn that started it",
+    () =>
+      story(
+        "second restart in that turn",
+        true,
+        ownersWorkRuns,
+        routineStarts(bot, "Check the calendar"),
+        restarts,
+        Story.turnStarts(bot, NOTE),
+        startsWork(3),
+        restarts,
+        Story.turnStarts(bot, /start it again or tell .+ in one sentence with send_to_user/),
+        startsWork(4),
+        answers(bot, "I started it again."),
+        itsResultComes(4),
+        assertOwnerSees(bot, "The price list is ready."),
+      ),
+  );
+
   it.effect("d28a96b920 stays private when a routine had started the work", () =>
     story(
       "work of a routine",

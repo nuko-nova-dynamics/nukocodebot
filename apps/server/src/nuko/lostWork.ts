@@ -85,11 +85,10 @@ const parentOf = (thread: OrchestrationV2AppThread) =>
 const COMMANDS_NAMED = 10;
 const COMMAND_CHARS = 1_500;
 
-const ownerSees = ({
-  nukoOwnerWaits,
-  nukoVisibility,
-}: Pick<OrchestrationV2Run, "nukoOwnerWaits" | "nukoVisibility">) =>
-  nukoOwnerWaits === true || (nukoVisibility !== undefined && nukoVisibility !== "private");
+type Shown = Pick<OrchestrationV2Run, "nukoOwnerWaits" | "nukoVisibility">;
+const ownerSees = ({ nukoVisibility }: Shown) =>
+  nukoVisibility !== undefined && nukoVisibility !== "private";
+const ownerWaitsFor = (run: Shown) => ownerSees(run) || run.nukoOwnerWaits === true;
 
 const startedIn = (work: ReadonlyArray<Work>) => [
   ...new Set(work.flatMap(({ runId }) => (runId === undefined ? [] : [runId]))),
@@ -104,7 +103,8 @@ export const nukoOwnerMayWait = (
   goesOn?: OrchestrationV2Run,
 ) => {
   if (goesOn !== undefined && ownerSees(goesOn)) return "";
-  if (!runs.some((run) => ownerSees(run) && work.some(({ runId }) => runId === run.id))) return "";
+  if (!runs.some((run) => ownerWaitsFor(run) && work.some(({ runId }) => runId === run.id)))
+    return "";
   const { Name } = ownerWords();
   return `\n\n${Name} sees a turn that started some of this. If ${Name} may still be waiting for it, start it again or tell ${Name} in one sentence with send_to_user what stopped and what happens now. If it is no longer needed, say so in this turn.`;
 };
