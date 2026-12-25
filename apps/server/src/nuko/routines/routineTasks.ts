@@ -89,6 +89,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { routineParts, stripWebhookData } from "./checklist.ts";
 import { heartbeatLaunchParts } from "./heartbeat.ts";
 import { runHeartbeatProgram, SCRIPT_SKIP_REASON } from "../script/heartbeatTick.ts";
+import { nukoScriptEnabled } from "../script/switch.ts";
 import { lateRoutineSlot, routineSchedule } from "./missedSlot.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
@@ -568,10 +569,6 @@ export const routineLaunches = Layer.effect(
           readonly fallbackNote?: string | undefined;
         },
       ) {
-        const providerListForHeartbeat =
-          precomputed === undefined && owner.kind === "heartbeat" && Option.isSome(providers)
-            ? yield* providers.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
-            : undefined;
         const parts =
           precomputed !== undefined
             ? precomputed
@@ -583,13 +580,15 @@ export const routineLaunches = Layer.effect(
                   botThreadId: owner.botThreadId,
                   botModel: bot.modelSelection,
                   taskId,
+                  bot,
                   ...heartbeatOwnModel,
                   models,
-                  providers: providerListForHeartbeat,
+                  providerRegistry: providers,
                   consecutiveFailures: owner.consecutiveFailures,
                   checklistPrompt: message.text,
                   previousHash: null,
                   isManual: true,
+                  computeEvidenceComplete: false,
                 }).pipe(
                   Effect.map((res) =>
                     "skipReason" in res
@@ -845,10 +844,10 @@ export const routineLaunches = Layer.effect(
         return yield* refused(input, reason);
       }
 
-      const heartbeatProviders =
-        owner.kind === "heartbeat" && Option.isSome(providers)
-          ? yield* providers.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
-          : undefined;
+      const manual = isManualFire(input.commandId);
+      const scriptEnv =
+        owner.kind === "heartbeat" && !manual ? yield* HostProcess.Environment : null;
+      const scriptEnabled = scriptEnv !== null && nukoScriptEnabled(scriptEnv, owner.botThreadId);
 
       // Deterministic unchanged-snapshot gate for scheduled heartbeats: skip with zero LLM cost.
       const heartbeatPrepared =
@@ -860,13 +859,15 @@ export const routineLaunches = Layer.effect(
               botThreadId: owner.botThreadId,
               botModel: bot.modelSelection,
               taskId,
+              bot,
               ...heartbeatOwnModel,
               models,
-              providers: heartbeatProviders,
+              providerRegistry: providers,
               consecutiveFailures: owner.consecutiveFailures,
               checklistPrompt: message.text,
               previousHash: owner.lastHeartbeatHash,
-              isManual: isManualFire(input.commandId),
+              isManual: manual,
+              computeEvidenceComplete: scriptEnabled,
             })
           : null;
       if (heartbeatPrepared !== null && "skipReason" in heartbeatPrepared) {
@@ -874,17 +875,17 @@ export const routineLaunches = Layer.effect(
         return yield* skip(input, owner, startedAt, heartbeatPrepared.skipReason);
       }
       // nuko: a heartbeat program may stand in for the model on this tick (off unless switched on).
-      if (heartbeatPrepared !== null && bot !== null) {
+      if (scriptEnabled && scriptEnv !== null && heartbeatPrepared !== null && bot !== null) {
         const decision = yield* runHeartbeatProgram({
           sql,
-          env: yield* HostProcess.Environment,
+          env: scriptEnv,
           taskId,
           botThreadId: owner.botThreadId,
           occurrenceId: input.commandId,
           checklistPrompt: message.text,
           snapshot: heartbeatPrepared.snapshot,
           evidenceComplete: heartbeatPrepared.evidenceComplete,
-          isManual: isManualFire(input.commandId),
+          isManual: manual,
           at: startedAt,
           draw: yield* Random.next,
         }).pipe(
