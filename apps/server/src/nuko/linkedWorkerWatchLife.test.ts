@@ -594,7 +594,7 @@ it.effect(
             .slice(1)
             .map((time, index) => time - steadyOfflineTimes[index]!);
           expect(Math.max(...gapsAfterInitial)).toBeLessThanOrEqual(5_050);
-          while (w.peer.probes % 4 !== 3) {
+          while ((w.peer.probes - firstOfflineProbe) % 4 !== 3) {
             yield* TestClock.adjust("5 seconds");
           }
           const beforeSlowProbe = w.peer.probes;
@@ -604,7 +604,7 @@ it.effect(
             steppedMs += 100;
           }
           expect(w.peer.probes).toBe(beforeSlowProbe + 1);
-          expect(w.peer.probes % 4).toBe(0);
+          expect((w.peer.probes - firstOfflineProbe) % 4).toBe(0);
           w.peer.runs = ["completed"];
           w.peer.wire = "up";
           yield* TestClock.adjust("2900 millis");
@@ -645,7 +645,7 @@ it.effect(
           const gapsB = steadyB.slice(1).map((time, index) => time - steadyB[index]!);
           expect(Math.max(...gapsA)).toBeLessThanOrEqual(5_050);
           expect(Math.max(...gapsB)).toBeLessThanOrEqual(5_050);
-          while (w.peerB.probes % 4 !== 3) {
+          while ((w.peerB.probes - firstOfflineB) % 4 !== 3) {
             yield* TestClock.adjust("5 seconds");
           }
           const beforeSlowB = w.peerB.probes;
@@ -655,7 +655,7 @@ it.effect(
             steppedMs += 100;
           }
           expect(w.peerB.probes).toBe(beforeSlowB + 1);
-          expect(w.peerB.probes % 4).toBe(0);
+          expect((w.peerB.probes - firstOfflineB) % 4).toBe(0);
           w.peer.runs = ["completed"];
           w.peer.wire = "up";
           yield* TestClock.adjust("5 seconds");
