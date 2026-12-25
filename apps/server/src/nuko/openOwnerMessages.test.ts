@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import { nukoTurnRunIds } from "./botChat/sharedTurn.ts";
-import { nukoRunsOfTurn } from "./openOwnerMessages.ts";
+import { nukoRunsOfTurn, nukoRunsThatTookTheirMessage } from "./openOwnerMessages.ts";
 
 const bot = ThreadId.make("thread:bot");
 const id = (ordinal: number) => RunId.make(`run:${ordinal}`);
@@ -59,5 +59,54 @@ it.effect("reads the whole chat for a turn from before the latest 100", () =>
     const { threads } = chatOf(history);
     const { runs } = yield* nukoRunsOfTurn(threads, bot, id(LONG_AGO));
     assert.lengthOf(runs, NOW);
+  }),
+);
+
+it.effect.each([
+  { when: "its only turn ran", attempts: ["initial"], ran: [1], took: true },
+  { when: "its turn never started", attempts: ["initial"], ran: [], took: false },
+  { when: "a retry ran", attempts: ["initial", "retry"], ran: [2], took: true },
+  { when: "only the retry never started", attempts: ["initial", "retry"], ran: [1], took: true },
+  {
+    when: "a steer replaced it and never started",
+    attempts: ["initial", "steering_restart"],
+    ran: [1],
+    took: false,
+  },
+  {
+    when: "a steer replaced it and ran",
+    attempts: ["initial", "steering_restart"],
+    ran: [1, 2],
+    took: true,
+  },
+])("knows whether the agent got the message a run is on: $when", ({ attempts, ran, took }) =>
+  Effect.gen(function* () {
+    const threads = {
+      getThreadRecords: (
+        _threadId: ThreadId,
+        [field]: ReadonlyArray<string>,
+        { providerTurnAttemptIds = [] }: ProjectionRecordFilter,
+      ) =>
+        Effect.succeed(
+          field === "attempts"
+            ? {
+                attempts: attempts.map((reason, at) => ({
+                  id: `attempt:${at + 1}`,
+                  runId: id(1),
+                  attemptOrdinal: at + 1,
+                  reason,
+                })),
+              }
+            : {
+                providerTurns: ran
+                  .map((ordinal) => ({ runAttemptId: `attempt:${ordinal}`, status: "interrupted" }))
+                  .filter((turn) =>
+                    providerTurnAttemptIds.some((wanted) => wanted === turn.runAttemptId),
+                  ),
+              },
+        ),
+    } as never;
+    const runs = yield* nukoRunsThatTookTheirMessage(threads, bot, [id(1)]);
+    assert.strictEqual(runs.has(id(1)), took);
   }),
 );

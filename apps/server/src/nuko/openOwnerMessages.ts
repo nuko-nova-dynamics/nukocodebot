@@ -380,6 +380,33 @@ export const nukoRunsOfTurn = Effect.fnUntraced(function* (
 export const nukoWasCutShort = ({ status }: Pick<OrchestrationV2Run, "status">) =>
   status === "interrupted" || status === "cancelled";
 
+export const nukoRunsThatTookTheirMessage = Effect.fnUntraced(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  attemptRunIds: ReadonlyArray<RunId>,
+) {
+  if (attemptRunIds.length === 0) return new Set<RunId>();
+  const { attempts } = yield* threads.getThreadRecords(threadId, ["attempts"], { attemptRunIds });
+  const sinceItWasReplaced = attempts.filter(
+    ({ runId, attemptOrdinal }) =>
+      !attempts.some(
+        (later) =>
+          later.runId === runId &&
+          later.reason === "steering_restart" &&
+          later.attemptOrdinal > attemptOrdinal,
+      ),
+  );
+  const { providerTurns } = yield* threads.getThreadRecords(threadId, ["providerTurns"], {
+    providerTurnAttemptIds: sinceItWasReplaced.map(({ id }) => id),
+  });
+  const took = new Set(
+    providerTurns.flatMap(({ status, promptDropped, runAttemptId }) =>
+      status === "pending" || promptDropped === true ? [] : [runAttemptId],
+    ),
+  );
+  return new Set(sinceItWasReplaced.flatMap(({ id, runId }) => (took.has(id) ? [runId] : [])));
+});
+
 const COMES_BACK_AT_MOST = 3;
 
 export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgentsStop")(function* (
@@ -398,14 +425,14 @@ export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgents
   if (open.length === 0) return [];
   const openedBy = (message: Message) =>
     runs.find(({ id, userMessageId }) => id === message.runId && userMessageId === message.id);
-  const ran = yield* runsWhoseTurnRan(
+  const took = yield* nukoRunsThatTookTheirMessage(
     threads,
     threadId,
     open.flatMap((message) => openedBy(message)?.id ?? []),
   );
   const ofOwner = open.flatMap((message) => {
     const opened = openedBy(message);
-    const neverReachedTheAgent = opened !== undefined && !ran.has(opened.id);
+    const neverReachedTheAgent = opened !== undefined && !took.has(opened.id);
     if (neverReachedTheAgent) return [message];
     const { nukoCutsByAgents = 0 } = message;
     return nukoCutsByAgents < COMES_BACK_AT_MOST
