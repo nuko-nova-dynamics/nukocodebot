@@ -716,6 +716,35 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a night no place could decide ends with a notice when the 7:00 AM run finds the lock taken",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.onlyGitHub("undecided");
+    box.moveClockTo(6);
+    const undecided = await box.timer();
+    NodeAssert.match(undecided.log, /^skipped: No Mac, instabox box or GitHub could run/m);
+    const lockedOut = async () => {
+      const updater = new NodeSqlite.DatabaseSync(box.at("maintenance.sqlite"));
+      updater.exec("BEGIN EXCLUSIVE");
+      await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
+      updater.close();
+    };
+    await lockedOut();
+    NodeAssert.notEqual(box.last().gaveUp, true);
+
+    box.moveClockTo(7);
+    await lockedOut();
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: .*could not try again: Another maintenance/);
+    await lockedOut();
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+  },
+);
+
+NodeTest.test(
   "a sixth try that ends undecided on GitHub starts no seventh",
   posix,
   async (t) => {

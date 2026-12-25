@@ -460,9 +460,14 @@ exit $status
 export const wasCutOff = (code: number, log: string) => {
   const plain = log.replace(/\u001b\[[0-9;]*m/g, "");
   const isUnfinished = /^\s+(?:TIMEOUT|CUTOFF)\s{2}/m.test(plain) && !/^\s+FAIL\s{2}/m.test(plain);
+  const isSuiteCut =
+    /^ {2}Vitest (?:reported \d+ of \d+ regression files|exited with (?:null|12[89]|1[3-9]\d|2\d\d))$/m.test(
+      plain,
+    ) && !/^(?:Failed:$| {2}file error: )/m.test(plain);
   return (
     code >= 128 ||
     isUnfinished ||
+    isSuiteCut ||
     /failed \((?:SIGKILL|SIGTERM|137|143)\)/.test(plain) ||
     plain.includes("did not produce a baseline comparison report")
   );

@@ -189,6 +189,7 @@ type Prepared = HandState & {
   github?: (GitHubRun & { readonly refused: string }) | undefined;
   githubUndecided?: string[];
   failedOnGitHub?: string | undefined;
+  nobodyCould?: string | undefined;
   /** The last recorded round of the Codex review of the hand-resolved paths. */
   review?: ResolutionReview;
   /** How many times Nuko main moved after `base` and was merged in. */
@@ -220,21 +221,29 @@ const causeOf = (step: string | null, reason: string | null) =>
 class TestedOnGitHub extends Skip {}
 class NobodyCould extends Skip {}
 
-function reportUnreadGitHubRun(skipped: Result) {
+function reportNightWithoutPlace(skipped: Result) {
   const prepared = NodeFS.existsSync(stateFile) ? json<Prepared>(stateFile) : undefined;
   const last = NodeFS.existsSync(lastFile) ? json<Result>(lastFile) : undefined;
   const isReported = last?.cycle === skipped.cycle && last?.gaveUp === true;
-  if (!prepared?.github || prepared.cycle !== skipped.cycle || isReported) return;
-  const { refused, url } = prepared.github;
-  const { tries } = json<{ tries: number }>(triesFile);
+  if (!prepared || prepared.cycle !== skipped.cycle || isReported) return;
+  const { github, nobodyCould: earlier } = prepared;
+  const needs = github
+    ? nobodyCould(github.refused, `the last run could not read ${github.url}: ${skipped.reason}`)
+    : earlier && `${earlier} The last run could not try again: ${skipped.reason}`;
+  if (!needs) return;
+  try {
+    assertCatchUpLeaseIdle(root);
+  } catch {
+    return;
+  }
+  const tried = NodeFS.existsSync(triesFile)
+    ? json<{ cycle: string; tries: number }>(triesFile)
+    : undefined;
   const failure: Result = {
     ...skipped,
     status: "failed",
-    step: "Read GitHub's result",
-    reason: stoppedReason(
-      tries,
-      nobodyCould(refused, `the last run could not read ${url}: ${skipped.reason}`),
-    ),
+    step: github ? "Read GitHub's result" : "Verify on GitHub",
+    reason: stoppedReason(tried && tried.cycle === skipped.cycle ? tried.tries : 0, needs),
     gaveUp: true,
   };
   atomicJson(lastFile, failure);
@@ -781,6 +790,7 @@ await job(
       }
       if (outcome === "undecided") {
         prepared.githubUndecided = [...(prepared.githubUndecided ?? []), detail];
+        prepared.nobodyCould = nobodyCould(asked.refused, detail);
         save(prepared);
         return false;
       }
@@ -813,6 +823,7 @@ await job(
 
     async function verify(prepared: Prepared) {
       verifying = true;
+      prepared.nobodyCould = undefined;
       if (readGitHub(prepared)) {
         verifying = false;
         return;
@@ -1254,6 +1265,10 @@ await job(
       NodeFS.unlinkSync(stateFile);
     } catch (error) {
       if (error instanceof TestedOnGitHub) throw error;
+      if (error instanceof NobodyCould && state) {
+        state.nobodyCould = error.message;
+        save(state);
+      }
       const noTimerRunLeft =
         (tried?.cycle === cycle && tried.last === true) || afterLastTimerStart();
       const isNightsAgent = agentWork && threadId !== undefined;
@@ -1293,7 +1308,7 @@ await job(
       result.cycle ??= catchUpCycle(new Date(result.at));
       if (action === "fallback" && !dryRun && result.status === "skipped") {
         atomicJson(lastSkipFile, result);
-        if (values.scheduled && afterLastTimerStart()) reportUnreadGitHubRun(result);
+        if (values.scheduled && afterLastTimerStart()) reportNightWithoutPlace(result);
       }
       if (
         !dryRun &&

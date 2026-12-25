@@ -12,6 +12,7 @@ import {
   requestFrom,
   testWorkflow,
 } from "./github-verify.ts";
+import { formatSummary, summarize } from "./regression-suite.ts";
 
 const id = (digit: string) => digit.repeat(40);
 const server = "apps/server/src/a.test.ts";
@@ -91,6 +92,20 @@ describe("a catch-up's verdict from GitHub", () => {
     expect(wasCutOff(1, "Vitest did not produce a baseline comparison report.")).toBe(true);
     expect(wasCutOff(1, "Error: vp failed (SIGKILL).")).toBe(true);
     expect(wasCutOff(1, "Error: vp failed (1): the old build could not open it")).toBe(false);
+  });
+
+  it("knows a regression suite that lost a killed file from one with a red test", () => {
+    const suite = (exitCode: number | null, tests: readonly string[]) => {
+      const assertionResults = tests.map((status) => ({ status, title: "it", fullName: "it" }));
+      const testResults = tests.length
+        ? [{ name: `/repo/${regression}`, status: tests[0]!, assertionResults }]
+        : [];
+      return formatSummary(summarize({ testResults }, { root: "/repo", files: 1, exitCode }));
+    };
+    expect(wasCutOff(1, suite(null, []))).toBe(true);
+    expect(wasCutOff(1, suite(137, ["passed"]))).toBe(true);
+    expect(wasCutOff(1, suite(1, ["passed"]))).toBe(false);
+    expect(wasCutOff(1, suite(null, ["failed"]))).toBe(false);
   });
 
   it("counts only for the commit, tree and workflow that were asked for", () => {
