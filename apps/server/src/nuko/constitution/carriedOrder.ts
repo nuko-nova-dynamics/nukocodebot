@@ -65,7 +65,7 @@ export const workersBehindMessages = Effect.fn("NukoConstitution.workersBehindMe
   const agents = messages.filter((message) => !nukoIsOwnerMessage(message));
   return (yield* Effect.forEach(agents, (message) =>
     workersBehind(sql, botThreadId, message),
-  )).flat();
+  )).flatMap((workers) => (workers.every((worker) => worker !== undefined) ? workers : []));
 });
 
 const jobOf = (grant: LineageTaskGrant) => `${grant.originBotThreadId}\0${grant.originRunId}`;

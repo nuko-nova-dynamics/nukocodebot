@@ -5,6 +5,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { ensureBotWakeBatch } from "../../botWakeBatch.ts";
+import { workersBehindMessages } from "../../constitution/carriedOrder.ts";
 import {
   activeConstitutionStore,
   createHydratedConstitutionStore,
@@ -119,6 +120,22 @@ describe("a worker launched from a job's own updates", () => {
           }),
         ),
     ),
+  );
+
+  // Regression for #413
+  it.effect("#413 names no worker behind updates when one of them has no known worker", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotWakeBatch(sql);
+      const behind = (wake: { readonly id: MessageId }) =>
+        workersBehindMessages(sql, harbor, [
+          { ...wake, createdBy: "agent", creationSource: "server" } as never,
+        ]);
+      assert.deepStrictEqual(yield* behind(yield* wakeOf("known", checkout, own)), [checkout, own]);
+      const mixed = yield* wakeOf("mixed", checkout, own);
+      yield* sql`UPDATE nuko_bot_wakes SET subject_key = NULL WHERE wake_key = ${`mixed:${own}`}`;
+      assert.deepStrictEqual(yield* behind(mixed), []);
+    }).pipe(provideSql),
   );
 
   it.effect("#338 never makes the Bot's own running worker the owner's", () =>
