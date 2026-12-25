@@ -256,3 +256,29 @@ it.effect("never brings back a wake that also reported on a turn it did not reco
     assert.include(yield* noteAfter("Any news?", oneOrigin, "run:wake"), "You put these off");
   }),
 );
+
+it.effect("never brings back what work delegated off the record found", () =>
+  Effect.gen(function* () {
+    const report = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const wake = {
+        ...message("wake", 1, "user", "Delegated task finished."),
+        runId: RunId.make("run:wake"),
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        delegatedCompletion: { parentRunId: RunId.make("run:ask"), generation: 1, taskIds: [] },
+      };
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${wake.id}, ${threadId}, ${wake.runId}, NULL, 'user', 0,
+          ${DateTime.formatIso(wake.createdAt)}, ${DateTime.formatIso(wake.updatedAt)},
+          ${yield* encode(wake)})`;
+      yield* run("run:ask", "completed");
+      yield* run("run:wake", "completed");
+    });
+    const open = yield* noteAfter("Is the disk full?", report, "run:wake");
+    assert.include(open, "You put these off");
+    const offRecord = yield* noteAfter("Off the record: is the disk full?", report, "run:wake");
+    assert.notInclude(offRecord, "You put these off");
+  }),
+);
