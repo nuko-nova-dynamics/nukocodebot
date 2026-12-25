@@ -176,6 +176,7 @@ export interface PullRequestFacts {
   readonly url: string;
   readonly title: string;
   readonly state: string;
+  readonly openedAt?: string;
   readonly isDraft: boolean;
   readonly mergeable: string;
   readonly headSha: string;
@@ -244,7 +245,7 @@ const FACTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
     isPrivate
     defaultBranchRef { name }
     pullRequest(number: $number) {
-      url title body state isDraft mergeable headRefOid baseRefName changedFiles isMergeQueueEnabled
+      url title body state createdAt isDraft mergeable headRefOid baseRefName changedFiles isMergeQueueEnabled
       baseRef { target { oid ... on Commit {
         checkSuites(first: 100) { nodes { checkRuns { totalCount } } }
         status { contexts { state } }
@@ -394,6 +395,7 @@ export const parsePullRequestQuery = (stdout: string) => {
     title: text(pull.title),
     bodyVisualProofs: extractBodyVisualProofs(text(pull.body)),
     state: text(pull.state) || "unknown",
+    openedAt: text(pull.createdAt),
     isDraft: pull.isDraft === true,
     mergeable: text(pull.mergeable) || "UNKNOWN",
     headSha: text(pull.headRefOid),

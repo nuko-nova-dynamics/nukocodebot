@@ -20,7 +20,14 @@ import {
   yesNames,
 } from "./namedPullRequests.ts";
 
-export const OWNER_MEANINGS = ["holds", "allows", "otherJob", "unclear", "nothing"] as const;
+export const OWNER_MEANINGS = [
+  "holds",
+  "allows",
+  "orders",
+  "otherJob",
+  "unclear",
+  "nothing",
+] as const;
 
 export interface OwnerAnswer {
   readonly messageId: string;
@@ -46,6 +53,7 @@ export interface OwnerMessagesOfJob {
   readonly messages: ReadonlyArray<OwnerMessage>;
   readonly isOtherJob: (job: string) => boolean;
   readonly isJobKnown: boolean;
+  readonly isEveryChatRead: boolean;
   readonly orderedIn: ReadonlyArray<OwnerMessage>;
 }
 
@@ -97,7 +105,9 @@ export const decideByOwnerAnswers = (
       const refuses = ownerMessageWithholdsMerge(text);
       const isNamed = pullRequestUrls.some((url) => refusalNames(message, url));
       const isSetAside =
-        refuses && means === "nothing" && isNoToSomethingElse(message, pullRequestUrls);
+        refuses &&
+        (means === "nothing" || means === "otherJob") &&
+        isNoToSomethingElse(message, pullRequestUrls);
       const isKnownElsewhere =
         isSetAside ||
         (means === "otherJob" &&

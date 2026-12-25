@@ -42,6 +42,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["job_by_owner", "INTEGER"],
   ["job_grant_json", "TEXT"],
   ["job_since", "TEXT"],
+  ["words_since_ms", "INTEGER"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -254,6 +255,8 @@ export interface OpenWorkRow {
    */
   readonly job_by_owner: OpenWorkOrigin | null;
   readonly job_grant_json: string | null;
+  readonly job_since: string | null;
+  readonly words_since_ms: number | null;
   readonly origin_since: string | null;
 }
 
@@ -272,6 +275,8 @@ type OrderedRow = Pick<
   | "job_by_owner"
   | "job_grant_json"
   | "origin_since"
+  | "job_since"
+  | "words_since_ms"
   | "started_at"
 >;
 
@@ -286,19 +291,33 @@ interface JobOfBot
 export const pullRequestOrder = (
   row: OrderedRow,
   recorded: PullRequestJob | undefined,
+  openedAtMs?: number,
 ): {
   readonly job: "first" | "later" | "unknown";
   readonly origin: OpenWorkOrigin;
   readonly grantJson: string | null;
+  readonly isGuess?: boolean;
 } => {
   if (row.job_by_owner === null || recorded?.later_job_by_owner === null)
     return { job: "first", origin: row.by_owner, grantJson: row.merge_grant_json };
   if (recorded === undefined) {
     const allJobsHaveOneOrigin = row.origin_since === row.started_at;
+    const isOpenedInThisJob =
+      openedAtMs !== undefined &&
+      row.job_since !== null &&
+      openedAtMs >= DateTime.toEpochMillis(DateTime.makeUnsafe(row.job_since));
+    if (!allJobsHaveOneOrigin && isOpenedInThisJob && jobOrigin(row) === OPEN_WORK_BY_OWNER)
+      return {
+        job: "later",
+        origin: OPEN_WORK_BY_OWNER,
+        grantJson: row.job_grant_json,
+        isGuess: true,
+      };
     return {
       job: "unknown",
       origin: allJobsHaveOneOrigin ? jobOrigin(row) : OPEN_WORK_ORIGIN_UNKNOWN,
       grantJson: row.job_grant_json,
+      isGuess: row.words_since_ms !== null,
     };
   }
   return recorded.later_job_by_owner === ON_CURRENT_LATER_JOB
@@ -532,6 +551,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         AND thread_id = ${threadId}
     `.pipe(Effect.map((rows) => rows[0]));
 
+  const oldestWords = (sinceMs: number | undefined) =>
+    sql`COALESCE(MIN(words_since_ms, ${sinceMs ?? null}), words_since_ms, ${sinceMs ?? null})`;
+
   /**
    * Starts the next round of `existing`, only if the row is still as it was read. False when
    * something changed it meanwhile.
@@ -547,14 +569,24 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly jobByOwner?: OpenWorkOrigin | null | undefined;
       readonly jobGrantJson?: string | null | undefined;
       readonly startsJob?: boolean | undefined;
+      readonly wordsSinceMs?: number | undefined;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
       readonly nextGeneration?: boolean | undefined;
       readonly cameFromJson?: string | null | undefined;
+      readonly isSameRun?: boolean | undefined;
       readonly at: string;
     },
   ) {
+    const newRound =
+      input.isSameRun === true
+        ? sql``
+        : sql`, state = 'running', outcome = NULL,
+        close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
+        changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},
+        last_read_at = NULL, unreported_woken = 0, stalled_woken = 0, escalated_at = NULL,
+        ended_run_id = NULL`;
     const updateGrant = input.mergeGrantJson !== undefined ? 1 : 0;
     const grantValue = input.mergeGrantJson ?? null;
     const bumpGeneration = input.nextGeneration === true ? 1 : 0;
@@ -573,14 +605,11 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         job_by_owner = ${input.jobByOwner ?? null},
         job_grant_json = ${input.jobGrantJson ?? null},
         job_since = CASE WHEN ${input.startsJob === true ? 1 : 0} = 1 THEN ${input.at} ELSE job_since END,
+        words_since_ms = ${oldestWords(input.wordsSinceMs)},
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
-        came_from_json = CASE WHEN ${bumpGeneration} = 1 THEN ${input.cameFromJson ?? null} ELSE came_from_json END,
-        state = 'running', outcome = NULL,
-        close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
-        changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},
-        last_read_at = NULL, unreported_woken = 0, stalled_woken = 0, escalated_at = NULL,
-        ended_run_id = NULL
+        came_from_json = CASE WHEN ${bumpGeneration} = 1 THEN ${input.cameFromJson ?? null} ELSE came_from_json END
+        ${newRound}
       WHERE id = ${existing.id} AND round = ${existing.round} AND state = ${existing.state}
         AND merge_grant_json IS ${existing.merge_grant_json}
       RETURNING id
@@ -595,10 +624,12 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     byOwner: OpenWorkOrigin | null,
     orderedRunId: string | null,
     at: string,
+    wordsSinceMs: number | undefined,
   ) {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
+        words_since_ms = ${oldestWords(wordsSinceMs)},
         ordered_run_id = CASE
           WHEN ${byOwner} = ${OPEN_WORK_BY_OWNER} AND by_owner <> ${OPEN_WORK_BY_OWNER}
           THEN ${orderedRunId} ELSE ordered_run_id END,
@@ -652,6 +683,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly machine: string | null;
       readonly byOwner: OpenWorkOrigin;
       readonly onlyPassesOnAHold?: boolean | undefined;
+      readonly isHandedOver?: boolean | undefined;
+      readonly wordsSinceMs?: number | undefined;
       readonly orderedRunId?: string | undefined;
       readonly mergeGrantJson?: string | null | undefined;
       readonly cameFromJson?: string | null | undefined;
@@ -676,12 +709,12 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           INSERT INTO nuko_open_work (
             id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
             merge_grant_json, came_from_json, ordered_run_id, assignment_generation, state, round, started_at, changed_at,
-            last_activity_at, origin_since
+            last_activity_at, origin_since, words_since_ms
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
             ${input.runId}, ${input.title}, ${input.machine}, ${input.byOwner},
             ${input.mergeGrantJson ?? null}, ${input.cameFromJson ?? null}, ${orderedRunId}, 1, 'running', 1, ${input.at}, ${input.at},
-            ${input.at}, ${input.at}
+            ${input.at}, ${input.at}, ${input.wordsSinceMs ?? null}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
           RETURNING id
@@ -689,13 +722,20 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (rows.length > 0) return true;
         continue;
       }
+      const startsBesideAnother =
+        kind === "followUp" &&
+        makesItTheOwners &&
+        input.isHandedOver === true &&
+        OPEN.includes(existing.state) &&
+        jobOrigin(existing) !== OPEN_WORK_BY_OWNER;
       // Same run again (e.g. a follow-up steering the running worker, including during its first
       // run): keep the round as-is, but still reconcile any newer the owner merge grant or hold.
-      if (input.runId !== null && existing.run_id === input.runId) {
+      const isSameRun = input.runId !== null && existing.run_id === input.runId;
+      if (isSameRun && !startsBesideAnother) {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byOwner = makesItTheOwners ? input.byOwner : null;
+            const byOwner = makesItTheOwners && input.isHandedOver !== true ? input.byOwner : null;
             const nextJobGrant = makesItTheOwners
               ? (input.reconcileJobGrant?.(existing.job_grant_json) ?? null)
               : existing.job_grant_json;
@@ -707,6 +747,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
                 byOwner,
                 orderedRunId,
                 input.at,
+                input.wordsSinceMs,
               )
             )
               return false;
@@ -715,7 +756,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         }
         return false;
       }
-      const startsNextJob = kind === "followUp" && !OPEN.includes(existing.state);
+      const startsNextJob =
+        startsBesideAnother || (kind === "followUp" && !OPEN.includes(existing.state));
       const isLaterJob = kind === "followUp" && (startsNextJob || existing.job_by_owner !== null);
       const mergeGrantJson =
         kind === "assignment"
@@ -729,7 +771,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         mergeGrantJson !== undefined && mergeGrantJson !== existing.merge_grant_json;
       // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
       const byOwner =
-        kind === "assignment" || (makesItTheOwners && (changesGrant || !isLaterJob))
+        kind === "assignment" ||
+        (makesItTheOwners && input.isHandedOver !== true && (changesGrant || !isLaterJob))
           ? input.byOwner
           : null;
       const jobByOwner = !isLaterJob
@@ -749,9 +792,10 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         mergeGrantJson,
         startsJob: kind === "assignment" || startsNextJob,
         nextGeneration: kind === "assignment",
+        isSameRun,
       });
       if (yield* startsNextJob ? sql.withTransaction(endJob(existing, reopened)) : reopened)
-        return true;
+        return !isSameRun;
     }
     return false;
   });
@@ -872,7 +916,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       sql<JobOfBot>`
         SELECT w.id, w.bot_thread_id, w.thread_id, w.started_at, w.by_owner, w.merge_grant_json,
           w.came_from_json, w.ordered_run_id, w.job_by_owner, w.job_grant_json, w.origin_since,
-          pr.later_job_by_owner, pr.later_job_grant_json,
+          w.job_since, w.words_since_ms, pr.later_job_by_owner, pr.later_job_grant_json,
           lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) AS url
         FROM nuko_open_work w
         LEFT JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id
