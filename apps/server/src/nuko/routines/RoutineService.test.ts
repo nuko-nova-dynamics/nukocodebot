@@ -595,7 +595,7 @@ it.effect.each(["completed", "failed"] as const)(
 );
 
 it.effect.each(["body.password", "headers.x-hmac", "body.sessionCookie"])(
-  "a wake shows no field of an event whose prompt uses a credential: %s",
+  "a wake shows no credential of its event, from the query or the prompt: %s",
   (credential) => {
     const world = makeRoutineWorld();
     return onServer(
@@ -607,7 +607,7 @@ it.effect.each(["body.password", "headers.x-hmac", "body.sessionCookie"])(
           undefined,
           `Log in: {{body.text}} {{${credential}}}`,
         );
-        yield* receive("opaque-value", undefined, "project=docs");
+        yield* receive("opaque-value", undefined, "project=docs&sessionCookie=opaque-value");
         const threadId = world.launched[0]!.threadId!;
         const ended = world.finishRun(threadId, "completed", "The login failed.");
         yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });

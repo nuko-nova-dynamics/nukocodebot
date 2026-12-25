@@ -14,9 +14,9 @@ export interface RenderedWebhookPrompt {
   readonly missing: ReadonlyArray<string>;
 }
 
-// nuko: exported, so a routine's wake withholds the same names.
+// nuko: exported, so a routine's wake withholds the same names; pass, pwd and cookie in any name.
 export const CREDENTIAL_NAME =
-  /^(authorization|proxy-authorization|cookie|set-cookie|x-t3-relay-.*)$|token|secret|signature|key|password|auth|credential|hmac|jwt|assertion/i;
+  /^(authorization|proxy-authorization|x-t3-relay-.*)$|token|secret|signature|key|pass|pwd|cookie|auth|credential|hmac|jwt|assertion/i;
 const REDACTED = "[redacted]";
 
 export function redactHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
