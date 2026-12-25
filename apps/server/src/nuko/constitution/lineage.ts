@@ -655,7 +655,14 @@ export const mergeTaskGrants = (
   if (current === undefined) return normalizeTaskGrant(incoming);
   if (incoming.wordsSinceMs !== undefined && !incoming.mergeWithheld)
     return normalizeTaskGrant(current);
-  const { wordsSinceMs: _ofTheLatest, ...latest } = latestDecision(current, incoming);
+  const isEarlierHold =
+    incoming.wordsSinceMs !== undefined &&
+    incoming.grantedAtMs < current.grantedAtMs &&
+    !current.mergeWithheld &&
+    current.explicitMergeLift !== true;
+  const { wordsSinceMs: _ofTheLatest, ...latest } = isEarlierHold
+    ? withHoldsOf(incoming, current)
+    : latestDecision(current, incoming);
   return current.wordsSinceMs === undefined
     ? latest
     : { ...latest, wordsSinceMs: current.wordsSinceMs };

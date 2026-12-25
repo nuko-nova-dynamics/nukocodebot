@@ -70,8 +70,8 @@ const shellOf = (id: ThreadId, title: string, botConfig: object | null) => ({
   pendingRuntimeRequest: null,
 });
 
-export const makeHoldWorld = () => {
-  const shells = new Map([[harbor, shellOf(harbor, "Harbor", { enabled: true })]]);
+export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
+  const shells = new Map([[harbor, shellOf(harbor, "Harbor", { enabled: true, ...role })]]);
   const said: Array<Said> = [];
   const ended = new Map<RunId, DateTime.Utc>();
   const continues = new Map<RunId, RunId>();

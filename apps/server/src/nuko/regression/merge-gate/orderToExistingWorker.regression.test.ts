@@ -33,11 +33,12 @@ const play = <A, E>(
     E,
     OpenWork | ThreadManagementService.ThreadManagementService | SqlClient.SqlClient
   >,
+  role?: { readonly chief?: true },
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     setConstitutionStoreForTest(yield* createHydratedConstitutionStore({ sql }));
-    const world = makeHoldWorld();
+    const world = makeHoldWorld(role);
     return yield* world.play(story(world).pipe(Effect.provideService(SqlClient.SqlClient, sql)));
   }).pipe(Effect.ensuring(Effect.sync(resetConstitutionStoreForTest)), provideSql);
 
@@ -519,6 +520,54 @@ describe("an order handed to a worker the Bot already has", () => {
         yield* world.endTurn;
         assert.strictEqual(verdict(yield* world.check(checkout, undefined, orders)), MERGES);
       }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 leaves the chief of staff their own approval for work nobody ordered", () =>
+    play(
+      (world) =>
+        Effect.gen(function* () {
+          const question = "What about the menu page?";
+          yield* world.says("owner", harbor, "turn-3", question, pm(3));
+          yield* world.endTurn;
+          yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+          const text = `The owner asked: "${question}"`;
+          yield* world.messages(checkout, "Menu", pm(4, 1), false, { text });
+          yield* opens(pm(4, 2), pm(4, 1));
+          yield* world.endTurn;
+          const checked = yield* world.check(checkout, undefined, nothing);
+          assert.strictEqual(verdict(checked), "merges: chief_of_staff");
+          assert.notInclude(checked.next, question);
+        }),
+      { chief: true },
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 keeps an older hold the Bot quotes to a worker the owner ordered later", () =>
+    Effect.forEach(["not lifted", "lifted"] as const, (state) =>
+      play((world) =>
+        Effect.gen(function* () {
+          const hold = "Don't merge the menu changes.";
+          yield* world.says("owner", harbor, "turn-3", hold, pm(3));
+          yield* world.endTurn;
+          const order = state === "lifted" ? "Redesign it, and merge it when green." : ORDER;
+          yield* world.says("owner", harbor, "turn-4", order, pm(4));
+          yield* world.messages(checkout, "Menu", pm(4, 1));
+          yield* opens(pm(4, 2), pm(4, 1));
+          yield* world.endTurn;
+          yield* world.says("report", harbor, "turn-5", "The build passed.", pm(5));
+          const text = `The owner wrote before: "${hold}"`;
+          yield* world.messages(checkout, "Menu", pm(5, 1), false, { text });
+          yield* world.endTurn;
+          const { ownerSaid = [] } = yield* world.checkWith(checkout);
+          const listed = ownerSaid.map(({ text: said }) => said);
+          assert.strictEqual(listed.includes(hold), state === "not lifted", state);
+          const checked = yield* world.check(checkout);
+          assert.strictEqual(checked.autoMerge, state === "lifted", state);
+        }),
+      ),
     ),
   );
 

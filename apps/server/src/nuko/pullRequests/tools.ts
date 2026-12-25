@@ -774,6 +774,18 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           ? (taskGrant.holds ?? []).filter((hold) => !isAnswered(hold))
           : [],
     };
+  const isByWords =
+    taskGrant?.kind === "owner" && taskGrant.mustBeNamed === true && said.allows === undefined;
+  const named = !isByWords
+    ? []
+    : ofJob.messages.filter(
+        ({ id, sentAtMs }) =>
+          (openedAtMs === undefined || sentAtMs < openedAtMs) &&
+          input.ownerMeant?.some(({ messageId, means }) => messageId === id && means === "orders"),
+      );
+  const isChiefsCall = isByWords && named.length === 0 && callerIsChief;
+  if (isChiefsCall) taskGrant = { kind: "chief" };
+  const mustBeNamed = isByWords && !isChiefsCall;
   const bugFixGrant = yield* applyBugFixGrant(taskGrant, input.bugFix);
   taskGrant = bugFixGrant.grant;
   const grantStatus = grantStatusOf(taskGrant);
@@ -806,20 +818,11 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     ...(taskGrant === undefined ? {} : { taskGrant }),
   });
   const orderedIn =
-    taskGrant?.kind === "bugfix"
+    taskGrant?.kind === "bugfix" || isChiefsCall
       ? []
       : ofJob.orderedIn.filter(
           (message) => !said.elsewhere.includes(message) && !said.ordersOthers.includes(message),
         );
-  const mustBeNamed =
-    taskGrant?.kind === "owner" && taskGrant.mustBeNamed === true && said.allows === undefined;
-  const named = !mustBeNamed
-    ? []
-    : ofJob.messages.filter(
-        ({ id, sentAtMs }) =>
-          (openedAtMs === undefined || sentAtMs < openedAtMs) &&
-          input.ownerMeant?.some(({ messageId, means }) => messageId === id && means === "orders"),
-      );
   const restsOn = said.allows !== undefined ? [said.allows] : named.length > 0 ? named : orderedIn;
   const hasNoOrderLeft =
     taskGrant?.kind === "owner" && ofJob.orderedIn.length > 0 && restsOn.length === 0;

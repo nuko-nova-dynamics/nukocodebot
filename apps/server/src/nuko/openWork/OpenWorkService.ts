@@ -1968,6 +1968,13 @@ const make = Effect.gen(function* () {
           .flatMap((job) => [job.job_grant_json, job.later_job_grant_json])
           .flatMap((raw) => parseStoredGrant(raw) ?? [])
           .map((order) => order.wordsSinceMs ?? order.grantedAtMs),
+        ...ours.flatMap((job) => {
+          const first = parseStoredGrant(job.merge_grant_json);
+          return [
+            ...holdsOfGrant(first).map(({ grantedAtMs }) => grantedAtMs),
+            ...(first?.wordsSinceMs === undefined ? [] : [first.wordsSinceMs]),
+          ];
+        }),
       ];
       if (starts.length === 0 && input.orderedAtMs !== undefined) starts.push(input.orderedAtMs);
       const startMs = Math.min(...starts);
