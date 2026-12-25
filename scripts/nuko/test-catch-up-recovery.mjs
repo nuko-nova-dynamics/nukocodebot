@@ -810,23 +810,19 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
-  "a sixth try that ends undecided on GitHub starts no seventh",
-  posix,
-  async (t) => {
-    const box = await nightForGitHub(t, "waiting");
-    await box.timer();
-    const triesFile = NodePath.join(box.folder, "tries.json");
-    write(triesFile, JSON.stringify({ ...json(triesFile), tries: 6 }));
-    box.onlyGitHub("undecided");
-    const asked = NodeFS.readFileSync(box.at("checks.log"), "utf8").length;
-    await box.timer();
-    NodeAssert.equal(NodeFS.readFileSync(box.at("checks.log"), "utf8").length, asked);
-    NodeAssert.equal(box.tries(), 6);
-    NodeAssert.equal(box.last().gaveUp, true);
-    NodeAssert.match(box.last().reason, /^Stopped after 6 tries tonight.*GitHub says undecided/);
-  },
-);
+NodeTest.test("a sixth try that ends undecided on GitHub starts no seventh", posix, async (t) => {
+  const box = await nightForGitHub(t, "waiting");
+  await box.timer();
+  const triesFile = NodePath.join(box.folder, "tries.json");
+  write(triesFile, JSON.stringify({ ...json(triesFile), tries: 6 }));
+  box.onlyGitHub("undecided");
+  const asked = NodeFS.readFileSync(box.at("checks.log"), "utf8").length;
+  await box.timer();
+  NodeAssert.equal(NodeFS.readFileSync(box.at("checks.log"), "utf8").length, asked);
+  NodeAssert.equal(box.tries(), 6);
+  NodeAssert.equal(box.last().gaveUp, true);
+  NodeAssert.match(box.last().reason, /^Stopped after 6 tries tonight.*GitHub says undecided/);
+});
 
 NodeTest.test(
   "a green merge that main overtook at 7:00 AM, with no place left, ends with a notice",
