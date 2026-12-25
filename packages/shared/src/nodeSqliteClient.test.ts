@@ -640,6 +640,53 @@ const withLogLines = <A, E, R>(
     );
   });
 
+it.live("a slow statement and the work behind it are each logged once, by name", () =>
+  withLogLines((lines) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-slow-" });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+        const count = sql`
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000)
+          SELECT COUNT(*) AS slow_count FROM n
+        `;
+        for (let round = 0; round < 2; round++) {
+          const slow = yield* count.pipe(
+            Effect.withSpan("lookUpWakes"),
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* sql`INSERT INTO entries VALUES ('message')`.pipe(Effect.withSpan("saveMessage"));
+          yield* Fiber.join(slow);
+        }
+      }).pipe(
+        Effect.provide(
+          SqliteClient.layer({
+            filename: path.join(directory, "state.sqlite"),
+            writerWorker: true,
+            slowAfterMs: 50,
+          }),
+        ),
+      );
+      const logged = (yield* Queue.takeAll(lines)).map(([level, message, details]) => ({
+        level,
+        message,
+        ...(details as { caller: string; statement: string; behind?: string }),
+      }));
+      assert.deepEqual(
+        logged.map(({ level, message, caller, behind }) => [level, message, caller, behind]),
+        [
+          ["Warn", "Slow database statement", "lookUpWakes", undefined],
+          ["Warn", "Waited for the database", "saveMessage", "lookUpWakes"],
+        ],
+      );
+      for (const { statement } of logged) assert.include(statement, "AS slow_count FROM n");
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 const readConnection = (sql: SqlClient.SqlClient) =>
   Effect.gen(function* () {
     const spans: Array<Tracer.Span> = [];

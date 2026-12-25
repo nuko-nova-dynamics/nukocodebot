@@ -200,6 +200,14 @@ export const makeOrchestration = () => {
             .filter((thread) => thread.groupedUnderThreadId === threadId)
             .map((thread) => thread.id),
         ),
+      listWorkingThreadIds: () =>
+        Effect.succeed(
+          new Set(
+            [...threads.values()]
+              .filter((thread) => thread.activeRunId !== null)
+              .map((thread) => thread.id),
+          ),
+        ),
       getThreadRecords: (threadId, _fields, filter) => {
         const runs = runsFor(threadId);
         return Effect.succeed({

@@ -1578,7 +1578,7 @@ export const makeLocalWorkerStallWatcher = (deps: {
   readonly bots: Pick<BotService.BotService["Service"], "linkedWatches" | "wakeLinkedLaunch">;
   readonly projections: Pick<
     ProjectionStore.ProjectionStoreV2["Service"],
-    "listBots" | "listGroupedWorkerIds" | "getRun" | "getThreadRecords"
+    "listBots" | "listGroupedWorkerIds" | "listWorkingThreadIds" | "getRun" | "getThreadRecords"
   >;
   readonly threads: Pick<
     ThreadManagementService.ThreadManagementService["Service"],
@@ -1627,8 +1627,11 @@ export const makeLocalWorkerStallWatcher = (deps: {
         }
       }
 
+      const working = yield* deps.projections.listWorkingThreadIds();
+
       const liveKeys = new Set<string>();
       for (const [workerId, watchers] of watchedByThread) {
+        if (!working.has(workerId)) continue;
         const shell = yield* deps.threads
           .getThreadShell(workerId)
           .pipe(Effect.orElseSucceed(() => null));
