@@ -71,13 +71,89 @@ jobs:
         with:
           save-pnpm-store: "false"
 
+      - name: Detect runtime dependencies for changed tests
+        id: runtime_deps
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          node --input-type=module - <<'EOF'
+          import * as fs from "node:fs";
+          import * as path from "node:path";
+          import { execFileSync } from "node:child_process";
+
+          const base = execFileSync("git", ["merge-base", "HEAD", process.env.BASE_REF], {
+            encoding: "utf8",
+          }).trim();
+          const files = execFileSync(
+            "git",
+            ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "-z", base, "--"],
+            { encoding: "utf8" },
+          )
+            .split("\0")
+            .filter(Boolean);
+
+          const CODE = /\.(?:[cm]?[jt]sx?|astro)$/;
+          const TEST = /\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
+          const tests = new Set(
+            files.filter((file) => TEST.test(file) && fs.existsSync(file) && fs.statSync(file).isFile()),
+          );
+          for (const file of files) {
+            if (!CODE.test(file)) continue;
+            const dir = path.dirname(file);
+            if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+            const prefix = `${path.basename(file).replace(CODE, "")}.`;
+            for (const entry of fs.readdirSync(dir)) {
+              if (!entry.startsWith(prefix) || !TEST.test(entry)) continue;
+              const full = path.posix.join(dir === "." ? "" : dir, entry);
+              if (fs.statSync(full).isFile()) tests.add(full);
+            }
+          }
+
+          const selected = [...tests];
+          const electron = selected.some(
+            (file) => file.startsWith("apps/desktop/") || file.startsWith("native/kde-snap-shot/"),
+          );
+          const webChromium = selected.some(
+            (file) => file.startsWith("apps/web/") && /\.browser\.test\.[cm]?[jt]sx?$/.test(file),
+          );
+          const serverChromium = selected.some(
+            (file) =>
+              file.startsWith("apps/server/") &&
+              (file.startsWith("apps/server/src/preview/") ||
+                /(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']playwright(?:-core)?(?:\/|["'])/.test(
+                  fs.readFileSync(file, "utf8"),
+                )),
+          );
+
+          console.log(
+            `Changed files: ${files.length}, selected tests: ${selected.length}, electron=${electron}, web_chromium=${webChromium}, server_chromium=${serverChromium}`,
+          );
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `electron=${electron}\nweb_chromium=${webChromium}\nserver_chromium=${serverChromium}\n`,
+          );
+          EOF
+
       - name: Ensure Electron runtime is installed
+        if: steps.runtime_deps.outputs.electron == 'true'
         run: vp run --filter @t3tools/desktop ensure:electron
 
       - name: Install Chromium for browser tests
+        if: steps.runtime_deps.outputs.web_chromium == 'true' || steps.runtime_deps.outputs.server_chromium == 'true'
+        env:
+          NEED_WEB: ${{ steps.runtime_deps.outputs.web_chromium }}
+          NEED_SERVER: ${{ steps.runtime_deps.outputs.server_chromium }}
         run: |
-          node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
-          node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+          if [ "$NEED_WEB" = "true" ]; then
+            node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+          fi
+          if [ "$NEED_SERVER" = "true" ]; then
+            if [ "$NEED_WEB" = "true" ]; then
+              node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+            else
+              node apps/server/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
+            fi
+          fi
 
       # The PR body comes from the event through env, never interpolated into the script.
       - name: Regression deletion guard
