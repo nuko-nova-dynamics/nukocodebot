@@ -42,7 +42,8 @@ const run = (
     userMessageId: message,
     providerInstanceId: "codex",
     modelSelection: { model: "one" },
-    startedAt: status === "queued" ? null : iso(second),
+    activeAttemptId: status === "queued" ? null : `attempt:${number}`,
+    ordinal: number,
     nukoInLine: true,
     ...more,
   },
@@ -59,9 +60,15 @@ const item = (
   "turn-item.updated",
   { type: "user_message", messageId: message, runId: `run:${number}`, status, inputIntent: intent },
 ];
+const opens = (second: number, number: number, status = "running"): Entry => [
+  second,
+  "provider-turn.updated",
+  { runAttemptId: `attempt:${number}`, status },
+];
 const reads = (second: number, number: number, message: string) => [
   run(second, number, message, "running"),
   item(second, number, message, "completed"),
+  opens(second, number),
 ];
 
 const check = (log: ReadonlyArray<Entry>, commands: Record<string, string> = {}, end = HOUR) => {
@@ -172,6 +179,54 @@ describe("the check of a Bot's line from its log", () => {
     expect(found(log)).toEqual(["one of the owner's was read in more than one turn"]);
   });
 
+  it("counts a read only when the turn began, however that turn ended", () => {
+    const twice = (first: string, status: string) =>
+      found([
+        writes(0, "owners"),
+        run(1, 1, "owners", "running"),
+        item(1, 1, "owners", "completed"),
+        opens(1, 1, first),
+        run(30, 1, "owners", status),
+        ...reads(31, 2, "owners"),
+      ]);
+    expect(twice("running", "interrupted")).toHaveLength(1);
+    expect(twice("running", "failed")).toHaveLength(1);
+    expect(twice("pending", "failed")).toEqual([]);
+  });
+
+  it("accepts a later one that somebody moved ahead", () => {
+    const moves = { queuePosition: 1 };
+    const log = [
+      ...agentsTurnRuns,
+      ...twoWait,
+      run(30, 3, "later", "queued", moves, "move"),
+      run(30, 2, "owners", "queued", { queuePosition: 2 }, "move"),
+      agentsTurnEnds,
+      ...reads(61, 3, "later"),
+      run(90, 3, "later", "completed"),
+      ...reads(91, 2, "owners"),
+    ];
+    expect(check(log, { move: "queued-run.reorder" })).toMatchObject({
+      unexplained: [],
+      wentBefore: { "somebody moved the later one ahead": 1 },
+    });
+  });
+
+  it("finds a long wait beside a free Bot also when another turn ends it, not one behind a turn", () => {
+    const waitsFor = (freeAt: number) => [
+      ...agentsTurnRuns,
+      writes(10, "owners"),
+      run(10, 2, "owners", "queued"),
+      run(freeAt, 1, "agents", "completed"),
+      run(1000, 2, "owners", "queued", { queueHeld: true }),
+    ];
+    expect(found(waitsFor(60))).toEqual(["one of the owner's waited although the Bot was free"]);
+    expect(found(waitsFor(990))).toEqual([]);
+    expect(check(waitsFor(990).slice(0, -1), {}, 1000).becameOfThem).toEqual({
+      "waits: its turn comes next": 1,
+    });
+  });
+
   it("finds one that no turn read and that does not wait", () => {
     expect(found([...agentsTurnRuns, agentsTurnEnds, writes(70, "owners")])).toEqual([
       "one of the owner's was not read and does not wait",
@@ -194,10 +249,7 @@ describe("the check of a Bot's line from its log", () => {
       run(10, 2, "owners", "queued", more),
       agentsTurnEnds,
     ];
-    expect(found(waits({}))).toEqual([
-      "one of the owner's waited although the Bot was free",
-      "one of the owner's waits and nothing holds it",
-    ]);
+    expect(found(waits({}))).toEqual(["one of the owner's waits and nothing holds it"]);
     expect(check(waits({ queueHeld: true }))).toMatchObject({
       unexplained: [],
       becameOfThem: { "waits: held by a Stop or a failed turn": 1 },

@@ -36,16 +36,19 @@ import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionSt
 import type { ProviderAdapterRegistryV2 } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import type { ProviderSessionManagerV2 } from "../../orchestration-v2/ProviderSessionManager.ts";
 import type { ServerSettingsService } from "../../serverSettings.ts";
+import { nukoClip } from "../botChat/clip.ts";
 import { nukoContinues, nukoTurnRunIds } from "../botChat/sharedTurn.ts";
 import { nukoCopyBotTurn } from "../botTurnNote.ts";
 import { nukoTurnGroups } from "../messagesTogether.ts";
 import { NUKO_UNANSWERED_SIGNAL } from "../openOwnerMessages.ts";
+import { ownerWords } from "../owner.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoIsOwnersOwnStop } from "../ownerRunsNext.ts";
 import { nukoContinueAfterRestart } from "../restartQueuedMessages.ts";
 import { nukoWithEarlierTurns } from "../sendChoice.ts";
 import { nukoCameWithTheStart } from "../readWithTheStart.ts";
 import { nukoLimitedUntil } from "../usageLimitSend.ts";
+import { forgetLaterNotice, makeNukoQuietNotices } from "../wakeNews.ts";
 import type { CoreError } from "./core.ts";
 import { nukoCoreDecides } from "./decides.ts";
 import { type OwnerEvent, type OwnerMsg, type OwnerStep, stepOwner } from "./owner.ts";
@@ -67,6 +70,8 @@ type Facts = ReturnType<typeof ownerFacts>;
 
 const LOOK_AGAIN_MS = 60_000;
 const TRIES_TO_PUT_BACK = 3;
+const LEFT_BEHIND = "nuko-left-behind:";
+const WORDS_QUOTED = 300;
 const LATE_RESUME_MS = 5 * 60_000;
 const JOIN_COMMAND = "command:core-join:";
 
@@ -382,7 +387,11 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     { readonly attemptId: string | null; readonly ids: Set<string> }
   >();
   const puttingBack = new Set<ThreadId>();
-  const leftBehind = new Map<RunId, { readonly threadId: ThreadId; readonly since: number }>();
+  const leftBehind = new Map<
+    RunId,
+    { readonly threadId: ThreadId; readonly tries: number; readonly nextTryAt: number }
+  >();
+  const notices = makeNukoQuietNotices(deps.sql);
   const backupPlans = new Map<ThreadId, { readonly runId: RunId; readonly isOver: boolean }>();
 
   const settingsNow = serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
@@ -405,11 +414,34 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
             : Effect.succeed(false),
         );
 
-  const isStillTried = (threadId: ThreadId, now: number) =>
+  const isStillTried = (threadId: ThreadId) =>
     [...leftBehind.values()].some(
-      (left) =>
-        left.threadId === threadId && now - left.since < (TRIES_TO_PUT_BACK - 1) * LOOK_AGAIN_MS,
+      (left) => left.threadId === threadId && left.tries < TRIES_TO_PUT_BACK,
     );
+  const countTry = (threadId: ThreadId, runId: RunId, now: number) => {
+    const left = leftBehind.get(runId);
+    if (left !== undefined && now < left.nextTryAt) return left.tries;
+    const tries = (left?.tries ?? 0) + 1;
+    leftBehind.set(runId, { threadId, tries, nextTryAt: now + LOOK_AGAIN_MS });
+    return tries;
+  };
+  const tellOwnersLeftBehind = (threadId: ThreadId, message: Message) => {
+    const { name, Name } = ownerWords();
+    return notices
+      .add(
+        threadId,
+        `${LEFT_BEHIND}${message.id}`,
+        `${Name} also wrote what follows, and the server could not save it for a turn yet. It keeps trying, and the message will reach you by itself. When you write to ${name}, say that it still waits.\n\n"${nukoClip(message.text, WORDS_QUOTED)}"`,
+      )
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not note which message of its owner a Bot still waits for", {
+            threadId,
+            cause,
+          }),
+        ),
+      );
+  };
 
   const readRuns = Effect.fnUntraced(function* (threadId: ThreadId, keep: ReadonlyArray<RunId>) {
     const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
@@ -602,10 +634,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       stuckMessages.set(arriving.messageId, yield* stuckOn(arriving.runsOn));
     const stuckOnTheThreadsModel = yield* stuckOn(thread.modelSelection);
     const isWorkspaceBusy = queued.some(({ nukoWorkspaceHeld }) => nukoWorkspaceHeld === true);
-    const waitsForAnEarlierOne = isStillTried(
-      thread.id,
-      DateTime.toEpochMillis(yield* DateTime.now),
-    );
+    const waitsForAnEarlierOne = isStillTried(thread.id);
     const plan = yield* plannedFor(rows);
     const appliesLater: Array<ModelSelection> = [];
     if (active !== undefined && session !== undefined) {
@@ -855,7 +884,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     if (run === undefined) return;
     const facts = ownerFacts(rows, yield* know(rows), { ended: runId });
     const opensTogether = facts.state.msgs.filter(({ place }) => place === "Opens").length > 1;
-    let isLeftBehind = false;
+    const stillOut: Array<Message> = [];
     for (const msg of facts.state.msgs) {
       const messageId = facts.messageIds[msg.id - 1]!;
       const message = rows.messages.find(({ id }) => id === messageId);
@@ -909,13 +938,18 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
           ...(opened?.nukoHolder === undefined ? {} : { nukoHolder: opened.nukoHolder }),
         })
         .pipe(
+          Effect.andThen(
+            forgetLaterNotice(deps.sql, threadId, `${LEFT_BEHIND}${message.id}`).pipe(
+              Effect.ignoreCause({ log: true }),
+            ),
+          ),
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not put an unread message back in line", {
               threadId,
               messageId,
               cause,
             }).pipe(
-              Effect.andThen(Effect.sync(() => void (isLeftBehind = true))),
+              Effect.andThen(Effect.sync(() => void stillOut.push(message))),
               Effect.andThen(
                 lookLater(threadId, `unread ${run.id}`, LOOK_AGAIN_MS, {
                   nukoUnreadInRunId: run.id,
@@ -926,9 +960,17 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         );
       if (opened !== undefined) yield* tellOpeningFailed(threadId, run, message.id);
     }
-    if (!isLeftBehind) leftBehind.delete(runId);
-    else if (!leftBehind.has(runId))
-      leftBehind.set(runId, { threadId, since: DateTime.toEpochMillis(yield* DateTime.now) });
+    if (stillOut.length === 0) {
+      leftBehind.delete(runId);
+      return;
+    }
+    const tries = countTry(threadId, runId, DateTime.toEpochMillis(yield* DateTime.now));
+    if (tries >= TRIES_TO_PUT_BACK)
+      yield* Effect.forEach(
+        stillOut.filter(nukoIsOwnerMessage),
+        (message) => tellOwnersLeftBehind(threadId, message),
+        { discard: true },
+      );
   });
 
   const tellOpeningFailed = Effect.fnUntraced(function* (
@@ -1082,8 +1124,8 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       );
       if (run.status === "interrupted") yield* tellOwnerStillWaits(threadId, run.id);
     }
-    const comesLater = isStillTried(threadId, DateTime.toEpochMillis(yield* DateTime.now));
-    if (comesLater || (step === undefined && !isRepeated)) return yield* look(threadId, options);
+    if (isStillTried(threadId) || (step === undefined && !isRepeated))
+      return yield* look(threadId, options);
     if (step === undefined || Option.isNone(step)) {
       yield* lookLater(threadId, "again", LOOK_AGAIN_MS);
       return false;

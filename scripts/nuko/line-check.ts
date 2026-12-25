@@ -35,7 +35,8 @@ interface Run {
   readonly goesOn: boolean;
   readonly workspaceHeld: boolean;
   readonly inLine: boolean;
-  readonly started: boolean;
+  readonly attempt: string | null;
+  readonly position: number;
 }
 interface Message {
   readonly id: string;
@@ -49,10 +50,15 @@ interface Item {
   readonly status: string;
   readonly intent: string | null;
 }
+interface Turn {
+  readonly attempt: string;
+  readonly ran: boolean;
+}
 type Row = { readonly sequence: number; readonly at: number; readonly command: string | null } & (
   | { readonly kind: "run"; readonly value: Run }
   | { readonly kind: "message"; readonly value: Message }
   | { readonly kind: "item"; readonly value: Item }
+  | { readonly kind: "turn"; readonly value: Turn }
 );
 
 export interface Finding {
@@ -99,7 +105,8 @@ const RUN_FIELDS = `json_object(
     json_extract(payload_json, '$.backgroundContinuationOfRunId')) IS NOT NULL,
   'workspaceHeld', json_extract(payload_json, '$.nukoWorkspaceHeld') IS 1,
   'inLine', json_extract(payload_json, '$.nukoInLine') IS 1,
-  'started', json_extract(payload_json, '$.startedAt') IS NOT NULL)`;
+  'attempt', json_extract(payload_json, '$.activeAttemptId'),
+  'position', coalesce(json_extract(payload_json, '$.queuePosition'), json_extract(payload_json, '$.ordinal'), 0))`;
 const MESSAGE_FIELDS = `json_object(
   'id', json_extract(payload_json, '$.id'),
   'isOwners', json_extract(payload_json, '$.createdBy') IS 'user'
@@ -116,16 +123,21 @@ const ITEM_FIELDS = `json_object(
   'run', json_extract(payload_json, '$.runId'),
   'status', json_extract(payload_json, '$.status'),
   'intent', json_extract(payload_json, '$.inputIntent'))`;
+const TURN_FIELDS = `json_object(
+  'attempt', json_extract(payload_json, '$.runAttemptId'),
+  'ran', json_extract(payload_json, '$.status') IS NOT 'pending' AND json_extract(payload_json, '$.promptDropped') IS NOT 1)`;
 const LOG = `
   SELECT sequence, occurred_at AS at, command_id AS command,
     CASE WHEN event_type IN ('run.created', 'run.updated') THEN 'run'
-      WHEN event_type = 'message.updated' THEN 'message' ELSE 'item' END AS kind,
+      WHEN event_type = 'message.updated' THEN 'message'
+      WHEN event_type = 'provider-turn.updated' THEN 'turn' ELSE 'item' END AS kind,
     CASE WHEN event_type IN ('run.created', 'run.updated') THEN ${RUN_FIELDS}
-      WHEN event_type = 'message.updated' THEN ${MESSAGE_FIELDS} ELSE ${ITEM_FIELDS} END AS fields
+      WHEN event_type = 'message.updated' THEN ${MESSAGE_FIELDS}
+      WHEN event_type = 'provider-turn.updated' THEN ${TURN_FIELDS} ELSE ${ITEM_FIELDS} END AS fields
   FROM orchestration_events
   WHERE stream_id = ? AND aggregate_kind = 'thread' AND application_event_version = 2
     AND occurred_at <= ?
-    AND (event_type IN ('run.created', 'run.updated')
+    AND (event_type IN ('run.created', 'run.updated', 'provider-turn.updated')
       OR (event_type = 'message.updated' AND json_extract(payload_json, '$.role') = 'user')
       OR (event_type = 'turn-item.updated' AND json_extract(payload_json, '$.type') IN ('user_message', 'notification')))
   ORDER BY sequence`;
@@ -178,7 +190,7 @@ export const checkLine = (
         "goesOn",
         "workspaceHeld",
         "inLine",
-        "started",
+        "ran",
         "isOwners",
         "isMaintenance",
       ])
@@ -191,9 +203,23 @@ export const checkLine = (
     const items = new Map<string, Item>();
     const waitsSince = new Map<string, number>();
     const idleSince = new Map<string, number>();
-    const readIn = new Map<string, Set<string>>();
+    const readIn = new Map<string, Map<string, boolean>>();
+    const attemptsOf = new Map<string, Set<string>>();
+    const ran = new Set<string>();
+    const movedAhead = new Set<string>();
     const lastCommand = new Map<string, string | null>();
     const waiting = () => [...runs.values()].filter(({ status }) => status === "queued");
+    const hasRun = (run: string) => [...(attemptsOf.get(run) ?? [])].some((id) => ran.has(id));
+    const turnsThatRead = (message: string) =>
+      [...(readIn.get(message) ?? [])]
+        .filter(([run, joined]) => joined || hasRun(run))
+        .map(([run]) => run);
+    const order = () =>
+      waiting()
+        .toSorted((left, right) => left.position - right.position)
+        .map(({ message }) => message);
+    const pairsAhead = (line: ReadonlyArray<string>) =>
+      line.flatMap((first, index) => line.slice(index + 1).map((second) => `${first} ${second}`));
     const active = () => [...runs.values()].find(({ status }) => ACTIVE.has(status));
     const report = (what: string, message: string, at: number, facts: Finding["facts"] = {}) =>
       unexplained.push({
@@ -220,15 +246,17 @@ export const checkLine = (
                 ? "the Bot tidied up its memory first"
                 : isNamed
                   ? "somebody sent the later one now"
-                  : other.waitsFor === "limit"
-                    ? "the earlier one waits for a usage limit"
-                    : other.workspaceHeld
-                      ? "the earlier one waits for its files"
-                      : how === "joined a turn" && other.ownTurn
-                        ? "the earlier one asked for a turn of its own"
-                        : how === "joined a turn" && other.model !== run.model
-                          ? "the earlier one names another model"
-                          : undefined;
+                  : movedAhead.has(`${message} ${passed.id}`)
+                    ? "somebody moved the later one ahead"
+                    : other.waitsFor === "limit"
+                      ? "the earlier one waits for a usage limit"
+                      : other.workspaceHeld
+                        ? "the earlier one waits for its files"
+                        : how === "joined a turn" && other.ownTurn
+                          ? "the earlier one asked for a turn of its own"
+                          : how === "joined a turn" && other.model !== run.model
+                            ? "the earlier one names another model"
+                            : undefined;
         if (!isIn(row.at)) continue;
         if (reason !== undefined) {
           add(wentBefore, reason);
@@ -245,14 +273,6 @@ export const checkLine = (
         });
       }
     };
-    const noteIdle = (at: number) => {
-      const isIdle = active() === undefined;
-      for (const run of waiting()) {
-        const isStuck = isIdle && !run.held && !run.workspaceHeld && run.waitsFor !== "limit";
-        if (!isStuck) idleSince.delete(run.message);
-        else if (!idleSince.has(run.message)) idleSince.set(run.message, at);
-      }
-    };
     const endIdle = (message: string, at: number) => {
       const since = idleSince.get(message);
       idleSince.delete(message);
@@ -262,9 +282,22 @@ export const checkLine = (
           "seconds it waited like that": seconds(at - since),
         });
     };
+    const noteIdle = (at: number) => {
+      const isIdle = active() === undefined;
+      for (const run of waiting()) {
+        const isStuck = isIdle && !run.held && !run.workspaceHeld && run.waitsFor !== "limit";
+        if (!isStuck) endIdle(run.message, at);
+        else if (!idleSince.has(run.message)) idleSince.set(run.message, at);
+      }
+    };
 
-    for (const row of log) {
-      if (row.kind === "message") {
+    let orderBefore: ReadonlyArray<string> = [];
+    for (const [index, row] of log.entries()) {
+      const isReorder = commands.get(row.command ?? "") === "queued-run.reorder";
+      if (isReorder && log[index - 1]?.command !== row.command) orderBefore = order();
+      if (row.kind === "turn") {
+        if (row.value.ran) ran.add(row.value.attempt);
+      } else if (row.kind === "message") {
         if (!messages.has(row.value.id)) messages.set(row.value.id, row.value);
       } else if (row.kind === "item") {
         const { message, run: runId, status, intent } = row.value;
@@ -276,11 +309,16 @@ export const checkLine = (
         if (before?.run !== runId && JOINS.has(intent ?? "") && run !== undefined)
           goes(row, message, "joined a turn", run);
         if (status === "completed")
-          readIn.set(message, (readIn.get(message) ?? new Set()).add(runId));
+          readIn.set(
+            message,
+            (readIn.get(message) ?? new Map<string, boolean>()).set(runId, JOINS.has(intent ?? "")),
+          );
       } else {
         const before = runs.get(row.value.id);
         const run = row.value;
         runs.set(run.id, run);
+        if (run.attempt !== null)
+          attemptsOf.set(run.id, (attemptsOf.get(run.id) ?? new Set<string>()).add(run.attempt));
         const begins =
           ACTIVE.has(run.status) && (before === undefined || before.status === "queued");
         if (run.status === "queued") {
@@ -300,13 +338,16 @@ export const checkLine = (
         }
         lastCommand.set(run.id, row.command);
       }
+      if (isReorder && log[index + 1]?.command !== row.command) {
+        const wasAhead = new Set(pairsAhead(orderBefore));
+        for (const pair of pairsAhead(order())) if (!wasAhead.has(pair)) movedAhead.add(pair);
+      }
       noteIdle(row.at);
     }
 
     const now = active();
     for (const run of waiting()) {
       if (!run.inLine) notInTheCoresLine += 1;
-      if (isOver !== 1) endIdle(run.message, until);
     }
     for (const message of messages.values()) {
       if (!message.isOwners || !isIn(message.at)) continue;
@@ -314,14 +355,11 @@ export const checkLine = (
       const item = items.get(message.id);
       const own = [...runs.values()].filter((run) => run.message === message.id);
       const queued = own.find(({ status }) => status === "queued");
-      const took = [...(readIn.get(message.id) ?? [])].filter(
-        (id) => runs.get(id)?.started === true && runs.get(id)?.status === "completed",
-      );
+      const took = turnsThatRead(message.id);
       if (took.length > 1)
         report("one of the owner's was read in more than one turn", message.id, message.at, {
           turns: took.length,
         });
-      const readBy = item?.status === "completed" ? runs.get(item.run) : undefined;
       const cancelledBy =
         commands.get(lastCommand.get(own.at(-1)?.id ?? "") ?? "") ??
         commands.get(lastCommand.get(message.id) ?? "") ??
@@ -338,10 +376,10 @@ export const checkLine = (
                   ? "waits: for its files"
                   : isOver === 1
                     ? "waits: the Bot is archived"
-                    : until - message.at <= MAY_WAIT_IDLE_MS
-                      ? "waits: it has just come"
+                    : until - (idleSince.get(message.id) ?? until) <= MAY_WAIT_IDLE_MS
+                      ? "waits: its turn comes next"
                       : undefined
-          : readBy?.started === true
+          : item?.status === "completed" && took.includes(item.run)
             ? "read"
             : now !== undefined && item?.run === now.id
               ? "on its way into the running turn"
