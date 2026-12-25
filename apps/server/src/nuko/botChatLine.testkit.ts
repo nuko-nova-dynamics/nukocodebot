@@ -2,6 +2,7 @@
 import {
   applyNukoBotChainUpdate,
   MessageId,
+  type NukoBotQuestion,
   type NukoBotChainUpdate,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
@@ -136,6 +137,7 @@ export const world = (
     readonly initialMessagedAt?: string;
     readonly initialMessagePreview?: string;
     readonly seenCommandIds?: ReadonlySet<string>;
+    readonly cards?: ReadonlyArray<NukoBotQuestion>;
   } = {},
 ) => {
   const lines: Array<unknown> = [];
@@ -215,6 +217,7 @@ export const world = (
                 },
         ),
     } as never,
+    (questionId) => Effect.succeed(input.cards?.find((card) => card.questionId === questionId)),
   );
   return { lines, reactor, config: () => config };
 };
