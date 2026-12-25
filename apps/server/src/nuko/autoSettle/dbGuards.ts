@@ -99,9 +99,10 @@ export const hasLaunchClaim = (
   sql: SqlClient.SqlClient,
   threadId: string,
   ownerRuns?: readonly string[],
+  orUnlinked = false,
 ) =>
   failClosedHasRow(
-    sql`SELECT 1 FROM nuko_open_work WHERE bot_thread_id = ${threadId} AND state = 'claimed' AND id LIKE 'launch:%'
+    sql`SELECT 1 FROM nuko_open_work WHERE bot_thread_id = ${threadId} AND ${sql.in("state", orUnlinked ? ["claimed", "unlinked"] : ["claimed"])} AND id LIKE 'launch:%'
     AND ${ownerRuns === undefined ? sql`1` : sql`(launch_owner_run IS NULL OR ${sql.in("launch_owner_run", ownerRuns)})`} LIMIT 1`,
   );
 

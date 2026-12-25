@@ -888,15 +888,14 @@ const make = Effect.gen(function* () {
         const owner = yield* threads.getThreadShell(sender);
         if (String(message.id) === String(message.threadId)) {
           if (owner?.createdBy === "agent" && owner.botConfig == null) {
-            yield* claims.open(
-              sender,
-              HOME,
-              null,
-              message.threadId,
-              message.runId,
-              "Worker",
-              owner.activeRunId,
-            );
+            yield* claims.open({
+              ownerId: sender,
+              environmentId: HOME,
+              threadId: message.threadId,
+              runId: message.runId,
+              title: "Worker",
+              ownerRun: owner.activeRunId,
+            });
           }
         } else {
           yield* claims.follow(sender, HOME, message.threadId, message.runId, owner?.activeRunId);

@@ -27,6 +27,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as SqlClient from "effect/sql/SqlClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -52,7 +53,12 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoGuardAlreadyHandledLaunch } from "../alreadyHandled/hooks.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
-import { boxSnapshot, type BoxLaunchRequest, makeBoxController } from "./controller.ts";
+import {
+  boxSnapshot,
+  type BoxControllerDeps,
+  type BoxLaunchRequest,
+  makeBoxController,
+} from "./controller.ts";
 import { boxRequestId, makeDeliver, switchSizeFor } from "./delegate.ts";
 import { InstaboxClient } from "./instabox.ts";
 import {
@@ -118,6 +124,16 @@ const serverCallEncoders: Record<
     encodeBoxChild(params).pipe(Effect.mapError(() => encodeFailed(NukoPeerBoxChild.name))),
 };
 const missingEncoder = () => Effect.fail(encodeFailed("server call"));
+
+export const boxFollowEnd = (
+  sql: SqlClient.SqlClient,
+  bots: Option.Option<Pick<BotService.BotService["Service"], "isBot">>,
+): BoxControllerDeps["followEnd"] =>
+  Effect.fn("Nuko.boxFollowEnd")(function* (input) {
+    if (Option.isSome(bots) && (yield* bots.value.isBot(input.callerThreadId))) return;
+    const { callerThreadId: ownerId, environmentId, threadId, runId, title } = input;
+    yield* workerLaunchClaims(sql).open({ ownerId, environmentId, threadId, runId, title });
+  }, Effect.orDie);
 
 const CLEANUP_RETRY = Duration.minutes(10);
 
@@ -568,19 +584,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         callAsServer(environmentId, ProjectCreate, project),
       answersAs: answersAs(httpClient),
       wake,
-      followEnd: Effect.fn("Nuko.boxFollowEnd")(function* (input) {
-        if (Option.isSome(bots) && (yield* bots.value.isBot(input.callerThreadId))) return;
-        const link = yield* links.get(input.environmentId);
-        if (Option.isSome(link))
-          yield* workerLaunchClaims(sql).open(
-            input.callerThreadId,
-            input.environmentId,
-            DateTime.formatIso(link.value.linkedAt),
-            input.threadId,
-            input.runId,
-            input.title,
-          );
-      }, Effect.orDie),
+      followEnd: boxFollowEnd(sql, bots),
       fork,
       limits,
       snapshot: boxSnapshot(process.env),

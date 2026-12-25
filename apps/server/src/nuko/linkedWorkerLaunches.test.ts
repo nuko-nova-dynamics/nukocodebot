@@ -16,6 +16,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -25,7 +26,9 @@ import { ServerConfig } from "../config.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import type { PeerForwarding } from "../peer/PeerForwarding.ts";
 import type * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import { boxStore } from "./boxes/store.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
+import { workerLaunchClaims } from "./openWork/openWorkStore.ts";
 import { linkNeedsRenewal, linkWarning, renewIdleLinks } from "./linkHealth.ts";
 
 const home = EnvironmentId.make("home");
@@ -320,4 +323,178 @@ it.effect("a worker's linked launch survives a lost reply and wakes its launcher
     ]);
     expect(yield* hasLaunchClaim(sql, owner.id)).toBe(false);
   }).pipe(provideBots(orchestration));
+});
+
+const launchedAway = () => {
+  const orchestration = makeOrchestration();
+  const owner = orchestration.addThread("lead");
+  Object.assign(owner, { createdBy: "agent" });
+  const scope = linkedWorkerScope(home, owner.id, ProviderInstanceId.make("provider"));
+  const machine = {
+    answer: "running" as "running" | "completed" | "silent" | "deleted",
+    link: "first" as "first" | "forgotten" | "expired" | "again",
+    stopsAfterNotice: false,
+  };
+  const linkNow = Effect.gen(function* () {
+    if (machine.link === "forgotten") return Option.none<PeerLink>();
+    const now = yield* DateTime.now;
+    const days = machine.link === "expired" ? -1 : 30;
+    const linkedAt = machine.link === "first" ? DateTime.makeUnsafe(0) : now;
+    return Option.some({
+      label: "Builder",
+      linkedAt,
+      expiresAt: DateTime.add(now, { days }),
+    } as PeerLink);
+  });
+  const failed = (code: "orchestration_error" | "thread_not_found") =>
+    Effect.fail(new OrchestratorMcpFailure({ code, message: code }));
+  const launched = Effect.gen(function* () {
+    const { call } = yield* linkedWorkerLaunches(
+      { call: () => Effect.succeed({ threadId: worker, runId } as never) },
+      yield* BotService,
+      { get: () => linkNow },
+    );
+    yield* call(scope, launch, remote, { ...params, message: "Run tests" });
+  });
+  const sweepFor = Effect.fn("sweepFor")(function* (minutes: number) {
+    const sql = yield* SqlClient.SqlClient;
+    const threads = yield* ThreadManagementService;
+    for (let passed = 0; passed < minutes; passed += 2) {
+      yield* TestClock.adjust("2 minutes");
+      yield* deliverLaunchClaims(
+        sql,
+        {
+          ...threads,
+          dispatch: (command) =>
+            threads
+              .dispatch(command)
+              .pipe(
+                Effect.tap(() => (machine.stopsAfterNotice ? Effect.die("stopped") : Effect.void)),
+              ),
+        },
+        {
+          waitForThread: () =>
+            machine.answer === "silent"
+              ? failed("orchestration_error")
+              : machine.answer === "deleted"
+                ? failed("thread_not_found")
+                : Effect.succeed({
+                    threadId: worker,
+                    runId,
+                    status: machine.answer,
+                    timedOut: machine.answer === "running",
+                  }),
+        },
+        { get: () => linkNow },
+        () => scope,
+      );
+    }
+  });
+  const sent = () =>
+    orchestration.dispatched.map((command) => {
+      const { commandId, notification } = command as {
+        readonly commandId: string;
+        readonly notification: { readonly summary: string };
+      };
+      return { commandId, summary: notification.summary };
+    });
+  const launcherIsHeld = Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    hasLaunchClaim(sql, owner.id),
+  );
+  return {
+    machine,
+    launched,
+    sweepFor,
+    sent,
+    heard: () => sent().map(({ summary }) => summary),
+    launcherIsHeld,
+    provide: provideBots(orchestration),
+  };
+};
+
+it.effect.each([
+  { ends: "completed", told: "Launched thread completed" },
+  { ends: "deleted", told: "Launched thread unreachable" },
+] as const)(
+  "tells once that a linked job is $ends after its machine was away for 20 minutes",
+  ({ ends, told }) => {
+    const w = launchedAway();
+    return Effect.gen(function* () {
+      yield* w.launched;
+      yield* w.sweepFor(2);
+      w.machine.answer = "silent";
+      yield* w.sweepFor(20);
+      expect(w.heard()).toEqual([]);
+      expect(yield* w.launcherIsHeld).toBe(true);
+      w.machine.answer = ends;
+      yield* w.sweepFor(6);
+      expect(w.heard()).toEqual([told]);
+      expect(yield* w.launcherIsHeld).toBe(false);
+    }).pipe(w.provide);
+  },
+);
+
+it.effect.each([{ gone: "forgotten" }, { gone: "expired" }] as const)(
+  "tells once that a machine's link is $gone, then the result when it is linked again",
+  ({ gone }) => {
+    const w = launchedAway();
+    return Effect.gen(function* () {
+      yield* w.launched;
+      w.machine.link = gone;
+      yield* w.sweepFor(20);
+      expect(w.heard()).toEqual(["Launched thread unlinked"]);
+      expect(yield* w.launcherIsHeld).toBe(false);
+      w.machine.link = "again";
+      w.machine.answer = "silent";
+      yield* w.sweepFor(4);
+      expect(yield* w.launcherIsHeld).toBe(true);
+      w.machine.answer = "completed";
+      yield* w.sweepFor(6);
+      expect(w.heard()).toEqual(["Launched thread unlinked", "Launched thread completed"]);
+    }).pipe(w.provide);
+  },
+);
+
+it.effect.each([{ toldFirst: false }, { toldFirst: true }])(
+  "ends a job once its box is deleted, told once (lost link told first: $toldFirst)",
+  ({ toldFirst }) => {
+    const w = launchedAway();
+    return Effect.gen(function* () {
+      yield* w.launched;
+      w.machine.link = "forgotten";
+      if (toldFirst) yield* w.sweepFor(2);
+      const sql = yield* boxStore;
+      const at = "2026-12-24T09:00:00.000Z";
+      yield* sql`
+        INSERT INTO nuko_boxes (id, box_name, size, owner_environment, caller_thread_id,
+          environment_id, state, step, expires_at, created_at, ended_at)
+        VALUES ('box', 'box', 4, ${home}, 'lead', ${remote}, 'deleted', 'deleted', ${at}, ${at}, ${at})
+      `;
+      yield* w.sweepFor(6);
+      expect(w.heard()).toEqual([
+        toldFirst ? "Launched thread unlinked" : "Launched thread unreachable",
+      ]);
+      expect(yield* workerLaunchClaims(sql).pending).toEqual([]);
+    }).pipe(w.provide);
+  },
+);
+
+it.effect("repeats the same notice, not a second one, when the server stops right after it", () => {
+  const w = launchedAway();
+  return Effect.gen(function* () {
+    yield* w.launched;
+    for (const lose of [
+      () => (w.machine.link = "forgotten"),
+      () => Object.assign(w.machine, { link: "again", answer: "completed" }),
+    ]) {
+      lose();
+      w.machine.stopsAfterNotice = true;
+      yield* w.sweepFor(2);
+      w.machine.stopsAfterNotice = false;
+      yield* w.sweepFor(6);
+    }
+    const commandIds = w.sent().map(({ commandId }) => commandId);
+    expect(commandIds).toHaveLength(4);
+    expect([...new Set(commandIds)]).toEqual([commandIds[0], commandIds[2]]);
+  }).pipe(w.provide);
 });
